@@ -34,7 +34,9 @@ them.
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,11 +53,28 @@ from ai.account.store_providers.memory import MemoryStore
 from ai.account.store_providers.s3 import S3Store
 from ai.account.store_providers.s3 import s3 as s3_module
 from ai.account.store_providers.azure import azure as azure_module
+from ai.account.store_providers.filesystem import filesystem as filesystem_module
 
 
 def _probe(store):
     """Run one probe to its end."""
     return asyncio.run(store.probe())
+
+
+def _refusal_with_a_call_still_blocked(probe_store, release):
+    """
+    Run a probe whose call blocks until ``release`` is set, and how long ``asyncio.run`` took to hand back its refusal.
+
+    ``asyncio.run`` waits for its default executor at shutdown, so a probe whose blocked call sat there would hold the
+    refusal until the call ended. Returns the refusal and the seconds taken; ``release`` is set afterwards.
+    """
+    started = time.monotonic()
+    try:
+        with pytest.raises(StoreUnavailable) as exc:
+            asyncio.run(probe_store.probe())
+        return exc.value, time.monotonic() - started
+    finally:
+        release.set()
 
 
 # =============================================================================
@@ -73,7 +92,7 @@ def boto(monkeypatch):
     return SimpleNamespace(module=boto3, client_obj=client)
 
 
-def _client_error(code, message, operation='HeadBucket'):
+def _client_error(code, message, operation='ListObjectsV2'):
     return ClientError({'Error': {'Code': code, 'Message': message}}, operation)
 
 
@@ -90,7 +109,7 @@ def test_s3_without_the_check_a_missing_bucket_is_met_only_at_first_use(boto):
 
 @pytest.mark.parametrize('code', ['404', 'NoSuchBucket', 'NotFound'])
 def test_s3_probe_reads_a_404_as_a_missing_bucket(boto, code):
-    boto.client_obj.head_bucket.side_effect = _client_error(code, 'Not Found')
+    boto.client_obj.list_objects_v2.side_effect = _client_error(code, 'Not Found')
     with pytest.raises(StoreUnavailable) as exc:
         _probe(S3Store('s3://gone-bucket/prefix', None))
     assert exc.value.missing is True
@@ -101,48 +120,111 @@ def test_s3_probe_reads_a_404_as_a_missing_bucket(boto, code):
     ('error', 'reason'),
     [
         (_client_error('403', 'Forbidden'), '403: Forbidden'),
-        (_client_error('AccessDenied', 'Access Denied'), 'AccessDenied: Access Denied'),
+        (
+            _client_error('InvalidAccessKeyId', 'The AWS Access Key Id you provided does not exist in our records.'),
+            'InvalidAccessKeyId: The AWS Access Key Id',
+        ),
+        (
+            _client_error('SignatureDoesNotMatch', 'The request signature we calculated does not match'),
+            'SignatureDoesNotMatch: The request signature',
+        ),
+        (_client_error('ExpiredToken', 'The provided token has expired.'), 'ExpiredToken: The provided token'),
         (NoCredentialsError(), 'NoCredentialsError: Unable to locate credentials'),
         (EndpointConnectionError(endpoint_url='https://s3.example.invalid'), 'EndpointConnectionError'),
     ],
-    ids=['forbidden', 'access-denied', 'no-credentials', 'transport'],
+    ids=['forbidden', 'unknown-key', 'bad-signature', 'expired-token', 'no-credentials', 'transport'],
 )
 def test_s3_probe_reads_any_other_failure_as_unreachable_with_the_reason(boto, error, reason):
-    """Credentials and permission errors are never read as missing: the bucket may well exist."""
-    boto.client_obj.head_bucket.side_effect = error
+    """A wrong key, signature or token, no credentials, or no transport: never read as missing, never started."""
+    boto.client_obj.list_objects_v2.side_effect = error
     with pytest.raises(StoreUnavailable) as exc:
         _probe(S3Store('s3://bucket-x', None))
     assert exc.value.missing is False
     assert exc.value.reason.startswith(reason)
 
 
-def test_s3_probe_is_one_head_bucket_on_a_client_with_short_timeouts_and_one_attempt(boto):
-    """Read-only: one HeadBucket, nothing created, listed or written; its client is the probe's own."""
-    _probe(S3Store('s3://bucket-x/prefix', None))
-    boto.client_obj.head_bucket.assert_called_once_with(Bucket='bucket-x')
-    for name in ('create_bucket', 'list_objects_v2', 'put_object', 'list_buckets', 'delete_object'):
+def test_s3_probe_is_one_listing_of_the_stores_own_prefix_on_a_client_with_short_timeouts_and_one_attempt(boto):
+    """
+    Read-only: one ListObjectsV2 of at most one key, under the store's own prefix, as the store's listings ask.
+
+    An identity whose listing is limited to that prefix (an ``s3:prefix`` condition) is asked nothing wider; no
+    HeadBucket, which carries no prefix. Nothing is created or written; the client is the probe's own.
+    """
+    _probe(S3Store('s3://bucket-x/tenant', None))
+    boto.client_obj.list_objects_v2.assert_called_once_with(Bucket='bucket-x', Prefix='tenant', MaxKeys=1)
+    for name in ('head_bucket', 'create_bucket', 'put_object', 'list_buckets', 'delete_object'):
         assert not getattr(boto.client_obj, name).called, name
     config = boto.module.client.call_args.kwargs['config']
     assert (config.connect_timeout, config.read_timeout) == (5, 5)
     assert config.retries == {'mode': 'standard', 'total_max_attempts': 1}
 
 
+def test_s3_probe_of_a_store_with_no_prefix_lists_the_bucket_itself(boto):
+    _probe(S3Store('s3://bucket-x', None))
+    boto.client_obj.list_objects_v2.assert_called_once_with(Bucket='bucket-x', MaxKeys=1)
+
+
+def test_s3_probe_starts_with_one_warning_when_the_identity_may_not_list_the_bucket(boto, caplog):
+    """
+    AccessDenied: the bucket answered, so it exists, and the server starts.
+
+    An identity with object permissions only may not list; refusing the start would stop a server that works
+    today. One warning names the store and says why.
+    """
+    boto.client_obj.list_objects_v2.side_effect = _client_error('AccessDenied', 'Access Denied')
+    with caplog.at_level(logging.WARNING, logger=s3_module.__name__):
+        assert _probe(S3Store('s3://bucket-x/tenant', None)) is None
+    warnings = [r for r in caplog.records if r.name == s3_module.__name__ and r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert 'The store bucket bucket-x' in warnings[0].getMessage()
+    assert 'may not list it' in warnings[0].getMessage()
+
+
 def test_s3_probe_that_gets_no_answer_in_time_is_unreachable_and_names_the_limit(boto, monkeypatch):
     monkeypatch.setattr(s3_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
-    boto.client_obj.head_bucket.side_effect = lambda **_: time.sleep(1.0)
+    boto.client_obj.list_objects_v2.side_effect = lambda **_: time.sleep(1.0)
     with pytest.raises(StoreUnavailable) as exc:
         _probe(S3Store('s3://slow-bucket', None))
     assert exc.value.missing is False
     assert exc.value.reason == "no answer within 0.2 s, the start-up check's limit"
 
 
+def test_s3_probe_refusal_does_not_wait_for_a_call_still_blocked(boto, monkeypatch):
+    """The refusal is handed back at the limit, not when a stuck SDK call (a DNS lookup, a socket) gives up."""
+    monkeypatch.setattr(s3_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
+    release = threading.Event()
+    boto.client_obj.list_objects_v2.side_effect = lambda **_: release.wait(5)
+    refusal, seconds = _refusal_with_a_call_still_blocked(S3Store('s3://stuck-bucket', None), release)
+    assert refusal.reason == "no answer within 0.2 s, the start-up check's limit"
+    assert seconds < 2, seconds
+
+
 def test_s3_probe_passes_an_existing_bucket(boto):
-    boto.client_obj.head_bucket.return_value = {}
+    boto.client_obj.list_objects_v2.return_value = {}
     assert _probe(S3Store('s3://bucket-x', None)) is None
 
 
+def test_s3_probe_keeps_credentials_in_the_bucket_value_out_of_the_reason(boto):
+    """
+    A URL with credentials before the bucket name: the SDK refuses the name and quotes it whole.
+
+    The refusal's reason names the bucket as the sentence does, with no credential in it.
+    """
+    from botocore.exceptions import ParamValidationError
+
+    boto.client_obj.list_objects_v2.side_effect = ParamValidationError(
+        report='Invalid bucket name "AKIAKEY:supersecret@bucket-x": Bucket name must match the regex'
+    )
+    with pytest.raises(StoreUnavailable) as exc:
+        _probe(S3Store('s3://AKIAKEY:supersecret@bucket-x', None))
+    assert exc.value.missing is False
+    assert exc.value.reason.startswith('ParamValidationError: ')
+    assert 'supersecret' not in exc.value.reason and 'AKIAKEY' not in exc.value.reason
+    assert '***@bucket-x' in exc.value.reason
+
+
 def test_s3_probe_masks_credentials_written_into_the_bucket_name(boto):
-    boto.client_obj.head_bucket.side_effect = _client_error('404', 'Not Found')
+    boto.client_obj.list_objects_v2.side_effect = _client_error('404', 'Not Found')
     with pytest.raises(StoreUnavailable) as exc:
         _probe(S3Store('s3://AKIAKEY:supersecret@bucket-x', None))
     assert exc.value.what == 'The store bucket ***@bucket-x'
@@ -207,20 +289,34 @@ def test_azure_probe_reads_container_not_found_as_missing(error):
             _AzureError('Server failed to authenticate the request.\nRequestId:1', 'AuthenticationFailed', 403),
             'AuthenticationFailed: Server failed to authenticate the request.',
         ),
-        (
-            _AzureError('This request is not authorized.', 'AuthorizationFailure', 403),
-            'AuthorizationFailure: This request is not authorized.',
-        ),
         (ConnectionError('connection refused'), 'ConnectionError: connection refused'),
     ],
-    ids=['authentication', 'authorization', 'transport'],
+    ids=['authentication', 'transport'],
 )
 def test_azure_probe_reads_any_other_failure_as_unreachable_with_the_reason(error, reason):
+    """A key or signature Azure refuses (AuthenticationFailed), or no transport: never missing, never started."""
     store, _container, _service = _azure_store(error)
     with pytest.raises(StoreUnavailable) as exc:
         _probe(store)
     assert exc.value.missing is False
     assert exc.value.reason == reason
+
+
+@pytest.mark.parametrize('code', ['AuthorizationFailure', 'AuthorizationPermissionMismatch'])
+def test_azure_probe_starts_with_one_warning_when_the_identity_may_not_read_the_container(code, caplog):
+    """
+    An authorization refusal that is not an authentication one: the account answered, and the server starts.
+
+    An identity with blob permissions only may not read the container's properties; refusing the start would stop
+    a server that works today. One warning names the store and the code.
+    """
+    store, _container, _service = _azure_store(_AzureError('This request is not authorized.', code, 403))
+    with caplog.at_level(logging.WARNING, logger=azure_module.__name__):
+        assert _probe(store) is None
+    warnings = [r for r in caplog.records if r.name == azure_module.__name__ and r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert 'The store container box' in warnings[0].getMessage()
+    assert code in warnings[0].getMessage()
 
 
 def test_azure_probe_is_one_property_read_with_short_timeouts_and_no_retry():
@@ -243,6 +339,16 @@ def test_azure_probe_that_gets_no_answer_in_time_is_unreachable_and_names_the_li
     with pytest.raises(StoreUnavailable) as exc:
         _probe(store)
     assert exc.value.reason == "no answer within 0.2 s, the start-up check's limit"
+
+
+def test_azure_probe_refusal_does_not_wait_for_a_call_still_blocked(monkeypatch):
+    """The refusal is handed back at the limit, not when a stuck SDK call gives up."""
+    monkeypatch.setattr(azure_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
+    release = threading.Event()
+    store, _container, _service = _azure_store(lambda **_: release.wait(5))
+    refusal, seconds = _refusal_with_a_call_still_blocked(store, release)
+    assert refusal.reason == "no answer within 0.2 s, the start-up check's limit"
+    assert seconds < 2, seconds
 
 
 # =============================================================================
@@ -278,6 +384,60 @@ def test_filesystem_probe_refuses_a_root_that_is_a_file(tmp_path):
     assert root.read_text() == 'not a folder'
 
 
+class _StuckRoot:
+    """A store root on a filesystem that does not answer: its metadata reads block until ``release`` is set."""
+
+    def __init__(self, release):
+        self._release = release
+
+    def exists(self):
+        self._release.wait(5)
+        return False
+
+    def is_dir(self):
+        self._release.wait(5)
+        return False
+
+    def __str__(self):
+        return '/mnt/stuck/store'
+
+
+class _RefusedRoot:
+    """A store root whose metadata read the system refuses."""
+
+    def exists(self):
+        raise PermissionError(13, 'Permission denied', '/mnt/locked/store')
+
+    def is_dir(self):
+        raise PermissionError(13, 'Permission denied', '/mnt/locked/store')
+
+    def __str__(self):
+        return '/mnt/locked/store'
+
+
+def test_filesystem_probe_reads_a_refused_metadata_read_as_unreachable_with_the_reason(tmp_path):
+    """No permission to look at the root: the start is refused with the system's reason, not crashed."""
+    store = FilesystemStore(f'filesystem://{tmp_path.as_posix()}')
+    store._root_path = _RefusedRoot()
+    with pytest.raises(StoreUnavailable) as exc:
+        _probe(store)
+    assert exc.value.missing is False
+    assert exc.value.reason == 'PermissionError: Permission denied'
+    assert exc.value.what == 'The store folder /mnt/locked/store'
+
+
+def test_filesystem_probe_that_gets_no_answer_in_time_is_unreachable_and_does_not_hold_the_start(tmp_path, monkeypatch):
+    """A network filesystem that does not answer: refused at the limit, the event loop never blocked on its stat."""
+    monkeypatch.setattr(filesystem_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
+    release = threading.Event()
+    store = FilesystemStore(f'filesystem://{tmp_path.as_posix()}')
+    store._root_path = _StuckRoot(release)
+    refusal, seconds = _refusal_with_a_call_still_blocked(store, release)
+    assert refusal.missing is False
+    assert refusal.reason == "no answer within 0.2 s, the start-up check's limit"
+    assert seconds < 2, seconds
+
+
 def test_memory_store_has_nothing_to_check():
     assert _probe(MemoryStore()) is None
 
@@ -306,6 +466,26 @@ def _store_whose_probe(error):
             raise error
 
     return SimpleNamespace(raw_store=lambda: SimpleNamespace(probe=probe))
+
+
+def test_a_bucket_value_carrying_credentials_never_reaches_the_refusal_text(boto, monkeypatch):
+    """
+    ``s3://user:pass@bucket``: the SDK refuses the bucket value and quotes it whole in its validation error.
+
+    Neither the user nor the password appears anywhere in the server's refusal, in the store's name or in the
+    reason.
+    """
+    from botocore.exceptions import ParamValidationError
+
+    boto.client_obj.list_objects_v2.side_effect = ParamValidationError(
+        report='Invalid bucket name "user:pass@bucket": Bucket name must match the regex'
+    )
+    store = S3Store('s3://user:pass@bucket', None)
+    with pytest.raises(SystemExit) as exc:
+        _require_store_with(monkeypatch, SimpleNamespace(raw_store=lambda: store))
+    text = str(exc.value)
+    assert 'ParamValidationError' in text
+    assert 'user' not in text and 'pass' not in text, text
 
 
 def test_the_server_starts_when_the_store_answers(monkeypatch):
@@ -354,7 +534,7 @@ def test_a_store_url_that_cannot_be_opened_is_refused_with_no_credential_in_the_
 
 
 def test_a_bucket_name_carrying_credentials_never_reaches_the_sentence(monkeypatch, boto):
-    boto.client_obj.head_bucket.side_effect = _client_error('404', 'Not Found')
+    boto.client_obj.list_objects_v2.side_effect = _client_error('404', 'Not Found')
     store = Store(S3Store('s3://AKIAKEY:supersecret@bucket-x', None))
     with pytest.raises(SystemExit) as exc:
         _require_store_with(monkeypatch, store)

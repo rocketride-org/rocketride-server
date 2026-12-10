@@ -16,11 +16,13 @@ from pathlib import Path
 from typing import Callable, Optional
 import fnmatch
 from ...store import (
+    PROBE_TIMEOUT_SECONDS,
     IStore,
     StorageError,
     StorageNotFoundError,
     StoreUnavailable,
     VersionMismatchError,
+    call_within,
     run_to_end,
     store_display_name,
 )
@@ -769,16 +771,31 @@ class FilesystemStore(IStore):
         folder (a file in its place), where no read or write can succeed. The
         probe creates and writes nothing.
 
+        The two metadata reads run on a thread of their own, held to
+        ``PROBE_TIMEOUT_SECONDS`` (``call_within``): on a network filesystem
+        that does not answer they would otherwise block the event loop with
+        no limit. A root that has not answered by then is unreachable.
+
+        A metadata read the system refuses (no permission to look at the
+        path, an I/O error on the mount) is an unreachable store, with the
+        system's own reason, not a crash of the start.
+
         Raises:
-            StoreUnavailable: The root exists and is not a folder.
+            StoreUnavailable: The root exists and is not a folder, could not be read, or did not answer in time.
         """
         root = self._root_path
-        if root.exists() and not root.is_dir():
+        what = f'The store folder {store_display_name(str(root))}'
+        try:
+            a_file = await call_within(lambda: root.exists() and not root.is_dir(), PROBE_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
             raise StoreUnavailable(
-                f'The store folder {store_display_name(str(root))}',
-                missing=False,
-                reason='that path is a file, not a folder',
-            )
+                what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
+            ) from None
+        except OSError as e:
+            detail = e.strerror or str(e) or type(e).__name__
+            raise StoreUnavailable(what, missing=False, reason=f'{type(e).__name__}: {detail}') from None
+        if a_file:
+            raise StoreUnavailable(what, missing=False, reason='that path is a file, not a folder')
 
     async def write_file(self, filename: str, data: str) -> None:
         """
