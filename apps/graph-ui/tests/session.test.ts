@@ -92,7 +92,7 @@ describe('the Cypher probe', () => {
 		assert.deepEqual(await probeGraphEndpoint(createGraphSession(client, ENDPOINT)), { kind: 'not-cypher', dialect: 'arango' });
 	});
 
-	it('says a node without a dialect tool that answers get_schema does not speak Cypher (Arango, HydraDB)', async () => {
+	it('says a node without a dialect tool that answers get_schema does not speak Cypher (HydraDB)', async () => {
 		const { client, calls } = fakeClient({ dialect: NO_TOOL, get_schema: { collections: [] } });
 		assert.deepEqual(await probeGraphEndpoint(createGraphSession(client, ENDPOINT)), { kind: 'not-cypher', dialect: null });
 		assert.deepEqual(calls.map((c) => c.tool), ['dialect', 'get_schema']);
