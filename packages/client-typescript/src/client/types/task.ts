@@ -456,6 +456,16 @@ export interface TASK_METRICS {
 	/** Current GPU memory (VRAM) usage in megabytes (per-process) */
 	gpu_memory_mb: number;
 
+	/**
+	 * Current GPU utilization percentage (0-100), or absent.
+	 *
+	 * It is the utilization of the GPU the task was found running on, which is what NVML
+	 * reports: a percentage belongs to the device, not to one process. Absent (or null) when
+	 * the host has no GPU, when nothing of this task is on a GPU, or when the driver reports
+	 * no utilization -- never 0, which would read as an idle GPU.
+	 */
+	gpu_percent?: number | null;
+
 	// Peak values
 	/** Peak CPU utilization percentage during task execution */
 	peak_cpu_percent: number;
