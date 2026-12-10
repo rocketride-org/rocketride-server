@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyRowKey, keyboardGridAttributes, nextRowIndex, pageStep, resolveFocusIndex, resolveRefocus, retainedRowIndexes } from './rowKeyboard';
+import { classifyRowKey, keyboardGridAttributes, nextRowIndex, pageStep, resolveFocusIndex, resolveRefocus } from './rowKeyboard';
 
 const both = { activatable: true, selectable: true };
 
@@ -78,9 +78,4 @@ test('resolveRefocus: the neighbour in the whole row order across pages, waiting
 	assert.equal(resolveRefocus({ index: 0, key: 1, order: 0 }, [], []), -1);
 	assert.equal(resolveRefocus({ index: 3, key: 4, order: 3 }, [9, 4, 7], range(1, 9)), 1);
 	assert.equal(resolveRefocus({ index: 2, key: undefined, order: 12 }, [undefined, undefined], [undefined, undefined]), 1);
-});
-
-test('retainedRowIndexes: selected keys that survive, in row order; keyless rows never kept', () => {
-	assert.deepEqual(retainedRowIndexes(['c', 'z', 'a'], ['a', 'b', 'c']), [0, 2]);
-	assert.deepEqual(retainedRowIndexes([undefined, null], [undefined, null, 'a']), []);
 });
