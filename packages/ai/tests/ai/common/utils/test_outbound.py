@@ -725,6 +725,7 @@ def test_a_pinned_connection_whose_target_its_ca_does_not_sign_still_hears_so_th
     # The mutation pair: the proxy is trusted and the tunnel opens; the target's chain is the one refused, which is
     # the connection's CA's business. (A pinned context trusts the operator's CA file too, so it holds the proxy's
     # certificate only)
+    (tmp_path / 'other').mkdir()
     other, _ = tls_test_server.make_cert(tmp_path / 'other', 'Another CA')
     _through(tunnel, ca_pem=tunnel.proxy_pem)
     with pytest.raises(httpx.ConnectError) as refused:
