@@ -57,6 +57,8 @@ interface ConnTaskRow extends Record<string, unknown> {
 	cpu: number | null;
 	/** CPU memory MB of a running task; null for connections / completed tasks. */
 	memory: number | null;
+	/** GPU memory MB of a running task's own processes; null for connections / completed tasks. */
+	gpuMemory: number | null;
 	/** Row age in seconds (sortable raw value behind elapsedText). */
 	elapsed: number;
 	/** Pre-rendered age text (relative age for clients, duration for tasks). */
@@ -303,6 +305,7 @@ export const OverviewGrid: React.FC<IOverviewGridProps> = ({ data, onRefresh }) 
 			messagesOut: conn.messagesOut,
 			cpu: null,
 			memory: null,
+			gpuMemory: null,
 			elapsed: Math.max(0, Math.round(Date.now() / 1000 - conn.connectedAt)),
 			elapsedText: formatTimeAgo(conn.connectedAt),
 			status: 'connected',
@@ -323,6 +326,7 @@ export const OverviewGrid: React.FC<IOverviewGridProps> = ({ data, onRefresh }) 
 				messagesOut: null,
 				cpu: task.completed ? null : (m?.cpu_percent ?? 0),
 				memory: task.completed ? null : (m?.cpu_memory_mb ?? 0),
+				gpuMemory: task.completed ? null : (m?.gpu_memory_mb ?? 0),
 				elapsed: task.elapsedTime,
 				elapsedText: formatUptime(task.elapsedTime),
 				status: taskStatusText(task),
@@ -387,6 +391,21 @@ export const OverviewGrid: React.FC<IOverviewGridProps> = ({ data, onRefresh }) 
 				rrType: 'number',
 				rrDefault: true,
 				rrDescription: 'Resident CPU memory of a running task in MB (the cpu_memory_mb metric); the gauge scales against a 2048 MB reference; connections and completed tasks report none.',
+				headerSort: true,
+				sorter: 'number',
+				// Gauge for running tasks; muted placeholder elsewhere.
+				formatter: (cell: CellComponent) => {
+					const mem = cell.getValue() as number | null;
+					if (mem === null) return mutedEl('--');
+					return gaugeEl((mem / 2048) * 100, `${mem.toFixed(0)}M`, 'var(--rr-accent)');
+				},
+			},
+			{
+				title: 'GPU memory',
+				field: 'gpuMemory',
+				rrType: 'number',
+				rrDefault: true,
+				rrDescription: "GPU memory held by a running task's own processes in MB (the gpu_memory_mb metric); the gauge scales against a 2048 MB reference. A model served by a model server counts in that server's memory, not the task's, and an engine without NVML reports 0; connections and completed tasks report none.",
 				headerSort: true,
 				sorter: 'number',
 				// Gauge for running tasks; muted placeholder elsewhere.
