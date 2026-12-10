@@ -36,6 +36,7 @@ Transport is line-delimited JSON-RPC over stdin/stdout of a child process.
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import threading
@@ -69,6 +70,36 @@ _STDERR_WINDOW = 2 * STDERR_LIMIT
 #: What the error says of stderr whose last :data:`_STDERR_WINDOW` characters hold no line break: the line's start,
 #: and any label in it, is lost, so none of it is quoted
 _STDERR_ONE_LONG_LINE = f'(the end of a line over {_STDERR_WINDOW} characters, not quoted)'
+
+#: What an exited server's error says of its environment: it inherits none of the engine's variables (no
+#: ROCKETRIDE_* either), so a variable it needs, a RocketRide server's ROCKETRIDE_URI and key included, is set
+#: in this node's own setting. Kept short: the whole error is shown at most STDERR_LIMIT characters long
+ENV_SETTING_HINT = (
+    "Set any variable it needs in this node's Environment variables "
+    '(ROCKETRIDE_URI and ROCKETRIDE_APIKEY for the RocketRide server).'
+)
+
+
+def _exit_message(req_id: Optional[int], err: str, *, sending: bool = False) -> str:
+    """
+    The error for a server that exited before answering, or before a message could be sent to it: the hint, then
+    as much of stderr's end as fits.
+
+    The node shows an error at most :data:`STDERR_LIMIT` characters long, cut at its end (the provider-message
+    sanitizer's bound), so stderr is cut here instead, from its start: the end, where a server says why it
+    stopped, is what stays.
+    """
+    when = f'before a message could be sent (id={req_id})' if sending else f'while waiting for response (id={req_id})'
+    head = f'MCP server exited {when}. {ENV_SETTING_HINT} stderr: '
+    room = STDERR_LIMIT - len(head)
+    if len(err) > room:
+        tail = err[-(room - 1) :] if room > 1 else ''
+        # A word the cut splits is dropped whole, as _stderr_tail does at its own bound
+        if tail and not err[-room].isspace():
+            parts = tail.split(None, 1)
+            tail = parts[1] if len(parts) > 1 else ''
+        err = '…' + tail if tail else ''
+    return head + err
 
 
 class McpProtocolError(RuntimeError):
@@ -108,6 +139,43 @@ def _stderr_tail(stream: Any) -> str:  # noqa: ANN401
 
     # Step 3: the whole window made safe at once, every label beside its value across line breaks; its end kept
     return sanitize_provider_message(window, keep_end=True)
+
+
+#: How long a failed send waits for the server's stderr: a server that closed its stdin may still hold stderr open
+#: (a process it started inherited it, say), and the request holds the client's lock meanwhile
+_SEND_FAILURE_STDERR_WAIT_S = 2.0
+
+
+def _stderr_tail_within(stream: Any, seconds: float, start_thread: Any) -> str:  # noqa: ANN401
+    """
+    :func:`_stderr_tail` of what the stream gives within ``seconds``, never waiting longer for its end.
+
+    The stream is read a line at a time on a daemon thread (a line is returned as it arrives; a sized read would
+    wait for that many characters or the end), keeping about :data:`_STDERR_WINDOW` characters of whole lines.
+    What has arrived when the time is up is quoted as :func:`_stderr_tail` quotes a stream's end; a reader still
+    waiting is left to end with the stream, when the process is stopped.
+
+    Args:
+        stream: The server's stderr.
+        seconds: The longest wait.
+        start_thread: Starts the reader and returns it: the node's ``process.thread``.
+    """
+    lines: List[str] = []
+
+    def read() -> None:
+        kept = 0
+        try:
+            while line := stream.readline(STDERR_LIMIT):
+                lines.append(line)
+                kept += len(line)
+                while len(lines) > 1 and kept - len(lines[0]) > _STDERR_WINDOW:
+                    kept -= len(lines.pop(0))
+        except Exception:
+            pass
+
+    reader = start_thread(read, name='mcp-stdio-stderr', daemon=True)
+    reader.join(seconds)
+    return _stderr_tail(io.StringIO(''.join(list(lines))))
 
 
 @dataclass(frozen=True)
@@ -163,9 +231,9 @@ class McpStdioClient:
             )
 
         # The server inherits nothing else from the engine: the OS basics it needs to
-        # start and the pipelines' ROCKETRIDE_* namespace (child_environment), then the
-        # node's own env setting, which wins (a variable the server needs, AWS_PROFILE
-        # say, goes in that setting)
+        # start (child_environment, no ROCKETRIDE_* name), then the node's own env
+        # setting, which wins (a variable the server needs, AWS_PROFILE or
+        # ROCKETRIDE_URI say, goes in that setting)
         env = child_environment(self._env)
 
         self._proc = self._process.popen(
@@ -294,8 +362,19 @@ class McpStdioClient:
         if proc is None or proc.stdin is None:
             raise RuntimeError('MCP stdio client not started')
         line = json.dumps(msg, ensure_ascii=False)
-        proc.stdin.write(line + '\n')
-        proc.stdin.flush()
+        try:
+            proc.stdin.write(line + '\n')
+            proc.stdin.flush()
+        except OSError:
+            # The server closed its stdin, as a server that stopped at start does (a missing variable, before the
+            # initialize request is written): the same error as an exit while waiting, its stderr's end and the hint.
+            # A process that closed stdin may still hold stderr open, so stderr is read for a bounded time only
+            err = (
+                _stderr_tail_within(proc.stderr, _SEND_FAILURE_STDERR_WAIT_S, self._process.thread)
+                if proc.stderr
+                else ''
+            )
+            raise RuntimeError(_exit_message(msg.get('id'), err, sending=True)) from None
 
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
         proc = self._proc
@@ -310,9 +389,11 @@ class McpStdioClient:
 
             line = proc.stdout.readline()
             if not line:
-                # Process ended or stdout closed: the end of its stderr says why, bounded and sanitized
+                # Process ended or stdout closed: the end of its stderr says why, bounded and sanitized. A server
+                # that stops for a missing variable says so in its own words (rocketride_mcp: "Missing required
+                # environment variable"), so the setting it goes in is named here, before the quote
                 err = _stderr_tail(proc.stderr) if proc.stderr else ''
-                raise RuntimeError(f'MCP server exited while waiting for response (id={req_id}). stderr: {err}')
+                raise RuntimeError(_exit_message(req_id, err))
 
             line = line.strip()
             if not line:

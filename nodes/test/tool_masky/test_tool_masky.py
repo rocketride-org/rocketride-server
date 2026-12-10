@@ -377,7 +377,7 @@ def _call(http, resp=None, exc=None):
 
 def test_auth_errors_401(http):
     e = _call(http, FakeResp(401, {'error': 'nope'}))
-    assert 'ROCKETRIDE_MASKY_KEY' in str(e) and 'ROCKETRIDE_MASKY_API_KEY' not in str(e)
+    assert "the node's API Key" in str(e) and 'ROCKETRIDE_' not in str(e)
     assert e.status == 401
     assert KEY not in str(e)
 
@@ -390,9 +390,9 @@ def test_auth_errors_403_is_a_refusal_not_a_bad_key(http):
     assert KEY not in str(e)
 
 
-def test_error_for_status_401_mentions_env():
+def test_error_for_status_401_names_the_nodes_field_not_a_variable():
     e = core.error_for_status(401, {}, method='GET', path='/voices')
-    assert 'ROCKETRIDE_MASKY_KEY' in str(e) and e.status == 401
+    assert "the node's API Key" in str(e) and 'ROCKETRIDE_' not in str(e) and e.status == 401
 
 
 def test_error_for_status_403_names_path_and_masky_text_not_the_key():

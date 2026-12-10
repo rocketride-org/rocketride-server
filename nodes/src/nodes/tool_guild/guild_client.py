@@ -255,10 +255,7 @@ def call(
     """
     key_id, key_secret = http.auth or ('', '')
     if not key_id or not key_secret:
-        raise ValueError(
-            'Guild API key is required. Set the API Key ID and API Key Secret in the node '
-            'config, or the ROCKETRIDE_GUILD_KEY_ID / ROCKETRIDE_GUILD_KEY_SECRET env vars.'
-        )
+        raise ValueError("Guild API key is required. Set the node's API Key ID and API Key Secret.")
 
     url = f'{base_url.rstrip("/")}{path}'
     headers = {'accept': 'application/json'}

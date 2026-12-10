@@ -107,7 +107,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 ```json
 {
 	"id": "<provider>_<n>",
-	"provider": "<provider_key>",
+	"provider": "...",
 	"config": {},
 	"input": [{ "lane": "<lane_name>", "from": "<source_component_id>" }],
 	"ui": {

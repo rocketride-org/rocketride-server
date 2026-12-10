@@ -2521,3 +2521,218 @@ class TestAnswersGoOnlyToTheSessionThatAsked:
         account_stub.deployments_mark_run = _replacing(conn)
         with pytest.raises(SessionChanged, match="it is the previous session's"):
             await conn._deploy_run({}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 's1'})
+
+
+# ============================================================================
+# The failure record (deployment_failures): who reads it, and what the trail shows of it
+# ============================================================================
+
+
+FAILURE = {
+    'action': 'engine_failed',
+    'teamId': '',
+    'version': 3,
+    'data': {
+        'kind': 'failed_to_start',
+        'sentence': 'The shared engine failed to start',
+        'text': "Node 'llm_1' could not load",
+    },
+}
+
+
+def _trail_with_failures(account_stub, versions=(3,)):
+    """A history whose gate rows point team-1 at the project, and whose failure rows answer the failures query."""
+    asked = []
+    gate_rows = [_row(team_audience('team-1'))]
+
+    async def history(org_id, project_id, team_id=None, list_args=None):
+        args = dict(list_args or {})
+        asked.append(args)
+        filters = args.get('filters') or {}
+        if filters.get('action') == 'engine_failed':
+            wanted = filters.get('version')
+            rows = [FAILURE] if 3 in (wanted if isinstance(wanted, list) else [wanted]) else []
+        else:
+            rows = [r for r in gate_rows if r.get('teamId') in (filters.get('teamId') or [r.get('teamId')])]
+        return {'rows': rows, 'total': len(rows), 'page': 1, 'pageSize': 50}
+
+    account_stub.deployments_history = AsyncMock(side_effect=history)
+    account_stub.deployments_versions = AsyncMock(return_value=[{'version': v} for v in versions])
+    return asked
+
+
+class TestFailures:
+    """The failures read: each version's rows for whoever may read its artifact."""
+
+    @pytest.mark.asyncio
+    async def test_a_monitor_of_the_pointers_team_reads_the_record_with_its_text(self, account_stub):
+        asked = _trail_with_failures(account_stub)
+        conn = _caller({'team-1': ['task.monitor']})
+
+        result = await conn._deploy_failures({}, {'projectId': 'proj-1', 'version': 3})
+
+        assert result['body']['rows'] == [FAILURE]
+        assert asked[-1]['filters'] == {'action': 'engine_failed', 'version': [3]}
+
+    @pytest.mark.asyncio
+    async def test_a_member_without_the_grant_is_answered_as_for_a_missing_version(self, account_stub):
+        asked = _trail_with_failures(account_stub)
+        conn = _caller({'team-1': []})
+
+        with pytest.raises(StorageError, match='acme.proj-1 v3: not in the registry'):
+            await conn._deploy_failures({}, {'projectId': 'proj-1', 'version': 3})
+        assert not [a for a in asked if (a.get('filters') or {}).get('action') == 'engine_failed']
+
+    @pytest.mark.asyncio
+    async def test_without_a_version_only_the_versions_the_caller_may_read_are_asked(self, account_stub, monkeypatch):
+        asked = _trail_with_failures(account_stub, versions=(2, 3))
+        conn = _caller({'team-1': ['task.monitor']})
+
+        async def may_read(org_id, project_id, version):
+            return version == 3
+
+        monkeypatch.setattr(conn, '_may_read_artifact', may_read)
+
+        result = await conn._deploy_failures({}, {'projectId': 'proj-1'})
+
+        assert result['body']['rows'] == [FAILURE]
+        assert asked[-1]['filters'] == {'action': 'engine_failed', 'version': [3]}
+
+    @pytest.mark.asyncio
+    async def test_a_caller_who_may_read_no_version_gets_an_empty_page(self, account_stub):
+        asked = _trail_with_failures(account_stub)
+        conn = _caller({'team-1': []})
+
+        result = await conn._deploy_failures({}, {'projectId': 'proj-1'})
+
+        assert (result['body']['rows'], result['body']['total']) == ([], 0)
+        assert not [a for a in asked if (a.get('filters') or {}).get('action') == 'engine_failed']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'paging, expected',
+        [({'page': 2, 'page_size': 25}, (2, 25)), ({}, (1, 50))],
+        ids=['asked', 'defaults'],
+    )
+    async def test_an_empty_failures_page_is_paged_like_any_list(self, account_stub, paging, expected):
+        # Failing first: the empty answer was written by hand, page 1 always and a size of 0 when none was asked
+        _trail_with_failures(account_stub)
+        conn = _caller({'team-1': []})
+
+        result = await conn._deploy_failures({}, {'projectId': 'proj-1', **paging})
+
+        assert (result['body']['page'], result['body']['pageSize']) == expected
+        assert (result['body']['rows'], result['body']['total']) == ([], 0)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'asked_version, sent, rows',
+        [(2, [2], []), ([3, 9], [3], [FAILURE]), ([9], None, []), ('3', [3], [FAILURE])],
+        ids=['one-readable', 'list-narrowed', 'none-readable', 'sent-as-text'],
+    )
+    async def test_a_version_filter_narrows_the_readable_versions(self, account_stub, asked_version, sent, rows):
+        # Failing first: the readable versions replaced the caller's own version filter, so asking for version 2 got
+        # version 3's rows too. Now the filter is intersected with what the caller may read; nothing left is an empty
+        # page, with no failures query at all
+        asked = _trail_with_failures(account_stub, versions=(2, 3))
+        conn = _caller({'team-1': ['task.monitor']})
+
+        result = await conn._deploy_failures({}, {'projectId': 'proj-1', 'filters': {'version': asked_version}})
+
+        failure_queries = [a for a in asked if (a.get('filters') or {}).get('action') == 'engine_failed']
+        assert [a['filters']['version'] for a in failure_queries] == ([sent] if sent is not None else [])
+        assert result['body']['rows'] == rows
+
+    @pytest.mark.asyncio
+    async def test_the_generic_trail_shows_a_failure_row_without_its_record(self, account_stub):
+        account_stub.deployments_history = AsyncMock(
+            return_value={'rows': [FAILURE, {'action': 'deploy', 'teamId': '', 'data': None}], 'total': 2}
+        )
+        conn = _caller({'team-1': []})
+
+        result = await conn._deploy_history({}, {'projectId': 'proj-1'})
+
+        failure, deploy = result['body']['rows']
+        assert failure['action'] == 'engine_failed' and 'data' not in failure and failure['version'] == 3
+        assert 'data' in deploy
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'lever',
+        [
+            {'filters': {'action': ['engine_failed'], 'data': 'secret'}},
+            {'filters': {'data': 'secret'}},
+            {'sort': [{'field': 'data', 'dir': 'asc'}]},
+            {'search': 'secret'},
+        ],
+        ids=['data-filter', 'data-filter-alone', 'data-sort', 'search'],
+    )
+    async def test_the_generic_trail_answers_the_same_whatever_a_failure_rows_record_holds(self, account_stub, lever):
+        """
+        Failing first (the data filter and the data sort): the file backend matched a filter or a sort on `data`
+        before the trail took the failure record off, so a member who may not read the record learned from the
+        rows, the total and the order whether it held what the member sent. Now the generic trail answers the same
+        whatever the record holds. Search reads `action` and `teamId` only, so it already did: pinned here.
+        """
+        from ai.common.list_rows import paginate_rows
+
+        def trail(texts):
+            rows = [
+                {'seq': 0, 'action': 'deploy', 'teamId': '', 'version': 3, 'data': None},
+                *(
+                    {
+                        'seq': i + 1,
+                        'action': 'engine_failed',
+                        'teamId': '',
+                        'version': 3,
+                        'data': {**FAILURE['data'], 'text': text},
+                    }
+                    for i, text in enumerate(texts)
+                ),
+            ]
+
+            async def history(org_id, project_id, team_id=None, list_args=None):
+                # As the file backend lists it (DeploymentBackend.history)
+                return paginate_rows(
+                    rows,
+                    list_args or {},
+                    searchable_keys=('action', 'teamId'),
+                    default_sort=('seq', 'desc'),
+                    tiebreak_key='seq',
+                )
+
+            return AsyncMock(side_effect=history)
+
+        conn = _caller({'team-1': []})
+        answers = []
+        # One record holds the text the member sends, then none does (and the two records' order by text flips)
+        for texts in (['a secret', 'b other'], ['c plain', 'b other']):
+            account_stub.deployments_history = trail(texts)
+            body = (await conn._deploy_history({}, {'projectId': 'proj-1', **lever}))['body']
+            answers.append(([row['seq'] for row in body['rows']], body['total']))
+
+        assert answers[0] == answers[1]
+
+    @pytest.mark.asyncio
+    async def test_a_failure_rows_engine_actor_has_no_user_id_key_in_either_read(self, account_stub, monkeypatch):
+        """
+        Failing first: a failure row's actor is the engine, which has no user, and both reads answered its userId
+        as null, which the clients' DeployActor (userId a string when present) does not allow. Now both leave the
+        key out; the rest of the actor is unchanged.
+        """
+        monkeypatch.setitem(FAILURE, 'actor', {'userId': None, 'display': 'RocketRide'})
+        # The failures read, for a monitor of the pointer's team
+        _trail_with_failures(account_stub)
+        failures = (await _caller({'team-1': ['task.monitor']})._deploy_failures({}, {'projectId': 'proj-1'}))['body']
+        # The generic trail, for any member
+        account_stub.deployments_history = AsyncMock(return_value={'rows': [FAILURE], 'total': 1})
+        trail = (await _caller({'team-1': []})._deploy_history({}, {'projectId': 'proj-1'}))['body']
+
+        assert failures['rows'] and trail['rows']
+        for row in (*failures['rows'], *trail['rows']):
+            assert row['actor'] == {'display': 'RocketRide'}
+
+    def test_failures_is_a_read(self):
+        from ai.modules.task.commands.cmd_deploy import _READ_SUBCOMMANDS
+
+        assert 'failures' in _READ_SUBCOMMANDS

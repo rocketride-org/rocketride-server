@@ -5313,3 +5313,174 @@ def test_a_local_the_method_defines_itself_still_shadows_the_module_name(tmp_pat
         },
     )
     assert _instance_shared(node) == []
+
+
+def test_a_deep_expression_in_an_instance_method_is_read_without_running_out_of_stack(tmp_path):
+    # Failing first: the method's own-scope walk took one stack frame per level, so a 1200-term sum in beginInstance
+    # raised RecursionError and the file was reported unreadable instead of being checked
+    total = ' + '.join(['1'] * 1200)
+    source = '\n'.join(
+        [
+            'class IInstance(IInstanceBase):',
+            '    def beginInstance(self):',
+            f'        size = {total}',
+            '        self.IGlobal.current = self',
+            '        return size',
+            '',
+        ]
+    )
+    node = write_node(tmp_path, {'IInstance.py': source})
+    assert [f.rule for f in LINT.lint_node(node) if f.rule == 'unreadable'] == []
+    assert _instance_shared(node) == ['IInstance.py:4']
+
+
+def test_a_store_in_a_nested_function_reads_that_functions_own_local(tmp_path):
+    # Failing first: a store in a nested function was resolved with the method's bindings, so the nested function's
+    # own `BINDINGS = []` did not count and its append to its own list was reported as one to the shared registry
+    node = write_node(
+        tmp_path,
+        {
+            'registry.py': """
+                BINDINGS = []
+            """,
+            'IInstance.py': """
+                from .registry import BINDINGS
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        def keep():
+                            BINDINGS = []
+                            BINDINGS.append(self)
+                            return BINDINGS
+
+                        return keep()
+            """,
+        },
+    )
+    assert _instance_shared(node) == []
+
+
+def test_a_nested_functions_global_store_is_refused_under_an_outer_local(tmp_path):
+    # Failing first: the method's own BINDINGS = [] made the name local for every store in the method, hiding a
+    # nested function's `global BINDINGS` append to the shared registry
+    node = write_node(
+        tmp_path,
+        {
+            'registry.py': """
+                BINDINGS = []
+            """,
+            'IInstance.py': """
+                from .registry import BINDINGS
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        BINDINGS = []
+
+                        def publish():
+                            global BINDINGS
+                            BINDINGS.append(self)
+
+                        publish()
+                        return BINDINGS
+            """,
+        },
+    )
+    assert _instance_shared(node) == ['IInstance.py:11']
+
+
+def test_a_nested_functions_global_assignment_of_the_instance_is_refused(tmp_path):
+    # Failing first: the module-global target check read the method's own global declarations only, so a nested
+    # function's `global CURRENT` then `CURRENT = self` passed
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                CURRENT = None
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        def publish():
+                            global CURRENT
+                            CURRENT = self
+
+                        publish()
+            """,
+        },
+    )
+    assert _instance_shared(node) == ['IInstance.py:9']
+
+
+def test_a_walrus_in_a_nested_functions_default_binds_in_the_enclosing_scope_not_the_function(tmp_path):
+    # Failing first: a nested function's own scope was read from its whole node, header included, so the walrus in
+    # its default made BINDINGS its local and hid its append to the module's registry (the method declares it global)
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                BINDINGS = []
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        global BINDINGS
+
+                        def publish(value=(BINDINGS := [])):
+                            BINDINGS.append(self)
+
+                        publish()
+            """,
+        },
+    )
+    assert _instance_shared(node) == ['IInstance.py:10']
+
+
+def test_a_chain_of_lambda_defaults_is_read_once_per_scope(tmp_path):
+    # Failing first: a lambda in a default was listed by every enclosing walk and processed again for each, so a chain
+    # of lambda defaults cost twice as much per level; each scope is now processed once, and the rule still runs
+    import time
+
+    chain = '0'
+    for _ in range(21):
+        chain = f'(lambda value={chain}: value)'
+    source = '\n'.join(
+        [
+            'class IInstance(IInstanceBase):',
+            '    def beginInstance(self):',
+            f'        chain = {chain}',
+            '        self.IGlobal.current = self',
+            '        return chain',
+            '',
+        ]
+    )
+    node = write_node(tmp_path, {'IInstance.py': source})
+    started = time.monotonic()
+    found = _instance_shared(node)
+    assert time.monotonic() - started < 5
+    assert found == ['IInstance.py:4']
+
+
+def test_a_comprehension_target_of_a_module_names_spelling_is_not_the_methods_local(tmp_path):
+    # Failing first: a comprehension's for target was counted as a local of the method around it, so reusing the
+    # registry's name as that target hid the method's own append to the shared registry
+    node = write_node(
+        tmp_path,
+        {
+            'registry.py': """
+                BINDINGS = []
+            """,
+            'IInstance.py': """
+                from .registry import BINDINGS
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        names = [BINDINGS for BINDINGS in ('a',)]
+                        BINDINGS.append(self)
+                        return names
+            """,
+        },
+    )
+    assert _instance_shared(node) == ['IInstance.py:8']

@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: ffad0a952903cbc6ddd9e1d8593340a5c725f441
+// Source commit: f79bea9af6a6b09ac10ee96912cc3bed7a8d24b5
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -2456,7 +2456,9 @@ export interface DeployHistoryEntry {
         enable/disable vocabulary (the trail is immutable). App rails also
         carry `delete`, a binding's lifecycle as its state (`enabled`/
         `disabled`/`removed`), the review transitions (`request`/`approved`/
-        `rejected`/`withdrawn`/`failed`) and the human `reply` row at runtime:
+        `rejected`/`withdrawn`/`failed`), the human `reply` row, and a failed
+        engine's `engine_failed` row (shown without its record, which
+        `deploy.failures` reads as a {@link DeployFailure}) at runtime:
         the union names the pipe-rail actions only, because the shell contract
         (append-only) re-exports this type; compare raw strings for the rest,
         widening first: `(entry.action as string | undefined) === 'delete'`
@@ -2493,6 +2495,44 @@ export interface DeployHistoryEntry {
         from?: string;
         to?: string;
     } | null;
+}
+/** The record of one failure row: why a deployment's shared engine ended, or its schedule was refused. */
+export interface DeployFailureData {
+    /** What happened. */
+    kind?: "failed_to_start" | "stopped_unexpectedly" | "exited_with_error" | "schedule_refused";
+    /** The fixed sentence for the kind. */
+    sentence?: string;
+    /** At most 2 KB: the engine's own text of a failed start the publishing
+        side started, or the server's own refusal of a scheduled run. Absent
+        on a crash and an error exit. */
+    text?: string;
+    /** On a failed start, in place of `text`, when a caller outside the
+        publishing team started the engine. Absent on every other kind. */
+    startedBy?: string;
+    /** The audience the run resolved through. */
+    audience?: string;
+    /** The schedule's source, on a schedule refusal. */
+    source?: string;
+    /** How many more failures of the same version and kind were held back
+        since the last row (a crash loop writes one row, not one per end). */
+    repeated?: number;
+}
+/** One failure row of a deployment's history (action `engine_failed`) with its record. */
+export interface DeployFailure {
+    /**
+     * Stable append-order key: newest first, never ties. Use as the row
+     * identity when rendering.
+     */
+    seq?: number;
+    /** Unix timestamp (seconds). */
+    at?: number;
+    action?: "engine_failed";
+    teamId?: string;
+    /** The version that failed. */
+    version?: number;
+    /** The engine itself: a failure row has no human actor. */
+    actor?: DeployActor;
+    data?: DeployFailureData;
 }
 /** Body of `deploy.add()` — the generic rail door. */
 export interface PublishResult {
@@ -6591,6 +6631,36 @@ declare class DeployApi {
     history(projectId: string, params?: DeployListParams & {
         teamId?: string;
     }): Promise<DeployListEnvelope<DeployHistoryEntry>>;
+    /**
+     * A deployment's failure record, newest first, as the standard list
+     * envelope: why its shared engine failed to start, stopped unexpectedly
+     * or exited with an error, or why its schedule was refused.
+     *
+     * Each row is a history row (action `engine_failed`) with its record in
+     * `data`: `kind`, `sentence`, `text` (the engine's own text of a failed
+     * start the publishing side started, or the server's own refusal of a
+     * scheduled run) or `startedBy` (in its place, on a failed start a caller
+     * outside the publishing team started), `audience`, `source` and
+     * `repeated`. A crash or an error exit carries neither `text` nor
+     * `startedBy`. `history` shows the same rows without `data`.
+     *
+     * A version's rows are readable by an org admin. Any other caller needs
+     * `task.monitor` on at least one team, and then reads a version it
+     * published itself, or every version of a deployment that someone else
+     * pointed (a deploy or a rollback) at a team it monitors; a pointer the
+     * caller set does not count. With `version`, a caller who may not read it is answered
+     * as for a version that does not exist; without it, the rows are those
+     * of every version the caller may read.
+     *
+     * @param projectId - The project whose failures to read.
+     * @param params - Optional version + list-API params (`filters.at__gte`
+     *   / `at__lte` take epoch seconds).
+     * @param params.version - Restrict to one registry version.
+     * @returns `{rows, total, page, pageSize}` of {@link DeployFailure} rows.
+     */
+    failures(projectId: string, params?: DeployListParams & {
+        version?: number;
+    }): Promise<DeployListEnvelope<DeployFailure>>;
     /**
      * Disables one team's deployment — the kill switch: NOTHING runs
      * (schedules stop firing and manual runs are refused) until it is

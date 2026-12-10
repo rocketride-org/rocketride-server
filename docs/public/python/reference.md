@@ -147,6 +147,7 @@ See [Deployments](/clients/python/deploy) for the model.
 | `deploy.get` | `async def get(self, project_id, team_id) -> Deployment` | `Deployment` |
 | `deploy.versions` | `async def versions(self, project_id, *, page=None, ...) -> DeployVersionsResult` | `DeployVersionsResult` |
 | `deploy.history` | `async def history(self, project_id, *, team_id=None, page=None, ...) -> DeployHistoryResult` | `DeployHistoryResult` |
+| `deploy.failures` | `async def failures(self, project_id, version=None, *, page=None, ...) -> DeployFailuresResult` | `DeployFailuresResult` |
 | `deploy.disable` | `async def disable(self, project_id, team_id) -> Deployment` | `Deployment` |
 | `deploy.enable` | `async def enable(self, project_id, team_id) -> Deployment` | `Deployment` |
 | `deploy.remove` | `async def remove(self, project_id, team_id) -> Deployment` | `Deployment` |
@@ -335,7 +336,7 @@ From `rocketride.schema`. Parses chat response content — see
 - **QuestionHistory**: `{ 'role': str, 'content': str }`.
 - **QuestionExample**: `{ 'given': str, 'result': str }`.
 - **QuestionType** / **QuestionText**: question kind enum and text wrapper from `rocketride.schema`.
-- **Deploy types**: `DeployArtifact`, `Deployment`, `DeploymentSchedule`, `DeployActor`, `DeployHistoryEntry`, `PublishResult`, `DeployListResult`, `DeployVersionsResult`, `DeployHistoryResult`, `SchedulePreview`, `AppVerifyReport`, `AppVerifyCheck` (from `rocketride.types`).
+- **Deploy types**: `DeployArtifact`, `Deployment`, `DeploymentSchedule`, `DeployActor`, `DeployHistoryEntry`, `DeployFailure`, `DeployFailureData`, `PublishResult`, `DeployListResult`, `DeployVersionsResult`, `DeployHistoryResult`, `DeployFailuresResult`, `SchedulePreview`, `AppVerifyReport`, `AppVerifyCheck` (from `rocketride.types`).
 - **Credential types**: `ConnectionsContext`, `ConnectionsTeam`, `CredentialTypeInfo`, `AgentConnections`, `AgentNode`, `NodeChoices`, `NodeChoiceChange`, `ConnectionLevel`, `CredentialSummary`, `CredentialRecord`, `CredentialScope`, `CredentialStatus`, `CredentialTestResult`, `CredentialTargetResult` (from `rocketride.types`); see [Connections](/clients/python/credentials).
 
 ### Additional client surface

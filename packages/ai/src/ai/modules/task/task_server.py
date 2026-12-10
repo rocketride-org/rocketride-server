@@ -193,6 +193,7 @@ from .task_engine import (
     provider_source_kind,
     hosted_pipeline_args_refusal,
     hosted_refusal,
+    pipeline_args_macro_refusal,
 )
 from .node_credentials import _speaks_for_control
 from .launcher import Launcher, create_launcher
@@ -261,6 +262,25 @@ CONST_RESTART_OTHERS_MOVED = (
 #: The restart request fields a restart by another person ignores, the run keeping its own: its
 #: environment values, its engine's threads and arguments, its trace level and its ttl
 CONST_RESTART_KEPT_FIELDS = ('env', 'threads', 'args', 'pipelineTraceLevel', 'ttl')
+
+
+def _dropped_env(env: Any, *, applied: bool) -> List[str]:
+    """
+    The names of a restart request's ``env`` that the restart did not apply, sorted: names, never values.
+
+    A restart applies the request's ``ROCKETRIDE_*`` values only to a ``@spec`` control restarted by its own
+    person; everywhere else (a team or org deployment's run, another person's restart, which keeps the run's own
+    values) it applies none. A name outside ``ROCKETRIDE_*`` is never applied.
+
+    Args:
+        env: The request's ``env``: a mapping, or None when it sent none.
+        applied: Whether this restart applies the request's ``ROCKETRIDE_*`` values.
+
+    Returns:
+        The names not applied, as sent, sorted; empty when it applied every one or the request sent none.
+    """
+    names = [str(name) for name in (env or {})]
+    return sorted(name for name in names if not (applied and name.startswith('ROCKETRIDE_')))
 
 
 def _canonical_pipeline(pipeline: Mapping[str, Any]) -> str:
@@ -5654,14 +5674,18 @@ class TaskServer(DAPBase):
         if refusal:
             raise ValueError(refusal)
 
-        # Step 7a: on a hosted engine, the pipeline's own arguments by the policy its launch applies
-        # (hosted_pipeline_args_refusal, which TaskEngine.start_task asks again): refused here, before a
-        # restart or a submit puts the spec on the control and lets go of the engine it runs on, never first
-        # by the start of the engine the next request would launch
+        # Step 7a: the pipeline's own arguments by the policy its launch applies (TaskEngine.start_task asks
+        # again): on a hosted engine the whole of it (hosted_pipeline_args_refusal), on every other the
+        # $ENV[...] part (pipeline_args_macro_refusal). Refused here, before a restart or a submit puts the spec
+        # on the control and lets go of the engine it runs on, never first by the start of the engine the next
+        # request would launch
+        pipeline_args = list(launch_args.get('args') or [])
         if _is_saas_engine():
-            refusal = hosted_pipeline_args_refusal(list(launch_args.get('args') or []))
-            if refusal:
-                raise ValueError(refusal)
+            refusal = hosted_pipeline_args_refusal(pipeline_args)
+        else:
+            refusal = pipeline_args_macro_refusal(pipeline_args)
+        if refusal:
+            raise ValueError(refusal)
 
         # Step 8: the engine it runs on. A bare key is a SHARED engine (plan
         # 7.2): nobody's, started with no user environment, every value
@@ -6830,7 +6854,9 @@ class TaskServer(DAPBase):
             the one its next request starts or joins); ``converged`` is
             ``'none'``: a restart starts no engine. A restart by another
             person adds ``ignored``: the names of the request fields the run
-            kept its own of (``CONST_RESTART_KEPT_FIELDS``).
+            kept its own of (``CONST_RESTART_KEPT_FIELDS``). A restart that
+            applied not every name of the request's ``env`` adds
+            ``droppedEnv``: those names, sorted, never a value (``_dropped_env``).
 
         Raises:
             ValueError: A missing control id or pipeline, or a source or
@@ -6949,6 +6975,7 @@ class TaskServer(DAPBase):
                 overrides = dict(kept_env)
                 kept_roots = control.roots
                 ignored = [name for name in CONST_RESTART_KEPT_FIELDS if name in args]
+            dropped_env = _dropped_env(args.get('env'), applied=control.rung == 'spec' and ignored is None)
 
             # Step 3: everything a start resolves for it, the new engine key
             # and global key included. The declared roots resolve through the
@@ -7075,6 +7102,11 @@ class TaskServer(DAPBase):
                     self.debug_message(
                         f'Task "{control.id}" restarted by another person; the run kept its own {", ".join(ignored)}'
                     )
+
+            # The request's env names the restart did not apply, by name only (no value is quoted)
+            if dropped_env:
+                result['droppedEnv'] = dropped_env
+                self.debug_message(f'Task "{control.id}" restarted without the env values of {", ".join(dropped_env)}')
             return result
 
         except Exception as e:

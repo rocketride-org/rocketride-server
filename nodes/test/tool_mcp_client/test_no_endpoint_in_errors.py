@@ -269,6 +269,122 @@ def test_one_line_longer_than_the_window_is_not_quoted():
     assert message.split('stderr: ', 1)[1] == stdio._STDERR_ONE_LONG_LINE
 
 
+def test_a_server_that_stops_for_a_missing_variable_is_told_where_the_variable_goes():
+    """The RocketRide MCP server needs its URI and key, which no engine passes: the error names the node's setting."""
+    message = _exited_with('ValueError: Missing required environment variable: ROCKETRIDE_URI\n')
+    hint, quoted = message.split('stderr: ', 1)
+
+    assert "this node's Environment variables" in hint and 'ROCKETRIDE_URI' in hint
+    assert 'Missing required environment variable: ROCKETRIDE_URI' in quoted
+
+
+def test_the_error_the_node_shows_keeps_the_end_of_stderr_beside_the_hint():
+    """The node shows an error at most 300 characters long: the hint is in it and stderr's end, where the cause is."""
+    from ai.common.egress_chat import sanitize_provider_message
+
+    stdio = _module('mcp_stdio_client')
+    stderr = 'loading plugin\n' * 40 + 'ValueError: Missing required environment variable: ROCKETRIDE_URI\n'
+    message = _exited_with(stderr)
+    shown = sanitize_provider_message(message)
+
+    assert len(message) <= stdio.STDERR_LIMIT
+    assert "this node's Environment variables" in shown
+    assert shown.rstrip().endswith('Missing required environment variable: ROCKETRIDE_URI')
+
+
+def _node_process():
+    """The node's process API as far as the stdio client uses it on a failed send: ``thread`` starts a daemon thread."""
+    import threading
+
+    def thread(fn, *args, name=None, daemon=True, **kwargs):
+        started = threading.Thread(target=fn, args=args, kwargs=kwargs, name=name, daemon=daemon)
+        started.start()
+        return started
+
+    return SimpleNamespace(thread=thread)
+
+
+class _ClosedStdin:
+    """A server's stdin after the server stopped: every write fails as a closed pipe does."""
+
+    def write(self, text):
+        """Fail as a closed pipe does."""
+        raise BrokenPipeError(32, 'Broken pipe')
+
+    def flush(self):
+        """Fail as a closed pipe does."""
+        raise BrokenPipeError(32, 'Broken pipe')
+
+
+def test_a_server_that_stops_before_the_first_request_is_told_where_the_variable_goes():
+    """A server that exits before initialize is written gets the same error: the setting named, stderr's end quoted."""
+    stdio = _module('mcp_stdio_client')
+    client = stdio.McpStdioClient(process=_node_process(), command='server', args=[])
+    stderr = 'ValueError: Missing required environment variable: ROCKETRIDE_URI\n'
+    client._proc = SimpleNamespace(stdin=_ClosedStdin(), stdout=io.StringIO(''), stderr=io.StringIO(stderr))
+    with pytest.raises(RuntimeError) as raised:
+        client._request('initialize', {})
+    message = str(raised.value)
+
+    assert message.startswith('MCP server exited before a message could be sent (id=')
+    assert "this node's Environment variables" in message and 'ROCKETRIDE_URI' in message
+    assert message.rstrip().endswith('Missing required environment variable: ROCKETRIDE_URI')
+    assert len(message) <= stdio.STDERR_LIMIT
+
+
+class _HeldStderr:
+    """A server's stderr that one line has reached and that stays open: any read past that line waits."""
+
+    def __init__(self, line):
+        """``line`` is there at once; after it, nothing arrives until :meth:`release` (or 5 s)."""
+        import threading
+
+        self._line = line
+        self._released = threading.Event()
+
+    def release(self):
+        """End the stream, as stopping the process does."""
+        self._released.set()
+
+    def readline(self, size=-1):
+        """The waiting line once, then a wait for the stream's end."""
+        if self._line:
+            line, self._line = self._line, ''
+            return line
+        self._released.wait(5)
+        return ''
+
+    def read(self, size=-1):
+        """A sized read waits for that many characters or the end: here, the end."""
+        self._released.wait(5)
+        line, self._line = self._line, ''
+        return line
+
+
+def test_a_failed_send_reports_within_its_bound_while_the_server_holds_stderr_open(monkeypatch):
+    """A server that closed stdin but holds stderr open: the error comes back within the bound, its last line quoted."""
+    import time
+
+    stdio = _module('mcp_stdio_client')
+    # raising=False: a client without the bound (the code before it) is measured as it is, not refused here
+    monkeypatch.setattr(stdio, '_SEND_FAILURE_STDERR_WAIT_S', 0.3, raising=False)
+    client = stdio.McpStdioClient(process=_node_process(), command='server', args=[])
+    stderr = _HeldStderr('ValueError: Missing required environment variable: ROCKETRIDE_URI\n')
+    client._proc = SimpleNamespace(stdin=_ClosedStdin(), stdout=io.StringIO(''), stderr=stderr)
+    started = time.monotonic()
+    try:
+        with pytest.raises(RuntimeError) as raised:
+            client._request('initialize', {})
+        took = time.monotonic() - started
+    finally:
+        stderr.release()
+
+    assert took < 2.0
+    message = str(raised.value)
+    assert "this node's Environment variables" in message
+    assert message.rstrip().endswith('Missing required environment variable: ROCKETRIDE_URI')
+
+
 # ---------------------------------------------------------------------------
 # A library's error text, which can name the endpoint, reaches the log sanitized
 # ---------------------------------------------------------------------------

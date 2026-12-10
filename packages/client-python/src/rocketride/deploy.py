@@ -28,7 +28,7 @@ Teams-as-environments deployments over two DAP commands (dispatched by
 
   - ``rrext_deploy`` — the GENERIC, kind-agnostic rail door: ``add`` deploys
     any kind (pipe|app|node) as an IMMUTABLE, sha256-locked registry version;
-    ``versions``/``artifact``/``history`` read the rail.
+    ``versions``/``artifact``/``history``/``failures`` read the rail.
   - ``rrext_deploy_pipe`` — PIPE-specific control: ``deploy`` points a TEAM at
     a published version. Teams ARE the environments (Staging, Production, ...):
     promotion and rollback are this same pointer move aimed at a different
@@ -36,7 +36,7 @@ Teams-as-environments deployments over two DAP commands (dispatched by
     Plus its lifecycle, scheduling (``set_schedule``/pause/resume), and
     run-now dispatch (``run``).
   - Every deploy and pointer change lands in an immutable audit history.
-  - ``list``/``versions``/``history`` return the standard list envelope
+  - ``list``/``versions``/``history``/``failures`` return the standard list envelope
     ({rows, total, page, pageSize}) with page/search/filter/sort arguments.
 
 Usage:
@@ -57,6 +57,7 @@ from .types.deploy import (
     AppVerifyReport,
     DeployDeleteResult,
     Deployment,
+    DeployFailuresResult,
     DeployHistoryResult,
     DeployListResult,
     DeployVersionsResult,
@@ -630,6 +631,58 @@ class DeployApi:
         kwargs: dict = {'subcommand': 'history', 'projectId': project_id}
         if team_id is not None:
             kwargs['teamId'] = team_id
+        return await self._client.call('rrext_deploy', **_list_args(kwargs, page, page_size, search, filters, sort))
+
+    async def failures(
+        self,
+        project_id: str,
+        version: int | None = None,
+        *,
+        page: int | None = None,
+        page_size: int | None = None,
+        search: str | None = None,
+        filters: dict[str, Any] | None = None,
+        sort: list[dict[str, str]] | None = None,
+    ) -> DeployFailuresResult:
+        """
+        A deployment's failure record, newest first, as the standard list
+        envelope: why its shared engine failed to start, stopped
+        unexpectedly or exited with an error, or why its schedule was
+        refused.
+
+        Each row is a history row (action ``engine_failed``) with its record
+        in ``data``: ``kind``, ``sentence``, ``text`` (the engine's own text
+        of a failed start the publishing side started, or the server's own
+        refusal of a scheduled run) or ``startedBy`` (in its place, on a
+        failed start a caller outside the publishing team started),
+        ``audience``, ``source`` and ``repeated``. A crash or an error exit
+        carries neither ``text`` nor ``startedBy``. ``history`` shows the same
+        rows without ``data``.
+
+        A version's rows are readable by an org admin. Any other caller
+        needs ``task.monitor`` on at least one team, and then reads a
+        version it published itself, or every version of a deployment that
+        someone else pointed (a deploy or a rollback) at a team it monitors;
+        a pointer the caller set does not count. With ``version``, a caller who may not
+        read it is answered as for a version that does not exist; without
+        it, the rows are those of every version the caller may read.
+
+        Args:
+            project_id: The project whose failures to read.
+            version: Restrict to one registry version.
+            page: 1-based page number.
+            page_size: Rows per page (server-clamped).
+            search: Free-text search.
+            filters: Column filters; ``at__gte``/``at__lte`` take epoch
+                seconds.
+            sort: ``[{'field': ..., 'dir': 'asc'|'desc'}]`` sorters.
+
+        Returns:
+            ``{'rows', 'total', 'page', 'pageSize'}``.
+        """
+        kwargs: dict = {'subcommand': 'failures', 'projectId': project_id}
+        if version is not None:
+            kwargs['version'] = version
         return await self._client.call('rrext_deploy', **_list_args(kwargs, page, page_size, search, filters, sort))
 
     # =========================================================================

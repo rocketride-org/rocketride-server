@@ -66,7 +66,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from rocketlib import DoorMemoryError, DoorQueryError, warning
 
-from ai.common.door_scope_words import scope_problem
+from ai.common.door_scope_words import door_scope_word, scope_problem
 from ai.common.graph import GraphGlobalBase, max_execute_rows
 
 #: The graph the provisioner creates in every RocketRide database.
@@ -213,7 +213,8 @@ class IGlobal(GraphGlobalBase):
         problem = scope_problem(self.config['scope'])
         if problem is not None:
             raise ValueError(problem)
-        self.scope = str(self.config['scope'] or '')
+        # An empty scope is read as @org (door_scope_word), as the setting says: never the caller's own database
+        self.scope = door_scope_word(self.config['scope'])
 
         # Fail safe: only an explicit true turns raw Cypher on; an absent or None value
         # (a config the schema's default did not fill) keeps it off
