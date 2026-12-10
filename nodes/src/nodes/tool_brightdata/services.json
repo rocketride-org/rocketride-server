@@ -1,0 +1,183 @@
+{
+	//
+	// Required:
+	//		The displayable name of this node
+	//
+	"title": "Bright Data",
+	//
+	// Required:
+	//		The protocol is the endpoint protocol
+	//
+	"protocol": "tool_brightdata://",
+	//
+	// Required:
+	//		Class type of the node - what it does
+	//
+	"classType": ["tool"],
+	//
+	// Required:
+	//		Capabilities are flags that change the behavior of the underlying engine.
+	//		"experimental" marks this node as not yet production-ready: search has
+	//		passed a live run, but page fetch has not, because Web Unlocker needs a
+	//		verified business or school email and a payment method.
+	//
+	"capabilities": ["invoke", "experimental"],
+	//
+	// Optional:
+	//		Register is either filter, endpoint or ignored if not specified.
+	//
+	"register": "filter",
+	//
+	// Optional:
+	//		The node is the actual physical node to instantiate.
+	//
+	"node": "python",
+	//
+	// Optional:
+	//		The path is the executable/script code.
+	//
+	"path": "nodes.tool_brightdata",
+	//
+	// Required:
+	//		The prefix map when converting URLs <=> paths.
+	//
+	"prefix": "brightdata",
+	//
+	// Optional:
+	//		The icon to display in the UI for this node.
+	//
+	"icon": "brightdata.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_brightdata",
+	//
+	// Optional:
+	//		Description of this node shown in the pipeline builder.
+	//
+	"description": [
+		"Gives an agent Bright Data search results and unblocked page fetches as tools.",
+		"Search Google or Bing and get parsed results, or fetch a page that blocks plain requests as markdown or HTML, through one Bright Data API key and two zones."
+	],
+	"tile": [],
+	"lanes": {},
+	//
+	// Optional:
+	//		Profile section - configuration options used by the driver itself.
+	//		The default profile is applied when the node is first added to a pipeline.
+	//
+	"preconfig": {
+		"default": "default",
+		"profiles": {
+			"default": {
+				"title": "Bright Data",
+				"apikey": "",
+				"unlockerZone": "",
+				"serpZone": "",
+				"defaultCountry": "",
+				"maxResults": 10,
+				"maxContentBytes": 200000,
+				"allowedDomains": "",
+				"allowRender": false
+			}
+		}
+	},
+	//
+	// Optional:
+	//		Local field definitions. These define the config fields exposed in the UI.
+	//		"secure: true" fields are encrypted at rest and masked in the UI.
+	//
+	"fields": {
+		"tool_brightdata.apikey": {
+			"type": "string",
+			"title": "API Key",
+			"description": "Bright Data API key (from the Bright Data control panel)",
+			"default": "",
+			"secure": true,
+			"ui": {
+				"ui:widget": "ApiKeyWidget"
+			}
+		},
+		"tool_brightdata.unlockerZone": {
+			"type": "string",
+			"title": "Web Unlocker Zone",
+			"description": "Name of a Web Unlocker API zone. Required for brightdata_fetch.",
+			"default": ""
+		},
+		"tool_brightdata.serpZone": {
+			"type": "string",
+			"title": "SERP Zone",
+			"description": "Name of a SERP API zone. Required for brightdata_search.",
+			"default": ""
+		},
+		"tool_brightdata.defaultCountry": {
+			"type": "string",
+			"title": "Default Country",
+			"description": "Two-letter country code requests come from when the agent gives none, e.g. us. Leave empty for Bright Data's default.",
+			"default": ""
+		},
+		"tool_brightdata.maxResults": {
+			"type": "integer",
+			"title": "Max Results",
+			"description": "Number of search results returned when the agent gives none (1-20)",
+			"default": 10,
+			"minimum": 1,
+			"maximum": 20
+		},
+		"tool_brightdata.maxContentBytes": {
+			"type": "integer",
+			"title": "Max Content Bytes",
+			"description": "Largest page, in UTF-8 bytes, that brightdata_fetch returns; longer pages are cut and flagged truncated",
+			"default": 200000,
+			"minimum": 1
+		},
+		"tool_brightdata.allowedDomains": {
+			"type": "string",
+			"title": "Allowed Domains",
+			"description": "Comma-separated domains brightdata_fetch may fetch, subdomains included, e.g. example.com, docs.example.org. Empty allows any domain.",
+			"default": ""
+		},
+		"tool_brightdata.allowRender": {
+			"type": "boolean",
+			"title": "Allow JavaScript Rendering",
+			"description": "Let the agent ask for a page to be rendered with JavaScript before it is returned",
+			"default": false
+		}
+	},
+	//
+	//	Test configuration for automated node testing.
+	//	Runs keyless under ROCKETRIDE_MOCK: the test framework injects a placeholder
+	//	apikey (see _LLM_MOCK_CREDENTIALS in nodes/test/framework/pipeline.py), so
+	//	beginGlobal() succeeds and the dynamic test builds/starts the node without a
+	//	real key. The tools are invoked through an agent's control channel, so this
+	//	case just smoke-tests that the node builds.
+	//
+	"test": {
+		"profiles": ["default"],
+		"outputs": [],
+		"cases": [
+			{
+				"name": "Bright Data smoke test (placeholder key)",
+				"text": "test query"
+			}
+		]
+	},
+	//
+	// Required:
+	//		Defines the fields (shape) shown in the pipeline builder side panel.
+	//
+	"shape": [
+		{
+			"section": "Pipe",
+			"title": "Bright Data",
+			"properties": [
+				"type",
+				"tool_brightdata.apikey",
+				"tool_brightdata.unlockerZone",
+				"tool_brightdata.serpZone",
+				"tool_brightdata.defaultCountry",
+				"tool_brightdata.maxResults",
+				"tool_brightdata.maxContentBytes",
+				"tool_brightdata.allowedDomains",
+				"tool_brightdata.allowRender"
+			]
+		}
+	]
+}

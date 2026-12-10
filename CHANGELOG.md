@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased] — since 2026-11-04
 
 ### Added
+- **nodes**: add experimental `tool_brightdata`, a Bright Data agent-tool node. `brightdata_search` returns parsed Google or Bing results through a SERP zone, and `brightdata_fetch` returns a page that blocks plain fetches, as markdown or HTML, through a Web Unlocker zone. A domain allow-list, a content cap that is reported as `truncated`, and a switch for JavaScript rendering guard each fetch; a request that returned a page is never retried, because each one costs a credit (#2806).
 - **nodes**: add experimental `tool_redis` with seven namespaced Redis/Valkey utilities, read-only defaults, bounded results and hosted TLS/public-host guards (#3049).
 - **builder**: `--cmake-config=Sanitize` (Linux only) builds the engine, its C++ test programs and the C++ nodes with ASan and UBSan in one build (#3338)
 - **ci**: an opt-in sanitizer job: a pull request that changes C++ code and has the `ci:sanitize` label, or a manual run, builds with `--cmake-config=Sanitize`, runs `server:test` and `nodes:test`, and shows the sanitizer reports grouped in the job summary. It is not part of `CI OK` (#3338)

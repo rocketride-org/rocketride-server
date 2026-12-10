@@ -137,6 +137,7 @@ _LLM_MOCK_CREDENTIALS = {
     'tool_daytona': {'apikey': 'mock-daytona-placeholder-for-tests'},
     'tool_exa_search': {'apikey': 'mock-exa-search-placeholder-for-tests'},
     'tool_tavily': {'apikey': 'mock-tavily-placeholder-for-tests'},
+    'tool_brightdata': {'apikey': 'mock-brightdata-placeholder-for-tests'},
     'tool_crustdata': {'apikey': 'mock-crustdata-placeholder-for-tests'},
     'tool_deepl': {'apikey': 'mock-deepl-placeholder-for-tests'},
     'tool_slack': {'token': 'xoxb-mock-placeholder-for-tests'},
