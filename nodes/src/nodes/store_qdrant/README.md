@@ -111,8 +111,6 @@ Move documents to the trash and back by object ID. Both take a required `object_
 
 Name the collection and, if needed, the retrieval score. Both are per-call parameters: a pipeline's `parameters` map may name the collection (`"collection": "<node id>.collection"`), and a call may then choose another, as long as the node's connection (see Authentication) lists it. The collection is not a tool argument, so an agent cannot pick one.
 
-A pipeline saved before connections existed (with `host`, `port` and `apikey` in the node) still loads: those three values are dropped, and the node asks for a connection instead.
-
 ### Tool Server Name
 
 The name defaults to `qdrant` and labels this store in tool-response messages.
@@ -129,7 +127,7 @@ The node's configuration names no server and no key. It declares that it needs a
 | `url`           | Where the cluster runs, with the port it answers REST on: `https://<cluster-id>.<region>.<provider>.cloud.qdrant.io` (Qdrant Cloud answers on 443 or 6333) or `http://localhost:6333`. A URL without a port goes to 6333, Qdrant's own port, over http or https alike; a server that answers on 443 only takes the port written, `https://qdrant.example.com:443`. A written port is kept as it is |
 | `apikey`        | The cluster's API key, if it takes one (secret). Leave it empty for a Qdrant with no authentication |
 | `scopes`        | The collections the connection may reach. With none listed it reaches none.                  |
-| `caCertificate` | Optional: the PEM certificate of the CA behind your Qdrant's own certificate (a private CA, or a self-signed server), trusted beside the usual roots |
+| `caCertificate` | Optional: the PEM certificate of the CA behind your Qdrant's own certificate (a private CA, or a self-signed server). With it, the connection trusts this CA and the server's outbound CA only, not the public roots |
 
 Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection lists no collection at all, does not start: the refusal names the node and what is missing. The node sends the collection a call names to Qdrant with the connection's key, so the key's own permissions decide which collections it reaches: give the node a key limited to the collections the connection lists.
 

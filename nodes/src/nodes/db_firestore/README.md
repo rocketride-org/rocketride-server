@@ -86,25 +86,13 @@ right, check that the server host's clock is synchronised.
 
 **Application Default Credentials are no longer supported**: the engine host's
 own Google identity is not a connection, and a node no longer holds
-credentials. A pipe that stored Application Default Credentials as its
-Authentication Type is refused when it is converted, saying to create a
-Firestore connection with a service account key instead. Application Default
-Credentials were also the Authentication Type's default, and a default was
-never written to the pipe. A pipe that ran on them that way and still shows it
-was saved before the change (an old profile, or a key file stored with no
-Authentication Type, which the old node ignored for them) is refused the same
-way. One that holds only the fields a pipe saved after the change holds
-(Project ID, Database ID, Collection) cannot be told apart from it, so it
-converts with no message. Its run is then refused by the server before the
-engine starts, for having no connection chosen for the node, naming the node:
-choose a Firestore connection for it. Once one is chosen, the node's own start
-fetches the connection and settles the project before it opens a client: an
-empty Project ID takes the project the key names, and with neither the start
-fails with "Firestore: no Google Cloud project: set the node's Project ID". A
-pipe saved with a service account key in the node's settings and the service
-account Authentication Type converts with a notice saying to make the connection from that key file (and,
-when its Project ID is empty, to set it to the key file's `project_id`); the
-key is dropped from the node.
+credentials: create a Firestore connection with a service account key instead.
+A run with no connection chosen for the node is refused by the server before
+the engine starts, naming the node: choose a Firestore connection for it. Once
+one is chosen, the node's own start fetches the connection and settles the
+project before it opens a client: an empty Project ID takes the project the key
+names, and with neither the start fails with "Firestore: no Google Cloud
+project: set the node's Project ID".
 
 **The Firestore emulator is not reachable through a connection yet.** A
 `firestore` connection reaches `firestore.googleapis.com` only, and

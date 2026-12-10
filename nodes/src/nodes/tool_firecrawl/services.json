@@ -33,15 +33,5 @@
 		"label": "Firecrawl",
 		"description": "The Firecrawl API, with an API key.",
 		"properties": ["firecrawl.apikey"]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Firecrawl"
-			}
-		},
-		"dropped": ["apikey"]
 	}
 }

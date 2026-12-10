@@ -147,28 +147,5 @@
 		"label": "LlamaParse",
 		"description": "The LlamaParse API (LlamaCloud), with an API key.",
 		"properties": ["llamaparse.apikey", "llamaparse.region", "llamaparse.customEndpoint"]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": ["api_key", "use_system_prompt_append"],
-		"renamed": {
-			"use_advanced_config": {
-				"to": "configMode",
-				"values": {
-					"true": "advanced",
-					"false": "simple"
-				}
-			},
-			"parse_mode": {
-				"to": "parse_mode",
-				"values": {
-					"cost_effective (LLM)": "cost_effective"
-				}
-			}
-		}
 	}
 }
