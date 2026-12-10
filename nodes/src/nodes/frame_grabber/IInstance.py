@@ -40,6 +40,7 @@ from ai.common.avi.descriptor import (
     descriptor_from_payload,
     attach_source,
     attach_name,
+    current_object_path,
     derived_name,
     image_begin_payload,
     image_dims,
@@ -280,7 +281,16 @@ class IInstance(IInstanceBase):
         """
         # One-to-many: per-frame name '<stem>.frame<N>.png'. image_begin_payload projects the
         # source video under `source` (nesting any existing chain) and omits absent dims.
-        name = derived_name(self._source_descriptor, index=frame_ordinal, marker='frame', ext='png')
+        # The stem comes from the video's own name when it has one, else from the object
+        # this node is reading - which is where the engine used to read it for the
+        # descriptor's `parent`, and the only place it is true now
+        name = derived_name(
+            self._source_descriptor,
+            index=frame_ordinal,
+            marker='frame',
+            ext='png',
+            fallback_path=current_object_path(self),
+        )
         return image_begin_payload(self._source_descriptor, size=image_size, width=width, height=height, name=name)
 
     def _frame_callback(self, image: bytes, frame_number: int, time_stamp: float):

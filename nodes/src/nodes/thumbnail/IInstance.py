@@ -30,6 +30,7 @@ from ai.common.avi.descriptor import (
     attach_source,
     image_source_layer,
     forward_enriched_image,
+    current_object_path,
     inherited_or_derived_name,
 )
 from .IGlobal import IGlobal
@@ -162,7 +163,9 @@ class IInstance(IInstanceBase):
         Returns:
             str: The name, or None when no source name is available.
         """
-        return inherited_or_derived_name(self._source_descriptor, ext='png')
+        # an un-named source is named after the object this node is reading, which is
+        # where the engine's descriptor used to carry it
+        return inherited_or_derived_name(self._source_descriptor, ext='png', fallback_path=current_object_path(self))
 
     def writeDocuments(self, documents: list[Doc]):
         """
