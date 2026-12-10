@@ -2864,7 +2864,8 @@ async def test_an_open_waiting_for_a_slot_holds_back_its_controls_release_mark(m
     caller = {'controlId': _MARKED, 'userId': 'u1'}
     opening = asyncio.ensure_future(
         conn._open(
-            {'command': 'rrext_process', 'seq': 3, 'arguments': {}}, {'object': {'name': 'x'}, '_caller': caller}
+            {'command': 'rrext_process', 'seq': 3, 'arguments': {}},
+            {'object': {'name': 'x'}, 'mimeType': 'application/octet-stream', '_caller': caller},
         )
     )
     await _until_waiting(opening)
@@ -2983,8 +2984,10 @@ def test_a_closed_pipe_counts_back_after_its_put_back_and_its_hold(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('get_fails', [False, True])
-async def test_a_borrowed_pipe_is_counted_for_its_control_until_it_is_back(fresh_metrics, monkeypatch, get_fails):
-    """A standalone tool call's pipe counts for its caller's control from before getPipe to after putPipe."""
+async def test_a_borrowed_pipe_is_counted_for_its_control_until_its_reply_is_sent(
+    fresh_metrics, monkeypatch, get_fails
+):
+    """A standalone tool call counts for its caller's control from its admission until its reply has been sent."""
     events = []
     monkeypatch.setattr(
         data_conn,
@@ -2995,6 +2998,7 @@ async def test_a_borrowed_pipe_is_counted_for_its_control_until_it_is_back(fresh
         ),
     )
     conn, _ = _tool_conn(events, lambda param: setattr(param, 'output', 'done'))
+    conn._transport = SimpleNamespace(send=AsyncMock(side_effect=lambda message: events.append('reply')))
     if get_fails:
         conn._server._target.getPipe.side_effect = RuntimeError('no pipe')
 
@@ -3005,12 +3009,15 @@ async def test_a_borrowed_pipe_is_counted_for_its_control_until_it_is_back(fresh
     if get_fails:
         with pytest.raises(RuntimeError, match='no pipe'):
             await call
-        assert events == [('taking', _MARKED), ('returned', _MARKED)]
-        return
-    await call
-
+    else:
+        await call
+        assert events[-2:] == ['put', ('hold', 21)], 'the pipe is back, the count is not yet'
     assert events[0] == ('taking', _MARKED)
-    assert events[-3:] == ['put', ('hold', 21), ('returned', _MARKED)]
+    assert ('returned', _MARKED) not in events
+
+    # The reply goes, then the count
+    await conn.send({'type': 'response', 'request_seq': 2, 'success': not get_fails})
+    assert events[-2:] == ['reply', ('returned', _MARKED)]
 
 
 def test_a_tool_label_outside_the_trace_set_still_traces_with_its_own_text_in_the_payload():
