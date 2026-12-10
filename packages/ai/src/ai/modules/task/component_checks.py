@@ -194,7 +194,9 @@ def node_rule_problems(components: Any, reached: Optional[Set[str]]) -> List[Dic
         if schema is None or not isinstance(config if config is not None else {}, dict):
             continue
         try:
-            view = resolveConfig(schema, config or {})
+            # The provider, as the structural check passes it: a config still carrying the engine-written root
+            # ``type`` (the component's own provider) resolves instead of being skipped as unresolvable
+            view = resolveConfig(schema, config or {}, provider=provider)
         except ConfigError:
             continue
         for sentence in reserved_problems(view):

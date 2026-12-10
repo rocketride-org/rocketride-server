@@ -241,6 +241,31 @@ def test_node_rules_apply_only_to_the_nodes_the_source_reaches(monkeypatch):
     ]
 
 
+def test_a_node_rule_reads_a_config_that_still_carries_the_engine_written_type(monkeypatch):
+    # Failing first: the rule pass resolved without the provider, so a config carrying the root `type` an older
+    # engine wrote (the component's own provider) did not resolve and its reserved key was never checked
+    from ai.modules.task import component_checks, engine_key
+
+    monkeypatch.setattr(engine_key, 'pipeline_stack', _walk)
+    monkeypatch.setattr(
+        component_checks, 'node_schema', lambda p: _RESULT_SCHEMA if p == 'result' else {'properties': []}
+    )
+    pipeline = _two_branches()
+    pipeline['components'][3]['config'] = {'type': 'result', 'laneName': 'metadata'}
+
+    problems = component_checks.node_rule_problems(
+        pipeline['components'], component_checks.reached_ids(pipeline, ['hook2'])
+    )
+
+    assert problems == [
+        {
+            'id': 'r2',
+            'message': "result: Result key 'metadata' is reserved: the result already holds metadata, status. "
+            'Choose another key.',
+        }
+    ]
+
+
 def test_a_walk_that_cannot_resolve_gives_no_node_rules_and_raises_nothing(monkeypatch):
     from ai.modules.task import component_checks, engine_key
 
