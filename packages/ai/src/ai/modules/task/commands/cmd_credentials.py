@@ -2547,6 +2547,15 @@ class CredentialsCommands(DAPConn):
         except ValueError as error:
             # A new name the store refuses or another connection has, among others
             raise _keyring_refusal(error) from None
+        finally:
+            # Step 5b: a connection being disabled ends the nodes built on it (best effort), whatever the write
+            # did: a write that applied and then failed (a directory flush after the file was replaced) or a
+            # cancelled request never leaves it in use, and a release after a refused write only drops clients,
+            # which build again from the row as it is. Any other change reaches a node at its next build, and a
+            # refresh's auth_required is the server's, not this. The status read before the write is not
+            # consulted: it may be stale (enabled and built on meanwhile)
+            if changes.get('status') == 'disabled':
+                self._credentials_release(row.id, 'disabled')
 
         # Step 6: the receipt, as soon as the change stands (before anything
         # after it can fail): what was changed, by name, and what the
@@ -2574,14 +2583,6 @@ class CredentialsCommands(DAPConn):
             receipt['scopesAdded'], receipt['scopesRemoved'] = list(edit.added), list(edit.removed)
         elif changes.get('scopes') is not None:
             receipt['scopes'] = list(changes['scopes'])
-
-        # Step 7: a connection disabled now ends the nodes built on it (best effort, after the change stands, and
-        # before the receipt is awaited, so a receipt that fails or a cancelled request never leaves it in use); any
-        # other change reaches a node at its next build, and a refresh's auth_required is the server's, not this.
-        # The status read before the write is not consulted: it may be stale (enabled and built on meanwhile), and a
-        # release with nothing built on the row does nothing
-        if changes.get('status') == 'disabled':
-            self._credentials_release(row.id, 'disabled')
         await _audit(caller, 'update', receipt)
 
         body = _listed(updated, reach)
@@ -2647,10 +2648,11 @@ class CredentialsCommands(DAPConn):
             await asyncio.to_thread(backend.delete, row.id, org_id=caller.org_id)
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
-
-        # Step 4: the nodes built on it end (best effort, after the change stands, and before the receipt is
-        # awaited, so a receipt that fails or a cancelled request never leaves it in use)
-        self._credentials_release(row.id, 'deleted')
+        finally:
+            # Step 4: the nodes built on it end (best effort), whatever the write did: a delete that applied and
+            # then failed or a cancelled request never leaves it in use, and a release after a refused delete only
+            # drops clients, which build again from the row as it is
+            self._credentials_release(row.id, 'deleted')
 
         # Step 5: the receipt as soon as the row is gone
         await _audit(caller, 'delete', {'credentialId': row.id, 'type': row.provider, 'scope': row.scope_kind})

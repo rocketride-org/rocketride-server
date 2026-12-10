@@ -5320,6 +5320,32 @@ async def test_a_receipt_that_fails_still_ends_the_nodes_built_on_it(keyring, mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('subcommand', 'change', 'why'),
+    [('update', {'status': 'disabled'}, 'disabled'), ('delete', {}, 'deleted')],
+    ids=['disable', 'delete'],
+)
+async def test_a_write_that_applies_and_then_fails_still_ends_the_nodes_built_on_it(
+    keyring, monkeypatch, subcommand, change, why
+):
+    """A keyring write that applied and then failed (its folder's flush, after the file was replaced) is live."""
+    # Failing first: the release ran only after a write that returned, so this one left the connection in use
+    server = _ReleaseServer(keyring)
+    conn = _egress_conn(server)
+    applied = getattr(keyring, subcommand)
+
+    def applied_then_failed(*args, **kwargs):
+        applied(*args, **kwargs)
+        raise CredentialsFileError('the keyring folder could not be flushed')
+
+    monkeypatch.setattr(keyring, subcommand, applied_then_failed)
+    with pytest.raises(Exception):
+        await _call(conn, subcommand, credentialId='own', **change)
+
+    assert server.released == [('own', why)]
+
+
+@pytest.mark.asyncio
 async def test_a_release_that_fails_never_fails_the_change(keyring, monkeypatch):
     """The row change stands and is answered as before; the failure is logged with the row id, never a value."""
     server = _ReleaseServer(keyring, fail=True)
