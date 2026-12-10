@@ -898,6 +898,35 @@ async def test_a_pipeline_is_read_by_its_spec_owner_or_its_publishers_org_only(p
 
 
 @pytest.mark.asyncio
+async def test_the_caller_of_an_org_run_sees_it_and_never_reads_its_pipeline():
+    """Seeing a run is not reading its source: an @org run's caller, who holds task.data on it, is refused its
+    pipeline and lists the run without it; an org admin reads both.
+    """
+    # Failing first: run_view answered 'own' for the caller, and the pipeline read asked nothing more
+    control = _published_control('org-1')
+    control.owner_kind, control.owner_id, control.owner = 'org', 'org-1', '=org/org-1'
+    control.caller_id, control.teamId = 'user-1', ''
+    server = MagicMock()
+    server._task_control = {'org-run': control}
+    caller = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG), server=server)
+    caller.get_control = MagicMock(return_value=control)
+
+    with pytest.raises(PermissionError, match="'task.monitor' denied"):
+        await TaskCommands.on_rrext_get_pipeline(caller, {'arguments': {'token': CONTROL_ID}})
+    [row] = (await TaskCommands.on_rrext_get_tasks(caller, {}))['body']['tasks']
+    assert row['pipeline'] is None
+
+    admin = _make_conn(
+        account_info=_account_info(user_id='user-9', organization={**_ORG, 'permissions': ['org.admin']}), server=server
+    )
+    admin.get_control = MagicMock(return_value=control)
+    response = await TaskCommands.on_rrext_get_pipeline(admin, {'arguments': {'token': CONTROL_ID}})
+    assert response['body']['pipeline'] is control.pipeline
+    [row] = (await TaskCommands.on_rrext_get_tasks(admin, {}))['body']['tasks']
+    assert row['pipeline'] is control.pipeline
+
+
+@pytest.mark.asyncio
 async def test_the_task_list_withholds_the_source_of_another_orgs_published_pipeline():
     """The row of a run of another org's agent lists the run, with no pipeline; the caller's own rows keep theirs."""
     server = MagicMock()

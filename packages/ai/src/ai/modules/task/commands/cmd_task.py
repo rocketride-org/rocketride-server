@@ -59,7 +59,7 @@ from ai.account.audience import deploy_scope_of
 from ai.account.base import AccountBase
 from ai.account.roots import KIND_ME, KIND_TEAM, format_root
 from ai.modules.task.address import build_address
-from ai.account.models import home_team, run_view
+from ai.account.models import home_team, resolve_run_permissions, run_view
 from ai.constants import CONST_TEARDOWN_WAIT_TIMEOUT
 from ..address import in_endpoint_scope, validate_app_id
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
@@ -555,9 +555,15 @@ class TaskCommands(DAPConn):
         Args:
             control: The control (``TaskControl``) the caller may monitor.
 
+        Seeing a run (``run_view``) is not reading its source: the caller of a
+        team or org run sees its events and status, and reads its pipeline
+        only when they hold ``task.monitor`` on the run itself.
+
         Returns:
-            True for the caller's own spec, or a publication of the caller's own organization.
+            True for the caller's own spec, or a publication of the caller's own organization, on a run they monitor.
         """
+        if 'task.monitor' not in resolve_run_permissions(self._account_info, control):
+            return False
         if control.deployment is None:
             return True
         return control.deployment.org_id == AccountBase._org_id_of(getattr(self, '_account_info', None))
@@ -590,14 +596,19 @@ class TaskCommands(DAPConn):
             # Step 1: locate the control — verifies task.monitor permission.
             control = self.get_control(request, 'task.monitor')
 
-            # Step 2: a published pipeline's source is its publisher's (R176)
+            # Step 2: seeing a run is not reading its source: the caller of a team or org run who holds no
+            # task.monitor on it watches its events and status, never its pipeline
+            if 'task.monitor' not in resolve_run_permissions(self._account_info, control):
+                raise PermissionError(f"Permission 'task.monitor' denied for the pipeline of {control.address!r}")
+
+            # Step 3: a published pipeline's source is its publisher's (R176)
             if not self._reads_source(control):
                 raise PermissionError(
                     f'The pipeline of {control.address!r} is published by another organization: '
                     'only its publisher reads its source'
                 )
 
-            # Step 3: return the spec THIS control submitted, unresolved
+            # Step 4: return the spec THIS control submitted, unresolved
             # (${...} placeholders intact). The engine may hold a spec of
             # another control with the same content key.
             return self.build_response(request, body={'pipeline': control.pipeline})
