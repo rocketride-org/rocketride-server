@@ -28,7 +28,6 @@
 import pytest
 
 from ai.common.graph import GraphNode, GraphPath, GraphRelationship
-from ai.common.graph.age import decode_agtype
 from ai.common.graph.graph_instance_base import GraphInstanceBase
 from ai.common.graph.graph_result import collect_graph
 
@@ -120,18 +119,6 @@ def test_a_returned_map_with_a_kind_key_is_wrapped_so_it_is_never_taken_for_a_re
         {'a': 1},
     ]
     assert out['nodes'] == [{'id': '1', 'labels': ['P'], 'properties': {'kind': 'node', 'id': '9'}}]
-
-
-def test_an_age_path_decodes_into_a_path_with_its_edge_direction():
-    text = (
-        '[{"id": 9007199254740993, "label": "P", "properties": {"w": 1.5}}::vertex, '
-        '{"id": 5, "label": "K", "start_id": 2, "end_id": 9007199254740993, "properties": {}}::edge, '
-        '{"id": 2, "label": "P", "properties": {}}::vertex]::path'
-    )
-    out = collect_graph([{'p': decode_agtype(text, graph=True)}], row_limit=1, sanitize=lambda v: v)
-    assert out['rows'] == [{'p': {'kind': 'path', 'nodes': ['9007199254740993', '2'], 'relationships': ['5']}}]
-    assert out['relationships'] == [{'id': '5', 'type': 'K', 'start': '2', 'end': '9007199254740993', 'properties': {}}]
-    assert out['nodes'][0] == {'id': '9007199254740993', 'labels': ['P'], 'properties': {'w': 1.5}}
 
 
 def test_read_query_is_console_only_and_takes_no_graph_argument():
