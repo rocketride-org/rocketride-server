@@ -93,7 +93,7 @@ describe('resolving a read_query reply', () => {
 		assert.deepEqual(row.r, { kind: 'missing', ref: 'relationship', ids: ['77'] });
 		assert.deepEqual(row.p, { kind: 'missing', ref: 'path', ids: ['98', '76'] });
 		assert.deepEqual([resolved.paths, resolved.missing], [[], { nodes: 2, relationships: 2 }]);
-		assert.deepEqual([cellText(row.n), cellText(row.p)], ['(missing node 99)', '(path with 2 missing elements)']);
+		assert.deepEqual([cellText(row.n), cellText(row.r), cellText(row.p)], ['(missing node 99)', '(missing relationship 77)', '(path with 2 missing elements)']);
 	});
 
 	it('keeps ids past 2^53 verbatim, keeps node and relationship ids apart, and never changes the reply', () => {
