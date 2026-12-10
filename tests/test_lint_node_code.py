@@ -5264,3 +5264,52 @@ async def fetch(url):
         return await session.get(url, **outbound)
 """
     assert outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source})) != []
+
+
+def test_a_name_a_nested_function_binds_is_not_the_methods_local(tmp_path):
+    # Failing first: an uncalled nested function's `BINDINGS = []` marked BINDINGS local to the whole method, so the
+    # method's own BINDINGS.append(self) on the imported shared registry passed unseen
+    node = write_node(
+        tmp_path,
+        {
+            'registry.py': """
+                BINDINGS = []
+            """,
+            'IInstance.py': """
+                from .registry import BINDINGS
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        def never_called():
+                            BINDINGS = []
+                            return BINDINGS
+
+                        BINDINGS.append(self)
+            """,
+        },
+    )
+    assert _instance_shared(node) == ['IInstance.py:11']
+
+
+def test_a_local_the_method_defines_itself_still_shadows_the_module_name(tmp_path):
+    # The exemption stands when the method's own scope binds the name: its BINDINGS is its own list
+    node = write_node(
+        tmp_path,
+        {
+            'registry.py': """
+                BINDINGS = []
+            """,
+            'IInstance.py': """
+                from .registry import BINDINGS
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        BINDINGS = []
+                        BINDINGS.append(self)
+                        return BINDINGS
+            """,
+        },
+    )
+    assert _instance_shared(node) == []
