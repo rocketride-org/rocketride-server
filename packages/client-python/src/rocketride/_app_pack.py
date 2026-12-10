@@ -1056,6 +1056,28 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
 
     ws_abs, app_abs, app_root_rel = _resolve_app_root(workspace_root, app_root)
 
+    # The files the pack would carry FROM THE APP FOLDER, taken once, and only when an asset is
+    # actually declared. The app folder's own root answers it alone: ``include`` entries only ADD
+    # roots, and an asset outside the app folder is refused before this is asked. Taken separately
+    # from the pack dry run below rather than sharing its call, so a broken include entry -- which
+    # makes the whole selection throw -- cannot take the asset checks down with it.
+    packed: Optional[set] = None
+    packed_failed = False
+
+    def pack_zip_path(root_abs: str, abs_path: str) -> str:
+        return os.path.relpath(abs_path, root_abs).replace(os.sep, '/')
+
+    def pack_carries(abs_path: str) -> Optional[bool]:
+        nonlocal packed, packed_failed
+        if packed is None and not packed_failed:
+            try:
+                packed = {zip_path for zip_path, _ in collect_packed_files(ws_abs, [app_root_rel])}
+            except (OSError, ValueError):
+                packed_failed = True
+        if packed_failed or packed is None:
+            return None
+        return pack_zip_path(ws_abs, abs_path) in packed
+
     # step: manifest readable + shaped
     manifest: Optional[dict] = None
     try:
@@ -1101,18 +1123,31 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
         )
 
         # step: a declared asset must be a FILE INSIDE the app folder (app-folder-relative
-        # paths); existence alone passed a path that the pack would leave behind
+        # paths) that the PACK WILL CARRY; existence alone passed a path the pack leaves behind
         for key in ('icon', 'readme'):
             declared = manifest.get(key) if isinstance(manifest.get(key), str) else ''
             if not declared:
                 add(key, True, f'no {key} declared (optional; the store listing benefits from one)')
             else:
                 resolved, refusal = app_asset_file(app_abs, declared)
-                add(
-                    key,
-                    resolved is not None,
-                    f'{key} "{declared}" exists' if resolved is not None else f'{key} "{declared}" {refusal}',
-                )
+                if resolved is None:
+                    add(key, False, f'{key} "{declared}" {refusal}')
+                else:
+                    zip_path = pack_zip_path(ws_abs, resolved)
+                    selected = pack_carries(resolved)
+                    # False is the only answer that refuses. None means the selection could not be
+                    # taken at all, and a check that cannot see the pack's files must not fail an
+                    # app over what it did not see.
+                    add(
+                        key,
+                        selected is not False,
+                        f'{key} "{declared}" exists'
+                        if selected is not False
+                        else (
+                            f'{key} "{declared}" exists but the pack leaves it out, so the app would '
+                            f'deploy without it: nothing the pack carries is named "{zip_path}"'
+                        ),
+                    )
 
     # step: include entries + the layout rule
     includes: list[str] = []

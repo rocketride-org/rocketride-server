@@ -959,3 +959,49 @@ describe('verify tests the name the server will look for', () => {
 		expect(check.ok).toBe(true);
 	});
 });
+
+
+describe('a declared asset is one of the files the pack will carry', () => {
+	// Existence inside the app folder is not the same question as "the pack selects it". The pack
+	// applies the baseline excludes and the workspace's .gitignore files, so a declared icon can
+	// exist, be inside the folder, be spelled exactly as the server reads it -- and still never
+	// reach the zip. Verify passed every one of those and the asset was dropped at publish without
+	// a word, which is the failure the asset checks exist to prevent.
+
+	it.each(['icon', 'readme'] as const)('refuses a %s an ignore rule excludes from the pack', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'icon.png' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+		fs.writeFileSync(path.join(folder, '.gitignore'), 'icon.png\n');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('exists but the pack leaves it out');
+		expect(check.note).toContain('apps/clock/icon.png');
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses a %s under a baseline exclude no negation can re-include', (key) => {
+		// `dist/` is a hard floor in the packer, so this one cannot be rescued by a `!` line: the
+		// asset is unpackable by the pack's own rules rather than by a rule the developer wrote.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'dist/icon.png' });
+		fs.mkdirSync(path.join(folder, 'dist'), { recursive: true });
+		fs.writeFileSync(path.join(folder, 'dist', 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('exists but the pack leaves it out');
+	});
+
+	it.each(['icon', 'readme'] as const)('still passes a %s the pack does carry', (key) => {
+		// The control for the two above: the same app, the same declaration, no ignore rule. The
+		// note is the unchanged one, so the selection test cannot pass by refusing everything.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'icon.png' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(true);
+		expect(check.note).toBe(`${key} "icon.png" exists`);
+	});
+});
