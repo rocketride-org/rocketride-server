@@ -13,20 +13,18 @@ run() {
 }
 
 # The engine is non-dumpable (it needs the dropped capabilities a task has), and
-# depends() accepts the shipped constraints as they are. A hash mismatch means
-# every task recompiles them, against whatever PyPI holds that day, and the
-# cache stops matching what tasks install.
+# the constraints lock it ships covers every requirement file in the image. A
+# line the lock lacks is resolved by every task that installs it, against
+# whatever PyPI holds that day, and the cache stops matching what tasks install.
 echo "Probing the engine in $image..."
 run "$image" ./engine -c "
 import os
-from depends import _find_requirement_files, _find_override_files, _compute_hash
+from depends import check_lock, _shipped_lock_path
 assert os.stat('/proc/self/environ').st_uid == 0, 'engine is dumpable'
 import tempfile
 from ai.constants import CONST_TASK_DATA_PATH
 tempfile.NamedTemporaryFile(dir=CONST_TASK_DATA_PATH).close()
-stored = open('cache/requirements.hash').read().strip()
-now = _compute_hash(_find_requirement_files() + _find_override_files())
-assert stored == now, f'shipped constraints are stale in a container: {stored} != {now}'
+assert check_lock(_shipped_lock_path()) == 0, 'the shipped constraints lock does not cover the image'
 print('image probe ok')
 "
 

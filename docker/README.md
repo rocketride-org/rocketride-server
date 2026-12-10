@@ -127,7 +127,7 @@ builds engine-base and the node image from the local `dist/server`. Elsewhere
 it stages anything; on Windows, `container:build-on-wsl` (below) builds it in a
 WSL checkout. `./builder container:test` builds them and checks the node
 image as a run gets it: with capabilities dropped the engine is non-dumpable,
-the shipped constraints are accepted as they are, every requirement file the
+the shipped constraints lock covers every requirement file, every one the
 cache was warmed from
 installs from it with no network, and a uid other than 1000 in the image's
 group can write what a run writes and install (`docker/test-node-image.sh`).
