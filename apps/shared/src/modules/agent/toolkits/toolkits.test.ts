@@ -2820,9 +2820,9 @@ test("check_app's build wait starts once the rebuild's approval is given, and a 
 	let asks = 0;
 	const confirmBuild = async (): Promise<void> => {
 		asks += 1;
-		if (asks > 1) await new Promise((resolve) => setTimeout(resolve, 120));
+		if (asks > 1) await new Promise((resolve) => setTimeout(resolve, 600));
 	};
-	const toolkit = new AppCheckToolkit(hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(session) }), async () => source, () => undefined, { build: { buildWaitMs: 60, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 }, confirmBuild });
+	const toolkit = new AppCheckToolkit(hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(session) }), async () => source, () => undefined, { build: { buildWaitMs: 300, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 }, confirmBuild });
 	const text = await toolOf(toolkit, 'check_app').execute({ app: 'daybook' });
 	assert.equal(asks, 2);
 	assert.match(text, /^CHECK FAILED: daybook\n/, 'the requested build is the result: not the running build that ended during the approval, and not a timeout');
