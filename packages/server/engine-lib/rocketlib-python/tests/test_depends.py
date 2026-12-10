@@ -1288,6 +1288,93 @@ class TestCheckAndRefreshLock:
         monkeypatch.delenv('EXTRA')
         assert depends._verdict_key(str(node), str(lock)) is None
 
+    def test_a_variable_used_inside_an_included_file_changes_the_verdict_key(self, exe_dir, site, monkeypatch):
+        """
+        The scenario the review actually described, which my first case did not cover.
+
+        My earlier case moved the variable that names the INCLUDE, so another file's bytes
+        entered the key and it changed. This one leaves the include where it is and changes
+        a variable the included FILE's own requirement line names:
+
+            requirements.txt    pyjwt
+                                -r ${EXTRA}.txt
+            extra.txt           demo @ ${WHEEL_URL}
+
+        Nothing on disk changes when WHEEL_URL moves from a 1.0 wheel to a 2.0 wheel, so
+        every file digest is identical - and the key is built from digests. If the key does
+        not change, a process that already recorded "satisfied" keeps that verdict and the
+        old install stays in place, which is what the review said.
+
+        No network: the URL is only ever text here, and nothing installs.
+        """
+        node = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n-r ${EXTRA}.txt\n')
+        _write(exe_dir / 'ai' / 'extra.txt', 'demo @ ${WHEEL_URL}\n')
+        lock = _lock(exe_dir, ['pyjwt'])
+        monkeypatch.setenv('EXTRA', 'extra')
+
+        monkeypatch.setenv('WHEEL_URL', 'file:///wheels/demo-1.0-py3-none-any.whl')
+        first = depends._verdict_key(str(node), str(lock))
+        monkeypatch.setenv('WHEEL_URL', 'file:///wheels/demo-2.0-py3-none-any.whl')
+        second = depends._verdict_key(str(node), str(lock))
+
+        assert first is not None and second is not None
+        assert first != second, 'the verdict key did not notice the wheel the lines name moving'
+
+    def test_a_variable_in_a_plain_requirements_file_changes_the_verdict_key(self, exe_dir, site, monkeypatch):
+        """
+        THE CONTROL that says whose bug this is: no include anywhere.
+
+        One requirements file, no `-r` of any kind, holding `demo @ ${WHEEL_URL}`. If the
+        key is stable here too, then keying on file BYTES rather than on what the lines
+        MEAN is older than the include change and independent of it - the include change
+        only widened which files can reach the cached verdict at all, since a file whose
+        include is named by a variable used to make the key impossible to compute (the
+        unexpanded path is no file) and therefore resolved every time.
+
+        This case and the two above it are the same defect seen from three sides, which is
+        why the fix belongs in what the keys cover rather than in the include handling.
+        """
+        node = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\ndemo @ ${WHEEL_URL}\n')
+        lock = _lock(exe_dir, ['pyjwt'])
+
+        monkeypatch.setenv('WHEEL_URL', 'file:///wheels/demo-1.0-py3-none-any.whl')
+        first = depends._verdict_key(str(node), str(lock))
+        monkeypatch.setenv('WHEEL_URL', 'file:///wheels/demo-2.0-py3-none-any.whl')
+        second = depends._verdict_key(str(node), str(lock))
+
+        assert first is not None and second is not None
+        assert first != second, 'the verdict key did not notice the wheel a plain line names moving'
+
+    def test_the_constraints_cache_is_not_shared_by_two_values_of_one_variable(self, exe_dir, uv_runs):
+        """
+        The second cache the review named, keyed on the raw uncovered lines.
+
+        `_constraints_for_uncovered` keys its result on the lock text, the overrides digest
+        and the uncovered LINES as written. Two different values of a variable a line names
+        leave those lines byte-identical, so both resolves would answer with one cached
+        file - and the install that follows would be built against whichever value happened
+        to resolve first.
+
+        No network: the uv runs are stubbed by the fixture, as in the case above this one.
+        """
+        lock_file = _lock(exe_dir, ['pyjwt'])
+        node = _write(exe_dir / 'store' / 'requirements.txt', 'demo @ ${WHEEL_URL}\n')
+        (exe_dir / 'cache').mkdir(exist_ok=True)
+        lock = depends.ConstraintsLock(str(lock_file), '3.12', '0.11.25', {'pyjwt'}, set(), 'pyjwt==2.13.0\n')
+        line = ['demo @ ${WHEEL_URL}']
+
+        import os as _os
+
+        _os.environ['WHEEL_URL'] = 'file:///wheels/demo-1.0-py3-none-any.whl'
+        try:
+            first = depends._constraints_for_uncovered(lock, str(node), line, str(lock_file))
+            _os.environ['WHEEL_URL'] = 'file:///wheels/demo-2.0-py3-none-any.whl'
+            second = depends._constraints_for_uncovered(lock, str(node), line, str(lock_file))
+        finally:
+            _os.environ.pop('WHEEL_URL', None)
+
+        assert first != second, 'both values of the variable were served one cached constraints file'
+
     def test_only_the_upper_case_form_uv_expands_is_expanded(self, exe_dir, no_index, monkeypatch):
         """
         ``${VAR}`` is expanded for the names uv expands, and no others.
