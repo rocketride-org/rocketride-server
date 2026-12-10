@@ -35,6 +35,7 @@ them ("a scope field must be a literal").
 """
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -54,19 +55,19 @@ except ImportError:  # the client falls back to plain JSON the same way
 #: The repository root: packages/ai/tests/ai/modules/task/ is six levels below it.
 REPO_ROOT = Path(__file__).resolve().parents[6]
 
-#: Where the shipped pipelines live, as globs from the root.
-PIPE_GLOBS = (
-    'examples/**/*.pipe',
-    'pipelines/*.pipe',
-    'nodes/src/nodes/**/*.pipe',
-    'nodes/test/**/*.pipe',
-    'apps/*/*.pipe',
-    'apps/*/src/**/*.pipe',
-    'docs/**/*.pipe',
-    'packages/n8n-nodes/examples/*.pipe',
-    'packages/server/test/pipelines/*.json',
-    'packages/client-mcp/src/rocketride_mcp/pipelines/*.json',
-)
+#: Every ``.pipe`` file in the repository is a pipeline, found wherever it sits, so one added anywhere is scanned
+#: with no list to extend. These directories hold nothing of the repository's own and are not walked, each for the
+#: reason given.
+SKIPPED_DIRS = {
+    '.git': "the repository's own store",
+    'node_modules': 'installed packages',
+    'dist': 'build output, copied from the sources the scan reads',
+    'build': 'build output',
+    '.rocketride': 'vendored copies a workspace installs',
+}
+
+#: Pipelines kept as JSON files rather than ``.pipe``, as globs from the root.
+JSON_PIPE_GLOBS = ('packages/client-mcp/src/rocketride_mcp/pipelines/*.json',)
 
 #: Where the docs show whole pipelines, in their ```json blocks.
 DOC_GLOBS = (
@@ -80,8 +81,15 @@ _JSON_BLOCK = re.compile(r'```json[c5]?\r?\n(.*?)```', re.DOTALL)
 
 
 def _bundled() -> List[str]:
-    """Every shipped pipeline file, as sorted repo-relative paths."""
-    found = {path.relative_to(REPO_ROOT).as_posix() for pattern in PIPE_GLOBS for path in REPO_ROOT.glob(pattern)}
+    """Every pipeline file in the repository (each ``.pipe``, and the JSON pipelines), as sorted repo-relative paths."""
+    found = set()
+    for folder, dirs, files in os.walk(REPO_ROOT):
+        # Pruned in place, so a skipped directory is never entered
+        dirs[:] = [name for name in dirs if name not in SKIPPED_DIRS]
+        for name in files:
+            if name.endswith('.pipe'):
+                found.add((Path(folder) / name).relative_to(REPO_ROOT).as_posix())
+    found |= {path.relative_to(REPO_ROOT).as_posix() for pattern in JSON_PIPE_GLOBS for path in REPO_ROOT.glob(pattern)}
     return sorted(found)
 
 

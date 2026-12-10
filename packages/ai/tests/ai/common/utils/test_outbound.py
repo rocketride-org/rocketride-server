@@ -14,8 +14,12 @@ reached only when the setting names it). Unset, every helper answers what a
 node passed before the setting existed.
 """
 
+import base64
 import importlib.util
 import ssl
+import sys
+import types
+import urllib.request
 from pathlib import Path
 
 import httpx
@@ -36,6 +40,7 @@ from ai.common.utils.outbound import (
     requests_kwargs,
     roots_pem,
     set_current,
+    urllib_opener,
     with_operator_roots,
 )
 from ai.modules.task.launcher.base import is_secret_egress_key
@@ -382,3 +387,100 @@ def test_a_system_default_clients_https_proxy_hop_is_checked_on_the_system_store
     asked.clear()
     httpx_kwargs()
     assert [kw['system_store'] for kw in asked] == [False, False]
+
+
+# ==== urllib_opener: what a node's urllib requests go through ==================
+
+
+def _proxy_handlers(opener):
+    return [handler for handler in opener.handlers if isinstance(handler, urllib.request.ProxyHandler)]
+
+
+def _https_context(opener) -> ssl.SSLContext:
+    [handler] = [handler for handler in opener.handlers if isinstance(handler, urllib.request.HTTPSHandler)]
+    return handler._context
+
+
+def test_unset_the_urllib_opener_follows_no_proxy_the_environment_names_and_trusts_the_system_store(monkeypatch):
+    # urllib's default would build a proxy handler from these; the empty one takes its place and handles nothing
+    for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+        monkeypatch.setenv(name, 'http://env-proxy.example:3128')
+    opener = urllib_opener()
+    assert _proxy_handlers(opener) == []
+    assert len(_https_context(opener).get_ca_certs()) == len(ssl.create_default_context().get_ca_certs())
+
+
+def test_set_the_urllib_opener_sends_through_the_operators_proxy_whatever_no_proxy_says_and_trusts_its_ca(
+    ca, monkeypatch
+):
+    _cert, _key, pem = ca
+    monkeypatch.setenv('NO_PROXY', '*')
+    monkeypatch.setenv('no_proxy', '*')
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem))
+    opener = urllib_opener()
+    [handler] = _proxy_handlers(opener)
+    assert handler.proxies == {'http': 'http://ops:pw@proxy.corp.example:3128', 'https': handler.proxies['http']}
+    request = urllib.request.Request('https://graph.microsoft.com/v1.0/me')
+    assert handler.proxy_open(request, handler.proxies['https'], 'https') is None
+    assert request.host == 'proxy.corp.example:3128' and request._tunnel_host == 'graph.microsoft.com'
+    assert request.headers.get('Proxy-authorization', '').startswith('Basic ')
+    # The machine's store with the operator's CA beside it
+    assert len(_https_context(opener).get_ca_certs()) == len(ssl.create_default_context().get_ca_certs()) + 1
+
+
+@pytest.mark.parametrize(
+    ('proxy_auth', 'login'),
+    [('ops:', b'ops:'), ('ops', b'ops:'), ('ops:pw', b'ops:pw'), ('op%40s:p%3Aw', b'op@s:p:w')],
+)
+def test_the_urllib_opener_sends_the_proxy_login_whenever_the_setting_names_a_user(proxy_auth, login):
+    # An empty password is still a login: requests and httpx send it through the same proxy, so urllib does too
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth=proxy_auth))
+    [handler] = _proxy_handlers(urllib_opener())
+    request = urllib.request.Request('https://graph.microsoft.com/v1.0/me')
+    handler.proxy_open(request, handler.proxies['https'], 'https')
+    assert request.headers.get('Proxy-authorization') == 'Basic ' + base64.b64encode(login).decode('ascii')
+
+
+def test_the_urllib_opener_sends_no_proxy_login_when_the_setting_names_none():
+    set_current(Outbound(proxy='http://proxy.corp.example:3128'))
+    [handler] = _proxy_handlers(urllib_opener())
+    request = urllib.request.Request('https://graph.microsoft.com/v1.0/me')
+    handler.proxy_open(request, handler.proxies['https'], 'https')
+    assert 'Proxy-authorization' not in request.headers
+
+
+def test_the_urllib_opener_is_the_setting_at_the_call_never_an_earlier_one():
+    # An opener built before the setting was read (at a node module's import, say) holds none of it
+    before = urllib_opener()
+    set_current(Outbound(proxy='http://proxy.corp.example:3128'))
+    assert _proxy_handlers(before) == []
+    assert len(_proxy_handlers(urllib_opener())) == 1
+
+
+def test_an_https_operator_proxy_is_not_used_by_urllib_and_said_once(monkeypatch):
+    set_current(Outbound(proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw'))
+    # In the caller's own words, through the caller's own once-only warning
+    said = []
+    assert _proxy_handlers(urllib_opener(https_proxy_warning='a node: direct', warn=said.append)) == []
+    assert said == ['a node: direct']
+    # By default, once per process, saying why
+    warned = []
+    rocketlib = types.ModuleType('rocketlib')
+    rocketlib.warning = warned.append
+    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
+    outbound._warn_once.cache_clear()
+    try:
+        assert _proxy_handlers(urllib_opener()) == [] and _proxy_handlers(urllib_opener()) == []
+        assert warned == [outbound.HTTPS_PROXY_WARNING] and 'clear' in warned[0]
+    finally:
+        outbound._warn_once.cache_clear()
+
+
+def test_the_callers_own_handlers_join_the_urllib_opener():
+    class Redirects(urllib.request.HTTPRedirectHandler):
+        pass
+
+    set_current(Outbound(proxy='http://proxy.corp.example:3128'))
+    opener = urllib_opener(Redirects)
+    assert any(isinstance(handler, Redirects) for handler in opener.handlers)
+    assert len(_proxy_handlers(opener)) == 1

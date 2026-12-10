@@ -239,6 +239,49 @@ class TestSelectors:
 # ==== Hard errors ============================================================
 
 
+class TestEngineWrittenType:
+    """An older engine wrote "type" onto every component: null or the provider is skipped where no setting declares it."""
+
+    def test_null_and_the_components_own_provider_are_ignored_on_a_node_that_declares_none(self):
+        for stored in ({'type': None}, {'type': 'tool_redis'}):
+            before = copy.deepcopy(stored)
+            view = resolveConfig(EXCLUSIVE, stored, provider='tool_redis')
+            assert view.timeout == 3.0
+            assert stored == before
+
+    def test_the_provider_comes_from_the_node_when_none_is_passed(self):
+        node = NodeInfo(
+            id='r_1', name='r_1', provider='tool_redis', physicalType='python', capabilities=0, controlId=''
+        )
+        assert resolveConfig(EXCLUSIVE, {'type': 'tool_redis'}, node=node).timeout == 3.0
+
+    def test_any_other_value_is_refused_as_an_unknown_key(self):
+        for value in ('webhook', '', 0, {'x': 1}):
+            with pytest.raises(ConfigError, match='unknown config key "type"'):
+                resolveConfig(EXCLUSIVE, {'type': value}, provider='tool_redis')
+
+    def test_with_no_provider_known_only_null_is_ignored(self):
+        assert resolveConfig(EXCLUSIVE, {'type': None}).timeout == 3.0
+        with pytest.raises(ConfigError, match='unknown config key "type"'):
+            resolveConfig(EXCLUSIVE, {'type': 'tool_redis'})
+
+    def test_a_node_that_declares_type_reads_its_own_setting(self):
+        declared = {
+            'properties': [
+                {'name': 'type', 'path': 'type', 'type': 'string', 'default': 'auto', 'enum': ['auto', 'keyword']}
+            ]
+        }
+        assert resolveConfig(declared, {'type': 'keyword'}, provider='search_exa').type == 'keyword'
+        # Its own field wins: the provider's name is no value of it
+        with pytest.raises(ConfigError, match='"type" must be one of'):
+            resolveConfig(declared, {'type': 'search_exa'}, provider='search_exa')
+        # A constant declared "type" (a source's) takes any stored value as it always did
+        assert (
+            resolveConfig(DEPTH_ESTIMATE, {'type': 'depth_estimate'}, provider='depth_estimate').type
+            == 'depth_estimate'
+        )
+
+
 class TestHardErrors:
     """Unknown keys, unreachable-branch keys and out-of-range values are hard errors naming the key."""
 
@@ -603,6 +646,44 @@ class TestSelectorParams:
     def test_a_stale_selector_value_is_refused(self, view):
         with pytest.raises(ConfigError, match='"method" must be one of'):
             view.overlay({'method': 'mad'})
+
+    def test_a_selector_param_reresolves_with_the_root_type_the_engine_wrote(self):
+        # THE SERVER'S OWN SHAPE: it resolves a component's config with the
+        # provider and NO node (ai.common.node_config), and the view keeps the
+        # stored tree as the caller wrote it - the engine-written root "type"
+        # included. A call that moves a selector re-resolves that tree, so the
+        # echo this resolve skipped has to be skipped again; the provider is
+        # what decides that, and a re-resolve without it refused the parameter
+        # as an unknown config key on a node whose own resolution takes the
+        # same config and the same value
+        # DETECTOR itself DECLARES a root "type" (a constant), and a declared
+        # name is read as the node's own setting and never as the engine's
+        # echo - so the schema here is DETECTOR without that leaf, which is
+        # the shape every node that meets the echo has
+        echoed = copy.deepcopy(DETECTOR)
+        echoed['properties'] = [prop for prop in echoed['properties'] if prop.get('name') != 'type']
+
+        stored = {**self.STORED, 'type': 'anomaly_detect'}
+        view = resolveConfig(echoed, stored, provider='anomaly_detect').restricted(refuse_params=True)
+        settings = view.overlay({'method': 'iqr'})
+        assert (settings.method, settings.quantiles) == ('iqr', 4)
+
+        # The same through a node's own record, which carries the provider
+        # itself: this path always worked, and is here so a regression in
+        # either one cannot hide behind the other
+        node = NodeInfo(
+            id='d_1', name='d_1', provider='anomaly_detect', physicalType='python', capabilities=0, controlId=''
+        )
+        by_node = resolveConfig(echoed, stored, node=node).restricted(refuse_params=True)
+        assert by_node.overlay({'method': 'iqr'}).method == 'iqr'
+
+        # AND THE ECHO IS STILL THE ONLY THING SKIPPED: a root "type" that is
+        # not the provider is an unknown key on the way back as it is on the
+        # way in, so this is not a hole the fix opened
+        other = resolveConfig(echoed, {**self.STORED, 'type': None}, provider='anomaly_detect')
+        assert other.overlay({'method': 'iqr'}).method == 'iqr'
+        with pytest.raises(ConfigError, match='unknown config key "type"'):
+            resolveConfig(echoed, {**self.STORED, 'type': 'another_node'}, provider='anomaly_detect')
 
     def test_every_problem_is_named(self, view):
         with pytest.raises(ConfigError) as info:

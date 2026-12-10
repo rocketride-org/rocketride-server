@@ -79,6 +79,15 @@ EDITOR_OWNED_KEYS = frozenset({'name'})
 # node that worked yesterday refusing today over something no one reads.
 LEGACY_ENGINE_KEYS = frozenset({'secureParameters'})
 
+#: The root key an older engine wrote onto every component's config: the
+#: component's provider, or null. A node whose settings declare a root "type"
+#: (a source's constant, search_exa's search mode) reads it as that setting.
+#: On any other node it is no setting, and a stored pipeline may still carry
+#: it, so the resolver skips it when its value is null or the component's own
+#: provider - what the engine wrote - and refuses any other value as an unknown
+#: key. The stored config is not changed: the key is left out of the walk.
+ENGINE_TYPE_KEY = 'type'
+
 #: Written by the server, never by a node author or a pipeline: the root key
 #: under which a node whose service declares ``credentials`` finds its
 #: credential's resolved value (egress proxy plan §4), read by ``self.server``.
@@ -673,6 +682,7 @@ class ConfigView(Mapping):
         '_schema',
         '_stored',
         '_shared',
+        '_provider',
     )
 
     def __init__(
@@ -689,6 +699,7 @@ class ConfigView(Mapping):
         schema: Optional[Dict[str, Any]] = None,
         stored: Optional[Dict[str, Any]] = None,
         shared: Optional['_Overlays'] = None,
+        provider: str = '',
     ):
         """
         Build a view. Callers use ``resolveConfig``; this is the resolver's constructor.
@@ -713,6 +724,10 @@ class ConfigView(Mapping):
             stored (dict): The stored config tree the view came from.
             shared (_Overlays): The schema index and the re-resolution cache
                 of the view this one derives from.
+            provider (str): The provider the view was resolved with - the
+                argument, or the node's. A re-resolve needs it: the stored
+                tree keeps the engine-written root ``type``, and skipping
+                that echo is what the provider decides.
         """
         param_paths = _param_paths(params)
         object.__setattr__(self, '_values', dict(values))
@@ -723,6 +738,7 @@ class ConfigView(Mapping):
         object.__setattr__(self, '_params', list(params))
         object.__setattr__(self, '_capabilities', int(capabilities))
         object.__setattr__(self, '_node', node if node is not None else NO_NODE)
+        object.__setattr__(self, '_provider', str(provider or ''))
         object.__setattr__(self, '_refuse_params', refuse_params)
         object.__setattr__(self, '_param_paths', param_paths)
         object.__setattr__(self, '_param_keys', frozenset(key for key, path in paths.items() if path in param_paths))
@@ -871,6 +887,7 @@ class ConfigView(Mapping):
             schema=self._schema,
             stored=self._stored,
             shared=self._shared,
+            provider=self._provider,
         )
 
     def overlay(self, params: Optional[Mapping[str, Any]]) -> 'ConfigView':
@@ -956,7 +973,7 @@ class ConfigView(Mapping):
     # ---- Internals --------------------------------------------------------
 
     def _with_values(self, values: Dict[str, Any]) -> 'ConfigView':
-        """Clone with ``values`` and no refusal (settings never refuses); the env-valued keys, the node record and the schema stay."""
+        """Clone with ``values`` and no refusal (settings never refuses); the env-valued keys, the node record, the provider and the schema stay."""
         return ConfigView(
             values,
             self._descriptors,
@@ -968,6 +985,7 @@ class ConfigView(Mapping):
             schema=self._schema,
             stored=self._stored,
             shared=self._shared,
+            provider=self._provider,
         )
 
     def _index(self) -> Optional[_Schema]:
@@ -1010,8 +1028,15 @@ class ConfigView(Mapping):
         merged = copy.deepcopy(self._stored)
         for path, value in values_by_path.items():
             _set_path(merged, _segments(path, index), copy.deepcopy(value))
+        # WITH THE PROVIDER THE FIRST RESOLVE HAD. The stored tree keeps the
+        # engine-written root "type" (the view holds the caller's config as
+        # it is), and whether that echo is skipped or refused as an unknown
+        # key is what the provider decides. The server resolves with the
+        # provider and NO node, so without it here a call that moves a
+        # selector was refused on a node whose own resolution takes the same
+        # config and the same value
         try:
-            view = resolveConfig(self._schema, merged, node=self._node)
+            view = resolveConfig(self._schema, merged, node=self._node, provider=self._provider)
         except ConfigError as e:
             raise _overlay_error(
                 {target: f'selects a branch that does not resolve: {e}' for target in selector_targets}
@@ -1030,6 +1055,7 @@ class ConfigView(Mapping):
             schema=self._schema,
             stored=self._stored,
             shared=self._shared,
+            provider=self._provider,
         )
         self._shared.put(key, derived)
         return derived
@@ -1101,7 +1127,9 @@ def _flatten_conn_config(
             problems.append(f'unknown config key "{path}"')
 
 
-def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None) -> ConfigView:
+def resolveConfig(
+    schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None, *, provider: str = ''
+) -> ConfigView:
     """
     Resolve a node's stored configuration against its engine-resolved schema.
 
@@ -1113,6 +1141,8 @@ def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeIn
             addressed by the leaf paths. Native: the owned dict the engine
             hands the control's IGlobal.
         node (NodeInfo): The node's identity, served as ``config.node``.
+        provider (str): The component's provider, for a resolve with no ``node`` (the server's): the value of an
+            engine-written root ``type`` the resolver skips (``ENGINE_TYPE_KEY``). Defaults to ``node.provider``.
 
     Returns:
         ConfigView: Defaults + stored values, validated and flattened to the active branch.
@@ -1155,9 +1185,21 @@ def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeIn
             "that key is the server's, which puts a node's resolved credential under it"
         )
 
-    # Step 1: the stored tree, by path. Unknown keys are reported here.
+    # Step 1: the stored tree, by path. Unknown keys are reported here. A root
+    # "type" the engine wrote on a node that declares none is left out of the
+    # walk (a new dict, so the caller's tree is not changed); any other value of
+    # it is walked, and refused as the unknown key it is
+    tree = connConfig or {}
+    owner = provider or (node.provider if node is not None else '')
+    if (
+        isinstance(tree, dict)
+        and ENGINE_TYPE_KEY in tree
+        and ENGINE_TYPE_KEY not in indexed.children.get('', ())
+        and (tree[ENGINE_TYPE_KEY] is None or (owner and tree[ENGINE_TYPE_KEY] == owner))
+    ):
+        tree = {key: value for key, value in tree.items() if key != ENGINE_TYPE_KEY}
     stored: Dict[str, Any] = {}
-    _flatten_conn_config(connConfig or {}, '', indexed, stored, problems)
+    _flatten_conn_config(tree, '', indexed, stored, problems)
 
     # Step 2: the effective value of every path - stored non-None wins over the default.
     def value_of(path: str) -> Any:
@@ -1237,4 +1279,7 @@ def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeIn
         schema=schema,
         stored=copy.deepcopy(connConfig) if isinstance(connConfig, dict) else {},
         shared=_Overlays(indexed),
+        # The EFFECTIVE provider, so a re-resolve of the stored tree reads
+        # the root "type" exactly as this resolve read it
+        provider=owner,
     )

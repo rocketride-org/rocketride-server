@@ -95,7 +95,7 @@ OpenAI requirement it recorded for `llm_1` and refuses an Anthropic connection.
   "id": "llm_1",
   "provider": "llm_anthropic",
   "config": {
-    "profile": "claude-sonnet-4-6"
+    "model": "claude-sonnet-4-6"
   },
   "control": [
     { "classType": "llm", "from": "extract_1" }

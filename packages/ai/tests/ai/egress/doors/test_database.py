@@ -42,6 +42,7 @@ import gc
 import inspect
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -3781,24 +3782,24 @@ def test_uuid_arrays_and_hstores_are_written_from_their_text_as_the_codec_writes
         database._uuid_json('A' * 36)
 
 
-@pytest.mark.parametrize('kib', [128, 512, 960])
-def test_uuid_arrays_are_answered_where_the_reply_fits(kib, monkeypatch):
-    # A uuid[] is written from its text with nothing kept per uuid (failing first, psycopg2's caster
-    # built an object a uuid, and a later list of strings held a copy of each). Its
-    # reply is the text and two quotes a uuid: 128, 512 and 960 KiB of text are answered within a 1 MiB cap. The
-    # bounds are ratios, so this cap shows what the 64 MiB one would (minutes to trace under coverage); from 128 KiB
-    # the one slice of pieces held besides the output (_PIECES) is well inside them
-    monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 1024 * 1024)
-    size = kib * 1024
+def _assert_uuid_array_answered_where_it_fits(array_json, size: int) -> None:
+    """
+    A uuid[] of ``size`` bytes of text is answered within three times its reply at peak, and refused one byte short.
+
+    Args:
+        array_json: The writer (``database._array_json``, or a stand-in with its signature).
+        size: The array's text size in bytes.
+    """
     count = size // 37
     uuids = '{' + ','.join(_uuid_text(n) for n in range(count)) + '}'
     tracemalloc.start()
     try:
-        written = database._array_json(uuids, database.MAX_RESULT_BYTES, _UUID_ARRAY_PLAN, None)
+        written = array_json(uuids, database.MAX_RESULT_BYTES, _UUID_ARRAY_PLAN, None)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert written is not None and peak < 3 * len(written), (kib, peak / len(uuids))
+    assert written is not None
+    assert peak < 3 * len(written), f'{size} bytes: peak {peak / len(written):.2f} times the reply'
     assert len(written) == len(uuids) + 2 * count <= database.MAX_RESULT_BYTES
     assert written.startswith(f'["{_uuid_text(0)}",') and written.endswith(f',"{_uuid_text(count - 1)}"]')
     # The mutation pair: a reply one byte past its room is refused as it is written, holding no more than it wrote
@@ -3806,11 +3807,50 @@ def test_uuid_arrays_are_answered_where_the_reply_fits(kib, monkeypatch):
     del written
     tracemalloc.start()
     try:
-        refused = database._array_json(uuids, room, _UUID_ARRAY_PLAN, None)
+        refused = array_json(uuids, room, _UUID_ARRAY_PLAN, None)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert refused is None and peak < 3 * len(uuids), peak
+    assert refused is None
+    assert peak < 3 * len(uuids), f'{size} bytes refused: peak {peak / len(uuids):.2f} times the text'
+
+
+#: The one cap the quick sizes are answered within: the bounds are ratios, so a 1 MiB cap shows what the 64 MiB one
+#: would (minutes to trace under coverage)
+_QUICK_CAP = 1024 * 1024
+
+
+@pytest.mark.parametrize(
+    'size, cap',
+    [
+        (128 * 1024, _QUICK_CAP),
+        (512 * 1024, _QUICK_CAP),
+        (960 * 1024, _QUICK_CAP),
+        *(pytest.param(mib * 1048576, None, marks=pytest.mark.slow) for mib in (8, 32, 60)),
+    ],
+)
+def test_uuid_arrays_are_answered_where_the_reply_fits(size, cap, monkeypatch):
+    # A uuid[] is written from its text with nothing kept per uuid (failing first, psycopg2's caster
+    # built an object a uuid, and a later list of strings held a copy of each). Its
+    # reply is the text and two quotes a uuid: 128, 512 and 960 KiB of text are answered within a 1 MiB cap. The
+    # bounds are ratios, so this cap shows what the 64 MiB one would; from 128 KiB the one slice of pieces held
+    # besides the output (_PIECES) is well inside them. The slow step answers 8, 32 and 60 MiB within the real 64 MiB
+    # cap (60 MiB a reply near it), where each took minutes under tracemalloc on a small runner
+    if cap is not None:
+        monkeypatch.setattr(database, 'MAX_RESULT_BYTES', cap)
+    _assert_uuid_array_answered_where_it_fits(database._array_json, size)
+
+
+def test_a_uuid_array_writer_that_keeps_each_uuid_fails_the_peak_ratio():
+    # The check above, on a stand-in shaped like the old path: a string kept per uuid, then the reply built from them.
+    # Memory kept a uuid costs more than the uuid's own text, so the peak passes three times the reply
+    def keeping_each_uuid(text, room, plan, _context):
+        kept = text[1:-1].split(',')
+        written = '[' + ','.join([f'"{uuid}"' for uuid in kept]) + ']'
+        return written if len(written) <= room else None
+
+    with pytest.raises(AssertionError, match='times the reply'):
+        _assert_uuid_array_answered_where_it_fits(keeping_each_uuid, 1048576)
 
 
 def test_an_hstore_is_written_pair_by_pair_with_no_dict_and_no_four_times_bound():
@@ -4048,6 +4088,29 @@ def test_a_guarded_cursor_whose_rows_the_gate_nulled_answers_too_large_and_never
     assert 'c' not in backend._node_cursors
 
 
+def _within(deadline: float, now: float, timeout: float) -> bool:
+    """
+    Whether ``deadline`` is at most ``timeout`` seconds after ``now``, compared in whole milliseconds.
+
+    A deadline armed as ``monotonic() + timeout`` and read back against a later ``monotonic()`` can come out a few
+    ulps past ``timeout`` when the clock has not moved (Windows steps it 15.6 ms at a time): ``(now + 300.0) - now``
+    is not always 300.0 in floats. Milliseconds are far coarser than that rounding and far finer than the check.
+    """
+    return round((deadline - now) * 1000) <= round(timeout * 1000)
+
+
+def test_the_deadline_check_holds_at_the_float_edge_and_still_refuses_a_deadline_past_the_timeout():
+    # Failing first: the plain comparison refuses a deadline one ulp past the timeout, which is what float rounding of
+    # (now + timeout) - now can give when the clock has not moved; the millisecond comparison takes it
+    now, timeout = 16378.578, database.DEFAULT_EXECUTE_TIMEOUT
+    edge = math.nextafter(now + timeout, math.inf)
+    assert not (edge - now <= timeout)
+    assert _within(edge, now, timeout)
+    # The mutation pair: a deadline two milliseconds past the timeout is past it
+    assert not _within(now + timeout + 0.002, now, timeout)
+    assert _within(now + timeout - 1.0, now, timeout)
+
+
 def test_an_unwrapped_cursors_row_past_the_gates_budget_is_refused_and_the_cursor_counted_one_row_on():
     # A cursor read as written (FOR UPDATE here) is fetched one row a FETCH, each armed with
     # the reply bytes left and one row's framing, keep, under the operation's deadline; a row past it comes NULL and
@@ -4059,7 +4122,7 @@ def test_an_unwrapped_cursors_row_past_the_gates_budget_is_refused_and_the_curso
     assert backend._node_cursors['c'].position == 1
     reply, mode, deadline = conn.fetch_arms()[-1]
     assert (reply, mode) == (database.MAX_RESULT_BYTES + database._framed(database._ROW_FRAMES_MAX), 'keep')
-    assert deadline is not None and deadline - time.monotonic() <= database.DEFAULT_EXECUTE_TIMEOUT
+    assert deadline is not None and _within(deadline, time.monotonic(), database.DEFAULT_EXECUTE_TIMEOUT)
     # The mutation pair: unflagged, the row is the node's
     gate.flag = None
     assert _decoded(backend.call('execute', {'sql': 'FETCH 1 FROM c'}, None)[0])['rows'] == [{'a': 'x' * 10}]

@@ -697,6 +697,34 @@ async def _reply(conn, pipeline):
     return (await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}}))['body']
 
 
+@pytest.mark.asyncio
+async def test_on_rrext_validate_refuses_a_setting_without_the_form_its_node_declares(monkeypatch):
+    """An old scope value on a database node: validate names it, in the leaf's own words, as publish refuses it."""
+    from ai.common.node_config import node_schema
+
+    if node_schema('rocketride_vector') is None:
+        pytest.skip('rocketride_vector service definition is not loaded')
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    pipeline = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'source': 'hook',
+        'components': [
+            {'id': 'hook', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}},
+            {'id': 'vec_1', 'provider': 'rocketride_vector', 'config': {'scope': 'org'}},
+        ],
+    }
+
+    body = await _reply(conn, pipeline)
+
+    messages = [str(entry.get('message')) for entry in body.get('errors') or [] if entry.get('id') == 'vec_1']
+    assert any(
+        '"scope" must be @org (the default), @team, @me, @<team name> or =team/<team id>; an empty scope is read as @org'
+        in message
+        for message in messages
+    ), body.get('errors')
+
+
 def _has_expanded_value(value):
     """Whether ``value`` holds either expanded value from ``ENV`` anywhere."""
     text = json.dumps(value)
@@ -2055,6 +2083,7 @@ async def test_on_rrext_validate_refuses_a_whole_pipeline_without_its_format_mar
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom=(): seen.append(payload) or {})
 
     conn = _make_conn()
+    # old shape on purpose: a whole pipeline without its marker, which validate refuses
     pipeline = {'source': 'q1', 'components': [{'id': 'q1', 'provider': 'store_qdrant', 'config': {'mode': 'local'}}]}
     with pytest.raises(TaskError) as refused:
         await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})

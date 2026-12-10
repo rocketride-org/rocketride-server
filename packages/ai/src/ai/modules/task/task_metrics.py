@@ -1840,16 +1840,40 @@ class TaskMetrics:
             record.window_ms = max(0.0, record.window_ms - in_flight_ms.get(key, 0.0))
             record.requests = max(0, record.requests - requests.get(key, 0))
 
+    def _window_room(self, control_key: str, in_flight_ms: Dict[str, float]) -> float:
+        """
+        How much CPU (ms) a control may be charged in one report's window (the per-control bound).
+
+        A control's charge for a window is at most its in-flight wall time in
+        that window times the engine's logical CPU count: no control can use
+        more of the machine than every core for as long as one of its
+        requests was in flight, so a forged split weight shifts at most that
+        much onto it from a neighbour, and an idle open pipe adds nothing to
+        it. The bound is the window's own, never carried over: time a
+        control spent in flight in quiet windows does not let a later burst
+        charge it beyond that burst's own window.
+
+        Args:
+            control_key: The control's registry key.
+            in_flight_ms: Each control's in-flight milliseconds in the window (``_read_window``).
+
+        Returns:
+            Milliseconds, never negative; 0 for a control with no request in flight in the window.
+        """
+        return max(0.0, in_flight_ms.get(control_key, 0.0)) * self._cpu_count
+
     def _headroom(self, control_key: str) -> float:
         """
-        How much more CPU (ms) a control may be charged on this engine (the per-control bound).
+        How much more CPU (ms) a control may be charged on this engine over its life.
 
-        A control's cumulative CPU charge here is at most its cumulative
-        in-flight wall time times the engine's logical CPU count: no control
-        can use more of the machine than every core for as long as one of
-        its requests was in flight, so a forged split weight shifts at most
-        that much onto it from a neighbour, and an idle open pipe adds
-        nothing to it.
+        A tree's reserved share is posted when its claim lands
+        (``_settle_claim``), after the window it was reserved in has been
+        taken, so it is held to the control's cumulative bound: its
+        cumulative in-flight wall time times the engine's logical CPU count,
+        less what it has been charged here. A window's own shares are held to
+        the window's bound (``_window_room``) and to this one too: a reserved
+        share settled since the last split has used part of the control's
+        bound over its life, and the window's share may not use it again.
 
         Args:
             control_key: The control's registry key.
@@ -1863,24 +1887,35 @@ class TaskMetrics:
         self._advance(record, time.monotonic())
         return max(0.0, record.in_flight_ms * self._cpu_count - record.charged_ms)
 
-    def _bounded(self, shares: Dict[str, float], weights: Dict[str, float]) -> Dict[str, float]:
+    def _bounded(
+        self, shares: Dict[str, float], weights: Dict[str, float], in_flight_ms: Optional[Dict[str, float]] = None
+    ) -> Dict[str, float]:
         """
         CPU shares held to the per-control bound, the excess moved to the controls with headroom.
 
-        Each control keeps what fits its headroom (``_headroom``); what is
-        over goes to the other controls of the same split that still have
-        headroom, in proportion to their weights, round after round until
-        it is placed or no control has headroom left. What no control can
-        take is charged to nobody.
+        Each control keeps what fits its room: for a window's split, the
+        window's bound (``_window_room``, given its in-flight time) held to
+        what is left of the cumulative one (``_headroom``); for a share
+        settled outside a window, the cumulative one alone. What is over goes to the other controls of the same split
+        that still have room, in proportion to their weights, round after
+        round until it is placed or no control has room left. What no
+        control can take is charged to nobody.
 
         Args:
             shares: CPU ms per control key, as the split computed them.
             weights: The controls' weights in that split.
+            in_flight_ms: The window's in-flight milliseconds per control, for a window's split; None for a
+                share settled outside a window.
 
         Returns:
             The bounded CPU ms per control key (the same keys).
         """
-        room = {key: self._headroom(key) for key in shares}
+        if in_flight_ms is not None:
+            # The window's bound, and never more than what is left of the bound over the engine's life: a
+            # reserved share settled since the last split (_settle_claim) has used part of that already
+            room = {key: min(self._window_room(key, in_flight_ms), self._headroom(key)) for key in shares}
+        else:
+            room = {key: self._headroom(key) for key in shares}
         bounded: Dict[str, float] = {}
         excess = 0.0
         for key, ms in shares.items():
@@ -2011,8 +2046,8 @@ class TaskMetrics:
 
         A share the usage sink drops for want of an org is charged to nobody,
         so neither the task's tokens nor the control's status count it (R107).
-        The share counts against the control's per-control bound
-        (``_headroom``) either way.
+        The share counts in the control's cumulative charge either way, which
+        bounds a share settled outside a window (``_headroom``).
 
         Args:
             control: The control charged.
@@ -2257,10 +2292,11 @@ class TaskMetrics:
         and never more. A window in which no request measured any thread CPU
         is split by each control's in-flight milliseconds in the window, from
         the server's own records (``request_began``). A control with no
-        weight in the window pays nothing. Each control's cumulative charge
-        is bounded by its in-flight wall time times the engine's logical CPU
-        count (``_bounded``): the excess goes to the window's other controls
-        with headroom, by weight, else to nobody. A tree nobody has claimed
+        weight in the window pays nothing. Each control's charge for the
+        window is bounded by its in-flight wall time in that window times the
+        engine's logical CPU count (``_bounded``, ``_window_room``): the
+        excess goes to the window's other controls with room, by weight, else
+        to nobody, so the window's charges never total more than ``S``. A tree nobody has claimed
         yet weighs in like a control, its share reserved until its claim
         lands (``_settle_claim``); a tree given up is charged to nobody
         (``_give_up``), never to another caller.
@@ -2363,7 +2399,8 @@ class TaskMetrics:
         shares = {
             key: busy_ms * weight / total_weight for key, weight in weights.items() if weight > 0 and total_weight > 0
         }
-        shares = self._bounded(shares, weights)
+        # Each control's share held to this window's bound: its in-flight time in the window times the cores
+        shares = self._bounded(shares, weights, in_flight_ms)
 
         # Step 6: the charges are worked out: the window is taken, then posted
         commit_window()

@@ -237,6 +237,7 @@ from rocketride import RocketRideClient
 from rocketride.schema import Question
 
 pipeline = {
+    'schema': 2,
     'project_id': 'agent-example',
     'source': 'chat_1',
     'components': [
@@ -250,7 +251,7 @@ pipeline = {
         {
             'id': 'llm_1',
             'provider': 'llm_anthropic',
-            'config': {'profile': 'claude-haiku-4-5', 'claude-haiku-4-5': {}},
+            'config': {'model': 'claude-haiku-4-5'},
             'control': [{'classType': 'llm', 'from': 'agent_1'}],
         },
         {

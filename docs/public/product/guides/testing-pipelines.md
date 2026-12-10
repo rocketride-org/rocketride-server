@@ -49,6 +49,7 @@ PROJECT_ID = 'pipeline-tests-chat'
 def build_pipeline(model='claude-haiku-4-5'):
     """The pipeline under test: chat in, one LLM, answer out."""
     return {
+        'schema': 2,
         'project_id': PROJECT_ID,
         'source': 'chat_1',
         'components': [
@@ -110,6 +111,7 @@ def test_pipeline_answers(question, must_contain):
 
 # 4. A pipeline with no model is deterministic, so it can use an exact assertion.
 ECHO = {
+    'schema': 2,
     'project_id': str(uuid.uuid4()),
     'source': 'webhook_1',
     'components': [

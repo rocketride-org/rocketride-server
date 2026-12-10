@@ -3403,9 +3403,10 @@ class TaskServer(DAPBase):
         # Step 2: tell the engine, in the background, keeping the task until
         # it is done so it is never collected mid-send. The IGlobals' teardown
         # may print the control's credentials, which keep masking that
-        # engine's text until its output ends (TaskEngine._end_output): the
-        # answer comes on the data channel, ahead of teardown lines still
-        # unread on stdout, so it ends nothing
+        # engine's text until the engine marks the teardown's end in its
+        # output, or its output ends (TaskEngine._take_release_mark,
+        # _end_output): the answer comes on the data channel, ahead of
+        # teardown lines still unread on stdout, so it ends nothing
         task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
@@ -4088,6 +4089,10 @@ class TaskServer(DAPBase):
                 'tasks with --runtime=spawn or unset both'
             )
         self._outbound = outbound
+
+        # The proxy's password rides every engine's launch line and every node client's proxy URL, and the ambient
+        # proxy variables often hold the same one: all of them are masked in every control's text from now on
+        credential_scrub.register_operator(outbound.proxy_auth if outbound is not None else '', os.environ)
 
         # The keyring is the connections' store, whatever the egress setting: nodes read their connections
         # through the credential call, which needs it
