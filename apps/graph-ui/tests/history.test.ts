@@ -104,6 +104,6 @@ describe('toHistoryEntry', () => {
 		const failed = toHistoryEntry(run({ outcome: 'error', error: 'Write clauses are refused\nat line 1' }));
 		assert.equal(failed.outcome, 'error');
 		assert.equal(entrySummary(failed), 'failed: Write clauses are refused');
-		assert.equal(entrySummary(toHistoryEntry(run({ outcome: 'abandoned' }))), 'stopped waiting; the node may have finished it');
+		assert.equal(entrySummary(toHistoryEntry(run({ outcome: 'abandoned' }))), 'answer dropped; the node may have finished it');
 	});
 });

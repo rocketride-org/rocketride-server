@@ -66,8 +66,10 @@ Opening a connection first asks the node for its `dialect`:
   A reference whose id the reply does not list shows as missing
   (`(missing node 7)`). The node count includes each relationship's two
   ends, even when the query returned only the relationship.
-- While a query runs, **Run again** (or Ctrl/Cmd+Enter) runs the editor's
-  query in its place. **Stop waiting** stops waiting for it. Neither
+- While a query runs, an edited query can be sent in its place with **Run
+  edited query** (or Ctrl/Cmd+Enter); the same text is not sent twice. When
+  the node answers it depends on the database, which may still be working
+  on the first. **Stop waiting** stops waiting for it. Neither
   cancels the query on the node; an answer that comes later is dropped, so
   an older answer never replaces a newer one. A reconnect or an edit to the
   connection drops it the same way, and says the connection changed.
@@ -184,7 +186,8 @@ stored than a drawer shows, the refusal says how many to delete or clear.
 
 **History** next to Styles opens a drawer listing the queries run on the
 connection, newest first, with when each ran and how it ended (rows and the
-node's row limit, the node's error, or stopped waiting). **Open in editor**
+node's row limit, the node's error, or an answer dropped by Stop waiting, a
+newer run or a connection change). **Open in editor**
 puts one back in the query box (asking first over text that has not been
 run); nothing runs until you press Run. **Recording** turns keeping runs on
 or off for the connection, and **Clear…** forgets them all.

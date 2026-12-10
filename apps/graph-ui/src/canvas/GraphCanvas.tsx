@@ -140,7 +140,7 @@ function CanvasInner(props: IGraphCanvasProps): React.ReactElement {
 	// Where each node of this result was last drawn; Show more pins them there. A new
 	// result starts from nothing, so the same result is always drawn the same way.
 	const placed = useRef<{ result: IEntities | null; at: Map<GraphId, Point> }>({ result: null, at: new Map() });
-	// Collision uses the largest size's radius, so no two circles touch whatever sizes the styles pick, and a style change does not move nodes.
+	// Collision is spaced for the largest size, whatever sizes the styles pick, so a style change does not move nodes.
 	const positions = useMemo(() => layoutModel(model, { seed: LAYOUT_SEED, previous: placed.current.result === model.result ? placed.current.at : undefined, radius: diameterOf('L') / 2 }), [model]);
 	useEffect(() => {
 		placed.current = { result: model.result, at: new Map(positions) };

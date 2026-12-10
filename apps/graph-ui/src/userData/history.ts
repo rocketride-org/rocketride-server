@@ -138,7 +138,7 @@ export function entrySummary(entry: GraphHistoryEntry): string {
 		case 'rows':
 			return `${(entry.rows ?? 0).toLocaleString('en-US')} ${entry.rows === 1 ? 'row' : 'rows'}${entry.limit !== undefined ? ` (limit ${entry.limit.toLocaleString('en-US')})` : ''}`;
 		case 'abandoned':
-			return 'stopped waiting; the node may have finished it';
+			return 'answer dropped; the node may have finished it';
 		default:
 			return entry.error ? `failed: ${entry.error.split('\n')[0]}` : 'failed';
 	}
