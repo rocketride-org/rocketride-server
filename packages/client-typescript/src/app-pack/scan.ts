@@ -298,8 +298,13 @@ export function appAssetFile(appFolder: string, declared: string): { path?: stri
 		};
 	}
 
+	// The name the SERVER will look for, rebuilt its way: it strips the declaration and joins the
+	// segments that carry something (`_safe_asset_rel`). Everything below is asked of THAT name,
+	// because a lookup of the manifest's own text answers about a file the server will not read:
+	// `icon.png ` with a file of that exact name used to pass here and be skipped there.
+	const carried = segments.join('/');
 	const root = path.resolve(appFolder);
-	const resolved = path.resolve(root, declared.replace(/^\.\//, ''));
+	const resolved = segments.length > 0 ? path.resolve(root, ...segments) : root;
 	const rel = path.relative(root, resolved);
 	if (rel === '') return { why: 'is the app folder itself, not a file' };
 	// `..foo` is a name, not a step up: only `..` and `..<sep>` leave the folder
@@ -315,7 +320,12 @@ export function appAssetFile(appFolder: string, declared: string): { path?: stri
 	} catch {
 		stat = undefined;
 	}
-	if (!stat) return { why: 'does not exist in the app folder' };
+	if (!stat) {
+		// Say which name was looked for, or a developer whose file is plainly there is left to guess
+		return carried !== declared.replace(/^\.\//, '')
+			? { why: `does not exist in the app folder (the server reads the path as "${carried}")` }
+			: { why: 'does not exist in the app folder' };
+	}
 	if (stat.isDirectory()) return { why: 'is a folder, not a file' };
 	if (!stat.isFile()) return { why: 'is not a regular file' };
 	return { path: resolved };

@@ -916,3 +916,46 @@ describe('a declaration the server will not carry', () => {
 		expect(check.ok).toBe(true);
 	});
 });
+
+
+describe('verify tests the name the server will look for', () => {
+	// The server strips the declaration before it looks anything up (`_safe_asset_rel`), so a name
+	// with surrounding spaces is read without them. Resolving the manifest's own text answered about
+	// a file the server never reads.
+
+	it.each(['icon', 'readme'] as const)('refuses a %s whose spaces make the server read another name', (key) => {
+		// A LEADING space, to say the same thing on both runtimes: Windows drops a TRAILING space when
+		// CPython creates the file (Node keeps it), so a trailing-space case cannot be built in the
+		// Python twin and would fail there for the filesystem rather than for the behaviour.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: ' icon.png' });
+		// The file the manifest literally names, and NOT the one the server will read
+		fs.writeFileSync(path.join(folder, ' icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('the server reads the path as "icon.png"');
+	});
+
+	it.each(['icon', 'readme'] as const)('accepts a %s whose stripped name is the real file', (key) => {
+		// The spaces are the typo and the file is the real one: the server finds it, so verify must
+		// agree rather than refuse on the manifest's whitespace.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: ' icon.png ' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(true);
+	});
+
+	it.each(['./icon.png', 'assets/./icon.png'])('drops the segments the server drops, for %s', (declared) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', icon: declared });
+		const target = path.join(folder, ...declared.split('/').filter((p) => p !== '' && p !== '.'));
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(target, 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'icon')!;
+
+		expect(check.ok).toBe(true);
+	});
+});

@@ -142,8 +142,13 @@ def app_asset_file(app_abs: str, declared: str) -> tuple[Optional[str], str]:
             '"_", "-", ".", "/" and spaces'
         )
 
+    # The name the SERVER will look for, rebuilt its way: it strips the declaration and joins the
+    # segments that carry something (``_safe_asset_rel``). Everything below is asked of THAT name,
+    # because a lookup of the manifest's own text answers about a file the server will not read:
+    # `icon.png ` with a file of that exact name used to pass here and be skipped there.
+    carried = '/'.join(segments)
     root = os.path.abspath(app_abs)
-    resolved = os.path.abspath(os.path.join(root, declared.removeprefix('./')))
+    resolved = os.path.abspath(os.path.join(root, *segments)) if segments else root
     if resolved == root:
         return None, 'is the app folder itself, not a file'
     try:
@@ -158,6 +163,10 @@ def app_asset_file(app_abs: str, declared: str) -> tuple[Optional[str], str]:
     if os.path.isdir(resolved):
         return None, 'is a folder, not a file'
     if not os.path.isfile(resolved):
+        if carried != declared.removeprefix('./'):
+            # Say which name was looked for, or a developer whose file is plainly there is left
+            # to guess why it is not found
+            return None, f'does not exist in the app folder (the server reads the path as "{carried}")'
         return None, 'does not exist in the app folder'
     return resolved, ''
 

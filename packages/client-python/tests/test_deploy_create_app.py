@@ -774,3 +774,66 @@ def test_an_ordinary_asset_path_still_passes(declared, tmp_path):
     check = next(c for c in report.checks if c.id == 'icon')
 
     assert check.ok is True, check.note
+
+
+# ---------------------------------------------------------------------------
+# Verify tests the name the SERVER will look for
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_asset_declared_with_surrounding_spaces_is_judged_as_the_server_reads_it(key, tmp_path):
+    """`` icon.png`` with a file of exactly that name: it exists here and is dropped there.
+
+    The server strips the declaration before it looks anything up (``_safe_asset_rel``), so the file
+    it reads is ``icon.png``. Verify resolved the manifest's own text, found the oddly named file and
+    said the app was publishable; the asset was then skipped at publish without a word.
+
+    A LEADING space, deliberately: Windows drops a TRAILING one when the file is created, so
+    ``icon.png `` becomes ``icon.png`` on disk and ``isfile`` then answers True for both spellings --
+    the scenario cannot be built that way, and a case written on it fails for the filesystem rather
+    than for the behaviour. A leading space survives as a distinct name.
+    """
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', key: ' icon.png'})
+    # The file the manifest literally names, and NOT the one the server will read
+    with open(os.path.join(folder, ' icon.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == key)
+
+    assert check.ok is False, 'a declaration the server reads differently passed verification'
+    assert 'the server reads the path as "icon.png"' in check.note, check.note
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_asset_declared_with_spaces_passes_when_the_stripped_name_is_the_file(key, tmp_path):
+    """And the other way round: the spaces are the typo, the file is the real one.
+
+    The server reads ``icon.png`` and finds it, so verify must agree rather than refuse on the
+    manifest's whitespace. This is the case that makes the change a correction and not just a
+    stricter rule.
+    """
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', key: ' icon.png '})
+    with open(os.path.join(folder, 'icon.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == key)
+
+    assert check.ok is True, check.note
+
+
+@pytest.mark.parametrize('declared', ['./icon.png', 'assets/./icon.png'])
+def test_the_segments_the_server_drops_are_dropped_here_too(declared, tmp_path):
+    """A ``.`` segment carries nothing, and the server joins only the segments that do."""
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', 'icon': declared})
+    target = os.path.join(folder, *[p for p in declared.split('/') if p not in ('', '.')])
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == 'icon')
+
+    assert check.ok is True, check.note
