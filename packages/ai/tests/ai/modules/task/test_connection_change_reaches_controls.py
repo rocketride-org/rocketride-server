@@ -1,0 +1,188 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""A connection's write, through the credentials command, reaches the live controls that run on it.
+
+A node fetches its connection once, when its IGlobal starts, and keeps it
+until that IGlobal ends. So a rotated or disabled connection reaches a running
+pipeline only when the server retires the IGlobals built on the old value: the
+control's credential value changes, its global key with it, and the engine is
+told to release the slots of the old key.
+
+These cases drive the whole path end to end, with nothing between the two
+halves stood in: the real ``rrext_credentials`` command against the OSS file
+keyring, on a connection whose server is a real ``TaskServer`` holding one
+live control on the row written. Only the engine's side is recorded (its
+``release_globals``), as the global key tests record it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, List, Tuple
+
+import pytest
+
+from ai.modules.task.task_credentials import NodeCredential, NodeScopes
+from ai.modules.task.task_engine import TaskEngine
+from ai.modules.task.types import EngineState
+
+from . import test_task_engine_sharing as sharing
+from .commands import test_cmd_credentials as credentials
+from .commands.test_cmd_credentials import ROTATED, _call, _conn, _create_args, _no_secret
+from .test_task_engine_sharing import _pipeline, _server, _start
+
+# The fixtures the two halves are built with, under their own names
+catalog = sharing.catalog
+engines = sharing.engines
+file_keyring = credentials.file_keyring
+
+#: The connection id the control's resolved value carries: any 32 hex digits, since only its presence is read.
+CONNECTION = 'c' * 32
+
+# =============================================================================
+# HELPERS
+# =============================================================================
+
+
+class _Released(list):
+    """Every ``release`` the server sends, as ``(engine, control key)``, and beside them the key each named."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        #: The ``global_key`` each release named, in order (None: every configuration of the control)
+        self.keys: List[Any] = []
+
+
+@pytest.fixture
+def released(monkeypatch) -> List[Tuple[TaskEngine, str]]:
+    """Record every ``release`` the server sends in place of the frame, so no engine process is needed.
+
+    Returns:
+        The releases as ``(engine, control key)``, in order; ``.keys`` holds the global key each named.
+    """
+    sent = _Released()
+
+    async def release(self, control_id, global_key=None):
+        sent.append((self, control_id))
+        sent.keys.append(global_key)
+        return True
+
+    monkeypatch.setattr(TaskEngine, 'release_globals', release)
+    return sent
+
+
+async def _drain(ts) -> None:
+    """Let every release the server put in the background reach its engine."""
+    while ts._release_tasks:
+        await asyncio.gather(*list(ts._release_tasks))
+        # A finished task leaves the set by its done callback: one turn of the loop runs it
+        await asyncio.sleep(0)
+
+
+async def _live_control_on(ts, ring, row_id: str):
+    """Start one control and resolve its prompt onto ``row_id``, as a start on that connection would.
+
+    The value is built by hand in the shape a start gives it (the node, the control, the type, the scopes and the
+    connection's id), so the case reads nothing a later version added to it.
+
+    Args:
+        ts: The task server.
+        ring: The keyring holding the row.
+        row_id: The row the control's prompt runs on.
+
+    Returns:
+        The control, its global key computed from that value, on a running engine.
+    """
+    control = await _start(ts, _pipeline())
+    account = ring.get(row_id)
+    value = {
+        'node': 'prompt_1',
+        'control': control.control_id,
+        'type': account.provider,
+        'scopes': [],
+        'connection': CONNECTION,
+    }
+    control.credentials = {'prompt_1': NodeCredential(account, NodeScopes(), value)}
+    control.refresh_global_key()
+    # The release path sends nothing to an engine that is not running: the case needs one that is
+    assert control.task is not None and control.task.state is EngineState.RUNNING
+    return control
+
+
+# =============================================================================
+# A WRITE OF THE ROW REACHES THE CONTROL
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_rotated_connection_releases_the_old_iglobals_of_a_live_control_on_it(
+    catalog, engines, file_keyring, released
+):
+    """A secret rotation through the command re-keys the control on the row and releases the old key's IGlobals.
+
+    Without the release the control's IGlobal keeps the secret it fetched before the rotation for as long as the
+    engine keeps the slot, so the rotation never reaches the running pipeline.
+    """
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    control = await _live_control_on(ts, file_keyring, created['id'])
+    engine, old_key = control.task, control.global_key
+
+    # A rotation alone: the key moves and nothing else about the connection does
+    # The destination is the one the connection was created with: a new key must say where it goes
+    destination = {'url': _create_args()['fields']['url']}
+    body = await _call(
+        conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED}, destination=destination
+    )
+    await _drain(ts)
+
+    # The engine was told to retire this control's slots of the old key, and the control runs on a new one
+    assert released == [(engine, control.key)] and released.keys == [old_key]
+    assert control.global_key != old_key
+    _no_secret(body)
+
+
+@pytest.mark.asyncio
+async def test_a_disabled_connection_releases_the_old_iglobals_of_a_live_control_on_it(
+    catalog, engines, file_keyring, released
+):
+    """Disabling the row through the command re-keys the control on it and releases the old key's IGlobals.
+
+    A disabled connection is one whose key must stop being used: an IGlobal kept past the disable would go on
+    sending it.
+    """
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    control = await _live_control_on(ts, file_keyring, created['id'])
+    engine, old_key = control.task, control.global_key
+
+    body = await _call(conn, 'update', credentialId=created['id'], status='disabled')
+    await _drain(ts)
+
+    assert body['status'] == 'disabled'
+    assert released == [(engine, control.key)] and released.keys == [old_key]
+    assert control.global_key != old_key
