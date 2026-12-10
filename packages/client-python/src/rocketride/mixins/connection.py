@@ -651,7 +651,11 @@ class ConnectionMixin(DAPClient):
         logs out (best-effort) before logging in with the new credential.
         If already authenticated with the same credential, this is a no-op.
         """
-        resolved = credential or self._apikey or os.environ.get('ROCKETRIDE_APIKEY', '')
+        # The credential: this call's, else the key the last set_env() gave, else the one the client was created with
+        # (its auth, or ROCKETRIDE_APIKEY from its environment then), else the process environment's
+        resolved = (
+            credential or getattr(self, '_env_apikey', None) or self._apikey or os.environ.get('ROCKETRIDE_APIKEY', '')
+        )
 
         # URI change → detach + re-attach
         if uri:
@@ -795,8 +799,26 @@ class ConnectionMixin(DAPClient):
         self._apikey = auth
 
     def set_env(self, env: Dict[str, str]) -> None:
-        """Update the environment variables used for pipeline substitution."""
+        """
+        Replace the environment map the client reads for its own connection.
+
+        From this call on, the map's ``ROCKETRIDE_APIKEY`` (when set and not
+        blank) is the credential the next ``login()`` / ``connect()`` sends when
+        it is given none, ahead of the ``auth`` the client was created with.
+        That is the TypeScript SDK's order at login (``credential ??
+        envCredential ?? config.auth``, its ``setEnv``). A map without the key
+        leaves the credential as it was before: the client's own ``auth``, else
+        the process environment's. The server address is not changed: it is
+        read once, when the client is created, as in TypeScript. A client on
+        which ``set_env`` is never called resolves its credential as before.
+        Nothing from the map is sent to a run.
+
+        Args:
+            env: The new environment map; copied, so later caller-side mutations have no effect.
+        """
         self._env = dict(env)
+        key = self._env.get('ROCKETRIDE_APIKEY')
+        self._env_apikey = key if isinstance(key, str) and key.strip() else None
 
     async def request(self, request: Dict[str, Any], timeout: Optional[float] = None) -> Dict[str, Any]:
         """Send a request to the RocketRide server."""

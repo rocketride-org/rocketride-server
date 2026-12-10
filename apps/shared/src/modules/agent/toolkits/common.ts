@@ -96,8 +96,8 @@ const SECRET_WORD = /(?:apikey|secret|passw(?:or)?d|passphrase|credential|privat
 const TOKEN_WORD = /token$/;
 
 /**
- * `${NAME}` names a value without holding it (the server fills only `${ROCKETRIDE_*}`), so the
- * guide's wrong-prefix example `"apikey": "${OPENAI_KEY}"` reaches the model whole.
+ * `${NAME}` names a value without holding it (and no pipeline takes one), so a placeholder
+ * such as `"apikey": "${OPENAI_KEY}"` reaches the model whole.
  */
 const PLACEHOLDER = /^\$\{[A-Za-z_]\w*\}$/;
 

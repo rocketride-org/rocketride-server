@@ -72,17 +72,14 @@ LoginAttemptCancelledError      # extends Error directly (by design)
 ```
 
 Exceptions in the hierarchy expose a `dapResult` record with the server's error
-context (mirroring Python's `dap_result`), plus three fields:
+context (mirroring Python's `dap_result`), plus two fields:
 
 - `code` — the server's machine-readable classification, absent when the failure
   has none. Task failures carry one: `TASK_NOT_REGISTERED` (the token names no
   live task — never started, terminated, replaced, or the engine restarted),
   `TASK_AMBIGUOUS`, `TASK_COMPLETED` (the run finished before the request
   could be served; a start of a scan or listener source whose run finished
-  cleanly counts as started and throws nothing), `TASK_STOPPED`,
-  `TASK_ENV_CHANGED` (a `use()` of a pipeline already running with other
-  `ROCKETRIDE_*` values: the message names the variables and `names` lists
-  them; restart the task or pass `useExisting: true`);
+  cleanly counts as started and throws nothing), `TASK_STOPPED`;
   a conditional store write or delete (`fsWriteJson`, `fsWriteJsonVersioned`
   or `fsDelete` with `ifVersion`) whose file moved on throws `CommandException`
   with `STORE_VERSION_MISMATCH` (the refused attempt wrote nothing; an earlier
@@ -99,12 +96,6 @@ context (mirroring Python's `dap_result`), plus three fields:
 - `hint` — troubleshooting text the SDK attached for a developer, absent when
   there is none. Kept out of `message` so an application can show the message
   to an end user without the developer checklist.
-- `names` — the names the error carries, an empty array when the server sent
-  none (optional in the type only so the exception stays assignable to
-  contract floors frozen before the field; the SDK always sets it). A `TASK_ENV_CHANGED`
-  refusal carries the `ROCKETRIDE_*` variables whose values differ (never a
-  value), so you can list them instead of parsing the message; a server that
-  predates the field sends only the message.
 
 A `TASK_AUTH_REQUIRED` refusal (a run whose nodes have no connection they may
 use) also carries `missing`, one `MissingCredential` per node (read it as
@@ -133,16 +124,6 @@ try {
 		if (err.code === 'TASK_NOT_REGISTERED') await restartPipeline();
 		else console.error(err.message, err.hint);
 	}
-}
-```
-
-```typescript
-try {
-	await client.use({ pipeline });
-} catch (err) {
-	if (!(err instanceof CommandException) || err.code !== 'TASK_ENV_CHANGED') throw err;
-	const changed = err.names?.length ? err.names.join(', ') : err.message; // the message when the server sent no names
-	console.log(`Running with other values of: ${changed}`);
 }
 ```
 
