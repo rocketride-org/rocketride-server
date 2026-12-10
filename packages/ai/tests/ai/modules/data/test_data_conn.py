@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncio
+import json
 import threading
 
 import pytest
@@ -303,42 +304,88 @@ def test_warn_on_unconsumed_lane_is_symmetric_for_text_on_a_json_pipeline(monkey
 # ---------------------------------------------------------------------------
 
 
-def _make_pipe_conn(lane, mime_type='text/plain'):
-    """Build a DataConnPipe stand-in with the bare attributes _begin/_end use."""
+def _make_pipe_conn(lane, mime_type='text/plain', size=None):
+    """Build a DataConnPipe stand-in with the bare attributes _begin/_end use.
+
+    ``size`` is the byte count the caller declared for this upload, which the lane's
+    BEGIN now carries: the engine fills it from the object today, and when that
+    injection goes, a stream with no declared size is one whose delivery the media lane
+    cannot check.
+    """
     pipe = MagicMock()
     return SimpleNamespace(
-        pipe=pipe, lane=lane, mime_type=mime_type, text_decoder=None, text_parts=None, has_failed=False, cancelled=False
+        pipe=pipe,
+        lane=lane,
+        mime_type=mime_type,
+        size=size,
+        text_decoder=None,
+        text_parts=None,
+        has_failed=False,
+        cancelled=False,
     )
 
 
+def _begin_payload(call):
+    """The stream metadata a lane's BEGIN carried, as the dict the producer sent."""
+    action, mime, payload = call.args
+    return action, mime, json.loads(bytes(payload).decode('utf-8'))
+
+
 def test_begin_audio_calls_writeAudio_with_begin_action():
-    """The audio lane writes an AVI_ACTION.BEGIN to the pipe."""
+    """The audio lane writes an AVI_ACTION.BEGIN carrying the stream's own metadata."""
     from rocketlib import AVI_ACTION
 
     conn = _make_conn()
-    pipe_conn = _make_pipe_conn('audio', 'audio/wav')
+    pipe_conn = _make_pipe_conn('audio', 'audio/wav', size=9)
     conn._begin(pipe_conn)
-    pipe_conn.pipe.writeAudio.assert_called_once_with(AVI_ACTION.BEGIN, 'audio/wav')
+
+    action, mime, payload = _begin_payload(pipe_conn.pipe.writeAudio.call_args)
+    assert (action, mime) == (AVI_ACTION.BEGIN, 'audio/wav')
+    # One upload as one stream: number 0, the size the caller declared, and no identity -
+    # the object's name and id are the receiver's to read off its current object
+    assert payload == {'origin': 'ingested', 'size': 9, 'stream_index': 0}
 
 
 def test_begin_video_calls_writeVideo_with_begin_action():
-    """The video lane writes an AVI_ACTION.BEGIN."""
+    """The video lane writes an AVI_ACTION.BEGIN carrying the stream's own metadata."""
     from rocketlib import AVI_ACTION
 
     conn = _make_conn()
-    pipe_conn = _make_pipe_conn('video', 'video/mp4')
+    pipe_conn = _make_pipe_conn('video', 'video/mp4', size=11)
     conn._begin(pipe_conn)
-    pipe_conn.pipe.writeVideo.assert_called_once_with(AVI_ACTION.BEGIN, 'video/mp4')
+
+    action, mime, payload = _begin_payload(pipe_conn.pipe.writeVideo.call_args)
+    assert (action, mime) == (AVI_ACTION.BEGIN, 'video/mp4')
+    assert payload == {'origin': 'ingested', 'size': 11, 'stream_index': 0}
 
 
 def test_begin_image_calls_writeImage_with_begin_action():
-    """The image lane writes an AVI_ACTION.BEGIN."""
+    """The image lane writes an AVI_ACTION.BEGIN carrying the stream's own metadata."""
     from rocketlib import AVI_ACTION
 
     conn = _make_conn()
-    pipe_conn = _make_pipe_conn('image', 'image/png')
+    pipe_conn = _make_pipe_conn('image', 'image/png', size=7)
     conn._begin(pipe_conn)
-    pipe_conn.pipe.writeImage.assert_called_once_with(AVI_ACTION.BEGIN, 'image/png')
+
+    action, mime, payload = _begin_payload(pipe_conn.pipe.writeImage.call_args)
+    assert (action, mime) == (AVI_ACTION.BEGIN, 'image/png')
+    assert payload == {'origin': 'ingested', 'size': 7, 'stream_index': 0}
+
+
+def test_begin_omits_a_size_the_caller_never_declared():
+    """
+    An upload that declared no size sends none, rather than a guess.
+
+    A zero would be worse than silence: the media lane compares what arrives against the
+    declared size, so "0" would mark a stream that delivered its bytes as over-long,
+    where an absent key simply means nothing can be checked.
+    """
+    conn = _make_conn()
+    pipe_conn = _make_pipe_conn('image', 'image/png', size=None)
+    conn._begin(pipe_conn)
+
+    _, _, payload = _begin_payload(pipe_conn.pipe.writeImage.call_args)
+    assert payload == {'origin': 'ingested', 'stream_index': 0}
 
 
 def test_begin_raw_writes_tag_object_and_stream():

@@ -5,13 +5,24 @@ payload so a receiving node knows what stream it is about to consume — the sou
 backlink, size, duration, fps, ... — *before* the raw bytes arrive. Today a receiver
 gets only an ``AVI_ACTION`` + mime + bytes and must buffer blindly.
 
-This module is the Python (consumer) half of a cross-language pair (no shared code, only
-a shared JSON contract). The producer is the C++ ``buildStreamDescriptor()``
-(``store/core/stream_descriptor.hpp``, called from ``Binder::buildBeginPayload()``), which
-builds the descriptor from ``currentEntry`` on the media ``BEGIN``. Here
-:func:`descriptor_from_payload` parses that JSON back into a :class:`Doc`. Canonical keys are
-the module constants below, mirrored in the guardrail fixture
-``testdata/contracts/descriptor_keys.json``.
+THE PRODUCING NODE OWNS THIS METADATA. The node that calls ``BEGIN`` describes the
+stream it is about to send - which stream of the object it is, and the detail only it
+knows - and the engine forwards that buffer. What the metadata never carries is
+anything a receiver can already find out for itself: the object's name, id, path and
+permissions come from the current object, not from here.
+
+While the engine's own injection still exists (``buildStreamDescriptor()`` in
+``store/core/stream_descriptor.hpp``, called from ``Binder::buildBeginPayload()``) a
+producer's payload is MERGED into a descriptor the engine builds from ``currentEntry``,
+and the engine's keys win over the producer's. So today a receiver sees the producer's
+media detail plus the engine's identity keys; when that injection goes, it sees the
+producer's payload alone and takes identity from the current object. Both halves of this
+module are written for the second state and work in the first.
+
+Here :func:`descriptor_from_payload` parses the payload back into a :class:`Doc`.
+Canonical keys are the module constants below, mirrored in the guardrail fixture
+``testdata/contracts/descriptor_keys.json``; those lists describe the WIRE, so they
+change when the engine stops injecting, not before.
 
 Wire contract (canonical keys mirrored in the guardrail fixture
 ``testdata/contracts/descriptor_keys.json``):
@@ -20,10 +31,10 @@ Wire contract (canonical keys mirrored in the guardrail fixture
   whose ``page_content`` is ``None``. Its ``metadata`` is a :class:`DocMetadata`
   carrying the standard source backlink plus media fields (added dynamically via the
   model's ``extra='allow'``).
-* ``metadata.objectId`` and the ``type`` marker are what identify a payload as a
-  descriptor. ``chunkId`` is required by :class:`DocMetadata` but is not meaningful for
-  a whole stream, so the parser defaults it to ``0`` when absent — the C++ builder need
-  not emit it.
+* The ``type`` marker alone identifies a payload as a descriptor. ``objectId`` and
+  ``chunkId`` are required by :class:`DocMetadata` and neither is meaningful for a
+  stream - identity belongs to the current object, and a stream is not a chunk - so the
+  parser defaults both when they are absent and a producer need not emit either.
 * ``model_dump(exclude_none=True)`` means unset optional fields are **omitted, not
   null**, so the per-stream key set varies. Consumers must read optionals defensively.
 """
@@ -76,8 +87,10 @@ SOURCE_DETAIL_KEYS = (
 # this hop's output. Used to nest a source chain across multi-hop transforms.
 SOURCE_LAYER_KEYS = SOURCE_DETAIL_KEYS + ('name',)
 
-# Required by DocMetadata but not part of the stream contract; the parser supplies it.
-_PARSER_DEFAULTED = {'chunkId': 0}
+# Required by DocMetadata but NOT part of the stream contract; the parser supplies both.
+# A stream is not a chunk, and its identity is the current object's - so a producer emits
+# neither, and a payload is still a descriptor without them.
+_PARSER_DEFAULTED = {'chunkId': 0, 'objectId': ''}
 
 
 def descriptor_to_payload(doc: Doc) -> bytes:
@@ -104,6 +117,13 @@ def descriptor_from_payload(buffer: Optional[bytes]) -> Optional[Doc]:
         The parsed :class:`Doc`, or ``None`` when the payload is empty, not valid UTF-8
         JSON, or not a stream descriptor. Returning ``None`` (never raising) keeps a
         raw-byte ``BEGIN`` safe and prevents a corrupt payload from killing the stream.
+
+        A MISSING ``objectId`` IS NOT A REASON TO REJECT IT. The parser demanded one
+        while the engine built every descriptor from an Entry, which is where that id
+        came from; a producer describing its own stream has no business carrying the
+        object's identity, so the ``type`` marker is what decides. rocketlib's own
+        ``_avi_declared_size`` already read such payloads for their size, and this
+        brings the two readers to the same rule.
     """
     if not buffer:
         return None
@@ -114,9 +134,9 @@ def descriptor_from_payload(buffer: Optional[bytes]) -> Optional[Doc]:
     if not isinstance(data, dict) or data.get('type') not in STREAM_TYPES:
         return None
     metadata = data.get('metadata')
-    if not isinstance(metadata, dict) or 'objectId' not in metadata:
+    if not isinstance(metadata, dict):
         return None
-    # chunkId is required by DocMetadata but has no meaning for a whole stream.
+    # Neither key means anything for a whole stream; the model wants both (_PARSER_DEFAULTED).
     for key, value in _PARSER_DEFAULTED.items():
         metadata.setdefault(key, value)
     try:
@@ -127,21 +147,23 @@ def descriptor_from_payload(buffer: Optional[bytes]) -> Optional[Doc]:
 
 
 def build_stream_descriptor(pInstance: Any, kind: str, **media_fields: Any) -> Doc:
-    """Build a (partial) stream descriptor from a node instance plus media fields.
+    """Build a stream descriptor from the media fields the producer knows.
 
-    Python does NOT build the authoritative descriptor — the C++ engine does at
-    ``Binder::writeX``. This helper is for optional producer enrichment and for tests:
-    it wraps the instance's source backlink (via :class:`DocMetadata`) plus any known
-    media fields into a :class:`Doc`.
+    NO IDENTITY IS TAKEN FROM THE INSTANCE. This helper used to hand ``pInstance`` to
+    :class:`DocMetadata`, which fills the object's id, path, permission, signature and
+    node id from ``currentObject`` - exactly what a receiver can read off the current
+    object itself, and what the stream's metadata must not repeat. One path now: the
+    media fields, and the two keys the model demands left empty.
 
     Args:
-        pInstance: A node instance exposing ``instance.currentObject`` (used by
-            :class:`DocMetadata` to auto-fill the source backlink). ``None`` is allowed
-            for tests that pass all fields explicitly via ``media_fields``.
+        pInstance: Ignored, and kept only so the existing calls need no edit; every
+            caller passes ``None`` already. It goes when the engine's own injection
+            does, with the tests that simulate it.
         kind: The lane kind — ``'video'``, ``'audio'`` or ``'image'``.
-        **media_fields: Media attributes to stamp onto the metadata (e.g. ``duration``,
-            ``fps``, ``source_mime``, ``size``, ``stream_index``, ``origin``). ``None``
-            values are skipped so they are omitted from the payload.
+        **media_fields: What the producer knows about its stream (``stream_index``,
+            ``size``, ``duration``, ``fps``, ``source_mime``, ``origin``, ...). ``None``
+            values are skipped so they are omitted from the payload. An ``objectId``
+            passed here is still honoured, for the tests that stand in for the engine.
 
     Returns:
         A :class:`Doc` descriptor with ``page_content=None``.
@@ -152,20 +174,12 @@ def build_stream_descriptor(pInstance: Any, kind: str, **media_fields: Any) -> D
     doc_type = _KIND_TO_TYPE.get(kind)
     if doc_type is None:
         raise ValueError(f'Unknown stream kind: {kind!r} (expected one of video|audio|image)')
-    metadata = DocMetadata(pInstance) if pInstance is not None else DocMetadata(**_extract_backlink(media_fields))
-    for key, value in media_fields.items():
+    fields = dict(media_fields)
+    metadata = DocMetadata(objectId=fields.pop('objectId', '') or '', chunkId=fields.pop('chunkId', 0) or 0)
+    for key, value in fields.items():
         if value is not None:
             setattr(metadata, key, value)
     return Doc(type=doc_type, page_content=None, metadata=metadata)
-
-
-def _extract_backlink(media_fields: dict) -> dict:
-    """Pull DocMetadata's required fields out of ``media_fields`` for the no-instance path.
-
-    :class:`DocMetadata` requires ``objectId`` and ``chunkId``; when no ``pInstance`` is
-    given (tests), take ``objectId`` from ``media_fields`` and default ``chunkId=0``.
-    """
-    return {'objectId': media_fields.get('objectId', ''), 'chunkId': 0}
 
 
 # ---------------------------------------------------------------------------
@@ -320,6 +334,40 @@ def inherited_or_derived_name(descriptor: Optional[Doc], *, ext: str) -> Optiona
     return inherited or derived_name(descriptor, ext=ext)
 
 
+def next_stream_index(owner: Any, lane: str) -> int:
+    """The producer's own number for the stream it is about to begin, from 0 per object.
+
+    WHOSE COUNT THIS IS. The engine used to number the streams of an object itself, per
+    lane, and could say nothing about them beyond the order they arrived in. The number
+    belongs to the producer: it knows that this is the third clip it has made for this
+    object, or the eighth frame, or the one and only stream it will send. A producer that
+    emits exactly one stream per object sends 0 and needs none of this.
+
+    The count is kept on the caller, under one private attribute, and starts again when
+    the object changes - the number answers "which stream of THIS object", so it cannot
+    run on across objects. An object with no id of its own (a run with no current object)
+    counts as one object for as long as the caller lives.
+
+    Args:
+        owner: The producer to keep the count on, normally the node instance (``self``).
+            Its current object is read defensively through ``instance.currentObject``,
+            so a producer running without one still counts.
+        lane: ``'image'``, ``'audio'`` or ``'video'``; each lane counts separately, as
+            the engine's three counters did.
+
+    Returns:
+        int: The stream's number, 0 for the first of this object on this lane.
+    """
+    object_id = getattr(getattr(getattr(owner, 'instance', None), 'currentObject', None), 'objectId', None)
+    counts = getattr(owner, '_stream_counts', None)
+    if counts is None or counts.get('object') != object_id:
+        counts = {'object': object_id}
+        setattr(owner, '_stream_counts', counts)
+    index = int(counts.get(lane, 0))
+    counts[lane] = index + 1
+    return index
+
+
 def _media_begin_payload(
     descriptor: Optional[Doc],
     *,
@@ -364,11 +412,12 @@ def _media_begin_payload(
 def image_begin_payload(
     descriptor: Optional[Doc],
     *,
-    size: int,
+    size: Optional[int],
     width: Optional[int] = None,
     height: Optional[int] = None,
     name: Optional[str] = None,
     origin: str = 'extracted',
+    stream_index: Optional[int] = None,
 ) -> bytes:
     """Build the ImageStream ``BEGIN`` enrichment for an image produced from media.
 
@@ -383,7 +432,10 @@ def image_begin_payload(
 
     Args:
         descriptor: The input stream descriptor to project as ``source``, or None.
-        size: The emitted image's byte length.
+        size: The emitted image's byte length, or None when the producer does not know
+            it. Omitted from the payload when None, as on the other two lanes: a stream
+            that declares no size is one whose delivery the media lane cannot check, and
+            saying 0 instead would declare an empty stream and fail that check outright.
         width: The emitted image width in pixels (omitted when None).
         height: The emitted image height in pixels (omitted when None).
         name: The output's derived name (omitted when None).
@@ -392,7 +444,15 @@ def image_begin_payload(
     Returns:
         bytes: UTF-8 JSON enrichment for the image ``BEGIN``.
     """
-    return _media_begin_payload(descriptor, size=size, origin=origin, name=name, width=width, height=height)
+    return _media_begin_payload(
+        descriptor,
+        size=size,
+        origin=origin,
+        name=name,
+        width=width,
+        height=height,
+        stream_index=stream_index,
+    )
 
 
 def forward_enriched_image(
@@ -461,6 +521,7 @@ def audio_begin_payload(
     format: Optional[str] = None,
     name: Optional[str] = None,
     origin: str = 'generated',
+    stream_index: Optional[int] = None,
 ) -> bytes:
     """Build the AudioStream ``BEGIN`` enrichment for an audio stream this node produces.
 
@@ -486,6 +547,7 @@ def audio_begin_payload(
         sample_rate=sample_rate,
         channels=channels,
         format=format,
+        stream_index=stream_index,
     )
 
 
@@ -499,6 +561,7 @@ def video_begin_payload(
     height: Optional[int] = None,
     name: Optional[str] = None,
     origin: str = 'generated',
+    stream_index: Optional[int] = None,
 ) -> bytes:
     """Build the VideoStream ``BEGIN`` enrichment for a video stream this node produces.
 
@@ -524,6 +587,7 @@ def video_begin_payload(
         fps=fps,
         width=width,
         height=height,
+        stream_index=stream_index,
     )
 
 
