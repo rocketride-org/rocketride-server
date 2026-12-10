@@ -82,7 +82,7 @@ class McpToolDef:
 
 
 def _shutdown(resp: 'httpx.Response') -> None:
-    """Shut down the socket of a streamed response still open; whatever stops that is left to the close after it."""
+    """Shut down the socket of a streamed response that is still open; errors are ignored, as the close that follows ends the stream."""
     try:
         # A stream the server ended cleanly may be back in the pool: only an open one's socket is this stream's alone
         stream = None if resp.is_closed else resp.extensions.get('network_stream')
@@ -171,8 +171,6 @@ class McpSseClient:
             if resp is not None:
                 # A blocked read wakes on shutdown on Linux and macOS, on close only on Windows
                 _shutdown(resp)
-                if t is not None:
-                    t.join(timeout=0.05)  # a woken reader leaves before its socket is closed
                 resp.close()
         except Exception:
             pass

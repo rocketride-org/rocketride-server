@@ -356,7 +356,10 @@ def test_the_sse_reader_streams_on_the_real_client():
         http = iglobal._open_http(server.base + '/sse', None)
         try:
             client = sse.McpSseClient(
-                process=SimpleNamespace(thread=thread), sse_endpoint=server.base + '/sse', http_client=http, timeout_s=5
+                process=SimpleNamespace(thread=thread),
+                sse_endpoint=server.base + '/sse',
+                http_client=http,
+                timeout_s=60,
             )
             client.start()
             try:
@@ -365,8 +368,11 @@ def test_the_sse_reader_streams_on_the_real_client():
                 assert client.call_tool(name='note', arguments={}) == {'content': [{'type': 'text', 'text': 'ok'}]}
             finally:
                 client.stop()
-            # stop() itself ended its reader: the server still holds the stream open, the pool is not closed yet
-            assert len(readers) == 1 and not readers[0].is_alive()
+            # stop() woke its reader: the server still holds the stream open and the pool is not closed yet; a reader
+            # it had not woken would sit out the 60 s read timeout
+            assert len(readers) == 1
+            readers[0].join(30)
+            assert not readers[0].is_alive()
         finally:
             http.close()
 
