@@ -5619,6 +5619,83 @@ def test_the_outbound_module_imported_inside_a_function_gives_its_helpers(tmp_pa
     assert rules(node) == []
 
 
+@pytest.mark.parametrize(
+    'call',
+    [
+        'httpx.Client(**ai.common.utils.outbound.httpx_kwargs(), cookies=no_cookies())',
+        'aiohttp.ClientSession().get(url, **ai.common.utils.outbound.aiohttp_kwargs())',
+    ],
+    ids=['httpx', 'aiohttp'],
+)
+def test_an_unaliased_package_import_beside_the_outbound_one_is_the_same_package(tmp_path, call):
+    # Failing first: `import ai.common.utils` binds the same package `ai` as `import ai.common.utils.outbound`, but
+    # was read as another binding of `ai`, so the outbound helper's call through it was refused
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': f"""
+                import aiohttp
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+
+                def open_client(url):
+                    import ai.common.utils.outbound
+                    import ai.common.utils
+
+                    return {call}
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_dotted_import_that_rebinds_the_outbound_alias_is_not_the_outbound_module(tmp_path):
+    # Failing first: with the module imported as `outbound`, a function's `import outbound.other` binds `outbound` to
+    # another package, but every unaliased dotted import was skipped, so its httpx_kwargs passed for the helper
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                import ai.common.utils.outbound as outbound
+                from ai.common.utils import no_cookies
+
+
+                def open_client():
+                    import outbound.other
+
+                    return httpx.Client(**outbound.httpx_kwargs(), cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_an_aliased_import_spelled_as_the_package_is_not_the_outbound_one(tmp_path):
+    # Still refused: `import json as ai` makes `ai` another module in that function, whatever the file imports
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                import ai.common.utils.outbound
+                from ai.common.utils import no_cookies
+
+
+                def open_client():
+                    import json as ai
+
+                    return httpx.Client(**ai.common.utils.outbound.httpx_kwargs(), cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
 def test_a_parameter_spelled_as_the_aiohttp_connection_helper_is_not_the_helper(tmp_path):
     # Failing first: with the aiohttp helper imported, a parameter of its spelling was taken for it, so a request
     # spreading the parameter's answer let its session through as taking the operator's proxy and CA

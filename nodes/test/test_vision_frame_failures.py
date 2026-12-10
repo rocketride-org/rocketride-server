@@ -35,6 +35,8 @@ import numpy as np
 from PIL import Image
 import pytest
 
+from ._avi_descriptor_stub import avi_descriptor_stub
+
 _NODES_DIR = Path(__file__).parents[1] / 'src' / 'nodes'
 
 _BEGIN, _WRITE, _END = 0, 1, 2
@@ -104,9 +106,45 @@ class _FakeInstance:
         self.delivered.setdefault('text', []).append(text)
 
 
-def _forward_enriched_image(instance, descriptor, mime_type, data):
-    """Record a write on the image lane, standing in for ai.common.avi.descriptor."""
-    instance.delivered.setdefault('image', []).append(mime_type)
+def _forward_enriched_image(instance, descriptor, mime_type, data, **written):
+    """Record a write on the image lane, standing in for ai.common.avi.descriptor.
+
+    Takes the keywords the real helper takes - ``**written`` rather than a list of them,
+    because a stand-in with a fixed signature refuses the call the day the product passes
+    one more, and refuses it as a RuntimeError from inside the node, which reads as the
+    node failing to process its frame. That is what happened when these nodes began
+    passing ``stream_index``.
+
+    The stream's number is recorded beside the mime, because that is what the success case
+    below asserts.
+    """
+    instance.delivered.setdefault('image', []).append((mime_type, written.get('stream_index')))
+
+
+#: What the stand-in's index_after_forwarded answers. Deliberately not 0, 1 or any
+#: lane count: a node that passed stream_index=0 itself, or asked next_stream_index
+#: instead, cannot produce it.
+_FORWARDED_INDEX = 37
+
+#: Every call the stand-in's index_after_forwarded received, as (lane, description).
+_FORWARDED_ASKED: list = []
+
+
+def _forwarded_index(owner, lane, description):
+    """Stand in for index_after_forwarded, recording what the node asked with."""
+    _FORWARDED_ASKED.append((lane, description))
+    return _FORWARDED_INDEX
+
+
+def _inbound_descriptor(data):
+    """The descriptor a node reads off the inbound BEGIN, shaped as the real parser returns it.
+
+    It names a stream NUMBER, because these six nodes number what they emit after the
+    stream the engine forwards on (they suppress the default forwarding on END only, so the
+    inbound stream goes out too). An object with no metadata would exercise only the
+    fallback and say nothing about that.
+    """
+    return types.SimpleNamespace(metadata=types.SimpleNamespace(stream_index=0, size=len(data or b'')))
 
 
 def _decode(data):
@@ -175,8 +213,20 @@ def _stubs(package):
             restore_dense_output=lambda value, *a, **kw: value,
         ),
         'ai.common.utils': types.SimpleNamespace(colorize_depth=lambda value: value),
-        'ai.common.avi.descriptor': types.SimpleNamespace(
-            descriptor_from_payload=lambda data: {}, forward_enriched_image=_forward_enriched_image
+        # Built from the real module's own public names, so a function the nodes start
+        # importing is present here without an edit: a hand-written stand-in drifts, and
+        # when it does every case in this file dies at import on a name, which says
+        # nothing about the node under test (36 cases did, on index_after_forwarded)
+        'ai.common.avi.descriptor': avi_descriptor_stub(
+            descriptor_from_payload=_inbound_descriptor,
+            forward_enriched_image=_forward_enriched_image,
+            # A number no other path produces, so the success case below can tell the
+            # helper's answer from a 0 the node invented or got from a different helper.
+            # The ARGUMENTS are recorded too: answering 37 whatever it is handed would
+            # also pass for a node that passed None instead of the description it read,
+            # and the real helper falls back to the lane count for that - which can
+            # repeat the forwarded stream's number
+            index_after_forwarded=_forwarded_index,
         ),
         'ai.common.models.vision.pose': types.SimpleNamespace(COCO_17_EDGES=[]),
         'ai.common.models.vision.detection': types.SimpleNamespace(
@@ -188,6 +238,8 @@ def _stubs(package):
 @pytest.fixture
 def handler(monkeypatch):
     """Return a loader that builds a node's real IInstance with a frame buffered."""
+    # One case's calls must not be read as the next one's
+    _FORWARDED_ASKED.clear()
 
     def load(node, decode, model, forward=_forward_enriched_image):
         """Load the node's IInstance, wire its decoder and model, and buffer one frame.
@@ -341,3 +393,38 @@ def test_successful_frame_writes_each_output_once(handler, node):
     assert len(instance.instance.delivered['text']) == 1
     assert len(instance.instance.delivered['image']) == 1
     assert instance._image_data is None
+
+    # AND THE NODE PASSES A STREAM NUMBER AT ALL, which is the shape of what went wrong:
+    # these nodes suppress the engine's default forwarding on END only, so the inbound
+    # BEGIN and its WRITEs are passed through and TWO streams leave on this lane. The
+    # engine used to number both; now the producer must, and a node that passes nothing
+    # leaves a receiver with two streams claiming to be the same one.
+    #
+    # WHAT THIS HOLDS IS THE WIRING: the stand-in's index_after_forwarded answers a number
+    # no other path can produce, so the lane carrying it proves the node asked that helper
+    # and passed on its answer. A node that numbered the stream itself, or asked
+    # next_stream_index instead, puts 0 there and fails here - which the previous version
+    # of this assertion could not tell apart.
+    #
+    # The ARITHMETIC is not asserted here and is not meant to be: the real helper cannot be
+    # imported in this file's environment, which is why the module is stood in for at all,
+    # and a case that re-implemented it in order to assert it would be asserting itself.
+    # The after-the-forwarded-stream rule is pinned where the real function runs, in
+    # packages/ai/tests/ai/common/avi/test_descriptor.py.
+    mime, stream_index = instance.instance.delivered['image'][0]
+    assert mime.startswith('image/'), mime
+    assert stream_index == _FORWARDED_INDEX, (
+        f'{node} put {stream_index} on the lane, not what index_after_forwarded answered: it '
+        'numbered the stream itself, or asked a different helper'
+    )
+
+    # AND IT ASKED WITH WHAT IT READ. A stand-in that answers 37 whatever it is handed would
+    # pass for a node that passed None instead of the description from its own BEGIN, and the
+    # real helper falls back to the lane count for that - which can repeat the number of the
+    # stream the engine forwarded on
+    assert _FORWARDED_ASKED, f'{node} never asked index_after_forwarded'
+    lane, asked_with = _FORWARDED_ASKED[-1]
+    assert lane == 'image', f'{node} asked about the {lane!r} lane'
+    assert asked_with is instance._source_descriptor, (
+        f'{node} asked index_after_forwarded with {asked_with!r}, not the description it read off its own BEGIN'
+    )

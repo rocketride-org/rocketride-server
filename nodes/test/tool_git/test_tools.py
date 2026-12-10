@@ -2072,6 +2072,27 @@ def test_the_token_is_not_given_to_a_clone_url_on_another_host(url: str) -> None
 
 
 @pytest.mark.usefixtures('areas_in_tmp_path')
+def test_a_token_configured_for_a_sharp_s_host_is_never_given_to_the_ss_host() -> None:
+    # Failing first: Python's IDNA 2003 codec maps 'ß' to 'ss', so faß.de and fass.de were one endpoint and the token
+    # configured for one went to the other. The HTTP clients and libgit2 send faß.de as xn--fa-hia.de
+    configured = 'https://faß.de/acme/tools.git'
+    result, given, user_pass, _keypair = _clone_with(_auth_global(configured, 'token'), 'https://fass.de/acme/x.git')
+    assert user_pass.call_count == 0
+    assert len(given) == 1 and isinstance(given[0], GitError)
+    assert _TOKEN not in _err(result)
+
+
+@pytest.mark.usefixtures('areas_in_tmp_path')
+def test_a_token_configured_for_a_sharp_s_host_is_given_to_its_punycode_spelling() -> None:
+    configured = 'https://faß.de/acme/tools.git'
+    result, given, user_pass, _keypair = _clone_with(
+        _auth_global(configured, 'token'), 'https://xn--fa-hia.de/acme/other.git'
+    )
+    _ok(result)
+    user_pass.assert_called_once_with('alice', _TOKEN)
+
+
+@pytest.mark.usefixtures('areas_in_tmp_path')
 @pytest.mark.parametrize(
     'configured, url',
     [
@@ -2498,6 +2519,8 @@ def test_a_repository_url_whose_host_part_is_not_plain_is_refused(url: str) -> N
         ('https://alice:t0ken@Git.Example.COM.:8443/acme/tools.git', ('https', 'git.example.com', 8443)),
         ('https://[::1]:8443/acme/tools.git', ('https', '::1', 8443)),
         ('git@git.example.com:acme/to@ols.git', ('ssh', 'git.example.com', 22)),
+        # As the clients send it (IDNA 2008, UTS 46), never Python's IDNA 2003 'fass.de' (red on the codec)
+        ('https://Faß.De/acme/tools.git', ('https', 'xn--fa-hia.de', 443)),
     ],
 )
 def test_the_endpoint_of_a_plain_host_part(url: str, endpoint: tuple) -> None:

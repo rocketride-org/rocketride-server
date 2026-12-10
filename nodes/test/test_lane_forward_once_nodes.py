@@ -35,6 +35,8 @@ import types
 
 import pytest
 
+from ._avi_descriptor_stub import avi_descriptor_stub
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _NODES_DIR = os.path.join(_HERE, '..', 'src', 'nodes')
 
@@ -242,7 +244,10 @@ def _make_stubs():
         'ai.common.egress_chat': types.ModuleType('ai.common.egress_chat'),
         'ai.common.llm_base': types.ModuleType('ai.common.llm_base'),
         'ai.common.avi': types.ModuleType('ai.common.avi'),
-        'ai.common.avi.descriptor': types.ModuleType('ai.common.avi.descriptor'),
+        # Built from the real module's own names (nodes/test/_avi_descriptor_stub): a bare
+        # ModuleType carries nothing, so it broke on the first name a node imported from it
+        # and would break again on the next
+        'ai.common.avi.descriptor': avi_descriptor_stub(rename_ext=lambda metadata, ext: metadata),
         'ai.constants': types.ModuleType('ai.constants'),
     }
     stubs['rocketlib'].IInstanceBase = _FakeIInstanceBase
@@ -268,7 +273,6 @@ def _make_stubs():
     # session carries through a redirect is read with the real library in each node's own tests.
     stubs['ai.common.utils'].no_cookie_session = _no_session_in_a_lane_test
     stubs['ai.common.llm_base'].LLMBase = _FakeLLMBase
-    stubs['ai.common.avi.descriptor'].rename_ext = lambda metadata, ext: metadata
     # llamaparse names a failed parse through the shared sanitizer; the lane handlers pass the text through
     stubs['ai.common.egress_chat'].sanitize_provider_message = lambda text, **kw: text
     # memory_persistent's state backend keeps its values within the state store's ceiling
