@@ -12,7 +12,8 @@ thread with a running event loop, so this module starts one persistent loop
 in a daemon thread and submits every SDK call to it via
 ``run_coroutine_threadsafe``. The connection itself is opened lazily on the
 first tool call (a pipeline may never invoke the tool) and closed in
-``endGlobal``.
+``endGlobal``. A node on the "connection" profile connects with its LaserData
+connection's connection string instead, held on the instance.
 """
 
 from __future__ import annotations
@@ -24,7 +25,14 @@ import threading
 import time
 from typing import Any, Coroutine
 
+from ai.common.utils import refuse_key_in_clear
 from rocketlib import IGlobalBase, debug, error, warning
+
+#: The credential type the connection profile asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'laserdata'
+
+#: The profile whose connection string is the node's LaserData connection's (services.json "when")
+CONNECTION_PROFILE = 'connection'
 
 # Bound the instance applies to the agent's per-call recall limit (the schema
 # bounds the configured default the same way).
@@ -58,7 +66,15 @@ class IGlobal(IGlobalBase):
     _pending_lock: threading.Lock = threading.Lock()
 
     def beginGlobal(self) -> None:
-        """Read the resolved config and start the bridge loop (once per pipe)."""
+        """Read the resolved config and start the bridge loop (once per pipe).
+
+        Raises:
+            ValueError: On the connection profile, no LaserData connection could
+                be had (the server's words) or it holds no connection string; on
+                the local and cloud profiles, the node's own is empty.
+            CleartextCredentialError: The connection string is http:// to a
+                server that is not this machine; the instance holds nothing.
+        """
         # Install the node-local laser-sdk dependency before it is imported
         # (lazily, on the first connect).
         from depends import depends  # type: ignore
@@ -69,12 +85,28 @@ class IGlobal(IGlobalBase):
         # flattened beside the shared leaves, bounds and types validated
         cfg = self.config
 
-        # The connection string reaches the node through its config (written in
-        # its Connection string setting); there is no process-env fallback
-        connection_string = str(cfg.connection_string or '').strip()
-        if not connection_string:
-            error('laserdata: connection_string is required (user:password@host:port)')
-            raise ValueError('laserdata: connection_string is required')
+        # The same rule as the services.json "when": only the connection profile
+        # asks the server; the local and cloud profiles read the node's own
+        # connection string, as before, and there is no process-env fallback
+        on_connection = cfg.get('profile') == CONNECTION_PROFILE
+        if on_connection:
+            connection_string = self._fetch_connection()
+        else:
+            connection_string = str(cfg.connection_string or '').strip()
+            if not connection_string:
+                error('laserdata: connection_string is required (user:password@host:port)')
+                raise ValueError('laserdata: connection_string is required')
+
+        # The string carries the login: over plain http:// it may go only to this
+        # machine, refused before the instance holds it (the SDK's own TCP and
+        # TLS transports are not judged here)
+        refuse_key_in_clear(
+            connection_string,
+            sender='This LaserData connection' if on_connection else 'The LaserData memory node',
+            secret='its password',
+            field='connection string',
+        )
+        # Held on the instance only once its address may take it; endGlobal lets it go
         self.connection_string = connection_string
 
         # The Iggy stream the memory topics live in; the SDK requires a default
@@ -87,6 +119,33 @@ class IGlobal(IGlobalBase):
         self._connect_lock = threading.Lock()
         self._loop = self.process.new_event_loop()
         self._loop_thread = self.process.thread(self._run_loop, name='tool_laserdata_memory-loop', daemon=True)
+
+    def _fetch_connection(self) -> str:
+        """
+        The node's LaserData connection, fetched from the server for this control: its connection string.
+
+        The node's own local and cloud connection strings are not read beside
+        it; the namespace, stream and recall settings stay the node's.
+
+        Returns:
+            The connection's connection string (``user:password@host:port``), stripped.
+
+        Raises:
+            ValueError: No connection could be had (the server's words, and what
+                to do), or the connection's connection string is empty. Never
+                quotes the connection string.
+        """
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'laserdata connects with a LaserData connection, but none could be had ({e}); choose a '
+                'connection for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        connection_string = str(fields.get('connection_string') or '').strip()
+        if not connection_string:
+            raise ValueError("laserdata: the LaserData connection's connection string is empty")
+        return connection_string
 
     def _run_loop(self) -> None:
         """Thread body: pin the bridge loop to this thread and run it forever."""
