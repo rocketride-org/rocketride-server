@@ -1537,9 +1537,11 @@ def test_read_query_refuses_a_write_with_allow_writes_on():
     assert graph.calls == []
 
 
-def test_read_query_flags_a_reply_the_server_cut_at_resultset_size():
-    glb = _FakeGlobal(_FakeGraph(_result_of(3)), max_rows=10)
-    glb.client.resultset_size = 3
+@pytest.mark.parametrize('size', [3, 5])
+def test_read_query_flags_a_reply_the_server_cut_at_resultset_size(size):
+    # At size == limit the reply holds no extra row, so only RESULTSET_SIZE shows the cut.
+    glb = _FakeGlobal(_FakeGraph(_result_of(size)), max_rows=10)
+    glb.client.resultset_size = size
     out = _instance(glb).read_query({'query': 'MATCH (n:Item) RETURN n.id AS id', 'limit': 5})
-    assert len(out['rows']) == 3
+    assert len(out['rows']) == size
     assert out['truncated'] is True and out['truncated_by'] == 'rows'
