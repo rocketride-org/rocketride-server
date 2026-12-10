@@ -36,7 +36,7 @@
 //          list resolves/releases endpoints itself (the full app).
 //   REMOTE (createRemoteSqlEnv) — a dev-tool document frame forwards
 //          resolve/release to the tool's sidebar controller, which
-//          refcounts direct-mode temp pipelines in ONE realm (ops/sqlOps.ts).
+//          refcounts direct-mode temp pipelines in ONE realm (ops/types.ts).
 //
 // The provider decides which one a subtree gets; views only ever call
 // useSqlEnv().
