@@ -181,6 +181,7 @@ describe('classifyStatement — SELECT INTO and other transaction spellings', ()
 			["XA COMMIT 'x'", 'unknown'],
 			['SET @@session.autocommit = 0', 'mysql'],
 			['/*!40101 START TRANSACTION */', 'mysql'],
+			['/*M!100000 START TRANSACTION */', 'mysql'],
 		]);
 		expectKind('other', [['END', 'unknown'], ["SET @@sql_mode = ''", 'mysql']]);
 	});

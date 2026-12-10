@@ -404,6 +404,7 @@ describe('splitStatements — what each server reads as code or comment', () => 
 	it('MySQL/MariaDB executable comments: the text inside /*! */ and /*M! */ is code', () => {
 		assert.deepEqual(texts('SELECT 1; /*!50000 DELETE FROM orders */', 'mysql'), ['SELECT 1', '/*!50000 DELETE FROM orders */']);
 		assert.deepEqual(texts("/*M!100000 SELECT ';*/' */; SELECT 2", 'mysql'), ["/*M!100000 SELECT ';*/' */", 'SELECT 2']);
+		assert.deepEqual(texts('/*!50000 SELECT 1 */ /*!50000 ; DELETE FROM orders */', 'mysql'), ['/*!50000 SELECT 1 */ /*!50000', 'DELETE FROM orders */']);
 		assert.equal(stripSqlComments('/*! DELETE FROM orders */', 'unknown'), '  DELETE FROM orders  ');
 		assert.equal(stripSqlComments('/*!50000 DELETE FROM orders */', 'postgres'), ' ');
 		assert.equal(stripSqlComments('SELECT /*+ BKA(t) */ 1', 'mysql'), 'SELECT   1', 'an optimizer hint stays a comment');
