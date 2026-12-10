@@ -1399,6 +1399,8 @@ def _list_control(
         # control carries an owner (plan 1)
         owner_kind='team' if team_owned else 'user',
         owner_id=team_id if team_owned else user_id,
+        # A run of the published version (the dashboard's connection rows read it)
+        pinned_version=None,
         provider=provider,
         ttl=600,
         idle_seconds=lambda: 0.0,
@@ -1559,6 +1561,8 @@ async def test_list_tasks_lists_an_org_run_to_its_caller_and_the_org_admins(monk
     org_run.owner_kind = 'org'
     org_run.owner_id = 'org-1'
     org_run.caller_id = 'user-1'
+    # An @org run has no ledger team (TaskControl.teamId is '' on @org and @public), so no team view reaches it
+    org_run.teamId = ''
     server = _make_server([org_run])
 
     caller = _make_conn(account_info=_caller_account(), server=server)
