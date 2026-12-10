@@ -27,7 +27,7 @@ import ai.modules.task.run_log as run_log
 from ai.egress.credentials_file import FileKeyringBackend
 from ai.egress.keyring import RUN_LOG_KEY_TYPE, keyring_backend, set_keyring_backend
 from ai.modules.task import run_log_seal as seal
-from ai.modules.task.run_log_view import reader_view, reader_view_segment
+from ai.modules.task.run_log_view import VIEW_FULL, reader_view, reader_view_segment
 
 from .test_run_log import (
     CLIENT,
@@ -95,7 +95,7 @@ async def test_every_record_the_writer_stores_is_stamped_and_an_unsealed_ones_st
     stored = [line for line in raw if line.get('event') == 'output'][0]
     assert stored['body']['output'] == 'node wrote  and '
     # Read back through the reader view: exactly what the node wrote
-    assert reader_view(stored, CLIENT)['body']['output'] == 'node wrote  and '
+    assert reader_view(stored, CLIENT, view=VIEW_FULL)['body']['output'] == 'node wrote  and '
 
 
 @pytest.mark.asyncio
@@ -109,10 +109,10 @@ async def test_a_sealed_record_is_served_masked_on_both_read_paths_with_no_key(i
 
     [record] = [line for line in await read_stream_lines(istore, spool_root) if line.get('event') == 'apaevt_sse']
     assert SECRET not in json.dumps(record)
-    assert reader_view(record, CLIENT)['body']['data']['message'] == 'the key is ***'
+    assert reader_view(record, CLIENT, view=VIEW_FULL)['body']['data']['message'] == 'the key is ***'
 
     data = await _stored_segment(istore)
-    served = reader_view_segment(data, 0, len(data), CLIENT)
+    served = reader_view_segment(data, 0, len(data), CLIENT, view=VIEW_FULL)
     assert SECRET not in served and seal.TOKEN_START not in served and '\\ue000' not in served
     sse = [json.loads(line) for line in served.splitlines() if '"apaevt_sse"' in line]
     assert sse and sse[0]['body']['data']['message'] == 'the key is ***'
@@ -120,9 +120,9 @@ async def test_a_sealed_record_is_served_masked_on_both_read_paths_with_no_key(i
 
 def test_a_record_written_before_sealing_is_served_exactly_as_stored():
     old = {'event': 'apaevt_sse', 'body': {'data': {'message': f'written before: {SECRET}'}}}
-    assert reader_view(old, CLIENT) is old
+    assert reader_view(old, CLIENT, view=VIEW_FULL) is old
     line = json.dumps(old) + '\n'
-    assert reader_view_segment(line.encode('utf-8'), 0, len(line), CLIENT) == line
+    assert reader_view_segment(line.encode('utf-8'), 0, len(line), CLIENT, view=VIEW_FULL) == line
 
 
 def test_the_backstop_masks_a_token_and_leaves_text_holding_the_characters_alone():
