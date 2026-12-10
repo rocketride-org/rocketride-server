@@ -912,9 +912,9 @@ standalone catalog nodes.
 
 A server started with `RR_NODE_RAIL_ENABLED=1` takes nodes from developers. It
 is off by default: until each run has its own container, a published node runs
-on the server's host. A run unpacks the node into the server's `nodes/` folder,
-where it stays; before restarting a server with the rail on, delete
-`nodes/<developerId>__*`. With the rail off, a pipeline that names a published
+on the server's host. A run unpacks the version it resolved into the server's
+`nodes/` folder, and its engine loads that version only: the server names it to
+the engine with its digest. With the rail off, a pipeline that names a published
 node is refused.
 
 - **Upload.** `rocketride deploy add <node>.rrnode --kind node` stores the
