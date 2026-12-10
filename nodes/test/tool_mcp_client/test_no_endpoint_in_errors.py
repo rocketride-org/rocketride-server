@@ -366,7 +366,8 @@ def test_a_failed_send_reports_within_its_bound_while_the_server_holds_stderr_op
     import time
 
     stdio = _module('mcp_stdio_client')
-    monkeypatch.setattr(stdio, '_SEND_FAILURE_STDERR_WAIT_S', 0.3)
+    # raising=False: a client without the bound (the code before it) is measured as it is, not refused here
+    monkeypatch.setattr(stdio, '_SEND_FAILURE_STDERR_WAIT_S', 0.3, raising=False)
     client = stdio.McpStdioClient(process=_node_process(), command='server', args=[])
     stderr = _HeldStderr('ValueError: Missing required environment variable: ROCKETRIDE_URI\n')
     client._proc = SimpleNamespace(stdin=_ClosedStdin(), stdout=io.StringIO(''), stderr=stderr)
