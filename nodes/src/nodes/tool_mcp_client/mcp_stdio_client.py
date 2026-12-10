@@ -36,13 +36,14 @@ Transport is line-delimited JSON-RPC over stdin/stdout of a child process.
 
 from __future__ import annotations
 
-import io
 import json
+import os
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ai.common.child_environment import child_environment
 from ai.common.egress_chat import sanitize_provider_message
@@ -94,7 +95,7 @@ def _exit_message(req_id: Optional[int], err: str, *, sending: bool = False) -> 
     room = STDERR_LIMIT - len(head)
     if len(err) > room:
         tail = err[-(room - 1) :] if room > 1 else ''
-        # A word the cut splits is dropped whole, as _stderr_tail does at its own bound
+        # A word the cut splits is dropped whole, as the tail drops a line its read began inside
         if tail and not err[-room].isspace():
             parts = tail.split(None, 1)
             tail = parts[1] if len(parts) > 1 else ''
@@ -106,132 +107,57 @@ class McpProtocolError(RuntimeError):
     pass
 
 
-def _stderr_tail(stream: Any) -> str:  # noqa: ANN401
-    """The end of a stdio server's stderr, at most :data:`STDERR_LIMIT` characters, made safe to quote in an error.
+#: Bytes of a server's stderr file read for an error: the window's characters in any UTF-8 width, and the line
+#: before them, whose start a read from the middle of the file may have cut
+_STDERR_FILE_READ = 4 * _STDERR_WINDOW
 
-    The stream is read to its end in pieces, keeping only the last
-    :data:`_STDERR_WINDOW` characters, so a server that wrote megabytes costs
-    no more memory than that. The window goes through the shared
-    provider-message sanitizer whole, once, so a label and its value stay
-    together even across a line break (``password:`` at one line's end, the
-    value on the next) or inside a quoted secret that wraps; the sanitizer
-    then keeps its end (a server's stderr can echo its configuration, keys
-    and endpoints included).
+
+def _stderr_file_tail(path: Optional[str], alive: bool) -> str:
     """
-    # Step 1: the window, whatever was read when the stream fails; whether anything came before it
-    window, cut = '', False
+    The end of a stdio server's stderr file, at most :data:`STDERR_LIMIT` characters, made safe to quote in an error.
+
+    The server writes its stderr to a file the client owns (``McpStdioClient.start``), so reading it never waits:
+    not on a server that lives on, not on a process it started that holds the file, not on bytes that do not decode.
+    The last :data:`_STDERR_FILE_READ` bytes are read through a handle of their own and decoded with replacement.
+    While the server runs, its last line may be unfinished, stopping inside a token whose head the sanitizer would
+    not recognise alone, so that line is left out. A read that began inside the file, or a tail longer than
+    :data:`_STDERR_WINDOW`, began inside a line, a label perhaps lost with its start: that line is dropped whole,
+    and with no line break left none of it is quoted. What remains goes through the shared provider-message
+    sanitizer whole, once, so a label and its value stay together across a line break, and its end is kept.
+
+    Args:
+        path: The server's stderr file, or None when it has none.
+        alive: The server is still running.
+
+    Returns:
+        The text to quote; empty when there is none or the file cannot be read.
+    """
+    if not path:
+        return ''
     try:
-        while chunk := stream.read(STDERR_LIMIT):
-            joined = window + chunk
-            if len(joined) > _STDERR_WINDOW:
-                cut = True
-                joined = joined[-_STDERR_WINDOW:]
-            window = joined
-    except Exception:
-        pass
+        with open(path, 'rb') as stderr:
+            size = stderr.seek(0, 2)
+            start = max(0, size - _STDERR_FILE_READ)
+            stderr.seek(start)
+            text = stderr.read(_STDERR_FILE_READ).decode('utf-8', errors='replace')
+    except OSError:
+        return ''
 
-    # Step 2: the window's first line may have lost its start, a label with it: dropped whole. With no
-    # line break the window is the middle of one line (a quoted secret's tail, say): none of it is quoted
+    # A running server's unfinished last line is left out
+    if alive and not text.endswith('\n'):
+        text = text[: text.rfind('\n') + 1]
+
+    # A tail that does not start at the file's start, or is longer than the window, begins inside a line
+    cut = start > 0
+    if len(text) > _STDERR_WINDOW:
+        cut = True
+        text = text[-_STDERR_WINDOW:]
     if cut:
-        if '\n' not in window:
+        if '\n' not in text:
             return _STDERR_ONE_LONG_LINE
-        window = window.split('\n', 1)[1]
+        text = text.split('\n', 1)[1]
 
-    # Step 3: the whole window made safe at once, every label beside its value across line breaks; its end kept
-    return sanitize_provider_message(window, keep_end=True)
-
-
-#: The longest the client waits on a server's stderr when the server stops answering: an exit while waiting for a
-#: response, or a failed send. Its stderr can stay open after it has gone (a process it started inherited it), or
-#: while it lives on with its stdin closed; the request holds the client's lock meanwhile
-_STDERR_WAIT_S = 2.0
-
-
-class _StderrReader:
-    """
-    The one reader of a stdio server's stderr, for the server's whole life: started with it, ended with the stream.
-
-    It keeps the stream's end, about :data:`_STDERR_WINDOW` characters of whole lines, reading a line at a time (a
-    line is returned as it arrives; a sized read would wait for that many characters or the end). A blocked read
-    holds the stream, and a close waits for it: so nothing else reads the stream or closes it, the reader closes it
-    itself once it ends, and every wait on it is bounded (:meth:`tail`). A stream held open by a process the server
-    started ends when that process does; the reader is a daemon thread until then.
-    """
-
-    def __init__(self, stream: Any, start_thread: Callable[..., Any]) -> None:  # noqa: ANN401
-        """
-        Start reading.
-
-        Args:
-            stream: The server's stderr.
-            start_thread: Starts the reader and returns it: the node's ``process.thread``.
-        """
-        self._stream = stream
-        self._lock = threading.Lock()
-        self._ended = threading.Event()
-        self._lines: List[str] = []
-        self._kept = 0
-        # The line still arriving: kept apart until its newline (or the stream's end) says where it ends
-        self._partial = ''
-        start_thread(self._read, name='mcp-stdio-stderr', daemon=True)
-
-    def _read(self) -> None:
-        """Read to the stream's end, keeping its last lines; then close it."""
-        try:
-            while piece := self._stream.readline(STDERR_LIMIT):
-                with self._lock:
-                    self._take(piece)
-        except Exception:
-            pass
-        finally:
-            with self._lock:
-                # The stream's end ends its last line, newline or not
-                if self._partial:
-                    self._keep(self._partial)
-                    self._partial = ''
-            self._ended.set()
-            try:
-                self._stream.close()
-            except Exception:
-                pass
-
-    def _take(self, piece: str) -> None:
-        """
-        Take one read (a whole line, or up to :data:`STDERR_LIMIT` characters of a longer one).
-
-        A line is kept only once its newline arrives: an unfinished one can stop inside a token, whose head the
-        sanitizer would not recognise without the rest, so a quote taken meanwhile leaves it out. A line longer
-        than the window replaces every earlier one and keeps only its own end, which the quote then cuts at a line.
-        """
-        self._partial += piece
-        if self._partial.endswith('\n'):
-            self._keep(self._partial)
-            self._partial = ''
-        elif len(self._partial) > 4 * _STDERR_WINDOW:
-            self._lines, self._kept = [], 0
-            self._partial = self._partial[-2 * _STDERR_WINDOW :]
-
-    def _keep(self, line: str) -> None:
-        """Keep ``line``, and as few of the earlier lines as still fill the window."""
-        self._lines.append(line)
-        self._kept += len(line)
-        while len(self._lines) > 1 and self._kept - len(self._lines[0]) > _STDERR_WINDOW:
-            self._kept -= len(self._lines.pop(0))
-
-    def tail(self, seconds: float) -> str:
-        """
-        The stream's end as an error quotes it (:func:`_stderr_tail`), waiting at most ``seconds`` for the stream to end.
-
-        Args:
-            seconds: The longest wait.
-
-        Returns:
-            What the stream gave by its end, or by the time the wait is up, made safe to quote.
-        """
-        self._ended.wait(seconds)
-        with self._lock:
-            text = ''.join(self._lines)
-        return _stderr_tail(io.StringIO(text))
+    return sanitize_provider_message(text, keep_end=True)
 
 
 @dataclass(frozen=True)
@@ -267,8 +193,9 @@ class McpStdioClient:
         self._client_info = {'name': client_name, 'version': client_version}
 
         self._proc: subprocess.Popen[str] | None = None  # noqa: TID251 - annotation only; started by self._process.popen
-        # The server's stderr reader, started with the server (_server_stderr); None before
-        self._stderr: Optional[_StderrReader] = None
+        # The server's stderr file (start): the client's own handle, which the server writes through, and its path
+        self._stderr_handle: Optional[Any] = None
+        self._stderr_path: Optional[str] = None
         self._next_id = 1
         # One request in flight at a time: responses are matched by id but read
         # line-by-line by whichever thread is receiving, and a foreign id is
@@ -294,19 +221,28 @@ class McpStdioClient:
         # ROCKETRIDE_URI say, goes in that setting)
         env = child_environment(self._env)
 
-        self._proc = self._process.popen(
-            [self._command, *self._args],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding='utf-8',
-            bufsize=1,
-            cwd=self._cwd,
-            env=env,
-        )
-        # Its stderr is drained from the start by its one reader, which also keeps the end an error quotes
-        self._stderr = _StderrReader(self._proc.stderr, self._process.thread) if self._proc.stderr else None
+        # Its stderr goes to a file the client opens and owns, never a pipe: a pipe must be read while the server
+        # runs, and a read can wait (on a server that lives on, on a process it started that holds the pipe) or
+        # fail (on bytes that do not decode). A file is only read for an error, from a handle of its own, and
+        # nothing waits on it (_stderr_file_tail). It is made in the engine process's temporary folder; the stdio
+        # transport runs only on a self-hosted engine (a shared host is refused above, before anything starts)
+        fd, self._stderr_path = tempfile.mkstemp(prefix='rr-mcp-stdio-', suffix='.stderr')
+        self._stderr_handle = os.fdopen(fd, 'wb')
+        try:
+            self._proc = self._process.popen(
+                [self._command, *self._args],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=self._stderr_handle,
+                text=True,
+                encoding='utf-8',
+                bufsize=1,
+                cwd=self._cwd,
+                env=env,
+            )
+        except BaseException:
+            self._close_stderr_file()
+            raise
 
         # MCP lifecycle: initialize then notifications/initialized
         init_result = self._request(
@@ -325,10 +261,8 @@ class McpStdioClient:
     def stop(self) -> None:
         proc = self._proc
         self._proc = None
-        # The stderr reader closes the stream itself once it ends: a close here would wait for a read a process
-        # the server started can hold open, so the client never closes a stream its reader holds
-        reader, self._stderr = self._stderr, None
         if proc is None:
+            self._close_stderr_file()
             return
 
         try:
@@ -365,10 +299,27 @@ class McpStdioClient:
                     proc.stdout.close()
             except Exception:
                 pass
+            self._close_stderr_file()
+
+    def _close_stderr_file(self) -> None:
+        """
+        Close the client's handle on the server's stderr file and remove the file, best effort.
+
+        Neither waits on the server or anything it started. A process the server started that still holds the file
+        keeps it on Windows, where the removal then fails quietly and the file stays in the temporary folder; on
+        POSIX the name goes at once and the file with the last handle.
+        """
+        handle, path = self._stderr_handle, self._stderr_path
+        self._stderr_handle = self._stderr_path = None
+        if handle is not None:
             try:
-                if proc.stderr and reader is None:
-                    proc.stderr.close()
+                handle.close()
             except Exception:
+                pass
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
                 pass
 
     def list_tools(self) -> List[McpToolDef]:
@@ -434,14 +385,10 @@ class McpStdioClient:
             raise RuntimeError(_exit_message(msg.get('id'), self._server_stderr(proc), sending=True)) from None
 
     def _server_stderr(self, proc: Any) -> str:  # noqa: ANN401
-        """
-        The end of the server's stderr for an error, waiting at most :data:`_STDERR_WAIT_S` for the stream to end.
-
-        Read by the reader the start began; a client handed its process another way gets its reader here, once.
-        """
-        if self._stderr is None and proc.stderr is not None:
-            self._stderr = _StderrReader(proc.stderr, self._process.thread)
-        return self._stderr.tail(_STDERR_WAIT_S) if self._stderr is not None else ''
+        """The end of the server's stderr file for an error, read at once; its unfinished last line left out while it runs."""
+        poll = getattr(proc, 'poll', None)
+        alive = poll is not None and poll() is None
+        return _stderr_file_tail(self._stderr_path, alive)
 
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
         proc = self._proc
