@@ -170,3 +170,24 @@ def test_a_proxy_login_with_no_user_has_its_basic_pair_masked(proxy_auth, enviro
         assert credential_scrub.mask('refused Prx!pw/2026', []) == 'refused ***'
     finally:
         credential_scrub._held.pop(credential_scrub.OPERATOR_KEY, None)
+
+
+@pytest.mark.parametrize(
+    'environ_or_setting',
+    ['outbound-setting', 'ambient-variable'],
+)
+def test_a_proxy_login_with_a_user_longer_than_the_pairing_bound_has_its_basic_pair_masked(environ_or_setting):
+    # A proxy URL takes a user of any length; the Basic header the client sends is held whatever that length is
+    user = 'svc-' + 'u' * credential_scrub.MAX_BASIC_USER
+    assert len(user) > credential_scrub.MAX_BASIC_USER
+    header = base64.b64encode(f'{user}:Prx!pw/2026'.encode()).decode()
+    proxy_auth, environ = (
+        (f'{user}:Prx%21pw%2F2026', {})
+        if environ_or_setting == 'outbound-setting'
+        else ('', {'HTTPS_PROXY': f'http://{user}:Prx%21pw%2F2026@proxy.example:3128'})
+    )
+    try:
+        credential_scrub.register_operator(proxy_auth, environ)
+        assert credential_scrub.mask(f'Proxy-Authorization: Basic {header}', []) == 'Proxy-Authorization: Basic ***'
+    finally:
+        credential_scrub._held.pop(credential_scrub.OPERATOR_KEY, None)
