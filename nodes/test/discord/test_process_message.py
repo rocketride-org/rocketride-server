@@ -5420,6 +5420,10 @@ class TestConcurrentMessages:
 # ---------------------------------------------------------------------------
 
 
+#: The type marker each lane's descriptor carries (ai.common.avi.descriptor.STREAM_TYPES).
+_STREAM_TYPE = {'writeImage': 'ImageStream', 'writeAudio': 'AudioStream', 'writeVideo': 'VideoStream'}
+
+
 @pytest.mark.parametrize(
     'mime_type,writer',
     [('image/png', 'writeImage'), ('audio/ogg', 'writeAudio'), ('video/mp4', 'writeVideo')],
@@ -5453,7 +5457,11 @@ def test_an_attachment_describes_its_stream_on_begin(mime_type, writer):
     # The endpoint is loaded against a stubbed rocketlib here, so the action is
     # compared against the constant the MODULE holds rather than to a number
     assert action == _ENDPOINT_MODULE.AVI_ACTION.BEGIN
-    assert json.loads(bytes(payload).decode('utf-8')) == {
+    # The payload is the whole descriptor - {type, metadata} - which this node builds;
+    # the lane's own type marker is what makes a receiver read it as one
+    sent = json.loads(bytes(payload).decode('utf-8'))
+    assert sent['type'] == _STREAM_TYPE[writer]
+    assert sent['metadata'] == {
         'origin': 'ingested',
         'size': len(data),
         'stream_index': 0,

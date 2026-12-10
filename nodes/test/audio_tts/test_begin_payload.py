@@ -68,10 +68,18 @@ def _instance(tmp_path, capture, mime='audio/wav', raw=b'0123456789'):
 
 
 def _begin(capture):
-    """The metadata the BEGIN carried, as the dict the node sent."""
+    """The metadata the BEGIN carried, from inside the descriptor the node sent.
+
+    The payload is the whole descriptor - ``{type, metadata}`` - because the producer
+    builds it now; the engine used to wrap the node's bare fields in one of its own.
+    The ``type`` marker is what tells a receiver these bytes describe the stream
+    instead of being the stream, so every case here checks it before reading the rest.
+    """
     action, mime, payload = capture.audio[0]
     assert action == 0, 'the first write is not a BEGIN'
-    return mime, json.loads(bytes(payload).decode('utf-8'))
+    sent = json.loads(bytes(payload).decode('utf-8'))
+    assert sent['type'] == 'AudioStream', 'the BEGIN carries no audio descriptor'
+    return mime, sent['metadata']
 
 
 def test_the_clip_describes_itself_on_begin(tmp_path):
@@ -105,7 +113,7 @@ def test_each_clip_of_one_object_is_numbered_in_turn(tmp_path):
     node.writeText('three')
 
     numbers = [
-        json.loads(bytes(payload).decode('utf-8'))['stream_index']
+        json.loads(bytes(payload).decode('utf-8'))['metadata']['stream_index']
         for action, _, payload in capture.audio
         if action == 0
     ]
@@ -122,7 +130,7 @@ def test_the_count_starts_again_on_the_next_object(tmp_path):
     node.writeText('two')
 
     numbers = [
-        json.loads(bytes(payload).decode('utf-8'))['stream_index']
+        json.loads(bytes(payload).decode('utf-8'))['metadata']['stream_index']
         for action, _, payload in capture.audio
         if action == 0
     ]
