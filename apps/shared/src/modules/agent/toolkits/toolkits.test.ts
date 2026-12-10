@@ -32,7 +32,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 
 import { agentConnectionsSection, CONNECTIONS_LANDING_SECTION } from 'rocketride';
 import type { Question, RocketRideClient } from 'rocketride';
@@ -239,6 +239,20 @@ function toolOf(toolkit: { tools(): AgentTool[] }, name: string, approvals?: App
 			return work();
 		},
 	};
+}
+
+/** Moves the mocked clock on `stepMs` at a time, at most `maxSteps` times, until `call` settles; false when it never does. */
+async function settles(t: TestContext, call: Promise<unknown>, stepMs: number, maxSteps: number): Promise<boolean> {
+	let ended = false;
+	call.then(
+		() => (ended = true),
+		() => (ended = true)
+	);
+	for (let i = 0; i < maxSteps && !ended; i++) {
+		await new Promise((resolve) => setImmediate(resolve));
+		t.mock.timers.tick(stepMs);
+	}
+	return ended;
 }
 
 /** One toolkit per workspace, so reads carry over between calls as they do within one run. */
@@ -2910,16 +2924,7 @@ test("check_app's build wait starts once the rebuild's approval is given, and a 
 	};
 	const toolkit = new AppCheckToolkit(hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(session) }), async () => source, () => undefined, { build: { buildWaitMs: 60, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 }, confirmBuild });
 	const check = toolOf(toolkit, 'check_app').execute({ app: 'daybook' });
-	let ended = false;
-	check.then(
-		() => (ended = true),
-		() => (ended = true)
-	);
-	for (let ms = 0; ms < 1000 && !ended; ms++) {
-		await new Promise((resolve) => setImmediate(resolve));
-		t.mock.timers.tick(1);
-	}
-	assert.ok(ended, 'the check ended');
+	assert.ok(await settles(t, check, 1, 1000), 'the check ended');
 	const text = await check;
 	assert.equal(asks, 2);
 	assert.match(text, /^CHECK FAILED: daybook\n/, 'the requested build is the result: not the running build that ended during the approval, and not a timeout');
@@ -3180,27 +3185,14 @@ test('a folder move or delete whose listing does not end within 60 s is refused,
 	const ws = new MemoryWorkspace({ 'apps/x-ui/src/App.tsx': 'export default function App() { return null; }\n', 'apps/x-ui/node_modules/pkg/index.js': 'module.exports = 1;\n' });
 	// step: the store never answers the listing of node_modules
 	const files = new FilesystemTools(ws, undefined, undefined, () => new Promise(() => undefined));
-	/** Moves the mocked clock on, a minute at a time, until the call settles; false when it never does. */
-	const settles = async (call: Promise<string>): Promise<boolean> => {
-		let ended = false;
-		call.then(
-			() => (ended = true),
-			() => (ended = true)
-		);
-		for (let i = 0; i < 50 && !ended; i++) {
-			await new Promise((resolve) => setImmediate(resolve));
-			t.mock.timers.tick(60_000);
-		}
-		return ended;
-	};
 	const move = toolOf(files, 'rename').execute({ oldPath: 'apps/x-ui', newPath: 'apps/y-ui' });
-	assert.ok(await settles(move), 'the move ended');
+	assert.ok(await settles(t, move, 60_000, 50), 'the move ended');
 	await assert.rejects(move, {
 		name: 'RefusedError',
 		message: 'rename refused: apps/x-ui took longer than 60 s to list in full, so the check for .env files and keys did not finish. Move its subfolders individually, or ask the user to move it.',
 	});
 	const removal = toolOf(files, 'delete_file').execute({ path: 'apps/x-ui', recursive: true });
-	assert.ok(await settles(removal), 'the delete ended');
+	assert.ok(await settles(t, removal, 60_000, 50), 'the delete ended');
 	await assert.rejects(removal, {
 		name: 'RefusedError',
 		message: 'delete_file refused: apps/x-ui took longer than 60 s to list in full, so the check for .env files did not finish. Delete its subfolders individually, or ask the user to delete it.',

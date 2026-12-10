@@ -427,10 +427,15 @@ describe('packAppSource .npmrc content check', () => {
 
 	it('npmrcHoldsToken reads a 4 MB line of comment markers in linear time', () => {
 		const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
-		const markers = (items: number): Uint8Array => encode('x;'.repeat(items) + '_authToken=npm_old');
-		expect(npmrcHoldsToken(encode(';'.repeat(4_000_000)))).toBe(false);
-		expect(npmrcHoldsToken(markers(2_000_000))).toBe(true);
-		expectLinearTime(npmrcHoldsToken, markers(25_000), markers(100_000));
+		// The Python twins' two shapes and sizes, in bytes: markers only, and a credential behind them
+		const shapes: Array<[(size: number) => Uint8Array, boolean]> = [
+			[(size) => encode(';'.repeat(size)), false],
+			[(size) => encode('x;'.repeat(size / 2) + '_authToken=npm_old'), true],
+		];
+		for (const [make, holds] of shapes) {
+			expectLinearTime(npmrcHoldsToken, make(25_000), make(100_000));
+			expect(npmrcHoldsToken(make(4_000_000))).toBe(holds);
+		}
 	});
 
 	it.each<[string, boolean]>([
