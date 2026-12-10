@@ -77,57 +77,51 @@ describe('canvas export', () => {
 		const slots = edgeSlots([{ id: 'r', source: 'a', target: 'b' }]);
 		const built = buildSvg([node('a', 0, 0, { selected: true }), node('b', 300, 0)], [{ ...edge('r', 'a', 'b', slots), highlighted: true }], THEME, resolve);
 		assert.ok(built);
-		assert.match(built.svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" /);
+		assert.match(built.svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" [\s\S]*<\/svg>$/);
 		assert.doesNotMatch(built.svg, /var\(/);
+		assert.doesNotMatch(built.svg, /foreignObject/);
 		assert.match(built.svg, /<rect [^>]*fill="#1a1f24"/, 'a background');
 		assert.match(built.svg, /fill="#3366cc" stroke="#f0f0f0"/, 'fill and border');
 		assert.match(built.svg, /stroke="#4da3ff" stroke-width="3"/, 'selected ring');
 		assert.match(built.svg, /stroke="#4da3ff" stroke-width="2"/, 'highlighted relationship');
 		assert.match(built.svg, />KNOWS<\/text>/);
 		assert.match(built.svg, />P<\/text>/);
-		assert.doesNotMatch(built.svg, /foreignObject/);
 	});
 
 	it('keeps the file XML-safe and falls back to grey for a colour it cannot resolve', () => {
 		const odd = `<&"x${ch(1)}y${ch(0xd800)}z${ch(0xffff)}`;
-		const built = buildSvg([node('a"<', 0, 0, { caption: odd, fill: 'var(--unknown)' }), node('b', 200, 0, { fill: 'var(--missing-too)' })], [], THEME, (css) => (css === 'var(--unknown)' ? '' : css === 'var(--missing-too)' ? 'var(--missing-too)' : resolve(css)));
+		const slots = edgeSlots([{ id: 'r', source: 'a"<', target: 'b' }]);
+		const built = buildSvg([node('a"<', 0, 0, { caption: odd, fill: 'var(--unknown)' }), node('b', 200, 0, { fill: 'var(--missing-too)' })], [{ ...edge('r', 'a"<', 'b', slots), type: '<x>' }], THEME, (css) => (css === 'var(--unknown)' ? '' : css === 'var(--missing-too)' ? 'var(--missing-too)' : resolve(css)));
 		assert.ok(built);
 		const r = ch(0xfffd);
 		assert.ok(built.svg.includes(`>&lt;&amp;&quot;x${r}y${r}z${r}</text>`));
 		assert.match(built.svg, /<g data-id="a&quot;&lt;">/);
+		assert.ok(built.svg.includes('>&lt;x&gt;</text>'), 'the relationship type is escaped too');
 		assert.equal((built.svg.match(/fill="#808080"/g) ?? []).length, 2);
 	});
 
 	it('draws nothing without nodes, and sizes the PNG within canvas limits', () => {
 		assert.equal(buildSvg([], [], THEME, resolve), null);
 		assert.equal(pngScale(800, 600), 2);
-		const big = pngScale(12000, 9000);
-		assert.ok(big > 0.25 && big < 2);
+		assert.equal(pngScale(12000, 9000), Math.sqrt(16_777_216 / (12000 * 9000)));
 		assert.equal(pngScale(200000, 200000), 0);
 	});
 
 	it('says why there is no image', async () => {
-		const built = { svg: '<svg/>', width: 100, height: 100 };
+		const built = buildSvg([node('a', 0, 0)], [], THEME, resolve)!;
 		let drawn = 0;
+		let handed = '';
 		const png = new Blob(['png'], { type: 'image/png' });
 		assert.deepEqual(await exportImage('svg', null, async () => png), { blob: null, reason: 'not-ready' });
 		const svg = await exportImage('svg', built, async () => { drawn += 1; return png; });
 		assert.equal(svg.blob?.type, 'image/svg+xml');
+		assert.equal(await svg.blob?.text(), built.svg);
 		assert.equal(drawn, 0, 'an SVG is never rasterised');
-		assert.equal((await exportImage('png', built, async () => png)).blob, png);
+		assert.equal((await exportImage('png', built, async (picture) => ((drawn += 1), (handed = picture), png))).blob, png);
+		assert.equal(handed, built.svg, 'the PNG is drawn from the picture, which holds every node');
+		assert.equal(drawn, 1, 'and rasterised once');
 		assert.deepEqual(await exportImage('png', { ...built, width: 400000, height: 400000 }, async () => png), { blob: null, reason: 'too-large' });
 		assert.deepEqual(await exportImage('png', built, async () => null), { blob: null, reason: 'render-failed' });
 		assert.deepEqual(await exportImage('png', built, async () => { throw new Error('tainted'); }), { blob: null, reason: 'render-failed' });
-	});
-
-	it('rasterises the PNG from the picture with every node', async () => {
-		const nodes = Array.from({ length: 40 }, (_, i) => node(`n${i}`, (i % 8) * 150, Math.floor(i / 8) * 150));
-		const built = buildSvg(nodes, [], THEME, resolve);
-		assert.ok(built);
-		const drawn: string[] = [];
-		const png = await exportImage('png', built, async (svg) => (drawn.push(svg), new Blob(['png'], { type: 'image/png' })));
-		assert.ok(png.blob);
-		assert.equal(drawn.length, 1);
-		for (const n of nodes) assert.match(drawn[0], new RegExp(`<g data-id="${n.id}">`));
 	});
 });

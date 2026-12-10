@@ -40,6 +40,7 @@ const ANSWER = {
 		{ type: 'ACTED_IN', start: 'Person', end: 'Person' },
 		{ type: 'ACTED_IN', start: 'Person', end: 'Movie' },
 		{ type: 'FOLLOWS', start: 'Person', end: 'Person' },
+		{ type: 'DIRECTED', start: 'Person', end: 'Movie' },
 		{ start: 'Person', end: 'Movie' },
 	],
 };
@@ -48,7 +49,10 @@ const tiles = (answer: unknown): Record<string, number> => Object.fromEntries(ov
 
 describe('overview', () => {
 	it('counts what get_schema lists, each once', () => {
-		assert.deepEqual(tiles(ANSWER), { labels: 2, types: 2, keys: 3, patterns: 3 });
+		assert.deepEqual(tiles(ANSWER), { labels: 2, types: 3, keys: 3, patterns: 4 });
+		assert.deepEqual(tiles('not a schema'), { labels: 0, types: 0, keys: 0, patterns: 0 });
+		const none = overviewOf(parseSchema('not a schema'));
+		assert.deepEqual([none.labels, none.types], [[], []]);
 	});
 
 	it('lists labels and relationship types in the answer order', () => {
@@ -60,12 +64,7 @@ describe('overview', () => {
 		assert.deepEqual(view.types, [
 			{ type: 'ACTED_IN', ends: 'Person -> Movie, Person -> Person' },
 			{ type: 'FOLLOWS', ends: 'Person -> Person' },
+			{ type: 'DIRECTED', ends: 'Person -> Movie' },
 		]);
-	});
-
-	it('reads an answer of another shape as empty', () => {
-		assert.deepEqual(tiles('not a schema'), { labels: 0, types: 0, keys: 0, patterns: 0 });
-		const view = overviewOf(parseSchema(null));
-		assert.deepEqual([view.labels, view.types], [[], []]);
 	});
 });

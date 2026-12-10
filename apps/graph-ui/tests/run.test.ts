@@ -33,6 +33,7 @@ import { gridColumns, gridRows, inspectRow } from '../src/graph/rowInspect';
 import { graphRunHooks } from '../src/graph/runConfig';
 import type { IGraphFailureNotice, IGraphRun } from '../src/graph/runConfig';
 import { node } from './support/generate';
+import { rowsToCsv } from '../../../packages/shell/src/components/data-grid/defaults';
 
 /** A reply in the shape read_query sends. */
 function reply(fields: Partial<Omit<ReadQueryResult, 'nodes'>> & { nodes?: object[] }): ReadQueryResult {
@@ -80,6 +81,12 @@ describe('the result grid and the row inspector', () => {
 		rows: [{ n: { kind: 'node', id: '1' }, 'n.name': 'Ada', age: 36 }, { n: { kind: 'node', id: '2' }, 'n.name': null, age: null }],
 		nodes: [node('1', ['Person'], { name: 'Ada' }), node('2', ['Person'])],
 	}));
+
+	it('exports the grid rows as CSV through the shell formula guard', () => {
+		const formula = resolveResult(reply({ rows: [{ 'n.name': '=HYPERLINK("x")', age: -1 }], nodes: [] }));
+		const csv = rowsToCsv(gridRows(formula), gridColumns(formula).map((column) => ({ field: column.key, title: column.title })));
+		assert.equal(csv, 'n.name,age\r\n"\'=HYPERLINK(""x"")",-1');
+	});
 
 	it('keys columns by position, so a dotted column name keeps its values', () => {
 		assert.deepEqual(gridColumns(resolved), [

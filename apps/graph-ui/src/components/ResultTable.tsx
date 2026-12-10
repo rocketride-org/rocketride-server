@@ -109,8 +109,6 @@ export const ResultTable: React.FC<IResultTableProps> = ({ result, onRowOpen }) 
 				data={rows}
 				tableId="graph-query-results"
 				persistence={layout}
-				// Export waits for the shell's formula guard (SH-4).
-				noExport
 				paginate={false}
 				height="100%"
 				emptyTitle="No rows"

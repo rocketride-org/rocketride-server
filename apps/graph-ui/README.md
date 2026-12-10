@@ -53,8 +53,9 @@ Opening a connection first asks the node for its `dialect`:
   document you are in, and the rows show in the results grid under
   **Table**, with a count of rows, nodes and relationships beside **Run**;
   **Graph** draws the same result (see [The graph canvas](#the-graph-canvas)).
-  The grid's gear menu chooses columns (export waits for the shell's CSV
-  formula guard), and the grid saves no layout between queries; column names
+  The grid's gear menu exports the rows (see
+  [Overview and export](#overview-and-export)) and chooses columns, and the
+  grid saves no layout between queries; column names
   keep their case, and a name with a dot (`n.name`) is a column like any
   other. Clicking a row opens it in full in a drawer: each value whole (a
   node with its id, labels and properties), with **Copy** beside it and
@@ -223,8 +224,10 @@ in a browser canvas it is refused and the SVG is offered instead. In the VS
 Code panel, which refuses downloads, **Copy SVG** puts the SVG on the
 clipboard and PNG is off.
 
-The rows' CSV and JSON export from the results grid's gear menu stays off
-until the shell grid's CSV guards spreadsheet formulas.
+The rows go out as CSV or JSON from the results grid's gear menu under
+**Table**, written by the shell grid. Its CSV guards spreadsheet formulas: a
+cell starting with `=`, `+`, `-`, `@`, a tab or a carriage return is written
+with a leading `'`, unless it is a plain number.
 
 ## Not here yet
 
