@@ -216,7 +216,7 @@ from .address import (
 from rocketlib import debug, error, warning
 
 if TYPE_CHECKING:
-    from ai.egress.keyring import AccountRef, KeyringBackend
+    from ai.egress.keyring import KeyringBackend
     from ai.egress.service import EgressService
 
 
@@ -4402,28 +4402,25 @@ class TaskServer(DAPBase):
         return released
 
     def connection_changed(
-        self,
-        row_id: str,
-        account: Optional['AccountRef'],
-        *,
-        revoked: bool,
-        may_see: Callable[[TaskControl], bool],
+        self, row_id: str, *, revoked: bool, may_see: Callable[[TaskControl], bool]
     ) -> Dict[str, Any]:
         """
         Make a connection's write reach every live control whose resolved credentials name its row.
 
-        Each such control's credential value is marked again, with the row's new revision (an edit, a rotation, a
-        scope change, an enable) or :data:`REVOKED_REVISION` (a disable or a delete), so its global key changes,
-        and the IGlobals built on the old value are retired as a configuration change retires them
-        (:meth:`global_key_changed`): a slot no binding holds ends now, and the control's next request builds a
-        fresh one, whose credential fetch gets the row as it is now (refused in words once it is revoked).
+        The engine running such a control is told to end every IGlobal of it, every caller's
+        (:meth:`_release_control_globals`): a slot no binding holds ends now, and the control's next request builds
+        a fresh one, whose credential fetch reads the row as it is now (refused in words once it is disabled or
+        deleted). Nothing is compared: whether the keyring keeps a revision or not, the release goes.
 
         A slot a binding holds ends at that binding's release, so the control keeps the old secret while that work
         runs: a request or a streamed pipe until it ends, and a self-driven source (a listener, a scan) for its whole
         life, since its own work runs on the engine's default slot, which no release ends. Such a control is counted
-        in ``stillHeld``. On a disable or a delete, whose point is that the key stops being used, each one is ended by
-        the ordinary stop (:meth:`stop_task`), in the background so the reply is not held: its callers read the
-        stopped engine's sentence, as for any stop.
+        in ``stillHeld``. On a disable or a delete, whose point is that the key stops being used, a stop of each one
+        is started (:meth:`stop_task`), in the background so the reply is not held: the control goes, so no later
+        request runs on it, and on an engine other controls share, a request already running finishes first.
+
+        A control whose engine is not running (stopping, stopped, failed, or none yet) holds no IGlobal: its engine
+        ended them, and its next start fetches the row again. It is not counted.
 
         Only this server's controls are reached: a control another server process runs learns of the write at its
         next start, through the revision in its resolved value (a keyring that keeps none gives it no revision, and
@@ -4431,62 +4428,43 @@ class TaskServer(DAPBase):
 
         Args:
             row_id: The keyring row that was written.
-            account: The row as it is now (``KeyringBackend.get``), or None when it is no longer active.
             revoked: True for a disable or a delete.
             may_see: Whether the caller may see a control (its id is named in the reply only then).
 
         Returns:
-            ``released`` (controls whose old IGlobals were retired), ``stillHeld`` (those of them still holding the
-            old global for work under way), ``ended`` (those a revocation stopped) and ``controls``: the ids of the
-            controls counted that the caller may see. Never a value, a field or a secret.
+            ``released`` (controls whose running engine was told to end their IGlobals), ``stillHeld`` (those of them
+            with work under way on the old IGlobal), ``ended`` (those of the held ones a revocation started a stop for)
+            and ``controls``: the ids of the controls counted that the caller may see. Never a value, a field or a
+            secret.
         """
-        from .task_credentials import REVOKED_REVISION, with_connection
-
         released, still_held, ended = 0, 0, 0
         named: List[str] = []
         for control in list(self._task_control.values()):
-            nodes = [node for node, cred in (control.credentials or {}).items() if cred.account.row_id == row_id]
-            if not nodes:
+            if not any(cred.account.row_id == row_id for cred in (control.credentials or {}).values()):
+                continue
+            # Step 1: only a running engine holds IGlobals; a control whose spec moved runs on no engine of it yet
+            engine = control.task
+            if control.moved or engine is None or engine.state is not EngineState.RUNNING:
                 continue
 
-            # Step 1: the value marked again, so the key the control's IGlobals are shared by changes
-            credentials = dict(control.credentials)
-            marked = 0
-            for node in nodes:
-                cred = credentials[node]
-                connection = cred.value.get('connection')
-                if not connection:
-                    # A keyring that gives no connection ids gives no revision either: nothing to mark, and the
-                    # control is not counted as released (its key would not change)
-                    continue
-                marked += 1
-                value = with_connection(
-                    cred.value,
-                    connection,
-                    account if account is not None else cred.account,
-                    REVOKED_REVISION if revoked else '',
-                )
-                credentials[node] = replace(cred, account=account if account is not None else cred.account, value=value)
-            if not marked:
-                continue
-            old_key, old_callers = control.global_key, control.caller_fingerprints()
-            control.credentials = credentials
-            control.refresh_global_key()
-
-            # Step 2: the slots built on the old value retired, every caller's (config_changed: the config is not)
-            self.global_key_changed(control, old_key, old_callers, True)
+            # Step 2: every slot of the control on that engine, every caller's: nothing to compare
+            self._release_control_globals(engine, control)
             released += 1
 
-            # Step 3: work under way keeps the old global until it ends; a revocation ends it
-            if self._holds_old_global(control):
-                still_held += 1
-                if revoked:
-                    ended += 1
-                    self._in_background(
-                        self.stop_task(control.key, reason='connection revoked'), f'stop of {control.key}'
-                    )
-            if may_see(control):
-                named.append(control.id)
+            # Step 3: work under way keeps the old global until it ends; a revocation ends it. Each control is
+            # counted on its own: one that cannot be read leaves the others counted, its release already sent
+            try:
+                if self._holds_old_global(control):
+                    still_held += 1
+                    if revoked:
+                        ended += 1
+                        self._in_background(
+                            self.stop_task(control.key, reason='connection revoked'), f'stop of {control.key}'
+                        )
+                if may_see(control):
+                    named.append(control.id)
+            except Exception as error:  # noqa: BLE001 - the release went; only this control's counts are short
+                self.debug_message(f'Connection row {row_id}: a control could not be counted ({type(error).__name__})')
         if released:
             self.debug_message(
                 f'Connection row {row_id} changed: {released} control(s) released, {still_held} still held'

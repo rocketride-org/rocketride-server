@@ -22,23 +22,22 @@
 
 """The revision a node's resolved credential value carries: which write of its connection it runs on.
 
-The value is part of what the global key hashes, so a mark that changes on
+The value is part of what the global key hashes, so a revision that moves on
 every write of the row changes the key a node's IGlobal is shared by, and the
-next start after a rotation or an edit builds a fresh one. The mark is a hash
-of the connection's id and the row's revision only: it tells a node that the
-row changed, never what it holds. A keyring that keeps no revision adds none,
-and the value is then exactly the shape it was before revisions existed.
+next start after a rotation or an edit builds a fresh one. The value carries
+the row's revision as its keyring gives it, a count of its writes and never a
+secret. A keyring that keeps no revision adds none, and the value is then
+exactly the shape it was before revisions existed.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 
 import pytest
 
 from ai.egress.keyring import AccountRef
-from ai.modules.task.task_credentials import REVOKED_REVISION, revision_mark, with_connection
+from ai.modules.task.task_credentials import with_connection
 
 from . import test_credentials as credentials_tests
 from .test_credentials import ROW, _bindings, _entry, _node, _proxied, _stored
@@ -53,9 +52,9 @@ stores = credentials_tests.stores
 #: The connection id the tests' keyring gives every row.
 CONNECTION = 'c' * 32
 
-#: A secret-looking string the tests put in every place a caller could: it must never reach the mark.
+#: A secret-looking string the tests put in every place a caller could: it must never reach the value's revision.
 SECRET = (
-    'sk-live-THIS-IS-THE-SECRET-0123456789'  # gitleaks:allow (a fixture: the tests prove it never reaches the mark)
+    'sk-live-THIS-IS-THE-SECRET-0123456789'  # gitleaks:allow (a fixture: the tests prove it never reaches the revision)
 )
 
 #: A node's value as resolved, before its connection is added.
@@ -68,34 +67,25 @@ def _account(revision: str = '', **fields) -> AccountRef:
 
 
 # =============================================================================
-# THE MARK
+# THE REVISION IN THE VALUE
 # =============================================================================
 
 
-def test_the_mark_is_a_hash_of_the_connection_and_the_revision_alone():
-    """32 hex digits of SHA-256 over ``connection:revision``: nothing else of the row goes in."""
-    expected = hashlib.sha256(f'{CONNECTION}:3'.encode('utf-8')).hexdigest()[:32]
-
-    assert revision_mark(CONNECTION, '3') == expected
-    assert len(expected) == 32 and set(expected) <= set('0123456789abcdef')
-
-    # The row's other fields, a secret among them, change nothing: the mark is the connection's and revision's
+def test_the_value_carries_the_rows_revision_and_nothing_else_of_the_row():
+    """The row's revision as its keyring gives it: the row's other fields, a secret among them, change nothing."""
     plain = with_connection(VALUE, CONNECTION, _account('3'))
     holding = with_connection({**VALUE, 'note': SECRET}, CONNECTION, _account('3', apikey=SECRET))
-    assert plain['revision'] == holding['revision'] == expected
-    assert SECRET not in plain['revision'] and SECRET not in holding['revision']
+
+    assert plain['revision'] == holding['revision'] == '3'
+    assert plain == {**VALUE, 'connection': CONNECTION, 'revision': '3'}
 
 
-def test_each_write_and_a_revocation_mark_a_value_apart():
-    """Two revisions are two marks, and the revoked one is neither: each changes the node's key."""
-    first = with_connection(VALUE, CONNECTION, _account('1'))['revision']
-    second = with_connection(VALUE, CONNECTION, _account('2'))['revision']
-    revoked = with_connection(VALUE, CONNECTION, _account('2'), REVOKED_REVISION)['revision']
+def test_each_write_gives_a_value_apart():
+    """Two revisions of one row are two values, so two global keys."""
+    first = with_connection(VALUE, CONNECTION, _account('1'))
+    second = with_connection(VALUE, CONNECTION, _account('2'))
 
-    assert len({first, second, revoked}) == 3
-    assert revoked == revision_mark(CONNECTION, REVOKED_REVISION)
-    # Another connection at the same revision is another mark: two rows never share one
-    assert with_connection(VALUE, 'd' * 32, _account('1'))['revision'] != first
+    assert first != second and first['revision'] != second['revision']
 
 
 def test_a_keyring_that_keeps_no_revision_adds_none_and_the_value_keeps_its_old_shape():
@@ -108,25 +98,14 @@ def test_a_keyring_that_keeps_no_revision_adds_none_and_the_value_keeps_its_old_
     assert 'connection' not in VALUE and marked is not VALUE
 
 
-def test_a_revision_given_is_marked_in_place_of_the_rows():
-    """The server marks a revoked connection with REVOKED_REVISION, whatever revision the row last had."""
-    assert with_connection(VALUE, CONNECTION, _account('5'), REVOKED_REVISION)['revision'] == revision_mark(
-        CONNECTION, REVOKED_REVISION
-    )
-    # And for a keyring that keeps none, the revocation is still marked
-    assert with_connection(VALUE, CONNECTION, _account(''), REVOKED_REVISION)['revision'] == revision_mark(
-        CONNECTION, REVOKED_REVISION
-    )
-
-
 # =============================================================================
 # THE RESOLVED VALUE A RUN CARRIES
 # =============================================================================
 
 
 @pytest.mark.asyncio
-async def test_a_runs_resolved_value_carries_the_mark_of_the_rows_revision(catalog, engines, stores, keyring):
-    """The keyring's row at revision 7: the node's value, and so what the global key hashes, carries its mark."""
+async def test_a_runs_resolved_value_carries_the_rows_revision(catalog, engines, stores, keyring):
+    """The keyring's row at revision 7: the node's value, and so what the global key hashes, carries it."""
     keyring.rows[ROW.row_id] = _account('7')
     keyring.connection_id = lambda row_id: CONNECTION
     ts = _proxied()
@@ -135,7 +114,7 @@ async def test_a_runs_resolved_value_carries_the_mark_of_the_rows_revision(catal
 
     value = control.credentials['store_1'].value
     assert value['connection'] == CONNECTION
-    assert value['revision'] == revision_mark(CONNECTION, '7')
+    assert value['revision'] == '7'
     index = control.index_map.to_index('store_1')
     assert control.resolved_caller_config()[index]['credential']['revision'] == value['revision']
 
@@ -170,4 +149,4 @@ async def test_a_validates_bindings_never_carry_the_revision(stores, keyring):
     assert check.bindings == [
         _entry('store_1', status='bound', level='user', connection={'id': 'row-1', 'name': 'work'})
     ]
-    assert 'revision' not in repr(check.bindings) and revision_mark(CONNECTION, '7') not in repr(check.bindings)
+    assert 'revision' not in repr(check.bindings)

@@ -25,8 +25,8 @@
 A node fetches its connection once, when its IGlobal starts, and keeps it
 until that IGlobal ends. So a rotated or disabled connection reaches a running
 pipeline only when the server retires the IGlobals built on the old value: the
-control's credential value changes, its global key with it, and the engine is
-told to release the slots of the old key.
+engine running the control is told to end every slot of it, and the next
+request builds a fresh one, whose fetch reads the row as it is now.
 
 These cases drive the whole path end to end, with nothing between the two
 halves stood in: the real ``rrext_credentials`` command against the OSS file
@@ -38,6 +38,7 @@ live control on the row written. Only the engine's side is recorded (its
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any, List, Tuple
 
 import pytest
@@ -138,7 +139,7 @@ async def _live_control_on(ts, ring, row_id: str):
 async def test_a_rotated_connection_releases_the_old_iglobals_of_a_live_control_on_it(
     catalog, engines, file_keyring, released
 ):
-    """A secret rotation through the command re-keys the control on the row and releases the old key's IGlobals.
+    """A secret rotation through the command releases every IGlobal of the control on the row.
 
     Without the release the control's IGlobal keeps the secret it fetched before the rotation for as long as the
     engine keeps the slot, so the rotation never reaches the running pipeline.
@@ -148,7 +149,7 @@ async def test_a_rotated_connection_releases_the_old_iglobals_of_a_live_control_
     conn._server = ts
     created = await _call(conn, 'create', **_create_args())
     control = await _live_control_on(ts, file_keyring, created['id'])
-    engine, old_key = control.task, control.global_key
+    engine = control.task
 
     # A rotation alone: the key moves and nothing else about the connection does
     # The destination is the one the connection was created with: a new key must say where it goes
@@ -158,9 +159,40 @@ async def test_a_rotated_connection_releases_the_old_iglobals_of_a_live_control_
     )
     await _drain(ts)
 
-    # The engine was told to retire this control's slots of the old key, and the control runs on a new one
-    assert released == [(engine, control.key)] and released.keys == [old_key]
-    assert control.global_key != old_key
+    # The engine was told to end every slot of this control (None: every configuration, every caller's)
+    assert released == [(engine, control.key)] and released.keys == [None]
+    assert body['released'] == 1
+    _no_secret(body)
+
+
+@pytest.mark.asyncio
+async def test_a_rotation_reaches_a_live_control_on_a_keyring_that_keeps_no_revision(
+    catalog, engines, file_keyring, released, monkeypatch
+):
+    """A keyring whose rows carry no revision (the hosted one today): the rotation still ends the control's IGlobal.
+
+    Nothing about the control's resolved value moves on such a keyring, so a release that waited for its key to
+    change would send nothing while the reply counted the control as released.
+    """
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    control = await _live_control_on(ts, file_keyring, created['id'])
+    engine = control.task
+    # The keyring answers the row with no revision, as a keyring that keeps none does
+    read = file_keyring.get
+    monkeypatch.setattr(file_keyring, 'get', lambda row_id: replace(read(row_id), revision=''))
+
+    destination = {'url': _create_args()['fields']['url']}
+    body = await _call(
+        conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED}, destination=destination
+    )
+    await _drain(ts)
+
+    # The control's own slot is among those ended, and the count says what was sent
+    assert released == [(engine, control.key)]
+    assert body['released'] == 1
     _no_secret(body)
 
 
@@ -168,7 +200,7 @@ async def test_a_rotated_connection_releases_the_old_iglobals_of_a_live_control_
 async def test_a_disabled_connection_releases_the_old_iglobals_of_a_live_control_on_it(
     catalog, engines, file_keyring, released
 ):
-    """Disabling the row through the command re-keys the control on it and releases the old key's IGlobals.
+    """Disabling the row through the command releases every IGlobal of the control on it.
 
     A disabled connection is one whose key must stop being used: an IGlobal kept past the disable would go on
     sending it.
@@ -178,14 +210,13 @@ async def test_a_disabled_connection_releases_the_old_iglobals_of_a_live_control
     conn._server = ts
     created = await _call(conn, 'create', **_create_args())
     control = await _live_control_on(ts, file_keyring, created['id'])
-    engine, old_key = control.task, control.global_key
+    engine = control.task
 
     body = await _call(conn, 'update', credentialId=created['id'], status='disabled')
     await _drain(ts)
 
     assert body['status'] == 'disabled'
-    assert released == [(engine, control.key)] and released.keys == [old_key]
-    assert control.global_key != old_key
+    assert released == [(engine, control.key)] and released.keys == [None]
 
 
 @pytest.mark.asyncio

@@ -4559,11 +4559,10 @@ class _LiveServer:
         self.fail = fail
         self.changes: List[Dict[str, Any]] = []
 
-    def connection_changed(self, row_id, account, *, revoked, may_see):
+    def connection_changed(self, row_id, *, revoked, may_see):
         self.changes.append(
             {
                 'row_id': row_id,
-                'account': account,
                 'revoked': revoked,
                 'may_see': may_see,
                 # (updated, added, deleted): the write had landed before the server heard of it
@@ -4584,9 +4583,8 @@ async def test_an_update_reaches_the_live_controls_on_the_connection_and_says_ho
     # The reply is the connection as listed, and the reach beside it
     assert body['name'] == 'renamed' and {key: body[key] for key in REACHED} == REACHED
     [change] = server.changes
-    # The row as it is after the write, still active: an edit, not a revocation
+    # After the write, the row still active: an edit, not a revocation
     assert (change['row_id'], change['revoked'], change['written']) == ('own', False, (1, 0, 0))
-    assert change['account'] == keyring.rows['own'].ref() and change['account'].name == 'renamed'
     _no_secret(body)
 
 
@@ -4600,11 +4598,8 @@ async def test_disabling_a_connection_reaches_its_controls_as_a_revocation_and_e
 
     assert disabled['status'] == 'disabled' and {key: disabled[key] for key in REACHED} == REACHED
     assert enabled['status'] == 'active' and {key: enabled[key] for key in REACHED} == REACHED
-    # A disabled row is not answered by the keyring: the server is told it is revoked, with no row
-    assert [(c['row_id'], c['account'], c['revoked']) for c in server.changes] == [
-        ('own', None, True),
-        ('own', keyring.rows['own'].ref(), False),
-    ]
+    # The status the write left decides: disabled is a revocation, active again an edit
+    assert [(c['row_id'], c['revoked']) for c in server.changes] == [('own', True), ('own', False)]
 
 
 @pytest.mark.asyncio
@@ -4616,7 +4611,6 @@ async def test_an_allow_reaches_the_live_controls_on_the_connection(keyring):
     assert body['scopes'] == ['docs'] and {key: body[key] for key in REACHED} == REACHED
     [change] = server.changes
     assert (change['row_id'], change['revoked'], change['written']) == ('own', False, (0, 1, 0))
-    assert change['account'].scopes == ('docs',)
 
 
 @pytest.mark.asyncio
@@ -4627,7 +4621,35 @@ async def test_a_delete_reaches_the_live_controls_on_the_connection_as_a_revocat
 
     assert body == {'id': 'own', **REACHED}
     [change] = server.changes
-    assert (change['row_id'], change['account'], change['revoked'], change['written']) == ('own', None, True, (0, 0, 1))
+    assert (change['row_id'], change['revoked'], change['written']) == ('own', True, (0, 0, 1))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'subcommand, arguments',
+    [
+        ('update', {'status': 'disabled'}),
+        ('allow', {'scopes': ['docs']}),
+        ('delete', {}),
+    ],
+    ids=['disable', 'allow', 'delete'],
+)
+async def test_a_write_reaches_the_live_controls_even_when_its_audit_record_fails(
+    keyring, monkeypatch, subcommand, arguments
+):
+    # The write has committed before its audit record is written: a failed audit write must not leave the
+    # controls on the connection running on what the write changed
+    server = _LiveServer(keyring)
+
+    async def audit_fails(caller, action, data):
+        raise RuntimeError('the audit log is unavailable')
+
+    monkeypatch.setattr(cmd_credentials, '_audit', audit_fails)
+
+    with pytest.raises(RuntimeError, match='the audit log is unavailable'):
+        await _call(_egress_conn(server), subcommand, credentialId='own', **arguments)
+
+    assert [change['row_id'] for change in server.changes] == ['own']
 
 
 @pytest.mark.asyncio

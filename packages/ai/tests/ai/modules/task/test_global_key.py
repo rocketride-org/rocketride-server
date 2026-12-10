@@ -58,13 +58,7 @@ from ai.constants import CONST_ENGINE_IDLE_TTL
 from ai.egress.keyring import AccountRef
 from ai.modules.task import caller_stamp, deploy_events, task_engine
 from ai.modules.task.task_control import DeploymentRef, global_key_of
-from ai.modules.task.task_credentials import (
-    REVOKED_REVISION,
-    NodeCredential,
-    NodeScopes,
-    revision_mark,
-    with_connection,
-)
+from ai.modules.task.task_credentials import NodeCredential, NodeScopes, with_connection
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState, TaskError
 
@@ -696,7 +690,7 @@ HOLDS = ['request', 'binding', 'pipe', 'self-driven']
 
 
 def _row(row_id: str = 'row-1', revision: str = '1') -> AccountRef:
-    """A keyring row at ``revision``, as ``KeyringBackend.get`` answers it."""
+    """A keyring row at ``revision`` (empty: a keyring that keeps none), as a start resolves it."""
     return AccountRef(row_id, 'user', 'qdrant', row_id, '', {}, ('read',), revision=revision)
 
 
@@ -735,26 +729,24 @@ def _hold_old_global(control, monkeypatch, how: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_edit_of_a_connection_rekeys_an_idle_control_on_it_and_releases_its_old_iglobals(
-    catalog, engines, released
+@pytest.mark.parametrize('revision', ['1', ''])
+async def test_an_edit_of_a_connection_releases_every_iglobal_of_an_idle_control_on_it(
+    catalog, engines, released, revision
 ):
-    """The value is marked with the row's new revision: a new key, and the slots built on the old one go now."""
+    """Every slot of the control goes, whether the keyring keeps a revision or not: nothing is compared."""
     ts = _server()
     control = await _start(ts, _pipeline())
-    _on_row(control, revision='1')
-    engine, old_key = control.task, control.global_key
+    _on_row(control, revision=revision)
+    engine, key, credentials = control.task, control.global_key, control.credentials
 
-    result = ts.connection_changed('row-1', _row(revision='2'), revoked=False, may_see=lambda c: True)
+    result = ts.connection_changed('row-1', revoked=False, may_see=lambda c: True)
     await _drain(ts)
 
     assert result == {'released': 1, 'stillHeld': 0, 'ended': 0, 'controls': [control.id]}
-    credential = control.credentials['prompt_1']
-    assert credential.value['revision'] == revision_mark(CONNECTIONS['row-1'], '2')
-    assert credential.account.revision == '2'
-    # The key is the hash of the value as it is now, and the release names the one it retires
-    assert control.global_key != old_key
-    assert control.global_key == global_key_of(control.resolved_caller_config())
-    assert released == [(engine, control.key)] and released.keys == [old_key]
+    # None: every configuration of the control, its own slot among them, every caller's
+    assert released == [(engine, control.key)] and released.keys == [None]
+    # The control's value and key are left as they are: its next fetch reads the row as it is now
+    assert control.global_key == key and control.credentials is credentials
 
 
 @pytest.mark.asyncio
@@ -766,42 +758,35 @@ async def test_an_edit_counts_a_control_whose_work_holds_the_old_iglobal_and_nev
     ts = _server()
     control = await _start(ts, _pipeline())
     _on_row(control)
-    old_key = control.global_key
     _hold_old_global(control, monkeypatch, how)
     stopped = _stops(ts, monkeypatch)
 
-    result = ts.connection_changed('row-1', _row(revision='2'), revoked=False, may_see=lambda c: True)
+    result = ts.connection_changed('row-1', revoked=False, may_see=lambda c: True)
     await _drain(ts)
 
     assert result == {'released': 1, 'stillHeld': 1, 'ended': 0, 'controls': [control.id]}
     assert stopped == []
-    assert control.global_key != old_key and released.keys == [old_key]
+    assert released.keys == [None]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('how', HOLDS)
-async def test_a_revocation_ends_a_control_whose_work_holds_the_old_secret(
+async def test_a_revocation_stops_a_control_whose_work_holds_the_old_secret(
     catalog, engines, released, monkeypatch, how
 ):
-    """Disabled or deleted, the key must stop being used: work still holding it is ended by the ordinary stop."""
+    """Disabled or deleted, the key must stop being used: a stop of work still holding it is started."""
     ts = _server()
     control = await _start(ts, _pipeline())
     _on_row(control)
-    row, old_key = control.credentials['prompt_1'].account, control.global_key
     _hold_old_global(control, monkeypatch, how)
     stopped = _stops(ts, monkeypatch)
 
-    # The row is no longer active: the keyring answers None for it
-    result = ts.connection_changed('row-1', None, revoked=True, may_see=lambda c: True)
+    result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
     await _drain(ts)
 
     assert result == {'released': 1, 'stillHeld': 1, 'ended': 1, 'controls': [control.id]}
     assert stopped == [(control.key, 'connection revoked')]
-    # The value carries the revoked mark, on the row it ran on, so its next request builds nothing on the old one
-    credential = control.credentials['prompt_1']
-    assert credential.value['revision'] == revision_mark(CONNECTIONS['row-1'], REVOKED_REVISION)
-    assert credential.account == row
-    assert control.global_key != old_key and released.keys == [old_key]
+    assert released.keys == [None]
 
 
 @pytest.mark.asyncio
@@ -810,16 +795,68 @@ async def test_a_revocation_releases_an_idle_control_and_stops_nothing(catalog, 
     ts = _server()
     control = await _start(ts, _pipeline())
     _on_row(control)
-    engine, old_key = control.task, control.global_key
+    engine = control.task
     stopped = _stops(ts, monkeypatch)
 
-    result = ts.connection_changed('row-1', None, revoked=True, may_see=lambda c: True)
+    result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
     await _drain(ts)
 
     assert result == {'released': 1, 'stillHeld': 0, 'ended': 0, 'controls': [control.id]}
     assert stopped == []
-    assert released == [(engine, control.key)] and released.keys == [old_key]
+    assert released == [(engine, control.key)] and released.keys == [None]
     assert control.key in ts._task_control
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['stopping', 'moved', 'none'])
+async def test_a_control_with_no_running_engine_is_neither_released_nor_counted(
+    catalog, engines, released, monkeypatch, how
+):
+    """An engine that is not running holds no IGlobal (it ended them), and a moved control runs on none yet."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    # Held work too: a control not counted is never stopped, whatever it looked like
+    _hold_old_global(control, monkeypatch, 'request')
+    stopped = _stops(ts, monkeypatch)
+    if how == 'stopping':
+        control.task.state = EngineState.STOPPING
+    elif how == 'moved':
+        monkeypatch.setattr(type(control), 'moved', property(lambda self: True))
+    else:
+        monkeypatch.setattr(control, 'task', None)
+
+    result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
+    await _drain(ts)
+
+    assert result == {'released': 0, 'stillHeld': 0, 'ended': 0, 'controls': []}
+    assert released == [] and stopped == []
+
+
+@pytest.mark.asyncio
+async def test_a_control_that_cannot_be_counted_is_still_released_and_the_others_counted(
+    catalog, engines, released, monkeypatch
+):
+    """One control whose state cannot be read: its release already went, and every other control is counted."""
+    ts = _server()
+    broken = await _start(ts, _pipeline())
+    fine = await _start(ts, _other())
+    _on_row(broken)
+    _on_row(fine)
+    _hold_old_global(fine, monkeypatch, 'request')
+    stopped = _stops(ts, monkeypatch)
+
+    def unreadable(key):
+        raise RuntimeError('unreadable')
+
+    monkeypatch.setattr(broken.task, 'bindings_of', unreadable)
+
+    result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
+    await _drain(ts)
+
+    assert sorted(key for _, key in released) == sorted([broken.key, fine.key])
+    assert result['released'] == 2 and result['stillHeld'] == 1 and result['ended'] == 1
+    assert stopped == [(fine.key, 'connection revoked')]
 
 
 @pytest.mark.asyncio
@@ -834,7 +871,7 @@ async def test_a_control_on_another_row_is_left_as_it_was(catalog, engines, rele
     their_key, their_credentials = theirs.global_key, theirs.credentials
     stopped = _stops(ts, monkeypatch)
 
-    result = ts.connection_changed('row-1', None, revoked=True, may_see=lambda c: True)
+    result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
     await _drain(ts)
 
     assert result == {'released': 1, 'stillHeld': 0, 'ended': 0, 'controls': [mine.id]}
@@ -842,7 +879,7 @@ async def test_a_control_on_another_row_is_left_as_it_was(catalog, engines, rele
     assert released == [(mine.task, mine.key)] and stopped == []
 
     # A row no control runs on reaches none
-    nothing = ts.connection_changed('row-9', None, revoked=True, may_see=lambda c: True)
+    nothing = ts.connection_changed('row-9', revoked=True, may_see=lambda c: True)
     assert nothing == {'released': 0, 'stillHeld': 0, 'ended': 0, 'controls': []}
 
 
@@ -857,15 +894,15 @@ async def test_a_control_the_caller_may_not_see_is_counted_and_never_named(catal
     _hold_old_global(hidden, monkeypatch, 'request')
     stopped = _stops(ts, monkeypatch)
 
-    result = ts.connection_changed('row-1', None, revoked=True, may_see=lambda c: c is shown)
+    result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: c is shown)
     await _drain(ts)
 
     assert result == {'released': 2, 'stillHeld': 1, 'ended': 1, 'controls': [shown.id]}
-    # The hidden control is still reached: its old IGlobal released and its work ended
+    # The hidden control is still reached: its old IGlobals released and a stop of its work started
     assert stopped == [(hidden.key, 'connection revoked')]
     assert sorted(key for _, key in released) == sorted([shown.key, hidden.key])
 
     # A caller who may see none of them is told the counts alone
-    result = ts.connection_changed('row-1', _row(revision='3'), revoked=False, may_see=lambda c: False)
+    result = ts.connection_changed('row-1', revoked=False, may_see=lambda c: False)
     await _drain(ts)
     assert result == {'released': 2, 'stillHeld': 1, 'ended': 0, 'controls': []}
