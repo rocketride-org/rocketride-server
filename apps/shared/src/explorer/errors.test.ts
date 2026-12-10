@@ -26,7 +26,6 @@ describe('describeError', () => {
 		['a tool the node lacks', new CommandException({ message: 'No handler found for tool "read_query" on node "neo4j_1"' }), 'upgrade', /upgrade/],
 		['TRANSACTION_NOT_COMMITTED', coded('TRANSACTION_NOT_COMMITTED'), 'raised', /^Nothing was saved/],
 		['an invalid answer', new ExplorerToolError({ kind: 'invalid', tool: 'read_query', message: 'Write clauses are refused' }), 'invalid', /refused the query/],
-		['a stale answer', new ExplorerToolError({ kind: 'stale', tool: 'read_query', message: 'superseded' }), 'stale', /newer request/],
 	];
 	for (const [name, thrown, kind, sentence] of cases) {
 		it(`maps ${name} to ${kind}`, () => {

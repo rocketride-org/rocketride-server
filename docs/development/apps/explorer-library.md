@@ -252,6 +252,7 @@ shell's identity `typedToolChannel`, its op client and server, and a
 `ConnectionManager` with no client, so the bridge and ops run in node. It
 draws `DetailPanel`, `Section` and `LabelValue` in place, so
 `RowInspector.test.tsx` renders the drawer with `renderToStaticMarkup`.
-There is no React hook harness, so the runner is tested at
-`runStatementBatch` (`runner/batch.test.ts`), with a fake session whose
-answers the test releases, and `attachRunnerLifetime` by hand.
+The runner is tested in `runner/batch.test.ts` with a fake session whose
+answers the test releases: the batch rules at `runStatementBatch`,
+`attachRunnerLifetime` by hand, and the hook's `supersede` and `dropRun`
+through a runner taken from one static render (its actions work on refs).

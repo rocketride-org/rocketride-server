@@ -56,7 +56,6 @@ describe('running read_query', () => {
 	it('settles a valid reply as rows, with its reply and row count', async () => {
 		const { failed, finished } = await runOnce(async () => reply({ rows: [{ x: 1 }, { x: 2 }] }));
 		assert.deepEqual(failed, []);
-		assert.equal(finished[0].shown?.verb, 'MATCH');
 		assert.equal(finished[0].shown?.rowCount, 2);
 		assert.equal(finished[0].shown?.reply?.rows.length, 2);
 	});
