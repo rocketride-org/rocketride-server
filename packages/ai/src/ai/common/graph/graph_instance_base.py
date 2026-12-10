@@ -290,10 +290,9 @@ class GraphInstanceBase(IInstanceBase, ABC):
         },
         description=lambda self: (
             f'Re-reads the {self._db_display_name()} graph schema from the database and returns it, in the same '
-            f'shape as get_schema plus a refreshed_at timestamp. get_schema serves the snapshot the node '
-            f'currently holds -- the first reflection until a refresh_schema call replaces it -- so labels '
-            f'and relationship types created since then are invisible to it. '
-            f'Call this after writes that add labels or relationship types.'
+            f'shape as get_schema plus a refreshed_at timestamp. get_schema may serve a cached snapshot, so '
+            f'labels and relationship types created since it was taken can be missing from it. '
+            f'Call this when get_schema lacks a label or relationship type you expect.'
         ),
     )
     def refresh_schema(self, args):
