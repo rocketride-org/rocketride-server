@@ -24,11 +24,12 @@
 export const OPEN_TOOL_LABELS: Readonly<Record<string, string>> = {
 	'rocketride.playground': 'Open in Playground',
 	'rocketride.sql': 'Explore',
+	'rocketride.graph': 'Explore',
 };
 
 /** One node's resolved button: what to open, where it is bound. */
 export interface IOpenToolNote {
-	/** The front end's app id (`rocketride.playground`, `rocketride.sql`, …). */
+	/** The front end's app id (`rocketride.playground`, `rocketride.sql`, `rocketride.graph`, …). */
 	appId: string;
 	/** The node the document binds to: the component id in the pipeline. */
 	nodeId: string;

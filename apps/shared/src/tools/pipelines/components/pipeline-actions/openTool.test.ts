@@ -141,6 +141,10 @@ test('the label is the note text, else the app word, else Open', () => {
 	assert.equal(openToolLabel('acme.vectors'), 'Open');
 });
 
+test('a graph node\'s note without button-text reads Explore', () => {
+	assert.deepEqual(openToolNotes([{ 'open-tool': 'rocketride.graph', nodeId: 'neo4j_1', address: 'acme.x.chat_1' }]).map((n) => n.label), ['Explore']);
+});
+
 // ==== Document identity ======================================================
 
 test('the document key is the address when the node is its source, else address/nodeId', () => {

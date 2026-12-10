@@ -61,7 +61,7 @@ export interface IEndpointInfo {
 	'button-text'?: string;
 	/**
 	 * The app id of the front end that talks to this node
-	 * (`rocketride.playground`, `rocketride.sql`): the node's button (plan 3.6).
+	 * (`rocketride.playground`, `rocketride.sql`, `rocketride.graph`): the node's button (plan 3.6).
 	 * The host opens that app's document bound to `address` and `nodeId`.
 	 */
 	'open-tool'?: string;
