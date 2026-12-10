@@ -118,6 +118,27 @@ def test_a_node_takes_it_directly_through_a_helper_or_through_a_shared_module(tm
     assert NODES.outbound_nodes(root) == ['direct', 'helper', 'module', 'shared', 'twice']
 
 
+def test_the_http_request_tool_is_not_listed_though_it_imports_the_helpers(tmp_path):
+    # Failing first: its import of the helpers (for a connection's CA) listed it, though its DNS-pinned session takes
+    # no proxy, and the page promises both settings for a listed node
+    root = _tree(
+        tmp_path,
+        {
+            'nodes/src/nodes/tool_http_request/IGlobal.py': (
+                'from ai.common.utils.outbound import connection_roots_pem\n'
+            ),
+            'nodes/src/nodes/direct/client.py': 'from ai.common.utils.outbound import httpx_kwargs\n',
+        },
+    )
+    assert NODES.outbound_nodes(root) == ['direct']
+
+
+def test_the_page_names_each_node_left_out_and_why():
+    page = (ROOT / NODES.PAGE).read_text(encoding='utf-8')
+    for name in NODES.NOT_COVERED:
+        assert f'`{name}`' in page.split(NODES.END, 1)[1], f'the page does not say why {name} is not listed'
+
+
 def test_check_and_write_keep_the_page_and_the_tree_together(tmp_path, monkeypatch, capsys):
     root = _tree(tmp_path, {'nodes/src/nodes/direct/client.py': 'from ai.common.utils.outbound import roots_pem\n'})
     page = root / NODES.PAGE
