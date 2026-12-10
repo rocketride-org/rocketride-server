@@ -53,7 +53,7 @@ describe('confirmMessage', () => {
 		for (const sql of ['SET search_path TO app', 'BEGIN', '-- note']) {
 			assert.equal(asks('strict', sql), false, sql);
 		}
-		for (const sql of ['RESET MASTER', 'SET GLOBAL autocommit = 0', 'SET\n GLOBAL max_connections = 1', "SET PASSWORD FOR 'app'@'%' = 'x'"]) {
+		for (const sql of ['RESET MASTER', 'SET GLOBAL autocommit = 0', 'SET\n GLOBAL max_connections = 1', 'SET PERSIST max_connections = 1', "SET PASSWORD FOR 'app'@'%' = 'x'", 'SET DEFAULT ROLE app TO u']) {
 			assert.equal(asks('strict', sql, 'mysql'), true, sql);
 		}
 	});
