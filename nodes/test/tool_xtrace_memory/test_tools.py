@@ -208,11 +208,8 @@ def test_the_service_declares_an_xtrace_credential_and_no_key_org_or_endpoint():
     # No environment variable feeds the node any more
     assert 'ROCKETRIDE_XTRACE_APIKEY' not in declared
     assert not any('env' in definition for definition in service['propertyDefinitions'].values())
-    # A pipe written with them converts: all dropped, never refused; the org id and the endpoint are named
-    assert {'api_key', 'org_id', 'base_url'} <= set(service['legacy']['dropped'])
-    assert [rule['key'] for rule in service['legacy']['warn']] == ['org_id', 'base_url']
-    assert 'refuse' not in service['legacy']
-    assert all({'api_key', 'org_id', 'base_url'}.isdisjoint(p) for p in service['legacy']['profiles'].values())
+    # The old-format section is gone: no pipeline is converted any more
+    assert 'legacy' not in service
     # The tile named the org id, which is the connection's now
     assert service['tile'] == []
     assert set(service['test']['connection']) == {'fields', 'secretFields'}

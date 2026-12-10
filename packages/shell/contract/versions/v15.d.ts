@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-09T13:22:25.703Z
-// Source commit: 67292b996edd2a8f25998916d883151d68d254bd
+// Generated:     2026-12-10T14:23:29.970Z
+// Source commit: 251d4ab944b5344fce74e60cc72390e5e8006fe9
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1800,6 +1800,12 @@ export interface CredentialRecord extends CredentialSummary {
      * still listed, and may still be changed or deleted.
      */
     problem?: string;
+    /** On a `get` answer, the names of the secret fields it holds, sorted, never a value; absent otherwise and when `heldUnknown`. */
+    secretFieldsHeld?: string[];
+    /** On a `get` answer, set when the server cannot say which secret fields it holds (not active, or a saved secret that does not open); never beside `secretFieldsHeld`. */
+    heldUnknown?: boolean;
+    /** Why `heldUnknown`, in words a person reads. */
+    heldUnknownReason?: string;
 }
 /** Which of the person's credentials a list answers: each filter is optional. */
 export interface CredentialListFilter {
@@ -1816,10 +1822,24 @@ export interface UpdateCredentialParams {
     name?: string;
     /** New non-secret fields, replacing the old; for a type with scopes, `scopes` among them replaces what it allows. */
     fields?: Record<string, unknown>;
-    /** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
+    /**
+     * Secret fields to set, each non-empty: each replaces the field it names,
+     * and every other secret field the connection holds is kept; the keyring
+     * seals them together. On an update whose `fields` change where the key
+     * goes, they replace the held ones whole instead, every required one
+     * included. `{}` is refused: a field left out is kept, so it would change
+     * nothing (a connection's secret is removed by deleting the connection).
+     */
     secretFields?: Record<string, string>;
     /**
-     * Beside `secretFields` (`{}` included), on a type whose fields decide where
+     * Held optional secret fields to remove, by path, at least one, none of
+     * them in `secretFields`. A required one is refused: it can only be
+     * replaced. One the credential does not hold removes nothing; `get` says
+     * which it holds.
+     */
+    clearSecretFields?: string[];
+    /**
+     * Beside `secretFields`, on a type whose fields decide where
      * its key goes: those sending fields as the person entering the key sees
      * them (as `sendingTo` reports them: a default filled, a blank left out),
      * such as `{ url: 'https://...' }`. The server refuses the key when the
@@ -2374,370 +2394,6 @@ export interface PipeInterfaces {
     /** The pipeline's per-call parameters, in the map's order; absent on a server that predates them. */
     parameters?: PipeParameter[];
 }
-/**
- * MIT License
- *
- * Copyright (c) 2026 Aparavi Software AG
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- */
-/**
- * JSON Schema / UI schema pair for a single configuration section of a
- * service driver (e.g. "Pipe", "Source", "Global").
- */
-export interface ServiceSection {
-    /** JSON Schema describing the section's configurable properties. */
-    schema: Record<string, unknown>;
-    /** UI schema hints for rendering the section in the pipeline editor. */
-    ui: Record<string, unknown>;
-}
-/**
- * Invoke slot descriptor for a service that supports control-plane invoke.
- * Each key in the invoke map names a slot (e.g. 'llm', 'tool', 'memory').
- */
-export interface ServiceInvokeSlot {
-    /** Human-readable description of what this slot expects. */
-    description: string;
-    /** Minimum number of connections required (0 = optional). */
-    min: number;
-    /** Maximum number of connections allowed (omitted = unlimited). */
-    max?: number;
-}
-/**
- * Describes one input lane and its possible output lanes.
- */
-export interface ServiceInputLane {
-    /** The input lane name. */
-    lane: string;
-    /** Output lanes this input can produce. */
-    output?: Array<{
-        lane: string;
-    }>;
-}
-/**
- * A service SUMMARY as returned per-entry by the bulk `rrext_services`
- * call: the display fields a client needs to render the canvas / node
- * palette. The node's icon is referenced by id into the response's
- * deduplicated {@link ServicesResponse.icons} table. Configuration
- * schema is NOT included — fetch the full {@link ServiceDefinition} via
- * `getService()` when the user opens the configure panel.
- *
- * @example
- * ```typescript
- * const { services } = await client.getServices();
- * const ocr = services['ocr'];
- * console.log(ocr.title, ocr.classType);
- * ```
- */
-export interface ServiceSummary {
-    /** Human-readable display name. */
-    title: string;
-    /** Protocol URI scheme (e.g. "filesys://", "agent_rocketride://"). */
-    protocol: string;
-    /** URL prefix used for default URL mapping. */
-    prefix: string;
-    /** Account plans this driver is available for (null = all plans). */
-    plans: string[] | null;
-    /** Bitmask of {@link PROTOCOL_CAPS} flags. */
-    capabilities: number;
-    /** Categorisation tags (e.g. ["source"], ["agent", "tool"]). */
-    classType: string[];
-    /** Bitmask of supported UI actions (deletion, export, download). */
-    actions: number;
-    /** Human-readable description of the driver. */
-    description?: string;
-    /** Lane mapping: input lane name -> array of output lane names. */
-    lanes?: Record<string, string[]>;
-    /** Structured input/output lane definitions. */
-    input?: ServiceInputLane[];
-    /** Control-plane invoke slot definitions. */
-    invoke?: Record<string, ServiceInvokeSlot>;
-    /**
-     * How work reaches a source: every unit of work arrives as a caller's
-     * request, it listens on an outside channel, or it reads a store on its
-     * own. Declared by sources only; a source that declares none is a scan.
-     */
-    sourceKind?: "request" | "listener" | "scan";
-    /** Tile/card rendering hint for the pipeline editor. */
-    tile?: Record<string, unknown>;
-    /**
-     * Opaque id into the response's deduplicated {@link ServicesResponse.icons}
-     * table. Absent when the node ships no icon (or the file is unreadable)
-     * — clients render their built-in unknown icon. Ids are stable only
-     * within one response; never persist them across reloads.
-     */
-    icon?: string;
-    /** External documentation URL. */
-    documentation?: string;
-}
-/**
- * One resolved configuration property of a service, as the engine emits
- * it in the full definition's `properties`. Besides the authored members
- * (`type`, `title`, `enum`, a group's `properties`, ...) every leaf
- * carries its `path`.
- */
-export interface ServiceProperty {
-    /** The property's (short) name. */
-    name: string;
-    /**
-     * The dotted key the leaf's value is stored under in a node's config
-     * (e.g. `access`, `service.customerId`). A property referenced by the
-     * identical specifier in every branch of a selector is hoisted to the
-     * parent path; otherwise a branch property is at `parent.branch.leaf`.
-     * Absent on a grouped subsection, whose children carry the dotted path.
-     */
-    path?: string;
-    /** The remaining authored members, passed through by the engine. */
-    [member: string]: unknown;
-}
-/**
- * The value space of a pipeline parameter. `param` is legal only on
- * plain-field and enum-selector scalars, so a parameter value is always
- * one of these.
- */
-export type ServiceParamValue = string | number | boolean;
-/**
- * The self-contained descriptor of one pipeline parameter: a property the
- * node flagged `"param": true`. Copied from the resolved leaf, so a value
- * is validated from the descriptor alone.
- */
-export interface ServiceParamDescriptor {
-    /** The target leaf's `path` (the `configKey` of a `parameters` map entry). */
-    field: string;
-    /** The leaf's type (`string`, `integer`, `number`, `boolean`, ...). */
-    type: string | null;
-    /** Display title. */
-    title: string | null;
-    /** Description. */
-    description: string | null;
-    /** The leaf's default; `null` when the node declares none. */
-    default: ServiceParamValue | null;
-    /** Allowed values, when the leaf is an enum. */
-    enum?: ServiceParamValue[];
-    /** Lower bound, when the leaf declares one. */
-    minimum?: number;
-    /** Upper bound, when the leaf declares one. */
-    maximum?: number;
-}
-/**
- * A FULL service definition, returned by the single-service
- * `rrext_services` call (`getService()`). Extends the summary with the
- * resolved configuration schema: the `properties` tree and the `params`
- * descriptors.
- */
-export interface ServiceDefinition extends ServiceSummary {
-    /** The resolved configuration properties, every leaf with its `path`. */
-    properties?: ServiceProperty[];
-    /** Descriptors of the `param`-flagged properties, in schema order. */
-    params?: ServiceParamDescriptor[];
-    /** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
-    [section: string]: unknown;
-}
-/**
- * Response from `getServices()`: a map of logical type names to their
- * service summaries, the deduplicated icon table, and a version field.
- */
-export interface ServicesResponse {
-    /** Map of logical type name (e.g. "ocr", "filesys") to its summary. */
-    services: Record<string, ServiceSummary>;
-    /**
-     * Deduplicated icon table: icon id -> raw SVG text. Many nodes share
-     * byte-identical icons, so each distinct SVG appears once and services
-     * reference it via their `icon` id. Sanitize before injecting into the
-     * DOM.
-     */
-    icons?: Record<string, string>;
-    /** Engine services version. */
-    version?: number;
-}
-/**
- * Response from `getServices({ definitions: true })`: every service's FULL
- * definition (configuration properties and `params` descriptors included).
- * There is no icon table in this form; each definition carries its own
- * `icon`.
- */
-export interface ServiceDefinitionsResponse {
-    /** Map of logical type name to its full definition. */
-    services: Record<string, ServiceDefinition>;
-    /** Engine services version. */
-    version?: number;
-}
-/**
- * A single validation error or warning from pipeline validation.
- */
-export interface ValidationError {
-    /** Human-readable error/warning message. */
-    message: string;
-    /** Component ID that caused the issue (if applicable). */
-    id?: string;
-}
-/**
- * Why a node's credential is not bound, or was not looked up.
- *
- * Not bound: `none_chosen` (a connection of the type is open to the caller,
- * none is chosen for the node), `no_connection_of_type` (none of the type is
- * open to them), `disabled` (the chosen connection is disabled or was
- * deleted), `chosen_unusable` (the chosen one moved level, changed type, or
- * names an address its type no longer takes), `no_keyring` (the server keeps
- * no connections), `connection_mismatch` (the chosen connection is for another
- * account than the node's config names: it comes with `level` and `connection`),
- * `lists_no_target` (a per-call node's chosen connection lists no target of
- * its own to choose from per call: it comes with `level` and `connection`).
- * Not looked up: `no_project_id`, `single_component`,
- * `signed_out`, `keyring_silent`, `session_changed`, `scope_from_environment`,
- * `pipeline_key_too_long`, `node_error` (the node's own credential settings
- * are refused in `errors`).
- */
-export type CredentialBindingReason = "none_chosen" | "no_connection_of_type" | "disabled" | "chosen_unusable" | "no_keyring" | "connection_mismatch" | "lists_no_target" | "no_project_id" | "single_component" | "signed_out" | "keyring_silent" | "session_changed" | "scope_from_environment" | "pipeline_key_too_long" | "node_error";
-/**
- * Whether one node that needs a credential has one bound for the caller, as
- * `validate()` found it: the lookup a start makes, stopped before any secret
- * is opened.
- */
-export interface CredentialBinding {
-    /** The node's id. */
-    id: string;
-    /** The node's provider. */
-    provider: string;
-    /** The credential type it needs. */
-    type: string;
-    /**
-     * `bound`: a connection is chosen and allows what the node asks for.
-     * `insufficient`: one is chosen but does not allow all the node needs
-     * (`missing`); a connection the caller cannot view that lists no target
-     * for a per-call node is reported so too. `unbound`: none is usable
-     * (`reason`; `lists_no_target` only for a connection the caller can
-     * view). `unchecked`: not looked up (`reason`).
-     */
-    status: "bound" | "unbound" | "insufficient" | "unchecked";
-    /** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
-    level?: "user" | "team" | "org";
-    /** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`), except at a team the caller's own `list` does not reach (a dev team read for a key with no home team): then `level` alone. */
-    connection?: {
-        id: string;
-        name: string;
-    };
-    /** What the node still needs: what its connection lacks when the connection is named (`connection` present), otherwise everything the node needs. Present when insufficient. */
-    missing?: string[];
-    /** Why: present when unbound or unchecked. */
-    reason?: CredentialBindingReason;
-    /** A sentence saying why: present with `reason`. */
-    message?: string;
-}
-/**
- * Result of a pipeline validation via `validate()`.
- *
- * The engine checks required fields and component references, then the
- * pipeline against the services it names: providers, control entries and
- * lanes. The result contains any errors and warnings found.
- */
-export interface ValidationResult {
-    /** Validation errors — a run can start despite a wiring error. */
-    errors: ValidationError[];
-    /** Validation warnings — pipeline may still execute. */
-    warnings: ValidationError[];
-    /** The pipeline rewritten to the current config format, present when it was in the old one. */
-    converted?: Record<string, unknown>;
-    /** What the conversion changed or dropped, present when it ran. */
-    conversion?: ValidationError[];
-    /**
-     * Each node that needs a credential, bound or not for the caller, in the
-     * pipeline's order: present when any node needs one. The errors say the
-     * same of each unbound node, word for word.
-     */
-    credentials?: CredentialBinding[];
-    /** Additional fields from the engine response. */
-    [key: string]: unknown;
-}
-/**
- * Result of `convert()`: a pipeline rewritten from the old node-config format.
- *
- * `pipeline` is the text to use (the input when `touched` is false); `errors`
- * names every component the converter would not guess at, which keeps its
- * original config.
- */
-export interface ConvertResult {
-    /** The converted pipeline (the input when nothing changed). */
-    pipeline: Record<string, unknown>;
-    /** What was changed, dropped or filled in, per component. */
-    warnings: ValidationError[];
-    /** Components that could not be converted. */
-    errors: ValidationError[];
-    /** Whether anything changed. */
-    touched: boolean;
-}
-/**
- * Protocol capability flags for service drivers.
- *
- * Each flag is a single bit in a uint32 bitmask describing what a service
- * driver supports. Values are returned by the engine in the `capabilities`
- * field of a service definition and can be tested with bitwise AND.
- *
- * @example
- * ```typescript
- * const services = await client.getServices();
- * const svc = services.services['my_driver'];
- * if (svc.capabilities & PROTOCOL_CAPS.GPU) {
- *   console.log('Driver requires a GPU');
- * }
- * ```
- */
-export declare enum PROTOCOL_CAPS {
-    /** No capabilities */
-    NONE = 0,
-    /** Supports the file permissions interface */
-    SECURITY = 1,
-    /** Is a filesystem interface */
-    FILESYSTEM = 2,
-    /** Supports the substream interface */
-    SUBSTREAM = 4,
-    /** Uses a network interface */
-    NETWORK = 8,
-    /** Uses datanet or streamnet interfaces */
-    DATANET = 16,
-    /** Uses delta queries to track changes */
-    SYNC = 32,
-    /** Internal — will not be returned in services.json */
-    INTERNAL = 64,
-    /** Supports data catalog operations */
-    CATALOG = 128,
-    /** Do not monitor for excessive failures */
-    NOMONITOR = 256,
-    /** Source endpoint does not use include */
-    NOINCLUDE = 512,
-    /** Driver supports the invoke function */
-    INVOKE = 1024,
-    /** Driver supports remoting execution */
-    REMOTING = 2048,
-    /** Driver requires a GPU */
-    GPU = 4096,
-    /** Driver is not SaaS compatible */
-    NOSAAS = 8192,
-    /** Focus on this driver */
-    FOCUS = 16384,
-    /** Driver is deprecated */
-    DEPRECATED = 32768,
-    /** Driver is experimental */
-    EXPERIMENTAL = 65536,
-    /** Retired: the server sets it on no node and reads it nowhere (engines share by shape) */
-    MULTITENANT = 131072
-}
 /** Denormalized audit identity — survives account deletion. */
 export interface DeployActor {
     userId?: string;
@@ -2842,7 +2498,9 @@ export interface DeployHistoryEntry {
         enable/disable vocabulary (the trail is immutable). App rails also
         carry `delete`, a binding's lifecycle as its state (`enabled`/
         `disabled`/`removed`), the review transitions (`request`/`approved`/
-        `rejected`/`withdrawn`/`failed`) and the human `reply` row at runtime:
+        `rejected`/`withdrawn`/`failed`), the human `reply` row, and a failed
+        engine's `engine_failed` row (shown without its record, which
+        `deploy.failures` reads as a {@link DeployFailure}) at runtime:
         the union names the pipe-rail actions only, because the shell contract
         (append-only) re-exports this type; compare raw strings for the rest,
         widening first: `(entry.action as string | undefined) === 'delete'`
@@ -2880,17 +2538,49 @@ export interface DeployHistoryEntry {
         to?: string;
     } | null;
 }
+/** The record of one failure row: why a deployment's shared engine ended, or its schedule was refused. */
+export interface DeployFailureData {
+    /** What happened. */
+    kind?: "failed_to_start" | "stopped_unexpectedly" | "exited_with_error" | "schedule_refused";
+    /** The fixed sentence for the kind. */
+    sentence?: string;
+    /** At most 2,048 characters: the engine's own text of a failed start
+        the publishing side started, or the server's own refusal of a
+        scheduled run. Absent on a crash and an error exit. */
+    text?: string;
+    /** On a failed start, in place of `text`, when a caller outside the
+        publishing team started the engine. Absent on every other kind. */
+    startedBy?: string;
+    /** The audience the run resolved through. */
+    audience?: string;
+    /** The schedule's source, on a schedule refusal. */
+    source?: string;
+    /** How many more failures of the same version and kind were held back
+        since the last row (a crash loop writes one row, not one per end). */
+    repeated?: number;
+}
+/** One failure row of a deployment's history (action `engine_failed`) with its record. */
+export interface DeployFailure {
+    /**
+     * Stable append-order key: newest first, never ties. Use as the row
+     * identity when rendering.
+     */
+    seq?: number;
+    /** Unix timestamp (seconds). */
+    at?: number;
+    action?: "engine_failed";
+    teamId?: string;
+    /** The version that failed. */
+    version?: number;
+    /** The engine itself: a failure row has no human actor. */
+    actor?: DeployActor;
+    data?: DeployFailureData;
+}
 /** Body of `deploy.add()` — the generic rail door. */
 export interface PublishResult {
     artifact?: DeployArtifact;
     /** Present only when `deployTo` was given (one-step add+deploy; pipes only). */
     deployment?: Deployment;
-    /**
-     * What the conversion said when the published pipeline was in an older
-     * format: one notice per component, naming what changed, was dropped or
-     * must be entered again. Absent when nothing was converted.
-     */
-    conversion?: ValidationError[];
 }
 /** The standard list-API request arguments (page/search/filter/sort). */
 export interface DeployListParams {
@@ -4443,6 +4133,349 @@ export interface TaskEventFlow {
  * SOFTWARE.
  */
 /**
+ * JSON Schema / UI schema pair for a single configuration section of a
+ * service driver (e.g. "Pipe", "Source", "Global").
+ */
+export interface ServiceSection {
+    /** JSON Schema describing the section's configurable properties. */
+    schema: Record<string, unknown>;
+    /** UI schema hints for rendering the section in the pipeline editor. */
+    ui: Record<string, unknown>;
+}
+/**
+ * Invoke slot descriptor for a service that supports control-plane invoke.
+ * Each key in the invoke map names a slot (e.g. 'llm', 'tool', 'memory').
+ */
+export interface ServiceInvokeSlot {
+    /** Human-readable description of what this slot expects. */
+    description: string;
+    /** Minimum number of connections required (0 = optional). */
+    min: number;
+    /** Maximum number of connections allowed (omitted = unlimited). */
+    max?: number;
+}
+/**
+ * Describes one input lane and its possible output lanes.
+ */
+export interface ServiceInputLane {
+    /** The input lane name. */
+    lane: string;
+    /** Output lanes this input can produce. */
+    output?: Array<{
+        lane: string;
+    }>;
+}
+/**
+ * A service SUMMARY as returned per-entry by the bulk `rrext_services`
+ * call: the display fields a client needs to render the canvas / node
+ * palette. The node's icon is referenced by id into the response's
+ * deduplicated {@link ServicesResponse.icons} table. Configuration
+ * schema is NOT included — fetch the full {@link ServiceDefinition} via
+ * `getService()` when the user opens the configure panel.
+ *
+ * @example
+ * ```typescript
+ * const { services } = await client.getServices();
+ * const ocr = services['ocr'];
+ * console.log(ocr.title, ocr.classType);
+ * ```
+ */
+export interface ServiceSummary {
+    /** Human-readable display name. */
+    title: string;
+    /** Protocol URI scheme (e.g. "filesys://", "agent_rocketride://"). */
+    protocol: string;
+    /** URL prefix used for default URL mapping. */
+    prefix: string;
+    /** Account plans this driver is available for (null = all plans). */
+    plans: string[] | null;
+    /** Bitmask of {@link PROTOCOL_CAPS} flags. */
+    capabilities: number;
+    /** Categorisation tags (e.g. ["source"], ["agent", "tool"]). */
+    classType: string[];
+    /** Bitmask of supported UI actions (deletion, export, download). */
+    actions: number;
+    /** Human-readable description of the driver. */
+    description?: string;
+    /** Lane mapping: input lane name -> array of output lane names. */
+    lanes?: Record<string, string[]>;
+    /** Structured input/output lane definitions. */
+    input?: ServiceInputLane[];
+    /** Control-plane invoke slot definitions. */
+    invoke?: Record<string, ServiceInvokeSlot>;
+    /**
+     * How work reaches a source: every unit of work arrives as a caller's
+     * request, it listens on an outside channel, or it reads a store on its
+     * own. Declared by sources only; a source that declares none is a scan.
+     */
+    sourceKind?: "request" | "listener" | "scan";
+    /** Tile/card rendering hint for the pipeline editor. */
+    tile?: Record<string, unknown>;
+    /**
+     * Opaque id into the response's deduplicated {@link ServicesResponse.icons}
+     * table. Absent when the node ships no icon (or the file is unreadable)
+     * — clients render their built-in unknown icon. Ids are stable only
+     * within one response; never persist them across reloads.
+     */
+    icon?: string;
+    /** External documentation URL. */
+    documentation?: string;
+}
+/**
+ * One resolved configuration property of a service, as the engine emits
+ * it in the full definition's `properties`. Besides the authored members
+ * (`type`, `title`, `enum`, a group's `properties`, ...) every leaf
+ * carries its `path`.
+ */
+export interface ServiceProperty {
+    /** The property's (short) name. */
+    name: string;
+    /**
+     * The dotted key the leaf's value is stored under in a node's config
+     * (e.g. `access`, `service.customerId`). A property referenced by the
+     * identical specifier in every branch of a selector is hoisted to the
+     * parent path; otherwise a branch property is at `parent.branch.leaf`.
+     * Absent on a grouped subsection, whose children carry the dotted path.
+     */
+    path?: string;
+    /** The remaining authored members, passed through by the engine. */
+    [member: string]: unknown;
+}
+/**
+ * The value space of a pipeline parameter. `param` is legal only on
+ * plain-field and enum-selector scalars, so a parameter value is always
+ * one of these.
+ */
+export type ServiceParamValue = string | number | boolean;
+/**
+ * The self-contained descriptor of one pipeline parameter: a property the
+ * node flagged `"param": true`. Copied from the resolved leaf, so a value
+ * is validated from the descriptor alone.
+ */
+export interface ServiceParamDescriptor {
+    /** The target leaf's `path` (the `configKey` of a `parameters` map entry). */
+    field: string;
+    /** The leaf's type (`string`, `integer`, `number`, `boolean`, ...). */
+    type: string | null;
+    /** Display title. */
+    title: string | null;
+    /** Description. */
+    description: string | null;
+    /** The leaf's default; `null` when the node declares none. */
+    default: ServiceParamValue | null;
+    /** Allowed values, when the leaf is an enum. */
+    enum?: ServiceParamValue[];
+    /** Lower bound, when the leaf declares one. */
+    minimum?: number;
+    /** Upper bound, when the leaf declares one. */
+    maximum?: number;
+}
+/**
+ * A FULL service definition, returned by the single-service
+ * `rrext_services` call (`getService()`). Extends the summary with the
+ * resolved configuration schema: the `properties` tree and the `params`
+ * descriptors.
+ */
+export interface ServiceDefinition extends ServiceSummary {
+    /** The resolved configuration properties, every leaf with its `path`. */
+    properties?: ServiceProperty[];
+    /** Descriptors of the `param`-flagged properties, in schema order. */
+    params?: ServiceParamDescriptor[];
+    /** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
+    [section: string]: unknown;
+}
+/**
+ * Response from `getServices()`: a map of logical type names to their
+ * service summaries, the deduplicated icon table, and a version field.
+ */
+export interface ServicesResponse {
+    /** Map of logical type name (e.g. "ocr", "filesys") to its summary. */
+    services: Record<string, ServiceSummary>;
+    /**
+     * Deduplicated icon table: icon id -> raw SVG text. Many nodes share
+     * byte-identical icons, so each distinct SVG appears once and services
+     * reference it via their `icon` id. Sanitize before injecting into the
+     * DOM.
+     */
+    icons?: Record<string, string>;
+    /** Engine services version. */
+    version?: number;
+}
+/**
+ * Response from `getServices({ definitions: true })`: every service's FULL
+ * definition (configuration properties and `params` descriptors included).
+ * There is no icon table in this form; each definition carries its own
+ * `icon`.
+ */
+export interface ServiceDefinitionsResponse {
+    /** Map of logical type name to its full definition. */
+    services: Record<string, ServiceDefinition>;
+    /** Engine services version. */
+    version?: number;
+}
+/**
+ * A single validation error or warning from pipeline validation.
+ */
+export interface ValidationError {
+    /** Human-readable error/warning message. */
+    message: string;
+    /** Component ID that caused the issue (if applicable). */
+    id?: string;
+}
+/**
+ * Why a node's credential is not bound, or was not looked up.
+ *
+ * Not bound: `none_chosen` (a connection of the type is open to the caller,
+ * none is chosen for the node), `no_connection_of_type` (none of the type is
+ * open to them), `disabled` (the chosen connection is disabled or was
+ * deleted), `chosen_unusable` (the chosen one moved level, changed type, or
+ * names an address its type no longer takes), `no_keyring` (the server keeps
+ * no connections), `connection_mismatch` (the chosen connection is for another
+ * account than the node's config names: it comes with `level` and `connection`),
+ * `lists_no_target` (a per-call node's chosen connection lists no target of
+ * its own to choose from per call: it comes with `level` and `connection`).
+ * Not looked up: `no_project_id`, `single_component`,
+ * `signed_out`, `keyring_silent`, `session_changed`, `scope_from_environment`,
+ * `pipeline_key_too_long`, `node_error` (the node's own credential settings
+ * are refused in `errors`).
+ */
+export type CredentialBindingReason = "none_chosen" | "no_connection_of_type" | "disabled" | "chosen_unusable" | "no_keyring" | "connection_mismatch" | "lists_no_target" | "no_project_id" | "single_component" | "signed_out" | "keyring_silent" | "session_changed" | "scope_from_environment" | "pipeline_key_too_long" | "node_error";
+/**
+ * Whether one node that needs a credential has one bound for the caller, as
+ * `validate()` found it: the lookup a start makes, stopped before any secret
+ * is opened.
+ */
+export interface CredentialBinding {
+    /** The node's id. */
+    id: string;
+    /** The node's provider. */
+    provider: string;
+    /** The credential type it needs. */
+    type: string;
+    /**
+     * `bound`: a connection is chosen and allows what the node asks for.
+     * `insufficient`: one is chosen but does not allow all the node needs
+     * (`missing`); a connection the caller cannot view that lists no target
+     * for a per-call node is reported so too. `unbound`: none is usable
+     * (`reason`; `lists_no_target` only for a connection the caller can
+     * view). `unchecked`: not looked up (`reason`).
+     */
+    status: "bound" | "unbound" | "insufficient" | "unchecked";
+    /** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
+    level?: "user" | "team" | "org";
+    /** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`), except at a team the caller's own `list` does not reach (a dev team read for a key with no home team): then `level` alone. */
+    connection?: {
+        id: string;
+        name: string;
+    };
+    /** What the node still needs: what its connection lacks when the connection is named (`connection` present), otherwise everything the node needs. Present when insufficient. */
+    missing?: string[];
+    /** Why: present when unbound or unchecked. */
+    reason?: CredentialBindingReason;
+    /** A sentence saying why: present with `reason`. */
+    message?: string;
+}
+/**
+ * Result of a pipeline validation via `validate()`.
+ *
+ * The engine checks required fields and component references, then the
+ * pipeline against the services it names: providers, control entries and
+ * lanes. The result contains any errors and warnings found.
+ */
+export interface ValidationResult {
+    /** Validation errors — a run can start despite a wiring error. */
+    errors: ValidationError[];
+    /** Validation warnings — pipeline may still execute. */
+    warnings: ValidationError[];
+    /**
+     * Each node that needs a credential, bound or not for the caller, in the
+     * pipeline's order: present when any node needs one. The errors say the
+     * same of each unbound node, word for word.
+     */
+    credentials?: CredentialBinding[];
+    /** Additional fields from the engine response. */
+    [key: string]: unknown;
+}
+/**
+ * Protocol capability flags for service drivers.
+ *
+ * Each flag is a single bit in a uint32 bitmask describing what a service
+ * driver supports. Values are returned by the engine in the `capabilities`
+ * field of a service definition and can be tested with bitwise AND.
+ *
+ * @example
+ * ```typescript
+ * const services = await client.getServices();
+ * const svc = services.services['my_driver'];
+ * if (svc.capabilities & PROTOCOL_CAPS.GPU) {
+ *   console.log('Driver requires a GPU');
+ * }
+ * ```
+ */
+export declare enum PROTOCOL_CAPS {
+    /** No capabilities */
+    NONE = 0,
+    /** Supports the file permissions interface */
+    SECURITY = 1,
+    /** Is a filesystem interface */
+    FILESYSTEM = 2,
+    /** Supports the substream interface */
+    SUBSTREAM = 4,
+    /** Uses a network interface */
+    NETWORK = 8,
+    /** Uses datanet or streamnet interfaces */
+    DATANET = 16,
+    /** Uses delta queries to track changes */
+    SYNC = 32,
+    /** Internal — will not be returned in services.json */
+    INTERNAL = 64,
+    /** Supports data catalog operations */
+    CATALOG = 128,
+    /** Do not monitor for excessive failures */
+    NOMONITOR = 256,
+    /** Source endpoint does not use include */
+    NOINCLUDE = 512,
+    /** Driver supports the invoke function */
+    INVOKE = 1024,
+    /** Driver supports remoting execution */
+    REMOTING = 2048,
+    /** Driver requires a GPU */
+    GPU = 4096,
+    /** Driver is not SaaS compatible */
+    NOSAAS = 8192,
+    /** Focus on this driver */
+    FOCUS = 16384,
+    /** Driver is deprecated */
+    DEPRECATED = 32768,
+    /** Driver is experimental */
+    EXPERIMENTAL = 65536,
+    /** Retired: the server sets it on no node and reads it nowhere (engines share by shape) */
+    MULTITENANT = 131072
+}
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+/**
  * Task Management Types: Comprehensive Status Tracking and Event Management System.
  *
  * This module defines the complete type system for sophisticated task lifecycle management,
@@ -5817,6 +5850,17 @@ declare class CredentialsApi {
      */
     list(filter?: CredentialListFilter): Promise<CredentialRecord[]>;
     /**
+     * One credential the caller can see, as {@link list} shows it, with which
+     * secret fields it holds: `secretFieldsHeld` (names, sorted, never a
+     * value), or `heldUnknown` with `heldUnknownReason` when the server cannot
+     * say (a credential not active, or a saved secret that does not open),
+     * never both. One the caller cannot see is refused as an id no credential has.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     * @returns The credential; it never carries a secret.
+     */
+    get(credentialId: string): Promise<CredentialRecord>;
+    /**
      * Changes a credential: renames it, seals new secret fields, changes its
      * fields, or enables or disables it. Their own needs no role,
      * a team's `team.admin` on it, the org's an org admin; the server refuses
@@ -6671,6 +6715,36 @@ declare class DeployApi {
     history(projectId: string, params?: DeployListParams & {
         teamId?: string;
     }): Promise<DeployListEnvelope<DeployHistoryEntry>>;
+    /**
+     * A deployment's failure record, newest first, as the standard list
+     * envelope: why its shared engine failed to start, stopped unexpectedly
+     * or exited with an error, or why its schedule was refused.
+     *
+     * Each row is a history row (action `engine_failed`) with its record in
+     * `data`: `kind`, `sentence`, `text` (the engine's own text of a failed
+     * start the publishing side started, or the server's own refusal of a
+     * scheduled run) or `startedBy` (in its place, on a failed start a caller
+     * outside the publishing team started), `audience`, `source` and
+     * `repeated`. A crash or an error exit carries neither `text` nor
+     * `startedBy`. `history` shows the same rows without `data`.
+     *
+     * A version's rows are readable by an org admin. Any other caller needs
+     * `task.monitor` on at least one team, and then reads a version it
+     * published itself, or every version of a deployment that someone else
+     * pointed (a deploy or a rollback) at a team it monitors; a pointer the
+     * caller set does not count. With `version`, a caller who may not read
+     * it is answered as for a version that does not exist; without it, the
+     * rows are those of every version the caller may read.
+     *
+     * @param projectId - The project whose failures to read.
+     * @param params - Optional version + list-API params (`filters.at__gte`
+     *   / `at__lte` take epoch seconds).
+     * @param params.version - Restrict to one registry version.
+     * @returns `{rows, total, page, pageSize}` of {@link DeployFailure} rows.
+     */
+    failures(projectId: string, params?: DeployListParams & {
+        version?: number;
+    }): Promise<DeployListEnvelope<DeployFailure>>;
     /**
      * Disables one team's deployment — the kill switch: NOTHING runs
      * (schedules stop firing and manual runs are refused) until it is
@@ -7561,8 +7635,8 @@ export declare class RocketRideClient extends DAPClient {
      * `pipeline`, as on {@link use}): the server loads it from the app's
      * version exactly as a run does, and checks its connections, and records
      * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
-     * A by-reference validate answers its diagnostics only (no `pipeline`,
-     * `component` or `converted`): the pipe is the publisher's, not the caller's;
+     * A by-reference validate answers its diagnostics only (no `pipeline` or
+     * `component`): the pipe is the publisher's, not the caller's;
      * its text is the app's own file (`pipe`), read from the app's source.
      *
      * @param options.pipeline - Pipeline configuration to validate (XOR with app)
@@ -7594,37 +7668,6 @@ export declare class RocketRideClient extends DAPClient {
         app?: AppPipeRef;
         source?: string;
     }): Promise<ValidationResult>;
-    /**
-     * Rewrite a pipeline from the old node-config format to the current one.
-     *
-     * A `.pipe` saved against the old `profile`-based node configuration is
-     * converted by the server from each node's migration data. The server also
-     * converts on its own at validate, start and publish, so this call is for
-     * writing the converted text back to a file. Nothing is stored server-side.
-     *
-     * @param options.pipeline - Pipeline configuration, flat or in the `.pipe` file envelope
-     * @param options.nameHint - The name a nameless pipeline takes when the
-     *        conversion fills it in: pass the file's name without its extension.
-     *        Without one the server uses the `project_id`, never a GUID.
-     * @returns The pipeline to use (the input when `touched` is false), what
-     *          changed per component, and the components that could not be
-     *          converted (they keep their original config)
-     * @throws CommandException if the server refuses the command (`code` says why, when it sends one)
-     *
-     * @example
-     * ```typescript
-     * const result = await client.convert({ pipeline, nameHint: 'docBrain' });
-     * if (result.touched && result.errors.length === 0) {
-     *   await save(result.pipeline);
-     * }
-     * ```
-     *
-     * `warnings` and `errors` are ALWAYS arrays.
-     */
-    convert(options: {
-        pipeline: PipelineConfig | Record<string, unknown>;
-        nameHint?: string;
-    }): Promise<ConvertResult>;
     /**
      * Start an RocketRide pipeline for processing data.
      *
@@ -7768,7 +7811,9 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.params - Per-call parameter values by public name
      * @param options.data - The payload (a string is sent as UTF-8)
      * @param options.objinfo - Object metadata for the payload
-     * @param options.mimetype - The payload's MIME type (default `application/octet-stream`)
+     * @param options.mimetype - The payload's MIME type. Omitted, a string payload is sent as
+     *                 `text/plain` and binary as `application/octet-stream`, whether the payload
+     *                 travels inline or through a pipe
      * @param options.onSSE - Callback for the request's SSE events
      * @param options.threads - Engine threads (spec calls only)
      * @param options.args - Engine arguments (spec calls only)
@@ -18791,7 +18836,7 @@ export interface IConfigProblem {
  * @param config - The node's stored config.
  * @returns The problems, empty when the config is valid.
  */
-export declare function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined): IConfigProblem[];
+export declare function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined, provider?: string): IConfigProblem[];
 /**
  * The config a save asks the server to validate: the stored config without
  * the values {@link isStaleCredentialValue} passes over, which the server's
@@ -18872,6 +18917,14 @@ interface INodeConfigFormProps {
      * Optional.
      */
     onHeldSecretsChange?: (held: readonly string[]) => void;
+    /**
+     * The held secret field paths the person may remove (an Agent Connection's
+     * optional secrets it is known to hold). Such a field shows Remove beside
+     * Replace; Remove drops it from the held list, as a cleared upload does,
+     * and the host sends the removal when it saves. Absent: no Remove.
+     * Optional.
+     */
+    removableSecrets?: readonly string[];
 }
 /**
  * Renders the node configuration form.

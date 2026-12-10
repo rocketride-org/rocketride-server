@@ -115,7 +115,7 @@ def test_the_catalogue_is_empty_without_an_engine(monkeypatch):
 
 
 def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
-    """Pinned on the forms the shipped nodes declare: the engine parses 51 types and the egress serves all of them.
+    """Pinned on the forms the shipped nodes declare: the engine parses 52 types and the egress serves all of them.
 
     The listing answers every type the engine parsed, whether or not the proxy serves it. Today the two sets are equal,
     so moving the listing here showed no type that was not listed before. A type added, removed or refused changes
@@ -128,5 +128,5 @@ def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
     parsed = catalogue.catalogue_types()
     served = credential_types()
 
-    assert len(parsed) == 51
+    assert len(parsed) == 52
     assert sorted(name for name in parsed if name not in served) == []
