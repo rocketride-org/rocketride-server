@@ -1198,7 +1198,8 @@ class DeployCommands(_DeployBase):
         if readable:
             body = await account.deployments_history(org_id, project_id, None, {**args, 'filters': filters})
         else:
-            body = {'rows': [], 'total': 0, 'page': 1, 'pageSize': args.get('page_size') or 0}
+            # The same envelope as any list, paging included (the page and size asked for, or the defaults)
+            body = paginate_rows([], args)
         # The gate's answer is the session it read: a principal that took the connection meanwhile gets nothing
         if not standing_holds(self, standing):
             raise SessionChanged(_DEPLOY_READ_SESSION_CHANGED)
