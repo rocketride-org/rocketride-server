@@ -165,16 +165,19 @@ class McpSseClient:
 
     def stop(self) -> None:
         self._stop.set()
-        resp, self._resp = self._resp, None
-        t, self._reader_thread = self._reader_thread, None
         try:
-            if resp is not None:
-                # A blocked read wakes on shutdown on Linux and macOS, on close only on Windows
-                _shutdown(resp)
-                resp.close()
-        except Exception:
-            pass
+            resp = self._resp
+            self._resp = None
+            try:
+                if resp is not None:
+                    # A blocked read wakes on shutdown on Linux and macOS, on close only on Windows
+                    _shutdown(resp)
+                    resp.close()
+            except Exception:
+                pass
         finally:
+            t = self._reader_thread
+            self._reader_thread = None
             if t is not None:
                 t.join(timeout=1.0)
 
