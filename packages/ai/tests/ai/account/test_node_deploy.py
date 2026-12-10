@@ -699,7 +699,7 @@ async def test_an_engine_never_replaces_the_files_of_a_version_another_engine_ru
     def task(nodes, state, pool):
         built = TaskEngine.__new__(TaskEngine)
         built.nodes, built.state, built._server = nodes, state, SimpleNamespace(engines=pool)
-        built._launcher = SimpleNamespace(isolated=False)
+        built._launcher = SimpleNamespace(isolated=True)
         return built
 
     pool = {}
@@ -723,6 +723,32 @@ async def test_an_engine_never_replaces_the_files_of_a_version_another_engine_ru
     pool['c'] = task(first, EngineState.STARTING, pool)
     with pytest.raises(RuntimeError, match=r'acme.echo v1 is running on this server; v2 runs once it stops'):
         await task(second, EngineState.NEW, pool)._place_nodes({})
+
+
+@pytest.mark.asyncio
+async def test_a_published_node_runs_only_in_a_container(engine, monkeypatch):
+    from ai.modules.task.task_engine import TaskEngine
+    from ai.modules.task.types import EngineState
+
+    await _add(_conn(), _package(), deployTo='@me')
+    resolved = await engine.resolve(_caller('u1', []), PIPELINE)
+    monkeypatch.setattr(engine, 'place', lambda resolved, isolated=False: [])
+
+    def task(nodes, isolated):
+        built = TaskEngine.__new__(TaskEngine)
+        built.nodes, built.state, built._server = nodes, EngineState.NEW, SimpleNamespace(engines={})
+        built._launcher = SimpleNamespace(isolated=isolated)
+        return built
+
+    # On the server's host (spawn) the run is refused before anything is unpacked
+    with pytest.raises(PermissionError, match=r'acme.echo is published and runs only in a container'):
+        await task(resolved, isolated=False)._place_nodes({})
+    assert not os.path.exists(os.path.join(engine.node_release.nodes_dir(), 'acme__echo'))
+
+    # A run with no published node is not touched
+    assert await task({}, isolated=False)._place_nodes({}) == []
+    # In a container it is placed
+    assert await task(resolved, isolated=True)._place_nodes({}) == ['acme__echo']
 
 
 @pytest.mark.asyncio

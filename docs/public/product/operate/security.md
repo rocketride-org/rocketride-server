@@ -86,7 +86,8 @@ in the engine.
 A task that runs a node someone published (see
 [Publishing a node](https://github.com/rocketride-org/rocketride-server/tree/develop/docs/development/nodes#publishing-a-node)) gets only the
 exact names on that list: no prefix passes, the `RR_SUBPROCESS_ENV` ones
-included.
+included. It runs only under `--runtime=docker` or `--runtime=k8s`, in the
+task's own container; under `--runtime=spawn` the run is refused.
 
 No `AWS_*` variable reaches a task by default: the engine's AWS identity
 (boto3's environment chain: keys, profile, web-identity role, container

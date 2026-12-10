@@ -911,9 +911,9 @@ standalone catalog nodes.
 ## Publishing a node
 
 A server started with `RR_NODE_RAIL_ENABLED=1` takes nodes from developers. It
-is off by default: with the subprocess runtime a published node runs on the
-server's host; with the docker or k8s runtime it runs in the run's container,
-which gets a copy of the folder. A run unpacks the version it resolved into the server's
+is off by default. A published node runs only in the run's own container, so
+the server needs `--runtime=docker` or `--runtime=k8s`: on the default
+subprocess runtime a run that names one is refused. A run unpacks the version it resolved into the server's
 `nodes/` folder, and its engine loads that version only: the server names it to
 the engine with its digest. With the rail off, a pipeline that names a published
 node is refused.

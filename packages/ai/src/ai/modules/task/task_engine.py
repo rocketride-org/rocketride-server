@@ -6213,8 +6213,18 @@ class TaskEngine(DAPBase):
 
         Returns:
             The names of the folders under nodes/ the run loads, the published nodes first (``node_store.place``).
+
+        Raises:
+            PermissionError: The run names a published node and the runtime runs it on the server's host.
+            RuntimeError: Another engine runs another version of one of its published nodes.
         """
         ended = (EngineState.STOPPED, EngineState.FAILED)
+        if self.nodes and not self._launcher.isolated:
+            # A published node is someone else's code: it runs only in the run's own container
+            raise PermissionError(
+                f'Node {sorted(self.nodes)[0]} is published and runs only in a container: '
+                'start the server with --runtime=docker or --runtime=k8s'
+            )
         if self.nodes:
             in_use = [
                 engine.nodes
