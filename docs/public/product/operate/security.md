@@ -293,7 +293,15 @@ allow such a model by naming its exact id in `RR_TRUSTED_MODEL_CODE`, a
 comma-separated list (no wildcard, no prefix): the task's loaders and the
 model server read it from their own environment. A hosted engine, or one
 whose tasks share its host, refuses to start with `RR_TRUSTED_MODEL_CODE`
-set, and so does each task: there, no model's repository code runs.
+set, and so does each task: there, the embedding and named-entity nodes run
+no model's repository code.
+
+Not covered yet: the background removal (`background_removal`) and image
+caption (`caption`) nodes load the model their profile names (BiRefNet,
+Florence-2) with `trust_remote_code` on, at the revision the profile pins.
+They run that model's
+repository code on every engine, a hosted one included, and
+`RR_TRUSTED_MODEL_CODE` does not change it.
 
 The default is in the task's own code (its model loaders), not in the
 server. A task the server starts as a process runs the server's own code, so
