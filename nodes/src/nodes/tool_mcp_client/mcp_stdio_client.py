@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ai.common.child_environment import child_environment
+from ai.common.egress_chat import sanitize_provider_message
 from hosting import is_shared_host
 
 if TYPE_CHECKING:
@@ -57,8 +58,56 @@ except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
     from mcp_tools_list import fetch_all_tool_entries
 
 
+#: Characters of a stdio server's stderr an error quotes: its end, where a failed server says why. The sanitizer
+#: shows no more than this of any text either, so a longer tail would only be cut again.
+STDERR_LIMIT = 300
+
+#: Characters of stderr kept before the quote is cut: the quote's own and as many again, so a credential label
+#: (``password:``) the final cut would separate from its value is still beside it when the sanitizer reads it
+_STDERR_WINDOW = 2 * STDERR_LIMIT
+
+#: What the error says of stderr whose last :data:`_STDERR_WINDOW` characters hold no line break: the line's start,
+#: and any label in it, is lost, so none of it is quoted
+_STDERR_ONE_LONG_LINE = f'(the end of a line over {_STDERR_WINDOW} characters, not quoted)'
+
+
 class McpProtocolError(RuntimeError):
     pass
+
+
+def _stderr_tail(stream: Any) -> str:  # noqa: ANN401
+    """The end of a stdio server's stderr, at most :data:`STDERR_LIMIT` characters, made safe to quote in an error.
+
+    The stream is read to its end in pieces, keeping only the last
+    :data:`_STDERR_WINDOW` characters, so a server that wrote megabytes costs
+    no more memory than that. The window goes through the shared
+    provider-message sanitizer whole, once, so a label and its value stay
+    together even across a line break (``password:`` at one line's end, the
+    value on the next) or inside a quoted secret that wraps; the sanitizer
+    then keeps its end (a server's stderr can echo its configuration, keys
+    and endpoints included).
+    """
+    # Step 1: the window, whatever was read when the stream fails; whether anything came before it
+    window, cut = '', False
+    try:
+        while chunk := stream.read(STDERR_LIMIT):
+            joined = window + chunk
+            if len(joined) > _STDERR_WINDOW:
+                cut = True
+                joined = joined[-_STDERR_WINDOW:]
+            window = joined
+    except Exception:
+        pass
+
+    # Step 2: the window's first line may have lost its start, a label with it: dropped whole. With no
+    # line break the window is the middle of one line (a quoted secret's tail, say): none of it is quoted
+    if cut:
+        if '\n' not in window:
+            return _STDERR_ONE_LONG_LINE
+        window = window.split('\n', 1)[1]
+
+    # Step 3: the whole window made safe at once, every label beside its value across line breaks; its end kept
+    return sanitize_provider_message(window, keep_end=True)
 
 
 @dataclass(frozen=True)
@@ -261,14 +310,9 @@ class McpStdioClient:
 
             line = proc.stdout.readline()
             if not line:
-                # Process ended or stdout closed. Include stderr tail if available.
-                err = ''
-                try:
-                    if proc.stderr:
-                        err = proc.stderr.read() or ''
-                except Exception:
-                    err = ''
-                raise RuntimeError(f'MCP server exited while waiting for response (id={req_id}). stderr={err!r}')
+                # Process ended or stdout closed: the end of its stderr says why, bounded and sanitized
+                err = _stderr_tail(proc.stderr) if proc.stderr else ''
+                raise RuntimeError(f'MCP server exited while waiting for response (id={req_id}). stderr: {err}')
 
             line = line.strip()
             if not line:

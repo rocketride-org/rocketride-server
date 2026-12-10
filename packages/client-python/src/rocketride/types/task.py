@@ -431,6 +431,18 @@ class TASK_STATUS(BaseModel):
         default_factory=TASK_TOKENS, description='Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00)'
     )
 
+    # Usage measured and not charged (R520): counts only, never tokens
+    advisoryUsage: Dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            'Counts measured for this caller and not charged, by counter name: the LLM tokens reported by '
+            'the model calls of its requests, llm.<kind>:<provider>:<model> (kind: input, output, cache_read, '
+            'cache_write; provider: the node that made the call). A caller who does not own the pipe (a '
+            'shared agent) gets llm.<kind>:<provider>, the model folded away. A request adds its counts when '
+            "it ends; they are kept for the run. Only the caller's own control, never an engine-wide total"
+        ),
+    )
+
     # Run analytics (server-accumulated from trace events while tracing is
     # enabled; empty when pipelineTraceLevel is 'none'). Computed at the
     # supervisor where every event is born, so status-at-position reads are

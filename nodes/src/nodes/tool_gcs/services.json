@@ -18,6 +18,27 @@
 	//		Storage through a Google Cloud Storage connection (see "credentials").
 	//
 	"propertyDefinitions": {
+		"google_storage.serviceAccountKey": {
+			"type": "string",
+			"title": "Service account key",
+			"description": "The JSON key file of a Google Cloud service account that may read the buckets listed: its whole text, as Google downloads it. The node signs in with it for a short-lived read-only token when the pipeline starts.",
+			"format": "textarea",
+			"secret": true,
+			"required": true
+		},
+		"google_storage.customEndpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
+			"format": "url"
+		},
+		"google_storage.scopes": {
+			"type": "array",
+			"title": "Buckets",
+			"description": "The buckets this connection may read. With none listed it reaches none. A name may be a pattern: * for any run of characters, ? for one, [abc] or [a-z] for one of those, [!x] for one that is not; * alone is every bucket in the account.",
+			"item": { "name": "bucket", "type": "string", "title": "Bucket" },
+			"default": []
+		},
 		"gcs.bucketName": {
 			"type": "string",
 			"title": "Bucket Name",
@@ -47,14 +68,14 @@
 	"properties": ["type", "gcp.projectId", "gcs.bucketName", "gcs.prefix", "gcs.maxDownloadBytes"],
 	//
 	// Optional:
-	//		The connection this node reads Cloud Storage with: a keyring connection
-	//		of the shared "google_storage" type (core/services.credentials.json), a
-	//		service account's key and the buckets it may read. The bucket is chosen
-	//		per call, so the grant is every bucket the connection lists, and the
-	//		proxy refuses a call naming one it does not list.
+	//     The fields of this node's own google_storage connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('google_storage')
 	//
 	"credentials": {
 		"type": "google_storage",
+		"label": "Google Cloud Storage",
+		"description": "Google Cloud Storage through its JSON API, read only: a service account's key, which the node signs in with for a read-only token, and the buckets the connection may read.",
+		"properties": ["google_storage.serviceAccountKey", "google_storage.customEndpoint", "google_storage.scopes"],
 		"scopes": [{ "field": "bucketName", "perCall": true }]
 	},
 	"legacy": {

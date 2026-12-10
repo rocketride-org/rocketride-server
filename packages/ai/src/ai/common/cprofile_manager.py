@@ -60,7 +60,7 @@ import yappi
 # =============================================================================
 
 # Derive the dist server root from sys.executable
-# e.g. C:\Projects\saas\dist\server\engine.exe → C:\Projects\saas\dist\server
+# e.g. <install>\dist\server\engine.exe → <install>\dist\server
 _SERVER_ROOT = os.path.dirname(sys.executable).replace('\\', '/').rstrip('/') + '/'
 
 # Source-tree markers — when running in dev mode, yappi reports paths from
@@ -82,7 +82,7 @@ def _relativize_path(path: str) -> str:
     Strip absolute prefixes from a module path, returning a relative './...' path.
 
     Handles two cases:
-    1. Dist paths:   C:/Projects/saas/dist/server/Lib/...  → ./Lib/...
+    1. Dist paths:   <install>/dist/server/Lib/...  → ./Lib/...
     2. Source paths:  .../rocketride-server/packages/ai/src/ai/common/foo.py → ./ai/common/foo.py
                       .../rocketride-server/nodes/src/nodes/agent/foo.py    → ./nodes/agent/foo.py
 

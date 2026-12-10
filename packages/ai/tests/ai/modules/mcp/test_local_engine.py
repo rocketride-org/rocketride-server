@@ -192,7 +192,7 @@ async def _execute_arguments(engine_client):
 
     engine_client._client.call = _call
     engine_client._connected = True  # skip the socket; use() itself is the real SDK
-    await engine_client.use(pipeline={'source': 'a', 'components': []})
+    await engine_client.use(pipeline={'schema': 2, 'source': 'a', 'components': []})
     assert [c for c, _ in calls] == ['execute']
     return calls[0][1]
 

@@ -46,6 +46,10 @@ class _Global:
     def read_row_cap(self, settings):
         return self.row_cap
 
+    def uses_driver_session(self):
+        # Like graph_neo4j and graph_falkordb: no session, so _read_rows takes none
+        return False
+
     def _read_rows(self, query, params, cap, *, settings, graph=False):
         self.reads.append((query, params, cap, graph))
         return self.rows[:cap]

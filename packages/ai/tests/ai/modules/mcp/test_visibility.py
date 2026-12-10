@@ -4,8 +4,9 @@
 
 `monitor` is a **bounded poll** of `get_task_status` (not event streaming --
 see tool-specs.md Visibility section for why the original event-based design
-was abandoned). These tests monkeypatch `asyncio.sleep` to a no-op so the
-poll loop never actually waits in the test suite.
+was abandoned). These tests replace the poll loop's wait with one that returns
+at once, so it never actually waits in the test suite -- on the `visibility`
+module alone, through `tests.loop_sleep`, rather than on asyncio itself.
 """
 
 import asyncio
@@ -17,13 +18,18 @@ from ai.modules.mcp.registry import TaskRegistry
 from ai.modules.mcp.tools import register_all
 from ai.modules.mcp.tools import visibility
 from ai.modules.mcp.tooling import ToolRegistry
+from tests.loop_sleep import instantly, patch_module_sleep
 
 
 def _no_sleep(monkeypatch):
-    async def _sleep(_seconds):
-        return None
+    """Take the waiting out of the monitor's poll loop, for that module alone.
 
-    monkeypatch.setattr(asyncio, 'sleep', _sleep)
+    The wait is `visibility.py`'s own (`await asyncio.sleep(interval)` in its poll loop), so the
+    fake is installed there. Installed on asyncio itself it was the sleep of every coroutine in
+    the process, which is both wider than the test's subject and a trap: a no-op sleep never
+    yields, so any other loop polling through it stops giving the event loop its turn.
+    """
+    patch_module_sleep(monkeypatch, visibility, instantly())
 
 
 # --- registration ------------------------------------------------------------
@@ -278,10 +284,9 @@ async def test_monitor_clamps_poll_parameters(fake_engine, monkeypatch):
     """
     slept = []
 
-    async def _record_sleep(seconds):
-        slept.append(seconds)
-
-    monkeypatch.setattr(asyncio, 'sleep', _record_sleep)
+    # The durations the poll loop asks for, which is what the clamps are about. On the visibility
+    # module alone, so the list holds its waits and not every wait in the event loop.
+    patch_module_sleep(monkeypatch, visibility, instantly(slept))
     # Two non-terminal polls, then terminal so the loop exits.
     fake_engine._task_statuses = [
         {'state': 3, 'completed': False},

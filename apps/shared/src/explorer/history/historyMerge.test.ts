@@ -51,10 +51,10 @@ const api: IPrefsApi = {
 const detach: (() => void)[] = [];
 
 /** One realm's store, built with SQL Explorer's parameters and attached. */
-function realm(): { emitRun: (key: string, entry: Entry) => void; store: ReturnType<typeof createHistoryStore<Entry>> } {
+function realm(prefs: IPrefsApi = api): { emitRun: (key: string, entry: Entry) => void; store: ReturnType<typeof createHistoryStore<Entry>> } {
 	const { emitRun, subscribeRuns } = createRunEvents<Entry>();
 	const store = createHistoryStore<Entry>({ historyKey: 'sql.history', recordingKey: 'sql.historyRecording', textField: 'sql', readEntry: historyEntryReader<Entry>('sql'), subscribeRuns });
-	detach.push(store.attachPrefs(api));
+	detach.push(store.attachPrefs(prefs));
 	return { emitRun, store };
 }
 
@@ -79,10 +79,16 @@ describe('history store — two realms, one key', () => {
 		b.emitRun('conn', run('from-b', 2));
 		settle();
 		assert.deepEqual(stored('conn'), ['from-b', 'from-a']);
+		b.store.removeEntry('conn', 'from-a');
+		settle();
+		a.emitRun('conn', run('later', 3));
+		settle();
+		assert.deepEqual(stored('conn'), ['later', 'from-b']);
 	});
 
 	it('keeps a removal and a switch-off the other realm made', () => {
-		values['sql.history'] = { conn: [run('old', 1)] };
+		// A switch-off stops new records; it does not erase saved ones.
+		values['sql.history'] = { conn: [run('old', 1)], private: [run('kept', 0)] };
 		const [a, b] = [realm(), realm()];
 		a.store.removeEntry('conn', 'old');
 		a.store.setRecording('private', false);
@@ -91,19 +97,53 @@ describe('history store — two realms, one key', () => {
 		b.emitRun('private', run('secret', 3));
 		settle();
 		assert.deepEqual(stored('conn'), ['new']);
-		assert.deepEqual(stored('private'), []);
+		assert.deepEqual(stored('private'), ['kept']);
+		assert.deepEqual(values['sql.historyRecording'], { private: false });
+		b.emitRun('private', run('later', 4));
+		settle();
+		assert.deepEqual(stored('private'), ['kept']);
+	});
+
+	it('does not write back the switches when this realm flipped none', () => {
+		const a = realm();
+		// B's mirror has not caught up with A's switch-off yet.
+		const b = realm({ getPref: () => undefined, setPref: api.setPref });
+		a.store.setRecording('private', false);
+		b.emitRun('conn', run('new', 1));
+		settle();
 		assert.deepEqual(values['sql.historyRecording'], { private: false });
 	});
 
 	it('drops a held run when the other realm switched recording off while it was detached', () => {
+		values['sql.history'] = { conn: [run('old', 1)] };
 		const a = realm();
 		const b = realm();
 		// B detaches before its batch fires, so the run stays in its memory.
 		b.emitRun('private', run('held', 1));
 		detach.pop()!();
+		a.store.removeEntry('conn', 'old');
 		a.store.setRecording('private', false);
 		detach.push(b.store.attachPrefs(api));
 		settle();
 		assert.deepEqual(stored('private'), []);
+		assert.deepEqual(stored('conn'), []);
+	});
+
+	it('drops a run when this realm switches recording off after the other realm did', () => {
+		const [a, b] = [realm(), realm()];
+		a.store.setRecording('private', false);
+		// B's toggle still reads on, so the user switches it off there too.
+		b.emitRun('private', run('secret', 1));
+		b.store.setRecording('private', false);
+		settle();
+		assert.deepEqual(stored('private'), []);
+		// The same while B is detached holding the run.
+		b.emitRun('other', run('held', 2));
+		detach.pop()!();
+		a.store.setRecording('other', false);
+		b.store.setRecording('other', false);
+		detach.push(b.store.attachPrefs(api));
+		settle();
+		assert.deepEqual(stored('other'), []);
 	});
 });

@@ -590,7 +590,7 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 				// dead space — and the footer its track-scoped stats.
 				return <Utilization getSeries={chartSeries} getStats={trackStats} />;
 			case 'tokens':
-				return <SourceTokensContent tokens={cleared ? undefined : paneStatus?.tokens} />;
+				return <SourceTokensContent tokens={cleared ? undefined : paneStatus?.tokens} usage={cleared ? undefined : paneStatus?.advisoryUsage} />;
 			case 'flow': {
 				// Both views fold from byPipe — with nothing in flight the
 				// toggle chooses between two empty states, so hide it (same

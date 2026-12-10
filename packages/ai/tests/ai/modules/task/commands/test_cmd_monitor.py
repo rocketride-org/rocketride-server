@@ -208,6 +208,8 @@ def _control(
         run_ended=False,
         # Its own share of a shared engine's tokens (R107): none on these private runs
         own_tokens=lambda: None,
+        # Its own measured counts (R520): none on these runs
+        own_advisory=lambda: None,
     )
 
 
@@ -354,7 +356,7 @@ async def test_the_catch_up_leaves_out_an_org_run_its_caller_may_not_monitor():
     control.task.get_status = MagicMock(return_value=status)
     control.task.shared = False
     control.status_view = lambda: dict(status_dict)
-    control.project_status = lambda body, shared, tokens=None: body
+    control.project_status = lambda body, shared, tokens=None, advisory=None: body
     server = MagicMock()
     server._task_control = {'org.org-1.user-1.acme.proj-1.src-1': control}
 
@@ -411,7 +413,7 @@ async def test_send_updates_summary_with_running_control():
     # the projection unchanged
     control = _control()
     control.task = task
-    control.project_status = lambda body, shared, tokens=None: body
+    control.project_status = lambda body, shared, tokens=None, advisory=None: body
 
     conn = _make_conn(account_info=_account_info())
     await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
@@ -421,6 +423,33 @@ async def test_send_updates_summary_with_running_control():
     assert kwargs['event'] == 'apaevt_status_update'
     assert kwargs['id'] == 'task-1'
     assert kwargs['body'] == status_dict
+
+
+@pytest.mark.asyncio
+async def test_the_current_status_carries_the_controls_own_measured_counts():
+    """R520: the status a newly enabled SUMMARY sends is projected with the control's own_advisory(), as the live one is."""
+    counts = {'llm.input:deepseek:deepseek-chat': 120}
+    status = MagicMock()
+    status.model_dump = MagicMock(return_value={'name': 'task-1', 'state': 3})
+    task = MagicMock()
+    task.get_status = MagicMock(return_value=status)
+    task.shared = False
+    control = _control()
+    control.task = task
+    control.own_advisory = lambda: counts
+    projected = []
+
+    def project(body, shared, tokens=None, advisory=None):
+        projected.append(advisory)
+        return {**body, 'advisoryUsage': dict(advisory or {})}
+
+    control.project_status = project
+
+    conn = _make_conn(account_info=_account_info())
+    await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
+
+    assert projected == [counts]
+    assert conn.send_event.await_args.kwargs['body']['advisoryUsage'] == counts
 
 
 @pytest.mark.asyncio
@@ -1000,3 +1029,81 @@ async def test_set_monitor_with_a_control_id_in_the_token_slot_finds_the_control
     assert event_id == 'task-1'
     server.resolve_target.assert_awaited_once_with(conn._account_info, KEY, 'task.monitor', mode=RESOLVE_ATTACH)
     assert 'p.dev.user-1.proj-1.src-1' in conn._monitors
+
+
+# ---------------------------------------------------------------------------
+# on_rrext_monitor — a refusal for want of permission carries its code (F67)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_resolver_permission_refusal_of_rrext_monitor_carries_the_permission_code():
+    """The resolver's refusal (no such control, not the caller's) keeps its message and gains TASK_PERMISSION_DENIED."""
+    from ai.modules.task.types import TaskError, TaskPermissionDenied
+
+    server = MagicMock()
+    server.resolve_target = AsyncMock(
+        side_effect=PermissionError('Access denied: not your control, or it no longer exists')
+    )
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_token_slot = MagicMock(return_value=KEY)
+
+    with pytest.raises(TaskPermissionDenied) as raised:
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['SUMMARY']}})
+    assert raised.value.code == TaskError.PERMISSION_DENIED == 'TASK_PERMISSION_DENIED'
+    assert str(raised.value) == 'Access denied: not your control, or it no longer exists'
+    # Still a PermissionError, so every except PermissionError handles it as before
+    assert isinstance(raised.value, PermissionError)
+
+
+@pytest.mark.asyncio
+async def test_a_team_the_caller_may_not_watch_is_refused_with_the_permission_code():
+    from ai.modules.task.types import TaskPermissionDenied
+
+    conn = _make_conn(account_info=_account_info(team_id='team-1'))
+    request = {'arguments': {'projectId': 'proj-1', 'source': 'src-1', 'teamId': 'team-9', 'types': ['SUMMARY']}}
+
+    with pytest.raises(TaskPermissionDenied, match='no permissions for this team') as raised:
+        await MonitorCommands.on_rrext_monitor(conn, request)
+    assert raised.value.code == 'TASK_PERMISSION_DENIED'
+
+
+@pytest.mark.asyncio
+async def test_ops_on_a_control_is_refused_with_the_permission_code():
+    from ai.modules.task.types import TaskPermissionDenied
+
+    conn = _make_conn(account_info=_account_info())
+    conn.get_token_slot = MagicMock(return_value=KEY)
+
+    with pytest.raises(TaskPermissionDenied, match='OPS is subscribed on the wildcard'):
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['OPS']}})
+
+
+@pytest.mark.asyncio
+async def test_a_changed_session_keeps_its_own_refusal_without_the_permission_code():
+    from ai.modules.task.types import SessionChanged, TaskPermissionDenied
+
+    conn = _make_conn(account_info=_account_info())
+    conn.get_token_slot = MagicMock(return_value=KEY)
+    conn.set_monitor = AsyncMock(side_effect=SessionChanged('the session changed'))
+
+    with pytest.raises(SessionChanged) as raised:
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['SUMMARY']}})
+    assert not isinstance(raised.value, TaskPermissionDenied)
+
+
+def test_the_permission_refusal_rides_the_error_packet_as_code():
+    """build_exception puts TASK_PERMISSION_DENIED beside the message, as the SDKs read it."""
+    from ai.modules.task.task_conn import TaskConn
+    from ai.modules.task.types import TaskPermissionDenied
+
+    conn = TaskConn.__new__(TaskConn)
+    conn._next_seq = lambda: 7
+    packet = TaskConn.build_exception(
+        conn,
+        {'seq': 3, 'command': 'rrext_monitor'},
+        TaskPermissionDenied('Access denied: no permissions for this team'),
+    )
+    assert packet['success'] is False
+    assert packet['code'] == 'TASK_PERMISSION_DENIED'
+    assert packet['message'] == 'Access denied: no permissions for this team'

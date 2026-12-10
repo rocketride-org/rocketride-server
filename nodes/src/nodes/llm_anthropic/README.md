@@ -16,7 +16,7 @@ need an LLM (`classType: ["llm"]`, capability `invoke`). Can also be used direct
 in a pipeline via lanes.
 
 Built on **langchain-anthropic** (`ChatAnthropic`) and the **anthropic** SDK,
-reaching Anthropic through the egress proxy. The configured `modelOutputTokens` is passed to
+reaching Anthropic directly. The configured `modelOutputTokens` is passed to
 the model as `max_tokens`. Token counts for budgeting are estimated at roughly
 4 characters per token.
 
@@ -121,9 +121,8 @@ The node has no `apikey` field and holds no key. Its service declares an
 `anthropic` credential, so the key is the one held by an **Agent Connections**
 connection of the Anthropic type: add one in Settings → Agent Connections with
 your Anthropic API key, then choose it for the node (for yourself, your team or
-the workspace). The node reaches Anthropic through the egress proxy, which writes
-the connection's key into each request; the node's client carries only a
-placeholder key. A pipeline started with no connection chosen for the node is
+the workspace). The node fetches its key when the pipeline starts.
+A pipeline started with no connection chosen for the node is
 refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A
 pipe saved before connections existed still opens: the `apikey` it stored is
 dropped when it is converted.

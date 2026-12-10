@@ -119,8 +119,8 @@ def stand_in_gcs(monkeypatch):
     """Replace the storage library and the package install, and give every replica's control its connection."""
     import google.cloud
     import rocketlib
-
-    from test._egress import egress_credential
+    from google.oauth2 import service_account
+    from rocketlib.testing.credentials import StandInServer
 
     storage = ModuleType('google.cloud.storage')
     storage.Client = _Client
@@ -129,10 +129,15 @@ def stand_in_gcs(monkeypatch):
     depends = ModuleType('depends')
     depends.depends = lambda *args, **kwargs: None
     monkeypatch.setitem(sys.modules, 'depends', depends)
-    # The node holds no key: ``self.server`` (a property of the engine's base class,
-    # which each replica's own IGlobal subclasses) hands it its connection at the proxy
-    server = SimpleNamespace(credential=lambda: egress_credential('http://127.0.0.1:9/h/google_storage'))
+    # ``self.server`` (a property of the engine's base class, which each replica's own
+    # IGlobal subclasses) serves the connection's key and buckets; the key is never parsed
+    server = StandInServer(
+        {'google_storage': {'serviceAccountKey': '{"type": "service_account"}', 'scopes': ['docs', 'other']}},
+    )
     monkeypatch.setattr(rocketlib.IGlobalBase, 'server', server)
+    monkeypatch.setattr(
+        service_account.Credentials, 'from_service_account_info', staticmethod(lambda info, scopes=None: None)
+    )
 
 
 # ==== Calls =========================================================================

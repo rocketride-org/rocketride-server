@@ -326,6 +326,145 @@ test('a call that timed out keeps holding the app folder it resolved to: a next-
 	assert.deepEqual(events, ['deploy 1 start', 'deploy 1 end'], 'the second deploy did not start while the first, past its limit, still ran');
 });
 
+test("a check_app by an id that a package.json write in the same wave creates waits for that write, and a later write of another app's package.json waits for the check, since either can change which folder the id names", async () => {
+	const events: string[] = [];
+	const folders: Record<string, string> = { 'local.old': 'old-ui' };
+	const write = stub('write_file', async ({ path, id }) => {
+		events.push(`write ${String(path)} start`);
+		await sleep(20);
+		folders[String(id)] = String(path).split('/')[1];
+		events.push(`write ${String(path)} end`);
+		return 'written';
+	});
+	const check = stub('check_app', async ({ app }) => {
+		events.push(`check ${String(app)} start`);
+		await sleep(20);
+		events.push(`check ${String(app)} end`);
+		return 'ok';
+	});
+	const wave = plan(['write_file', { path: 'apps/new-ui/package.json', id: 'local.new' }], ['check_app', { app: 'local.new' }], ['write_file', { path: 'apps/old-ui/package.json', id: 'local.new' }]);
+	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [write, check], { appFolder: async (ref) => folders[ref] ?? null });
+	assert.ok(at(events, 'write apps/new-ui/package.json end') < at(events, 'check local.new start'), 'the check waited for the write that creates its id');
+	assert.ok(at(events, 'check local.new end') < at(events, 'write apps/old-ui/package.json start'), 'the later write that claims the id waited for the check');
+});
+
+test("a check_app naming its app by its own folder does not wait for another app's package.json write in the wave: the folder wins over any id", async () => {
+	const events: string[] = [];
+	const write = stub('write_file', async ({ path }) => {
+		events.push(`write ${String(path)} start`);
+		await sleep(30);
+		events.push(`write ${String(path)} end`);
+		return 'written';
+	});
+	const check = stub('check_app', async ({ app }) => {
+		events.push(`check ${String(app)}`);
+		return 'ok';
+	});
+	const wave = plan(['write_file', { path: 'apps/other-ui/package.json' }], ['check_app', { app: 'daybook-ui' }]);
+	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [write, check], { appFolder: async (ref) => (ref === 'daybook-ui' ? 'daybook-ui' : null) });
+	assert.ok(at(events, 'check daybook-ui') < at(events, 'write apps/other-ui/package.json end'), 'the check by folder ran alongside the write');
+});
+
+test('a call naming its app by id waits, at most a set time, for a timed-out call that may still write a package.json: past it, it is not run and says to name the app by its folder; when that call ends in time, it runs on the folder the id then names', async () => {
+	/** Wave 1 writes the package.json that makes `local.new`, past its limit; wave 2 checks the app by that id. */
+	const run = async (lateManifestWaitMs: number): Promise<{ events: string[]; wave2: string }> => {
+		const events: string[] = [];
+		const folders: Record<string, string> = {};
+		const write = stub('write_file', async ({ path, id }) => {
+			events.push('write start');
+			await sleep(150);
+			folders[String(id)] = String(path).split('/')[1];
+			events.push('write end');
+			return 'written';
+		});
+		const check = stub('check_app', async ({ app }) => {
+			events.push(`check ${String(app)} in ${folders[String(app)] ?? 'no folder'}`);
+			return 'ok';
+		});
+		const model = scripted([plan(['write_file', { path: 'apps/new-ui/package.json', id: 'local.new' }]), plan(['check_app', { app: 'local.new' }]), new Error('stop'), done('stopped')], true);
+		await loop(model, [write, check], { appFolder: async (ref) => folders[ref] ?? null, timeoutMs: (tool) => (tool === 'write_file' ? 10 : 1000), lateManifestWaitMs });
+		await sleep(200);
+		return { events, wave2: JSON.stringify(resultsIn(model.asked[2])) };
+	};
+	const gaveUp = await run(20);
+	assert.deepEqual(gaveUp.events, ['write start', 'write end'], 'the check did not run');
+	assert.match(gaveUp.wave2, /names its app by id or name, and write_file on apps\/new-ui\/package\.json, which timed out and is still running, can change which folder that names; it had not ended after 0\.02 s\. Name the app by its folder/);
+	const waited = await run(1000);
+	assert.deepEqual(waited.events, ['write start', 'write end', 'check local.new in new-ui'], 'the check ran once the write ended, on the folder it made');
+});
+
+/**
+ * Wave 1 writes apps/a-ui/package.json past its limit (it ends after `writeMs`); wave 2 is `wave2`. Each
+ * check and write logs when it starts; the app ids resolve through `folders`.
+ */
+async function afterLateManifestWrite(wave2: Step, writeMs: number, lateManifestWaitMs: number, folders: Record<string, string>): Promise<{ events: string[]; results: string }> {
+	const events: string[] = [];
+	const write = stub('write_file', async ({ path }) => {
+		events.push(`write ${String(path)} start`);
+		if (path === 'apps/a-ui/package.json') await sleep(writeMs);
+		events.push(`write ${String(path)} end`);
+		return 'written';
+	});
+	const check = stub('check_app', async ({ app }) => {
+		events.push(`check ${String(app)}`);
+		return 'ok';
+	});
+	const model = scripted([plan(['write_file', { path: 'apps/a-ui/package.json' }]), wave2, new Error('stop'), done('stopped')], true);
+	await loop(model, [write, check], { appFolder: async (ref) => folders[ref] ?? null, timeoutMs: (tool) => (tool === 'write_file' ? 10 : 1000), lateManifestWaitMs });
+	await sleep(writeMs + 50);
+	return { events, results: JSON.stringify(resultsIn(model.asked[2])) };
+}
+
+test("only a call naming its app by id waits for a timed-out package.json write: a check of another app by its own folder in the same step runs at once", async () => {
+	const { events } = await afterLateManifestWrite(plan(['check_app', { app: 'local.b' }], ['check_app', { app: 'c-ui' }]), 150, 1000, { 'local.b': 'b-ui', 'c-ui': 'c-ui' });
+	assert.ok(at(events, 'check c-ui') < at(events, 'write apps/a-ui/package.json end'), 'the check by folder did not wait for the timed-out write');
+	assert.ok(at(events, 'write apps/a-ui/package.json end') < at(events, 'check local.b'), 'the check by id waited for it');
+});
+
+test("a call by id not run because a timed-out package.json write outlasted its wait holds back no other call: a later write of another app's package.json in the same step still runs", async () => {
+	const { events, results } = await afterLateManifestWrite(plan(['check_app', { app: 'local.b' }], ['write_file', { path: 'apps/c-ui/package.json' }]), 300, 20, { 'local.b': 'b-ui' });
+	assert.match(results, /names its app by id or name, and write_file on apps\/a-ui\/package\.json, which timed out and is still running/, 'the check by id gave up');
+	assert.ok(events.includes('write apps/c-ui/package.json end'), "the write of c-ui's package.json ran");
+	assert.ok(!events.some((event) => event.startsWith('check')), 'the check did not run');
+});
+
+test('two calls naming one new app by different ids, resolved only after the wait for its timed-out package.json write, do not both run: the second to resolve is not run and says to plan it again', async () => {
+	const events: string[] = [];
+	const folders: Record<string, string> = {};
+	const write = stub('write_file', async () => {
+		await sleep(150);
+		folders['local.new'] = 'new-ui';
+		folders['New App'] = 'new-ui';
+		return 'written';
+	});
+	const deploy = stub('deploy_app', ({ app }) => (events.push(`deploy ${String(app)}`), 'deployed'));
+	const publish = stub('publish_app', ({ app }) => (events.push(`publish ${String(app)}`), 'published'));
+	const model = scripted([plan(['write_file', { path: 'apps/new-ui/package.json' }]), plan(['deploy_app', { app: 'local.new' }], ['publish_app', { app: 'New App' }]), new Error('stop'), done('stopped')], true);
+	await loop(model, [write, deploy, publish], { appFolder: async (ref) => folders[ref] ?? null, timeoutMs: (tool) => (tool === 'write_file' ? 10 : 1000), lateManifestWaitMs: 1000 });
+	await sleep(200);
+	assert.equal(events.length, 1, `one of the two ran: ${events.join(', ')}`);
+	assert.match(JSON.stringify(resultsIn(model.asked[2])), /moved to another folder while it waited .* Plan this call again\./);
+});
+
+test('a call by id that resolves after the wait to a folder another timed-out call still writes is held back, as before the wait', async () => {
+	const events: string[] = [];
+	const folders: Record<string, string> = {};
+	const write = stub('write_file', async ({ path }) => {
+		if (path === 'apps/new-ui/package.json') {
+			await sleep(100);
+			folders['local.new'] = 'new-ui';
+		} else await sleep(400);
+		events.push(`write ${String(path)} end`);
+		return 'written';
+	});
+	const check = stub('check_app', ({ app }) => (events.push(`check ${String(app)}`), 'ok'));
+	const model = scripted([plan(['write_file', { path: 'apps/new-ui/package.json' }], ['write_file', { path: 'apps/new-ui/src/App.tsx' }]), plan(['check_app', { app: 'local.new' }]), new Error('stop'), done('stopped')], true);
+	await loop(model, [write, check], { appFolder: async (ref) => folders[ref] ?? null, timeoutMs: (tool) => (tool === 'write_file' ? 10 : 1000), lateManifestWaitMs: 1000 });
+	await sleep(450);
+	assert.ok(!events.some((event) => event.startsWith('check')), 'the check did not run while App.tsx was still being written');
+	assert.match(JSON.stringify(resultsIn(model.asked[2])), /it waits for write_file on apps\/new-ui\/src\/App\.tsx, which timed out and is still running/);
+});
+
 test('a stop ends a wave whose app-folder lookup stalls: no call starts and the run returns', { timeout: 5000 }, async () => {
 	const controller = new AbortController();
 	const check = stub('check_app');

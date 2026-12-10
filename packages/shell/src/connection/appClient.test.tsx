@@ -59,7 +59,7 @@ class RecordingClient extends RocketRideClient {
 	}
 }
 
-const PIPELINE = { project_id: 'p', source: 's', components: [] };
+const PIPELINE = { schema: 2, project_id: 'p', source: 's', components: [] };
 
 /** Renders `node` and returns the client `useAppClient(client)` handed the probe inside it. */
 function clientSeenIn(wrap: (probe: React.ReactElement) => React.ReactNode, client: RocketRideClient): RocketRideClient | null {

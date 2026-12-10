@@ -45,5 +45,6 @@
       }
     }
   ],
+  "schema": 2,
   "version": 1
 }

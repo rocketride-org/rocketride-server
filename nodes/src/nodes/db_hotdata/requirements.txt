@@ -1,3 +1,3 @@
-# Hotdata: HTTPS calls to the Hotdata API through the egress proxy, and upload PUTs through its open-egress listener.
-# Declares the dependency only; uses the httpx already present in the engine (ai.egress builds the clients).
+# Hotdata: HTTPS calls to the Hotdata API, and upload PUTs to the storage URLs it names.
+# Declares the dependency only; uses the httpx already present in the engine.
 httpx

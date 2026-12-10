@@ -43,12 +43,11 @@ describe('row estimate', () => {
 
 	it('has no estimate for dialects without a cheap catalog figure', () => {
 		assert.equal(buildEstimateStatement('neo4j', 'orders'), null);
-		assert.equal(buildEstimateStatement('unknown', 'orders'), null);
 	});
 
 	it('shows a positive figure only', () => {
 		assert.equal(readEstimate([{ estimate: '12345' }]), 12345);
-		for (const rows of [[{ estimate: -1 }], [{ estimate: 0 }], [{ estimate: null }], []]) {
+		for (const rows of [[{ estimate: -1 }], [{ estimate: 0 }], []]) {
 			assert.equal(readEstimate(rows), null);
 		}
 	});

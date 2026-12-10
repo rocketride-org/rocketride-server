@@ -54,9 +54,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import json
 import threading
 import time as _time
+import urllib.request
+import weakref
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -301,6 +304,8 @@ class _BrokerCredentials:  # real base class is google.oauth2.credentials.Creden
 
     _broker_url: 'str | None' = None
     _product: str = ''
+    # The opener the refresh POSTs through (``_broker_opener``), built once with the credentials
+    _opener: Any = None
 
     def refresh(self, request: object) -> None:  # type: ignore[override]
         import datetime as _dt
@@ -321,7 +326,9 @@ class _BrokerCredentials:  # real base class is google.oauth2.credentials.Creden
             method='POST',
         )
         try:
-            with _req.urlopen(req, timeout=10) as resp:
+            # The refresh token goes through the credentials' own opener, never a proxy the
+            # environment names
+            with self._opener.open(req, timeout=10) as resp:
                 raw = resp.read().decode()
             data = json.loads(raw)
         except _uerr.HTTPError as exc:
@@ -382,7 +389,69 @@ def _make_broker_credentials(svc: GoogleService, broker_url: 'str | None', **kwa
     creds = cls(**kwargs)
     creds._broker_url = broker_url
     creds._product = svc.product
+    if broker_url:
+        creds._opener = _broker_opener()
     return creds
+
+
+def _broker_opener() -> Any:
+    """The opener a broker refresh POSTs through: no proxy from the environment, the system's trust store.
+
+    ``urllib.request.urlopen`` would build one that follows HTTP_PROXY and
+    HTTPS_PROXY, and the refresh token is a credential: it goes to the broker
+    and nowhere else. The broker can be an installation's own (the server's
+    RR_OAUTH_BROKER_URL), behind a CA only the system trusts, so the opener
+    keeps the system's trust store, as ``urlopen`` did. Built once per
+    credentials; urllib keeps no connection open between requests, so there
+    is nothing to close.
+    """
+    import urllib.request as _req
+
+    from ai.common.utils.outbound import requests_kwargs, ssl_context
+
+    # The system's store, as before, with the operator's outbound CA beside it. ProxyHandler({}) keeps the
+    # environment's proxies out; the operator's outbound proxy, when the install names one, is the only one added
+    context = ssl_context(system_store=True)
+    opener = _req.build_opener(_req.ProxyHandler({}), _req.HTTPSHandler(context=context))
+    proxies = requests_kwargs().get('proxies')
+    if not proxies:
+        return opener
+    if any(url.lower().startswith('https://') for url in proxies.values()):
+        # urllib opens no TLS to a proxy: it would send the CONNECT, and the proxy's credentials, in clear
+        # to a proxy that expects TLS. The refresh goes direct instead, and says so once
+        _warn_once(
+            'tool_google_workspace: the outbound proxy is an https:// proxy, which the token refresh (urllib) '
+            'cannot reach without sending its credentials in clear; the refresh goes direct'
+        )
+        return opener
+    opener.add_handler(_OperatorProxyHandler(proxies))
+    return opener
+
+
+class _OperatorProxyHandler(urllib.request.ProxyHandler):
+    """
+    The operator's outbound proxy for every request, whatever the environment's NO_PROXY names.
+
+    urllib's own handler skips the proxy for a host its environment lists in NO_PROXY (``proxy_bypass``);
+    a node reads nothing from the environment, so this one never does. Otherwise it is urllib's.
+    """
+
+    def proxy_open(self, req: Any, proxy: str, type: str) -> Any:  # noqa: A002 (urllib's own name)
+        """Send through the proxy, as urllib does, with no NO_PROXY check."""
+        import base64
+        from urllib.parse import unquote
+
+        orig_type = req.type
+        proxy_type, user, password, hostport = urllib.request._parse_proxy(proxy)
+        if proxy_type is None:
+            proxy_type = orig_type
+        if user and password:
+            creds = base64.b64encode(f'{unquote(user)}:{unquote(password)}'.encode()).decode('ascii')
+            req.add_header('Proxy-authorization', 'Basic ' + creds)
+        req.set_proxy(unquote(hostport), proxy_type)
+        if orig_type == proxy_type or orig_type == 'https':
+            return None
+        return self.parent.open(req, timeout=req.timeout)
 
 
 def build_service(svc: GoogleService, auth_type: str, cfg: dict, scopes: list[str]) -> Any:
@@ -467,17 +536,30 @@ def build_service(svc: GoogleService, auth_type: str, cfg: dict, scopes: list[st
             # Domain-wide delegation: act as the named user.
             creds = creds.with_subject(admin_email)
 
-    return build(svc.api, svc.version, credentials=creds, cache_discovery=False)
+    # The service's own transport, built here rather than by build(credentials=...), whose
+    # transport would follow the environment's proxy and trust-root variables. It carries
+    # the timeout and redirect handling googleapiclient's build_http() gives one.
+    import socket
+
+    import google_auth_httplib2
+
+    timeout = socket.getdefaulttimeout()
+    http = _new_http(timeout if timeout is not None else _DEFAULT_HTTP_TIMEOUT_SEC)
+    try:
+        # 308 is a resumable upload's "Resume Incomplete", not a redirect to follow
+        http.redirect_codes = http.redirect_codes - {308}
+    except AttributeError:
+        pass
+    authorized = google_auth_httplib2.AuthorizedHttp(creds, http=http)
+    return build(svc.api, svc.version, http=authorized, cache_discovery=False)
 
 
-_thread_transport = threading.local()
-
-# Worker threads are pooled and outlive the credentials they serve, so the
-# per-thread cache is bounded rather than open ended: an unbounded map would pin
-# an AuthorizedHttp — and the sockets it holds — for every credential the thread
-# had ever seen. Weak keys would not bound it either, because the cached
+# A worker thread's cache is bounded rather than open ended: an unbounded map
+# would pin an AuthorizedHttp, and the sockets it holds, for every credential the
+# thread had ever seen. Weak keys would not bound it either, because the cached
 # AuthorizedHttp keeps a strong reference to its own credentials, so a weakly
-# held key can never be collected while its entry is stored.
+# held key can never be collected while its entry is stored. One caller's
+# credentials are one per access tier, so the bound is rarely reached.
 _TRANSPORT_CACHE_MAX = 8
 
 # googleapiclient's build_http() gives the service transport a timeout (its own
@@ -500,51 +582,198 @@ def _close_transport(http: Any) -> None:
         pass
 
 
-def _request_http(request: Any):
-    """Per-thread transport for a request built on a shared service handle.
+def _ca_certs() -> str:
+    """The trust roots a Google API transport is built with: certifi's, else httplib2's own, never HTTPLIB2_CA_CERTS.
+
+    These transports reach Google's own public hosts only (the APIs and
+    Google's token endpoints), so certifi's roots are enough, and they are
+    the ones httplib2 itself picks when the environment names none. The
+    broker refresh, which can reach an installation's own server, keeps the
+    system's trust store instead (``_broker_opener``).
+    """
+    try:
+        import certifi
+
+        return certifi.where()
+    except ImportError:
+        from httplib2 import certs
+
+        return certs.BUILTIN_CA_CERTS
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_once(message: str) -> None:
+    """Say a warning once per process, however many transports (one per thread and credential) run into it.
+
+    Memoised on the message, a fixed sentence that carries nothing of a caller's.
+    """
+    from rocketlib import warning
+
+    warning(message)
+
+
+def _proxy_info() -> Any:
+    """
+    The operator's outbound proxy as httplib2 takes one, or None.
+
+    httplib2 speaks to an http:// proxy only, through PySocks (in the node's requirements). It cannot
+    open TLS to the proxy itself, so an https:// proxy is not applied to this transport, nor any proxy
+    where PySocks is missing; it then goes direct, as before, and a warning says so once per process.
+    """
+    from urllib.parse import unquote, urlsplit
+
+    import httplib2
+    from ai.common.utils.outbound import current
+
+    outbound = current()
+    if outbound is None or not outbound.proxy:
+        return None
+    parts = urlsplit(outbound.proxy)
+    if parts.scheme != 'http':
+        _warn_once(
+            'tool_google_workspace: the outbound proxy is an https:// proxy, which the Google API transport '
+            '(httplib2) cannot reach; its requests go direct'
+        )
+        return None
+    if getattr(httplib2, 'socks', None) is None:
+        _warn_once(
+            'tool_google_workspace: the Google API transport (httplib2) takes a proxy only through PySocks, '
+            'which is not installed; its requests go direct'
+        )
+        return None
+    user, _, password = outbound.proxy_auth.partition(':')
+    return httplib2.ProxyInfo(
+        httplib2.socks.PROXY_TYPE_HTTP,
+        parts.hostname,
+        parts.port or 80,
+        proxy_user=unquote(user) or None,
+        proxy_pass=unquote(password) or None,
+    )
+
+
+def _new_http(timeout: float) -> Any:
+    """An httplib2 transport that reads nothing from the environment: the operator's proxy and CA, or none."""
+    import httplib2
+
+    from ai.common.utils.outbound import requests_kwargs
+
+    # certifi's roots, as before, or a bundle of them with the operator's outbound CA
+    ca_certs = requests_kwargs().get('verify') or _ca_certs()
+    return httplib2.Http(timeout=timeout, proxy_info=_proxy_info(), ca_certs=ca_certs)
+
+
+class ThreadTransports:
+    """One caller's request transports: one per worker thread and credential, all closed when the caller ends.
 
     googleapiclient services carry one httplib2 transport and every request
     built from a service inherits it. httplib2 is not thread safe: concurrent
     ``execute()`` calls on the same handle can interleave on one TLS
     connection, which surfaces as ``[SSL] record layer failure`` when an agent
-    executor runs a wave of tool calls in parallel threads. Rebuild the
-    authorized transport once per thread so parallel calls never share a
-    connection. Returns None (keep the request's own transport) when there is
-    nothing to rebuild from.
+    executor runs a wave of tool calls in parallel threads. So each worker
+    thread gets its own authorized transport, built once and reused.
 
-    The rebuilt transport inherits the service transport's timeout, so it cannot
-    silently fall back to httplib2's indefinite default.
+    The IGlobal owns one of these, beside the services it builds, and adopts
+    each service into it (``adopt``); ``execute`` finds it through the
+    request's transport. Nothing of a caller's is kept at module scope, and
+    ``close`` releases every transport this caller's threads still hold.
+    """
 
-    Entries are keyed by ``id(creds)``, which is safe precisely because the
-    cached transport keeps that credential object alive: no stored key can be
-    recycled onto a different credential. Past ``_TRANSPORT_CACHE_MAX`` the
-    least recently used entry is dropped and its connections closed.
+    def __init__(self) -> None:
+        """Start with no transports; each thread builds its own on its first request."""
+        self._local = threading.local()
+        self._lock = threading.Lock()
+        # Every transport still cached by a thread. Weak, so a transport whose
+        # thread has ended goes with that thread's cache instead of piling up here.
+        self._live: 'weakref.WeakSet[Any]' = weakref.WeakSet()
+
+    def adopt(self, service: Any) -> Any:
+        """Route the requests built on ``service`` through this caller's per-thread transports.
+
+        Args:
+            service: A discovery service ``build_service`` returned.
+
+        Returns:
+            The same service.
+
+        Raises:
+            TypeError: The service carries no transport to mark. Its requests would
+                then all share one httplib2 transport across threads, so it fails
+                here rather than run without the per-thread transports.
+        """
+        shared = getattr(service, '_http', None)
+        if shared is None:
+            raise TypeError(
+                'a Google discovery service without its own transport (_http) cannot use per-thread transports'
+            )
+        shared.thread_transports = self
+        return service
+
+    def for_request(self, shared: Any) -> Any:
+        """This thread's transport for requests on the service transport ``shared``, built on first use.
+
+        The transport carries the service transport's timeout, so it cannot
+        silently fall back to httplib2's indefinite default, and reads nothing
+        from the environment: no proxy and no trust roots it names.
+
+        Entries are keyed by ``id(creds)``, which is safe precisely because the
+        cached transport keeps that credential object alive: no stored key can be
+        recycled onto a different credential. Past ``_TRANSPORT_CACHE_MAX`` the
+        least recently used entry is dropped and its connections closed.
+
+        Args:
+            shared: The service's own transport (``request.http``).
+
+        Returns:
+            The transport, or None (keep the request's own) when there is nothing to build from.
+        """
+        creds = getattr(shared, 'credentials', None)
+        if creds is None:
+            return None
+        timeout = getattr(getattr(shared, 'http', None), 'timeout', None) or _DEFAULT_HTTP_TIMEOUT_SEC
+        try:
+            import google_auth_httplib2
+            import httplib2  # noqa: F401 - checked here, used by _new_http
+        except ImportError:
+            return None
+        cache = getattr(self._local, 'by_creds', None)
+        if cache is None:
+            cache = OrderedDict()
+            self._local.by_creds = cache
+        key = id(creds)
+        http = cache.get(key)
+        if http is not None:
+            cache.move_to_end(key)
+            return http
+        http = google_auth_httplib2.AuthorizedHttp(creds, http=_new_http(timeout))
+        cache[key] = http
+        with self._lock:
+            self._live.add(http)
+        while len(cache) > _TRANSPORT_CACHE_MAX:
+            _evicted_key, evicted = cache.popitem(last=False)
+            with self._lock:
+                self._live.discard(evicted)
+            _close_transport(evicted)
+        return http
+
+    def close(self) -> None:
+        """Close every transport this caller's threads still hold."""
+        with self._lock:
+            live, self._live = list(self._live), weakref.WeakSet()
+        for http in live:
+            _close_transport(http)
+
+
+def _request_http(request: Any):
+    """The calling thread's transport for a request, from the caller's ``ThreadTransports``.
+
+    Returns None (keep the request's own transport) for a request whose
+    service no caller adopted.
     """
     shared = getattr(request, 'http', None)
-    creds = getattr(shared, 'credentials', None)
-    if creds is None:
+    transports = getattr(shared, 'thread_transports', None)
+    if not isinstance(transports, ThreadTransports):
         return None
-    timeout = getattr(getattr(shared, 'http', None), 'timeout', None) or _DEFAULT_HTTP_TIMEOUT_SEC
-    try:
-        import google_auth_httplib2
-        import httplib2
-    except ImportError:
-        return None
-    cache = getattr(_thread_transport, 'by_creds', None)
-    if cache is None:
-        cache = OrderedDict()
-        _thread_transport.by_creds = cache
-    key = id(creds)
-    http = cache.get(key)
-    if http is not None:
-        cache.move_to_end(key)
-        return http
-    http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=timeout))
-    cache[key] = http
-    while len(cache) > _TRANSPORT_CACHE_MAX:
-        _evicted_key, evicted = cache.popitem(last=False)
-        _close_transport(evicted)
-    return http
+    return transports.for_request(shared)
 
 
 @lru_cache(maxsize=1)
