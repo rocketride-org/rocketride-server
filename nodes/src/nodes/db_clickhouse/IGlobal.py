@@ -204,6 +204,14 @@ class IGlobal(DatabaseGlobalBase):
         self.__dict__.setdefault('_pem_files', []).append(path)
         return path
 
+    def beginGlobal(self) -> None:
+        """Start as the base does; if the start fails, remove the roots file at once, since endGlobal will not run."""
+        try:
+            super().beginGlobal()
+        except BaseException:
+            self.endGlobal()
+            raise
+
     def endGlobal(self) -> None:
         """Dispose of the engine and remove the roots file written for it."""
         super().endGlobal()

@@ -221,6 +221,22 @@ def test_build_url_tls_trusts_the_operator_ca_through_a_file_removed_at_end(g, m
     assert not path.exists()
 
 
+def test_a_failed_start_removes_the_roots_file_it_wrote(g, IGlobal, monkeypatch):
+    """A start that fails after writing the roots file removes it at once, since endGlobal will not run."""
+    written = []
+
+    def failing_start(self):
+        written.append(self._pem_file('roots'))
+        raise ConnectionError('the first connection failed')
+
+    monkeypatch.setattr(IGlobal.__mro__[1], 'beginGlobal', failing_start)
+
+    with pytest.raises(ConnectionError):
+        g.beginGlobal()
+
+    assert written and not any(Path(path).exists() for path in written)
+
+
 # ---------------------------------------------------------------------------
 # _max_validation_attempts / _db_description
 # ---------------------------------------------------------------------------
