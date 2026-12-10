@@ -845,6 +845,7 @@ describe('applyRowLimit — SELECT INTO and ClickHouse LIMIT BY, SETTINGS, FORMA
 			state: 'applied',
 		});
 		appended('SELECT * FROM events LIMIT 2, 1 BY user_id', 'unknown');
+		assert.equal(applyRowLimit('SELECT * FROM events LIMIT 1 OFFSET 2 BY user_id', '200', 'clickhouse').state, 'applied');
 		assert.equal(applyRowLimit('SELECT * FROM events LIMIT 1 BY user_id LIMIT 10', '200', 'clickhouse').state, 'in-statement');
 		assert.equal(applyRowLimit('SELECT * FROM events LIMIT 1 BY user_id', '200', 'postgres').state, 'in-statement');
 	});
@@ -860,5 +861,8 @@ describe('applyRowLimit — SELECT INTO and ClickHouse LIMIT BY, SETTINGS, FORMA
 		limitedAt('SELECT * FROM events FORMAT JSON SETTINGS max_threads = 4', 'FORMAT');
 		limitedAt('SELECT * FROM t ORDER BY format DESC FORMAT CSV -- export', 'FORMAT CSV');
 		appended('SELECT * FROM t ORDER BY a, format DESC');
+		// On an unprobed dialect `#` may start a comment, so a FORMAT behind it is left alone
+		const hashed = 'SELECT * FROM events # format CSV';
+		assert.deepEqual(applyRowLimit(hashed, '200', 'unknown'), { sql: hashed, limit: null, state: 'none' });
 	});
 });
