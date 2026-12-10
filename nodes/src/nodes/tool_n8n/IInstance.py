@@ -192,8 +192,8 @@ class IInstance(IInstanceBase):
         if is_async:
             if not g.api_key:
                 raise ValueError(
-                    'Async mode polls executions via the n8n public API — set the API key in the '
-                    'node config or the ROCKETRIDE_N8N_KEY env var (or switch Result mode to sync).'
+                    "Async mode polls executions via the n8n public API — set the node's "
+                    'API Key (X-N8N-API-KEY), or switch Result mode to sync.'
                 )
             # The correlation id rides in the payload, so the webhook node's recorded
             # input contains it — that's how we find OUR execution when polling.

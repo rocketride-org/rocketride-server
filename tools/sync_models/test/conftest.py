@@ -188,17 +188,7 @@ _SAMPLE_SERVICES_JSON = """\
 \t\t\t\t}
 \t\t\t}
 \t\t}
-\t],
-\t//
-\t// The old profiles, which old pipes convert from
-\t//
-\t"legacy": {
-\t\t"selector": "profile",
-\t\t"default": "test-a",
-\t\t"profiles": {
-\t\t\t"test-a": { "title": "Test Model A", "model": "test-model-a", "modelTotalTokens": 16384 }
-\t\t}
-\t}
+\t]
 }
 """
 

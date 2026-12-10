@@ -149,9 +149,8 @@ class TestSharedVoiceSchema:
         assert data['propertyDefinitions'][key]['base'] == 'llm.cloud.apikey'
         common = parse_service_json(_DIR.parent / 'core' / 'services.common.llm.json')
         assert common['propertyDefinitions']['llm.cloud.apikey']['secret'] is True
-        # A pipe written with a key converts: the key is dropped, never refused
-        assert 'apikey' in data['legacy']['dropped']
-        assert all('apikey' not in profile for profile in data['legacy']['profiles'].values())
+        # The old-format section is gone: no pipeline is converted any more
+        assert 'legacy' not in data
 
 
 # --------------------------------------------------------------------------- #

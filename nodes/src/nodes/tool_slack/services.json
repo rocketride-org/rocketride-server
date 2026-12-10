@@ -70,33 +70,5 @@
 				"text": "test message"
 			}
 		]
-	},
-	//
-	// Optional:
-	//		A pipe saved with a bot token converts: the token is dropped with a
-	//		warning (a person chooses a connection for the node). The webhook URL
-	//		is kept: it is the other mode's, and still the node's own.
-	//
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Slack",
-				"token": "",
-				"webhookUrl": ""
-			}
-		},
-		"dropped": ["token"],
-		"warn": [
-			// The token is never named, but its loss is: a secret rule (no {value})
-			// tells every pipe that stored one, an old profile included, whose
-			// dropped keys otherwise go without a word
-			{
-				"key": "token",
-				"secret": true,
-				"message": "tool_slack no longer holds a Slack bot token: the token this pipe stored, its own or a variable's, is not read. Create a Slack connection with that token and choose it for this node (Settings > Agent Connections). A webhook URL, when the pipe has one, is kept and still used"
-			}
-		]
 	}
 }

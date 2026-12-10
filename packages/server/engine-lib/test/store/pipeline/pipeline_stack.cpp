@@ -51,7 +51,7 @@ int indexOf(const engine::store::PipelineStack &stack, const std::string &id) {
 
 // A RAG-like chain with a fork: webhook -> parse -> (embed -> store, llm);
 // the llm also reads the source directly, so it has two input edges
-const auto CHAIN = R"({
+const auto CHAIN = R"({ "schema": 2,
     "source": "hook",
     "components": [
         { "id": "hook", "provider": "webhook", "config": { "port": 1 } },
@@ -70,7 +70,7 @@ const auto CHAIN = R"({
 // The same shape: every id renamed, components and edges listed in another
 // order (the llm's two input edges reversed), names, configuration and UI
 // data changed
-const auto CHAIN_SHUFFLED = R"({
+const auto CHAIN_SHUFFLED = R"({ "schema": 2,
     "source": "src_9",
     "components": [
         { "id": "z_answer", "provider": "llm_openai", "name": "Answer",
@@ -89,7 +89,7 @@ const auto CHAIN_SHUFFLED = R"({
 
 // Two identical branches off the source, each ending in its own response:
 // the walk cannot tell them apart by shape, so any assignment is one stack
-const auto SYMMETRIC = R"({
+const auto SYMMETRIC = R"({ "schema": 2,
     "source": "chat",
     "components": [
         { "id": "chat", "provider": "chat" },
@@ -105,7 +105,7 @@ const auto SYMMETRIC = R"({
 })"_json;
 
 // The same, ids swapped across the branches and listed in reverse
-const auto SYMMETRIC_SWAPPED = R"({
+const auto SYMMETRIC_SWAPPED = R"({ "schema": 2,
     "source": "c",
     "components": [
         { "id": "b2", "provider": "response_answers",
@@ -122,7 +122,7 @@ const auto SYMMETRIC_SWAPPED = R"({
 
 // Two llms off the source that tie on lane and provider but differ
 // downstream: only the canonical form tells them apart
-const auto ASYMMETRIC = R"({
+const auto ASYMMETRIC = R"({ "schema": 2,
     "source": "chat",
     "components": [
         { "id": "chat", "provider": "chat" },
@@ -138,7 +138,7 @@ const auto ASYMMETRIC = R"({
 })"_json;
 
 // ASYMMETRIC with the ids of its two llms swapped
-const auto ASYMMETRIC_SWAPPED = R"({
+const auto ASYMMETRIC_SWAPPED = R"({ "schema": 2,
     "source": "chat",
     "components": [
         { "id": "chat", "provider": "chat" },
@@ -155,7 +155,7 @@ const auto ASYMMETRIC_SWAPPED = R"({
 
 // An agent invoked over data, its llm and two tools invoked over control,
 // plus a component nobody reaches
-const auto AGENT = R"({
+const auto AGENT = R"({ "schema": 2,
     "source": "chat",
     "components": [
         { "id": "chat", "provider": "chat" },

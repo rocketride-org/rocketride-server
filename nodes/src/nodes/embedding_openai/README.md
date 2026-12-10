@@ -54,9 +54,7 @@ OpenAI type: add one in Settings → Agent Connections with your OpenAI API key,
 choose it for the node (for yourself, your team or the workspace). The node fetches its
 key when the pipeline starts. A pipeline started with no connection chosen for the
 node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"),
-and a model's first use (its probe) fails when the connection's key is not usable. A pipe saved
-before connections existed still opens: the `apikey` it stored is dropped when it is
-converted.
+and a model's first use (its probe) fails when the connection's key is not usable.
 
 ## Upstream docs
 

@@ -64,6 +64,7 @@ from .file_utils import decode_data_url, guess_filename
 from .cuda_utils import pick_torch_device, pick_torch_dtype, resolve_pipeline_device
 from .hardware import check_hardware, parse_hardware_requirement, probe_hardware
 from .http_retry import get_with_retry, post_with_retry
+from .json_numbers import json_number
 from .image_utils import (
     colorize_depth,
     decode_ndarray,
@@ -109,6 +110,7 @@ __all__ = [
     'guess_filename',
     'get_with_retry',
     'int_arg',
+    'json_number',
     'decode_ndarray',
     'encode_ndarray',
     'image_to_bytes',

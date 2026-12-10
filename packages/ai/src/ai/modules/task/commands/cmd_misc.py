@@ -54,7 +54,7 @@ from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
 from ai.account.models import home_team, resolve_run_permissions
 from ..address import SEGMENT_PATTERN, in_endpoint_scope
-from ..component_checks import component_problems
+from ..component_checks import NO_SOURCE_NODE_RULES, component_problems, node_rule_problems, reached_ids
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
 from ..task_credentials import (
     CredentialCheck,
@@ -125,7 +125,11 @@ def _diagnostics_only(data: Dict[str, Any], credential_errors: List[Dict[str, An
 
 
 # Added when no source resolves, the case where start refuses the pipeline
-_NO_SOURCE_WARNING = 'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when starting; without one it will not start.'
+#: With no source, validate also checks no node rule (they are checked from a source), and says so in the same warning
+_NO_SOURCE_WARNING = (
+    'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when '
+    f'starting; without one it will not start. {NO_SOURCE_NODE_RULES}'
+)
 
 
 def _submitted_ids(resolved: Any, submitted: Any) -> Dict[str, Any]:
@@ -230,7 +234,7 @@ def _resolved_env_macro_errors(submitted: Dict[str, Any], env: Dict[str, str]) -
     """
     Where a pipeline holds the engine's ``$ENV[...]`` macro only once its ``${ROCKETRIDE_*}`` references resolve.
 
-    A hosted start checks the pipeline as it will run (``task_engine.hosted_refusal`` on
+    Every start checks the pipeline as it will run (``task_engine.hosted_refusal`` on
     ``resolve_pipeline_env``), so a reference whose value holds the macro refuses the run. Each string is
     resolved by that same function, and the walk is ``engine_env_macro_errors``'s, over a copy that keeps the
     SUBMITTED keys and component names: an error names the field or reference as written, never the resolved
@@ -647,6 +651,10 @@ class MiscCommands(DAPConn):
                     {**pipeline, 'parameters': submitted['parameters']} if 'parameters' in submitted else pipeline
                 )
                 config_errors = config_errors + validate_parameters(as_written)
+                # A node's own rules (a reserved value), for the nodes the source reaches: the ones a start from it
+                # would call. No source, no node rules (the warning above says so)
+                if not no_source:
+                    config_errors = config_errors + node_rule_problems(components, reached_ids(pipeline, [source]))
             if config_errors:
                 if substituted:
                     # A resolver message may quote the resolved value, so under
@@ -680,16 +688,12 @@ class MiscCommands(DAPConn):
                 }
             )
             placeholder_errors = validate_placeholders(as_pipeline)
-            # A hosted engine refuses the engine's $ENV[...] macro at every start (R468 (b),
-            # task_engine.hosted_refusal), so its validate says so first: in the text as written, and in
-            # what its references resolve to (the start checks the resolved pipeline), each named as
-            # submitted, never by the resolved text
-            from ..task_engine import _is_saas_engine  # deferred: task_engine loads this command package
-
-            if _is_saas_engine():
-                placeholder_errors = placeholder_errors + engine_env_macro_errors(as_pipeline)
-                if substituted:
-                    placeholder_errors = placeholder_errors + _resolved_env_macro_errors(as_pipeline, merged_env)
+            # Every engine refuses the engine's $ENV[...] macro at every start (task_engine.hosted_refusal), so
+            # validate says so first: in the text as written, and in what its references resolve to (the start
+            # checks the resolved pipeline), each named as submitted, never by the resolved text
+            placeholder_errors = placeholder_errors + engine_env_macro_errors(as_pipeline)
+            if substituted:
+                placeholder_errors = placeholder_errors + _resolved_env_macro_errors(as_pipeline, merged_env)
             if placeholder_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + placeholder_errors
