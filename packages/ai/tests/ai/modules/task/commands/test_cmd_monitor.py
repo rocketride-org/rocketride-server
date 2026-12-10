@@ -389,6 +389,38 @@ async def test_a_team_member_without_the_teams_view_watches_their_own_run():
 
 
 @pytest.mark.asyncio
+async def test_a_team_run_with_no_caller_is_heard_by_its_watchers_only():
+    """A schedule's or run-now's run belongs to nobody: a task.data member hears none of it, a watcher all of it."""
+    server = MagicMock()
+    server.control_by_key = MagicMock(return_value=_control(user_id='', run_kind='deploy'))
+    conn = _make_conn(account_info=_data_only_member(), server=server, monitors={'*': EVENT_TYPE.SSE})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SSE, KEY, {'event': 'sse', 'body': {}})
+    conn.send_event.assert_not_called()
+
+    watcher = _make_conn(account_info=_account_info(user_id='user-3'), server=server, monitors={'*': EVENT_TYPE.FLOW})
+    await MonitorCommands.send_task_event(watcher, EVENT_TYPE.FLOW, KEY, {'event': 'flow', 'body': {}})
+    watcher.send_event.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_key_without_monitor_gets_no_flow_of_its_own_org_run():
+    """The credential still bounds the caller: a key scoped to task.data receives its own run's SSE and no flow."""
+    server = MagicMock()
+    server.control_by_key = MagicMock(return_value=_org_control())
+    conn = _make_conn(account_info=_account_info(), server=server, monitors={'*': EVENT_TYPE.FLOW | EVENT_TYPE.SSE})
+
+    def data_only(perm):
+        if perm != 'task.data':
+            raise PermissionError(f'Permission {perm!r} denied')
+
+    conn.verify_permission = MagicMock(side_effect=data_only)
+    with pytest.raises(PermissionError):
+        await MonitorCommands.send_task_event(conn, EVENT_TYPE.FLOW, KEY, {'event': 'flow', 'body': {}})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SSE, KEY, {'event': 'sse', 'body': {}})
+    assert [call.args[0] for call in conn.send_event.await_args_list] == ['sse']
+
+
+@pytest.mark.asyncio
 async def test_the_catch_up_leaves_out_an_org_run_a_member_may_not_monitor():
     """The TASK list and the SUMMARY snapshot hold a member to the live rule: another member's org run is left out."""
     status_dict = {'state': TASK_STATE.RUNNING.value, 'name': 'Org run'}
