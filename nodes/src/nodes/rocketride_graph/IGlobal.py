@@ -253,6 +253,44 @@ class IGlobal(GraphGlobalBase):
 
         # Step 2: the node never creates a graph, so a missing one is an error naming
         # it, never an empty schema; the catalog is read only when the reflection failed
+        self._require_graph(name, session)
+
+        # Step 3: reflection is a convenience for the LLM prompt, never a prerequisite
+        warning(f'rocketride_graph: schema reflection failed, continuing without it: {failure}')
+        return {'nodes': {}, 'relationships': []}
+
+    def refresh_schema(self, settings: Mapping, *, session: Any) -> Dict[str, Any]:
+        """Re-reflect the graph this call addresses, past the gateway's cache, and return it.
+
+        The gateway holds the only cache, so the refresh asks it to reflect
+        again; the next ``schema_for`` reads that reflection. The gateway drops
+        its entry first and reflects best-effort: a failed label listing comes
+        back as an empty schema (not cached), a failed label sample as a label
+        with no properties and a failed edge sample as an edge with empty
+        endpoints (both cached). A missing graph, a failed existence check, or a
+        reflection past its time or cancelled raises, and the old entry is not
+        kept.
+
+        Args:
+            settings: The calling instance's ``self.settings``.
+            session: The instance's graph door for the configured scope.
+
+        Returns:
+            Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
+
+        Raises:
+            RuntimeError: The graph does not exist in the scope's database.
+            DoorRefused: The door refused the call.
+        """
+        name = graph_name(settings)
+        try:
+            return self._reflect_schema(name, session=session, strict=True)
+        except DoorQueryError:
+            self._require_graph(name, session)
+            raise
+
+    def _require_graph(self, name: str, session: Any) -> None:
+        """Raise when the scope's database has no AGE graph called ``name``."""
         if name not in session.graphs():
             raise RuntimeError(
                 f'AGE graph {name!r} does not exist in this RocketRide database. '
@@ -260,21 +298,19 @@ class IGlobal(GraphGlobalBase):
                 f"or create this one first (SELECT create_graph('{name}'))."
             )
 
-        # Step 3: reflection is a convenience for the LLM prompt, never a prerequisite
-        warning(f'rocketride_graph: schema reflection failed, continuing without it: {failure}')
-        return {'nodes': {}, 'relationships': []}
-
-    def _reflect_schema(self, graph: Optional[str] = None, *, session: Any) -> Dict[str, Any]:
+    def _reflect_schema(self, graph: Optional[str] = None, *, session: Any, strict: bool = False) -> Dict[str, Any]:
         """Reflect ``graph`` through the door: labels, sampled property types, relationship endpoints.
 
         Args:
             graph: The AGE graph; None reflects the default graph.
             session: The instance's graph door for the configured scope.
+            strict: Reflect again past the gateway's cache (``refresh_schema``);
+                the gateway's reflection stays best-effort either way.
 
         Returns:
             Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
         """
-        return schema_of(session.schema(graph or DEFAULT_GRAPH_NAME))
+        return schema_of(session.schema(graph or DEFAULT_GRAPH_NAME, refresh=strict))
 
     # ------------------------------------------------------------------
     # Query paths: each is one door call, one transaction in the gateway

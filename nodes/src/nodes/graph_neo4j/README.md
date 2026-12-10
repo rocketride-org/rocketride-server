@@ -47,6 +47,7 @@ Pipeline agents address these functions as `<node id>.<function>`, where the nod
 | --- | --- |
 | `get_data` | Turn a natural-language request into a read-only Cypher query, run it, and return rows. |
 | `get_schema` | Return the reflected labels, properties, and relationship types. |
+| `refresh_schema` | Re-read the schema, replace the cache, and return it. |
 | `get_query` | Return generated read-only Cypher without executing it. |
 | `execute` | Run raw Cypher only when direct execution is enabled. |
 | `dialect` | Return `{"dialect": "neo4j"}`. |
@@ -61,6 +62,12 @@ instead of rows.
 
 `get_schema` accepts an optional `label`; an unknown label returns an `error`,
 otherwise the response includes `{database, labels, nodes, relationships}`.
+It serves the schema reflected at start until `refresh_schema` replaces it, so
+labels and relationship types created since are invisible to it. `refresh_schema`
+takes no arguments and returns the same shape (unfiltered) plus `refreshed_at`;
+a failed reflection raises `Schema refresh failed: ...` and keeps the old schema.
+Where the schema procedures are missing or not allowed to the user, it reads
+bare labels and relationship types instead, as the reflection at start does.
 `execute` requires a non-empty raw `query`, accepts an optional object `params`
 whose values bind to `$name` placeholders, and returns `{rows, affected_rows}`;
 it raises an error while direct execution is disabled. `dialect` accepts no

@@ -25,11 +25,14 @@
 
 """Neo4J graph node instance.
 
-Inherits the graph tool surface (``get_data``, ``get_schema``, ``get_query``,
-``execute``, ``dialect``) and the questions lane from ``GraphInstanceBase``.
+Inherits the graph tool surface (``get_data``, ``get_schema``,
+``refresh_schema``, ``get_query``, ``execute``, ``dialect``) and the questions
+lane from ``GraphInstanceBase``.
 """
 
 from __future__ import annotations
+
+from typing import Any, Dict
 
 from rocketlib import tool_function
 
@@ -94,12 +97,11 @@ class IInstance(GraphInstanceBase):
             nodes = {label_filter: filtered}
             rels = [r for r in rels if r.get('start') == label_filter or r.get('end') == label_filter]
 
-        return {
-            'database': self.IGlobal.database,
-            'labels': list(nodes.keys()),
-            'nodes': {label: [{'property': p, 'type': t} for p, t in props] for label, props in nodes.items()},
-            'relationships': rels,
-        }
+        return self._render_schema({'nodes': nodes, 'relationships': rels})
+
+    def _render_schema(self, schema: Dict[str, Any]) -> Dict[str, Any]:
+        """Add the ``database`` key Neo4J's ``get_schema`` and ``refresh_schema`` carry."""
+        return {'database': self.IGlobal.database, **super()._render_schema(schema)}
 
     @tool_function(
         input_schema={
