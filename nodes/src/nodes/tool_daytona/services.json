@@ -14,20 +14,39 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The API key is a required secret the account
-	//		variable supplies, and the endpoint and the region come from the
-	//		environment with it. The snapshot, the language and the auto-stop
-	//		interval are creation arguments of each caller's sandbox, so they
-	//		are the control's. The two bounds cap every agent-driven execution
-	//		and are read per call (parameters).
+	//		Local property definitions. The API key is a secret of the node's own,
+	//		or, left empty, a Daytona connection's (tool_daytona_connection.*,
+	//		with its endpoint and region). The snapshot, the language and the
+	//		auto-stop interval are creation arguments of each caller's sandbox,
+	//		so they are the control's. The two bounds cap every agent-driven
+	//		execution and are read per call (parameters).
 	//
 	"propertyDefinitions": {
 		"tool_daytona.apikey": {
 			"type": "string",
 			"title": "API Key",
+			"description": "Daytona API key (app.daytona.io -> Keys). Leave it empty to use a Daytona connection (Settings > Agent Connections) instead.",
+			"secret": true,
+			"optional": true
+		},
+		"tool_daytona_connection.apikey": {
+			"type": "string",
+			"title": "API Key",
 			"description": "Daytona API key (app.daytona.io -> Keys).",
 			"secret": true,
 			"required": true
+		},
+		"tool_daytona_connection.api_url": {
+			"type": "string",
+			"title": "API URL",
+			"description": "The Daytona API: its https URL. Empty, Daytona's cloud API (https://app.daytona.io/api); set it for a self-hosted Daytona. The node sends the key only to this API.",
+			"format": "url",
+			"default": "https://app.daytona.io/api"
+		},
+		"tool_daytona_connection.target": {
+			"type": "string",
+			"title": "Target Region",
+			"description": "The sandbox region the key is scoped to, e.g. \"us\" or \"eu\". Empty, the node's own Target Region, or the organization default."
 		},
 		"tool_daytona.api_url": {
 			"type": "string",
@@ -98,5 +117,24 @@
 				"text": "test query"
 			}
 		]
+	},
+	//
+	// Optional:
+	//		The connection mode (no API key in the node): a Daytona connection
+	//		the server holds, its key and, optionally, its API URL and the
+	//		region the key is scoped to. The node fetches it when it starts,
+	//		with self.server.credentials('daytona'), and sends the key only to
+	//		the connection's API URL (Daytona's cloud API when it names none);
+	//		an API URL of the node's own beside it, or a Target Region other
+	//		than the connection's, is refused. A node with its own key asks for
+	//		no connection and runs as before. "when": only a node whose key is
+	//		absent, or empty once resolved (null), asks.
+	//
+	"credentials": {
+		"type": "daytona",
+		"label": "Daytona",
+		"description": "Daytona sandboxes (app.daytona.io), with a Daytona API key: Daytona's cloud API, or a self-hosted one at the connection's API URL, with the region the key is scoped to. The node sends the key only to that API URL.",
+		"properties": ["tool_daytona_connection.apikey", "tool_daytona_connection.api_url", "tool_daytona_connection.target"],
+		"when": { "apikey": [null] }
 	}
 }
