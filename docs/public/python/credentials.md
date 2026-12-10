@@ -189,6 +189,21 @@ workspace's; within each, by type and then name. Each filter (`type`, `scope`,
 `disabled`, or `auth_required` for a sign-in to renew), `createdAt`, `updatedAt`,
 `canEdit`, and `usedBy` (how many node choices name it, at any level, in any agent).
 
+### Get
+
+`get(credential_id)` answers one connection as the list shows it, with which secret
+fields it holds: `secretFieldsHeld`, their names sorted, never a value. When the
+server cannot say (a connection that is not active, or a saved secret that does
+not open), the answer carries `heldUnknown` and `heldUnknownReason` instead,
+never both, so "holds nothing" is never read from an unknown. A connection you
+cannot see is refused as an id no connection has.
+
+```python
+row = await client.credentials.get(connection_id)
+print(row.get('secretFieldsHeld'), row.get('heldUnknownReason'))
+await client.credentials.update(connection_id, clear_secret_fields=['readPassword'])
+```
+
 ### Update
 
 ```python
@@ -205,6 +220,16 @@ as creating at that level.
   For a type with scopes, `scopes` among them replaces what it allows; without it
   the scopes are kept. The fields of a connection that is not active change only
   with new `secret_fields`.
+- `secret_fields` sets the secret fields it names: each replaces its own, and
+  every other secret field the connection holds is kept, so changing a database
+  login's password keeps its read-only password and client key. An update whose
+  `fields` change where the key goes (below) replaces them whole instead, so
+  include every required one there. `{}` is refused, since it would change
+  nothing; to remove a field, name it in `clear_secret_fields`.
+- `clear_secret_fields` names held optional secret fields to remove, at least one,
+  none of them also in `secret_fields`; the others are kept. A required one is
+  refused: it can only be replaced. One the connection does not hold removes
+  nothing.
 - `status`: `'active'` or `'disabled'` (`auth_required` is the keyring's to set).
 - `scopes_loaded`: beside `fields` holding `scopes`, the scopes as you read them
   before this edit. Only your removals and additions are then applied, to the
@@ -228,10 +253,10 @@ A connection's key goes only where it was entered for. Two rules follow:
 
 - An update whose `fields` change a sending field (any non-secret field but
   `scopes`) of a connection that holds a key must carry the key again in
-  `secret_fields`; `{}` does not count. The refusal has `code`
+  `secret_fields`. The refusal has `code`
   `TASK_INVALID_ARGUMENT`, `field` `'fields.<first field>'`, `fields` naming every
   one, and `requires` `'secretFields'`.
-- An update that sends `secret_fields` (a new key, or `{}` to clear one) on a type
+- An update that sends `secret_fields` on a type
   with sending fields must also send `destination`: those sending fields as you
   checked them, such as `{'url': 'https://...'}`. A field you leave out is read as
   its declared default. The server refuses the key when the connection would send

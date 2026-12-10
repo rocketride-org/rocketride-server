@@ -148,7 +148,7 @@ def call(
     if not api_key:
         raise ValueError(
             'n8n API key is required for this operation (listing workflows or polling '
-            'executions). Set it in the node config or the ROCKETRIDE_N8N_KEY env var.'
+            "executions). Set the node's API Key (X-N8N-API-KEY)."
         )
 
     url = f'{base_url}{API_PREFIX}{path}'

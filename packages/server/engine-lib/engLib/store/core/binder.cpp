@@ -547,12 +547,23 @@ Error Binder::writeJson(const json::Value &jsonData) noexcept {
 /**
  * @brief Kill-switch for the media stream-descriptor auto-attach.
  *
- * Default ON; set ROCKETRIDE_STREAM_DESCRIPTOR=0|false|off to disable the hook
+ * Default ON; set RR_STREAM_DESCRIPTOR=0|false|off to disable the hook
  * without a rebuild if a consumer misbehaves. Read once (thread-safe static).
+ *
+ * RR_, NOT ROCKETRIDE_: this is a variable a SERVER reads, and ROCKETRIDE_ is
+ * the client namespace - the names a client SDK and the CLI read. No
+ * fallback to the old name: a kill switch that is silently not read is worse
+ * than one that is plainly renamed, and the CHANGELOG names both.
+ *
+ * IT HAS TO REACH THE TASK TO WORK. The engine runs as a task subprocess and
+ * that environment is filtered to an allowlist, so the name must be in
+ * CONST_SUBPROCESS_ENV_NAMES (task_engine.py) - the 'ROCKETRIDE_' prefix is
+ * what carried the old spelling, and there is no 'RR_' prefix. A self-hosted
+ * operator can also opt it in with RR_SUBPROCESS_ENV.
  */
 static bool isStreamDescriptorEnabled() noexcept {
     static const bool enabled = [] {
-        const char *v = std::getenv("ROCKETRIDE_STREAM_DESCRIPTOR");
+        const char *v = std::getenv("RR_STREAM_DESCRIPTOR");
         if (!v) return true;
         return !(std::strcmp(v, "0") == 0 || std::strcmp(v, "false") == 0 ||
                  std::strcmp(v, "off") == 0);
