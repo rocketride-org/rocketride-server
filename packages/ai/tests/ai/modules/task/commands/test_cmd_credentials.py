@@ -5273,18 +5273,28 @@ async def test_a_connection_set_disabled_ends_the_nodes_built_on_it(keyring):
     [
         ('own', {'status': 'active'}),
         ('own', {'name': 'renamed'}),
-        ('own-disabled', {'status': 'disabled'}),
     ],
-    ids=['set-active', 'renamed', 'already-disabled'],
+    ids=['set-active', 'renamed'],
 )
 async def test_any_other_change_ends_nothing(keyring, row_id, change):
-    """A changed connection reaches a node at its next build; a row already disabled had nothing built since."""
+    """A changed connection reaches a node at its next build."""
     server = _ReleaseServer(keyring)
     conn = _egress_conn(server)
 
     await _call(conn, 'update', credentialId=row_id, **change)
 
     assert server.released == []
+
+
+@pytest.mark.asyncio
+async def test_disabling_a_row_read_as_disabled_still_ends_its_nodes(keyring):
+    """The status read before the write may be stale: re-enabled and built on meanwhile, so the release still goes."""
+    server = _ReleaseServer(keyring)
+    conn = _egress_conn(server)
+
+    await _call(conn, 'update', credentialId='own-disabled', status='disabled')
+
+    assert server.released == [('own-disabled', 'disabled')]
 
 
 @pytest.mark.asyncio

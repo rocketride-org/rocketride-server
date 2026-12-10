@@ -2577,8 +2577,10 @@ class CredentialsCommands(DAPConn):
         await _audit(caller, 'update', receipt)
 
         # Step 7: a connection disabled now ends the nodes built on it (best effort, after the change stands); any
-        # other change reaches a node at its next build, and a refresh's auth_required is the server's, not this
-        if changes.get('status') == 'disabled' and row.status != 'disabled':
+        # other change reaches a node at its next build, and a refresh's auth_required is the server's, not this.
+        # The status read before the write is not consulted: it may be stale (enabled and built on meanwhile), and a
+        # release with nothing built on the row does nothing
+        if changes.get('status') == 'disabled':
             self._credentials_release(row.id, 'disabled')
 
         body = _listed(updated, reach)
