@@ -23,53 +23,51 @@
 #include "test.h"
 
 //-----------------------------------------------------------------------------
-// A STORED STAT RECORD THAT CANNOT BE READ IS NOT FATAL.
+// WHAT THE PROVIDER RECORD ACTUALLY STORES.
 //
-// `StatInfo::internal` is a record the engine itself wrote with `_tj` - the
-// other half of this very conversion - so nothing a caller sends reaches it.
-// It was read back with `_fj`, the non-Ex dispatch, whose ASSERTD checks in
-// release builds too: a record that had been corrupted or hand-edited ended
-// the whole engine inside a conversion.
+// `__transform(const file::StatInfo &, StatInfo &)` keeps a stat twice: the
+// two fields a caller reads directly (`size`, `isDir`, plus an id), and the
+// whole thing as json under `internal`, through `_tj`.
 //
-// The conversion CANNOT return an error - `ap::transform` ignores what a
-// `__transform` hands back, so this protocol has no error channel at all -
-// so what it does instead is leave the target as the caller had it and say
-// so on the json channel. This case pins both halves of that: the target is
-// untouched, and the process is still here to assert it.
+// That json half has never been read back by anything. `file::StatInfo`
+// declares a `__jsonSchema` but no json hook of its own, so `renderSchema`
+// writes each member as `toJsonEx` makes it - and for the three
+// `time::SystemStamp`s and the optional one that is the STRING fallback,
+// text that a reader would have to parse again. A reader written for this
+// batch could not round-trip it, so it is not in this batch; this case is
+// the fact its replacement starts from.
+//
+// So: assert what the write certainly stores, and PRINT the record. The
+// timestamps' own shape is not asserted on purpose - it is what the next
+// person has to decide about, and a guess here would be a red test for
+// something nobody has chosen yet.
 //-----------------------------------------------------------------------------
-TEST_CASE("transform::a stored stat record that cannot be read is not fatal") {
-    SECTION("a record of the wrong shape leaves the target alone") {
-        // A member of the wrong TYPE, which is what the json getters throw
-        // on (the same shape entry.cpp's own cases use): a size that is text
-        engine::StatInfo stored;
-        stored.internal["size"] = "not a number";
+TEST_CASE("transform::what a provider stat record stores") {
+    ap::file::StatInfo original;
+    original.size = 42;
+    original.isDir = false;
+    original.sizeOnDisk = 4096;
+    original.inode = 7;
+    original.volumeId = 9;
 
-        // What the caller had before the conversion, which it must still
-        // have afterwards: a zeroed stat would be a file that looks empty
-        ap::file::StatInfo fs;
-        fs.size = 123;
-        fs.isDir = true;
+    engine::StatInfo stored;
+    engine::__transform(original, stored);
 
-        engine::__transform(stored, fs);
+    // The fields a caller reads without touching the json at all
+    REQUIRE(stored.size == 42);
+    REQUIRE_FALSE(stored.isDir);
+    REQUIRE_FALSE(stored.id.empty());
 
-        REQUIRE(fs.size == 123);
-        REQUIRE(fs.isDir);
-    }
+    // The json record exists and carries the two members whose conversion
+    // cannot fail - a number and a flag
+    REQUIRE(stored.internal.isObject());
+    REQUIRE(stored.internal.isMember("size"));
+    REQUIRE(stored.internal["size"].asUInt64() == 42);
+    REQUIRE(stored.internal.isMember("isDir"));
+    REQUIRE_FALSE(stored.internal["isDir"].asBool());
 
-    SECTION("a record the engine wrote round-trips, which is the control") {
-        ap::file::StatInfo original;
-        original.size = 42;
-        original.isDir = false;
-
-        // The _tj half writes the record...
-        engine::StatInfo stored;
-        engine::__transform(original, stored);
-        REQUIRE(stored.internal.isObject());
-
-        // ...and the checked half reads it back
-        ap::file::StatInfo back;
-        engine::__transform(stored, back);
-        REQUIRE(back.size == 42);
-        REQUIRE_FALSE(back.isDir);
-    }
+    // AND THE WHOLE RECORD, printed rather than asserted: this is what a
+    // reader would have to parse, timestamps included, and WARN prints with
+    // or without a failure
+    WARN("the stored record: " << stored.internal.stringify(false));
 }
