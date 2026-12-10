@@ -55,8 +55,6 @@ In bot mode the node has no token field. Its service declares a `slack` credenti
 
 The tools make four calls: `POST /api/auth.test`, `POST /api/chat.postMessage`, `GET /api/conversations.list` and `GET /api/conversations.history` (pagination follows Slack's cursor on the same endpoints). A redirect is never followed. Slack's own refusals keep their codes: an invalid or revoked token is `Slack authentication failed (<code>) — check the Slack connection chosen for this node in Agent Connections`, a missing scope names the scope, and `ratelimited` carries Slack's `Retry-After`.
 
-A pipe saved before connections existed still opens: the `token` it stored is dropped, with a warning naming the change (never the token), when it is converted; its `webhookUrl` is kept.
-
 ## Notes
 
 ### Channel lookup

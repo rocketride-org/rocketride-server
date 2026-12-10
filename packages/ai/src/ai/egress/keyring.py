@@ -182,6 +182,57 @@ class ScopeEdit:
         return result
 
 
+@dataclass(frozen=True)
+class SecretEdit:
+    """
+    One edit of a row's secret fields, from an update that gives some of them: each given field replaces the one held, and every other held field is kept.
+
+    A connection's secret fields are sealed together (a database login's
+    password beside its read-only user's and its client key's), and a form
+    sends only the ones a person typed. A store applies this edit to the
+    secret it holds AT the write, inside :meth:`KeyringAdmin.update`'s one
+    write, as it applies a :class:`ScopeEdit`, so a field another save set
+    meanwhile is kept too. An update that moves where the connection's key
+    goes never comes as an edit: the held fields would reach the new place
+    (``origins.KeyGuard``), so it replaces the secret whole (``secret``).
+
+    Attributes:
+        fields: The secret fields given, by name, each non-empty text.
+        clear: The held optional secret fields the update removes, by name; never one of ``fields``. One the
+            row does not hold removes nothing.
+    """
+
+    fields: Tuple[Tuple[str, str], ...] = ()
+    clear: Tuple[str, ...] = ()
+
+    @classmethod
+    def of(cls, given: Mapping[str, str], clear: Iterable[str] = ()) -> 'SecretEdit':
+        """
+        The edit an update's secret fields, and the ones it removes, make.
+
+        Args:
+            given: The secret fields given, by name.
+            clear: The secret fields removed, by name.
+
+        Returns:
+            The edit, its fields and the removed names each in name order.
+        """
+        return cls(fields=tuple(sorted(given.items())), clear=tuple(sorted(set(clear))))
+
+    def apply(self, held: Mapping[str, str]) -> Dict[str, str]:
+        """
+        The secret fields a row holds after this edit: the held ones less those removed, each given one replacing its own.
+
+        Args:
+            held: The fields the row holds at the write (``secret_fields`` of its secret).
+
+        Returns:
+            The fields after the edit.
+        """
+        removed = set(self.clear)
+        return {**{name: value for name, value in held.items() if name not in removed}, **dict(self.fields)}
+
+
 class KeyringBackend(Protocol):
     """
     A keyring store: the server's database in the cloud, a file on OSS.
@@ -560,6 +611,7 @@ class KeyringAdmin(Protocol):
         scope_edit: Optional[ScopeEdit] = None,
         key_guard: Optional[KeyGuard] = None,
         row_check: Optional[RowCheck] = None,
+        secret_edit: Optional[SecretEdit] = None,
     ) -> StoredRow:
         """
         Change a row. Each argument left as None keeps its value.
@@ -572,8 +624,18 @@ class KeyringAdmin(Protocol):
             row_id: The row's id.
             org_id: The caller's org: a row of another org is not found.
             name: A new name, unique for the row's scope and type.
-            secret: New secret fields (a rotation), as one JSON object's text
-                in :meth:`create`'s form.
+            secret: New secret fields replacing the held ones whole, as one
+                JSON object's text in :meth:`create`'s form: an update that
+                moves where the key goes. Never given with ``secret_edit``.
+            secret_edit: Some secret fields, each replacing the one held,
+                and the optional ones it names in ``clear`` removed, every
+                other held field kept (:meth:`SecretEdit.apply`),
+                applied to the secret stored at the write, in this same write,
+                and sealed in :meth:`create`'s form. The held secret must open,
+                and must be that form. With ``key_guard``, refused as
+                ``origins.KeyNotCarried`` when the update moves a sending
+                field on the row as stored then: the held fields would reach
+                the new place. Never given with ``secret``.
             origin: A new origin; ``''`` clears it.
             fields: New non-secret fields, replacing the old; ``{}`` clears them.
             scopes: New scopes, replacing the old.
@@ -605,7 +667,9 @@ class KeyringAdmin(Protocol):
         Raises:
             KeyError: No row of that org has this id.
             ValueError: An argument is not well formed, the new name is
-                taken, ``scopes`` and ``scope_edit`` are both given,
+                taken, ``secret`` and ``secret_edit`` are both given, a
+                ``secret_edit`` meets a held secret that is not fields (with
+                ``field`` ``secretFields``), ``scopes`` and ``scope_edit`` are both given,
                 ``origin`` and ``key_guard`` are both given (with ``field``
                 ``origin``), or the edit would hold more than its limit (with
                 ``field`` ``scopes``), or ``key_guard`` refuses the update

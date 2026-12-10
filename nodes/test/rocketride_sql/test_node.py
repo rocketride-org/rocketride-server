@@ -310,14 +310,17 @@ def test_nothing_in_the_node_reads_a_dsn_or_the_environment():
 
 
 @pytest.mark.parametrize(
-    'scope, name', [('@org', '@org'), ('@team', '@team'), ('@Development', '@Development'), ('', 'unscoped')]
+    'scope, word',
+    [('@org', '@org'), ('@team', '@team'), ('@Development', '@Development'), ('', '@org')],
 )
-def test_the_session_is_the_door_scoped_by_the_configuration(door, scope, name):
-    """The configured word goes to self.database.scope(); one session per instance, made on first use."""
+def test_the_session_is_the_door_scoped_by_the_configuration(door, scope, word):
+    """The configured word goes to self.database.scope(), an empty one as @org (never the caller's own database);
+    one session per instance, made on first use.
+    """
     inst = _node(door, scope=scope)
     session = inst._sqlSession()
-    assert isinstance(session, DoorSqlSession) and session.database == name
-    assert inst._sqlSession() is session and door.words == [scope]
+    assert isinstance(session, DoorSqlSession) and session.database == word
+    assert inst._sqlSession() is session and door.words == [word]
 
 
 def test_the_pipe_ending_closes_the_door_it_scoped(door):

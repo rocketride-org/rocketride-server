@@ -132,20 +132,5 @@
 		"label": "Exa",
 		"description": "The Exa API, with an API key.",
 		"properties": ["search_exa.apikey"]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"model": "exa-search",
-				"modelTotalTokens": 16384,
-				"type": "auto",
-				"numResults": 5,
-				"includeHighlights": true,
-				"highlightChars": 600
-			}
-		},
-		"dropped": ["apikey"]
 	}
 }

@@ -28,7 +28,7 @@ import { TransportWebSocket } from './core/TransportWebSocket.js';
 import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
-import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinitionsResponse, ServiceDefinition, ValidationResult, ConvertResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
+import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinitionsResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
@@ -1784,8 +1784,8 @@ export class RocketRideClient extends DAPClient {
 	 * `pipeline`, as on {@link use}): the server loads it from the app's
 	 * version exactly as a run does, and checks its connections, and records
 	 * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
-	 * A by-reference validate answers its diagnostics only (no `pipeline`,
-	 * `component` or `converted`): the pipe is the publisher's, not the caller's;
+	 * A by-reference validate answers its diagnostics only (no `pipeline` or
+	 * `component`): the pipe is the publisher's, not the caller's;
 	 * its text is the app's own file (`pipe`), read from the app's source.
 	 *
 	 * @param options.pipeline - Pipeline configuration to validate (XOR with app)
@@ -1830,50 +1830,6 @@ export class RocketRideClient extends DAPClient {
 		} catch (err) {
 			const message = `Pipeline validation failed: ${err instanceof Error ? err.message : err}`;
 			// Keep the server's code with the message
-			if (err instanceof CommandException) throw new CommandException({ ...err.dapResult, message });
-			throw new Error(message);
-		}
-	}
-
-	/**
-	 * Rewrite a pipeline from the old node-config format to the current one.
-	 *
-	 * A `.pipe` saved against the old `profile`-based node configuration is
-	 * converted by the server from each node's migration data. The server also
-	 * converts on its own at validate, start and publish, so this call is for
-	 * writing the converted text back to a file. Nothing is stored server-side.
-	 *
-	 * @param options.pipeline - Pipeline configuration, flat or in the `.pipe` file envelope
-	 * @param options.nameHint - The name a nameless pipeline takes when the
-	 *        conversion fills it in: pass the file's name without its extension.
-	 *        Without one the server uses the `project_id`, never a GUID.
-	 * @returns The pipeline to use (the input when `touched` is false), what
-	 *          changed per component, and the components that could not be
-	 *          converted (they keep their original config)
-	 * @throws CommandException if the server refuses the command (`code` says why, when it sends one)
-	 *
-	 * @example
-	 * ```typescript
-	 * const result = await client.convert({ pipeline, nameHint: 'docBrain' });
-	 * if (result.touched && result.errors.length === 0) {
-	 *   await save(result.pipeline);
-	 * }
-	 * ```
-	 *
-	 * `warnings` and `errors` are ALWAYS arrays.
-	 */
-	async convert(options: { pipeline: PipelineConfig | Record<string, unknown>; nameHint?: string }): Promise<ConvertResult> {
-		try {
-			const result = await this.call<ConvertResult>('rrext_convert', { pipeline: options.pipeline, ...(options.nameHint !== undefined ? { nameHint: options.nameHint } : {}) });
-			return {
-				pipeline: result?.pipeline ?? (options.pipeline as Record<string, unknown>),
-				warnings: result?.warnings ?? [],
-				errors: result?.errors ?? [],
-				touched: Boolean(result?.touched),
-			};
-		} catch (err) {
-			const message = `Pipeline conversion failed: ${err instanceof Error ? err.message : err}`;
-			// Keep the server's code with the message, as validate() does
 			if (err instanceof CommandException) throw new CommandException({ ...err.dapResult, message });
 			throw new Error(message);
 		}
@@ -2134,7 +2090,9 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.params - Per-call parameter values by public name
 	 * @param options.data - The payload (a string is sent as UTF-8)
 	 * @param options.objinfo - Object metadata for the payload
-	 * @param options.mimetype - The payload's MIME type (default `application/octet-stream`)
+	 * @param options.mimetype - The payload's MIME type. Omitted, a string payload is sent as
+	 *                 `text/plain` and binary as `application/octet-stream`, whether the payload
+	 *                 travels inline or through a pipe
 	 * @param options.onSSE - Callback for the request's SSE events
 	 * @param options.threads - Engine threads (spec calls only)
 	 * @param options.args - Engine arguments (spec calls only)
@@ -2185,7 +2143,15 @@ export class RocketRideClient extends DAPClient {
 		if (app !== undefined) {
 			refuseBesideApp({ appId });
 		}
-		const data = typeof options.data === 'string' ? new TextEncoder().encode(options.data) : options.data;
+		// Whether the payload is text is read HERE, beside the payload itself, because everything
+		// below may be reached through an await: a `filepath` call reads the file, and a caller that
+		// reuses its options object can replace `options.data` while that read is in flight. Reading
+		// it again later would send the payload captured on this line and label it from whatever
+		// replaced it -- bytes sent as `text/plain`. The Python client reads its own flag in the same
+		// place, and is safe twice over, since its payload is a parameter rather than a caller's object
+		const payload = options.data;
+		const sentText = typeof payload === 'string';
+		const data = typeof payload === 'string' ? new TextEncoder().encode(payload) : payload;
 
 		// Step 2: the request arguments
 		const arguments_: Record<string, unknown> = {};
@@ -2207,7 +2173,16 @@ export class RocketRideClient extends DAPClient {
 			}
 			arguments_.pipeline = JSON.parse(JSON.stringify(spec));
 		}
-		const optional: Record<string, unknown> = { source, params, objinfo, mimetype, threads, args, ttl, pipelineTraceLevel, appId };
+		// A string payload with no type is text on EVERY path. `send()` applies that rule in the
+		// branch that encodes a string, which covers the streaming path below; the inline path never
+		// reached it -- an undefined `mimetype` is dropped from the arguments and the server fills
+		// `application/octet-stream`, so the same call meant text or binary depending on whether the
+		// payload happened to fit inline. Binary keeps the server's default, because there nothing
+		// can be detected without reading the payload, and an explicit `mimetype` still wins.
+		// From the flag captured with the payload, never from `options.data` again (see above) and
+		// never from `data`, which is already encoded and so never a string
+		const sentType = mimetype ?? (sentText ? 'text/plain' : undefined);
+		const optional: Record<string, unknown> = { source, params, objinfo, mimetype: sentType, threads, args, ttl, pipelineTraceLevel, appId };
 		for (const [key, value] of Object.entries(optional)) {
 			if (value !== undefined) arguments_[key] = value;
 		}
@@ -2251,7 +2226,7 @@ export class RocketRideClient extends DAPClient {
 		// Step 4: stream on the control the server answered with: its id rides
 		// the token slot, so the data path lands on that control without a
 		// second resolution.
-		const result = await this.send(stamps.token, data, objinfo ?? {}, mimetype, onSSE, undefined, params);
+		const result = await this.send(stamps.token, data, objinfo ?? {}, sentType, onSSE, undefined, params);
 		return { ...(result ?? {}), ...stamps };
 	}
 
@@ -2498,6 +2473,12 @@ export class RocketRideClient extends DAPClient {
 		let buffer: Uint8Array;
 		if (typeof data === 'string') {
 			buffer = new TextEncoder().encode(data);
+			// The documented detection, finally done: a string with no mimetype opened the pipe
+			// as application/octet-stream -- the pipe's own default, for data nothing has looked
+			// at -- so a node that branches on text took the branch for bytes. A string IS text,
+			// and this method has just encoded it as UTF-8. Binary keeps octet-stream, because
+			// there nothing can be detected without reading the payload.
+			mimetype = mimetype ?? 'text/plain';
 		} else if (data instanceof Uint8Array) {
 			buffer = data;
 		} else {

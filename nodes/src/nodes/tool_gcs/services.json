@@ -77,41 +77,5 @@
 		"description": "Google Cloud Storage through its JSON API, read only: a service account's key, which the node signs in with for a read-only token, and the buckets the connection may read.",
 		"properties": ["google_storage.serviceAccountKey", "google_storage.customEndpoint", "google_storage.scopes"],
 		"scopes": [{ "field": "bucketName", "perCall": true }]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"maxDownloadBytes": 52428800
-			}
-		},
-		// The node signed in itself before (gcp.authType). The key file moves to
-		// the connection and is dropped from the node with no message (its value
-		// is the key); projectId stays
-		"dropped": ["authType", "serviceAccountKey"],
-		// Rod's ruling (2026-12-03): Application Default Credentials (the engine
-		// host's own identity) are not supported, and fail loudly. ADC was
-		// authType's default, never written ("absent"): a pipe saved before the
-		// conversion (an old shape, or one still holding a dropped key, such as a
-		// key file stored with no authType, which the old node ignored for ADC)
-		// that stores no authType is refused as one that stored adc; one with
-		// neither signal is refused at start for having no connection. This one
-		// rule also covers an old profile-shaped pipe (gcp) that stored no
-		// authType: it is an old shape, so it is refused once, as one on adc
-		"refuse": [
-			{
-				"key": "authType",
-				"in": ["adc"],
-				"absent": "adc",
-				"message": "this node used the engine host's own Google credentials (ADC), which a node no longer holds; create a Google Cloud Storage connection with a service account key and choose it (Settings > Agent Connections)"
-			}
-		],
-		"warn": [
-			{
-				"key": "authType",
-				"message": "this pipe signed in to Google Cloud with {value} (a service account key file in the node's settings), which tool_gcs no longer holds: create a Google Cloud Storage connection from that key file, list the buckets it may read, and choose it for this node (Settings > Agent Connections). An emulator or private endpoint is now the connection's Custom endpoint, not STORAGE_EMULATOR_HOST or API_ENDPOINT_OVERRIDE"
-			}
-		]
 	}
 }
