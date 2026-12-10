@@ -385,6 +385,51 @@ def test_a_failed_send_reports_within_its_bound_while_the_server_holds_stderr_op
     assert message.rstrip().endswith('Missing required environment variable: ROCKETRIDE_URI')
 
 
+class _UnfinishedLine:
+    """A server's stderr holding one whole line, then the first part of a line that has not reached its newline."""
+
+    def __init__(self, pieces):
+        """``pieces`` come one per read; after them, nothing until :meth:`release` (or 5 s), then the end."""
+        import threading
+
+        self._pieces = list(pieces)
+        self._released = threading.Event()
+
+    def release(self):
+        """End the stream, as stopping the process does."""
+        self._released.set()
+
+    def readline(self, size=-1):
+        """The next piece, then a wait for the stream's end."""
+        if self._pieces:
+            return self._pieces.pop(0)
+        self._released.wait(5)
+        return ''
+
+
+def test_a_line_still_arriving_is_not_quoted_until_its_end_is_known():
+    """
+    A read that stops inside a token (a line longer than one read) leaves the token's head alone in the quote.
+
+    The 40-character token is masked whole; its first ten characters alone would not be. So the unfinished line is
+    held back while the stream is open, and the whole lines before it are still quoted.
+    """
+    stdio = _module('mcp_stdio_client')
+    token = 'Zq9X' * 10
+    long_line = 'loading ' * 36 + 'x ' + token + '\n'
+    first_read = long_line[: stdio.STDERR_LIMIT]
+    assert token[:10] in first_read and token not in first_read
+    stream = _UnfinishedLine(['server started\n', first_read])
+    try:
+        reader = stdio._StderrReader(stream, _node_process().thread)
+        quoted = reader.tail(0.3)
+    finally:
+        stream.release()
+
+    assert 'server started' in quoted
+    assert token[:10] not in quoted
+
+
 # ---------------------------------------------------------------------------
 # A real server that stops at start: the error and the stop are bounded however its stderr is held
 # ---------------------------------------------------------------------------
@@ -472,10 +517,11 @@ def test_a_server_that_stops_at_start_is_reported_and_stopped_within_the_bound(t
 
     The stop that follows does not wait on the stream.
     """
-    stdio = _module('mcp_stdio_client')
     message, to_error, to_stop, pid = _stopped_at_start(tmp_path, script)
     try:
-        assert to_error < stdio._STDERR_WAIT_S + 3.0, to_error
+        # The 2 s bound on the stderr wait, plus the start of a Python process; a literal, so a client from before
+        # the bound (which waits for the stream to end, 30 s here) is measured, not refused on a missing setting
+        assert to_error < 5.0, to_error
         # The stop's own waits are for the process: 2 s for it to exit, 2 s after terminate. Never for the stream
         assert to_stop < 5.0, to_stop
         assert message.startswith('MCP server exited ')

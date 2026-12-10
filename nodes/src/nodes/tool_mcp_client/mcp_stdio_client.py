@@ -171,22 +171,45 @@ class _StderrReader:
         self._ended = threading.Event()
         self._lines: List[str] = []
         self._kept = 0
+        # The line still arriving: kept apart until its newline (or the stream's end) says where it ends
+        self._partial = ''
         start_thread(self._read, name='mcp-stdio-stderr', daemon=True)
 
     def _read(self) -> None:
         """Read to the stream's end, keeping its last lines; then close it."""
         try:
-            while line := self._stream.readline(STDERR_LIMIT):
+            while piece := self._stream.readline(STDERR_LIMIT):
                 with self._lock:
-                    self._keep(line)
+                    self._take(piece)
         except Exception:
             pass
         finally:
+            with self._lock:
+                # The stream's end ends its last line, newline or not
+                if self._partial:
+                    self._keep(self._partial)
+                    self._partial = ''
             self._ended.set()
             try:
                 self._stream.close()
             except Exception:
                 pass
+
+    def _take(self, piece: str) -> None:
+        """
+        Take one read (a whole line, or up to :data:`STDERR_LIMIT` characters of a longer one).
+
+        A line is kept only once its newline arrives: an unfinished one can stop inside a token, whose head the
+        sanitizer would not recognise without the rest, so a quote taken meanwhile leaves it out. A line longer
+        than the window replaces every earlier one and keeps only its own end, which the quote then cuts at a line.
+        """
+        self._partial += piece
+        if self._partial.endswith('\n'):
+            self._keep(self._partial)
+            self._partial = ''
+        elif len(self._partial) > 4 * _STDERR_WINDOW:
+            self._lines, self._kept = [], 0
+            self._partial = self._partial[-2 * _STDERR_WINDOW :]
 
     def _keep(self, line: str) -> None:
         """Keep ``line``, and as few of the earlier lines as still fill the window."""
