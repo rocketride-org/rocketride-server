@@ -25,35 +25,38 @@
 // =============================================================================
 //
 // On mount the node is probed for Cypher (connect/session.ts). A Cypher node
-// gets the Cypher editor, a Run button and the rows, shown as a table, with
-// each node, relationship and path cell resolved (graph/results.ts), or on the
-// graph canvas (components/GraphView.tsx); a node without Cypher gets a notice
-// and nothing to run. read_query reports a
-// refusal or a Cypher error as a value (`valid: false`), shown as an error
-// banner; when the error names a position, the editor marks it and puts the
-// caret there. Only a transport failure throws. The editor's completion comes
-// from `get_schema`, asked once the probe finds Cypher; when it cannot be read,
-// completion offers clauses only. Saved and Styles open the
-// per-connection drawers kept in workspace prefs; opening a saved query over
-// text that has not been run asks first.
+// gets the Cypher editor, a Run button and the rows, shown in the result grid
+// with each node, relationship and path cell resolved (graph/results.ts), or
+// on the graph canvas (components/GraphView.tsx); a grid row opens in the
+// shared RowInspector. A node without Cypher gets a notice and nothing to run.
+// Runs go through the shared statement runner (graph/runConfig.ts): a second
+// Run replaces the one in flight (read_query cannot write), Stop waiting drops
+// a late answer, and an older answer never replaces a newer one. A refusal or Cypher error shows the
+// node's sentence; when it names a position, the editor marks it and puts the
+// caret there. The editor's completion comes from `get_schema`, asked once
+// the probe finds Cypher; when it cannot be read, completion offers clauses
+// only. Saved and Styles open the per-connection drawers kept in workspace
+// prefs; opening a saved query over text that has not been run asks first.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Banner, Button, ConfirmDialog, EmptyState, TabControl } from 'shell';
 import type { ViewMenu } from 'shell';
-import { announce } from 'shared/explorer';
-import { createLatestGate } from 'shared/utils/latestGate';
+import { RowInspector, announce, useStatementRunner } from 'shared/explorer';
 import { CypherEditor } from '../components/CypherEditor';
 import type { CypherMark } from '../components/CypherEditor';
 import { GraphView } from '../components/GraphView';
+import { ResultTable } from '../components/ResultTable';
 import { SavedQueriesPanel } from '../components/SavedQueriesPanel';
 import { StylesPanel } from '../components/StylesPanel';
 import { probeGraphEndpoint } from '../connect';
-import type { GraphEndpoint, GraphProbe, ReadQueryResult } from '../connect';
+import type { GraphEndpoint, GraphProbe } from '../connect';
 import type { ICompletionModel } from '../cypher/completion';
 import { failureMark, locateFailure } from '../graph/errorPosition';
-import { cellText, resolveResult, truncationText } from '../graph/results';
+import { resolveResult, truncationText } from '../graph/results';
+import { inspectRow } from '../graph/rowInspect';
+import { graphRunHooks } from '../graph/runConfig';
 import { parseSchema } from '../graph/schemaView';
 import type { SchemaView } from '../graph/schemaView';
 import { useGraphEnv } from '../graphEnv';
@@ -65,9 +68,8 @@ const styles = {
 	header: { fontSize: 13, color: 'var(--rr-text-secondary)' } as CSSProperties,
 	actions: { display: 'flex', alignItems: 'center', gap: 8 } as CSSProperties,
 	count: { fontSize: 12, color: 'var(--rr-text-secondary)' } as CSSProperties,
-	tableWrap: { flex: 1, minHeight: 0, overflow: 'auto', border: '1px solid var(--rr-border)', borderRadius: 4 } as CSSProperties,
-	table: { borderCollapse: 'collapse', fontFamily: 'var(--rr-font-mono)', fontSize: 12, width: '100%' } as CSSProperties,
-	cell: { padding: '4px 8px', borderBottom: '1px solid var(--rr-border)', textAlign: 'left', verticalAlign: 'top', whiteSpace: 'pre', color: 'var(--rr-text-primary)' } as CSSProperties,
+	results: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } as CSSProperties,
+	verbatim: { margin: '4px 0 0', whiteSpace: 'pre-wrap', fontFamily: 'var(--rr-font-mono)', fontSize: 12 } as CSSProperties,
 };
 
 /** The query a new frame starts with. */
@@ -118,17 +120,15 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	// The editor text now, so a failure is marked only in the text it was found in.
 	const queryRef = useRef(DEFAULT_QUERY);
 	const [mark, setMark] = useState<CypherMark | null>(null);
-	const [running, setRunning] = useState(false);
-	const [result, setResult] = useState<ReadQueryResult | null>(null);
-	const [runError, setRunError] = useState<string | null>(null);
 	const [drawer, setDrawer] = useState<'saved' | 'styles' | null>(null);
 	const [pendingLoad, setPendingLoad] = useState<string | null>(null);
 	const [tab, setTab] = useState<'table' | 'graph'>('table');
+	// The grid row open in the inspector.
+	const [inspected, setInspected] = useState<number | null>(null);
 	// The text last run or loaded: anything else in the editor is the user's draft.
 	const committed = useRef(DEFAULT_QUERY);
-	// Only the newest run writes its answer: an older one that lands last is dropped.
-	const gate = useRef(createLatestGate());
-	const resolved = useMemo(() => (result?.valid ? resolveResult(result) : null), [result]);
+	// The text of the last run sent, so a repeat of the query in flight (a held Ctrl/Cmd+Enter, a double click) is not sent again.
+	const sentRef = useRef<string | null>(null);
 
 	useEffect(() => {
 		if (!session) return undefined;
@@ -150,6 +150,33 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	}, [session, dialect]);
 	const completion = useMemo<ICompletionModel | null>(() => (dialect ? { schema, dialect } : null), [schema, dialect]);
 
+	const runner = useStatementRunner({
+		...graphRunHooks(session),
+		canRun: () => session !== null && dialect !== null,
+		// read_query cannot write, so a newer run may replace the one in flight.
+		supersede: true,
+		onStart: () => {
+			setMark(null);
+			setInspected(null);
+		},
+		onFailure: (notice, failed) => {
+			if (notice.kind !== 'invalid' || !dialect) return;
+			const at = locateFailure(failed.cypher, notice.verbatim, dialect);
+			const next = failureMark(at, failed.cypher, queryRef.current, notice.verbatim);
+			if (next) setMark(next);
+			announce(at ? `The query failed at line ${at.line}, column ${at.column}` : 'The query was refused');
+		},
+		onFinished: (end) => {
+			if (end.shown) announce(`${end.shown.rowCount ?? 0} rows`);
+		},
+	});
+	// A new session (a reconnect, an edited connection) drops the old one's call, so its answer is never shown.
+	const { dropRun } = runner;
+	useEffect(() => () => dropRun('The connection changed, so the answer to the last run was dropped. The query may still be running on the node.'), [session, dropRun]);
+	const shown = runner.selectedRun !== null ? runner.runs[runner.selectedRun] ?? null : null;
+	const resolved = useMemo(() => (shown?.reply ? resolveResult(shown.reply) : null), [shown]);
+	const row = useMemo(() => (resolved && inspected !== null ? inspectRow(resolved, inspected) : null), [resolved, inspected]);
+
 	const edit = (text: string): void => {
 		queryRef.current = text;
 		setQuery(text);
@@ -159,33 +186,16 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const run = (): void => {
 		// The ref, not the state: Ctrl/Cmd+Enter can come before the render of the last keystroke.
 		const sent = queryRef.current;
-		if (!session || probe?.kind !== 'cypher' || !sent.trim()) return;
-		const { dialect } = probe;
-		const ticket = gate.current.take();
+		if (!sent.trim() || (runner.running && sent === sentRef.current)) return;
+		sentRef.current = sent;
 		committed.current = sent;
-		setRunning(true);
-		setRunError(null);
-		setMark(null);
-		session.readQuery(sent)
-			.then((reply) => {
-				if (!gate.current.isLatest(ticket)) return;
-				setResult(reply);
-				if (reply.valid) {
-					announce(`${reply.rows.length} rows`);
-					return;
-				}
-				const error = reply.error ?? '';
-				const at = locateFailure(sent, error, dialect);
-				const next = failureMark(at, sent, queryRef.current, error);
-				if (next) setMark(next);
-				announce(at ? `The query failed at line ${at.line}, column ${at.column}` : 'The query was refused');
-			})
-			.catch((err: unknown) => {
-				if (gate.current.isLatest(ticket)) setRunError(err instanceof Error ? err.message : String(err));
-			})
-			.finally(() => {
-				if (gate.current.isLatest(ticket)) setRunning(false);
-			});
+		void runner.runTargets([{ text: sent }]);
+	};
+
+	/** Open a grid row in the inspector, closing the Saved or Styles drawer. */
+	const openRow = (index: number): void => {
+		setDrawer(null);
+		setInspected(index);
 	};
 
 	/** Put a query into the editor. */
@@ -211,6 +221,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	}
 
 	const cut = resolved ? truncationText(resolved.truncation) : null;
+	const failure = runner.failure?.notice ?? null;
 	const menu: ViewMenu | null = resolved && {
 		entries: [
 			{ id: 'table', label: 'Table', count: resolved.rows.length },
@@ -222,7 +233,14 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			<div style={styles.header}>{endpoint.nodeName} · {endpoint.pipelineName} · {probe.dialect}</div>
 			<CypherEditor value={query} onChange={edit} onRun={run} mark={mark} completion={completion} />
 			<div style={styles.actions}>
-				<Button variant="primary" onClick={run} disabled={running || !query.trim()}>{running ? 'Running…' : 'Run'}</Button>
+				<Button variant="primary" onClick={run} disabled={!query.trim() || (runner.running && query === sentRef.current)} title={runner.running ? 'Send the editor\'s query in place of the running one, whose answer will not be shown' : undefined}>
+					{!runner.running ? 'Run' : query === sentRef.current ? 'Running…' : 'Run edited query'}
+				</Button>
+				{runner.inFlight && (
+					<Button variant="ghost" title="Stop waiting for the answer. This does not cancel the query on the node." onClick={runner.stopWaiting}>
+						Stop waiting
+					</Button>
+				)}
 				<Button variant="ghost" pressed={drawer === 'saved'} ariaExpanded={drawer === 'saved'} title="Save the editor's query, or open one saved on this connection" onClick={() => setDrawer(drawer === 'saved' ? null : 'saved')}>
 					Saved
 				</Button>
@@ -231,25 +249,27 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 				</Button>
 				{resolved && <span style={styles.count}>{resolved.rows.length} rows · {resolved.entities.nodes.size} nodes · {resolved.entities.relationships.size} relationships</span>}
 			</div>
-			{runError && <Banner variant="error">{runError}</Banner>}
-			{result && !result.valid && <Banner variant="error">{result.error ?? 'The node refused the query.'}</Banner>}
-			{cut && <Banner variant="warning">{cut}</Banner>}
-			{menu && <TabControl menu={menu} activeId={tab} onSelect={(id) => setTab(id === 'graph' ? 'graph' : 'table')} />}
-			{resolved && tab === 'graph' && <GraphView entities={resolved.entities} endpointKey={endpoint.key} />}
-			{resolved && tab === 'table' && (
-				<div style={styles.tableWrap}>
-					<table style={styles.table}>
-						<thead>
-							<tr>{resolved.columns.map((col) => <th key={col} style={styles.cell}>{col}</th>)}</tr>
-						</thead>
-						<tbody>
-							{resolved.rows.map((row, i) => (
-								<tr key={i}>{resolved.columns.map((col) => <td key={col} style={styles.cell}>{cellText(row[col])}</td>)}</tr>
-							))}
-						</tbody>
-					</table>
-				</div>
+			{failure && (
+				<Banner variant="error">
+					{failure.headline}
+					{failure.verbatim !== failure.headline && <pre style={styles.verbatim}>{failure.verbatim}</pre>}
+				</Banner>
 			)}
+			{runner.abandonNotice && <Banner variant="warning">{runner.abandonNotice}</Banner>}
+			{cut && <Banner variant="warning">{cut}</Banner>}
+			{menu && (
+				<TabControl
+					menu={menu}
+					activeId={tab}
+					onSelect={(id) => {
+						setInspected(null);
+						setTab(id === 'graph' ? 'graph' : 'table');
+					}}
+				/>
+			)}
+			{resolved && tab === 'graph' && <GraphView entities={resolved.entities} endpointKey={endpoint.key} />}
+			{resolved && tab === 'table' && <div style={styles.results}><ResultTable result={resolved} onRowOpen={openRow} /></div>}
+			<RowInspector open={row !== null} title={row?.title ?? ''} fields={row?.fields ?? []} json={row?.json ?? ''} note={row?.note ?? ''} onClose={() => setInspected(null)} />
 			<SavedQueriesPanel endpoint={endpoint} open={drawer === 'saved'} onClose={() => setDrawer(null)} editorCypher={query} onOpen={openSaved} />
 			<StylesPanel session={session} open={drawer === 'styles'} onClose={() => setDrawer(null)} />
 			{pendingLoad !== null && (

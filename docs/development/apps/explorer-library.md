@@ -136,7 +136,8 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 
-Runs reach the store through a bus from `createRunEvents()`: the runner calls
+Runs reach the store through a bus from `createRunEvents()`: an app's runner
+(SQL's own, or the shared runner's `record` hook) calls
 `emitRun(endpointKey, entry)` and never knows whether history is on.
 
 ## Announcer
@@ -147,12 +148,100 @@ shell's `Banner`, which announces assertively.
 
 `StatementStrip({ runs, selected, onSelect, formatLabel })` draws one button per statement of a multi-statement run (`index`, `outcome`, optional `startLine`/`endLine`); SQL passes `formatRunLabel`.
 
+## Statement runner
+
+`runner/` runs an editor's statements against a node. The rules live in
+`runStatementBatch(targets, hooks, view, ticket)`, which imports no React:
+
+- statements are sent one at a time, in order, and the first failure ends
+  the batch: the rest are `skipped`, never rolled back;
+- every batch holds a ticket (`createRunTickets()`, on the latest gate in
+  `apps/shared/src/utils/latestGate.ts`, one per runner). Once a newer batch
+  takes a ticket, or Stop waiting, `dropRun` or an unmount makes the tickets stale,
+  nothing more is sent, and a late answer or late failure is dropped: never
+  shown, never recorded;
+- each finished statement reaches the `record` hook once.
+
+The app's hooks are `initRun(target, index)` (its run type extends
+`IStatementRunBase` with its text and result fields), `execute(run,
+ticket)` (throw for any failure, including one found in the answer),
+`settle(run, result, ms)`, `describeFailure(message, error)` (the banner's
+`headline` and `verbatim` text), and optional `record`, `onFailure` and
+`now`. `abandonRuns` marks the statement in flight `abandoned` (it may still
+be running on the node) and the unsent ones `skipped`.
+
+`useStatementRunner(config)` binds a batch to React state. Beside the hooks
+it takes `canRun`, `supersede`, `onStart`, `onFinished` and `onStopped`, and
+returns `runs`, `running`, `inFlight`, `selectedRun`/`setSelectedRun` (the
+statement whose result is shown), `failure`, `abandonNotice`,
+`runTargets(targets)`, `stopWaiting()` and `dropRun(notice)`. A run started
+while a batch runs is ignored, unless `supersede` is set: then the batch in
+progress is dropped (its statement in flight marked `abandoned`) and the
+new run starts. Set it only for statements that cannot write, since the
+replaced one may still finish on the node. Stop waiting is offered while a
+statement is in flight; it does not cancel the statement, and its answer is
+dropped. `dropRun(notice)` drops the batch the same way for a reason that is
+not the user's (Graph calls it when its session changes) and shows
+`notice` in place of the Stop waiting sentence. `attachRunnerLifetime`
+is the mount effect: it sets the mounted flag on every setup (StrictMode)
+and makes the tickets stale on unmount, and a closed document records
+nothing. Graph Explorer is the first caller; SQL Explorer keeps its own
+runner for now.
+
+## Errors
+
+`errors.ts` gives every failed tool call one kind and one sentence.
+`describeError(thrown)` returns `{ kind, sentence, message, code? }`: the
+message verbatim, the server's `code` copied from the thrown value (never
+parsed from its text), and the kind and sentence below. An app that finds a
+failure in an answer throws `ExplorerToolError({ kind, tool, message,
+code? })`, which keeps its kind. `isStaleError` tells a dropped-result
+marker.
+
+| Kind | When | Sentence |
+|---|---|---|
+| `raised` | The call threw: a database error, a refusal, a bad argument; any code not listed below | The server refused the call. |
+| `invalid` | The answer was `{valid: false}` with an `error`, or with neither an `error` nor an `answer` | The node refused the query. |
+| `store` | `{success: false, error}` (store and vector tools) | The store reported a failure. |
+| `error-envelope` | `{error, columns: [], rows: []}` (FalkorDB's legacy `query`) | The node answered with an error. |
+| `malformed` | The answer is not the shape the tool documents | The node sent an answer this tool cannot read. |
+| `timeout` | No answer came back: the request timed out, or the connection was lost or never made. The SDK rejects these with a bare `Error` (no subclass, no `code`) whose message is one of its transport messages (`Request timed out after`, `Connection lost`, `Server is not connected` ...); any other bare `Error` is `raised` | The server did not answer: the connection failed or the wait ran out. |
+| `upgrade` | The server or node does not offer the call | The server does not offer this call; it needs an upgrade. |
+| `unavailable` | No running task answers for the endpoint | The pipeline is not running, so the node cannot answer. |
+| `stale` | The answer belongs to a superseded request | A newer request replaced this one. |
+
+Codes: `TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_STOPPED`,
+`TASK_ENGINE_UNAVAILABLE` and `TASK_ENGINE_START_FAILED` are `unavailable`;
+`TASK_VERSION_MISMATCH` is `upgrade`; every other `TaskError` and
+`CommandException` code is `raised`. The engine's refusal of a tool the
+node does not have (`No handler found for tool "…"`, `data_conn.py`) has no
+code, so its message makes it `upgrade`. `TRANSACTION_NOT_COMMITTED` is
+`raised` with its own sentence, "Nothing was saved: the transaction was not
+committed."
+Any other thrown value without a code (an SDK exception, a `TypeError`, a
+string) is `raised`.
+
+`checkValidFlag(value, tool)` is the `valid` check of `get_data`,
+`get_query` and `read_query`: it returns the `invalid` (or, for a value
+that is not an object, `malformed`) error to throw, or null.
+`{valid: false, answer}` with no error is a prose answer and passes.
+
+## Row inspector
+
+`RowInspector({ open, title, fields, json, note, onClose })` shows one
+result row in full in a modal DetailPanel (a record is modal): one section
+per field, in order, so a repeated column name shows twice, each value with
+a Copy button, and a footer with Copy row as JSON and Close. The app passes
+the JSON and the note, since only it knows what its values lose in transit.
+Copy outcomes are announced. sql-ui keeps its own `CellInspector`.
+
 ## Send, sources, model and results
 
 `explorer/pipe/` holds what Playground (`apps/playground-ui`) uses to talk to
 an agent: `model.ts` (agent, source and chat-body shapes), `sources.ts` (what
 each source takes, from `interfaces()`), `send.ts` (`sendTyped`, `sendFile`,
-`runLimited`, `failureOf`) and `results.ts` (reading a close body into lanes).
+`runLimited`, and `failureOf`, which adds `describeError`'s kind and sentence
+to the message and code) and `results.ts` (reading a close body into lanes).
 The send helpers take `Pick<ExplorerClient, 'pipe'>`. These modules are not
 in the barrel: import them by deep path, `shared/explorer/pipe/<file>`.
 
@@ -163,4 +252,10 @@ which first typechecks them with `apps/shared/tsconfig.test.json` (the
 package's own `tsconfig.json` excludes test files).
 The shared test stub (`apps/shared/scripts/stub-shell.cjs`) serves the
 shell's identity `typedToolChannel`, its op client and server, and a
-`ConnectionManager` with no client, so the bridge and ops run in node.
+`ConnectionManager` with no client, so the bridge and ops run in node. It
+draws `DetailPanel`, `Section` and `LabelValue` in place, so
+`RowInspector.test.tsx` renders the drawer with `renderToStaticMarkup`.
+The runner is tested in `runner/batch.test.ts` with a fake session whose
+answers the test releases: the batch rules at `runStatementBatch`,
+`attachRunnerLifetime` by hand, and the hook's `supersede` and `dropRun`
+through a runner taken from one static render (its actions work on refs).

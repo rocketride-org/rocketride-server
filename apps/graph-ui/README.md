@@ -50,15 +50,33 @@ Opening a connection first asks the node for its `dialect`:
 
 - A Neo4j, FalkorDB or AGE node gets a Cypher editor. **Run** (or
   Ctrl/Cmd+Enter) sends the text to `read_query` on the client of the
-  document you are in, and the rows show under **Table**, with a count of
-  rows, nodes and relationships beside **Run**; **Graph** draws the same
-  result (see [The graph canvas](#the-graph-canvas)). A node cell shows its labels
-  and id (`(Person 1)`), a relationship its type and id (`[KNOWS 10]`), and a
+  document you are in, and the rows show in the results grid under
+  **Table**, with a count of rows, nodes and relationships beside **Run**;
+  **Graph** draws the same result (see [The graph canvas](#the-graph-canvas)).
+  The grid's gear menu chooses columns (export waits for the shell's CSV
+  formula guard), and the grid saves no layout between queries; column names
+  keep their case, and a name with a dot (`n.name`) is a column like any
+  other. Clicking a row opens it in full in a drawer: each value whole (a
+  node with its id, labels and properties), with **Copy** beside it and
+  **Copy row as JSON** at the bottom. In the grid, a node cell shows its
+  labels and id (`(Person 1)`), a relationship its type and id (`[KNOWS 10]`), and a
   path its nodes in the order walked, each arrow in the relationship's stored
   direction (`(Person 1)<-[KNOWS 10]-(Person 2)`), inside lists and maps too.
   A reference whose id the reply does not list shows as missing
   (`(missing node 7)`). The node count includes each relationship's two
   ends, even when the query returned only the relationship.
+- While a query runs, an edited query can be sent in its place with **Run
+  edited query** (or Ctrl/Cmd+Enter); the same text is not sent twice. When
+  the node answers it depends on the database, which may still be working
+  on the first. **Stop waiting** stops waiting for it. Neither
+  cancels the query on the node; an answer that comes later is dropped, so
+  an older answer never replaces a newer one. A reconnect or an edit to the
+  connection drops it the same way, and says the connection changed.
+- A reply without its `rows`, `nodes` and `relationships` lists is shown as
+  an answer this tool cannot read, never as zero rows.
+- A call that fails before the node answers (a stopped pipeline, a lost
+  connection) shows one sentence for the kind of failure, with the
+  server's message under it.
 - A refused or failed query shows the node's sentence as an error. When the
   sentence names a position (Neo4j, FalkorDB 4.x, and AGE syntax errors), the
   editor underlines the word there and puts the caret on it; an edit or a new
