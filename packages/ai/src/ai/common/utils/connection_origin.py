@@ -38,7 +38,7 @@ The rule, for the connection's URL and for every request URL alike:
   and one trailing dot removed (``api.example.com.`` is the same DNS name as ``api.example.com``). A subdomain is
   another host. A host
   with a ``%`` (an IPv6 zone, or a percent-encoded name) is refused; an IP literal is compared as an address.
-- **The same port**, 443 when none is written.
+- **The same port**, 443 when none is written. Port 0 is refused on either side: it names no server.
 - **Under the connection's path**, segment by segment: the connection ``https://api.example.com/v2`` takes
   ``/v2`` and ``/v2/users``, never ``/v20`` or ``/``. A path with a dot segment (``.``, ``..``), a percent-encoded
   ``/`` or ``\\``, or a backslash is refused on either side, so no path can climb out of the prefix after the check.
@@ -98,7 +98,16 @@ def _parts(url: object, what: str) -> SplitResult:
         raise ConnectionOriginError(f'{what} must not carry a user name or password; the connection holds them')
     if not parts.hostname:
         raise ConnectionOriginError(f'{what} names no host')
+    # Port 0 names no server (nothing listens on it), and a falsy port must never read as "no port written", where
+    # 443 applies: refused here on both sides, so https://host and https://host:0 can never be taken for each other
+    if parts.port == 0:
+        raise ConnectionOriginError(f'{what} names port 0, which no server listens on')
     return parts
+
+
+def _port(parts: SplitResult) -> int:
+    """The port written, or 443 when none is; compared with ``is None`` so no written port is taken for none."""
+    return _HTTPS_PORT if parts.port is None else parts.port
 
 
 def _host(parts: SplitResult, what: str) -> str:
@@ -183,7 +192,7 @@ class ConnectionOrigin:
         parts = _parts(url, what)
         if parts.query or parts.fragment:
             raise ConnectionOriginError(f'{what} must not carry a query or a fragment')
-        return cls(_host(parts, what), parts.port or _HTTPS_PORT, _segments(parts.path, what))
+        return cls(_host(parts, what), _port(parts), _segments(parts.path, what))
 
     @property
     def url(self) -> str:
@@ -217,7 +226,7 @@ class ConnectionOrigin:
         """
         parts = _parts(url, what)
         host = _host(parts, what)
-        port = parts.port or _HTTPS_PORT
+        port = _port(parts)
         if host != self.host or port != self.port:
             raise ConnectionOriginError(f"{what} is not on the connection's server ({self.url}); the key is not sent")
         segments = _segments(parts.path, what)

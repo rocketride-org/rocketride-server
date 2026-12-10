@@ -210,6 +210,18 @@ def test_an_origin_url_keeps_its_empty_segments():
         assert ConnectionOrigin.of(origin.url) == origin
 
 
+def test_port_0_is_never_taken_for_the_default_port():
+    # A falsy port once read as "no port written": https://host admitted https://host:0, and the other way round
+    origin = ConnectionOrigin.of('https://api.example.com')
+    for url in ('https://api.example.com:0/v2', 'https://api.example.com:00/v2'):
+        with pytest.raises(ConnectionOriginError, match='port 0'):
+            origin.require(url)
+        assert not origin.admits(url)
+    # Refused as a connection's URL too, so no origin on port 0 exists to admit https://api.example.com
+    with pytest.raises(ConnectionOriginError, match='port 0'):
+        ConnectionOrigin.of('https://api.example.com:0')
+
+
 def test_an_ip_literal_is_compared_as_an_address():
     origin = ConnectionOrigin.of('https://[2001:db8::1]/api')
     origin.require('https://[2001:0db8:0000::1]/api/x')
