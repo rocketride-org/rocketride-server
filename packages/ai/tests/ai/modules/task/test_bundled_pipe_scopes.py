@@ -23,8 +23,8 @@
 """The pipelines this repository ships read their credential scopes as a run reads them (spec §2 rule 6, §6).
 
 Every bundled pipeline (the examples, the nodes' ``example.pipe`` files, the
-apps' pipes, the server's test pipelines, the MCP package's pipeline, and the
-whole-pipeline examples in the docs) is read with the engine's own services,
+apps' pipes, the MCP package's pipeline, and the whole-pipeline examples in
+the docs) is read with the engine's own services,
 as a start reads it. Each carries its format marker, each component's config
 resolves against its node's current schema with no member it does not know,
 and each component whose service declares a
@@ -35,6 +35,7 @@ them ("a scope field must be a literal").
 """
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -54,19 +55,19 @@ except ImportError:  # the client falls back to plain JSON the same way
 #: The repository root: packages/ai/tests/ai/modules/task/ is six levels below it.
 REPO_ROOT = Path(__file__).resolve().parents[6]
 
-#: Where the shipped pipelines live, as globs from the root.
-PIPE_GLOBS = (
-    'examples/**/*.pipe',
-    'pipelines/*.pipe',
-    'nodes/src/nodes/**/*.pipe',
-    'nodes/test/**/*.pipe',
-    'apps/*/*.pipe',
-    'apps/*/src/**/*.pipe',
-    'docs/**/*.pipe',
-    'packages/n8n-nodes/examples/*.pipe',
-    'packages/server/test/pipelines/*.json',
-    'packages/client-mcp/src/rocketride_mcp/pipelines/*.json',
-)
+#: Every ``.pipe`` file in the repository is a pipeline, found wherever it sits, so one added anywhere is scanned
+#: with no list to extend. These directories hold nothing of the repository's own and are not walked, each for the
+#: reason given.
+SKIPPED_DIRS = {
+    '.git': "the repository's own store",
+    'node_modules': 'installed packages',
+    'dist': 'build output, copied from the sources the scan reads',
+    'build': 'build output',
+    '.rocketride': 'vendored copies a workspace installs',
+}
+
+#: Pipelines kept as JSON files rather than ``.pipe``, as globs from the root.
+JSON_PIPE_GLOBS = ('packages/client-mcp/src/rocketride_mcp/pipelines/*.json',)
 
 #: Where the docs show whole pipelines, in their ```json blocks.
 DOC_GLOBS = (
@@ -80,8 +81,15 @@ _JSON_BLOCK = re.compile(r'```json[c5]?\r?\n(.*?)```', re.DOTALL)
 
 
 def _bundled() -> List[str]:
-    """Every shipped pipeline file, as sorted repo-relative paths."""
-    found = {path.relative_to(REPO_ROOT).as_posix() for pattern in PIPE_GLOBS for path in REPO_ROOT.glob(pattern)}
+    """Every pipeline file in the repository (each ``.pipe``, and the JSON pipelines), as sorted repo-relative paths."""
+    found = set()
+    for folder, dirs, files in os.walk(REPO_ROOT):
+        # Pruned in place, so a skipped directory is never entered
+        dirs[:] = [name for name in dirs if name not in SKIPPED_DIRS]
+        for name in files:
+            if name.endswith('.pipe'):
+                found.add((Path(folder) / name).relative_to(REPO_ROOT).as_posix())
+    found |= {path.relative_to(REPO_ROOT).as_posix() for pattern in JSON_PIPE_GLOBS for path in REPO_ROOT.glob(pattern)}
     return sorted(found)
 
 
@@ -214,27 +222,67 @@ def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
     if marker_problem is not None:
         problems.append(f'{name}: {marker_problem}')
     for component in pipeline.get('components') or []:
-        if not isinstance(component, dict) or not isinstance(component.get('provider'), str):
-            continue
-        if component['provider'] == '...':
-            continue  # a skeleton's elided provider (the docs' field-layout examples), no node to check
-        schema = node_schema(component['provider'])
-        if schema is None:
-            problems.append(f'{name} {component.get("id")}: no node serves the provider {component["provider"]!r}')
-            continue
-        config = component.get('config') or {}
-        try:
-            resolveConfig(schema, IJson.toDict(config))
-        except (ConfigError, ValueError) as error:
-            # A ${ROCKETRIDE_*} value is checked when a run fills it, so the complaint about that one setting is
-            # set aside; every other complaint (another setting's value, an unknown or misplaced key) is a problem
-            filled = _filled_later(config)
-            for part in str(error).split('; '):
-                named = re.match(r'"([^"]+)"', part)
-                if named and named.group(1).split('[')[0] in filled and 'unknown config key' not in part:
-                    continue
-                problems.append(f'{name} {component.get("id")}: {part}')
+        problems.extend(_component_problems(name, component))
     return problems
+
+
+def _component_problems(name: str, component: Any) -> List[str]:
+    """
+    What the current format refuses in one component: a provider no node serves, or a config its schema refuses.
+
+    Args:
+        name: What the problems are named by (the file, or the doc and its block).
+        component: The component as it is written.
+
+    Returns:
+        One line per problem.
+    """
+    if not isinstance(component, dict) or not isinstance(component.get('provider'), str):
+        return []
+    if component['provider'] == '...':
+        return []  # a skeleton's elided provider (the docs' field-layout examples), no node to check
+    schema = node_schema(component['provider'])
+    if schema is None:
+        return [f'{name} {component.get("id")}: no node serves the provider {component["provider"]!r}']
+    config = component.get('config') or {}
+    problems = []
+    try:
+        resolveConfig(schema, IJson.toDict(config))
+    except (ConfigError, ValueError) as error:
+        # A ${ROCKETRIDE_*} value is checked when a run fills it, so the complaint about that one setting is
+        # set aside; every other complaint (another setting's value, an unknown or misplaced key) is a problem
+        filled = _filled_later(config)
+        for part in str(error).split('; '):
+            named = re.match(r'"([^"]+)"', part)
+            if named and named.group(1).split('[')[0] in filled and 'unknown config key' not in part:
+                continue
+            problems.append(f'{name} {component.get("id")}: {part}')
+    return problems
+
+
+def _doc_fragments() -> List[Tuple[str, Dict[str, Any]]]:
+    """
+    Every component a doc shows on its own, outside a whole pipeline, with a config: named ``file#n``.
+
+    A block with neither the format marker nor a components list is a fragment, and the whole-pipeline
+    checks above do not read it; a reader still copies the component's config into a pipeline, so the
+    config is held to its node's schema the same way. A block that does not parse (``...`` for the rest)
+    is not read, and neither is a component with no config, which shows where a node goes, not a setting.
+    """
+    found = []
+    for path in sorted({path for pattern in DOC_GLOBS for path in REPO_ROOT.glob(pattern)}):
+        text = path.read_text(encoding='utf-8')
+        for index, block in enumerate(_JSON_BLOCK.findall(text), 1):
+            if '"components"' in block or '"schema"' in block or '"provider"' not in block:
+                continue
+            try:
+                parsed = json5.loads(block) if json5 else json.loads(block)
+            except ValueError:
+                continue
+            for item in parsed if isinstance(parsed, list) else [parsed]:
+                if isinstance(item, dict) and isinstance(item.get('config'), dict):
+                    found.append((f'{path.relative_to(REPO_ROOT).as_posix()}#{index}', item))
+    return found
 
 
 def _filled_later(config: Any, prefix: str = '') -> set:
@@ -255,6 +303,16 @@ def test_every_shipped_pipeline_is_in_the_current_format():
     problems = []
     for name, pipeline in _shipped():
         problems.extend(_config_problems(name, pipeline))
+    assert problems == []
+
+
+def test_every_doc_component_shown_on_its_own_is_in_the_current_format():
+    """A component a doc shows outside a whole pipeline: its config resolves against its node's schema, as written."""
+    fragments = _doc_fragments()
+    assert fragments, 'no doc shows a component on its own: the fragment scan reads nothing'
+    problems = []
+    for name, component in fragments:
+        problems.extend(_component_problems(name, component))
     assert problems == []
 
 

@@ -45,7 +45,7 @@ import type { RocketRideClient } from 'rocketride';
 import type { SqlEndpoint } from './types';
 import type { SavedSqlConnection } from './savedConnections';
 import { getSavedConnection } from './savedConnections';
-import { withoutLogin } from './keyring';
+import { isOldProfileForm, withoutLogin } from './keyring';
 import { DIRECT_PROJECT_PREFIX, TOOLS_PROVIDER, TOOLS_SOURCE_ID, directAgentKey, directNodeId, directProjectId } from './directPipe';
 import type { DirectPair } from './directPipe';
 
@@ -256,9 +256,15 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 		}
 		const record = current?.mode === 'direct' ? current : conn;
 
-		// Step 2: a record naming no connection is refused before anything
-		// is chosen or started: every direct record logs in through one, and
-		// the editor asks for it (connectionNeed)
+		// Step 2: a record the server would refuse is refused here, before
+		// anything is chosen or started. One saved in the old profile form is
+		// not started (a server that does not convert it refuses it) and is
+		// left as it is: the editor cannot repair it either, so the person adds
+		// it again
+		if (isOldProfileForm(record.config)) {
+			throw new Error(`${record.name} was saved by an older version and can no longer be opened: delete it and add the connection again`);
+		}
+		// Every direct record logs in through a connection, and the editor asks for it (connectionNeed)
 		if (!record.connectionId) {
 			throw new Error(`${record.name} names no connection: choose one for it, then open it again`);
 		}

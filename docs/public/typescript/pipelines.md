@@ -195,10 +195,28 @@ For push-style progress instead of polling, add a monitor subscription; events
 arrive at your [`onEvent` callback](/clients/typescript/configuration#callbacks):
 
 ```typescript
-await client.addMonitor({ token }, ['apaevt_status_upload', 'apaevt_status_processing']);
+await client.addMonitor({ token }, ['summary', 'task']);
 // ... later:
-await client.removeMonitor({ token }, ['apaevt_status_upload', 'apaevt_status_processing']);
+await client.removeMonitor({ token }, ['summary', 'task']);
 ```
+
+The `types` are event **categories**, not event names, and are not case
+sensitive:
+
+| Type | Delivers |
+| --- | --- |
+| `summary` | `apaevt_status_update`: the periodic full task status |
+| `task` | `apaevt_task`: start, stop and state changes |
+| `flow` | `apaevt_flow`: the per-component trace; only for a run started with a `pipelineTraceLevel` other than `none` |
+| `output` | console output from the task |
+| `sse` | `apaevt_sse`: progress messages from nodes, such as an agent's steps |
+| `detail` | per-object processing events (`apaevt_status_*`) |
+
+A name the engine does not know, such as an `apaevt_...` event name, is ignored
+without an error, so nothing arrives. File upload progress
+(`apaevt_status_upload`) is raised by `sendFiles()` itself and reaches your callback
+without a subscription. The full list is in
+[WebSocket Events](/connect/websocket/observability).
 
 `addMonitor(key, types)` / `removeMonitor(key, types)` are reference-counted —
 adding the same key merges types, removing unsubscribes a type only when its count

@@ -774,3 +774,51 @@ def test_setup_installs_the_authenticator_and_the_close_signal(monkeypatch):
     config = server.use.call_args.args[1]
     config['on_closed']('0123abcd')
     assert calls == [('CHN', '1*0123abcd')]
+
+
+def _wait_until(condition, seconds=5.0):
+    """Poll ``condition`` until it holds or ``seconds`` pass; return whether it held."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return condition()
+
+
+def test_a_listener_that_binds_after_the_startup_wait_is_still_announced(monkeypatch):
+    """
+    On a loaded machine the listener can bind after the startup wait gave up: the channel is announced when it does.
+
+    Before, nothing announced it: the engine never dialled the data channel, and a run's input never arrived (a crash
+    test then waited for a task that could not end). The delay is injected: the wait's budget is 0.05 s and the
+    listener binds at 0.3 s.
+    """
+    calls = _capture_signals(monkeypatch)
+    monkeypatch.setattr(node, '_SHARED_SERVER_STARTUP_TIMEOUT_SECONDS', 0.05)
+    monkeypatch.setattr(node, 'debug', lambda *a, **kw: None)
+    server = SimpleNamespace(server=SimpleNamespace(started=False))
+    future = SimpleNamespace(done=lambda: False)
+
+    node._announce_channel(server, future)
+    assert calls == [], 'nothing is announced before the listener binds'
+
+    threading.Timer(0.3, lambda: setattr(server.server, 'started', True)).start()
+
+    assert _wait_until(lambda: calls == [('CHN', '1'), ('CHN', '2')]), calls
+
+
+def test_a_server_that_ends_before_listening_is_never_announced(monkeypatch):
+    """The watcher stops when serve() ends: a port nobody holds is never offered to the engine."""
+    calls = _capture_signals(monkeypatch)
+    server = SimpleNamespace(server=SimpleNamespace(started=False))
+    state = {'done': False}
+    future = SimpleNamespace(done=lambda: state['done'])
+
+    node._announce_channel(server, future)
+    state['done'] = True
+    time.sleep(0.2)
+    server.server.started = True
+    time.sleep(0.2)
+
+    assert calls == []
