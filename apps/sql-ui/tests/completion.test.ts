@@ -290,6 +290,7 @@ describe('suggestAt', () => {
 		assert.equal(inserted, '`a\\\\b`');
 		assert.deepEqual(ordered(suggestAt(model, 'SELECT x.', 'clickhouse', ` FROM ${inserted} x`)), ['v']);
 		assert.ok(suggestAt(model, 'SELECT ', 'clickhouse', ` FROM ${inserted}`).some((c) => c.label === 'v'));
+		assert.deepEqual(ordered(suggestAt(model, 'SELECT x.', 'mysql', ' FROM `a\\b` x')), ['v']);
 	});
 
 	it('leaves a plain name unquoted', () => {
