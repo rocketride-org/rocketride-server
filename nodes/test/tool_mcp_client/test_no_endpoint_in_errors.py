@@ -201,13 +201,43 @@ def test_a_failed_refresh_logs_no_endpoint_from_a_librarys_error(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def _client_on(stderr, *, alive=False, stdin=None):
+    """
+    A stdio client whose server wrote ``stderr`` (text, or bytes as written) to its stderr file: ``(client, path)``.
+
+    The server has exited unless ``alive``; ``stdin`` is its stdin (None when the case never sends).
+    """
+    import os
+    import tempfile
+
+    stdio = _module('mcp_stdio_client')
+    client = stdio.McpStdioClient(process=SimpleNamespace(), command='server', args=[])
+    fd, path = tempfile.mkstemp(prefix='rr-mcp-test-', suffix='.stderr')
+    with os.fdopen(fd, 'wb') as written:
+        written.write(stderr.encode('utf-8') if isinstance(stderr, str) else stderr)
+    client._stderr_path = path
+    client._proc = SimpleNamespace(stdin=stdin, stdout=io.StringIO(''), poll=(lambda: None) if alive else (lambda: 1))
+    return client, path
+
+
+def _removed(path):
+    """Remove a case's stderr file."""
+    import os
+
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def _exited_with(stderr):
     """The error a stdio client raises when its server exits with ``stderr`` before answering."""
-    stdio = _module('mcp_stdio_client')
-    client = stdio.McpStdioClient(process=_node_process(), command='server', args=[])
-    client._proc = SimpleNamespace(stdout=io.StringIO(''), stderr=io.StringIO(stderr))
-    with pytest.raises(RuntimeError) as raised:
-        client._recv_response(req_id=1)
+    client, path = _client_on(stderr)
+    try:
+        with pytest.raises(RuntimeError) as raised:
+            client._recv_response(req_id=1)
+    finally:
+        _removed(path)
     return str(raised.value)
 
 
@@ -292,16 +322,11 @@ def test_the_error_the_node_shows_keeps_the_end_of_stderr_beside_the_hint():
     assert shown.rstrip().endswith('Missing required environment variable: ROCKETRIDE_URI')
 
 
-def _node_process():
-    """The node's process API as far as the stdio client uses it on a failed send: ``thread`` starts a daemon thread."""
-    import threading
+def test_bytes_that_do_not_decode_are_quoted_replaced_and_the_rest_whole():
+    """Stderr is decoded only when an error quotes it, with replacement: a bad byte stops nothing and hides nothing."""
+    message = _exited_with(b'\xff\xfe not text\nValueError: Missing required environment variable: ROCKETRIDE_URI\n')
 
-    def thread(fn, *args, name=None, daemon=True, **kwargs):
-        started = threading.Thread(target=fn, args=args, kwargs=kwargs, name=name, daemon=daemon)
-        started.start()
-        return started
-
-    return SimpleNamespace(thread=thread)
+    assert message.rstrip().endswith('Missing required environment variable: ROCKETRIDE_URI')
 
 
 class _ClosedStdin:
@@ -316,115 +341,47 @@ class _ClosedStdin:
         raise BrokenPipeError(32, 'Broken pipe')
 
 
-def test_a_server_that_stops_before_the_first_request_is_told_where_the_variable_goes():
-    """A server that exits before initialize is written gets the same error: the setting named, stderr's end quoted."""
-    stdio = _module('mcp_stdio_client')
-    client = stdio.McpStdioClient(process=_node_process(), command='server', args=[])
-    stderr = 'ValueError: Missing required environment variable: ROCKETRIDE_URI\n'
-    client._proc = SimpleNamespace(stdin=_ClosedStdin(), stdout=io.StringIO(''), stderr=io.StringIO(stderr))
-    with pytest.raises(RuntimeError) as raised:
-        client._request('initialize', {})
-    message = str(raised.value)
-
-    assert message.startswith('MCP server exited before a message could be sent (id=')
-    assert "this node's Environment variables" in message and 'ROCKETRIDE_URI' in message
-    assert message.rstrip().endswith('Missing required environment variable: ROCKETRIDE_URI')
-    assert len(message) <= stdio.STDERR_LIMIT
-
-
-class _HeldStderr:
-    """A server's stderr that one line has reached and that stays open: any read past that line waits."""
-
-    def __init__(self, line):
-        """``line`` is there at once; after it, nothing arrives until :meth:`release` (or 5 s)."""
-        import threading
-
-        self._line = line
-        self._released = threading.Event()
-
-    def release(self):
-        """End the stream, as stopping the process does."""
-        self._released.set()
-
-    def readline(self, size=-1):
-        """The waiting line once, then a wait for the stream's end."""
-        if self._line:
-            line, self._line = self._line, ''
-            return line
-        self._released.wait(5)
-        return ''
-
-    def read(self, size=-1):
-        """A sized read waits for that many characters or the end: here, the end."""
-        self._released.wait(5)
-        line, self._line = self._line, ''
-        return line
-
-
-def test_a_failed_send_reports_within_its_bound_while_the_server_holds_stderr_open(monkeypatch):
-    """A server that closed stdin but holds stderr open: the error comes back within the bound, its last line quoted."""
+@pytest.mark.parametrize('alive', [False, True], ids=['it-exited', 'it-lives-on'])
+def test_a_server_that_stops_before_the_first_request_is_told_where_the_variable_goes(alive):
+    """
+    A server whose stdin is closed before initialize is written gets the same error, at once: the setting named and
+    stderr's end quoted, whether it exited or lives on holding its stderr.
+    """
     import time
 
     stdio = _module('mcp_stdio_client')
-    # raising=False: a client without the bound (the code before it) is measured as it is, not refused here
-    monkeypatch.setattr(stdio, '_STDERR_WAIT_S', 0.3, raising=False)
-    client = stdio.McpStdioClient(process=_node_process(), command='server', args=[])
-    stderr = _HeldStderr('ValueError: Missing required environment variable: ROCKETRIDE_URI\n')
-    client._proc = SimpleNamespace(stdin=_ClosedStdin(), stdout=io.StringIO(''), stderr=stderr)
+    client, path = _client_on(
+        'ValueError: Missing required environment variable: ROCKETRIDE_URI\n', alive=alive, stdin=_ClosedStdin()
+    )
     started = time.monotonic()
     try:
         with pytest.raises(RuntimeError) as raised:
             client._request('initialize', {})
         took = time.monotonic() - started
     finally:
-        stderr.release()
-
-    assert took < 2.0
+        _removed(path)
     message = str(raised.value)
-    assert "this node's Environment variables" in message
+
+    assert took < 1.0, took
+    assert message.startswith('MCP server exited before a message could be sent (id=')
+    assert "this node's Environment variables" in message and 'ROCKETRIDE_URI' in message
     assert message.rstrip().endswith('Missing required environment variable: ROCKETRIDE_URI')
+    assert len(message) <= stdio.STDERR_LIMIT
 
 
-class _UnfinishedLine:
-    """A server's stderr holding one whole line, then the first part of a line that has not reached its newline."""
-
-    def __init__(self, pieces):
-        """``pieces`` come one per read; after them, nothing until :meth:`release` (or 5 s), then the end."""
-        import threading
-
-        self._pieces = list(pieces)
-        self._released = threading.Event()
-
-    def release(self):
-        """End the stream, as stopping the process does."""
-        self._released.set()
-
-    def readline(self, size=-1):
-        """The next piece, then a wait for the stream's end."""
-        if self._pieces:
-            return self._pieces.pop(0)
-        self._released.wait(5)
-        return ''
-
-
-def test_a_line_still_arriving_is_not_quoted_until_its_end_is_known():
+def test_a_line_still_arriving_is_not_quoted_while_the_server_runs():
     """
-    A read that stops inside a token (a line longer than one read) leaves the token's head alone in the quote.
+    A running server's unfinished last line can stop inside a token: it is left out, the whole lines before it kept.
 
-    The 40-character token is masked whole; its first ten characters alone would not be. So the unfinished line is
-    held back while the stream is open, and the whole lines before it are still quoted.
+    The 40-character token is masked whole; its first ten characters alone would not be.
     """
-    stdio = _module('mcp_stdio_client')
     token = 'Zq9X' * 10
-    long_line = 'loading ' * 36 + 'x ' + token + '\n'
-    first_read = long_line[: stdio.STDERR_LIMIT]
-    assert token[:10] in first_read and token not in first_read
-    stream = _UnfinishedLine(['server started\n', first_read])
+    unfinished = 'loading ' * 36 + 'x ' + token[:10]
+    client, path = _client_on('server started\n' + unfinished, alive=True)
     try:
-        reader = stdio._StderrReader(stream, _node_process().thread)
-        quoted = reader.tail(0.3)
+        quoted = _module('mcp_stdio_client')._stderr_file_tail(path, alive=True)
     finally:
-        stream.release()
+        _removed(path)
 
     assert token[:10] not in quoted
     assert 'server started' in quoted
@@ -465,33 +422,46 @@ sys.stderr.write({_MISSING!r} + '\\n')
 sys.stderr.flush()
 """
 
+#: A server that writes bytes that do not decode, then why it stops, and exits
+_WRITES_UNDECODABLE_BYTES = f"""
+import sys
+open(sys.argv[1], 'w').write('')
+sys.stderr.buffer.write(b'\\xff\\xfe not text\\n')
+sys.stderr.buffer.flush()
+sys.stderr.write({_MISSING!r} + '\\n')
+sys.stderr.flush()
+"""
+
 
 def _stopped_at_start(tmp_path, script):
     """
-    Start a real stdio client on ``script``: ``(the error, seconds to it, seconds the stop took, the pid to end)``.
+    Start a real stdio client on ``script``: ``(error, seconds to it, seconds the stop took, pid to end, stderr file)``.
 
-    The pid file names a process the script leaves running (empty when it leaves none), for the caller to end.
+    The pid file names a process the script leaves running (empty when it leaves none), for the caller to end. The
+    stderr file is the client's, as it was before the stop (None for a client that keeps none).
     """
     import subprocess
     import sys
     import time
 
     stdio = _module('mcp_stdio_client')
-    process = _node_process()
-    process.popen = subprocess.Popen
     pid_file = tmp_path / 'pid'
     client = stdio.McpStdioClient(
-        process=process, command=sys.executable, args=['-c', script, str(pid_file)], timeout_s=30
+        process=SimpleNamespace(popen=subprocess.Popen),
+        command=sys.executable,
+        args=['-c', script, str(pid_file)],
+        timeout_s=30,
     )
     started = time.monotonic()
     with pytest.raises(RuntimeError) as raised:
         client.start()
     to_error = time.monotonic() - started
+    stderr_file = getattr(client, '_stderr_path', None)
     started = time.monotonic()
     client.stop()
     to_stop = time.monotonic() - started
     pid = pid_file.read_text().strip() if pid_file.exists() else ''
-    return str(raised.value), to_error, to_stop, int(pid) if pid else None
+    return str(raised.value), to_error, to_stop, int(pid) if pid else None, stderr_file
 
 
 def _end(pid):
@@ -508,25 +478,34 @@ def _end(pid):
 
 @pytest.mark.parametrize(
     'script',
-    [_EXITS_WHILE_A_DESCENDANT_HOLDS_STDERR, _HOLDS_STDERR_ITSELF, _EXITS],
-    ids=['a-descendant-holds-stderr', 'the-server-holds-stderr', 'an-ordinary-early-exit'],
+    [_EXITS_WHILE_A_DESCENDANT_HOLDS_STDERR, _HOLDS_STDERR_ITSELF, _EXITS, _WRITES_UNDECODABLE_BYTES],
+    ids=['a-descendant-holds-stderr', 'the-server-holds-stderr', 'an-ordinary-early-exit', 'undecodable-bytes'],
 )
 def test_a_server_that_stops_at_start_is_reported_and_stopped_within_the_bound(tmp_path, script):
     """
-    However the server's stderr is held, its error comes back within the bound, its last line quoted.
-
-    The stop that follows does not wait on the stream.
+    However the server's stderr is held, and whatever bytes it holds, its error comes back at once, its last line
+    quoted, and the stop that follows waits only for the process and leaves no reader behind.
     """
-    message, to_error, to_stop, pid = _stopped_at_start(tmp_path, script)
+    import os
+    import threading
+
+    message, to_error, to_stop, pid, stderr_file = _stopped_at_start(tmp_path, script)
     try:
-        # The 2 s bound on the stderr wait, plus the start of a Python process; a literal, so a client from before
-        # the bound (which waits for the stream to end, 30 s here) is measured, not refused on a missing setting
+        # A process start and the error, with nothing waited on; a literal, so a client from before (which waited
+        # for the stream to end, 30 s here) is measured, not refused on a setting it does not have
         assert to_error < 5.0, to_error
-        # The stop's own waits are for the process: 2 s for it to exit, 2 s after terminate. Never for the stream
+        # The stop's own waits are for the process: 2 s for it to exit, 2 s after terminate. Never for stderr
         assert to_stop < 5.0, to_stop
         assert message.startswith('MCP server exited ')
         assert "this node's Environment variables" in message
         assert message.rstrip().endswith(_MISSING)
+        # Nothing reads the server's stderr in the background, so nothing outlives the stop
+        assert not [
+            thread for thread in threading.enumerate() if thread.name == 'mcp-stdio-stderr' and thread.is_alive()
+        ]
+        # The stderr file goes with the stop, unless a process the server started still holds it on Windows
+        if script in (_EXITS, _WRITES_UNDECODABLE_BYTES):
+            assert stderr_file is None or not os.path.exists(stderr_file)
     finally:
         _end(pid)
 
