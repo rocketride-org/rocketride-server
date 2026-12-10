@@ -3947,9 +3947,12 @@ class FileLint:
             local = {
                 a.arg for a in [*params.posonlyargs, *params.args, *params.kwonlyargs, params.vararg, params.kwarg] if a
             }
+            # A comprehension's `for` target binds only inside the comprehension, never in the function around it
+            in_comprehension = comprehension_targets(scope)
             for sub in nodes:
                 if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id not in declared | outer:
-                    local.add(sub.id)
+                    if id(sub) not in in_comprehension:
+                        local.add(sub.id)
                 elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     local.add(sub.name)
             return nodes, declared, local

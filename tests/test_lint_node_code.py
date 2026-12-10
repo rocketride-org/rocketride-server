@@ -5460,3 +5460,27 @@ def test_a_chain_of_lambda_defaults_is_read_once_per_scope(tmp_path):
     found = _instance_shared(node)
     assert time.monotonic() - started < 5
     assert found == ['IInstance.py:4']
+
+
+def test_a_comprehension_target_of_a_module_names_spelling_is_not_the_methods_local(tmp_path):
+    # Failing first: a comprehension's for target was counted as a local of the method around it, so reusing the
+    # registry's name as that target hid the method's own append to the shared registry
+    node = write_node(
+        tmp_path,
+        {
+            'registry.py': """
+                BINDINGS = []
+            """,
+            'IInstance.py': """
+                from .registry import BINDINGS
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        names = [BINDINGS for BINDINGS in ('a',)]
+                        BINDINGS.append(self)
+                        return names
+            """,
+        },
+    )
+    assert _instance_shared(node) == ['IInstance.py:8']
