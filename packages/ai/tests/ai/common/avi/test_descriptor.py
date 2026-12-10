@@ -778,7 +778,16 @@ def test_forward_enriched_video_emits_enriched_triplet():
     assert m0 == 'video/mp4'
     assert b1 == movie
     payload = _sent(b0, 'video')
-    assert payload == {'origin': 'generated', 'size': len(movie), 'duration': 2.0, 'fps': 30, 'name': 'out.mp4'}
+    # The forwarder fills `source_mime` in from the mime it was handed, so no caller has
+    # to remember the key the engine used to supply
+    assert payload == {
+        'origin': 'generated',
+        'size': len(movie),
+        'source_mime': 'video/mp4',
+        'duration': 2.0,
+        'fps': 30,
+        'name': 'out.mp4',
+    }
 
 
 # ---------------------------------------------------------------------------

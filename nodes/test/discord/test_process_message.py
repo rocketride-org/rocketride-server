@@ -5464,6 +5464,8 @@ def test_an_attachment_describes_its_stream_on_begin(mime_type, writer):
     assert sent['metadata'] == {
         'origin': 'ingested',
         'size': len(data),
+        # the stream's own mime, which the engine used to fill in from the BEGIN mime
+        'source_mime': mime_type,
         'stream_index': 0,
     }
 

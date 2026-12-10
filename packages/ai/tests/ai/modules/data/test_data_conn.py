@@ -357,7 +357,7 @@ def test_begin_audio_calls_writeAudio_with_begin_action():
     assert (action, mime) == (AVI_ACTION.BEGIN, 'audio/wav')
     # One upload as one stream: number 0, the size the caller declared, and no identity -
     # the object's name and id are the receiver's to read off its current object
-    assert payload == {'origin': 'ingested', 'size': 9, 'stream_index': 0}
+    assert payload == {'origin': 'ingested', 'size': 9, 'source_mime': 'audio/wav', 'stream_index': 0}
 
 
 def test_begin_video_calls_writeVideo_with_begin_action():
@@ -370,7 +370,7 @@ def test_begin_video_calls_writeVideo_with_begin_action():
 
     action, mime, payload = _begin_payload(pipe_conn.pipe.writeVideo.call_args)
     assert (action, mime) == (AVI_ACTION.BEGIN, 'video/mp4')
-    assert payload == {'origin': 'ingested', 'size': 11, 'stream_index': 0}
+    assert payload == {'origin': 'ingested', 'size': 11, 'source_mime': 'video/mp4', 'stream_index': 0}
 
 
 def test_begin_image_calls_writeImage_with_begin_action():
@@ -383,7 +383,7 @@ def test_begin_image_calls_writeImage_with_begin_action():
 
     action, mime, payload = _begin_payload(pipe_conn.pipe.writeImage.call_args)
     assert (action, mime) == (AVI_ACTION.BEGIN, 'image/png')
-    assert payload == {'origin': 'ingested', 'size': 7, 'stream_index': 0}
+    assert payload == {'origin': 'ingested', 'size': 7, 'source_mime': 'image/png', 'stream_index': 0}
 
 
 def test_begin_omits_a_size_the_caller_never_declared():
@@ -399,7 +399,7 @@ def test_begin_omits_a_size_the_caller_never_declared():
     conn._begin(pipe_conn)
 
     _, _, payload = _begin_payload(pipe_conn.pipe.writeImage.call_args)
-    assert payload == {'origin': 'ingested', 'stream_index': 0}
+    assert payload == {'origin': 'ingested', 'source_mime': 'image/png', 'stream_index': 0}
 
 
 def test_begin_raw_writes_tag_object_and_stream():

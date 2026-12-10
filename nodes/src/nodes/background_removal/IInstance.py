@@ -28,7 +28,7 @@ import time
 from rocketlib import IInstanceBase, AVI_ACTION, debug
 from ai.common.image import Image, ImageProcessor
 from ai.common.image.dense_resize import resize_for_inference, restore_dense_output
-from ai.common.avi.descriptor import descriptor_from_payload, forward_enriched_image
+from ai.common.avi.descriptor import descriptor_from_payload, forward_enriched_image, next_stream_index
 from .IGlobal import IGlobal
 
 
@@ -98,7 +98,13 @@ class IInstance(IInstanceBase):
             # Fast zlib level: ~5-6x faster encode on big RGBA cutouts, slightly larger file.
             image_bytes = ImageProcessor.get_bytes(rgba, compress_level=1)
             debug(f'bg_removal: encode={(time.perf_counter() - t0) * 1000:.0f}ms out={len(image_bytes) / 1e6:.1f}MB')
-            forward_enriched_image(self.instance, self._source_descriptor, 'image/png', image_bytes)
+            forward_enriched_image(
+                self.instance,
+                self._source_descriptor,
+                'image/png',
+                image_bytes,
+                stream_index=next_stream_index(self, 'image'),
+            )
 
     def writeImage(self, action: int, mimeType: str, buffer: bytes):
         """Accumulate an inbound image stream and run background removal on END.

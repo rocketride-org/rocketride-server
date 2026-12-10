@@ -29,6 +29,7 @@ from ai.common.avi.descriptor import (
     image_begin_payload,
     current_object_path,
     inherited_or_derived_name,
+    next_stream_index,
 )
 from rocketlib import AVI_ACTION, Entry, IInstanceBase, error
 
@@ -133,6 +134,7 @@ class IInstance(IInstanceBase):
             source,
             width=getattr(meta, 'width', None),
             height=getattr(meta, 'height', None),
+            stream_index=next_stream_index(self, 'image'),
         )
 
     def _emit(self, data: bytes, record: dict) -> None:
@@ -149,6 +151,8 @@ class IInstance(IInstanceBase):
         payload = image_begin_payload(
             self._descriptor,
             size=len(data),
+            source_mime=self._mime,
+            stream_index=next_stream_index(self, 'image'),
             width=record.get('width'),
             height=record.get('height'),
             name=inherited_or_derived_name(
