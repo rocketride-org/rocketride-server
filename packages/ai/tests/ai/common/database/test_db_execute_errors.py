@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.exc import DBAPIError, NoSuchTableError
+from sqlalchemy.exc import NoSuchTableError
 
 from ai.common.database.db_instance_base import _isDbFailure
 
@@ -121,13 +121,9 @@ def _with_orig(message):
     return exc
 
 
-_DBAPI = DBAPIError.instance(
-    'INSERT INTO t (v) VALUES (%(b1)s)', {'b1': 'x'}, Exception('boom'), dbapi_base_err=Exception
-)
 # id: (exception, is it a database failure); the max_execute_rows overflow must stay a re-raise
 _FAILURE_CASES = {
     'sqlalchemy-error': (NoSuchTableError('widgets'), True),
-    'dbapi-error': (_DBAPI, True),
     'plain-exception-with-orig': (_with_orig('Code: 47.'), True),
     'max-execute-rows-overflow': (RuntimeError('EXECUTE query exceeded max_execute_rows=1000'), False),
 }

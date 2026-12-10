@@ -63,6 +63,7 @@ def test_refresh_schema_matches_get_schema_shape(instance):
 
     assert re.match(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+00:00$', refreshed.pop('refreshed_at'))
     assert refreshed == instance.get_schema({})
+    assert refreshed['tables']['widgets']['primary_key'] == ['id']
     assert refreshed['tables']['widgets']['foreign_keys'] == [
         {'columns': ['maker_id'], 'referred_table': 'makers', 'referred_columns': ['id']}
     ]
