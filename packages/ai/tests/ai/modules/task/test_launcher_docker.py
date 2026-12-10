@@ -1587,8 +1587,8 @@ def test_parse_size_and_percent_reject_junk():
         'PIP_WHEEL_DIR',
         'PIP_PATH',
         # The engine's crash-reporting overrides
-        'ROCKETRIDE_CRASHPAD_HANDLER',
-        'ROCKETRIDE_CRASHDB_DIR',
+        'RR_CRASHPAD_HANDLER',
+        'RR_CRASHDB_DIR',
         # datasets' folders, torch's debug and log output, the CUDA toolkit and its JIT cache
         'HF_DATASETS_DOWNLOADED_DATASETS_PATH',
         'HF_DATASETS_EXTRACTED_DATASETS_PATH',

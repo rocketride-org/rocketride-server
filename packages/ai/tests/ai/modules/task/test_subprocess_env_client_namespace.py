@@ -27,8 +27,8 @@
 A request's ``ROCKETRIDE_*`` values fill the ``${ROCKETRIDE_*}`` placeholders of the caller's own run, which the
 server resolves before the engine reads its config. None of them reaches the task's process environment: not from
 the server's own environment (where the account's set_env writes them on a self-hosted server), not by any
-operator opt-in, on any engine. The server's ``RR_*`` settings reach a task as they did, and so do the engine's two
-crash-reporting overrides, which the engine still reads under ``ROCKETRIDE_*`` names, by their exact names only.
+operator opt-in, on any engine. The server's ``RR_*`` settings reach a task as they did, the engine's crash-reporting
+overrides among them.
 """
 
 from __future__ import annotations
@@ -164,26 +164,22 @@ def test_the_servers_rr_settings_reach_a_task_as_before(hosted):
     }
 
 
-#: The engine's crash-reporting overrides, which the engine still reads under these names
-CRASH_NAMES = {'ROCKETRIDE_CRASHPAD_HANDLER': '/opt/rr/crashpad_handler', 'ROCKETRIDE_CRASHDB_DIR': '/var/rr/crashdb'}
+#: The engine's crash-reporting overrides, under the names the engine reads
+CRASH_NAMES = {'RR_CRASHPAD_HANDLER': '/opt/rr/crashpad_handler', 'RR_CRASHDB_DIR': '/var/rr/crashdb'}
 
 
 @pytest.mark.parametrize('hosted', [False, True])
-def test_the_engines_crash_reporting_overrides_reach_a_task_by_their_exact_names_only(hosted):
-    """A task's engine reads its crash handler's path and crash database folder itself: they pass, nothing beside."""
+def test_the_engines_crash_reporting_overrides_reach_a_task_under_their_rr_names_and_the_old_names_do_not(hosted):
+    """A task's engine reads its crash handler's path and crash database folder itself: RR_* names, by name."""
     environ = {
         'PATH': '/usr/bin',
         **CRASH_NAMES,
-        # Names that only begin like them, and a request's value, stay behind
-        'ROCKETRIDE_CRASHDB_DIR_OLD': '/var/rr/old',
-        'ROCKETRIDE_CRASH': 'x',
-        REQUEST_NAME: REQUEST_VALUE,
-        'RR_SUBPROCESS_ENV': 'ROCKETRIDE_CRASH*',
+        # The names they had: the clients' namespace, which no task gets
+        'ROCKETRIDE_CRASHPAD_HANDLER': '/opt/old/crashpad_handler',
+        'ROCKETRIDE_CRASHDB_DIR': '/var/old/crashdb',
     }
-    if hosted:
-        # A hosted engine refuses an opt-in prefix that spans a name it never passes; without it, the two still pass
-        environ.pop('RR_SUBPROCESS_ENV')
     env = filter_subprocess_env(environ, hosted_or_shared_host=hosted)
-    assert {name: env[name] for name in env if name.upper().startswith('ROCKETRIDE_')} == CRASH_NAMES
-    # They are the only names of the namespace the list holds
-    assert {name for name in engine.CONST_SUBPROCESS_ENV_NAMES if name.startswith('ROCKETRIDE_')} == set(CRASH_NAMES)
+    assert {name: env[name] for name in CRASH_NAMES} == CRASH_NAMES
+    assert not [name for name in env if name.upper().startswith('ROCKETRIDE_')]
+    # The list names no name of the clients' namespace
+    assert not [name for name in engine.CONST_SUBPROCESS_ENV_NAMES if name.startswith('ROCKETRIDE_')]

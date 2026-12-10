@@ -1202,7 +1202,7 @@ async def test_host_only_variables_stay_out():
         'PYTHONUSERBASE',
         'UV_TOOL_DIR',
         'PIP_TARGET',
-        'ROCKETRIDE_CRASHDB_DIR',
+        'RR_CRASHDB_DIR',
         'HF_DATASETS_EXTRACTED_DATASETS_PATH',
         'TORCH_COMPILE_DEBUG_DIR',
         'CUDA_PATH',

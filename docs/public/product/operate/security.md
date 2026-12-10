@@ -46,14 +46,13 @@ inherit the engine's full environment, only an allowlist:
   in with `RR_SUBPROCESS_ENV`
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
   `RR_PROC_PRIVATE`, `RR_DUMPABLE` and `RR_MOCK` (test servers only), and
-  the engine's crash-reporting overrides on Linux,
-  `ROCKETRIDE_CRASHPAD_HANDLER` and `ROCKETRIDE_CRASHDB_DIR`, which each
-  task's engine reads under those names. A bare
+  the engine's crash-reporting overrides on Linux, `RR_CRASHPAD_HANDLER` and
+  `RR_CRASHDB_DIR`. A bare
   provider variable (such as `OPENAI_API_KEY`) is not on the list: on a
   self-hosted engine it reaches a task only when the operator names it in
   `RR_SUBPROCESS_ENV`.
 
-No other `ROCKETRIDE_` variable reaches a task, on any engine, whatever
+No `ROCKETRIDE_` variable reaches a task, on any engine, whatever
 `RR_SUBPROCESS_ENV` names (a bare `*` included). `ROCKETRIDE_` is the clients'
 namespace: the address and key an SDK, the CLI or the extension reads, and
 values a client may write (a request's `env`, the account's environment). A
@@ -223,7 +222,9 @@ data-core provisioner's `ROCKETRIDE_DB_BROKER_URL` and
 `ROCKETRIDE_DB_BROKER_TOKEN` are now `RR_DB_BROKER_URL` and
 `RR_DB_BROKER_TOKEN`; the media toolkit's `MEDIA_TOOLKIT_FFMPEG` and
 `ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT` are now `RR_MEDIA_FFMPEG` and
-`RR_MEDIA_FFMPEG_TIMEOUT`). A standalone engine's API key is `RR_APIKEY`; `ROCKETRIDE_APIKEY`
+`RR_MEDIA_FFMPEG_TIMEOUT`; the engine's crash-reporting overrides
+`ROCKETRIDE_CRASHPAD_HANDLER` and `ROCKETRIDE_CRASHDB_DIR` are now
+`RR_CRASHPAD_HANDLER` and `RR_CRASHDB_DIR`). A standalone engine's API key is `RR_APIKEY`; `ROCKETRIDE_APIKEY`
 is what a client sends, and an engine that has it but not `RR_APIKEY` refuses
 to start.
 
