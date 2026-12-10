@@ -64,12 +64,16 @@ read them.
 The uid and the executable hash keep separate users and separate installs apart.
 Two instances of the *same* install running as the *same* user still share one
 database, which then holds the unreported dumps of both. Give each instance its
-own `ROCKETRIDE_CRASHDB_DIR` to keep them apart.
+own `RR_CRASHDB_DIR` to keep them apart.
 
 | Variable | Purpose |
 | --- | --- |
-| `ROCKETRIDE_CRASHPAD_HANDLER` | Override the handler path (relocated installs, containers). |
-| `ROCKETRIDE_CRASHDB_DIR` | Override the crash database directory. The same ownership and mode checks apply, so let the engine create it -- a directory you pre-create with the usual `0755` umask is rejected. `chmod 700` it if it must exist first. |
+| `RR_CRASHPAD_HANDLER` | Override the handler path (relocated installs, containers). |
+| `RR_CRASHDB_DIR` | Override the crash database directory. The same ownership and mode checks apply, so let the engine create it -- a directory you pre-create with the usual `0755` umask is rejected. `chmod 700` it if it must exist first. |
+
+They were `ROCKETRIDE_CRASHPAD_HANDLER` and `ROCKETRIDE_CRASHDB_DIR`. The engine reads only the new names, and a
+server whose environment still sets an old one refuses to start and names its replacement. Each task's engine
+gets both settings from the server by name.
 
 ## Kernel core dumps (Linux)
 
@@ -160,7 +164,7 @@ A dump left in the database is already a complete minidump: take it from there.
 
 ```bash
 # after the crash -- the glob avoids computing the exe hash yourself
-# (with ROCKETRIDE_CRASHDB_DIR set, look in "$ROCKETRIDE_CRASHDB_DIR"/pending/)
+# (with RR_CRASHDB_DIR set, look in "$RR_CRASHDB_DIR"/pending/)
 ls -l "${TMPDIR:-/tmp}"/rocketride-crashdb-$(id -u)-*/pending/*.dmp
 ```
 

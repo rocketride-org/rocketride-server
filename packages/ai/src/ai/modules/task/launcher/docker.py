@@ -196,8 +196,8 @@ HOST_ONLY_ENV_NAMES = frozenset(
         'PIP_WHEEL_DIR',
         'PIP_PATH',
         # The engine's crash-reporting overrides: in the image, the engine's own defaults apply
-        'ROCKETRIDE_CRASHPAD_HANDLER',
-        'ROCKETRIDE_CRASHDB_DIR',
+        'RR_CRASHPAD_HANDLER',
+        'RR_CRASHDB_DIR',
         # The ML libraries' caches and data: a host path there would win over the
         # image's home and over the models mount
         'HF_HOME',
