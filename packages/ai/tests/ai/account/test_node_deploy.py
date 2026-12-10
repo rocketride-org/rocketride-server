@@ -468,7 +468,7 @@ def _internal():
 # =============================================================================
 
 
-PIPELINE = {'components': [{'id': 'w', 'provider': 'webhook'}, {'id': 'e', 'provider': 'acme.echo'}]}
+PIPELINE = {'schema': 2, 'components': [{'id': 'w', 'provider': 'webhook'}, {'id': 'e', 'provider': 'acme.echo'}]}
 
 
 @pytest.fixture
@@ -527,7 +527,9 @@ async def test_with_the_rail_off_a_run_naming_a_published_node_is_refused(engine
     # The copy an earlier run unpacked is still in nodes/, so the name is refused, not left to the engine
     with pytest.raises(PermissionError, match='acme.echo is not served: this server runs without'):
         await engine.resolve(_caller('u1', []), PIPELINE)
-    assert await engine.resolve(_caller('u1', []), {'components': [{'id': 'w', 'provider': 'webhook'}]}) == {}
+    assert (
+        await engine.resolve(_caller('u1', []), {'schema': 2, 'components': [{'id': 'w', 'provider': 'webhook'}]}) == {}
+    )
     assert await engine.resolve(_caller('u1', [])) == {}
 
 
@@ -736,7 +738,7 @@ async def test_the_catalogue_leaves_out_a_node_no_rung_serves_the_caller(engine,
 
     assert list(await engine.resolve(_caller('u1', []))) == ['acme.echo']
     with pytest.raises(PermissionError, match='acme.ghost is not published to you'):
-        await engine.resolve(_caller('u1', []), {'components': [{'id': 'g', 'provider': 'acme.ghost'}]})
+        await engine.resolve(_caller('u1', []), {'schema': 2, 'components': [{'id': 'g', 'provider': 'acme.ghost'}]})
 
 
 @pytest.mark.asyncio
