@@ -40,6 +40,7 @@ hook                  door call
 ====================  ==================================================
 ``_run_query``        ``query(..., read_only=True)``: the gateway's safe
                       translation, in a READ ONLY transaction
+``_read_rows``        the same call, for the ``read_query`` tool
 ``_run_query_raw``    ``query(..., read_only=False)``: the EXECUTE path
 ``_validate_query``   ``explain``
 ``schema_for``        ``schema`` (``edges`` read as ``relationships``);
@@ -67,7 +68,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from rocketlib import DoorMemoryError, DoorQueryError, warning
 
 from ai.common.door_scope_words import door_scope_word, scope_problem
-from ai.common.graph import GraphGlobalBase, max_execute_rows
+from ai.common.graph import GraphGlobalBase, GraphNode, GraphPath, GraphRelationship, max_execute_rows
 
 #: The graph the provisioner creates in every RocketRide database.
 DEFAULT_GRAPH_NAME = 'rocketride'
@@ -175,6 +176,68 @@ def schema_of(result: Mapping) -> Dict[str, Any]:
         if isinstance(edge, Mapping) and edge.get('type')
     ]
     return {'nodes': nodes, 'relationships': relationships}
+
+
+_VERTEX_KEYS = frozenset({'id', 'label', 'properties'})
+_EDGE_KEYS = frozenset({'id', 'label', 'start_id', 'end_id', 'properties'})
+
+
+def _is_entity(value: Any, keys: frozenset) -> bool:
+    """Return True when ``value`` has the door's shape of a vertex or an edge (``keys``): AGE's integer id."""
+    return (
+        isinstance(value, Mapping)
+        and set(value) == keys
+        and isinstance(value['id'], int)
+        and not isinstance(value['id'], bool)
+        and isinstance(value['label'], str)
+        and isinstance(value['properties'], Mapping)
+    )
+
+
+def _is_vertex(value: Any) -> bool:
+    return _is_entity(value, _VERTEX_KEYS)
+
+
+def _is_edge(value: Any) -> bool:
+    return _is_entity(value, _EDGE_KEYS)
+
+
+def _door_graph_value(value: Any) -> Any:
+    """Read a door value's vertex, edge and path shapes back as the ``graph_result`` types.
+
+    The door decodes AGE's ``::vertex``, ``::edge`` and ``::path`` to plain
+    values (``ai.common.graph.age.decode``): a vertex is a map of exactly
+    ``id``, ``label`` and ``properties``, an edge one of exactly ``id``,
+    ``label``, ``start_id``, ``end_id`` and ``properties``, and a path the
+    list of them, vertex and edge in turn, in traversal order. Those shapes
+    are what is read back; a map the query builds with exactly those keys
+    reads as an entity too, since the door's reply does not tell them apart.
+
+    Args:
+        value: One cell of a door ``query`` reply, or a value inside one.
+
+    Returns:
+        Any: ``value`` with each entity shape as ``GraphNode``,
+        ``GraphRelationship`` or ``GraphPath``.
+    """
+    if _is_vertex(value):
+        return GraphNode(value['id'], [value['label']] if value['label'] else [], value['properties'])
+    if _is_edge(value):
+        return GraphRelationship(value['id'], value['label'], value['start_id'], value['end_id'], value['properties'])
+    if isinstance(value, (list, tuple)):
+        if (
+            len(value) >= 3
+            and len(value) % 2 == 1
+            and all(_is_vertex(v) for v in value[0::2])
+            and all(_is_edge(e) for e in value[1::2])
+        ):
+            # A path alternates vertex, edge, vertex, ... in traversal order
+            entities = [_door_graph_value(v) for v in value]
+            return GraphPath(entities[0::2], entities[1::2])
+        return [_door_graph_value(v) for v in value]
+    if isinstance(value, Mapping):
+        return {key: _door_graph_value(item) for key, item in value.items()}
+    return value
 
 
 class IGlobal(GraphGlobalBase):
@@ -383,6 +446,63 @@ class IGlobal(GraphGlobalBase):
         if limit is not None and result.get('more'):
             # The base reads a cut page as one row past the limit; this empty row is
             # that signal, and get_data slices it off with rows[:limit]
+            rows.append({})
+        return rows
+
+    def _read_rows(
+        self,
+        query: str,
+        params: Optional[Dict],
+        cap: int,
+        *,
+        session: Any,
+        settings: Mapping,
+        graph: bool = False,
+    ) -> List[Dict]:
+        """The ``read_query`` tool's read: the same door call as ``_run_query``, at most ``cap`` rows.
+
+        ``_run_query`` keeps its own door call (it reports a cut by the door's
+        ``more``), so only ``read_query`` reads through here, with ``cap`` one
+        row past its limit. The door serves at most ``max_rows`` rows, so
+        ``cap`` is asked for up to that; when the door cut the result below
+        ``cap``, one empty row past the rows is the cut's signal, as in
+        ``_run_query``, and ``read_query`` never returns it.
+
+        The door returns rows decoded to plain values: a vertex as ``{id,
+        label, properties}``, an edge as ``{id, label, start_id, end_id,
+        properties}``, a path as the list of those in traversal order. With
+        ``graph`` those shapes are read back as ``GraphNode``,
+        ``GraphRelationship`` and ``GraphPath`` (:func:`_door_graph_value`).
+
+        Args:
+            query: The Cypher statement, already through ``check_read_cypher``.
+            params: Values for its ``$name`` placeholders.
+            cap: The most rows to return.
+            session: The instance's graph door for the configured scope.
+            settings: The calling instance's ``self.settings``.
+            graph: Return graph entities as the ``graph_result`` types.
+
+        Returns:
+            List[Dict]: At most ``cap`` rows.
+
+        Raises:
+            DoorRefused: The door refused the call.
+            DoorQueryError: The translation or the database refused the statement.
+        """
+        # max_rows is at most 25,000 (the schema bounds it), the door's ceiling
+        ask = min(int(cap), max_rows(settings))
+        result = session.query(
+            query,
+            params or None,
+            graph=graph_name(settings),
+            read_only=True,
+            max_rows=ask,
+            timeout=query_timeout(settings),
+        )
+        rows = rows_of(result)[:ask]
+        if graph:
+            rows = [{key: _door_graph_value(value) for key, value in row.items()} for row in rows]
+        if result.get('more') and len(rows) < cap:
             rows.append({})
         return rows
 

@@ -940,3 +940,35 @@ class TestInstanceTools:
         schema = node.inst.get_schema({})
         assert 'Person' in schema['labels']
         assert {r['type'] for r in schema['relationships']} == {'KNOWS', 'WORKS_AT'}
+
+
+class TestReadQueryTool:
+    """The read_query tool end to end: refuses writes, keeps path direction, flags a cut."""
+
+    @pytest.mark.parametrize(
+        'query', ["CREATE (n:Person {name: 'mallory'}) RETURN n", "MERGE (n:Person {name: 'mallory'}) RETURN n"]
+    )
+    def test_a_write_is_refused_and_the_graph_is_unchanged(self, writer, query):
+        # Even with direct execution allowed, read_query only reads.
+        count = 'MATCH (p:Person) RETURN count(p) AS n'
+        before = _read(writer, count)[0]['n']
+        out = writer.inst.read_query({'query': query})
+        assert out['valid'] is False and out['rows'] == [] and out['nodes'] == []
+        assert _read(writer, count)[0]['n'] == before
+
+    def test_a_path_keeps_traversal_order_and_relationship_direction(self, node):
+        out = node.inst.read_query({'query': "MATCH p = (c:Person {name: 'carol'})<-[:KNOWS]-(b:Person) RETURN p"})
+        assert out['valid'] is True, out
+        path = out['rows'][0]['p']
+        assert path['kind'] == 'path'
+        names = {n['id']: n['properties']['name'] for n in out['nodes']}
+        assert [names[i] for i in path['nodes']] == ['carol', 'bob']
+        (rel,) = out['relationships']
+        assert (rel['start'], rel['end']) == (path['nodes'][1], path['nodes'][0])
+        assert all(isinstance(i, str) for i in [*names, rel['id'], rel['start'], rel['end']])
+
+    def test_a_cut_at_the_row_limit_is_flagged(self, node):
+        out = node.inst.read_query({'query': 'MATCH (p:Person) RETURN p', 'limit': 1})
+        assert out['valid'] is True, out
+        assert len(out['rows']) == 1 and len(out['nodes']) == 1
+        assert out['truncated'] is True and out['truncated_by'] == 'rows'

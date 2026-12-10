@@ -939,3 +939,63 @@ def test_the_scope_pattern_refuses_old_values_and_what_the_resolver_refuses(word
 def test_the_graph_is_a_per_call_parameter_defaulting_to_rocketride():
     graph = _services()['propertyDefinitions']['rocketridegraph.graph']
     assert graph['param'] is True and graph['default'] == 'rocketride'
+
+
+# ---------------------------------------------------------------------------
+# read_query: the door's read, its vertex/edge/path shapes read back as entities
+# ---------------------------------------------------------------------------
+
+
+def _vertex(vid, name):
+    return {'id': vid, 'label': 'Person', 'properties': {'name': name}}
+
+
+def test_read_query_reads_the_doors_path_shape_as_a_path_with_its_direction():
+    """The door decodes ::path to its vertex/edge list; read_query gives it back as a path, direction kept."""
+    big = 2**53 + 1
+    carol, bob = _vertex(big, 'carol'), _vertex(2, 'bob')
+    knows = {'id': 7, 'label': 'KNOWS', 'start_id': 2, 'end_id': big, 'properties': {}}
+    # m and s are maps, not entities (a key short, a string id); z is a zero-length path, one vertex;
+    # vs and es do not alternate vertex and edge, so they stay lists (collect(n), relationships(p))
+    row = {'p': [carol, knows, bob], 'm': {'id': 1, 'label': 'x'}, 's': {**bob, 'id': 'x'}, 'z': [bob]}
+    row |= {'vs': [bob, carol, bob], 'es': [knows] * 3}
+    door = _FakeGraphDoor(columns=tuple(row), rows=[row])
+    out = _instance(door).read_query({'query': "MATCH p = (:Person {name: 'carol'})<-[:KNOWS]-() RETURN p"})
+
+    (call,) = door.named('query')
+    assert call[2]['read_only'] is True
+    assert out['valid'] is True and out['truncated'] is False
+    assert out['rows'] == [
+        {
+            'p': {'kind': 'path', 'nodes': [str(big), '2'], 'relationships': ['7']},
+            'm': {'id': 1, 'label': 'x'},
+            's': {**bob, 'id': 'x'},
+            'z': [{'kind': 'node', 'id': '2'}],
+            'vs': [{'kind': 'node', 'id': i} for i in ('2', str(big), '2')],
+            'es': [{'kind': 'relationship', 'id': '7'}] * 3,
+        }
+    ]
+    assert out['relationships'] == [{'id': '7', 'type': 'KNOWS', 'start': '2', 'end': str(big), 'properties': {}}]
+    assert [n['properties']['name'] for n in out['nodes']] == ['carol', 'bob']
+
+
+@pytest.mark.parametrize(
+    'matched, limit, max_rows, kept, truncated',
+    [(11, 10, 1000, 10, True), (10, 10, 1000, 10, False), (30, 50, 20, 20, True), (20, 50, 20, 20, False)],
+)
+def test_read_query_flags_a_cut_within_the_doors_ceiling(matched, limit, max_rows, kept, truncated):
+    """One row past the limit is asked for, never past max_rows; the door's `more` flags a cut at max_rows."""
+    door = _FakeGraphDoor(rows=[{'n': _vertex(i, str(i))} for i in range(matched)])
+    out = _instance(door, max_rows=max_rows).read_query({'query': 'MATCH (n) RETURN n', 'limit': limit})
+
+    assert door.named('query')[0][2]['max_rows'] == min(limit + 1, max_rows)
+    assert out['valid'] is True and out['row_limit'] == min(limit, max_rows)
+    assert out['truncated'] is truncated and len(out['rows']) == kept and len(out['nodes']) == kept
+    assert {} not in out['rows']
+
+
+def test_read_query_refuses_a_write_before_the_door_is_called():
+    door = _FakeGraphDoor()
+    out = _instance(door, allow_execute=True).read_query({'query': "CREATE (n:Person {name: 'x'}) RETURN n"})
+    assert out['valid'] is False and 'reads only' in out['error'] and out['nodes'] == []
+    assert door.named('query') == []
