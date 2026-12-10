@@ -1368,3 +1368,76 @@ test('a removal made while the held list is read again after a save stays in the
 	assert.deepEqual(form.heldSecrets, []);
 	assert.ok(find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info'), 'no removal banner');
 });
+
+test('a removal made while the held list is read again is still sent when that read fails', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db6', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const held = heldOnCue(store.actions.held!);
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions: { ...store.actions, held: held.read }, onClose: () => undefined });
+	panel.render();
+	await settle();
+	let tree = panel.render();
+
+	// A save of the name alone, its read of what is held still out; the password removed meanwhile
+	held.hold();
+	propsOf(find(tree, (element) => element.type === InputField), 'name').onChange({ target: { value: 'db6-renamed' } });
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
+	await settle();
+	panel.render();
+	await settle();
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onHeldSecretsChange!([]);
+	panel.render();
+
+	// The read fails: failing first, the removal was dropped with it, so the next save sent nothing and the server kept it
+	held.fail();
+	await settle();
+	tree = panel.render();
+	assert.ok(find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info'), 'the removal banner went');
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
+	await settle();
+	assert.deepEqual(api.secretsOf(created.id), {});
+});
+
+test('a secret saved again after its removal shows as held while the held list is read again', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db7', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const held = heldOnCue(store.actions.held!);
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions: { ...store.actions, held: held.read }, onClose: () => undefined });
+	panel.render();
+	await settle();
+	let tree = panel.render();
+
+	// Removed and saved, every read of what is held after it still out
+	held.hold();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onHeldSecretsChange!([]);
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
+	await settle();
+	panel.render();
+	await settle();
+	tree = panel.render();
+	assert.deepEqual((propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).heldSecrets, []);
+
+	// Typed again and saved: failing first, the form went on showing none held until a read answered
+	let form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	form.onChange!({ host: 'h', password: 'pw-new-87654321' });
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h', password: 'pw-new-87654321' });
+	await settle();
+	panel.render();
+	await settle();
+	tree = panel.render();
+	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-new-87654321' });
+	form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	assert.deepEqual(form.heldSecrets, ['password']);
+});
