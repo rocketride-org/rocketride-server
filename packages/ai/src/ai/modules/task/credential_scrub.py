@@ -850,16 +850,22 @@ def _mask_json_text(text: str, forms: Sequence[str]) -> str:
     Every held form is a value's content without its quotes, so masking the text leaves it JSON almost always. The
     one way it does not: a form matching from the second character of an escape the value is not part of (a value
     starting ``n`` right after an escaped newline), leaving ``\\***``. Then the parsed value is walked and written
-    again, which cannot break it.
+    again, which cannot break it. Any other text that no longer parses once masked (a held value that is itself JSON,
+    masked whole) is answered as the masked text: no longer JSON, never the value.
     """
-    masked = _mask_with(text, forms)
-    if masked is text:
+    spans = held_spans(text, forms)
+    if not spans:
         return text
+    masked = replace_spans(text, spans, lambda _held: MASK)
     try:
         json.loads(masked)
         return masked
     except ValueError:
-        return json.dumps(_walk(json.loads(text), forms), separators=(',', ':'), ensure_ascii=False)
+        # Walked again only when every match starts inside an escape (an odd run of backslashes before it): then no
+        # match is a value of the data, and the parsed value holds whatever held value there is as a value
+        if all((start - len(text[:start].rstrip('\\'))) % 2 for start, _end in spans):
+            return json.dumps(_walk(json.loads(text), forms), separators=(',', ':'), ensure_ascii=False)
+        return masked
 
 
 def mask_answer(body: Any, control_keys: Iterable[str]) -> Any:

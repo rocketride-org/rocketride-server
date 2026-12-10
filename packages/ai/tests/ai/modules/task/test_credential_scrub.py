@@ -741,9 +741,24 @@ def test_a_json_text_answer_after_leading_whitespace_is_masked_as_json(control):
     """Failing first: JSON text after a leading space was masked as plain text, leaving an escape json cannot read."""
     credential_scrub.register_values(control, ['n12345678'])
     # JSON text holding the escape \n just before the held value's spelling, opened after a space
-    answer = {'x': ' {"x":"\\n12345678"}'}
+    answer = {'x': ' {"x":"\\n12345678"}', 'k': ' {"k":"n12345678"}'}
 
-    served = credential_scrub.mask_answer(answer, [control])['x']
+    served = credential_scrub.mask_answer(answer, [control])
 
     # Still JSON once masked: plain-text masking would leave the escape \*** behind, which json cannot read
-    assert isinstance(json.loads(served), dict)
+    assert isinstance(json.loads(served['x']), dict)
+    # And the held value itself, as a member's value, reads *** in it
+    assert json.loads(served['k'])['k'] == '***'
+
+
+def test_a_held_value_that_is_itself_json_is_never_written_back(control):
+    """
+    Failing first: a held value that is JSON text, masked whole, no longer parsed, and the fallback wrote the
+    parsed text back with nothing of it masked.
+    """
+    held = '{"v": "tok-0123456789abcdef"}'
+    credential_scrub.register_values(control, [held])
+
+    served = credential_scrub.mask_answer({'whole': held, 'nested': '{"cred": ' + held + '}'}, [control])
+
+    assert 'tok-0123456789abcdef' not in json.dumps(served)
