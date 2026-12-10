@@ -943,14 +943,25 @@ def test_read_query_reads_the_doors_path_shape_as_a_path_with_its_direction():
     big = 2**53 + 1
     carol, bob = _vertex(big, 'carol'), _vertex(2, 'bob')
     knows = {'id': 7, 'label': 'KNOWS', 'start_id': 2, 'end_id': big, 'properties': {}}
-    door = _FakeGraphDoor(columns=('p', 'm'), rows=[{'p': [carol, knows, bob], 'm': {'id': 1, 'label': 'x'}}])
+    # m and s are maps, not entities (a key short, a string id); z is a zero-length path, one vertex;
+    # vs and es do not alternate vertex and edge, so they stay lists (collect(n), relationships(p))
+    row = {'p': [carol, knows, bob], 'm': {'id': 1, 'label': 'x'}, 's': {**bob, 'id': 'x'}, 'z': [bob]}
+    row |= {'vs': [bob, carol, bob], 'es': [knows] * 3}
+    door = _FakeGraphDoor(columns=tuple(row), rows=[row])
     out = _instance(door).read_query({'query': "MATCH p = (:Person {name: 'carol'})<-[:KNOWS]-() RETURN p"})
 
     (call,) = door.named('query')
     assert call[2]['read_only'] is True
     assert out['valid'] is True and out['truncated'] is False
     assert out['rows'] == [
-        {'p': {'kind': 'path', 'nodes': [str(big), '2'], 'relationships': ['7']}, 'm': {'id': 1, 'label': 'x'}}
+        {
+            'p': {'kind': 'path', 'nodes': [str(big), '2'], 'relationships': ['7']},
+            'm': {'id': 1, 'label': 'x'},
+            's': {**bob, 'id': 'x'},
+            'z': [{'kind': 'node', 'id': '2'}],
+            'vs': [{'kind': 'node', 'id': i} for i in ('2', str(big), '2')],
+            'es': [{'kind': 'relationship', 'id': '7'}] * 3,
+        }
     ]
     assert out['relationships'] == [{'id': '7', 'type': 'KNOWS', 'start': '2', 'end': str(big), 'properties': {}}]
     assert [n['properties']['name'] for n in out['nodes']] == ['carol', 'bob']

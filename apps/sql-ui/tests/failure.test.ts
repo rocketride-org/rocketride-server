@@ -613,7 +613,7 @@ describe('applyRowLimit', () => {
 			// unmasked `#` on the same line as the statement's own LIMIT/FETCH
 			// clause makes the clause ambiguous: on MySQL, that text is a comment
 			// and the SELECT runs unbounded, so reporting `limit in statement`
-			// would claim a bound that does not exist. Both spellings now defer to the existing
+			// would claim a bound that does not exist. Both spellings defer to the
 			// `hashCommentPrecedesClause` guard and report `none` instead — the
 			// same ruling the locking-clause case already uses. Nothing is
 			// rewritten either way: the guard returns before the append path, so
