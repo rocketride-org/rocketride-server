@@ -233,9 +233,11 @@ Code panel, which refuses downloads, **Copy SVG** puts the SVG on the
 clipboard and PNG is off.
 
 The rows go out as CSV or JSON from the results grid's gear menu under
-**Table**, written by the shell grid. Its CSV guards spreadsheet formulas: a
-cell starting with `=`, `+`, `-`, `@`, a tab or a carriage return is written
-with a leading `'`, unless it is a plain number.
+**Table**, written by the shell grid. The CSV header carries the column names;
+the JSON keys are positional (`c0`, `c1`, … in column order), since the grid
+reads a dotted name such as `n.name` as a nested path. Its CSV guards
+spreadsheet formulas: a cell starting with `=`, `+`, `-`, `@`, a tab or a
+carriage return is written with a leading `'`, unless it is a plain number.
 
 ## Not here yet
 
