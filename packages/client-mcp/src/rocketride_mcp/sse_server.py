@@ -63,10 +63,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
 def _get_client() -> RocketRideClient:
     """Create a RocketRideClient from environment/settings."""
     settings = load_settings()
-    return RocketRideClient(
-        uri=settings.uri,
-        auth=settings.auth or '',
-    )
+    # Settings names the key apikey (load_settings has already refused an empty one)
+    return RocketRideClient(uri=settings.uri, auth=settings.apikey)
 
 
 async def _list_pipelines() -> str:

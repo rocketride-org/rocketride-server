@@ -78,15 +78,5 @@
 			}
 		}
 	},
-	"properties": ["type", "scraper.timeout", "scraper.maxResponseKB", "scraper.requestIntervalMs", "scraper.maxBodyChars", "scraper.maxToolChars", "scraper.userAgent", "scraper.urlAllowList"],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Default"
-			}
-		},
-		"dropped": []
-	}
+	"properties": ["type", "scraper.timeout", "scraper.maxResponseKB", "scraper.requestIntervalMs", "scraper.maxBodyChars", "scraper.maxToolChars", "scraper.userAgent", "scraper.urlAllowList"]
 }

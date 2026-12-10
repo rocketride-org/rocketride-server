@@ -32,6 +32,8 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const os = require('os');
+const { spawn: spawnProcess } = require('child_process');
 const AdmZip = require('adm-zip');
 const { stripComments } = require('jsonc-parser');
 const {
@@ -56,13 +58,32 @@ const {
 	cappedWorkers,
 	hasDistMode,
 	collectPytestReport,
+	when,
 	parallel,
 	bracket,
 	parseServerAddress,
 	isLinux,
+	isWindows,
 	loadPackageJson,
 } = require('../../scripts/lib');
 const { nodeLibrary, stageNodeLibrary, makeNodeModule } = require('./node-build');
+const {
+	WSL_ENV,
+	WSL_PROBE_SCRIPT,
+	parseFacts,
+	diagnoseLocalDocker,
+	diagnoseWsl,
+	missingImage,
+	diagnoseTestTarget,
+	withDotenv,
+	withoutDockerTarget,
+	diagnoseDesktopDaemon,
+	parseCluster,
+	k8sLabelValue,
+	diagnoseKubernetes,
+	unavailableReason,
+	formatDiagnosis,
+} = require('./container-checks');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
 
@@ -88,8 +109,16 @@ const REQUIREMENTS_DIR = path.join(DIST_DIR, 'node-requirements');
 // The index format the engine reads; bump it when that format changes
 const NODES_CONTRACT = 2;
 
+// The longest a probe of capture() may take: the bound the docker runtime puts on its short CLI calls
+const CAPTURE_TIMEOUT_MS = 60000;
+
 // The node the engine itself needs stays in the server; so do the C++ ones
 const SERVER_NODES = new Set(['core']);
+
+// A test node (a folder named test_*) is for this repository's suites, which load it from
+// nodes/src/nodes in a source tree; no packaged build carries it: not the archive, not the
+// index, not the server's nodes or their requirement files
+const isTestNode = (name) => name.startsWith('test_');
 
 // Build inputs or runtime files - none of it belongs in dist.
 const IGNORE = ['**/CMakeLists.txt', '**/src/**', '**/lib/**', '**/scripts/**', '**/target/**', '**/__pycache__/**'];
@@ -164,6 +193,14 @@ async function packageNodes(stats, { srcNodeDirs, distDir, libraryOf, copyFile, 
 
 		if (!(await isDirectory(src))) {
 			await copyFile(src, path.join(distDir, name), stats);
+			continue;
+		}
+
+		// Left out, and an older build's copy in the server goes (its requirement files go
+		// in dropStale, since it is not packaged)
+		if (isTestNode(name)) {
+			await removeDir(path.join(distDir, name));
+			await forget(src);
 			continue;
 		}
 
@@ -307,6 +344,22 @@ async function packageNode(name, srcDir) {
 	return { files, entry: { sha256, services, icons, requires: [...requires].sort() } };
 }
 
+// The environment of an engine started here, and of the docker and kubectl it runs: this
+// one, and each name of its .env this one lacks, which it loads without overriding.
+function engineEnvironment() {
+	const file = path.join(DIST_ROOT, 'server', '.env');
+	const values = fs.existsSync(file) ? require('dotenv').parse(fs.readFileSync(file)) : {};
+	return withDotenv(process.env, values, os.platform());
+}
+
+// A variable as the engine started here sees it
+function engineVariable(name) {
+	// process.env matches a name in any case on Windows, as the engine's environment does; a copy does not
+	return Object.hasOwn(process.env, name) ? process.env[name] : engineEnvironment()[name];
+}
+
+// The test server: the one --taskserver names, or an engine started here with the
+// test mocks, under the runtime nodes:test asks for
 function makeStartTestServerAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
@@ -330,14 +383,36 @@ function makeStartTestServerAction(options = {}) {
 			// Set RR_MOCK to enable mock modules for testing
 			const mocksPath = path.join(PACKAGE_DIR, 'test', 'mocks');
 
+			// Under --runtime=k8s this server labels its Jobs with an id of its own,
+			// so the teardown can remove the ones it leaves (see removeTaskJobs)
+			const k8s = options.runtime === 'k8s' ? await k8sTestServer(ctx.k8sTarget) : null;
+
 			const result = await startServer({
 				script: 'ai/eaas.py',
 				trace: options.trace,
 				logName: 'nodes',
 				verbose: ctx.options?.verbose,
+				// --runtime=docker: every task in a container (container:test); k8s: in a Job
+				args: options.runtime ? [`--runtime=${options.runtime}`] : [],
 				basePort: 40000, // Use 40000 range for node tests
 				env: {
 					RR_MOCK: mocksPath,
+					// Under --runtime=docker the mocks reach each task's container through a mount,
+					// next to whatever RR_DOCKER_MOUNTS already names, here or in the engine's .env
+					...(options.runtime === 'docker'
+						? {
+								RR_DOCKER_MOUNTS: [
+									...new Set([
+										...(engineVariable('RR_DOCKER_MOUNTS') || '')
+											.split(',')
+											.map((name) => name.trim())
+											.filter(Boolean),
+										'RR_MOCK',
+									]),
+								].join(','),
+							}
+						: {}),
+					...(k8s ? k8s.env : {}),
 				},
 				onOutput: (text) => {
 					if (taskComplete) return;
@@ -349,10 +424,11 @@ function makeStartTestServerAction(options = {}) {
 			});
 
 			ctx.port = result.port;
-			task.output = `Server ready on port ${ctx.port} (mocks enabled)`;
+			const runtime = options.runtime ? `, runtime ${options.runtime}` : '';
+			task.output = `Server ready on port ${ctx.port} (mocks enabled${runtime})`;
 			taskComplete = true;
 			// The store the server was given: the tests that check the disk read it there
-			return { port: result.port, server: result.server, serverUri: result.uri, storeUrl: result.storeUrl };
+			return { port: result.port, server: result.server, serverUri: result.uri, storeUrl: result.storeUrl, k8s };
 		},
 	};
 }
@@ -363,13 +439,126 @@ function makeStopTestServerAction() {
 			const bracket = ctx.brackets?.['node-test-server'];
 			if (bracket?.server) {
 				task.output = 'Stopping server...';
+				// Listed while the server lives: on POSIX a child's parent is lost with it
+				const helpers = bracket.k8s ? await kubectlChildren(bracket.server.pid) : [];
 				await stopServer({ server: bracket.server });
-				task.output = 'Server stopped';
+				const jobs = bracket.k8s ? await removeTaskJobs(bracket.k8s) : 0;
+				const ended = await endKubectl(helpers);
+				const left = [
+					...(jobs ? [`${jobs} task job(s) removed`] : []),
+					...(ended ? [`${ended} kubectl process(es) ended`] : []),
+				];
+				task.output = ['Server stopped', ...left].join(', ');
 			} else {
 				task.output = 'No server to stop';
 			}
 		},
 	};
+}
+
+// The kubectl processes a test server's k8s runtime keeps: its pod watch, and for each task
+// still running an attach and a port-forward. The server is stopped by closing its stdin,
+// which ends it at once (quick_exit): nothing it would do on exit happens, and a
+// port-forward does not end with its pod. Returns their pids.
+async function kubectlChildren(pid) {
+	const listed = isWindows()
+		? await capture('powershell.exe', [
+				'-NoProfile',
+				'-NonInteractive',
+				'-Command',
+				`Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid} AND Name='kubectl.exe'" | ` +
+					'ForEach-Object { $_.ProcessId }',
+			])
+		: await capture('pgrep', ['-P', String(pid), '-x', 'kubectl']);
+	return listed.stdout.split(/\s+/).filter((id) => /^\d+$/.test(id));
+}
+
+// Ends the ones that outlived their server. A pid is signalled only while it is still a
+// kubectl: one that ended by itself may be another process by now. Returns how many ended.
+async function endKubectl(pids) {
+	let ended = 0;
+	for (const pid of pids) {
+		// It goes into a shell command below: digits only, whoever the caller is
+		if (!/^\d+$/.test(String(pid))) continue;
+		const done = isWindows()
+			? await capture('taskkill', ['/F', '/PID', String(pid), '/FI', 'IMAGENAME eq kubectl.exe'])
+			: await capture('sh', ['-c', `[ "$(basename "$(ps -p ${pid} -o comm=)")" = kubectl ] && kill ${pid}`]);
+		if (done.code === 0 && (!isWindows() || /SUCCESS/.test(done.stdout))) ended += 1;
+	}
+	return ended;
+}
+
+// How long a kubectl call that asks the cluster may wait for an answer; kubectl's own
+// default is to wait without end
+const KUBECTL_REQUEST_TIMEOUT = '30s';
+
+// Where the k8s runtime runs tasks: the context named in RR_K8S_CONTEXT, here or in the
+// engine's .env, else kubectl's current one, and the namespace. `current` is what kubectl
+// answered, for the preflight. kubectl is asked with the environment the engine's kubectl
+// gets, a KUBECONFIG of its .env included: `kubectlEnv` is that one, for every later call.
+async function k8sTarget() {
+	const kubectlEnv = engineEnvironment();
+	const current = await capture('kubectl', ['config', 'current-context'], { env: kubectlEnv });
+	const context = engineVariable('RR_K8S_CONTEXT') || (current.code === 0 ? current.stdout.trim() : '');
+	const namespace = engineVariable('RR_K8S_NAMESPACE') || 'rocketride-tasks';
+	const scope = [...(context ? ['--context', context] : []), '-n', namespace];
+	return { current, context, namespace, scope, kubectlEnv };
+}
+
+// What a test server's k8s runtime is told, and what its teardown needs. Its Jobs carry an
+// id of this server's own, the mocks reach each task's pod in its start stream, and the
+// image is the local one, never pulled. The context is named even when it is the current
+// one, and the namespace even when it is the default: the tests stay where the preflight
+// looked, whatever becomes current meanwhile. Docker Desktop's cluster reaches this host
+// by a name of its own; no other local cluster is given one here. What the user set in
+// the environment stays, except the id: under an exported one this server's start and its
+// teardown would delete the Jobs of the engine that id belongs to. The mocks are added to
+// whatever RR_K8S_MOUNTS already names, here or in the engine's .env. `checked` is the
+// target the preflight judged: the server runs on that one, not on whatever is current by now.
+async function k8sTestServer(checked) {
+	const { context, namespace, scope, kubectlEnv } = checked || (await k8sTarget());
+	const env = {
+		RR_K8S_INSTANCE: `nodes-test-${crypto.randomUUID()}`,
+		RR_K8S_IMAGE_PULL_POLICY: 'Never',
+		RR_K8S_NAMESPACE: namespace,
+		...(context ? { RR_K8S_CONTEXT: context } : {}),
+		...(context === 'docker-desktop' ? { RR_K8S_HOST_ALIAS: 'host.docker.internal' } : {}),
+	};
+	const instance = env.RR_K8S_INSTANCE;
+	for (const name of Object.keys(env)) if (name !== 'RR_K8S_INSTANCE' && process.env[name]) delete env[name];
+	const mounts = (engineVariable('RR_K8S_MOUNTS') || '').split(',').map((name) => name.trim());
+	env.RR_K8S_MOUNTS = [...new Set([...mounts.filter(Boolean), 'RR_MOCK'])].join(',');
+	return { env, scope, instance, kubectlEnv };
+}
+
+// The Jobs a test server leaves behind, and their pods with them: it is stopped without a
+// cleanup, and no later test server sweeps for its instance. Returns how many were removed;
+// what could not be removed is said, with the command that removes it.
+async function removeTaskJobs({ instance, scope, kubectlEnv }) {
+	const selector = `rocketride.eas=${k8sLabelValue(instance)}`;
+	const deleted = await capture(
+		'kubectl',
+		[
+			...scope,
+			// An API server that stops answering must not hold the teardown
+			`--request-timeout=${KUBECTL_REQUEST_TIMEOUT}`,
+			'delete',
+			'jobs',
+			'-l',
+			selector,
+			'--ignore-not-found',
+			'--wait=false',
+		],
+		{ env: kubectlEnv }
+	);
+	if (deleted.code !== 0) {
+		const kubeconfig = kubectlEnv.KUBECONFIG ? ` (with KUBECONFIG=${kubectlEnv.KUBECONFIG})` : '';
+		console.warn(
+			`WARNING: task jobs left behind (${selector}): ${(deleted.stderr || deleted.stdout).trim()}; ` +
+				`remove them with: kubectl ${[...scope, 'delete', 'jobs', '-l', selector].join(' ')}${kubeconfig}`
+		);
+	}
+	return deleted.stdout.split(/\r?\n/).filter((line) => / deleted/.test(line)).length;
 }
 
 /**
@@ -403,6 +592,10 @@ function makeRunPytestAction(options = {}) {
 				testEnv.RR_TEST_LIVE_SERVER = '1';
 				// A test that checks what a run left on disk looks in the store this server uses
 				if (bracket.storeUrl) testEnv.RR_STORE_URL = bracket.storeUrl;
+				// A test that looks into the cluster looks where this server runs its tasks
+				if (bracket.k8s) Object.assign(testEnv, bracket.k8s.env);
+				// A test that needs the database doors is skipped where tasks run in containers or pods (conftest.py)
+				if (options.runtime) testEnv.RR_TEST_TASK_RUNTIME = options.runtime;
 			} else if (options.taskserver) {
 				// The hardware gate needs to know the tests would run on another machine.
 				testEnv.ROCKETRIDE_URI = parseServerAddress(options.taskserver).uri;
@@ -498,6 +691,15 @@ function makeRunPytestAction(options = {}) {
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
 
+			// The self-hosting page's list of nodes that take the outbound proxy
+			// and CA is the tree's: a node moved onto the helpers changes it, and
+			// scripts/outbound-nodes.py --write brings the page along. Static.
+			await runPytest({
+				engine: ENGINE,
+				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_outbound_nodes.py'),
+				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
+			});
+
 			// No name defined twice in one module or class body, private names
 			// included: ruff's F811 exempts every name starting with "_", and a
 			// merge once left a method doubled that way. Static.
@@ -574,6 +776,8 @@ function makePlaceNodesAction() {
 	};
 }
 
+// nodes:test and its variants: the builds it needs, then the tests against a test
+// server, or only the collect-only report the options ask for
 function makeTestAction(options = {}) {
 	if (options.warmup && !['plan', 'off'].includes(options.warmup)) {
 		throw new Error(`--warmup=${options.warmup}: expected 'plan' or 'off'`);
@@ -594,12 +798,23 @@ function makeTestAction(options = {}) {
 		return { description: 'Planning node test model downloads', steps };
 	}
 
+	const warmup = options.test_full && options.warmup !== 'off' && !options.taskserver;
+
+	// A local daemon and its image, before anything is built, installed or started
+	if (options.runtime === 'docker' && !options.taskserver) {
+		steps.unshift({ name: 'nodes:docker-preflight', action: makeDockerPreflightAction() });
+	}
+	// A local cluster, its namespace and the image, the same way
+	if (options.runtime === 'k8s' && !options.taskserver) {
+		steps.unshift({ name: 'nodes:k8s-preflight', action: makeK8sPreflightAction() });
+	}
+
 	// The collect-only modes above report the environment as it is; test runs complete it.
 	steps.push({ name: 'nodes:install-test-deps', action: makeInstallTestDepsAction() });
 
 	// Download the selected heavy tests' models before the server starts, so the
 	// downloads don't count against test timeouts. Pointless for a remote server.
-	if (options.test_full && options.warmup !== 'off' && !options.taskserver) {
+	if (warmup) {
 		steps.push({ name: 'nodes:warmup-models', action: makeRunPytestAction({ ...options, mode: 'warmup' }) });
 	}
 	steps.push(
@@ -616,6 +831,103 @@ function makeTestAction(options = {}) {
 	return { description: 'Testing nodes', steps };
 }
 
+// nodes:test --runtime=docker needs a daemon and the node image of this engine
+// version; without them every test would fail on its own. The test server's start loads the
+// project .env (makeStartTestServerAction): it is loaded here first, so the image checked is
+// the one the server is given. docker is asked with the environment the engine's docker gets, a
+// DOCKER_HOST of its .env included.
+function makeDockerPreflightAction() {
+	return {
+		run: async (ctx, task) => {
+			const name = 'nodes:test --runtime=docker';
+			require('dotenv').config({ path: path.join(PROJECT_ROOT, '.env') });
+			const env = engineEnvironment();
+			await checkLocalDocker(name, env);
+			const named = engineVariable('RR_DOCKER_IMAGE');
+			const image = named || (await imageNames()).node;
+			if ((await imageLabels(image, env)) === null)
+				throw new Error(formatDiagnosis(name, missingImage(os.platform(), image, named && 'RR_DOCKER_IMAGE')));
+			task.output = `${image} is on the daemon`;
+		},
+	};
+}
+
+// nodes:test --runtime=k8s needs kubectl, a cluster on this machine and the namespace tasks
+// run in; without them every test would fail on its own. A context that is not a local one,
+// or whose cluster kubectl reaches through a proxy (of the kubeconfig or of its environment)
+// or with a sign of a tunnel, is refused before the cluster is asked anything. A tunnel the
+// kubeconfig does not name (ssh -L, kubectl port-forward) to a remote API server looks local
+// and is not seen.
+// Docker Desktop's cluster takes its images from Desktop's own docker daemon, so there the node
+// image is checked on it, without a DOCKER_HOST or DOCKER_CONTEXT the project .env may give the
+// docker runtime, and a CLI whose own context reaches a daemon that does not say it is Docker
+// Desktop is refused (another machine's Docker Desktop is not told apart); any other cluster
+// has to be given the image.
+// The project .env is loaded here first too, as the docker preflight does.
+function makeK8sPreflightAction() {
+	return {
+		run: async (ctx, task) => {
+			const name = 'nodes:test --runtime=k8s';
+			require('dotenv').config({ path: path.join(PROJECT_ROOT, '.env') });
+			const { current, context, namespace, scope, kubectlEnv } = await k8sTarget();
+			let problem = diagnoseKubernetes({ context, current, namespace });
+			if (!problem) {
+				// The context's cluster, read from the kubeconfig: a local name is not enough.
+				// Only the cluster's entry: the users' entries hold their tokens.
+				const view = await capture(
+					'kubectl',
+					['config', 'view', '--minify', '--context', context, '-o', 'jsonpath={.clusters[0]}'],
+					{ env: kubectlEnv }
+				);
+				const judged = {
+					context,
+					current,
+					namespace,
+					...parseCluster(view.code === 0 ? view.stdout : ''),
+					env: kubectlEnv,
+					platform: os.platform(),
+				};
+				problem = diagnoseKubernetes(judged);
+				if (!problem) {
+					const found = await capture(
+						'kubectl',
+						[
+							...scope,
+							`--request-timeout=${KUBECTL_REQUEST_TIMEOUT}`,
+							'get',
+							'namespace',
+							namespace,
+							'-o',
+							'name',
+						],
+						{ env: kubectlEnv }
+					);
+					problem = diagnoseKubernetes({ ...judged, found });
+				}
+			}
+			if (problem) throw new Error(formatDiagnosis(name, problem));
+			// The test server runs its tasks on this context, the one judged here
+			ctx.k8sTarget = { context, namespace, scope, kubectlEnv };
+
+			const named = engineVariable('RR_K8S_IMAGE');
+			const image = named || (await imageNames()).node;
+			if (context !== 'docker-desktop') {
+				task.output = `${context}, namespace ${namespace}; ${image} must be loaded into the cluster`;
+				return;
+			}
+			const desktop = withoutDockerTarget(process.env);
+			await checkLocalDocker(name, desktop);
+			const elsewhere = diagnoseDesktopDaemon(
+				await capture('docker', ['info', '--format', '{{.OperatingSystem}}'], { env: desktop })
+			);
+			if (elsewhere) throw new Error(formatDiagnosis(name, elsewhere));
+			if ((await imageLabels(image, desktop)) === null)
+				throw new Error(formatDiagnosis(name, missingImage(os.platform(), image, named && 'RR_K8S_IMAGE')));
+			task.output = `${context}, namespace ${namespace}; ${image} is on the daemon`;
+		},
+	};
+}
+
 // No provenance attestation on these local images: it records the build time, so a fully
 // cached rebuild still gets a new digest and every image built FROM it misses its cache
 const LOCAL_BUILD_FLAGS = ['--provenance=false'];
@@ -623,11 +935,13 @@ const LOCAL_BUILD_FLAGS = ['--provenance=false'];
 // Builds engine-base from dist/server, then the node image FROM it.
 function makeBuildImageAction(options = {}) {
 	return {
+		// One writer of the node image's tags at a time
+		locks: ['node-image'],
 		run: async (ctx, task) => {
 			const reason = await containerUnavailable();
-			if (reason) return skipLoudly('nodes:build-container', task, reason);
+			if (reason) return skipLoudly('container:build', task, reason);
 
-			const { base, node } = await imageNames();
+			const { base, node, clean } = await imageNames();
 			const dockerDir = path.join(PROJECT_ROOT, 'docker');
 			// The per-Dockerfile .dockerignore files need BuildKit
 			const env = { ...process.env, DOCKER_BUILDKIT: '1' };
@@ -647,6 +961,8 @@ function makeBuildImageAction(options = {}) {
 				{ task, env, verbose: options.verbose }
 			);
 
+			// Tagged twice: container:sync overlays <version> from <version>-clean,
+			// and compares this engine with the one the label records
 			task.output = `Building ${node}...`;
 			await execCommand(
 				'docker',
@@ -657,8 +973,12 @@ function makeBuildImageAction(options = {}) {
 					path.join(dockerDir, 'Dockerfile.node'),
 					'--build-arg',
 					`ENGINE_BASE=${base}`,
+					'--label',
+					`rocketride.engine-sha256=${await engineSha256()}`,
 					'-t',
 					node,
+					'-t',
+					clean,
 					PROJECT_ROOT,
 				],
 				{ task, env, verbose: options.verbose }
@@ -671,13 +991,12 @@ function makeBuildImageAction(options = {}) {
 
 // Stage 0 of the container tests: the node image as a run gets it, checked by
 // docker/test-node-image.sh (the release workflow runs the same script before
-// signing). The runtime itself (a pipeline through the container) comes with
-// its Launcher.
+// signing). container:test then runs nodes:test through the docker runtime.
 function makeTestImageAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
 			const reason = await containerUnavailable();
-			if (reason) return skipLoudly('nodes:test-container', task, reason);
+			if (reason) return skipLoudly('container:test', task, reason);
 
 			const { node } = await imageNames();
 			task.output = `Checking ${node}...`;
@@ -687,6 +1006,425 @@ function makeTestImageAction(options = {}) {
 			});
 			task.output = `${node}: engine probe and offline installs passed`;
 		},
+	};
+}
+
+// One command to completion with stdout and stderr apart: for parsing, not for logs.
+// options.input is written to its stdin. A command that does not finish within options.timeout
+// (ms, CAPTURE_TIMEOUT_MS by default) is killed and gives code 1 with timedOut set.
+function capture(command, args, options = {}) {
+	const { input, timeout = CAPTURE_TIMEOUT_MS, ...spawnOptions } = options;
+	return new Promise((resolve) => {
+		let proc;
+		try {
+			proc = spawnProcess(command, args, { shell: false, windowsHide: true, ...spawnOptions });
+		} catch (err) {
+			resolve({ code: -1, stdout: '', stderr: String(err) });
+			return;
+		}
+		// The deadline settles the promise itself: a plugin that inherited the pipes keeps them open after the kill
+		const timer = setTimeout(() => {
+			proc.kill();
+			const said = `${command} ${args.join(' ')} did not answer within ${timeout / 1000} s`;
+			resolve({ code: 1, stdout, stderr: said, timedOut: true });
+		}, timeout);
+		// A command that failed to start closes stdin under the write; a caller's stdio can leave no stdin
+		if (proc.stdin) {
+			proc.stdin.on('error', () => {});
+			proc.stdin.end(input);
+		}
+		let stdout = '';
+		let stderr = '';
+		// Whole characters: a UTF-8 one can be split across two chunks
+		proc.stdout.setEncoding('utf8');
+		proc.stderr.setEncoding('utf8');
+		proc.stdout.on('data', (d) => {
+			stdout += d;
+		});
+		proc.stderr.on('data', (d) => {
+			stderr += d;
+		});
+		proc.on('error', (err) => {
+			clearTimeout(timer);
+			resolve({ code: -1, stdout, stderr: String(err) });
+		});
+		proc.on('close', (code) => {
+			clearTimeout(timer);
+			resolve({ code, stdout, stderr });
+		});
+	});
+}
+
+// The labels of a local image, or null when the daemon has no such image; env is the
+// environment docker runs in, this one by default
+async function imageLabels(image, env) {
+	const { code, stdout } = await capture(
+		'docker',
+		['image', 'inspect', '--format', '{{json .Config.Labels}}', image],
+		{ env }
+	);
+	if (code !== 0) return null;
+	try {
+		return JSON.parse(stdout.trim()) || {};
+	} catch {
+		return {};
+	}
+}
+
+// SHA-256 of dist/server/libengine.so: container:build records it, container:sync compares it
+function engineSha256() {
+	const crypto = require('crypto');
+	return new Promise((resolve, reject) => {
+		const hash = crypto.createHash('sha256');
+		fs.createReadStream(path.join(DIST_ROOT, 'server', 'libengine.so'))
+			.on('error', reject)
+			.on('data', (d) => hash.update(d))
+			.on('end', () => resolve(hash.digest('hex')));
+	});
+}
+
+// The WSL distribution named by --distro / RR_WSL_DISTRO, Ubuntu-22.04 by default
+function wslDistro(options) {
+	return options.distro || process.env.RR_WSL_DISTRO || 'Ubuntu-22.04';
+}
+
+// Everything the WSL side needs — WSL, the distribution on WSL 2, Ubuntu 22.04
+// when the image is built there (an engine built on a newer glibc does not start
+// in it), the checkout, a docker daemon — or an error naming the first missing
+// piece and how to add it. One wsl.exe call lists, one probes.
+async function checkWsl(taskName, distro, { needJammy = false, checkout = '' } = {}) {
+	const env = { ...process.env, ...WSL_ENV };
+	const list = await capture('wsl.exe', ['-l', '-v'], { env });
+	const probe = await capture('wsl.exe', ['-d', distro, '--exec', 'sh', '-s', '--', checkout], {
+		env,
+		input: WSL_PROBE_SCRIPT,
+	});
+	const problem = diagnoseWsl({
+		distro,
+		list,
+		facts: probe.code === 0 ? parseFacts(probe.stdout) : null,
+		probeError: probe.stderr || probe.stdout,
+		needJammy,
+		checkout,
+	});
+	if (problem) throw new Error(formatDiagnosis(taskName, problem));
+}
+
+// The local daemon, or an error saying how to get one; env is the environment docker runs
+// in, this one by default
+async function checkLocalDocker(taskName, env) {
+	const problem = diagnoseLocalDocker({
+		platform: os.platform(),
+		...(await capture('docker', ['info', '--format', '{{.OSType}}'], { env })),
+	});
+	if (problem) throw new Error(formatDiagnosis(taskName, problem));
+}
+
+// container:sync — this tree's Python over the clean image of the same version.
+// Seconds instead of a full build, from Windows, Linux or macOS; binaries untouched.
+function makeSyncImageAction(options = {}) {
+	return {
+		locks: ['node-image'],
+		run: async (ctx, task) => {
+			await checkLocalDocker('container:sync');
+
+			const { node, clean } = await imageNames();
+			let cleanLabels = await imageLabels(clean);
+			if (cleanLabels === null) {
+				const current = await imageLabels(node);
+				// What brings back <version> brings -clean too: a build tags both, a pulled image is tagged below
+				const { fix } = missingImage(os.platform(), node);
+				if (current === null) {
+					const problem = `neither ${clean} nor ${node} is on this daemon`;
+					throw new Error(formatDiagnosis('container:sync', { problem, fix }));
+				}
+				if (current['rocketride.overlay']) {
+					const problem = `${node} is an earlier overlay and ${clean} is gone`;
+					throw new Error(formatDiagnosis('container:sync', { problem, fix }));
+				}
+				// A pulled image, or one built before -clean existed: it is the clean one
+				await execCommand('docker', ['tag', node, clean], { task });
+				cleanLabels = current;
+			}
+
+			// Binaries come only from a full build; say so when this tree's differ
+			const expected = cleanLabels['rocketride.engine-sha256'];
+			const actual = isLinux() ? await engineSha256().catch(() => null) : null;
+			if (expected && actual && expected !== actual) {
+				console.warn(
+					`WARNING: container:sync — the engine binaries changed since ${clean} was built; ` +
+						'run container:build'
+				);
+			} else if (!isLinux()) {
+				console.warn(
+					`NOTE: container:sync copies Python only; the engine in ${clean} stays the one it was built with`
+				);
+			} else if (!expected || !actual) {
+				const missing = expected
+					? `${path.join(DIST_ROOT, 'server', 'libengine.so')} is missing`
+					: `${clean} has no rocketride.engine-sha256 label`;
+				console.warn(
+					`WARNING: container:sync — could not compare the engine binaries (${missing}); ` +
+						'run container:build if they changed'
+				);
+			}
+
+			const describe = await capture('git', ['describe', '--always', '--dirty'], { cwd: PROJECT_ROOT });
+			const overlay = describe.code === 0 ? describe.stdout.trim() : 'unknown';
+			// The per-Dockerfile .dockerignore needs BuildKit
+			const env = { ...process.env, DOCKER_BUILDKIT: '1' };
+			task.output = `Refreshing ${node} from ${clean}...`;
+			await execCommand(
+				'docker',
+				[
+					'build',
+					...LOCAL_BUILD_FLAGS,
+					'-f',
+					path.join(PROJECT_ROOT, 'docker', 'Dockerfile.node-overlay'),
+					'--build-arg',
+					`NODE_CLEAN=${clean}`,
+					'--label',
+					`rocketride.overlay=${overlay}`,
+					'-t',
+					node,
+					path.dirname(DIST_ROOT),
+				],
+				{ task, env, verbose: options.verbose }
+			);
+			task.output = `${node}: ${overlay} over ${clean}`;
+		},
+	};
+}
+
+// container:build-on-wsl — the full build in a WSL checkout, from Windows, where
+// dist/server is a Windows engine (D5). Touches neither tree: no pull, no checkout.
+function makeBuildOnWslAction(options = {}) {
+	return {
+		locks: ['node-image'],
+		run: async (ctx, task) => {
+			const checkout = options.checkout || process.env.RR_WSL_CHECKOUT;
+			if (!checkout) {
+				throw new Error(
+					'container:build-on-wsl needs the WSL checkout to build in, ' +
+						'a rocketride-server clone built there: ' +
+						'--checkout=/home/<you>/rocketride-server or RR_WSL_CHECKOUT'
+				);
+			}
+			const distro = wslDistro(options);
+			await checkWsl('container:build-on-wsl', distro, { needJammy: true, checkout });
+
+			const env = { ...process.env, ...WSL_ENV };
+			const there = await capture('wsl.exe', ['-d', distro, '--cd', checkout, '--', 'git', 'rev-parse', 'HEAD'], {
+				env,
+			});
+			if (there.code !== 0)
+				throw new Error(
+					`${checkout} in ${distro} is not a git checkout: ${(there.stderr || there.stdout).trim()}`
+				);
+			const here = await capture('git', ['rev-parse', 'HEAD'], { cwd: PROJECT_ROOT });
+			console.log(
+				`container:build-on-wsl: ${distro}:${checkout} at ${there.stdout.trim()}; ` +
+					`this checkout at ${here.stdout.trim()}`
+			);
+			if (here.stdout.trim() !== there.stdout.trim()) {
+				console.warn(
+					'WARNING: container:build-on-wsl — the two checkouts are at different commits; ' +
+						'the image is built from the WSL one'
+				);
+			}
+			// bash -lc does not reach nvm's lines at the end of ~/.bashrc: load nvm when node is not on PATH
+			const build =
+				'command -v node >/dev/null || { export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"; ' +
+				'[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; }; ./builder container:build';
+			// --exec, not --: the distribution's default shell would expand these $ before bash -lc gets them
+			await execCommand('wsl.exe', ['-d', distro, '--cd', checkout, '--exec', 'bash', '-lc', build], {
+				task,
+				env,
+				verbose: options.verbose,
+			});
+		},
+	};
+}
+
+// wsl docker save | docker load, without a shell in between
+function pipeSaveLoad(distro, images, task) {
+	return new Promise((resolve, reject) => {
+		const save = spawnProcess('wsl.exe', ['-d', distro, '--', 'docker', 'save', ...images], {
+			env: { ...process.env, ...WSL_ENV },
+			windowsHide: true,
+		});
+		const load = spawnProcess('docker', ['load'], { windowsHide: true });
+		save.stdout.pipe(load.stdin);
+		// A load that exits early closes the pipe under save: its exit code says why
+		load.stdin.on('error', () => {});
+		// The image stays bytes; only what the two say is text
+		save.stderr.setEncoding('utf8');
+		load.stdout.setEncoding('utf8');
+		load.stderr.setEncoding('utf8');
+		let saveErr = '';
+		let loadOut = '';
+		save.stderr.on('data', (d) => {
+			saveErr += d;
+		});
+		load.stdout.on('data', (d) => {
+			loadOut += d;
+			task.output = String(d).trim();
+		});
+		load.stderr.on('data', (d) => {
+			loadOut += d;
+		});
+		let pending = 2;
+		let failure = null;
+		// One of the two closed, which Node also does after an error; the first failure
+		// is the one reported, once both have closed
+		const done = (who, code) => {
+			if (code !== 0 && !failure)
+				failure = new Error(
+					`docker ${who} failed (exit ${code}): ${(who === 'save' ? saveErr : loadOut).trim()}`
+				);
+			pending -= 1;
+			if (pending === 0) {
+				if (failure) reject(failure);
+				else resolve();
+			}
+		};
+		// One that cannot start leaves the other with no one at the far end of the pipe
+		save.on('error', (err) => {
+			failure = failure || err;
+			load.kill();
+		});
+		load.on('error', (err) => {
+			failure = failure || err;
+			save.kill();
+		});
+		save.on('close', (code) => done('save', code));
+		load.on('close', (code) => {
+			done('load', code);
+			// Nothing reads what save still writes, which can be gigabytes
+			if (code !== 0) save.kill();
+		});
+	});
+}
+
+// container:sync-from-wsl — moves the image when WSL runs a daemon of its own.
+// With Docker Desktop's WSL integration both sides see one daemon: nothing to do.
+function makeSyncFromWslAction(options = {}) {
+	return {
+		locks: ['node-image'],
+		run: async (ctx, task) => {
+			const distro = wslDistro(options);
+			await checkLocalDocker('container:sync-from-wsl');
+			await checkWsl('container:sync-from-wsl', distro);
+			const here = await capture('docker', ['info', '--format', '{{.ID}}']);
+			const there = await capture('wsl.exe', ['-d', distro, '--', 'docker', 'info', '--format', '{{.ID}}']);
+			if (here.code !== 0 || there.code !== 0) throw new Error(`docker info failed on Windows or in ${distro}`);
+			if (here.stdout.trim() === there.stdout.trim()) {
+				task.output = `${distro} and Windows see one daemon: nothing to copy`;
+				return;
+			}
+
+			const { version, node, clean } = await imageNames();
+			const images = [];
+			for (const image of [node, clean]) {
+				const found = await capture('wsl.exe', [
+					'-d',
+					distro,
+					'--',
+					'docker',
+					'image',
+					'inspect',
+					'--format',
+					'{{.Id}}',
+					image,
+				]);
+				const said = (found.stderr || found.stdout).trim();
+				if (found.code === 0) images.push(image);
+				else if (!/no such image/i.test(said)) {
+					throw new Error(
+						`docker image inspect ${image} failed in ${distro} (exit ${found.code}): ${said}. ` +
+							`Nothing was copied or removed.`
+					);
+				}
+			}
+			if (!images.includes(node)) {
+				throw new Error(
+					`${node} (this checkout's version ${version}) is not on ${distro}'s daemon: build it there ` +
+						`from a checkout at ${version}: .\\builder container:build-on-wsl --checkout=<that checkout>`
+				);
+			}
+			console.warn(
+				`container:sync-from-wsl: copying ${images.join(' and ')} from ${distro} — about 6 GB, minutes`
+			);
+			await pipeSaveLoad(distro, images, task);
+			// A -clean here is left from an earlier copy, not the one of this image: without one,
+			// container:sync takes this image as the clean one, or refuses an overlay
+			if (!images.includes(clean)) {
+				// --force: a container of the old image (a running task, a leftover) must not keep its tag
+				const removed = await capture('docker', ['image', 'rm', '--force', clean]);
+				const said = (removed.stderr || removed.stdout).trim();
+				if (removed.code !== 0 && !/no such image/i.test(said)) {
+					throw new Error(
+						`container:sync-from-wsl copied ${node}, but ${clean} is left ` +
+							`from an earlier copy (${said}), and container:sync would build on it. ` +
+							`Remove it (no need to copy again): docker image rm --force ${clean}`
+					);
+				}
+			}
+			task.output = `Copied ${images.join(', ')} from ${distro}`;
+		},
+	};
+}
+
+// T2's docker arm: nodes:test with every task in a container. Without a daemon it
+// skips loudly, as the image steps before it do; without the image it fails,
+// saying how to get it. The engine takes its daemon and its image from its .env
+// too: it must run the tasks in the image built here, on the daemon it was built on.
+function makeContainerRuntimeTestAction(options = {}) {
+	return {
+		description: 'Testing nodes in containers',
+		steps: [
+			when({
+				name: 'docker-available',
+				condition: async () => !(await containerUnavailable()),
+				then: [
+					{
+						name: 'container:test-runtime:target',
+						action: {
+							run: async (ctx, task) => {
+								const { node } = await imageNames();
+								const info = (env) => capture('docker', ['info', '--format', '{{.ID}}'], { env });
+								// The daemon the image was built on is asked before the project .env is
+								// loaded; the engine's image and daemon are judged with it, as the test
+								// server's start loads it
+								const here = await info(process.env);
+								require('dotenv').config({ path: path.join(PROJECT_ROOT, '.env') });
+								const problem = diagnoseTestTarget({
+									built: node,
+									image: engineVariable('RR_DOCKER_IMAGE'),
+									here,
+									engine: await info(engineEnvironment()),
+									taskserver: options.taskserver,
+								});
+								if (problem) throw new Error(formatDiagnosis('container:test', problem));
+								task.output = `The engine runs the tasks in ${node}, on the daemon it was built on`;
+							},
+						},
+					},
+					{
+						name: 'container:test-runtime:run',
+						action: () => makeTestAction({ ...options, test_full: false, runtime: 'docker' }),
+					},
+				],
+				else: [
+					{
+						name: 'container:test-runtime:skip',
+						action: {
+							run: async (ctx, task) => skipLoudly('container:test', task, await containerUnavailable()),
+						},
+					},
+				],
+			}),
+		],
 	};
 }
 
@@ -701,14 +1439,14 @@ async function syncNode(name, srcDir, stats) {
 	await stageNodeLibrary(name, srcDir, stats);
 }
 
+// Why the image tasks cannot run here, or null. They are Linux only (elsewhere
+// dist/server holds an engine that cannot go into a Linux image), so a daemon is all they can miss.
 async function containerUnavailable() {
-	if (!isLinux()) return 'Linux only; dist/server here is not a Linux engine. Pull a published engine-base instead';
-	try {
-		await execCommand('docker', ['info'], { stdio: 'ignore', silent: true });
-	} catch {
-		return 'no Docker daemon reachable';
-	}
-	return null;
+	const problem = diagnoseLocalDocker({
+		platform: 'linux',
+		...(await capture('docker', ['info', '--format', '{{.OSType}}'])),
+	});
+	return problem && `${problem.problem}: ${problem.fix.join('; ')}`;
 }
 
 function skipLoudly(taskName, task, reason) {
@@ -717,16 +1455,23 @@ function skipLoudly(taskName, task, reason) {
 }
 
 // Both images carry the engine version: the task protocol is not versioned.
+// <version> is what the docker runtime starts; <version>-clean is the full build
+// that container:sync always starts from.
 async function imageNames() {
 	const { version } = await loadPackageJson();
-	return { base: `rocketride/engine-base:${version}`, node: `rocketride/node:${version}` };
+	return {
+		version,
+		base: `rocketride/engine-base:${version}`,
+		node: `rocketride/node:${version}`,
+		clean: `rocketride/node:${version}-clean`,
+	};
 }
 
 // ============================================================================
 // Module Export
 // ============================================================================
 
-module.exports = {
+const nodesModule = {
 	name: 'nodes',
 	description: 'Pipeline Nodes',
 
@@ -754,21 +1499,6 @@ module.exports = {
 				steps: ['server:build-core', 'nodes:submodule-build', 'nodes:docs-generate'],
 			}),
 		},
-		{
-			name: 'nodes:build-container',
-			action: (options) => ({
-				description: 'Build the node container image',
-				steps: ['nodes:build', { name: 'nodes:build-image', action: makeBuildImageAction(options) }],
-			}),
-		},
-		// Not part of nodes:test: it needs a daemon, and skips loudly without one
-		{
-			name: 'nodes:test-container',
-			action: (options) => ({
-				description: 'Test the node container image',
-				steps: ['nodes:build-container', { name: 'nodes:test-image', action: makeTestImageAction(options) }],
-			}),
-		},
 		{ name: 'nodes:test', action: (options) => makeTestAction({ ...options, test_full: false }) },
 		{ name: 'nodes:test-full', action: (options) => makeTestAction({ ...options, test_full: true }) },
 		{
@@ -792,13 +1522,95 @@ module.exports = {
 	],
 };
 
+// The node image and the docker runtime: a module of its own, registered from
+// this file (array form, see registry.js) so the helpers above stay shared.
+const containerModule = {
+	name: 'container',
+	description: 'Node container image',
+
+	actions: [
+		// Linux only: elsewhere dist/server holds an engine that cannot go into a Linux image.
+		// Never part of `builder build`: the image is asked for by name (CI has a step of its own).
+		{
+			name: 'container:build',
+			platforms: ['linux'],
+			global: false,
+			unavailable: (platform) => unavailableReason('container:build', platform),
+			action: (options) => ({
+				description: 'Build the node container image',
+				// The image copies dist/server: stage this tree's ai/ and client first, as container:sync does
+				steps: [
+					'nodes:build',
+					'ai:sync',
+					'client-python:sync-source',
+					{ name: 'container:build-image', action: makeBuildImageAction(options) },
+				],
+			}),
+		},
+		// Not part of nodes:test nor of `builder test`: it builds the image first
+		{
+			name: 'container:test',
+			platforms: ['linux'],
+			global: false,
+			unavailable: (platform) => unavailableReason('container:test', platform),
+			action: (options) => ({
+				description: 'Test the node container image, then the nodes through the docker runtime',
+				steps: [
+					'container:build',
+					{ name: 'container:test-image', action: makeTestImageAction(options) },
+					{
+						name: 'container:test-runtime',
+						action: (opts) => makeContainerRuntimeTestAction({ ...options, ...opts }),
+					},
+				],
+			}),
+		},
+		// The edit loop: Python only, over <version>-clean. Not part of `builder sync`:
+		// it needs a daemon and an image a plain sync of the tree does not
+		{
+			name: 'container:sync',
+			global: false,
+			action: (options) => ({
+				description: "Refresh the local node image with this tree's Python (binaries untouched)",
+				steps: [
+					'ai:sync',
+					'nodes:sync',
+					'client-python:sync-source',
+					{ name: 'container:sync-image', action: makeSyncImageAction(options) },
+				],
+			}),
+		},
+		// Windows only, and not in the Windows pipeline: no container:build runs there
+		{
+			name: 'container:build-on-wsl',
+			platforms: ['win32'],
+			unavailable: (platform) => unavailableReason('container:build-on-wsl', platform),
+			action: (options) => ({
+				description: 'Build the node image in a WSL checkout: --checkout=<path in WSL> (required), --distro=',
+				steps: [{ name: 'container:build-in-wsl', action: makeBuildOnWslAction(options) }],
+			}),
+		},
+		{
+			name: 'container:sync-from-wsl',
+			platforms: ['win32'],
+			unavailable: (platform) => unavailableReason('container:sync-from-wsl', platform),
+			action: (options) => ({
+				description: "Copy the node image from WSL's own daemon to Docker Desktop: --distro=",
+				steps: [{ name: 'container:copy-image', action: makeSyncFromWslAction(options) }],
+			}),
+		},
+	],
+};
+
 // C++ node actions
-module.exports = [module.exports, ...CPP_NODES.map(makeNodeModule)];
+module.exports = [nodesModule, containerModule, ...CPP_NODES.map(makeNodeModule)];
 
 // Export paths for external use
 module.exports.DIST_DIR = DIST_DIR;
 module.exports.TEST_DIR = TEST_DIR;
 module.exports.packageNode = packageNode;
+module.exports.isTestNode = isTestNode;
 module.exports.contentDigest = contentDigest;
 module.exports.syncNodes = syncNodes;
 module.exports.NODES_CONTRACT = NODES_CONTRACT;
+module.exports.capture = capture;

@@ -81,15 +81,5 @@
 			"name": "parameters",
 			"properties": ["scraper.sources", "scraper.maxItemsPerSource", "scraper.timeout", "scraper.maxResponseKB", "scraper.requestIntervalMs", "scraper.maxBodyChars", "scraper.userAgent", "scraper.urlAllowList"]
 		}
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Default"
-			}
-		},
-		"dropped": []
-	}
+	]
 }

@@ -153,6 +153,25 @@ Each entry is one of:
   the shape only (`validateConfig(syntaxOnly=True)`) still holds a value to it,
   as it holds the value to its type and its bounds. What shape-only mode leaves
   out is a node's own judgements, not the schema's.
+- **`reserved`** — the values a string field may not take, and the sentence
+  that says so:
+  ```jsonc
+  "reserved": {
+      "values": ["result_types", "name", "metadata"],
+      "message": "Result key {keys} is reserved: the result already holds {reserved}. Choose another key."
+  }
+  ```
+  `{keys}` names the forbidden values the config uses, quoted and sorted;
+  `{reserved}` names the whole list. Fields that carry the same declaration (a
+  top-level field and the same field inside an array's items) are answered in
+  one sentence. Unlike `pattern`, this is not checked while a config resolves,
+  so it does not refuse a save on every component: validate and publish check
+  it only for the nodes the pipeline's source reaches (the engine's own walk:
+  its data consumers, the nodes it invokes and theirs), and a node checks it in
+  its own validator and at each call, all through `rocketlib.reserved_problems`.
+  So one list and one sentence serve all three. Whole-pipeline validate with no
+  source checks it on no node and says so; publish checks the nodes every
+  source of the pipeline reaches.
 - **Enum** — `"enum": [["value", "Label"], ...]`.
 - **Enum with property sets** — when different values expose different
   sub-properties, `"enum"` is an object keyed by value instead of an array:
@@ -258,10 +277,10 @@ its connection from the start.
 A node that shipped before `propertyDefinitions`/`properties` may still carry a
 `legacy` object: the data a server once used to rewrite a `.pipe` saved against
 the old `preconfig`/`fields` format. The server no longer converts with it.
-Two things still read parts of it until the blocks are gone: the engine's
+One thing still reads part of it until the blocks are gone: the engine's
 definition loader normalizes the `when` conditions of its `dropped` entries
-when it loads a node, and the model sync tool (`tools/sync_models`) leaves a
-`dropped` field out of the profiles it writes. A pipeline now
+when it loads a node (`services.cpp`). The model sync tool
+(`tools/sync_models`) no longer reads one at all. A pipeline now
 names its format in its root `schema` member (`"schema": 2`), and the server
 refuses one without it at validate, start and publish, so no old-format
 pipeline is rewritten. The blocks are being removed from the services files; do
@@ -330,6 +349,18 @@ Change a type, or convert a node onto a new one, in one pass over:
    walks every shipped services file and fails on a `when` the server would
    refuse.
 
+A field that holds the connection's own CA (the PEM certificate its server's
+chain ends in, such as `caCertificate` or `sslrootcert`) carries
+`"role": "ca"` beside its `"format": "textarea"`. The server finds a
+type's CA fields by that marker, not by name: when a connection is saved it
+refuses a CA field over 64 KB, or one that is not PEM that loads, naming the
+field; the connection helpers in `ai.common.utils.outbound` refuse one over
+64 KB again when a client is built from a row saved before the check. A
+provider's public bundle (Amazon RDS's global one is about 170 KB) is the
+operator's `RR_OUTBOUND_CA_FILE`, not a connection's field. The forms lint's
+`ca-role` rule fails a `caCertificate` or `sslrootcert` field without the
+marker, a marker on anything but a plain text field, and any other role.
+
 ## `credentials.when`: one auth mode on a connection
 
 A node's `credentials` block may carry `when`, which makes the declaration
@@ -363,8 +394,8 @@ keep working with none:
   webhook mode, so `{"webhookUrl": [null]}` does not apply to it.
 - **A secret setting** (`"secret": true`): a `when` lists only `[null]` for
   it (whether it is set); its text is never compared. It is set only by a
-  value in the config's tree. A `secureParameters` block an earlier version
-  sealed is never read: the conversion removes it unopened, so a
+  value in the config's tree. A `secureParameters` block an earlier engine
+  sealed is never read: the engine and the resolver skip it unopened, so a
   setting that lived only in it is empty, and a node whose mode it chose (a
   Slack pipe saved with its webhook URL) needs its connection until the
   setting is entered again.

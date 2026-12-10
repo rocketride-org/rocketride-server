@@ -90,6 +90,87 @@ def app_slug_of(manifest_id: Any) -> str:
     return manifest_id.rsplit('.', 1)[-1]
 
 
+#: The characters the SERVER allows in a manifest asset path, mirrored from ``_safe_asset_rel``
+#: (ai/account/app_build.py). A path using anything else is refused there and the asset is
+#: skipped, so it is refused here instead, where the developer can still fix it.
+SERVER_ASSET_CHARS = re.compile(r'^[A-Za-z0-9_\-./ ]+$')
+
+
+def app_asset_file(app_abs: str, declared: str) -> tuple[Optional[str], str]:
+    """
+    The file a manifest asset names, or None and the reason it names no file.
+
+    Asked in two halves: first whether the SERVER will carry the declaration as spelled (it
+    validates it again, and skips an asset it refuses without a word), then whether the path
+    names a file inside the app folder at all.
+
+    Existence was the whole test, and three things pass existence that the pack cannot carry.
+    ``../icon.png`` names a real file OUTSIDE the app folder, which is not packed, so the app
+    would be published without the icon its manifest promises. An absolute path is worse than
+    wrong: ``os.path.join`` discards the folder when the second part is absolute (``path.join``
+    does the same in the TypeScript client), so the check asked about a file on the developer's
+    machine that has nothing to do with this app, and passed wherever that file happened to
+    exist. A folder exists too, and is not an asset.
+
+    Resolved lexically (``abspath``, not ``realpath``), so the answer is the path the pack will
+    use and the two SDKs agree character for character; the file test itself follows a link, as
+    reading the asset does.
+
+    Args:
+        app_abs: Absolute path of the app folder.
+        declared: The manifest's path, app-folder-relative, with or without a leading ``./``.
+
+    Returns:
+        The absolute path and an empty string, or None and the reason as a fragment that follows
+        the asset's name in a message.
+    """
+    # What the SERVER will carry, asked BEFORE anything is resolved. The pack carries the
+    # declaration as the manifest wrote it, and the server validates it again on the other side
+    # (``_safe_asset_rel``); an asset it refuses is SKIPPED there without a word, so the app
+    # publishes without the icon its manifest promises -- the one failure a verify is for.
+    # Resolving first hid two of these: ``abspath`` collapses ``missing/../icon.png`` into a file
+    # that does exist, and an absolute path pointing INSIDE the folder resolves to itself.
+    spelled = declared.replace('\\', '/').strip()
+    segments = [part for part in spelled.split('/') if part not in ('', '.')]
+    if spelled.startswith('/') or ':' in spelled:
+        return None, 'is an absolute path, and the server carries only a path inside the app folder'
+    if '..' in segments:
+        return None, 'has a ".." segment, which the server refuses, so the asset would be dropped'
+    if spelled and not SERVER_ASSET_CHARS.match(spelled):
+        return None, (
+            'uses a character the server refuses in an asset path, which carries letters, digits, '
+            '"_", "-", ".", "/" and spaces'
+        )
+
+    # The name the SERVER will look for, rebuilt its way: it strips the declaration and joins the
+    # segments that carry something (``_safe_asset_rel``). Everything below is asked of THAT name,
+    # because a lookup of the manifest's own text answers about a file the server will not read:
+    # `icon.png ` with a file of that exact name used to pass here and be skipped there.
+    carried = '/'.join(segments)
+    root = os.path.abspath(app_abs)
+    resolved = os.path.abspath(os.path.join(root, *segments)) if segments else root
+    if resolved == root:
+        return None, 'is the app folder itself, not a file'
+    try:
+        inside = os.path.commonpath([root, resolved]) == root
+    except ValueError:  # another drive on Windows has no common path at all
+        inside = False
+    if not inside:
+        # Unreachable while the rules above hold: a declaration with no `..` segment and no
+        # absolute root cannot resolve outside the folder, and the resolve is lexical. Kept as
+        # the one check that does not depend on those rules being right.
+        return None, 'is not inside the app folder, so the pack would not carry it'
+    if os.path.isdir(resolved):
+        return None, 'is a folder, not a file'
+    if not os.path.isfile(resolved):
+        if carried != declared.removeprefix('./'):
+            # Say which name was looked for, or a developer whose file is plainly there is left
+            # to guess why it is not found
+            return None, f'does not exist in the app folder (the server reads the path as "{carried}")'
+        return None, 'does not exist in the app folder'
+    return resolved, ''
+
+
 # Ceiling on the UNCOMPRESSED source the deploy zip may carry (in-memory
 # build bound; source-only packs never legitimately approach it).
 MAX_PACK_BYTES = 512 * 1024 * 1024
@@ -1019,17 +1100,18 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
             f'display name "{name}"' if name and name.strip() else 'appManifest.name is missing or empty',
         )
 
-        # step: declared assets must exist (app-folder-relative paths)
+        # step: a declared asset must be a FILE INSIDE the app folder (app-folder-relative
+        # paths); existence alone passed a path that the pack would leave behind
         for key in ('icon', 'readme'):
             declared = manifest.get(key) if isinstance(manifest.get(key), str) else ''
             if not declared:
                 add(key, True, f'no {key} declared (optional; the store listing benefits from one)')
             else:
-                exists = os.path.exists(os.path.join(app_abs, declared.removeprefix('./')))
+                resolved, refusal = app_asset_file(app_abs, declared)
                 add(
                     key,
-                    exists,
-                    f'{key} "{declared}" exists' if exists else f'{key} "{declared}" does not exist in the app folder',
+                    resolved is not None,
+                    f'{key} "{declared}" exists' if resolved is not None else f'{key} "{declared}" {refusal}',
                 )
 
     # step: include entries + the layout rule

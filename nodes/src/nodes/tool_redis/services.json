@@ -130,28 +130,5 @@
 				"text": "config validation"
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Redis",
-				"host": "localhost",
-				"port": 6379,
-				"db": 0,
-				"username": "",
-				"password": "",
-				"use_tls": false,
-				"key_prefix": "rr:",
-				"allow_writes": false,
-				"default_ttl_seconds": 3600,
-				"socket_connect_timeout": 3.0,
-				"socket_timeout": 5.0,
-				"max_connections": 10,
-				"max_value_bytes": 65536
-			}
-		},
-		"dropped": []
 	}
 }
