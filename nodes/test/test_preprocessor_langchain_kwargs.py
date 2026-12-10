@@ -54,6 +54,11 @@ class _GrandKw(_Child):
         super().__init__(**kwargs)
 
 
+class _Closed(_Base):
+    def __init__(self, x=None):
+        super().__init__()
+
+
 @pytest.fixture
 def filter_kwargs(monkeypatch):
     fake = ModuleType('langchain_text_splitters')
@@ -73,3 +78,7 @@ def test_parent_options_reach_a_splitter_that_forwards_kwargs(filter_kwargs):
     expected = dict(chunk_size=50, chunk_overlap=0, length_function=len, separators=['\n'])
     assert filter_kwargs(_Child, _KWARGS) == expected
     assert filter_kwargs(_GrandKw, _KWARGS) == expected
+
+
+def test_walk_stops_at_a_constructor_without_kwargs(filter_kwargs):
+    assert filter_kwargs(_Closed, dict(_KWARGS, x=1)) == {'x': 1}
