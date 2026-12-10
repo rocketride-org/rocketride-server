@@ -58,7 +58,13 @@ namespace {
 ///
 ///		At least one certificate is required, and EVERY block has to
 ///		parse: a text whose second certificate is rubbish would otherwise
-///		trust the first and quietly drop the rest of the chain
+///		trust the first and quietly drop the rest of the chain.
+///
+///		EVERY SENTENCE NAMES THE FIELD BY ITS TITLE. A connection could
+///		turn the certificate check off until this release, and a CA beside
+///		that switch was never parsed, so this text could not fail a start
+///		at all; now it can, and the person reading the failure has exactly
+///		one field to fix it in
 ///	@param[in]	text
 ///		The PEM text as the connection gave it
 //-------------------------------------------------------------------------
@@ -67,7 +73,9 @@ Text certificatesDecode(TextView text, Text &certificates) noexcept {
 
     const std::string pem{text.data(), text.size()};
     BIO *bio = BIO_new_mem_buf(pem.data(), (int)pem.size());
-    if (!bio) return "This connection's CA certificate could not be read";
+    if (!bio)
+        return "This connection's CA certificate (optional) field could not "
+               "be read";
 
     size_t found = 0;
     bool damaged = false;
@@ -103,11 +111,12 @@ Text certificatesDecode(TextView text, Text &certificates) noexcept {
     BIO_free(bio);
 
     if (!found || certificates.empty())
-        return "This connection's CA certificate holds no certificate that "
-               "could be read";
+        return "This connection's CA certificate (optional) field holds no "
+               "certificate that could be read";
     if (damaged)
-        return "This connection's CA certificate is damaged after its first "
-               "certificate, so the rest of its chain cannot be trusted";
+        return "This connection's CA certificate (optional) field is damaged "
+               "after its first certificate, so the rest of its chain cannot "
+               "be trusted";
     return {};
 }
 
@@ -488,29 +497,6 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate,
 
 //-------------------------------------------------------------------------
 /// @details
-///		Whether to verify the endpoint's certificate, as the connection's
-///		form means it: ON unless the served value is the boolean false or
-///		the text "false". A value saved before the field was typed (a
-///		legacy 0, say) reads as ON rather than quietly turning
-///		verification off, and an absent value is ON, the form's default
-///	@param[in]	fields
-///		The connection's fields
-//-------------------------------------------------------------------------
-bool verifyCertificate(const json::Value &fields) noexcept {
-    if (!fields.isObject() || !fields.isMember("verifyCertificate"))
-        return true;
-
-    const auto &value = fields["verifyCertificate"];
-    if (value.isBool()) return value.asBool();
-    if (value.isString()) return value.asString() != "false";
-
-    // Anything else - a number, a null, an object - is not the form's
-    // "false", and turning verification off needs saying outright
-    return true;
-}
-
-//-------------------------------------------------------------------------
-/// @details
 ///		The server's outbound CA, from the launch line's egress section
 ///		(launch.egress().outboundCaPem); empty when it carries none
 //-------------------------------------------------------------------------
@@ -524,8 +510,8 @@ Text operatorCertificates() noexcept {
 //-------------------------------------------------------------------------
 /// @details
 ///		The trust a connection's client is built with (see the header):
-///		none when it does not verify, or when neither it nor the server
-///		names a CA; none, too, for the server's CA alone where the engine
+///		none when neither it nor the server names a CA; none, too, for
+///		the server's CA alone where the engine
 ///		has no roots file, since a bundle there would replace the system
 ///		store with that one CA
 ///	@param[in]	fields
@@ -535,10 +521,12 @@ Text operatorCertificates() noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<Opt<TrustBundle>> connectionTrust(const json::Value &fields,
                                           TextView operatorPem) noexcept {
-    // A CA beside verification that is off is IGNORED, the documented rule:
-    // parsing one would make a damaged certificate fail a start that the
-    // off switch says should not care
-    if (!verifyCertificate(fields)) return Opt<TrustBundle>{};
+    // A CONNECTION'S CA IS ALWAYS PARSED NOW. It used to be ignored beside
+    // the off switch - the switch was the stronger instruction, so a
+    // damaged certificate could not fail a start the switch said should not
+    // care - and with no switch left there is nothing to ignore it for: a
+    // CA that cannot be read is a connection a person has to fix, and the
+    // refusal below says which field to fix it in
     const Text ca = fields.isObject()
                         ? fields.lookup<Text>("caCertificate", "")
                         : Text{};
@@ -549,6 +537,14 @@ ErrorOr<Opt<TrustBundle>> connectionTrust(const json::Value &fields,
         if (!engineRootsFile(roots)) return Opt<TrustBundle>{};
     }
     auto bundle = TrustBundle::make(ca, operatorPem);
+    // THE REFUSAL IS PASSED ON AS IT IS, and it already names the field it
+    // came from: every sentence certificatesDecode returns says "this
+    // connection's CA certificate (optional) field", and the server's own
+    // CA has its own sentence naming the deployment setting instead. A
+    // wrapper here would have made things worse rather than clearer -
+    // Error(const Error &, Location, Msg...) keeps the inner error's code
+    // and takes the NEW message, chaining the old one, so message() would
+    // have carried the field and lost what is wrong with the text
     if (!bundle) return bundle.ccode();
     return Opt<TrustBundle>{_mv(*bundle)};
 }

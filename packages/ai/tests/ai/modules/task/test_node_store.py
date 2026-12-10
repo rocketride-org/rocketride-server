@@ -48,6 +48,8 @@ def server(tmp_path, monkeypatch):
     monkeypatch.setattr(node_store, '_started', False)
     # raising=False: absent on a store older than the reason it keeps, so only the tests of the reason fail there
     monkeypatch.setattr(node_store, '_unavailable', None, raising=False)
+    monkeypatch.setattr(node_store, '_index', {})
+    monkeypatch.setattr(node_store, '_on_disk', {})
     monkeypatch.setattr(node_store, 'getServiceDefinition', lambda p: {'on': 'disk'} if p == 'webhook' else None)
     # The second argument asks the engine for its internal services too (see the schema tests below)
     monkeypatch.setattr(node_store, 'getServiceDefinitions', lambda custom, internal: calls['parsed'].append(custom))
@@ -413,6 +415,21 @@ def test_what_a_caller_is_told_holds_no_server_detail_the_log_keeps(server, monk
     assert said == node_store.INDEX_UNREADABLE and 'store.internal.example' not in said and 'C:/srv' not in said
 
 
+def test_a_read_only_install_still_names_the_copies_on_disk(server, monkeypatch):
+    """Nothing more can be unpacked, but the copies an earlier run left load in every run."""
+    _unpacked_before(server, 'webhook', 'w')
+
+    def read_only(dir=None, **kwargs):
+        raise OSError(30, 'Read-only file system', dir)
+
+    monkeypatch.setattr(node_store.tempfile, 'NamedTemporaryFile', read_only)
+    node_store.start()
+
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}) == [
+        'webhook'
+    ]
+
+
 def _unpacked_before(server, name, digest):
     """A folder an earlier EaaS unpacked into nodes/, with the digest of the package it came from."""
     os.makedirs(os.path.join(server['nodes'], name))
@@ -536,9 +553,11 @@ def test_a_copy_replaced_at_start_comes_with_the_nodes_it_now_imports(server, mo
 
     node_store.start()
 
-    # What it imports first; a pipeline naming llm_x places nothing, as the engine has it
+    # What it imports first; a pipeline naming llm_x places nothing, as the engine has it, but names
+    # the copy its run loads (webhook is the server's own; this fake unpack leaves no embed_y folder)
     assert [args[0] for args in server['unpacked']] == ['embed_y', 'llm_x']
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == []
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['llm_x']
+    assert [args[0] for args in server['unpacked']] == ['embed_y', 'llm_x']
 
 
 def test_a_copy_with_this_releases_digest_is_left_alone(server):
@@ -555,6 +574,38 @@ def test_a_node_folder_the_server_carries_is_left_alone(server):
     node_store.start()
 
     assert server['unpacked'] == [] and server['warnings'] == []
+
+
+def test_a_copy_an_earlier_run_unpacked_is_named_after_the_nodes_placed(server):
+    # After a restart the scan loaded webhook from the copy an earlier run unpacked, so EaaS no longer
+    # serves it; a run in a container of its own still needs that folder
+    _unpacked_before(server, 'webhook', 'w')
+    node_store.start()
+
+    placed = node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]})
+
+    assert placed == ['llm_x', 'webhook']
+    assert server['unpacked'] == [('llm_x', b'llm_x:x', 'x', server['nodes'])]
+
+
+def test_a_node_folder_the_server_carries_is_not_named(server):
+    os.makedirs(os.path.join(server['nodes'], 'webhook'))
+    node_store.start()
+
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}) == [
+        'llm_x'
+    ]
+
+
+def test_a_placed_node_comes_with_the_copy_an_earlier_run_unpacked_of_what_it_imports(server, monkeypatch):
+    index = _index()
+    index['nodes']['llm_x']['requires'] = ['webhook']
+    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
+    _unpacked_before(server, 'webhook', 'w')
+    node_store.start()
+
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['llm_x', 'webhook']
+    assert [args[0] for args in server['unpacked']] == ['llm_x']
 
 
 def test_an_earlier_copy_that_cannot_be_replaced_names_its_folder(server, monkeypatch):
@@ -691,6 +742,70 @@ def test_a_served_node_whose_credentials_block_breaks_a_rule_is_warned_about_onc
     assert said.startswith('NODE_CREDENTIALS_INVALID: ') and 'provider_x' in said and '"nope"' in said
 
 
+def test_an_isolated_run_gets_the_nodes_a_source_tree_engine_loads(server, monkeypatch):
+    # A development engine loads webhook from nodes/src/nodes, so nodes/ has no folder of it; a task in
+    # a container or a pod sees only nodes/
+    def unpack(name, data, sha256, nodes_dir):
+        server['unpacked'].append(name)
+        _unpacked_before(server, name, sha256)
+
+    monkeypatch.setattr(node_store.node_packages, 'unpack', unpack)
+    node_store.start()
+    pipeline = {'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}
+
+    assert node_store.place(pipeline) == ['llm_x']
+    assert node_store.place(pipeline, isolated=True) == ['llm_x', 'webhook']
+    assert server['unpacked'] == ['llm_x', 'webhook']
+
+
+def test_an_isolated_run_leaves_the_server_s_own_folder_alone(server):
+    os.makedirs(os.path.join(server['nodes'], 'webhook'))
+    node_store.start()
+
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}]}, isolated=True) == []
+    assert server['unpacked'] == []
+
+
+@pytest.mark.parametrize('why', ['engine', 'reference-only', 'imports-refused', 'older-copy'])
+def test_an_isolated_run_gets_no_node_the_start_refused_that_a_copy_on_disk_imports(server, monkeypatch, why):
+    # webhook is on disk (a source tree's: nodes/ has no folder of it) and this index's webhook imports tool_z,
+    # which the start refuses. A run never places tool_z, so a task in a container or a pod gets no copy of it
+    # either, and its package is never written into nodes/, where every engine started later would load it
+    index = _index()
+    index['nodes']['webhook']['requires'] = ['tool_z']
+    service = {'protocol': 'provider_z://'}
+    if why == 'reference-only':
+        service['credentials'] = {'type': 'z_type'}
+    index['nodes']['tool_z'] = {'sha256': 'z', 'services': {'services.json': json.dumps(service)}, 'icons': {}}
+    if why == 'imports-refused':
+        index['nodes']['tool_z']['requires'] = ['tool_q']
+        index['nodes']['tool_q'] = {
+            'sha256': 'q',
+            'services': {'services.json': json.dumps({'protocol': 'provider_q://'})},
+            'icons': {},
+        }
+        _refusing(server, monkeypatch, 'provider_q://')
+    elif why != 'reference-only':
+        _refusing(server, monkeypatch, 'provider_z://')
+    if why == 'older-copy':
+        # The engine does not load an earlier release's folder, and the start does not replace a refused node's
+        _unpacked_before(server, 'tool_z', 'older')
+    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
+
+    def unpack(name, data, sha256, nodes_dir):
+        server['unpacked'].append(name)
+        _unpacked_before(server, name, sha256)
+
+    monkeypatch.setattr(node_store.node_packages, 'unpack', unpack)
+    node_store.start()
+    pipeline = {'schema': 2, 'components': [{'provider': 'webhook'}]}
+
+    assert node_store.served('provider_z') is None
+    assert node_store.place(pipeline) == []
+    assert node_store.place(pipeline, isolated=True) == ['webhook']
+    assert server['unpacked'] == ['webhook']
+
+
 # ==== An installed server, through the real engine =====================================
 
 
@@ -724,7 +839,7 @@ def real_store(tmp_path, monkeypatch):
     from ai.egress import credential_types as types_module
 
     warnings = []
-    for state in ('_nodes', '_providers', '_definitions', '_schemas'):
+    for state in ('_nodes', '_providers', '_definitions', '_schemas', '_index', '_on_disk'):
         monkeypatch.setattr(node_store, state, {})
     monkeypatch.setattr(node_store, '_started', False)
     # raising=False: absent on a store older than the reason it keeps, so only the tests of the reason fail there
