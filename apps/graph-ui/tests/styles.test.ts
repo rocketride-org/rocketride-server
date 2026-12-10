@@ -76,6 +76,8 @@ describe('label styles', () => {
 		const many = Object.fromEntries(Array.from({ length: MAX_STYLED_LABELS + 2 }, (_, i) => [`L${i}`, { size: 'S' }]));
 		const full = prefsFile({ 'graph.styles': { [KEY]: { labels: many } } }).realm();
 		assert.equal(editStyles(full, KEY, { action: 'set', label: 'Person', patch: { slot: 1 } }), 'Not saved: this connection styles 102 labels, past the 100 shown. Clear the style of 3 to style another.');
+		editStyles(full, KEY, { action: 'set', label: 'L0', patch: { size: null } });
+		assert.equal(editStyles(full, KEY, { action: 'set', label: 'Person', patch: { slot: 1 } }), 'Not saved: this connection styles 101 labels, past the 100 shown. Clear the style of 2 to style another.');
 	});
 
 	it('caps the size of what this drawer shows, so clearing or resetting there always frees space', () => {
