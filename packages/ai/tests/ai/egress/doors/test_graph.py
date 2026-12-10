@@ -3073,3 +3073,41 @@ def test_live_age_a_failed_reconnect_after_a_drop_is_the_connect_failure_and_the
     assert str(failed.value) == graph.CONNECT_FAILED
     monkeypatch.setattr(graph, '_driver_connect', real)
     assert _rows_of(backend.call('query', {'cypher': 'RETURN 3 AS n', 'graph': name}, None)[0])[0] == [{'n': 3}]
+
+
+def test_vertex_labels_past_the_label_cap_are_told_with_their_full_count(connect, monkeypatch):
+    # Failing first: labels past SCHEMA_LABEL_LIMIT were dropped silently, and the schema read as whole
+    monkeypatch.setattr(graph, 'SCHEMA_LABEL_LIMIT', 3)
+    labels = [f'L{i}' for i in range(5)]
+    connect(*_sampled(_properties(1), *labels))
+    body, _ = GraphBackend(TARGET).call('schema', {}, None)
+    assert list(body['nodes']) == labels[:3]
+    assert body['more'] is True
+    assert body['labelCounts'] == {'nodes': 5}
+    assert 'propertyCounts' not in body
+
+
+def test_edge_labels_past_the_relationship_cap_are_told_with_their_full_count(connect, monkeypatch):
+    # Failing first: edge labels past SCHEMA_REL_LIMIT were dropped silently, and the schema read as whole
+    monkeypatch.setattr(graph, 'SCHEMA_REL_LIMIT', 2)
+    monkeypatch.setattr(GraphBackend, '_sample_edge_endpoints', lambda self, graph_name, etype: ('A', 'B'))
+    connect(
+        (GRAPH_EXISTS, [(1,)]),
+        (LABELS, [('Person', 'v')] + [(f'E{i}', 'e') for i in range(4)]),
+        ('SELECT properties FROM', [(_properties(1),)]),
+    )
+    body, _ = GraphBackend(TARGET).call('schema', {}, None)
+    assert [edge['type'] for edge in body['edges']] == ['E0', 'E1']
+    assert body['more'] is True
+    assert body['labelCounts'] == {'edges': 4}
+
+
+def test_labels_within_both_label_caps_carry_no_label_counts(connect, monkeypatch):
+    monkeypatch.setattr(GraphBackend, '_sample_edge_endpoints', lambda self, graph_name, etype: ('A', 'B'))
+    connect(
+        (GRAPH_EXISTS, [(1,)]),
+        (LABELS, [('Person', 'v'), ('KNOWS', 'e')]),
+        ('SELECT properties FROM', [(_properties(1),)]),
+    )
+    body, _ = GraphBackend(TARGET).call('schema', {}, None)
+    assert set(body) == {'nodes', 'edges'}
