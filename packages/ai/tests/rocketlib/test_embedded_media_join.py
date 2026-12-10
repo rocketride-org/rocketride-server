@@ -377,8 +377,19 @@ def test_a_second_container_describes_a_stream_it_holds_indirectly_the_same_way(
             f'if it now is, assert its bytes like the presentation does: {stream!r}'
         )
 
-    # Every stream delivered something, and the ones the container does hold
-    # by name are checked byte for byte, as the presentation's members are
+    # EVERY DESCRIBED STREAM ENDED, checked before any bytes are. Reading the ENDs and
+    # comparing what they carry says nothing about a stream that described itself and then
+    # delivered nothing: it simply has no END to iterate, and this case passed while the
+    # image lane and the text were complete. So the two sets of identities are compared
+    # first, counted, so a duplicate on one side cannot be lost against the other
+    described = sorted(
+        (item['lane'], ((item['payload'] or {}).get('metadata') or {}).get('stream_index')) for item in begins
+    )
+    delivered = sorted((lane, index) for lane, index, _count, _digest in ends)
+    assert described == delivered, f'described {described} but delivered {delivered}'
+
+    # Then every stream's bytes, and the ones the container does hold by name are checked
+    # byte for byte, as the presentation's members are
     for lane, index, count, digest in ends:
         assert count > 0, f'{lane} {index} delivered no bytes'
         name = str(_lane(begins, lane)[index].get('resource_name') or '')
