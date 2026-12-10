@@ -39,8 +39,6 @@ Usage:
 from enum import Flag
 from typing import Any, Dict, List, Literal, Optional, TypedDict
 
-from .pipeline import PipelineConfig
-
 
 # ============================================================================
 # Service Definition Types
@@ -213,26 +211,9 @@ class VALIDATION_RESULT(TypedDict, total=False):
 
     errors: List[VALIDATION_ERROR]  # Validation errors — a run can start despite a wiring error
     warnings: List[VALIDATION_ERROR]  # Validation warnings — pipeline may still execute
-    converted: PipelineConfig  # The pipeline rewritten to the current config format, when it was in the old one
-    conversion: List[VALIDATION_ERROR]  # What the conversion changed or dropped, when it ran
     # Each node that needs a credential, bound or not for the caller, in the pipeline's order: when
     # any node needs one. The errors say the same of each unbound node, word for word
     credentials: List[CREDENTIAL_BINDING]
-
-
-class CONVERT_RESULT(TypedDict):
-    """
-    Result of ``convert()``: a pipeline rewritten from the old node-config format.
-
-    ``pipeline`` is the text to use (unchanged when ``touched`` is False);
-    ``errors`` names every component the converter would not guess at, which
-    keeps its original config.
-    """
-
-    pipeline: PipelineConfig  # The converted pipeline (the input when nothing changed)
-    warnings: List[VALIDATION_ERROR]  # What was changed, dropped or filled in, per component
-    errors: List[VALIDATION_ERROR]  # Components that could not be converted
-    touched: bool  # Whether anything changed
 
 
 # ============================================================================

@@ -369,8 +369,12 @@ class TestDataOperations:
             assert isinstance(result['objectId'], str)
             assert len(result['objectId']) == 36  # UUID format
 
-            # Without MIME type, should not have processed content
-            assert 'result_types' not in result or result['result_types'] is None
+            # A string with no MIME type IS text, so the reply is the one the explicit
+            # ``text/plain`` case asserts: the text lane is filled and named. This used to read
+            # "without MIME type, should not have processed content" and pin the opposite --
+            # the string arriving as unprocessed bytes, which is the defect that was fixed.
+            assert result['result_types'] == {'text': 'text'}
+            assert isinstance(result['text'], list) and len(result['text']) > 0
         finally:
             if pipeline_token:
                 await ensure_clean_pipeline(client, pipeline_token)
@@ -1579,37 +1583,6 @@ class TestValidationOperations:
             assert result is not None
             assert 'errors' in result
             assert isinstance(result['errors'], list)
-        finally:
-            if client.is_connected():
-                await client.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_should_name_a_converted_guid_pipeline_after_the_hint(self):
-        """A nameless old-shape pipe with a GUID id is named after the hint, never after the GUID."""
-        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
-        try:
-            await client.connect()
-
-            # audio_transcribe's old 'default' profile maps onto a branch (its legacy profileMap)
-            old = {
-                'project_id': 'f1ca1b37-1234-4abc-9def-1234abcd1234',
-                'components': [
-                    {
-                        # old shape on purpose: a test of convert(), which the clients' own removal deletes with it
-                        'id': 'audio_1',
-                        'provider': 'audio_transcribe',
-                        'name': 'Transcribe',
-                        'config': {'profile': 'default'},
-                    }
-                ],
-            }
-
-            named = await client.convert(old, name_hint='invoice-intake')
-            unnamed = await client.convert(old)
-
-            assert named['touched'] and named['errors'] == []
-            assert named['pipeline']['name'] == 'invoice-intake'
-            assert unnamed['pipeline']['name'] == 'Pipeline'
         finally:
             if client.is_connected():
                 await client.disconnect()

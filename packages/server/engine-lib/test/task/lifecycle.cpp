@@ -503,6 +503,25 @@ TEST_CASE("util::a sealed environment is not read, whoever asks") {
             REQUIRE(after == "probe-value");
         }
     }
+
+    SECTION("the length of the value changes nothing about the seal") {
+        // The read now reports a value too long apart from one that is not
+        // set, and a hosted engine must not start reading long values as a
+        // side effect of that. The seal is asked about the READ, before any
+        // value or any length is looked at, so a long value is left exactly
+        // as written on a sealed engine and expands whole on an unsealed
+        // one - the same two answers as the short value above
+        const Text written(4096, 'q');
+        plat::setEnv("RR_TEST_LATCH_LONG", written);
+
+        const Text before{"$ENV[RR_TEST_LATCH_LONG]"};
+        const Text after = vars.expand(before);
+
+        if (sealed)
+            REQUIRE(after == before);
+        else
+            REQUIRE(after == written);
+    }
 }
 
 //-----------------------------------------------------------------------------

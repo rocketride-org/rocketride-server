@@ -513,8 +513,8 @@ standalone catalog nodes.
    The door itself, with no word, is the caller's own database, as on every
    door. The three managed database nodes never use the bare door: they pass
    the scope their configuration names, `@org` unless it says otherwise, and
-   an empty or missing `scope` in their configuration is read as `@org` (the
-   pipe conversion rewrites it), not as the caller's own.
+   an empty or missing `scope` in their configuration is read as `@org`, not
+   as the caller's own.
 
    `self.database` takes arbitrary SQL. Nothing parses it for safety: the
    restriction sits at the database, which only its own database role may
@@ -566,7 +566,7 @@ standalone catalog nodes.
    | `set_deleted(collection, object_ids, deleted)` | `{updated}` |
    | `list(collection, *, parent=None, deleted=False, offset=0, limit=100)` | `{items: [{objectId, parent, chunks}], total}` |
    | `paths(collection, *, parent=None, offset=0, limit=1000)` | `{parent: objectId}` |
-   | `render(collection, object_id)` | the chunks' content in chunk order |
+   | `render(collection, object_id)` | the chunks' content in chunk order. A long object is read in pages; if it changed between pages on three reads in a row, `render` raises `DoorRefused` with `kind == 'document_changed'`, and the caller may read it again later. That needs a server that answers each page's version; against an older server the pages are read as before, with no restart and no refusal |
    | `drop(collection)` | `None` |
    | `close()` | `None`; idempotent |
 
@@ -753,6 +753,132 @@ standalone catalog nodes.
    imported in node code and a `from_pretrained` on anything but a facade
    (`model-load`), and an import of another node's code (`other-node-import`):
    code two nodes share lives in `nodes.core` or `ai.common`.
+
+   What belongs to one binding stays on its instance. One IGlobal serves every
+   binding of a caller and one IEndpoint every caller, and a module global or a
+   class attribute every binding in the process, so an instance never keeps
+   itself, its pipe (`self.instance`), a bound method of its own or a closure
+   over `self` on any of them: another binding's code could read it there. The
+   node lint refuses that store (`instance-shared`): an assignment, `setattr`
+   or a container's storing method (`append`, `add`, `setdefault`, `update`,
+   `put`, …) into `self.IGlobal`, `self.IEndpoint`, the class, or a name the
+   file binds at module level or imports (a registry in another file of the
+   node, reached by its imported name). Passing `self` to a call is not a store
+   and passes. The lint does not see a store made by a function the instance
+   calls (`register(self)` in a helper of the node's own that keeps its
+   argument), a holder reached through a local alias or a call's answer, or a
+   closure that reaches `self` by another name: review reads those.
+
+   **A client a node builds takes its proxy and trust from
+   `ai.common.utils.outbound`.** An operator can name an outbound proxy
+   (`RR_OUTBOUND_PROXY`) and a CA bundle trusted beside the usual roots
+   (`RR_OUTBOUND_CA_FILE`), and every client a node builds for itself must
+   honour both. The helpers return what each kind of client takes:
+
+   - **httpx:** `httpx.Client(**httpx_kwargs(), ...)`. Pass `system_store=True`
+     to add the system's store, and `extra_pem=` for a CA the node's own
+     settings name.
+   - **requests:** a session from `no_cookie_session()` (in `ai.common.utils`),
+     which reads nothing from the environment and already carries the
+     operator's proxy and CA, so set nothing on it. For a session another
+     library built (google-auth's `AuthorizedSession`), use
+     `outbound_session(session)`. A single call goes through one too:
+     `no_cookie_session().get(url, ...)`. A bare `requests.get()` is refused by
+     the lint (`http-client`), and `**requests_kwargs()` on it would carry the
+     operator's proxy and CA but still read the environment.
+   - **aiohttp:** `**aiohttp_kwargs()` on each request.
+   - **An `ssl.SSLContext`:** `ssl_context(system_store=..., extra_pem=...)`.
+   - **Roots as PEM text** (gRPC's `ssl_channel_credentials`, a driver's CA
+     file): `roots_pem()`.
+   - **A `verify` value a library takes as it is:** `with_operator_roots(verify)`.
+   - **urllib:** send on `urllib_opener(*handlers)`, giving it any handler of
+     the node's own (a redirect handler): `urllib_opener(handler).open(req,
+     timeout=...)`. It reads nothing from the environment and carries the
+     operator's proxy and CA. An `https://` operator proxy is reached over TLS,
+     verified with the operator's CA beside the machine's store, with the
+     `CONNECT` and its login inside that TLS and the target's own TLS inside the
+     tunnel; a proxy whose certificate is not trusted is refused, naming
+     `RR_OUTBOUND_CA_FILE`.
+
+   Unset, every helper gives what a node passed before the setting existed.
+
+   The node lint refuses (`outbound-client`) any client setting written by
+   hand, outside the helpers:
+   - a `trust_env` or `verify` keyword, dict key (`{'verify': ...}`) or
+     subscript (`kw['verify'] = ...`);
+   - another library's keyword for the same switch when it turns checking
+     off: aiohttp's `ssl=False`, and `verify_certs`, `cert_reqs` or
+     `verify_ssl` unless given a literal that keeps it on (`True`,
+     `'CERT_REQUIRED'`);
+   - `.trust_env =` or `.verify =`, and a context's own switches:
+     `.verify_mode =` and `.check_hostname =`;
+   - a call to `certifi.where`, `ssl.create_default_context`, `ssl.SSLContext`
+     or `ssl._create_unverified_context`, under any import spelling
+     (`import ssl as s`, `from certifi import where`), and a star import from
+     `ssl` or `certifi`;
+   - urllib's `urlopen`, `build_opener`, `install_opener`, `OpenerDirector`,
+     `ProxyHandler` or `HTTPSHandler`, under any import spelling, and a star
+     import from `urllib.request`: an opener built by hand takes neither the
+     operator's proxy nor its CA, even one with `ProxyHandler({})`.
+
+   A `verify=` given a helper's answer is not refused (directly, or through a
+   name its function binds only from one). A literal `False` always is.
+
+   The rule reads what is written, so it cannot see a client that is given
+   nothing at all and whose library then ignores the operator's setting. A
+   clean lint run means no node writes its own trust or environment. It does
+   not mean every client takes the operator's proxy. One such omission it
+   does check: an `aiohttp.ClientSession` whose requests do not spread
+   `**aiohttp_kwargs()` (or a name the file binds from it) is refused. The
+   helper's settings go on each request, spread directly or through a saved
+   mapping, never on the session: a session built with them is refused too,
+   since `ClientSession` takes no `ssl` keyword and would raise once the
+   operator names a CA. A session bound to a variable is judged by every
+   request the file makes through that same name (`self.session.get(...)`
+   for a session bound to `self.session`). A request made through another
+   name for it (`session = self.session`, then `session.get(...)`) is not
+   counted, so make each request through the name the session is bound to;
+   a session none of whose requests use its name passes when the file
+   spreads the helper on any request. A session built in one file and used
+   in another is not followed, so keep a session and its requests together.
+
+   **Named exceptions.** Some sites are not a client's own trust or
+   environment, and for those the rule has a named exception:
+   - a library keyword that only shares the name: python-arango's
+     `db(..., verify=)` pings and authenticates;
+   - a node's own documented Verify TLS setting, handed to `requests`. Pass it
+     as `verify=False` only when the setting is off, and otherwise pass
+     nothing (or `verify=None`): `verify=True` on a call replaces the
+     session's bundle, so a server whose certificate chains to the
+     operator's CA would fail to verify.
+
+   To add one:
+   1. Add an `OutboundException` to `OUTBOUND_EXCEPTIONS` in
+      `scripts/lint-node-code.py`. It names:
+      - the node folder, the file, and the function the site sits in;
+      - what the site is on, by dotted name: the call (`http.request`), the
+        object an attribute is set on (`context`), or the dict a key is
+        written in (`kwargs`);
+      - the keyword, attribute or key (or none, for a call itself);
+      - where the reason is about the value, the one parameter of that
+        function the value must be (`value='verify_tls'`). A literal, a
+        constant or another name is then still refused, and so is the
+        parameter once the function binds it again or defaults it to
+        `False`;
+      - a reason a reader can check against the site.
+   2. Make it as narrow as its reason: name the file, the function and the
+      receiver whenever the reason is about one call.
+   3. Add a test in `tests/test_lint_node_code.py` that the exception holds at
+      that site, and that the same code in another file, function or node, or
+      with another value, is still refused.
+
+   A reviewer accepts an exception only when one of these holds:
+   - the site is not a client's trust or environment at all;
+   - it carries a setting the node documents (its README and its
+     `services.json` field) that is on by default and turned off only by the
+     user;
+   - it carries a connection's own documented TLS mode with a standard
+     meaning (libpq's `sslmode`), which the user chooses.
 
    The node test framework's two-replica harness (`nodes/test/framework/replicas.py`)
    runs a node's calls alternately on two independent replicas sharing only the
