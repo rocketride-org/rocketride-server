@@ -844,3 +844,43 @@ def test_parser_accepts_every_canonical_key():
     assert parsed is not None
     for k in keys:
         assert getattr(parsed.metadata, k, None) is not None, f'canonical key {k!r} not preserved by the parser'
+
+
+# ---------------------------------------------------------------------------
+# A stream emitted onto a lane whose inbound stream the engine forwarded
+# ---------------------------------------------------------------------------
+
+
+def test_the_emitted_stream_is_numbered_after_the_one_that_was_forwarded_on():
+    """The replacement transforms suppress forwarding on END only, so TWO streams leave on the lane.
+
+    The engine used to number both of them. With the producer numbering, a node's own count
+    knows nothing of the stream it did not emit - it would hand out 0 to a lane that already
+    carried the forwarded stream's 0, and a receiver would see two streams claiming to be
+    the same one. The number comes off the forwarded descriptor instead, so it holds however
+    the upstream producer numbered it.
+    """
+    node = SimpleNamespace(instance=SimpleNamespace(currentObject=SimpleNamespace(objectId='o1')))
+
+    # The inbound stream said it was the lane's first: ours is its second
+    inbound = D.build_stream_descriptor(None, 'image', stream_index=0, size=10)
+    assert D.index_after_forwarded(node, 'image', inbound) == 1
+
+    # And it holds whatever the upstream producer actually said, not just "one more than 0"
+    assert D.index_after_forwarded(node, 'image', D.build_stream_descriptor(None, 'image', stream_index=7)) == 8
+
+    # The node's own count is NOT consulted when the forwarded stream names one: asking
+    # twice for the same inbound stream gives the same answer, because the question is
+    # "which stream follows that one", not "how many have I sent"
+    assert D.index_after_forwarded(node, 'image', inbound) == 1
+
+
+def test_a_forwarded_stream_that_names_no_number_falls_back_to_the_lanes_count():
+    """Nothing in the tree omits ``stream_index`` now, so this is the defensive path.
+
+    A descriptor with no number, or no descriptor at all (an upstream that sent a bare
+    BEGIN, which the tree no longer has), leaves the node with only its own count.
+    """
+    node = SimpleNamespace(instance=SimpleNamespace(currentObject=SimpleNamespace(objectId='o1')))
+    assert D.index_after_forwarded(node, 'image', None) == 0
+    assert D.index_after_forwarded(node, 'image', D.build_stream_descriptor(None, 'image', size=4)) == 1

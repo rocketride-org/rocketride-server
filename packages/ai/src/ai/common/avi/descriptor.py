@@ -428,10 +428,16 @@ def next_stream_index(owner: Any, lane: str) -> int:
     scan_cropper emits its crops AND the untouched scan on the one image lane, so its crop
     ordinal and its stream numbers part company at the first scan it forwards.
 
-    The count is kept on the caller, under one private attribute, and starts again when
-    the object changes - the number answers "which stream of THIS object", so it cannot
-    run on across objects. An object with no id of its own (a run with no current object)
-    counts as one object for as long as the caller lives.
+    THE COUNT IS CLEARED AT THE OBJECT BOUNDARY. It lives on the caller under one private
+    attribute, and ``rocketlib``'s ``_avi_reset_lanes`` empties it from the wrapped
+    ``open()`` - the one place every object boundary passes through. It ALSO starts again
+    here when the current object's id changes, and that is not a duplicate of the reset but
+    a different owner's cover: the open hook is installed only on a node that CONSUMES a
+    media lane, so a pure producer (the two TTS nodes) never sees it and has only the id to
+    go by. An id alone would not do for the general case - a held pipe can close an object
+    and reopen the same id on the same instance, where the id has not changed and the
+    object has - which is why the boundary, not the id, is what the rule rests on. A run
+    with no current object at all counts as one object for as long as the caller lives.
 
     Args:
         owner: The producer to keep the count on, normally the node instance (``self``).
@@ -451,6 +457,40 @@ def next_stream_index(owner: Any, lane: str) -> int:
     index = int(counts.get(lane, 0))
     counts[lane] = index + 1
     return index
+
+
+def index_after_forwarded(owner: Any, lane: str, descriptor: Optional[Doc]) -> int:
+    """The number for a stream emitted onto a lane whose inbound stream was forwarded on.
+
+    FOR THE REPLACEMENT TRANSFORMS, which suppress the engine's default forwarding on END
+    only: the inbound ``BEGIN`` and its ``WRITE``s are passed through (the dispatcher calls
+    the parent whenever the node returns normally), so TWO streams leave on that lane - the
+    one that went through and the one this node emits. The engine used to number both of
+    them itself; with the producer numbering, this node's own count knows nothing of the
+    stream it did not emit, and both would claim 0.
+
+    So the emitted stream takes the number AFTER the forwarded one, read off the descriptor
+    that went with it. That is exact rather than nearly right: it holds however the upstream
+    producer numbered its stream, which is the number the receiver actually saw.
+
+    A node that suppresses forwarding on every action emits the only stream on its lane and
+    uses :func:`next_stream_index` instead.
+
+    Args:
+        owner: The producer, for the fallback count (normally ``self``).
+        lane: ``'image'``, ``'audio'`` or ``'video'``.
+        descriptor: The inbound stream's descriptor, as captured on this object's ``BEGIN``.
+
+    Returns:
+        int: One past the forwarded stream's number, or this lane's next count when the
+        inbound stream declared no number (nothing in this repository omits it now, so
+        that is the defensive path rather than the expected one).
+    """
+    metadata = getattr(descriptor, 'metadata', None)
+    index = getattr(metadata, 'stream_index', None)
+    if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
+        return index + 1
+    return next_stream_index(owner, lane)
 
 
 def _media_begin_payload(

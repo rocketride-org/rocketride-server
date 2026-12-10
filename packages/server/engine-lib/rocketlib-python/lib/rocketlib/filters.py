@@ -2097,17 +2097,27 @@ class IInstanceBase:
 
     def _avi_reset_lanes(self) -> None:
         """
-        Report and clear whatever the finished object left pending.
+        Report and clear whatever the finished object left pending, and start the numbering again.
 
         Runs from ``open()``, which reports but never commits: the current object is
         already the next one by then. The reset matters in its own right — an object
         can end still owing trailing ENDs, and carrying that debt across the boundary
         would swallow the next object's genuine ones.
+
+        It also clears the producer's stream numbering (``descriptor.next_stream_index``
+        keeps its count under ``_stream_counts``), because ``stream_index`` counts per
+        OBJECT and this is the object boundary. That helper also starts again when the
+        current object's id changes, but an id is not a boundary: a held pipe can close an
+        object and reopen THE SAME id on this same instance, and then the id has not
+        changed while the object has. The open is the boundary, so the open clears it.
         """
         for lane, state in (getattr(self, '_avi_lanes', None) or {}).items():
             if state.open:
                 self._avi_warn_lost(lane, state)
             state.reset()
+        # The next object's first stream on any lane is 0 again
+        if getattr(self, '_stream_counts', None) is not None:
+            self._stream_counts = {}
 
     def preventDefault(self) -> None:
         """Prevent the default action from occurring."""
