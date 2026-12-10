@@ -125,6 +125,49 @@ class TestMediaDescriptorPayload {
         assertTrue(sent.get(4).contains("\"stream_index\":1"), sent.get(4));
     }
 
+    @Test
+    void a_document_inside_the_one_being_parsed_keeps_counting_rather_than_restarting() throws Exception {
+        // ONE engine object, two processors: the one TikaApi makes for the document, and
+        // the one processStream makes for a document found inside it. Both write to the
+        // same nativeHandle, so both reach the same object on the same lane - and the
+        // engine, which numbered these itself, counted them as one sequence.
+        EmbeddedContentExtractor.EmbeddedContentProcessor outer =
+                new EmbeddedContentExtractor.EmbeddedContentProcessor(0L, "application/pdf", 0);
+
+        assertEquals(0, nextIndex(outer, "image/png"));
+        assertEquals(1, nextIndex(outer, "image/png"));
+
+        // The nested processor, made exactly as processStream makes it: its own container
+        // mime, the object's counts
+        EmbeddedContentExtractor.EmbeddedContentProcessor nested = nestedOf(outer, "application/zip");
+
+        // The nested document's first picture is the object's THIRD, not another first
+        assertEquals(2, nextIndex(nested, "image/png"));
+        // Lanes still count apart, and the nested processor shares both of them
+        assertEquals(0, nextIndex(nested, "video/mp4"));
+        assertEquals(3, nextIndex(outer, "image/png"));
+        assertEquals(1, nextIndex(outer, "video/mp4"));
+
+        // And a DIFFERENT top-level object starts again at 0: the counts are shared down
+        // the tree, never across objects
+        EmbeddedContentExtractor.EmbeddedContentProcessor other =
+                new EmbeddedContentExtractor.EmbeddedContentProcessor(0L, "application/pdf", 0);
+        assertEquals(0, nextIndex(other, "image/png"));
+    }
+
+    /** A processor for a document found inside another, built as ``processStream`` builds it. */
+    private static EmbeddedContentExtractor.EmbeddedContentProcessor nestedOf(
+            EmbeddedContentExtractor.EmbeddedContentProcessor parent, String containerMime) throws Exception {
+        java.lang.reflect.Field counts =
+                EmbeddedContentExtractor.EmbeddedContentProcessor.class.getDeclaredField("streamCounts");
+        counts.setAccessible(true);
+        java.lang.reflect.Constructor<EmbeddedContentExtractor.EmbeddedContentProcessor> made =
+                EmbeddedContentExtractor.EmbeddedContentProcessor.class.getDeclaredConstructor(
+                        long.class, String.class, long.class, java.util.Map.class);
+        made.setAccessible(true);
+        return made.newInstance(0L, containerMime, 0L, counts.get(parent));
+    }
+
     /** The processor's own counter, which is private: reached as the funnel reaches it. */
     private static int nextIndex(EmbeddedContentExtractor.EmbeddedContentProcessor processor, String mime)
             throws Exception {
