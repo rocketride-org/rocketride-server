@@ -232,12 +232,14 @@ class IGlobal(IGlobalBase):
 
         on_connection = config['auth'] == 'connection'
         ca_pem = ''
+        setting = 'Host'
         if on_connection:
             # The node's OpenSearch connection: its server, user, password and CA. The node's Host is not used:
             # the login goes only to the connection's server, reached over HTTPS as basic authentication is
             use_auth = True
             url, username, password, ca_pem = self._opensearch_connection()
             host = url
+            setting = "OpenSearch connection's URL"
         else:
             use_auth = config['auth'] == 'basic'
             username = (config['username'] or '').strip() if use_auth else None
@@ -247,7 +249,7 @@ class IGlobal(IGlobalBase):
                 check_credential_resolved(self.config.node.provider, 'password', password)
             host = config['host']
 
-        self.host = normalize_opensearch_host(host, use_auth)
+        self.host = normalize_opensearch_host(host, use_auth, setting)
         self.collection = (config['collection'] or '').strip()
         self.mode = config['mode']
         # The vector-store branch carries the dimension and the score

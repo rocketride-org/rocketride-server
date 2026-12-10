@@ -24,6 +24,7 @@ import pytest
 import rocketlib
 from rocketlib.config import resolveConfig
 
+from nodes.store_elasticsearch.backend import normalize_opensearch_host
 from nodes.store_elasticsearch.IGlobal import IGlobal
 
 from ..framework.discovery import _parse_service_json
@@ -165,4 +166,56 @@ def test_an_unusable_connection_is_refused_without_quoting_its_password(
     with pytest.raises(ValueError, match=refused) as caught:
         _iglobal(stored)._begin_opensearch(_resolve(stored))
     assert 'conn pass' not in str(caught.value)
+    opensearch_client.assert_not_called()
+
+
+# ==== The host's scheme =================================================================
+
+
+@pytest.mark.parametrize('host', ['HTTP://search.example:9200', 'Http://x:9200', 'http://x:9200', 'x:9200'])
+def test_with_authentication_on_an_http_host_in_any_case_is_upgraded_to_https(host):
+    # A password must never travel over plain HTTP: the scheme is read in any case, and a host without one is upgraded
+    assert normalize_opensearch_host(host, True).startswith('https://')
+
+
+@pytest.mark.parametrize(
+    'host, expected',
+    [
+        ('HTTP://search.example:9200', 'http://search.example:9200'),
+        ('Http://x:9200', 'http://x:9200'),
+        ('x:9200', 'http://x:9200'),
+        ('HTTPS://x:9200', 'https://x:9200'),
+    ],
+)
+def test_without_authentication_the_scheme_is_kept_and_lowercased(host, expected):
+    assert normalize_opensearch_host(host, False) == expected
+
+
+@pytest.mark.parametrize('use_auth', [True, False])
+def test_a_scheme_other_than_http_or_https_is_refused_naming_the_setting_not_the_host(use_auth):
+    with pytest.raises(ValueError, match='Host must start with http:// or https://') as refused:
+        normalize_opensearch_host('ftp://secret-host.example', use_auth)
+    assert 'secret-host' not in str(refused.value)
+
+
+def test_an_uppercase_http_connection_url_reaches_the_client_as_https(opensearch_client, monkeypatch):
+    _server(monkeypatch, {**CONNECTION, 'url': 'HTTP://search.corp.example:9200'})
+    stored = {'auth': 'connection'}
+    _iglobal(stored)._begin_opensearch(_resolve(stored))
+    assert _store_client(opensearch_client)['host'] == 'https://search.corp.example:9200'
+
+
+def test_an_uppercase_http_host_with_basic_authentication_reaches_the_client_as_https(opensearch_client, monkeypatch):
+    _server(monkeypatch, refusal=AssertionError('no connection may be asked for'))
+    stored = {'host': 'Http://node-host.example:9200', 'basic': {'password': 'own-pass'}}
+    _iglobal(stored)._begin_opensearch(_resolve(stored))
+    assert _store_client(opensearch_client)['host'] == 'https://node-host.example:9200'
+
+
+def test_a_connection_url_with_another_scheme_is_refused_naming_the_connections_url(opensearch_client, monkeypatch):
+    _server(monkeypatch, {**CONNECTION, 'url': 'ftp://search.corp.example'})
+    stored = {'auth': 'connection'}
+    with pytest.raises(ValueError, match="OpenSearch connection's URL must start with") as refused:
+        _iglobal(stored)._begin_opensearch(_resolve(stored))
+    assert 'search.corp' not in str(refused.value) and 'conn pass' not in str(refused.value)
     opensearch_client.assert_not_called()
