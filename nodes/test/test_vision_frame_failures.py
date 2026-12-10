@@ -126,6 +126,15 @@ def _forward_enriched_image(instance, descriptor, mime_type, data, **written):
 #: instead, cannot produce it.
 _FORWARDED_INDEX = 37
 
+#: Every call the stand-in's index_after_forwarded received, as (lane, description).
+_FORWARDED_ASKED: list = []
+
+
+def _forwarded_index(owner, lane, description):
+    """Stand in for index_after_forwarded, recording what the node asked with."""
+    _FORWARDED_ASKED.append((lane, description))
+    return _FORWARDED_INDEX
+
 
 def _inbound_descriptor(data):
     """The descriptor a node reads off the inbound BEGIN, shaped as the real parser returns it.
@@ -212,8 +221,12 @@ def _stubs(package):
             descriptor_from_payload=_inbound_descriptor,
             forward_enriched_image=_forward_enriched_image,
             # A number no other path produces, so the success case below can tell the
-            # helper's answer from a 0 the node invented or got from a different helper
-            index_after_forwarded=lambda owner, lane, description: _FORWARDED_INDEX,
+            # helper's answer from a 0 the node invented or got from a different helper.
+            # The ARGUMENTS are recorded too: answering 37 whatever it is handed would
+            # also pass for a node that passed None instead of the description it read,
+            # and the real helper falls back to the lane count for that - which can
+            # repeat the forwarded stream's number
+            index_after_forwarded=_forwarded_index,
         ),
         'ai.common.models.vision.pose': types.SimpleNamespace(COCO_17_EDGES=[]),
         'ai.common.models.vision.detection': types.SimpleNamespace(
@@ -225,6 +238,8 @@ def _stubs(package):
 @pytest.fixture
 def handler(monkeypatch):
     """Return a loader that builds a node's real IInstance with a frame buffered."""
+    # One case's calls must not be read as the next one's
+    _FORWARDED_ASKED.clear()
 
     def load(node, decode, model, forward=_forward_enriched_image):
         """Load the node's IInstance, wire its decoder and model, and buffer one frame.
@@ -401,4 +416,15 @@ def test_successful_frame_writes_each_output_once(handler, node):
     assert stream_index == _FORWARDED_INDEX, (
         f'{node} put {stream_index} on the lane, not what index_after_forwarded answered: it '
         'numbered the stream itself, or asked a different helper'
+    )
+
+    # AND IT ASKED WITH WHAT IT READ. A stand-in that answers 37 whatever it is handed would
+    # pass for a node that passed None instead of the description from its own BEGIN, and the
+    # real helper falls back to the lane count for that - which can repeat the number of the
+    # stream the engine forwarded on
+    assert _FORWARDED_ASKED, f'{node} never asked index_after_forwarded'
+    lane, asked_with = _FORWARDED_ASKED[-1]
+    assert lane == 'image', f'{node} asked about the {lane!r} lane'
+    assert asked_with is instance._source_descriptor, (
+        f'{node} asked index_after_forwarded with {asked_with!r}, not the description it read off its own BEGIN'
     )
