@@ -202,6 +202,8 @@ _WRITE = "'MATCH (n) DETACH DELETE n', {}"
         f'CALL\u200bapoc.cypher.runWrite({_WRITE})',
         'MATCH (n) CALL { WITH n\u180eUSE other MATCH (m) RETURN m } RETURN m',
         'CALL $p()',
+        rf'MATCH (n) \u0043ALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
+        r"""RETURN 'x\u0027 AS a CALL apoc.cypher.runWrite("RETURN 1", {}) YIELD value RETURN \u0027y'""",
     ],
 )
 def test_check_read_cypher_refuses(cypher, engine):
@@ -223,6 +225,7 @@ def test_check_read_cypher_refuses(cypher, engine):
         'MATCH (n) RETURN n UNION ALL MATCH (n) RETURN n',
         'MATCH (call:Call {id: 1})-[:KNOWS|CALL]->(m) WHERE m:Call RETURN call',
         'UNWIND [1, 2] AS call RETURN call',
+        r"RETURN 'Caf\u00e9'",
     ],
 )
 def test_check_read_cypher_passes_reads(cypher, engine):

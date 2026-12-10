@@ -178,6 +178,10 @@ _NOT_CLOSED = 'a string, identifier or comment is not closed'
 _NOT_BALANCED = 'its brackets do not balance'
 CYPHER_SYNTAX_REFUSALS = frozenset({_NOT_CLOSED, _NOT_BALANCED})
 
+# Neo4j decodes ``\uXXXX`` escapes anywhere in the text before it parses, so an
+# escaped quote can close a string and an escaped letter can spell a keyword
+_UNICODE_ESCAPE = re.compile(r'\\u+([0-9a-fA-F]{4})')
+
 
 def _tokens(cypher: str) -> Optional[List[_Token]]:
     """Return ``(kind, text)`` tokens, or None when a literal or comment is left open."""
@@ -331,6 +335,7 @@ def check_read_cypher(cypher: str, engine: str, extra_procedures: Iterable[str] 
     branch or CALL subquery that does not open with MATCH, OPTIONAL MATCH, WITH,
     UNWIND, RETURN or CALL, which refuses admin commands and USE; and any CALL of
     a procedure on neither ``READ_PROCEDURES[engine]`` nor ``extra_procedures``.
+    The text is checked as written and with its ``\\uXXXX`` escapes decoded.
 
     Args:
         cypher (str): The statement to inspect.
@@ -340,6 +345,14 @@ def check_read_cypher(cypher: str, engine: str, extra_procedures: Iterable[str] 
     Returns:
         Optional[str]: Why it is refused, or None.
     """
+    allowed = READ_PROCEDURES.get(engine, frozenset()) | frozenset(extra_procedures)
+    decoded = _UNICODE_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), cypher)
+    # The text is checked as written and, when it holds escapes, as Neo4j reads it
+    return _read_reason(cypher, allowed) or (_read_reason(decoded, allowed) if decoded != cypher else None)
+
+
+def _read_reason(cypher: str, allowed: frozenset) -> Optional[str]:
+    """Run ``check_read_cypher``'s checks on one reading of the text."""
     if not is_cypher_safe(cypher):
         return 'it has a write clause'
     tokens = _tokens(cypher)
@@ -348,7 +361,6 @@ def check_read_cypher(cypher: str, engine: str, extra_procedures: Iterable[str] 
     closers = _closers(tokens)
     if closers is None:
         return _NOT_BALANCED
-    allowed = READ_PROCEDURES.get(engine, frozenset()) | frozenset(extra_procedures)
     return _parts_violation(tokens, 0, len(tokens), closers, statement=True) or _call_violation(
         tokens, closers, allowed
     )
