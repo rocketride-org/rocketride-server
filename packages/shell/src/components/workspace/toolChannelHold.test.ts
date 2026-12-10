@@ -86,6 +86,27 @@ test('a caller whose wall clock was set back further than its timeout still give
 	await assert.rejects(late, /did not answer/);
 });
 
+test('a timeout beyond the timer maximum, or Infinity, waits on one clamped timer at a time', () => {
+	const real = globalThis.setTimeout;
+	const timers: { cb: () => void; ms: number }[] = [];
+	globalThis.setTimeout = ((cb: () => void, ms: number) => (timers.push({ cb, ms }), 0)) as unknown as typeof setTimeout;
+	try {
+		const channel = createToolChannel({ post: () => {}, subscribe: () => () => {} });
+		for (const timeoutMs of [2 ** 32, Infinity]) {
+			timers.length = 0;
+			void channel.call('test.echo', undefined, { timeoutMs });
+			timers[0].cb();
+			assert.deepEqual(
+				timers.map((t) => t.ms),
+				[0x7fffffff, 0x7fffffff],
+				'armed, then re-armed once, never above the maximum'
+			);
+		}
+	} finally {
+		globalThis.setTimeout = real;
+	}
+});
+
 test('the hold is capped: a call beyond the cap drops the oldest, which gets an error reply and is never run', async () => {
 	let feed: (m: unknown) => void = () => {};
 	const replies: { id?: string; ok?: boolean; error?: string }[] = [];

@@ -73,6 +73,10 @@ const ENVELOPE = '__rrtool';
  *  statements can legitimately run long; override per call. */
 export const DEFAULT_OP_TIMEOUT_MS = 120_000;
 
+/** setTimeout's longest delay; a longer one fires at once, so a call waits
+ *  out a longer timeout, Infinity included, one such timer at a time. */
+const MAX_TIMER_MS = 0x7fffffff;
+
 /** Per-call options for the op lane. */
 export interface IToolCallOptions {
 	/** Overrides {@link DEFAULT_OP_TIMEOUT_MS}. */
@@ -383,14 +387,14 @@ export function createToolChannel(peer: IToolPeer): ToolChannel {
 					// clock set back further than the timeout does not count.
 					const left = deadline - Date.now();
 					if (left > 0 && left <= timeoutMs) {
-						entry.timer = setTimeout(expire, left);
+						entry.timer = setTimeout(expire, Math.min(left, MAX_TIMER_MS));
 						return;
 					}
 					pending.delete(id);
 					// Honest timeout: not answering is NOT not happening.
 					reject(new Error(`'${op}' did not answer within ${Math.round(timeoutMs / 1000)}s; the controller may still be executing it.`));
 				};
-				const entry = { resolve, reject, timer: setTimeout(expire, timeoutMs) };
+				const entry = { resolve, reject, timer: setTimeout(expire, Math.min(timeoutMs, MAX_TIMER_MS)) };
 				pending.set(id, entry);
 				peer.post({ [ENVELOPE]: 'call', id, op, args, deadline } satisfies IToolCallMessage);
 			});
