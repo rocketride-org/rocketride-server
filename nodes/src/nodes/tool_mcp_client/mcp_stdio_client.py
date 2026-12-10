@@ -42,7 +42,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from ai.common.child_environment import child_environment
 from ai.common.egress_chat import sanitize_provider_message
@@ -141,41 +141,74 @@ def _stderr_tail(stream: Any) -> str:  # noqa: ANN401
     return sanitize_provider_message(window, keep_end=True)
 
 
-#: How long a failed send waits for the server's stderr: a server that closed its stdin may still hold stderr open
-#: (a process it started inherited it, say), and the request holds the client's lock meanwhile
-_SEND_FAILURE_STDERR_WAIT_S = 2.0
+#: The longest the client waits on a server's stderr when the server stops answering: an exit while waiting for a
+#: response, or a failed send. Its stderr can stay open after it has gone (a process it started inherited it), or
+#: while it lives on with its stdin closed; the request holds the client's lock meanwhile
+_STDERR_WAIT_S = 2.0
 
 
-def _stderr_tail_within(stream: Any, seconds: float, start_thread: Any) -> str:  # noqa: ANN401
+class _StderrReader:
     """
-    :func:`_stderr_tail` of what the stream gives within ``seconds``, never waiting longer for its end.
+    The one reader of a stdio server's stderr, for the server's whole life: started with it, ended with the stream.
 
-    The stream is read a line at a time on a daemon thread (a line is returned as it arrives; a sized read would
-    wait for that many characters or the end), keeping about :data:`_STDERR_WINDOW` characters of whole lines.
-    What has arrived when the time is up is quoted as :func:`_stderr_tail` quotes a stream's end; a reader still
-    waiting is left to end with the stream, when the process is stopped.
-
-    Args:
-        stream: The server's stderr.
-        seconds: The longest wait.
-        start_thread: Starts the reader and returns it: the node's ``process.thread``.
+    It keeps the stream's end, about :data:`_STDERR_WINDOW` characters of whole lines, reading a line at a time (a
+    line is returned as it arrives; a sized read would wait for that many characters or the end). A blocked read
+    holds the stream, and a close waits for it: so nothing else reads the stream or closes it, the reader closes it
+    itself once it ends, and every wait on it is bounded (:meth:`tail`). A stream held open by a process the server
+    started ends when that process does; the reader is a daemon thread until then.
     """
-    lines: List[str] = []
 
-    def read() -> None:
-        kept = 0
+    def __init__(self, stream: Any, start_thread: Callable[..., Any]) -> None:  # noqa: ANN401
+        """
+        Start reading.
+
+        Args:
+            stream: The server's stderr.
+            start_thread: Starts the reader and returns it: the node's ``process.thread``.
+        """
+        self._stream = stream
+        self._lock = threading.Lock()
+        self._ended = threading.Event()
+        self._lines: List[str] = []
+        self._kept = 0
+        start_thread(self._read, name='mcp-stdio-stderr', daemon=True)
+
+    def _read(self) -> None:
+        """Read to the stream's end, keeping its last lines; then close it."""
         try:
-            while line := stream.readline(STDERR_LIMIT):
-                lines.append(line)
-                kept += len(line)
-                while len(lines) > 1 and kept - len(lines[0]) > _STDERR_WINDOW:
-                    kept -= len(lines.pop(0))
+            while line := self._stream.readline(STDERR_LIMIT):
+                with self._lock:
+                    self._keep(line)
         except Exception:
             pass
+        finally:
+            self._ended.set()
+            try:
+                self._stream.close()
+            except Exception:
+                pass
 
-    reader = start_thread(read, name='mcp-stdio-stderr', daemon=True)
-    reader.join(seconds)
-    return _stderr_tail(io.StringIO(''.join(list(lines))))
+    def _keep(self, line: str) -> None:
+        """Keep ``line``, and as few of the earlier lines as still fill the window."""
+        self._lines.append(line)
+        self._kept += len(line)
+        while len(self._lines) > 1 and self._kept - len(self._lines[0]) > _STDERR_WINDOW:
+            self._kept -= len(self._lines.pop(0))
+
+    def tail(self, seconds: float) -> str:
+        """
+        The stream's end as an error quotes it (:func:`_stderr_tail`), waiting at most ``seconds`` for the stream to end.
+
+        Args:
+            seconds: The longest wait.
+
+        Returns:
+            What the stream gave by its end, or by the time the wait is up, made safe to quote.
+        """
+        self._ended.wait(seconds)
+        with self._lock:
+            text = ''.join(self._lines)
+        return _stderr_tail(io.StringIO(text))
 
 
 @dataclass(frozen=True)
@@ -211,6 +244,8 @@ class McpStdioClient:
         self._client_info = {'name': client_name, 'version': client_version}
 
         self._proc: subprocess.Popen[str] | None = None  # noqa: TID251 - annotation only; started by self._process.popen
+        # The server's stderr reader, started with the server (_server_stderr); None before
+        self._stderr: Optional[_StderrReader] = None
         self._next_id = 1
         # One request in flight at a time: responses are matched by id but read
         # line-by-line by whichever thread is receiving, and a foreign id is
@@ -247,6 +282,8 @@ class McpStdioClient:
             cwd=self._cwd,
             env=env,
         )
+        # Its stderr is drained from the start by its one reader, which also keeps the end an error quotes
+        self._stderr = _StderrReader(self._proc.stderr, self._process.thread) if self._proc.stderr else None
 
         # MCP lifecycle: initialize then notifications/initialized
         init_result = self._request(
@@ -265,6 +302,9 @@ class McpStdioClient:
     def stop(self) -> None:
         proc = self._proc
         self._proc = None
+        # The stderr reader closes the stream itself once it ends: a close here would wait for a read a process
+        # the server started can hold open, so the client never closes a stream its reader holds
+        reader, self._stderr = self._stderr, None
         if proc is None:
             return
 
@@ -303,7 +343,7 @@ class McpStdioClient:
             except Exception:
                 pass
             try:
-                if proc.stderr:
+                if proc.stderr and reader is None:
                     proc.stderr.close()
             except Exception:
                 pass
@@ -367,14 +407,18 @@ class McpStdioClient:
             proc.stdin.flush()
         except OSError:
             # The server closed its stdin, as a server that stopped at start does (a missing variable, before the
-            # initialize request is written): the same error as an exit while waiting, its stderr's end and the hint.
-            # A process that closed stdin may still hold stderr open, so stderr is read for a bounded time only
-            err = (
-                _stderr_tail_within(proc.stderr, _SEND_FAILURE_STDERR_WAIT_S, self._process.thread)
-                if proc.stderr
-                else ''
-            )
-            raise RuntimeError(_exit_message(msg.get('id'), err, sending=True)) from None
+            # initialize request is written): the same error as an exit while waiting, its stderr's end and the hint
+            raise RuntimeError(_exit_message(msg.get('id'), self._server_stderr(proc), sending=True)) from None
+
+    def _server_stderr(self, proc: Any) -> str:  # noqa: ANN401
+        """
+        The end of the server's stderr for an error, waiting at most :data:`_STDERR_WAIT_S` for the stream to end.
+
+        Read by the reader the start began; a client handed its process another way gets its reader here, once.
+        """
+        if self._stderr is None and proc.stderr is not None:
+            self._stderr = _StderrReader(proc.stderr, self._process.thread)
+        return self._stderr.tail(_STDERR_WAIT_S) if self._stderr is not None else ''
 
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
         proc = self._proc
@@ -392,8 +436,7 @@ class McpStdioClient:
                 # Process ended or stdout closed: the end of its stderr says why, bounded and sanitized. A server
                 # that stops for a missing variable says so in its own words (rocketride_mcp: "Missing required
                 # environment variable"), so the setting it goes in is named here, before the quote
-                err = _stderr_tail(proc.stderr) if proc.stderr else ''
-                raise RuntimeError(_exit_message(req_id, err))
+                raise RuntimeError(_exit_message(req_id, self._server_stderr(proc)))
 
             line = line.strip()
             if not line:
