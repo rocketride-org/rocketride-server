@@ -12,6 +12,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ExplorerToolError } from '../errors';
 import { abandonRuns, runStatementBatch } from './batch';
 import type { IBatchEnd, IBatchHooks, IBatchView } from './batch';
 import { createRunTickets } from './types';
@@ -100,18 +101,20 @@ describe('runStatementBatch', () => {
 		assert.deepEqual(log.recorded, ['new:rows']);
 	});
 
-	it('drops a late failure of a run its owner made stale, and sends nothing after it', async () => {
-		const tickets = createRunTickets();
-		const detach = attachRunnerLifetime({ tickets, mounted: { current: false } });
-		const session = heldSession();
-		const { hooks, view, log } = harness(session.execute);
-		const batch = runStatementBatch([{ text: 'a' }, { text: 'b' }], hooks, view, tickets.next());
-		await settle();
-		detach();
-		session.held.get('a')!.reject(new Error('late'));
-		assert.equal(await batch, 'dropped');
-		assert.deepEqual(session.sent, ['a']);
-		assert.deepEqual(log, { recorded: [], finished: [], failed: [] });
+	it('drops a late failure of a run its owner made stale, or a stale-kind failure, and sends nothing after it', async () => {
+		for (const detached of [true, false]) {
+			const tickets = createRunTickets();
+			const detach = attachRunnerLifetime({ tickets, mounted: { current: false } });
+			const session = heldSession();
+			const { hooks, view, log } = harness(session.execute);
+			const batch = runStatementBatch([{ text: 'a' }, { text: 'b' }], hooks, view, tickets.next());
+			await settle();
+			if (detached) detach();
+			session.held.get('a')!.reject(detached ? new Error('late') : new ExplorerToolError({ kind: 'stale', tool: 'read_query', message: 'superseded' }));
+			assert.equal(await batch, 'dropped');
+			assert.deepEqual(session.sent, ['a']);
+			assert.deepEqual(log, { recorded: [], finished: [], failed: [] });
+		}
 	});
 });
 
