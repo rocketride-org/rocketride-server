@@ -237,6 +237,13 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	// The secrets the form holds once the person cleared one (Remove, Disconnect); null until then. Such a
 	// reset changes no config, so it is tracked here to count as an edit; the form restarts after a save
 	const [draftHeld, setDraftHeld] = useState<readonly string[] | null>(null);
+	// The held optional secrets the person removed in this draft, kept as asked whatever a read of what is held then
+	// answers (a failed one included); cleared with the draft
+	const [requested, setRequested] = useState<readonly string[]>([]);
+	const resetDraft = (): void => {
+		setDraftHeld(null);
+		setRequested([]);
+	};
 	const [formEpoch, setFormEpoch] = useState(0);
 	// The secret fields the server says it holds (`get`), read when an edit opens and after each save; undefined
 	// until read, or when the server cannot say (then the type's declared secrets stand in, and nothing is removable)
@@ -312,7 +319,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	}, [currentId, heldEpoch]);
 	// The optional held secrets the person may remove, and those removed and not yet saved
 	const removable = useMemo(() => removableSecretPaths(fields, config, heldKnown), [fields, config, heldKnown]);
-	const removed = useMemo(() => (draftHeld !== null && heldKnown ? heldKnown.filter((path) => !draftHeld.includes(path) && removable.includes(path)) : []), [draftHeld, heldKnown, removable]);
+	const removed = useMemo(() => (draftHeld !== null ? requested.filter((path) => !draftHeld.includes(path)) : []), [draftHeld, requested]);
 	// The fields deciding where the key goes, as the server answers them, and any its refusal named
 	const sending = useMemo(() => [...(type?.sendingFields ?? []), ...(refused?.paths ?? [])], [type, refused]);
 	// What the save removes, as the save itself will send it (clearSecretFields): a removed field typed again is
@@ -328,6 +335,18 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	// What the form shows as held: the draft once the person removed one, so a read of what is held that answers
 	// meanwhile (after a save) cannot show a removed field as saved again; else what is held
 	const heldForForm = draftHeld ?? baseHeld;
+	/**
+	 * The form's held list after the person cleared one (Remove, Disconnect):
+	 * the draft, and the removable ones it no longer holds kept as removals,
+	 * so a read of what is held that answers or fails meanwhile cannot drop one.
+	 *
+	 * @param next - The secrets the form holds now.
+	 */
+	const handleHeldChange = (next: readonly string[]): void => {
+		const shown = heldForForm ?? [];
+		setRequested((was) => [...new Set([...was.filter((path) => !next.includes(path)), ...shown.filter((path) => !next.includes(path) && removable.includes(path))])]);
+		setDraftHeld(next);
+	};
 	const removedTitles = useMemo(() => {
 		const titles = new Map(flattenLeaves(fields ?? []).map((entry) => [entry.path, typeof entry.property.title === 'string' ? entry.property.title : entry.path]));
 		return removedOnSave.map((path) => titles.get(path) ?? path);
@@ -363,7 +382,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 		setBaseline({ name: fresh.name, config: freshConfig, connection: fresh });
 		// The form restarts with the reload, so it cannot show a held secret as removed while the draft reads clean
 		if (draftHeld !== null) setFormEpoch((epoch) => epoch + 1);
-		setDraftHeld(null);
+		resetDraft();
 		setName(fresh.name);
 		setConfig(freshConfig);
 		setRefused(null);
@@ -426,12 +445,15 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 			// one typed again in a later save is held again
 			const confirmed = changes?.clearSecretFields ?? [];
 			const retyped = Object.keys(changes?.secretFields ?? {});
-			if (confirmed.length > 0) setHeldKnown((known) => known?.filter((path) => !confirmed.includes(path)));
+			// A field sent this save is held now, as one removed is not: both reach what is held at once, so the form
+			// does not wait on the read again to show them
+			if (confirmed.length > 0 || retyped.length > 0) setHeldKnown((known) => (known ? [...new Set([...known.filter((path) => !confirmed.includes(path)), ...retyped])] : known));
 			if (confirmed.length > 0 || retyped.length > 0) setClearedSaved((was) => [...new Set([...was.filter((path) => !retyped.includes(path)), ...confirmed])]);
-			// The form opens again on what the connection holds, read again from the server
-			if (draftHeld !== null) setFormEpoch((epoch) => epoch + 1);
+			// The form opens again on what the connection holds, read again from the server; a field typed and saved
+			// shows as saved again, its typing state gone with the form
+			if (draftHeld !== null || retyped.length > 0) setFormEpoch((epoch) => epoch + 1);
 			setHeldEpoch((epoch) => epoch + 1);
-			setDraftHeld(null);
+			resetDraft();
 			setName(saved.name);
 			setConfig(savedConfig);
 			setRefused(null);
@@ -621,7 +643,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 								small
 								disabled={locked}
 								onClick={() => {
-									setDraftHeld(null);
+									resetDraft();
 									setFormEpoch((epoch) => epoch + 1);
 								}}
 							>
@@ -635,7 +657,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				{type &&
 					(fields ? (
 						<OAuthEnvProvider value={NO_OAUTH}>
-							<NodeConfigForm key={`${type.type}-${formEpoch}`} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={locked} notes={notes} heldSecrets={heldForForm} onHeldSecretsChange={setDraftHeld} removableSecrets={removable} />
+							<NodeConfigForm key={`${type.type}-${formEpoch}`} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={locked} notes={notes} heldSecrets={heldForForm} onHeldSecretsChange={handleHeldChange} removableSecrets={removable} />
 							{/* A storage type's reach, under its bucket list (its last field): off, the named buckets; on, every one in the account */}
 							{scopeChoice && scopeWords && (
 								<PropertyField id={EVERY_SCOPE_ID} title={everyScopeLabel(scopeWords)} description={everyScopeHelp(scopeWords)}>
