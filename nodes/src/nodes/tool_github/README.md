@@ -567,10 +567,6 @@ connection and run as before.
   organization the token reaches. The node's own checks (`readOnly`,
   `graphqlAllowMutations`, the tool allowlist) still apply. Give the token only the
   repositories and permissions the node should have (a fine-grained token limited to them).
-- **Saved pipes:** a pipe saved with a `token` and no `credentialMap`, an old-profile pipe
-  included, converts with the token dropped and a notice that names no value; create a
-  GitHub connection with that token and choose it for the node. A pipe with a
-  `credentialMap` keeps its `token`, which serves the repositories no row names.
 
 ### Personal Access Token (`authType: pat`, default)
 

@@ -55,11 +55,17 @@ inline const Error &__toError(const ErrorOr<T> &val) {
     return val.check();
 }
 
+// The variable is named __noError, not ccode, because `ccode` is what this
+// codebase calls an Error everywhere: REQUIRE_NO_ERROR(ccode) expanded to
+// `auto ccode = __toError(ccode)`, which uses the name before it is
+// initialised - a compile error in the caller's file naming a variable the
+// caller cannot see. REQUIRE_ERROR below already prefixes its own two for
+// the same reason
 #define REQUIRE_NO_ERROR(cond)                        \
     do {                                              \
-        if (auto ccode = __toError(cond)) {           \
+        if (auto __noError = __toError(cond)) {       \
             INFO("REQUIRE_NO_ERROR( " #cond " )");    \
-            FAIL_MSG(ccode);                          \
+            FAIL_MSG(__noError);                      \
         } else {                                      \
             SUCCEED("REQUIRE_NO_ERROR( " #cond " )"); \
         }                                             \
@@ -80,15 +86,19 @@ inline const Error &__toError(const ErrorOr<T> &val) {
         }                                                                    \
     } while (false)
 
+// Prefixed for the same reason as the two above: `err` and `ccode` are both
+// names a caller naturally has in hand, and either passed as `cond` would
+// expand to a self-initialising declaration. Nobody has written
+// REQUIRE_VALUE(err) yet, which is luck rather than safety
 #define REQUIRE_VALUE(cond, val)                          \
     do {                                                  \
-        auto err = (cond);                                \
-        if (auto ccode = err.check()) {                   \
+        auto __result = (cond);                           \
+        if (auto __valueCode = __result.check()) {        \
             INFO("REQUIRE_VALUE( " #cond ", " #val " )"); \
-            FAIL_MSG(ccode);                              \
+            FAIL_MSG(__valueCode);                        \
         } else {                                          \
             INFO("REQUIRE_VALUE( " #cond ", " #val " )"); \
-            REQUIRE(err.value() == val);                  \
+            REQUIRE(__result.value() == val);             \
         }                                                 \
     } while (false)
 

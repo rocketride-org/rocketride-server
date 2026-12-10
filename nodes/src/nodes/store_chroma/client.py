@@ -176,7 +176,7 @@ def connect(creds: Any, tenant: str, database: str) -> Client:
     if fields.get('bearerToken'):
         headers['authorization'] = f'Bearer {fields["bearerToken"]}'
     # deferred: an engine-path import
-    from ai.common.utils.outbound import current, roots_pem
+    from ai.common.utils.outbound import connection_roots_pem, current
 
     # chromadb's httpx reads its roots from this file INSTEAD of its own. A connection that names a CA stays
     # pinned to it, with the server's outbound CA beside it and no public root; one that names none gets the
@@ -184,7 +184,9 @@ def connect(creds: Any, tenant: str, database: str) -> Client:
     ca = str(fields.get('caCertificate') or '').strip()
     operator = current()
     trusted = ca or (operator is not None and operator.ca_pem)
-    ca_file = pem_file(roots_pem(extra_pem=ca, public=not ca), prefix='rr-chroma-ca-') if trusted else None
+    ca_file = (
+        pem_file(connection_roots_pem(ca, base='certifi', pinned=True), prefix='rr-chroma-ca-') if trusted else None
+    )
 
     try:
         # chromadb builds the session its client sends on and takes none from the node: no proxy from

@@ -57,7 +57,6 @@ def _registered():
                 's3.secretAccessKey',
                 's3.sessionToken',
                 's3.caCertificate',
-                's3.verifyCertificate',
                 's3.scopes',
             ],
             'scopes': [{'field': 'buckets'}],

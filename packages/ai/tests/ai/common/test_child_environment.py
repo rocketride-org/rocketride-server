@@ -25,9 +25,9 @@
 A process a node starts gets the OS basics and the node's own settings, nothing else of the engine's.
 
 ``child_environment`` copies only the names a process needs to start, sets
-``PYTHONUNBUFFERED=1``, then applies the node's setting last, so it wins. The
-task's database credential map, and a tooling name that looks like a secret,
-never pass by their prefix.
+``PYTHONUNBUFFERED=1``, then applies the node's setting last, so it wins. No
+name of the clients' namespace (``ROCKETRIDE_*``) passes from the engine, and a
+tooling name that looks like a secret never passes by its prefix.
 """
 
 import pytest
@@ -57,15 +57,13 @@ ENGINE = {
 # ==== What passes ================================================================
 
 
-def test_only_the_os_basics_and_the_pipelines_namespace_pass():
-    # ROCKETRIDE_* is what a pipe already reads as ${ROCKETRIDE_*}; the node's own default server needs it
+def test_only_the_os_basics_pass():
     env = child_environment(environ=ENGINE)
     assert env == {
         'PATH': '/usr/local/bin:/usr/bin',
         'HOME': '/home/engine',
         'PYTHONPATH': '/opt/rocketride/lib',
         'LC_ALL': 'C.UTF-8',
-        'ROCKETRIDE_APIKEY': 'rr-key',
         'PYTHONUNBUFFERED': '1',
     }
 
@@ -80,6 +78,7 @@ def test_only_the_os_basics_and_the_pipelines_namespace_pass():
         'AWS_SECRET_ACCESS_KEY',
         'AWS_PROFILE',
         'HF_TOKEN',
+        'ROCKETRIDE_APIKEY',
     ],
 )
 def test_no_engine_setting_or_key_passes(name):
@@ -97,15 +96,21 @@ def test_names_match_case_insensitively_and_keep_their_spelling():
     }
 
 
-def test_the_tasks_database_credential_map_never_passes_by_its_prefix():
-    # ROCKETRIDE_DB_DSNS is the engine's per-task database credentials, not a value of the pipelines' namespace
-    env = child_environment(environ={**ENGINE, 'ROCKETRIDE_DB_DSNS': '{"k": "postgres://u:p@h/db"}'})
-    assert 'ROCKETRIDE_DB_DSNS' not in env and env['ROCKETRIDE_APIKEY'] == 'rr-key'
+@pytest.mark.parametrize(
+    'name', ['ROCKETRIDE_URI', 'ROCKETRIDE_APIKEY', 'ROCKETRIDE_OPENAI_KEY', 'ROCKETRIDE_DB_DSNS', 'rocketride_uri']
+)
+def test_no_name_of_the_clients_namespace_passes_from_the_engine(name):
+    # ROCKETRIDE_* is what a client reads; a pipe's ${ROCKETRIDE_*} values reach a node in its config instead
+    assert name not in child_environment(environ={**ENGINE, name: 'from-the-engine'})
 
 
-def test_the_tasks_database_credential_map_passes_when_the_node_names_it():
-    env = child_environment({'ROCKETRIDE_DB_DSNS': '{"k": "mine"}'}, {'ROCKETRIDE_DB_DSNS': '{"k": "engine"}'})
-    assert env['ROCKETRIDE_DB_DSNS'] == '{"k": "mine"}'
+def test_a_clients_namespace_name_the_node_sets_passes_as_the_node_set_it():
+    env = child_environment(
+        {'ROCKETRIDE_URI': 'http://node.example', 'ROCKETRIDE_DB_DSNS': '{"k": "mine"}'},
+        {'ROCKETRIDE_URI': 'http://engine.example', 'ROCKETRIDE_DB_DSNS': '{"k": "engine"}', 'ROCKETRIDE_X': 'x'},
+    )
+    assert env['ROCKETRIDE_URI'] == 'http://node.example' and env['ROCKETRIDE_DB_DSNS'] == '{"k": "mine"}'
+    assert 'ROCKETRIDE_X' not in env
 
 
 @pytest.mark.parametrize(
@@ -122,11 +127,6 @@ def test_a_tooling_name_that_looks_like_a_secret_does_not_pass(name):
 )
 def test_a_tooling_setting_that_is_no_secret_passes(name):
     assert child_environment(environ={name: 'x'})[name] == 'x'
-
-
-def test_a_secret_shaped_rocketride_name_still_passes():
-    # The default MCP server reads the pipelines' own ROCKETRIDE_ keys; only the DSN map is held back
-    assert child_environment(environ={'ROCKETRIDE_OPENAI_KEY': 'sk'})['ROCKETRIDE_OPENAI_KEY'] == 'sk'
 
 
 def test_the_default_environment_is_the_process_s(monkeypatch):

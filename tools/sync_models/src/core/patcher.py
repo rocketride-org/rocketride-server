@@ -34,7 +34,7 @@ Writing
 ``patch()`` is the only way this tool writes a services file. It edits the
 text in place: a constant's value, a title's deprecated mark, an inserted
 constant, an inserted branch. Every other byte (comments, formatting,
-``legacy.profiles``) is left as it was, and the result is checked to differ
+the other members) is left as it was, and the result is checked to differ
 from the original only inside the selector. A write never deletes a branch
 and never touches ``custom``. A branch is written from the selector's
 constants only (``modelTotalTokens``, ``modelOutputTokens``, ``reasoning``),
@@ -46,9 +46,7 @@ Formats refused
 ---------------
 A file with no ``model`` selector of that shape is refused (``FormatError``),
 read or written. So is a pre-B6 file (``preconfig.profiles`` and a ``fields``
-block): every node this tool syncs is in the B6 format, and on a B6 file the
-only ``"profiles"`` block is ``legacy.profiles``, which old pipes convert from
-and this tool must never change.
+block): every node this tool syncs is in the B6 format.
 """
 
 from __future__ import annotations
