@@ -56,8 +56,6 @@ The node reaches Astra DB through an Agent Connections connection of the `astra`
 
 A bad endpoint or token surfaces when the node first calls the Data API; this node does not make a save-time connection probe.
 
-A pipe saved before the node took a connection converts when it is opened, validated, started or published: its token is dropped, and its host type and endpoint are dropped with a warning naming each, so you can make the connection for the database the pipe used. Beside the endpoint the warning names `ROCKETRIDE_ASTRA_DB_APPLICATION_TOKEN`, the variable the pipe's token may have come from: give its value to the connection, since the pipe no longer reads it.
-
 ### Collection
 
 The collection is a parameter: a call may name another one. The node sends it to the Data API with the connection's token, so the token's own permissions decide which collections it reaches: list the node's collections on the connection, and give the token only those. It must start with a letter or number, and the remaining characters may only be letters, numbers, or underscores; startup rejects any other name. This matters before the first write because that write creates the collection—correct the name rather than expecting a later query to create it.

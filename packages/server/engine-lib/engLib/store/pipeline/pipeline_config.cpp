@@ -64,6 +64,11 @@ void PipelineConfig::setRoot(json::Value root) noexcept {
  *  11. The value of "pipeline.source" must reference a valid component id.
  *  12. The value of each "lane" in component inputs must match one of
  *      engine::store::Binder::MethodNames.
+ *  13. "pipeline.schema" must be the integer 2. The engine reads one
+ *      pipeline shape and nothing converts an older one, so a pipeline
+ *      saved without the marker is refused rather than run on a guess
+ *      on a guess. A task carries no marker of its own: in a task file
+ *      this member is at config.pipeline.schema.
  *
  * @return Error
  */
@@ -78,18 +83,64 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
 
     auto &pipeline = m_root["pipeline"];
 
-    // Get the pipeline version
-    int version = 0;
-    if (pipeline.isMember("version")) {
-        if (!pipeline["version"].isInt())
-            return APERR(Ec::InvalidParam,
-                         "'pipeline.version' must be a number");
+    // [Rule 13] THE PIPELINE SAYS WHICH SHAPE IT IS IN, and there is only
+    // one. `schema: 2` is a member of the PIPELINE object, at its root
+    // beside `components`, so in a task file it is read at
+    // config.pipeline.schema - never at the task's root, which carries no
+    // marker of its own.
+    //
+    // Required because nothing converts an older shape any more: the engine
+    // reads one format, so a pipeline that does not say it is in that
+    // format cannot be run on a guess. The sentence says what to add.
+    //
+    // AN INTEGER EXACTLY 2, TESTED BY ITS TYPE. isInt() is not the test: it
+    // answers true for a REAL that happens to be integral and in range
+    // (jsonCpp.cpp Value::isInt, the realValue branch), so `2.0` would pass
+    // it. The stored type is asked instead, which admits intValue and
+    // uintValue and nothing else - so 2.0 (realValue), true (booleanValue),
+    // "2" (stringValue) and null (nullValue) are each refused by the same
+    // line, and a marker is something written rather than computed
+    // AND THE VALUE IS COMPARED IN THE WIDEST TYPE, never through asInt().
+    // asInt() asserts for a uintValue above the int range (jsonCpp.cpp
+    // Value::asInt, "LargestUInt out of Int range"), so `"schema":
+    // 4294967298` would have reached that assertion instead of a refusal.
+    // Comparing as the largest integer of each signedness cannot wrap and
+    // cannot assert, and 2 is representable in both
+    //
+    // AND THE MEMBER IS READ WITHOUT BEING CREATED. `pipeline` is a
+    // non-const reference, so `pipeline["schema"]` took the non-const
+    // operator[] - resolveReference, which INSERTS a null member when there
+    // is none (jsonCpp_Ext.ipp, jsonCpp.cpp). That wrote `"schema": null`
+    // into a pipeline this function was asked only to CHECK, and it made
+    // the isMember test that followed unreachable, since the member always
+    // existed by the time it was asked.
+    //
+    // A const reference takes the other overload, which returns the null
+    // singleton for a member that is not there and inserts nothing - so an
+    // absent marker is a nullValue, which no branch below admits, and the
+    // pipeline comes out of a refused validate exactly as it went in
+    const json::Value &readOnly = pipeline;
+    const json::Value &marker = readOnly["schema"];
+    const bool two =
+        (marker.type() == json::intValue && marker.asLargestInt() == 2)
+        || (marker.type() == json::uintValue && marker.asLargestUInt() == 2);
+    // THE SERVER'S OWN WORDS, copied from its source rather than written
+    // again here: ai.modules.task.pipeline.FORMAT_MARKER_MISSING. The
+    // server checks this first on every path it owns - both doors of
+    // validate, a start, a restart, a publish, an app deploy, and the task
+    // file it stamps - so this sentence is what an author meets only on the
+    // paths the engine owns alone (a loader's beginLoad, a hand-made task
+    // file). Two wordings for one refusal would have been a difference
+    // without a distinction, read by the same person
+    if (!two)
+        return APERR(Ec::InvalidParam,
+                     "This pipeline was saved without its format marker: add \"schema\": 2 to the pipeline");
 
-        version = pipeline["version"].asInt();
-
-        if (!(1 <= version && version <= IServices::VERSION))
-            return APERR(Ec::InvalidParam, "'pipeline.version' is unsupported");
-    }
+    // `pipeline.version` IS NO LONGER READ. It said which of several shapes
+    // a pipeline was in, and the engine converted the older ones; nothing
+    // converts now, so the member means nothing. A pipeline may still carry
+    // one - plenty do, and rewriting them is not this change's business -
+    // and it is ignored rather than refused
 
     // [Rule 4] Ensure 'pipeline.components' is an array of objects
     if (!pipeline.isMember("components") || !pipeline["components"].isArray())
@@ -103,21 +154,14 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     for (json::Value::ArrayIndex pos = 0; pos < components().size(); ++pos) {
         auto &component = components()[pos];
 
-        // [Rule 5–7] Validate basic structure of each component
+        // The component's own structure: see validateComponent
         if (auto ccode = validateComponent(component)) return ccode;
 
-        // Upgrade component if needed
-        if (auto ccode = upgradeComponent(component, version)) return ccode;
-
-        // [Rule 5] Check that the component's "id" is unique
+        // Each component id must be unique across the pipeline
         Text id = component["id"].asString();
         if (!ids.emplace(id, pos).second)
             return APERR(Ec::InvalidParam, "Duplicate component", id);
     }
-
-    // Update the pipeline version to the latest once all components are
-    // upgraded
-    pipeline["version"] = IServices::VERSION;
 
     Text sourceId = pipeline.lookup<Text>("source");
     if (sourceRequired || sourceId) {
@@ -241,24 +285,17 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
  *    the branch block stored under that value, when present, must be an
  *    object (the config is path-addressed: a selector's branch block
  *    nests under the branch VALUE).
- * 5. If a component has a "config.secureParameters", it must be an object
- *    with a "secure" array and a "token" string. Nothing writes one now;
- *    the shape is still checked because a pipeline an older engine saved
- *    carries one, and it sits at the config root.
- * 6. If a component has a "config.type", it must be a string. Validate and
+ * 5. If a component has a "config.type", it must be a string. Validate and
  *    the run path both WRITE this field when it is absent (the provider's
  *    name) and read it as text thereafter, so a stored one of another type
  *    is refused here rather than carried into every reader of it. A null
  *    counts as absent, because validate itself used to write one.
- * 7. A setting listed in "config.secureParameters" with no plain value
- *    beside it is refused: nothing opens a sealed value any more, so
- *    starting the node would hand it nothing where its secret belongs.
  *
  * @param component a pipeline component configuration JSON object.
  * @return Error
  */
 Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
-    // [Rule 1–5] Validate basic structure of each component
+    // [Rule 1-5] Validate basic structure of each component
     if (!component.isObject())
         return APERR(Ec::InvalidParam, "Component must be an object");
 
@@ -294,11 +331,21 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
                          _ts("'", profileName, "'"));
     }
 
-    // [Rule 5] Check for the "secureParameters" object at the config root
-    if (auto ccode = validateSecureParameters(config))
-        return APERR(ccode, "Component", id, "config:", ccode.message());
+    // THE SEALED BLOCK IS NOT READ AT ALL ANY MORE, neither opened,
+    // checked, refused nor warned about. Nothing in the engine seals a
+    // value and nothing opens one, so a `secureParameters` block a stored
+    // pipeline still carries means nothing here: it is left exactly where
+    // it sits and ignored, and the node's own view drops it.
+    //
+    // Two refusals used to live here - the block's SHAPE (an object, with a
+    // `secure` array and a `token` string) and a setting listed as sealed
+    // with no plain value beside it. Both are gone with all six of their
+    // call sites. A REQUIRED setting that has no value anywhere is
+    // refused, but by the ordinary required-value check, which is not about
+    // sealed blocks and never was; an optional one with no value resolves
+    // to nothing, as it always did
 
-    // [Rule 6] A "type" at the config root must be TEXT.
+    // [Rule 5] A "type" at the config root must be TEXT.
     //
     // Both forms of validate, and the run path, write this field when it is
     // absent - the provider's name - and every reader of it afterwards
@@ -330,175 +377,6 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
         && !config["type"].isString())
         return APERR(Ec::InvalidParam, "Component", id,
                      "config 'type' must be a string");
-
-    // [Rule 7] A setting that exists ONLY as a sealed value cannot be run,
-    // and a person should be told so when they validate or save rather than
-    // first at a run. The same refusal the config read makes.
-    //
-    // Here rather than in validate_pipeline's component walk, so that the
-    // whole-pipeline validate refuses it too: both paths come through this
-    // function, and the walk's own gate is this call
-    if (auto ccode = refuseSealedOnlyValues(config, id)) return ccode;
-
-    return {};
-}
-
-/**
- * @brief Validates the structure of the secure parameters if the section
- * contains them.
- *
- * @details This function ensures that a given JSON section has the valid secure
- * parameters. It performs the following validation rules:
- *
- * 5. If a section has a "secureParameters", it must be an object
- *    with a "secure" array and a "token" string.
- *
- * @param section a pipeline component config JSON object.
- * @return Error
- */
-
-Error PipelineConfig::validateSecureParameters(
-    const json::Value &section) noexcept {
-    if (!section.isMember("secureParameters")) return {};
-
-    // [Rule 5] Check for "secureParameters" object
-    const auto &secureParams = section["secureParameters"];
-    if (!secureParams.isObject())
-        return APERR(Ec::InvalidParam, "'secureParameters' must be an object");
-
-    if (!secureParams.isMember("secure") || !secureParams["secure"].isArray())
-        return APERR(Ec::InvalidParam,
-                     "'secureParameters' must have a 'secure' array");
-
-    if (!secureParams.isMember("token") || !secureParams["token"].isString())
-        return APERR(Ec::InvalidParam,
-                     "'secureParameters' must have a 'token' string");
-
-    return {};
-}
-
-/**
- * @brief Upgrades the component configuration to the latest version if needed.
- *
- * @details This function checks the version of the component configuration
- *          and performs necessary upgrades to ensure compatibility with
- *          the latest expected structure.
- *
- * @param component a pipeline component configuration JSON object.
- * @param version the pipeline services version for upgrade checks.
- * @return Error
- */
-Error PipelineConfig::upgradeComponent(json::Value &component,
-                                       int version) noexcept {
-    Text id = component["id"].asString();
-    Text provider = component["provider"].asString();
-    auto &config = component["config"];
-    // Only an OBJECT is worth a pointer here: every use below asks it for a
-    // member, and isMember on a value that is not an object throws - inside
-    // a noexcept function, which ends the process. A component's shape is
-    // checked before this runs, but its `parameters` is not part of that
-    // check, and validate runs at every START as well as at validate, so a
-    // stored pipeline whose parameters is a string reached this on a run
-    const auto *params = config.isMember("parameters")
-                                 && config["parameters"].isObject()
-                             ? &config["parameters"]
-                             : nullptr;
-
-    // The two test-only Outlook services were removed (and "outlook", the
-    // provider a version 0 pipeline upgraded to one of them): a pipeline that
-    // still names one is refused here, in words that say so, rather than
-    // as a provider this engine never had. A service type is found without
-    // regard to case, so the refusal is too ("Outlook-Enterprise")
-    if (provider == iTextView("outlook") ||
-        provider == iTextView("outlook-enterprise") ||
-        provider == iTextView("outlook-personal"))
-        return APERR(Ec::InvalidParam,
-                     _ts("Component ", id, " names provider ", provider,
-                         ": the Outlook Enterprise and Outlook Personal "
-                         "sources were removed; remove the component "
-                         "from the pipeline"));
-
-    // Upgrade the component configuration based on its version
-    if (version < 1) {
-        if (params &&
-            (provider == "gmail" || provider == "google-drive" ||
-             provider == "ms-onedrive" ||
-             provider == "slack" || provider == "llm_vertex") &&
-            params->isMember("authType")) {
-            auto authType = params->lookup<Text>("authType");
-
-            if (authType == "service" || authType == "enterprise")
-                provider += "-enterprise";
-            else if (authType == "user" || authType == "personal")
-                provider += "-personal";
-
-            component["provider"] = provider;
-            if (config.isMember("type")) config["type"] = provider;
-        }
-    }
-
-    // Graph nodes were renamed when they moved onto the graph base class, so
-    // pipelines saved with the old provider still resolve to the new service.
-    if (version < 2) {
-        if (provider == "tool_falkordb") {
-            component["provider"] = "graph_falkordb";
-            if (config.isMember("type")) config["type"] = "graph_falkordb";
-        } else if (provider == "db_neo4j") {
-            component["provider"] = "graph_neo4j";
-            if (config.isMember("type")) config["type"] = "graph_neo4j";
-        }
-    }
-
-    return {};
-}
-
-/**
- * @brief Refuses a component config whose sealed settings have no plain value.
- *
- * @details The engine no longer opens a sealed secret, so a setting that
- *          exists ONLY as one cannot be run: starting the node would hand it
- *          nothing where its secret belongs. A block whose listed settings all
- *          have a plain value beside them is not refused - nothing is missing,
- *          and the block is ignored. The block's own shape belongs to
- *          validateSecureParameters, which refuses a malformed one rather than
- *          letting it be skipped here.
- *
- * @param section a component's config object, the root of the stored tree.
- * @param node the node to name in the refusal; empty for none.
- * @return Error
- */
-Error PipelineConfig::refuseSealedOnlyValues(const json::Value &section,
-                                             TextView node) noexcept {
-    if (!section.isObject() || !section.isMember("secureParameters")) return {};
-
-    const auto &block = section["secureParameters"];
-
-    // A shape this cannot read is validateSecureParameters' to refuse: two
-    // refusals of one block would say different things about the same config
-    if (!block.isObject() || !block.isMember("secure")
-        || !block["secure"].isArray())
-        return {};
-
-    for (const auto &name : block["secure"]) {
-        if (!name.isString() || !name.asString()) continue;
-
-        const Text path{name.asString()};
-
-        // A plain value beside it: nothing is missing. This is the ordinary
-        // case for a pipeline saved since the sealing stopped, and for one
-        // whose secret moved to a connection
-        if (findNested(section, path)) continue;
-
-        const Text which = node.empty()
-                               ? _ts("'", path, "'")
-                               : _ts("'", node, "' setting '", path, "'");
-        return APERR(Ec::InvalidParam,
-                     "This engine no longer opens a secret saved as a sealed "
-                     "value, and",
-                     which,
-                     "has none beside it: enter the value again, or point the "
-                     "node at a connection");
-    }
 
     return {};
 }

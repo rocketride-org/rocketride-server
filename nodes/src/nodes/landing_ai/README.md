@@ -64,11 +64,6 @@ Connections with your Landing.ai ADE key and its **region** (US, production,
 for the node (for yourself, your team or the workspace). The node fetches its
 key when the pipeline starts.
 
-A pipe saved with the old **API Key** and **Region** fields converts: the key
-is dropped (it is not carried into a connection; choose one), and a stored
-region is named in a warning ("this pipe used Landing.ai region eu ...: choose
-a Landing.ai connection of the eu region in Settings > Agent Connections").
-
 Saving the node checks only its settings (and Extract's uploaded schema) and
 never calls Landing.ai. A node with no connection does not start. A key ADE refuses shows on
 the first parse or extract as "Landing.ai Parse: Landing.ai refused the key:

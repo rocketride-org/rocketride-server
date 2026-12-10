@@ -95,6 +95,7 @@ def test_the_engines_missing_marker_sentence_is_the_servers():
     """
     from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
 
+    # old shape on purpose: the engine's own refusal of a pipeline without its marker
     unmarked = {
         'source': 'webhook_1',
         'components': [
@@ -112,6 +113,19 @@ def test_the_engines_missing_marker_sentence_is_the_servers():
     # Contained, not equal: the engine's error wrapper may put its own text (the code's location or kind) before the
     # sentence it was given, and the sentence is what both sides share
     assert any(FORMAT_MARKER_MISSING in message for message in messages), messages
+
+
+def test_the_type_an_older_engine_wrote_is_ignored_at_validate_and_publish_and_another_is_refused():
+    """A non-source node carrying its own provider (or null) as "type" passes; another value is an unknown key."""
+    for value in (None, 'chunker'):
+        # old shape on purpose: the root type an older engine wrote, which the resolver skips
+        component = {'id': 'chunk_1', 'provider': 'chunker', 'config': {'type': value}}
+        assert component_problems([component], structural=True) == []
+        assert component_problems([component], structural=False) == []
+    # old shape on purpose: any other root type, which is refused as an unknown key
+    other = {'id': 'chunk_1', 'provider': 'chunker', 'config': {'type': 'webhook'}}
+    [problem] = component_problems([other], structural=True)
+    assert 'unknown config key "type"' in problem['message']
 
 
 def test_a_config_the_schema_refuses_is_refused_at_validate_and_publish_alike():
@@ -151,3 +165,134 @@ def test_a_node_installed_from_the_store_is_checked_by_its_store_schema(monkeypa
     refused = component_problems([{**component, 'config': {'notASetting': 1}}], structural=True)
     assert len(refused) == 1 and 'unknown config key' in refused[0]['message']
     assert component_checks.node_schema is node_schema
+
+
+# ============================================================================
+# Node rules (a reserved value): applied to the nodes a source reaches
+# ============================================================================
+
+_RESERVED_RULE = {
+    'values': ['metadata', 'status'],
+    'message': 'Result key {keys} is reserved: the result already holds {reserved}. Choose another key.',
+}
+_RESULT_SCHEMA = {
+    'properties': [{'name': 'laneName', 'path': 'laneName', 'type': 'string', 'reserved': _RESERVED_RULE}]
+}
+
+
+def _two_branches():
+    """Two sources, each with its own result node; only r2 maps its lane to a reserved key."""
+    return {
+        'schema': 2,
+        'components': [
+            {'id': 'hook1', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
+            {'id': 'hook2', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
+            {
+                'id': 'r1',
+                'provider': 'result',
+                'config': {'laneName': 'my_text'},
+                'input': [{'lane': 'text', 'from': 'hook1'}],
+            },
+            {
+                'id': 'r2',
+                'provider': 'result',
+                'config': {'laneName': 'metadata'},
+                'input': [{'lane': 'text', 'from': 'hook2'}],
+            },
+        ],
+    }
+
+
+def _walk(pipeline, source):
+    """A stand-in for the engine's walk over input lanes, for the unit cases (the engine-backed cases use the real one)."""
+    reached, changed = {source}, True
+    while changed:
+        changed = False
+        for component in pipeline['components']:
+            if component['id'] not in reached and any(i['from'] in reached for i in component.get('input') or []):
+                reached.add(component['id'])
+                changed = True
+    return {'components': [{'id': cid} for cid in sorted(reached)], 'hash': ''}
+
+
+def test_node_rules_apply_only_to_the_nodes_the_source_reaches(monkeypatch):
+    from ai.modules.task import component_checks, engine_key
+
+    monkeypatch.setattr(engine_key, 'pipeline_stack', _walk)
+    monkeypatch.setattr(
+        component_checks, 'node_schema', lambda p: _RESULT_SCHEMA if p == 'result' else {'properties': []}
+    )
+    pipeline = _two_branches()
+
+    from_hook1 = component_checks.node_rule_problems(
+        pipeline['components'], component_checks.reached_ids(pipeline, ['hook1'])
+    )
+    from_hook2 = component_checks.node_rule_problems(
+        pipeline['components'], component_checks.reached_ids(pipeline, ['hook2'])
+    )
+
+    assert from_hook1 == []
+    assert from_hook2 == [
+        {
+            'id': 'r2',
+            'message': "result: Result key 'metadata' is reserved: the result already holds metadata, status. "
+            'Choose another key.',
+        }
+    ]
+
+
+def test_a_node_rule_reads_a_config_that_still_carries_the_engine_written_type(monkeypatch):
+    # Failing first: the rule pass resolved without the provider, so a config carrying the root `type` an older
+    # engine wrote (the component's own provider) did not resolve and its reserved key was never checked
+    from ai.modules.task import component_checks, engine_key
+
+    monkeypatch.setattr(engine_key, 'pipeline_stack', _walk)
+    monkeypatch.setattr(
+        component_checks, 'node_schema', lambda p: _RESULT_SCHEMA if p == 'result' else {'properties': []}
+    )
+    pipeline = _two_branches()
+    pipeline['components'][3]['config'] = {'type': 'result', 'laneName': 'metadata'}
+
+    problems = component_checks.node_rule_problems(
+        pipeline['components'], component_checks.reached_ids(pipeline, ['hook2'])
+    )
+
+    assert problems == [
+        {
+            'id': 'r2',
+            'message': "result: Result key 'metadata' is reserved: the result already holds metadata, status. "
+            'Choose another key.',
+        }
+    ]
+
+
+def test_a_walk_that_cannot_resolve_gives_no_node_rules_and_raises_nothing(monkeypatch):
+    from ai.modules.task import component_checks, engine_key
+
+    def broken(pipeline, source):
+        raise ValueError('component r9 names provider nowhere')
+
+    monkeypatch.setattr(engine_key, 'pipeline_stack', broken)
+
+    reached = component_checks.reached_ids(_two_branches(), ['hook1'])
+
+    assert reached == set()
+    assert component_checks.node_rule_problems(_two_branches()['components'], reached) == []
+
+
+def test_with_no_engine_to_walk_with_no_node_rule_is_applied(monkeypatch):
+    from ai.modules.task import component_checks, engine_key
+
+    monkeypatch.setattr(engine_key, 'pipeline_stack', lambda pipeline, source: None)
+
+    assert component_checks.reached_ids(_two_branches(), ['hook2']) is None
+    assert component_checks.node_rule_problems(_two_branches()['components'], None) == []
+
+
+def test_a_published_pipe_is_entered_by_every_source():
+    from ai.modules.task.component_checks import entry_sources
+
+    pipeline = {**_two_branches(), 'source': 'hook2'}
+
+    assert entry_sources(pipeline) == ['hook1', 'hook2']
+    assert entry_sources({'source': 'x', 'components': []}) == ['x']
