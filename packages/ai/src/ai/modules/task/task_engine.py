@@ -376,6 +376,10 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         # Operator opt-in that makes task processes hide their /proc entries
         # (ai.proc_privacy); non-secret, and tasks must see it to act on it
         'RR_PROC_PRIVATE',
+        # The models whose own repository code the Hugging Face loaders may run
+        # (ai.common.models.base, self-hosted only: subprocess_env_refusals
+        # refuses it on a hosted or shared-host engine); the task's loaders read it
+        'RR_TRUSTED_MODEL_CODE',
         # A developer's opt-out that keeps a Linux engine dumpable (R348): the
         # task's own engine reads it at native start, and ignores it when the
         # task runs --hosted
@@ -751,7 +755,28 @@ def subprocess_env_refusals(environ: Mapping[str, str]) -> List[str]:
         The refusals; empty when a task may start.
     """
     _, opt_prefixes = _subprocess_env_opt_in(environ)
-    return _wide_opt_ins(opt_prefixes) + _credentialed_urls(environ)
+    return _wide_opt_ins(opt_prefixes) + _credentialed_urls(environ) + _trusted_model_code_refusal(environ)
+
+
+def _trusted_model_code_refusal(environ: Mapping[str, str]) -> List[str]:
+    """
+    A hosted or shared-host engine's refusal of ``RR_TRUSTED_MODEL_CODE``: its tasks run no model's repository code.
+
+    The setting lets a self-hosted operator's models run code from their own repositories
+    (``ai.common.models.base``). Where tasks share a host, that code would run beside every other tenant's.
+
+    Args:
+        environ: The engine process's environment.
+
+    Returns:
+        The refusal, or nothing when the setting is unset or empty.
+    """
+    if not str(environ.get('RR_TRUSTED_MODEL_CODE') or '').strip():
+        return []
+    return [
+        'RR_TRUSTED_MODEL_CODE names models whose own repository code a task would run; a hosted or shared-host '
+        "engine runs no model's repository code: unset it."
+    ]
 
 
 def filter_subprocess_env(

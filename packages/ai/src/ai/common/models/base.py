@@ -34,12 +34,84 @@ returns the raw string — no parsing or URL construction.
 import hashlib
 import json
 import asyncio
+import os
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from contextlib import contextmanager
+from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple, Union
 
 import hosting
 from rocketride import RocketRideClient
 from ai import node as ai_node
+
+
+# =============================================================================
+# A MODEL REPOSITORY'S OWN CODE
+# =============================================================================
+
+#: The operator's setting naming the models whose own repository code the Hugging Face loaders may run
+#: (``trust_remote_code``): a comma-separated list of exact model ids, no wildcard and no prefix. Unset, none. A model
+#: needs it when its config's ``auto_map`` names classes of its own; none of the models the shipped nodes load
+#: does. A hosted or shared-host engine refuses the setting (task_engine ``subprocess_env_refusals``): its tasks
+#: run no model's repository code.
+CONST_TRUSTED_MODEL_CODE = 'RR_TRUSTED_MODEL_CODE'
+
+
+def trusted_model_code(environ: Optional[Mapping[str, str]] = None) -> FrozenSet[str]:
+    """
+    The model ids the operator lets run their own repository code (``RR_TRUSTED_MODEL_CODE``).
+
+    Args:
+        environ: The environment to read (default: this process's).
+
+    Returns:
+        The exact ids named, empty when the setting is unset.
+    """
+    environ = os.environ if environ is None else environ
+    return frozenset(
+        part.strip() for part in str(environ.get(CONST_TRUSTED_MODEL_CODE) or '').split(',') if part.strip()
+    )
+
+
+def remote_code_allowed(model_name: Optional[str], environ: Optional[Mapping[str, str]] = None) -> bool:
+    """
+    Whether a loader may pass ``trust_remote_code=True`` for ``model_name``: only an id the operator names exactly.
+
+    A caller's own ``trust_remote_code`` is never read: the loaders set it from this alone.
+
+    Args:
+        model_name: The model id as loaded.
+        environ: The environment to read (default: this process's).
+
+    Returns:
+        True when the id is named in ``RR_TRUSTED_MODEL_CODE``.
+    """
+    return bool(model_name) and str(model_name) in trusted_model_code(environ)
+
+
+@contextmanager
+def refusing_remote_code(model_name: Optional[str]) -> Iterator[None]:
+    """
+    Turn the library's refusal of a model that needs its repository's code into the sentence a person acts on.
+
+    transformers and sentence-transformers refuse such a model, with ``trust_remote_code`` off, with a
+    ``ValueError`` that asks for the flag; any other error passes as it is.
+
+    Args:
+        model_name: The model id being loaded.
+
+    Raises:
+        ValueError: Naming the model, the node's Model setting and the operator's setting.
+    """
+    try:
+        yield
+    except ValueError as error:
+        if 'trust_remote_code' not in str(error):
+            raise
+        raise ValueError(
+            f'The model {model_name} needs to run code from its own repository, which is not allowed: choose '
+            "another model in the node's Model setting. On a self-hosted engine, its operator can allow this "
+            f'model by naming it in {CONST_TRUSTED_MODEL_CODE}'
+        ) from None
 
 
 # =============================================================================
