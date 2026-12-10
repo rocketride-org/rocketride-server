@@ -141,6 +141,9 @@ class TestMediaDescriptorPayload {
         // mime, the object's counts
         EmbeddedContentExtractor.EmbeddedContentProcessor nested = nestedOf(outer, "application/zip");
 
+        // It is the SAME map, not a copy of it: a copy would drift the moment either side counts
+        assertSame(countsOf(outer), countsOf(nested));
+
         // The nested document's first picture is the object's THIRD, not another first
         assertEquals(2, nextIndex(nested, "image/png"));
         // Lanes still count apart, and the nested processor shares both of them
@@ -155,17 +158,38 @@ class TestMediaDescriptorPayload {
         assertEquals(0, nextIndex(other, "image/png"));
     }
 
-    /** A processor for a document found inside another, built as ``processStream`` builds it. */
-    private static EmbeddedContentExtractor.EmbeddedContentProcessor nestedOf(
-            EmbeddedContentExtractor.EmbeddedContentProcessor parent, String containerMime) throws Exception {
+    /** The counting map of one processor, which is private: read as the funnel reads it. */
+    private static Object countsOf(EmbeddedContentExtractor.EmbeddedContentProcessor processor) throws Exception {
         java.lang.reflect.Field counts =
                 EmbeddedContentExtractor.EmbeddedContentProcessor.class.getDeclaredField("streamCounts");
         counts.setAccessible(true);
-        java.lang.reflect.Constructor<EmbeddedContentExtractor.EmbeddedContentProcessor> made =
-                EmbeddedContentExtractor.EmbeddedContentProcessor.class.getDeclaredConstructor(
-                        long.class, String.class, long.class, java.util.Map.class);
+        return counts.get(processor);
+    }
+
+    /**
+     * A processor for a document found inside another, built as ``processStream`` builds it.
+     *
+     * The constructor is DISCOVERED, not demanded: asking for one by signature would throw
+     * NoSuchMethodException on a version that has none, and a case that cannot run on the old
+     * code has not tested anything. So the case asserts that a constructor taking a counting
+     * map EXISTS - that is the mechanism - and fails on its own assertion when it does not.
+     */
+    private static EmbeddedContentExtractor.EmbeddedContentProcessor nestedOf(
+            EmbeddedContentExtractor.EmbeddedContentProcessor parent, String containerMime) throws Exception {
+        java.lang.reflect.Constructor<?> made = null;
+        for (java.lang.reflect.Constructor<?> candidate
+                : EmbeddedContentExtractor.EmbeddedContentProcessor.class.getDeclaredConstructors()) {
+            Class<?>[] types = candidate.getParameterTypes();
+            if (types.length == 4 && types[3].isAssignableFrom(java.util.HashMap.class))
+                made = candidate;
+        }
+        assertNotNull(made,
+                "EmbeddedContentProcessor has no constructor that shares a counting map, so a document "
+                + "found inside the one being parsed counts its media from 0 again and the object's "
+                + "second picture arrives as another first");
         made.setAccessible(true);
-        return made.newInstance(0L, containerMime, 0L, counts.get(parent));
+        return (EmbeddedContentExtractor.EmbeddedContentProcessor)
+                made.newInstance(0L, containerMime, 0L, countsOf(parent));
     }
 
     /** The processor's own counter, which is private: reached as the funnel reaches it. */
