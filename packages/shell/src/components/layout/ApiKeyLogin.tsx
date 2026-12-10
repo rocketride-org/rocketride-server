@@ -32,7 +32,7 @@
 // on a failed connect.
 // =============================================================================
 
-import { useState, useCallback, KeyboardEvent, CSSProperties } from 'react';
+import { useState, useCallback, useEffect, KeyboardEvent, CSSProperties } from 'react';
 import { Banner } from '../banner/Banner';
 import { Button } from '../button/Button';
 import { InputField } from '../input-field/InputField';
@@ -205,6 +205,9 @@ export function ApiKeyLogin({ onSubmit, onCancel, appName = 'RocketRide', initia
 	const [revealed, setRevealed] = useState(false);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(initialError);
+	// The server this form connects to, read once mounted: render never touches the page's globals
+	const [host, setHost] = useState('');
+	useEffect(() => setHost(window.location.host), []);
 
 	// A key is needed: the server refuses an empty credential, so Connect waits for one
 	const ready = canConnect(apiKey, loading);
@@ -245,7 +248,7 @@ export function ApiKeyLogin({ onSubmit, onCancel, appName = 'RocketRide', initia
 
 				{/* The server this form connects to — so a wrong-port/wrong-host
 				    mistake is visible before typing anything. */}
-				<div style={styles.server}>{window.location.host}</div>
+				<div style={styles.server}>{host}</div>
 
 				<div style={styles.form}>
 					{/* Key input with reveal toggle. */}
