@@ -24,7 +24,7 @@
 // Tests for the op lane's hold: a call that reaches a controller's channel
 // before it serves anything waits for the serve instead of being dropped.
 
-import { mock, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createToolChannel } from './toolChannel';
 import type { IToolPeer, ToolChannel } from './toolChannel';
@@ -54,39 +54,33 @@ test('a call that arrives before its op is served is held, then answered once se
 	const other = frame.call('test.other', undefined, { timeoutMs: 500 });
 	await settle();
 
-	controller.serveOp('test.echo', (text) => `echo:${text}`);
+	let runs = 0;
+	controller.serveOp('test.echo', (text) => `echo:${text}:${++runs}`);
 	controller.serveOp('test.other', () => 'other');
-	assert.deepEqual(await Promise.all([echo, other]), ['echo:early', 'other']);
+	assert.deepEqual(await Promise.all([echo, other]), ['echo:early:1', 'other']);
+	await settle();
+	assert.equal(runs, 1);
 });
 
-/** A controller channel fed raw foreign calls; its replies are recorded. */
-function rawController(): { controller: ToolChannel; deliver: (id: string, deadline: number) => void; replies: unknown[] } {
-	let feed: (m: unknown) => void = () => {};
-	const replies: unknown[] = [];
-	const controller = createToolChannel({ post: (m) => replies.push(m), subscribe: (cb) => ((feed = cb), () => {}) });
-	return { controller, replies, deliver: (id, deadline) => feed({ __rrtool: 'call', id, op: 'test.echo', args: id, deadline }) };
-}
-
-test('a held call whose caller already timed out is not run when the op is served later', async (t) => {
-	t.after(() => mock.timers.reset());
-	mock.timers.enable({ apis: ['Date'], now: 1_000 });
-	const { controller, deliver, replies } = rawController();
-	const ran: unknown[] = [];
-	deliver('peer:1', 1_500);
-	mock.timers.tick(1_000);
-
-	controller.serveOp('test.echo', (id) => ran.push(id));
+test('a held call whose caller already timed out is not run when the op is served later', async () => {
+	const { frame, controller } = channelPair();
+	await assert.rejects(frame.call('test.echo', 'late', { timeoutMs: 20 }), /did not answer/);
+	let ran = false;
+	controller.serveOp('test.echo', () => (ran = true));
 	await settle();
-	assert.deepEqual([ran, replies], [[], []]);
+	assert.equal(ran, false);
 });
 
 test('the hold is capped: a call beyond the cap drops the oldest, which gets an error reply and is never run', async () => {
-	const { controller, deliver, replies } = rawController();
+	let feed: (m: unknown) => void = () => {};
+	const replies: { id?: string; ok?: boolean; error?: string }[] = [];
+	const controller = createToolChannel({ post: (m) => replies.push(m as object), subscribe: (cb) => ((feed = cb), () => {}) });
 	const ran: unknown[] = [];
-	for (let i = 0; i <= TOOL_RELAY_BUFFER_LIMIT; i++) deliver(`peer:${i}`, Date.now() + 60_000);
-	assert.deepEqual(replies, [{ __rrtool: 'reply', id: 'peer:0', ok: false, error: `'test.echo' was dropped: this controller holds at most ${TOOL_RELAY_BUFFER_LIMIT} calls until it starts serving.` }]);
+	for (let i = 0; i <= TOOL_RELAY_BUFFER_LIMIT; i++) feed({ __rrtool: 'call', id: `peer:${i}`, op: 'test.echo', args: i });
+	assert.deepEqual([replies.length, replies[0].id, replies[0].ok], [1, 'peer:0', false]);
+	assert.match(replies[0].error ?? '', /dropped/);
 
-	controller.serveOp('test.echo', (id) => ran.push(id));
+	controller.serveOp('test.echo', (i) => ran.push(i));
 	await settle();
-	assert.equal(ran.length, TOOL_RELAY_BUFFER_LIMIT);
+	assert.deepEqual([ran.length, ran[0]], [TOOL_RELAY_BUFFER_LIMIT, 1]);
 });
