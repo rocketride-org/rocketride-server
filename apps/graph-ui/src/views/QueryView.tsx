@@ -139,6 +139,8 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const [inspected, setInspected] = useState<number | null>(null);
 	// The text last run or loaded: anything else in the editor is the user's draft.
 	const committed = useRef(DEFAULT_QUERY);
+	// The text of the last run sent, so a repeat of the query in flight (a held Ctrl/Cmd+Enter, a double click) is not sent again.
+	const sentRef = useRef<string | null>(null);
 
 	useEffect(() => {
 		if (!session) return undefined;
@@ -197,7 +199,8 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const run = (): void => {
 		// The ref, not the state: Ctrl/Cmd+Enter can come before the render of the last keystroke.
 		const sent = queryRef.current;
-		if (!sent.trim()) return;
+		if (!sent.trim() || (runner.running && sent === sentRef.current)) return;
+		sentRef.current = sent;
 		committed.current = sent;
 		setDraft(null);
 		void runner.runTargets([{ text: sent }]);
@@ -247,8 +250,8 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			{draft !== null && <Banner variant="info">{ASK_DRAFT_HEADLINE} {askDraftText(draft)}</Banner>}
 			<CypherEditor value={query} onChange={edit} onRun={run} mark={mark} completion={completion} />
 			<div style={styles.actions}>
-				<Button variant="primary" onClick={run} disabled={!query.trim()} title={runner.running ? 'Run the editor\'s query in place of the one running; its answer will not be shown' : undefined}>
-					{runner.running ? 'Run again' : 'Run'}
+				<Button variant="primary" onClick={run} disabled={!query.trim() || (runner.running && query === sentRef.current)} title={runner.running ? 'Send the editor\'s query in place of the running one, whose answer will not be shown' : undefined}>
+					{!runner.running ? 'Run' : query === sentRef.current ? 'Running…' : 'Run edited query'}
 				</Button>
 				{runner.inFlight && (
 					<Button variant="ghost" title="Stop waiting for the answer. This does not cancel the query on the node." onClick={runner.stopWaiting}>

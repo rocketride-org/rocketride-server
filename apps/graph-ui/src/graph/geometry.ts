@@ -90,7 +90,7 @@ export interface IEdgeShape {
 	loop: boolean;
 }
 
-/** Radius of a node circle, in canvas units: the layout's collision radius. */
+/** Radius of a size-M node circle, in canvas units. */
 export const NODE_RADIUS = LAYOUT_NODE_RADIUS;
 
 /** Length of the arrow head along the edge. */
