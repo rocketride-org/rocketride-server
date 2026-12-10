@@ -240,7 +240,7 @@ test('a type with scopes: the connection opens with what it allows, and an updat
 	assert.deepEqual(config, { url: 'https://qdrant.acme.io:6333', scopes: ['docs'] });
 	// Opened and saved untouched: nothing to send, whatever order the server answered the fields in
 	assert.equal(buildConnectionUpdate({ ...connection, fields: { scopes: ['docs'], url: 'https://qdrant.acme.io:6333' } }, 'prod-vectors', SCOPED_FIELDS, config), null);
-	// A collection added: the fields go whole, the scopes among them, beside what was loaded (R254); the kept key is not sent
+	// A collection added: the fields go whole, the scopes among them, beside what was loaded; the kept key is not sent
 	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', SCOPED_FIELDS, { ...config, scopes: ['docs', 'invoices'] }), { fields: { url: 'https://qdrant.acme.io:6333', scopes: ['docs', 'invoices'] }, scopesLoaded: ['docs'] });
 	// Every collection removed: an empty list, and the server takes away only what was loaded
 	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', SCOPED_FIELDS, { ...config, scopes: [] }), { fields: { url: 'https://qdrant.acme.io:6333', scopes: [] }, scopesLoaded: ['docs'] });

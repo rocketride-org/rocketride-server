@@ -43,8 +43,8 @@ canonical statement of them; keep the two in sync):
 - Caps: 512MB uncompressed (in-memory build bound), 50MB zipped (the
   server refuses larger uploads at receipt).
 - A ``.env`` file that survives the filtering (:func:`is_env_file`)
-  refuses the whole pack, naming the file: an upload never carries one
-  (R456). So does an ``.npmrc`` holding a registry credential
+  refuses the whole pack, naming the file: an upload never carries one.
+  So does an ``.npmrc`` holding a registry credential
   (:func:`npmrc_holds_token`).
 """
 
@@ -204,7 +204,7 @@ _BARE_ENV_NAME = re.compile(
 # The name suffix of a JSON env file (`x.env.json`, `prod.env.json`)
 _ENV_JSON_SUFFIX = '.env.json'
 
-# Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469)
+# Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins
 _CREDENTIALS_FILE_NAMES = frozenset({'.dev.vars', '.netrc'})
 
 # The whitespace npm's ini parser trims from a key and a value: JavaScript's String.prototype.trim set (tab, line
@@ -258,14 +258,14 @@ _NPMRC_ENV_REFERENCE = re.compile(r'\$\{[A-Za-z_][A-Za-z0-9_]*\}')
 _ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
 
 # The whitespace a segment is read without, at either end: JavaScript's `\s` and Python's `str.isspace()`
-# together, spelled out so every copy of this test reads the same characters (R464)
+# together, spelled out so every copy of this test reads the same characters
 _SPACE = r' \t\n\v\f\r\x1c-\x1f\x85\xa0  -     　﻿'
 _LEADING = re.compile(f'^[{_SPACE}]+')
 _TRAILING = re.compile(f'[.{_SPACE}]+$')
 
 # An 8.3 short name, by which a Windows store also opens a long name: a stem (which may hold a `~`), `~` and
 # a number, and an extension of at most three characters (`ENV~1` for `.env`, `ENV~1.LOC` for `.env.local`,
-# `ENV~~1` for `.env~`) (R464)
+# `ENV~~1` for `.env~`)
 _SHORT_NAME = re.compile(r'([^.]{1,7})~[0-9]+(?:\.([^.]{1,3}))?')
 
 # Short-name stems only an env file's long name gives: `ENV...` (`.env`, `.env.local`, `.env-prod`,
@@ -339,9 +339,9 @@ def _is_env_name(name: str) -> bool:
 
 def is_credentials_file(path: str) -> bool:
     """
-    Whether a path's file name is ``.dev.vars`` or ``.netrc``, a credentials file no upload carries (R469).
+    Whether a path's file name is ``.dev.vars`` or ``.netrc``, a credentials file no upload carries.
 
-    Exact names or their 8.3 short names (``NETRC~1``, ``DEV~1.VAR``; R464), read as :func:`is_env_file` reads them (any case, trailing
+    Exact names or their 8.3 short names (``NETRC~1``, ``DEV~1.VAR``), read as :func:`is_env_file` reads them (any case, trailing
     dots and spaces dropped). :func:`is_env_file` refuses these too; this
     test only picks the wording, since neither is a ``.env`` file. A
     token-free ``.npmrc`` is legitimate registry config and is not refused
@@ -591,7 +591,7 @@ def _token_npmrc(files: list[tuple[str, str]]) -> Optional[str]:
 
 def is_env_file(path: str) -> bool:
     """
-    Whether a path is a ``.env`` file, or lies inside a folder named ``.env`` (R456).
+    Whether a path is a ``.env`` file, or lies inside a folder named ``.env``.
 
     The one client-side test the deploy pack applies before it zips anything:
     an app upload never carries a developer env file, because every file of a
@@ -612,7 +612,7 @@ def is_env_file(path: str) -> bool:
     ``.environment``, ``.envoy.yaml``, ``environment.ts``, ``env.ts`` and
     ``env.example`` are not env files either.
 
-    Each segment is read twice (R464), each time without leading whitespace
+    Each segment is read twice, each time without leading whitespace
     or trailing dots and whitespace: as written (a POSIX store, where a colon
     is an ordinary character) and without an NTFS stream suffix (a Windows
     store: ``.env::$DATA`` and ``.env:x`` open ``.env``); it matches when
@@ -647,7 +647,7 @@ def env_file_refusal(path: str) -> str:
     """
     The refusal for a pack that would carry a ``.env`` file, worded as the server's deploy door words its own.
 
-    A credentials file (``.dev.vars``, ``.netrc``; R469) is not a ``.env``
+    A credentials file (``.dev.vars``, ``.netrc``) is not a ``.env``
     file and is named as what it is.
 
     Args:

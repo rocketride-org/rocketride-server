@@ -50,7 +50,7 @@
  * - A pack root the user NAMED wins over rules that would exclude it.
  *
  * A `.env` file that survives the filtering ({@link isEnvFile}) refuses the
- * whole pack, naming the file: an upload never carries one (R456). So does an
+ * whole pack, naming the file: an upload never carries one. So does an
  * `.npmrc` holding a registry credential ({@link npmrcHoldsToken}).
  *
  * This module statically imports Node built-ins and adm-zip/ignore — it is

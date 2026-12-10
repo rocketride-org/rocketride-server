@@ -431,7 +431,7 @@ class TASK_STATUS(BaseModel):
         default_factory=TASK_TOKENS, description='Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00)'
     )
 
-    # Usage measured and not charged (R520): counts only, never tokens
+    # Usage measured and not charged: counts only, never tokens
     advisoryUsage: Dict[str, int] = Field(
         default_factory=dict,
         description=(
