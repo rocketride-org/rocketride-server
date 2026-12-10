@@ -405,7 +405,7 @@ export const OverviewGrid: React.FC<IOverviewGridProps> = ({ data, onRefresh }) 
 				field: 'gpuMemory',
 				rrType: 'number',
 				rrDefault: true,
-				rrDescription: "GPU memory held by a running task's own processes in MB (the gpu_memory_mb metric); the gauge scales against a 2048 MB reference. A model served by a model server counts in that server's memory, not the task's, and an engine without NVML reports 0; connections and completed tasks report none.",
+				rrDescription: "GPU memory held by a running task's own processes in MB (the gpu_memory_mb metric); the gauge scales against a 2048 MB reference. A model served by a model server counts in that server's memory, not the task's. Where the driver gives no per-process figure (Windows WDDM), it is the GPU's whole used memory less its use when the task started, so another process's growth counts in it. An engine without NVML reports 0; connections and completed tasks report none.",
 				headerSort: true,
 				sorter: 'number',
 				// Gauge for running tasks; muted placeholder elsewhere.
