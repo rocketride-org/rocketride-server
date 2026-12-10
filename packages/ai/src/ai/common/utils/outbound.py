@@ -695,6 +695,10 @@ def connection_aiohttp_kwargs(
     """
     :func:`aiohttp_kwargs` for a connection's server, its ``ssl`` built as :func:`connection_context` builds it.
 
+    The keywords are a request's, never ``ClientSession``'s, which takes no
+    ``ssl``: spread them on each call, as in
+    ``session.get(url, **connection_aiohttp_kwargs(ca_pem))``.
+
     Args:
         ca_pem: As :func:`connection_context`.
         base: As :func:`connection_context`.
