@@ -318,3 +318,69 @@ async def test_a_control_that_cannot_be_counted_leaves_every_other_control_on_th
     # Both controls' engines were told, the unreadable one included, and the reply counts both
     assert sorted(key for _, key in released) == sorted([broken.key, fine.key])
     assert body['released'] == 2
+
+
+# =============================================================================
+# A REVOCATION NOTHING ELSE WOULD RETIRE
+# =============================================================================
+
+
+def _recorded_stops(ts, monkeypatch) -> List[Tuple[str, str]]:
+    """Every ``stop_task`` the server starts, as ``(control key, reason)``, recorded in place of the stop."""
+    stopped: List[Tuple[str, str]] = []
+
+    async def stop_task(key, reason='user'):
+        stopped.append((key, reason))
+        return True
+
+    monkeypatch.setattr(ts, 'stop_task', stop_task)
+    return stopped
+
+
+@pytest.mark.asyncio
+async def test_a_disable_stops_a_listener_whose_engine_is_still_starting(
+    catalog, engines, file_keyring, released, monkeypatch
+):
+    """A self-driven source fetches its connection while its engine starts, before it can be told of a release.
+
+    Disabled in that window, the connection's secret would stay with the source once it finished starting.
+    """
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    control = await _live_control_on(ts, file_keyring, created['id'])
+    monkeypatch.setattr(control.task, 'self_driven', True)
+    monkeypatch.setattr(control.task, 'state', EngineState.STARTING)
+    stopped = _recorded_stops(ts, monkeypatch)
+
+    body = await _call(conn, 'update', credentialId=created['id'], status='disabled')
+    await _drain(ts)
+
+    assert body['status'] == 'disabled'
+    assert stopped == [(control.key, 'connection revoked')]
+
+
+@pytest.mark.asyncio
+async def test_a_disable_stops_a_control_whose_engine_could_not_be_told(catalog, engines, file_keyring, monkeypatch):
+    """The release frame failed (the engine's data channel): the revoked secret's slots would stay, so the control goes.
+
+    The control holds no work: only the failed release makes it a stop.
+    """
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    control = await _live_control_on(ts, file_keyring, created['id'])
+
+    async def release_fails(self, control_id, global_key=None):
+        return False
+
+    monkeypatch.setattr(TaskEngine, 'release_globals', release_fails)
+    stopped = _recorded_stops(ts, monkeypatch)
+
+    body = await _call(conn, 'update', credentialId=created['id'], status='disabled')
+    await _drain(ts)
+
+    assert body['status'] == 'disabled'
+    assert stopped == [(control.key, 'connection revoked')]

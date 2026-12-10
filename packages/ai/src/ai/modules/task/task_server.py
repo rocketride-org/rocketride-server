@@ -4420,7 +4420,14 @@ class TaskServer(DAPBase):
         request runs on it, and on an engine other controls share, a request already running finishes first.
 
         A control whose engine is not running (stopping, stopped, failed, or none yet) holds no IGlobal: its engine
-        ended them, and its next start fetches the row again. It is not counted.
+        ended them, and its next start fetches the row again. It is not counted. The one exception is a self-driven
+        source still starting: it may already have fetched the connection for its own work, and no release reaches
+        an engine before it runs, so a revocation stops it (counted in ``stillHeld`` and ``ended``, not
+        ``released``).
+
+        On a revocation the release is awaited in the background, and an engine that could not be told (its data
+        channel failed) has the control stopped instead: nothing else would retire the revoked secret's slots. An
+        edit's failed release is logged, and the slots go at the engine's idle sweep or the control's end.
 
         Only this server's controls are reached: a control another server process runs learns of the write at its
         next start, through the revision in its resolved value (a keyring that keeps none gives it no revision, and
@@ -4432,29 +4439,40 @@ class TaskServer(DAPBase):
             may_see: Whether the caller may see a control (its id is named in the reply only then).
 
         Returns:
-            ``released`` (controls whose running engine was told to end their IGlobals), ``stillHeld`` (those of them
-            with work under way on the old IGlobal), ``ended`` (those of the held ones a revocation started a stop for)
-            and ``controls``: the ids of the controls counted that the caller may see. Never a value, a field or a
-            secret.
+            ``released`` (controls whose running engine was told to end their IGlobals), ``stillHeld`` (controls on
+            the row with work under way on the old secret), ``ended`` (those of the held ones a revocation started a
+            stop for) and ``controls``: the ids of the controls counted that the caller may see. Never a value, a
+            field or a secret.
         """
         released, still_held, ended = 0, 0, 0
         named: List[str] = []
         for control in list(self._task_control.values()):
             if not any(cred.account.row_id == row_id for cred in (control.credentials or {}).values()):
                 continue
-            # Step 1: only a running engine holds IGlobals; a control whose spec moved runs on no engine of it yet
+            # Step 1: only a running engine holds IGlobals; a control whose spec moved runs on no engine of it yet.
+            # A self-driven source still starting may already hold what it fetched for its own work: a revocation
+            # reaches it too
             engine = control.task
-            if control.moved or engine is None or engine.state is not EngineState.RUNNING:
+            if control.moved or engine is None:
+                continue
+            running = engine.state is EngineState.RUNNING
+            starting_source = engine.state is EngineState.STARTING and bool(getattr(engine, 'self_driven', False))
+            if not running and not (revoked and starting_source):
                 continue
 
-            # Step 2: every slot of the control on that engine, every caller's: nothing to compare
-            self._release_control_globals(engine, control)
-            released += 1
+            # Step 2: every slot of the control on a running engine, every caller's: nothing to compare. A
+            # revocation's release that cannot be sent stops the control instead
+            if running:
+                if revoked:
+                    self._in_background(self._release_or_stop(engine, control), f'release of {control.key}')
+                else:
+                    self._release_control_globals(engine, control)
+                released += 1
 
             # Step 3: work under way keeps the old global until it ends; a revocation ends it. Each control is
             # counted on its own: one that cannot be read leaves the others counted, its release already sent
             try:
-                if self._holds_old_global(control):
+                if starting_source or self._holds_old_global(control):
                     still_held += 1
                     if revoked:
                         ended += 1
@@ -4471,6 +4489,20 @@ class TaskServer(DAPBase):
                 + (f', {ended} ended' if ended else '')
             )
         return {'released': released, 'stillHeld': still_held, 'ended': ended, 'controls': named}
+
+    async def _release_or_stop(self, engine: TaskEngine, control: TaskControl) -> None:
+        """
+        A revoked connection's release: every slot of the control, and the control stopped when the engine was not told.
+
+        A release that was not sent (the data channel failed, or the engine left the running state meanwhile)
+        leaves nothing else to retire the slots built on the revoked secret, so the control goes instead.
+
+        Args:
+            engine: The running engine the control was on.
+            control: The control on the revoked connection.
+        """
+        if not await engine.release_globals(control.key):
+            await self.stop_task(control.key, reason='connection revoked')
 
     @staticmethod
     def _holds_old_global(control: TaskControl) -> bool:
