@@ -353,7 +353,16 @@ public:
 
     // Runs before getPipe() hands out a pipe; an error refuses it
     static inline std::function<Error()> pipeGate;
-    virtual Error putPipe(ServicePipe &pipe) noexcept;
+    // `freed` (optional) says whether the PIPE IS FREE when this returns.
+    // Normally it is; a put that cannot finish the binding's teardown keeps
+    // the pipe back (quarantined, R351) and returns before the teardown
+    // runs, and the holder has to know, because an endInstance still to run
+    // may still print - and a release mark written before it would promise a
+    // control's text was all out when it was not (B73). A refused put, and
+    // one on a closed endpoint, free nothing either. The teardown's own
+    // failure stays in the Error, where every caller already reads it: being
+    // kept back is not a failure and says nothing about what went wrong
+    virtual Error putPipe(ServicePipe &pipe, bool *freed = nullptr) noexcept;
 
     // A test's hook (none in the engine): runs in putPipe() between its
     // first wait for the calls in flight and its ending mark, the moment
@@ -368,6 +377,16 @@ public:
     // back if putPipe() quarantined it, counted on m_pipeOps throughout, so
     // endPipeCalls() waits for it to finish (review of #3750)
     void givePipeBack(const ServicePipe &pipe) noexcept;
+
+    // Reports the give-back of a pipe putPipe() KEPT BACK: the holder was
+    // told "not free" and this says the binding's teardown is over (B73).
+    // Called with the pipe's id and the generation that was quarantined,
+    // AFTER the deferred ends have run and printed and BEFORE the pipe is
+    // free, on the thread that gave it back - which holds the GIL, so the
+    // callable may reach Python. Unset in a standalone engine and in every
+    // C++ test, where nothing happens at all. Not called for a put that
+    // freed the pipe itself: that one answered `freed` and the holder knows
+    std::function<void(uint64_t pipeId, uint64_t generation)> onPipeFreed;
 
     // Refuse new calls into every pipe's instances and wait, a bounded time,
     // for those in flight and the quarantines they give back; false if one
