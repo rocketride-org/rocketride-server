@@ -3910,16 +3910,36 @@ class FileLint:
             return any(isinstance(sub, ast.Name) and sub.id == 'self' for sub in ast.walk(node))
 
         # Step 1: what the method binds itself (a local of a module name's spelling is not the module's), what it
-        # declares global, and its nested functions that use self
-        declared = {name for sub in ast.walk(method) if isinstance(sub, ast.Global) for name in sub.names}
+        # declares global, and its nested functions that use self. Only the method's own scope counts: a name a
+        # nested function (or lambda, or class) binds is that scope's local, never the method's, so a nested
+        # `BINDINGS = []` does not hide the method's own BINDINGS.append(self) on the shared registry
+        def own_scope(node: ast.AST):
+            for child in ast.iter_child_nodes(node):
+                yield child
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    # Its header runs here: decorators, default values (a walrus in one binds here)
+                    header = [*getattr(child, 'decorator_list', []), *child.args.defaults]
+                    header += [d for d in child.args.kw_defaults if d is not None]
+                    for part in header:
+                        yield part
+                        yield from own_scope(part)
+                elif isinstance(child, ast.ClassDef):
+                    for part in [*child.decorator_list, *child.bases, *(k.value for k in child.keywords)]:
+                        yield part
+                        yield from own_scope(part)
+                else:
+                    yield from own_scope(child)
+
+        mine = list(own_scope(method))
+        declared = {name for sub in mine if isinstance(sub, ast.Global) for name in sub.names}
         local = {a.arg for a in ast.walk(method.args) if isinstance(a, ast.arg)}
         closures: Set[str] = set()
-        for sub in ast.walk(method):
+        for sub in mine:
             if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id not in declared:
                 local.add(sub.id)
-            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub is not method:
+            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 local.add(sub.name)
-                if uses_self(sub):
+                if not isinstance(sub, ast.ClassDef) and uses_self(sub):
                     closures.add(sub.name)
 
         def holds_self(value: Optional[ast.AST]) -> Optional[str]:
