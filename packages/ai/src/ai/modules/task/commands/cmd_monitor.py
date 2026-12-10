@@ -352,15 +352,17 @@ class MonitorCommands(DAPConn):
         # The credential keeps to its own scope (_credential_admits): its own
         # run reaches a key holding task.monitor or task.data (a data key that
         # opened its own run receives that run's events); another's run needs
-        # task.monitor, its SSE task.data, and SSE, a run's data, also needs
+        # what grants its view (task.monitor or team.admin), its SSE task.data, and SSE, a run's data, also needs
         # task.data on the run, as before. A key with an endpoints scope
         # receives only the runs inside it.
         if view == RUN_VIEW_OWN:
             if not self._credential_admits(view):
                 return
         else:
-            required = 'task.data' if event_type == EVENT_TYPE.SSE else 'task.monitor'
-            self.verify_permission(required)
+            if event_type == EVENT_TYPE.SSE:
+                self.verify_permission('task.data')
+            elif not self._credential_admits(view):
+                raise PermissionError("Permission 'task.monitor' denied")
             if event_type == EVENT_TYPE.SSE and 'task.data' not in resolve_run_permissions(self._account_info, control):
                 return
         if not in_endpoint_scope(getattr(self._account_info, 'endpoints', None), control.address):
@@ -425,8 +427,8 @@ class MonitorCommands(DAPConn):
 
         A person's own run reaches a credential holding ``task.monitor`` or
         ``task.data`` (a data key that opened its own run receives that run's
-        events); a run seen through the team or org view needs
-        ``task.monitor``. ``verify_permission`` is the union over the
+        events); a run seen through the team or org view needs what grants
+        that view, ``task.monitor`` or ``team.admin``. ``verify_permission`` is the union over the
         person's teams, so it never decides WHICH runs are seen, only what
         the key may carry.
 
@@ -437,7 +439,7 @@ class MonitorCommands(DAPConn):
         Returns:
             bool: True when the credential admits the view.
         """
-        wanted = ('task.monitor',) if view not in (None, RUN_VIEW_OWN) else ('task.monitor', 'task.data')
+        wanted = ('task.monitor', 'team.admin') if view not in (None, RUN_VIEW_OWN) else ('task.monitor', 'task.data')
         for perm in wanted:
             try:
                 self.verify_permission(perm)

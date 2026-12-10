@@ -461,6 +461,9 @@ async def test_a_team_admin_receives_the_teams_runs_but_no_members_personal_run(
     """team.admin is the team view too; a member's personal run on that team stays the member's."""
     admin = _member_of(('team-1', ['team.admin']))
     assert await _delivered(admin, _team_run(caller_id='user-2'))
+    # Failing first: the credential was asked for task.monitor alone, so an admin's key holding team.admin and
+    # neither task.monitor nor task.data was refused the team's runs its own view grants
+    assert await _delivered(admin, _team_run(caller_id='user-2'), verify=_deny_monitor_and_data)
     personal = _control(user_id='user-2', run_kind='deploy', owner_kind='user')
     assert not await _delivered(admin, personal)
 
