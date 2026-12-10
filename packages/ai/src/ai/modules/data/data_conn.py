@@ -401,6 +401,31 @@ class _ControlPipes:
 _CONTROL_PIPES = _ControlPipes()
 
 
+class _ControlHold:
+    """
+    One request's place in its control's pipe count (``_CONTROL_PIPES``), from its admission: given back once.
+
+    Taken when the request is accepted, before it waits for a pipe slot (the semaphore), so a full release that
+    arrives while it waits finds the control's count above zero and its mark waits; a request that waited
+    uncounted would bind with the caller's configuration after the mark was written. Given back on whichever path
+    ends the request first, and only once: a failed wait, a failed open, a borrowed call's reply.
+    """
+
+    def __init__(self, caller: Any) -> None:
+        self._caller = caller
+        self._lock = threading.Lock()
+        self._held = True
+        _CONTROL_PIPES.taking(caller)
+
+    def give_back(self) -> None:
+        """Count the request out of its control's pipes (the last one out writes the waiting marks); once only."""
+        with self._lock:
+            if not self._held:
+                return
+            self._held = False
+        _CONTROL_PIPES.returned(self._caller)
+
+
 def _traceComponent(label: str) -> str:
     """
     The trace component a label becomes: each character emitTrace does not take as ``_``, at most 256 of them.
@@ -611,6 +636,10 @@ class DataConn(DAPConn):
         self._thread_count: Optional[int] = None
         self._pipe_sem: Optional[asyncio.Semaphore] = None
         self._pipe_sem_init_lock = asyncio.Lock()
+
+        # What runs once a request's reply has been sent, by the request's seq (send): a borrowed tool call's
+        # place in its control's pipe count, given back only after its reply (an error's text included) has gone
+        self._after_reply: Dict[Any, Callable[[], None]] = {}
 
         # Mapping a pipe id to its DataConnPipe instance for tracking active data streams
         # This allows us to correlate DAP commands with specific pipe instances and their metadata
@@ -1540,6 +1569,25 @@ class DataConn(DAPConn):
             except Exception as e:
                 self.debug_message(f'Error in zombie pipe cleanup: {e}')
 
+    async def send(self, message: Dict[str, Any]) -> None:
+        """
+        Send a message, then run what waits on a request's reply being out (``_after_reply``).
+
+        A borrowed tool call gives its control's pipe count back here, after its reply (an error's text, a node's
+        output) has gone: given back earlier, it could write the control's release marks first, and the reply would
+        then reach the server after the control's values stopped masking. Run whether or not the send succeeded.
+
+        Args:
+            message: The DAP message.
+        """
+        try:
+            await super().send(message)
+        finally:
+            if isinstance(message, dict) and message.get('type') == 'response':
+                after = self._after_reply.pop(message.get('request_seq'), None)
+                if after is not None:
+                    after()
+
     async def on_rrext_process(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Handle extended data process commands for data operations.
@@ -1634,13 +1682,21 @@ class DataConn(DAPConn):
             if served is not None and served.correlation_id == correlation_id and served.is_open:
                 return self.build_response(request, body={'pipeId': served.pipe_id, 'traceId': served.trace_id})
 
-        # Waits for the source to bind `state.target`, then sizes the semaphore
-        # from its threadCount config; see `_ensure_pipe_sem`.
-        pipe_sem = await self._ensure_pipe_sem()
+        # Counted for its control from here, before any wait: a full release of the control that arrives while
+        # this open waits for a slot finds it, and its mark waits for it (_ControlHold). Given back if the open
+        # never takes a pipe; an open that does hands the count to its pipe, returned at its put-back (_cleanup)
+        hold = _ControlHold(caller)
+        try:
+            # Waits for the source to bind `state.target`, then sizes the semaphore
+            # from its threadCount config; see `_ensure_pipe_sem`.
+            pipe_sem = await self._ensure_pipe_sem()
 
-        # Acquire semaphore in async context (non-blocking for event loop)
-        self.debug_message(f'Waiting for semaphore slot (max: {self._thread_count})...')
-        await pipe_sem.acquire()
+            # Acquire semaphore in async context (non-blocking for event loop)
+            self.debug_message(f'Waiting for semaphore slot (max: {self._thread_count})...')
+            await pipe_sem.acquire()
+        except BaseException:
+            hold.give_back()
+            raise
 
         try:
             self.debug_message('Acquired semaphore slot for new pipe')
@@ -1663,9 +1719,9 @@ class DataConn(DAPConn):
                     hold_started = time.perf_counter()
                     set_pending_caller(caller)
                     # Held for a request from before getPipe until the hold
-                    # is booked after putPipe (_record_hold), R106
+                    # is booked after putPipe (_record_hold), R106. The control's
+                    # count was taken before the slot wait (hold)
                     _REQUEST_PIPES.taking()
-                    _CONTROL_PIPES.taking(caller)
                     try:
                         # The caller is named to getPipe, which stamps it on the
                         # pipe as it hands it out: this opens a new request tree,
@@ -1673,7 +1729,7 @@ class DataConn(DAPConn):
                         pipe_instance = self._require_target().getPipe(trace_level, caller=caller)
                     except BaseException:
                         _REQUEST_PIPES.returned()
-                        _CONTROL_PIPES.returned(caller)
+                        hold.give_back()
                         raise
                     finally:
                         set_pending_caller(None)
@@ -1755,7 +1811,10 @@ class DataConn(DAPConn):
                         try:
                             self._record_hold(hold_started, 0, failed_trace_id)
                         finally:
-                            _CONTROL_PIPES.returned(caller)
+                            hold.give_back()
+                    # A failure before a pipe was taken (the entry, say) gives the control's count back too: once,
+                    # whichever of these got there first
+                    hold.give_back()
                     raise
                 finally:
                     if stopwatch is not None:
@@ -2347,10 +2406,30 @@ class DataConn(DAPConn):
         # Acquire semaphore when borrowing a pipe (no pipe_id) to prevent
         # tool traffic from saturating the endpoint beyond threadCount.
         borrowed = conn_pipe is None
+        hold: Optional[_ControlHold] = None
+        deferred = False
         if borrowed:
+            # A borrowed pipe counts for its control from here, before the slot wait (_ControlHold), and is
+            # counted out only once this request's reply has been sent (send), so the control's release marks
+            # never go before the reply, an error's text included. A request with no seq has no reply to wait
+            # for: its count goes back when this handler ends
+            hold = _ControlHold(caller)
+            seq = request.get('seq') if isinstance(request, dict) else None
+            if seq is not None and seq not in self._after_reply:
+                self._after_reply[seq] = hold.give_back
+                deferred = True
             # Standalone tool calls open no pipe, so lazy-init the semaphore here.
-            pipe_sem = await self._ensure_pipe_sem()
-            await pipe_sem.acquire()
+            try:
+                pipe_sem = await self._ensure_pipe_sem()
+                await pipe_sem.acquire()
+            except BaseException as exc:
+                # An error is answered, and its reply gives the count back. A cancelled wait is answered by
+                # nothing: it holds no pipe yet, so its count goes back now
+                if not deferred or not isinstance(exc, Exception):
+                    if deferred:
+                        self._after_reply.pop(seq, None)
+                    hold.give_back()
+                raise
 
         # The trace label plays the document-name role in BEGIN/END (the same
         # slot a data-lane BEGIN carries the object name in). No node targeted
@@ -2379,6 +2458,9 @@ class DataConn(DAPConn):
                 self._reset_pipe_activity(conn_pipe)
             if borrowed:
                 self._pipe_sem.release()
+            # A request with no seq has no reply to wait for: its control's count goes back now
+            if hold is not None and not deferred:
+                hold.give_back()
 
     def _tool_call(
         self, call: ToolCall, conn_pipe: Optional[DataConnPipe], caller: Optional[Dict[str, Any]]
@@ -2409,9 +2491,9 @@ class DataConn(DAPConn):
         # hold is billed (plan 5.3, 8.1, 8.3)
         hold_started = time.perf_counter()
         set_pending_caller(caller)
-        # Held for a request from before getPipe until the hold is booked (R106)
+        # Held for a request from before getPipe until the hold is booked (R106). The control's count was taken
+        # before the slot wait and goes back after the reply is sent (_tool, _ControlHold)
         _REQUEST_PIPES.taking()
-        _CONTROL_PIPES.taking(caller)
         try:
             # The caller is named to getPipe, which stamps it on the pipe as it
             # hands it out: this opens a new request tree, so there is no parent
@@ -2419,7 +2501,6 @@ class DataConn(DAPConn):
             pipe = self._target.getPipe((caller or {}).get('traceLevel'), caller=caller)
         except BaseException:
             _REQUEST_PIPES.returned()
-            _CONTROL_PIPES.returned(caller)
             raise
         finally:
             set_pending_caller(None)
@@ -2443,10 +2524,7 @@ class DataConn(DAPConn):
             try:
                 self._put_back(self._target, pipe, trace_id)
             finally:
-                try:
-                    self._record_hold(hold_started, 0, trace_id)
-                finally:
-                    _CONTROL_PIPES.returned(caller)
+                self._record_hold(hold_started, 0, trace_id)
 
     def _tool_exec(self, pipe: Any, call: ToolCall, conn_pipe: Optional[DataConnPipe]) -> Tuple[Any, int]:
         """
