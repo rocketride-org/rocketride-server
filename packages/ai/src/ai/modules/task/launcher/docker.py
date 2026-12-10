@@ -335,13 +335,24 @@ def is_host_only(name: str) -> bool:
     """
     Whether a variable describes the engine's host and stays out of the container.
 
+    The name is judged UPPER-CASED, against the names and the prefixes alike, as
+    the task's own environment filter judges it (``task_engine``) and as the
+    environment a node gives a program does (``ai.common.child_environment``).
+    A launcher is handed the spelling the variable was written in, which for a
+    name that came from a ``.env`` file is often lower case, and a host path is
+    a host path however it is spelled: a container handed
+    ``hf_home=/home/eas/.cache/huggingface`` looks for that path inside the
+    image, where it is not, and the value wins over the image's own home and
+    over the models mount.
+
     Args:
-        name: The variable name.
+        name: The variable name, as spelled.
 
     Returns:
         True to keep it out.
     """
-    return name in HOST_ONLY_ENV_NAMES or name.startswith(HOST_ONLY_ENV_PREFIXES)
+    key = name.upper()
+    return key in HOST_ONLY_ENV_NAMES or key.startswith(HOST_ONLY_ENV_PREFIXES)
 
 
 def rootless_daemon(info: Mapping[str, Any]) -> bool:
