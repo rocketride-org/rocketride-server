@@ -321,7 +321,11 @@ Start a RocketRide pipeline. Returns the server response body; `token` is the ta
 - `useExisting?: boolean` — reuse an existing pipeline instance
 - `args?: string[]` — extra command-line flags appended to the run's engine process (see the note below); not a data channel
 - `ttl?: number` — idle time-to-live in seconds (server default when omitted; `0` = no timeout)
-- `pipelineTraceLevel?: 'none' | 'metadata' | 'summary' | 'full'` — when set, captures every lane write and invoke call in the response under `_trace`
+- `pipelineTraceLevel?: 'none' | 'metadata' | 'summary' | 'full'`: when set to anything other than `'none'`, the run emits flow events (`apaevt_flow`) and records per-object traces, from lane writes to invoke calls; read them with a `'flow'` monitor subscription or the run-log trace calls (the `use()` result has no `_trace` field).
+  - `'metadata'` records components, lanes and sizes without payloads.
+  - `'summary'` adds JSON sizes, classification counts and the final response.
+  - `'full'` adds payloads such as model requests, tool input and output, and answers.
+  - A `use()` that reuses a running task (`reused` is true, as with `useExisting: true`) keeps that task's trace level and ignores this one; terminate the run and start it again to change the level
 - `name?: string` — display name for the task (shown in dashboards); derived from the filename when `filepath` is used
 - `env?: Record<string, string>` — per-call substitution values merged over the client's filtered `ROCKETRIDE_*` environment (per-call values are not filtered)
 
