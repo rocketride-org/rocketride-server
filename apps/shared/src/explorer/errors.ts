@@ -30,7 +30,9 @@
 // closed set, and one sentence for it. `code` is copied from the thrown
 // value, never parsed out of its message. A request that got no answer (a
 // timeout, a lost or missing connection) the SDK rejects with a bare
-// `Error` (DAPClient.ts, DAPBase.ts), so that class is `timeout`.
+// `Error` (DAPClient.ts, DAPBase.ts), so that class is `timeout`. A call to a
+// tool the node does not have fails with the engine's 'No handler found for
+// tool' (data_conn.py), which has no code, so that message is `upgrade`.
 // =============================================================================
 
 /**
@@ -81,6 +83,9 @@ const CODE_KINDS: ReadonlyMap<string, ExplorerErrorKind> = new Map([
  * is not listed, so it shows as raised.
  */
 const NO_ANSWER = /^(Request timed out after|Server is not connected|Could not send request|Connection (lost|closed|timeout after|failed:|setup failed:|attempt (superseded|cancelled))|Disconnected|Detached|Transport (replaced|endpoint replaced|discarded)|WebSocket (error|not connected)|Failed to connect to|Anonymous attachment (replaced|became stale)|Login (failed|superseded)|Authenticated connection superseded|Attach superseded login|Logout cancelled login|Not connected to a server)/;
+
+/** The engine's refusal of a tool the node does not offer (packages/ai data_conn.py). */
+const NO_TOOL = /\bNo handler found for tool "/;
 
 /** Codes that say more than their kind's sentence. */
 const CODE_SENTENCES: ReadonlyMap<string, string> = new Map([
@@ -158,7 +163,10 @@ function readErrorCode(error: unknown): string | undefined {
  * @returns The kind.
  */
 function kindOf(error: unknown, code: string | undefined): ExplorerErrorKind {
-	if (code) return CODE_KINDS.get(code) ?? 'raised';
+	const coded = code ? CODE_KINDS.get(code) : undefined;
+	if (coded) return coded;
+	if (error instanceof Error && NO_TOOL.test(error.message)) return 'upgrade';
+	if (code) return 'raised';
 	// The SDK's transport failures are bare Errors with these messages; other
 	// bare Errors (a failed server-info call, a bad argument) are raised.
 	if (error instanceof Error && Object.getPrototypeOf(error) === Error.prototype && NO_ANSWER.test(error.message)) return 'timeout';

@@ -30,8 +30,8 @@
 // on the graph canvas (components/GraphView.tsx); a grid row opens in the
 // shared RowInspector. A node without Cypher gets a notice and nothing to run.
 // Runs go through the shared statement runner (graph/runConfig.ts): a second
-// Run waits for the first, Stop waiting drops a late answer, and an older
-// answer never replaces a newer one. A refusal or Cypher error shows the
+// Run replaces the one in flight (read_query cannot write), Stop waiting drops
+// a late answer, and an older answer never replaces a newer one. A refusal or Cypher error shows the
 // node's sentence; when it names a position, the editor marks it and puts the
 // caret there. The editor's completion comes from `get_schema`, asked once
 // the probe finds Cypher; when it cannot be read, completion offers clauses
@@ -162,6 +162,8 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const runner = useStatementRunner({
 		...recordedRunHooks(session, endpoint.key, emitRun),
 		canRun: () => session !== null && dialect !== null,
+		// read_query cannot write, so a newer run may replace the one in flight.
+		supersede: true,
 		onStart: () => {
 			setMark(null);
 			setInspected(null);
@@ -177,9 +179,9 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			if (end.shown) announce(`${end.shown.rowCount ?? 0} rows`);
 		},
 	});
-	// A new session (a reconnect, an edited connection) stops waiting for the old one's call, so its answer is dropped and Run is free.
-	const { stopWaiting } = runner;
-	useEffect(() => () => stopWaiting(), [session, stopWaiting]);
+	// A new session (a reconnect, an edited connection) drops the old one's call, so its answer is never shown.
+	const { dropRun } = runner;
+	useEffect(() => () => dropRun('The connection changed, so the answer to the last run was dropped. The query may still be running on the node.'), [session, dropRun]);
 	const shown = runner.selectedRun !== null ? runner.runs[runner.selectedRun] ?? null : null;
 	const resolved = useMemo(() => (shown?.reply ? resolveResult(shown.reply) : null), [shown]);
 	const row = useMemo(() => (resolved && inspected !== null ? inspectRow(resolved, inspected) : null), [resolved, inspected]);
@@ -194,7 +196,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const run = (): void => {
 		// The ref, not the state: Ctrl/Cmd+Enter can come before the render of the last keystroke.
 		const sent = queryRef.current;
-		if (!sent.trim() || runner.running) return;
+		if (!sent.trim()) return;
 		committed.current = sent;
 		setDraft(null);
 		void runner.runTargets([{ text: sent }]);
@@ -244,7 +246,9 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			{draft !== null && <Banner variant="info">{ASK_DRAFT_HEADLINE} {askDraftText(draft)}</Banner>}
 			<CypherEditor value={query} onChange={edit} onRun={run} mark={mark} completion={completion} />
 			<div style={styles.actions}>
-				<Button variant="primary" onClick={run} disabled={runner.running || !query.trim()}>{runner.running ? 'Running…' : 'Run'}</Button>
+				<Button variant="primary" onClick={run} disabled={!query.trim()} title={runner.running ? 'Run the editor\'s query in place of the one running; its answer will not be shown' : undefined}>
+					{runner.running ? 'Run again' : 'Run'}
+				</Button>
 				{runner.inFlight && (
 					<Button variant="ghost" title="Stop waiting for the answer. This does not cancel the query on the node." onClick={runner.stopWaiting}>
 						Stop waiting
