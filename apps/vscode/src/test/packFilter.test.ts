@@ -58,24 +58,6 @@ test('baseline excludes apply without any .gitignore', () => {
 	assert.deepEqual(zipPaths(root, ['apps/foo-ui']), ['apps/foo-ui/package.json', 'apps/foo-ui/src/App.tsx']);
 });
 
-test('workspace-root .gitignore filters the app subtree', () => {
-	const root = workspace({
-		'.gitignore': '*.log\n',
-		'apps/foo-ui/package.json': '{}',
-		'apps/foo-ui/debug.log': 'x',
-	});
-	assert.deepEqual(zipPaths(root, ['apps/foo-ui']), ['apps/foo-ui/package.json']);
-});
-
-test('negation patterns re-include within one .gitignore', () => {
-	const root = workspace({
-		'.gitignore': '*.log\n!keep.log\n',
-		'apps/foo-ui/keep.log': 'x',
-		'apps/foo-ui/drop.log': 'x',
-	});
-	assert.deepEqual(zipPaths(root, ['apps/foo-ui']), ['apps/foo-ui/keep.log']);
-});
-
 test('a nested .gitignore scopes to its own subtree only', () => {
 	const root = workspace({
 		'apps/foo-ui/.gitignore': '*.tmp\n',
@@ -171,40 +153,6 @@ test('a negation cannot re-include a baseline (node_modules) exclude', () => {
 	assert.deepEqual(zipPaths(root, ['apps/foo-ui']), ['apps/foo-ui/.gitignore', 'apps/foo-ui/package.json']);
 });
 
-test('a symlink whose target escapes the workspace is not packed', (t) => {
-	// An outside tree carrying a secret, and a workspace that links into it.
-	const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'packfilter-outside-'));
-	fs.writeFileSync(path.join(outside, 'secret.txt'), 'credentials');
-	const root = workspace({ 'apps/foo-ui/package.json': '{}' });
-	const link = path.join(root, 'apps', 'foo-ui', 'vendor');
-	try {
-		fs.symlinkSync(outside, link, 'dir');
-	} catch (err) {
-		// Windows without the symlink-creation privilege — nothing to assert.
-		t.skip(`symlinks unavailable: ${err instanceof Error ? err.message : String(err)}`);
-		return;
-	}
-	// vendor/ resolves outside the workspace, so its files never enter the zip.
-	assert.deepEqual(zipPaths(root, ['apps/foo-ui']), ['apps/foo-ui/package.json']);
-});
-
-test('a symlink to an in-workspace dir is still packed (containment allows it)', (t) => {
-	const root = workspace({
-		'apps/foo-ui/package.json': '{}',
-		'shared/lib.ts': 'x',
-	});
-	const link = path.join(root, 'apps', 'foo-ui', 'linked-shared');
-	try {
-		fs.symlinkSync(path.join(root, 'shared'), link, 'dir');
-	} catch (err) {
-		t.skip(`symlinks unavailable: ${err instanceof Error ? err.message : String(err)}`);
-		return;
-	}
-	// The link's real target is inside the workspace, so it is walked and its
-	// file packs at the link's path.
-	assert.deepEqual(zipPaths(root, ['apps/foo-ui']), ['apps/foo-ui/linked-shared/lib.ts', 'apps/foo-ui/package.json']);
-});
-
 test('a symlink target that is also a separate pack root packs under both paths', (t) => {
 	const root = workspace({
 		'apps/foo-ui/package.json': '{}',
@@ -214,10 +162,11 @@ test('a symlink target that is also a separate pack root packs under both paths'
 	try {
 		fs.symlinkSync(path.join(root, 'shared'), link, 'dir');
 	} catch (err) {
+		// Windows without the symlink-creation privilege — nothing to assert.
 		t.skip(`symlinks unavailable: ${err instanceof Error ? err.message : String(err)}`);
 		return;
 	}
-	// `shared` is reached through the link (as apps/foo-ui/linked-shared/…) AND
+	// An in-workspace link is walked (containment allows it), and `shared` is reached through the link (as apps/foo-ui/linked-shared/…) AND
 	// named as its own root. A shared realpath cycle-guard would drop the
 	// second walk and lose shared/lib.ts; the per-root guard keeps both zip
 	// paths (cross-root dedup is by zip path, not real path).

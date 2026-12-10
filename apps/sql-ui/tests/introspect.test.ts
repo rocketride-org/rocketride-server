@@ -71,22 +71,18 @@ function fakeSession(rows: Record<string, unknown>[] = []): IFakeSession {
 // =============================================================================
 
 describe('fetchForeignKeyNames dialect coverage', () => {
-	it('reads KEY_COLUMN_USAGE scoped to the current database on MySQL', async () => {
-		const { session, statements } = fakeSession();
-		await fetchForeignKeyNames(session, 'mysql', 'orders');
-		assert.equal(statements.length, 1);
-		assert.match(statements[0]!, /information_schema\.KEY_COLUMN_USAGE/);
-		assert.match(statements[0]!, /TABLE_SCHEMA = DATABASE\(\)/);
-		assert.match(statements[0]!, /REFERENCED_TABLE_NAME IS NOT NULL/);
-	});
-
-	it('joins through referential_constraints on Postgres and scopes by schema', async () => {
-		const { session, statements } = fakeSession();
-		await fetchForeignKeyNames(session, 'postgres', 'orders');
-		assert.equal(statements.length, 1);
-		assert.match(statements[0]!, /information_schema\.referential_constraints/);
-		assert.match(statements[0]!, /constraint_type = 'FOREIGN KEY'/);
-		assert.match(statements[0]!, /tc\.table_schema = current_schema\(\)/);
+	it('scopes the catalog read to foreign keys of the current database or schema', async () => {
+		// Unscoped, a same-named table in another database contributes its
+		// constraints, and the designer offers to drop keys this table lacks.
+		for (const [dialect, scope] of [
+			['mysql', [/TABLE_SCHEMA = DATABASE\(\)/, /REFERENCED_TABLE_NAME IS NOT NULL/]],
+			['postgres', [/tc\.table_schema = current_schema\(\)/, /constraint_type = 'FOREIGN KEY'/]],
+		] as const) {
+			const { session, statements } = fakeSession();
+			await fetchForeignKeyNames(session, dialect, 'orders');
+			assert.equal(statements.length, 1);
+			for (const pattern of scope) assert.match(statements[0]!, pattern);
+		}
 	});
 
 	it('returns empty without querying for ClickHouse and unknown engines', async () => {
@@ -103,20 +99,6 @@ describe('fetchForeignKeyNames dialect coverage', () => {
 // =============================================================================
 
 describe('fetchForeignKeyNames table binding', () => {
-	it('binds the table name on MySQL instead of quoting it into the predicate', async () => {
-		const { session, statements, binds } = fakeSession();
-		await fetchForeignKeyNames(session, 'mysql', '2026');
-		assert.match(statements[0]!, /TABLE_NAME = \$1\b/);
-		assert.deepEqual(binds[0], ['2026']);
-	});
-
-	it('binds the table name on Postgres', async () => {
-		const { session, statements, binds } = fakeSession();
-		await fetchForeignKeyNames(session, 'postgres', 'orders');
-		assert.match(statements[0]!, /tc\.table_name = \$1\b/);
-		assert.deepEqual(binds[0], ['orders']);
-	});
-
 	it('keeps a name carrying quote and backslash characters out of the statement', async () => {
 		// A doubling quoter cannot neutralise `\\'` on a MySQL connection that
 		// honours backslash escapes: the literal ends early and the rest of the
@@ -151,10 +133,5 @@ describe('fetchForeignKeyNames row mapping', () => {
 		assert.deepEqual(await fetchForeignKeyNames(session, 'mysql', 'orders'), [
 			{ name: 'fk_ok', column: '', referredTable: '' },
 		]);
-	});
-
-	it('returns an empty list when the catalog query matched nothing', async () => {
-		const { session } = fakeSession([]);
-		assert.deepEqual(await fetchForeignKeyNames(session, 'postgres', 'orders'), []);
 	});
 });

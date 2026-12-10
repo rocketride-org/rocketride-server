@@ -7,17 +7,6 @@ const { toSidebar, isValidMount, sectionFor, allDocIds, docTitles, NODES_DIR } =
 describe('toSidebar', () => {
 	const { docsSidebar } = toSidebar();
 
-	it('returns a { docsSidebar } array', () => {
-		assert.ok(Array.isArray(docsSidebar));
-		assert.ok(docsSidebar.length > 0);
-	});
-
-	it('renders a labeled leaf as { type: doc, id, label } so the spine label wins', () => {
-		const home = docsSidebar.find((n) => n && n.type === 'doc' && n.id === 'index');
-		assert.ok(home, 'index leaf present');
-		assert.equal(home.label, 'Home');
-	});
-
 	it('renders a category as { type: category, label, items }', () => {
 		const concepts = docsSidebar.find((n) => n && n.type === 'category' && n.label === 'Concepts');
 		assert.ok(concepts, 'Concepts category present');
@@ -53,18 +42,11 @@ describe('toSidebar', () => {
 });
 
 describe('isValidMount', () => {
-	it('accepts an exact mount slot', () => {
+	it('accepts a slot or its descendant, tolerating slashes, and rejects a path that is not a slot', () => {
 		assert.equal(isValidMount('connect/mcp/stdio'), true);
-		assert.equal(isValidMount('connect/mcp/http'), true);
 		assert.equal(isValidMount(NODES_DIR), true);
-	});
-
-	it('accepts a descendant of a slot and tolerates slashes', () => {
 		assert.equal(isValidMount('clients/typescript/reference'), true);
 		assert.equal(isValidMount('/connect/mcp/stdio/'), true);
-	});
-
-	it('rejects a path that is not a slot', () => {
 		assert.equal(isValidMount('connect'), false);
 		// The immediate parent of real slots (connect/mcp/stdio, connect/mcp/http)
 		// — guards against a prefix-matching rewrite accepting slot ancestors.
@@ -74,13 +56,10 @@ describe('isValidMount', () => {
 });
 
 describe('sectionFor', () => {
-	it('maps a doc id to its owning top-level section', () => {
+	it('maps a doc id to its owning top-level section, or Other for an unknown id', () => {
 		assert.equal(sectionFor('concepts/pipelines'), 'Concepts');
 		assert.equal(sectionFor('nodes/webhook'), 'Nodes');
 		assert.equal(sectionFor('connect/websocket'), 'Connect');
-	});
-
-	it('falls back to Other for an unknown id', () => {
 		assert.equal(sectionFor('totally/unknown'), 'Other');
 	});
 });

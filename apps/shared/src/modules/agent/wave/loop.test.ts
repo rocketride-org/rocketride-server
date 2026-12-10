@@ -158,27 +158,27 @@ both('done after a change is refused until a check passes in a later wave', asyn
 	}
 });
 
-both('a call whose memory reference names nothing, or reads a path peek refuses, did not run, so it is no change and done needs no check', async (native) => {
+test('a call whose memory reference names nothing, or reads a path peek refuses, did not run, so it is no change and done needs no check', async () => {
 	const checks = record();
 	const write = stub('write_file');
 	const refs = plan(['write_file', { path: APP_FILE, content: '{{memory.ref:wave-0.r9}}' }], ['write_file', { path: APP_FILE, content: '{{memory.ref:wave-0.r0:json:items[?id==`3`]}}' }]);
-	const model = scripted([plan(['list']), refs, done('finished')], native);
+	const model = scripted([plan(['list']), refs, done('finished')], true);
 	const result = await loop(model, [stub('list', () => JSON.stringify({ items: [{ id: 1 }, { id: 3 }] })), write, checkTool(checks)], { finish: checks });
 	assert.deepEqual({ answer: result.answer, ran: write.seen.length }, { answer: 'finished', ran: 0 });
 	assert.match(JSON.stringify(resultsIn(model.asked[2])), /Paths support/, 'the model read why the path was refused');
 });
 
-both('a failed check, or a check call that errors, blocks done until a newer one passes', async (native) => {
+test('a failed check, or a check call that errors, blocks done until a newer one passes', async () => {
 	// pass, then fail or error: the newest check decides, so the work is unchecked again
 	for (const verdict of ['fail', 'error'] as const) {
 		const checks = record();
-		const model = scripted([plan(EDIT), plan(CHECK), plan(CHECK), done('too soon'), plan(CHECK), done('checked')], native);
+		const model = scripted([plan(EDIT), plan(CHECK), plan(CHECK), done('too soon'), plan(CHECK), done('checked')], true);
 		const result = await loop(model, [stub('edit_file'), checkTool(checks, ['pass', verdict])], { finish: checks });
 		assert.equal(result.answer, 'checked', `after a check that ended in ${verdict}`);
 	}
 });
 
-both('a changed pipeline whose last save failed validate blocks done until a save that passes', async (native) => {
+test('a changed pipeline whose last save failed validate blocks done until a save that passes', async () => {
 	// This write reports each save's validate to the record, the way the save hook does.
 	const checks = record();
 	const saves = [['llm_1: lane questions has no source'], []];
@@ -187,7 +187,7 @@ both('a changed pipeline whose last save failed validate blocks done until a sav
 		return 'saved';
 	});
 	const save = plan(['write_file', { path: 'pipelines/a.pipe' }]);
-	const result = await loop(scripted([save, done('too soon'), save, done('valid')], native), [write], { finish: checks });
+	const result = await loop(scripted([save, done('too soon'), save, done('valid')], true), [write], { finish: checks });
 	assert.equal(result.answer, 'valid');
 });
 
@@ -208,14 +208,6 @@ function at(events: string[], event: string): number {
 	assert.ok(events.includes(event), `${event} happened`);
 	return events.indexOf(event);
 }
-
-test('calls on one file in one wave run in planned order', async () => {
-	// The first edit is the slow one: run together, the second would finish first.
-	const events: string[] = [];
-	const edit = loggedEdit(events, (n) => sleep(n === 0 ? 20 : 0));
-	await loop(scripted([plan(['edit_file', { path: 'a.ts', n: 0 }], ['edit_file', { path: 'a.ts', n: 1 }]), new Error('stop'), done('stopped')], true), [edit]);
-	assert.deepEqual(events, ['start 0', 'write 0', 'start 1', 'write 1']);
-});
 
 test('a read planned after a write of the same file in one wave sees what the write wrote, however it spells the path, and a read of another file runs alongside', async () => {
 	const pipe = 'pipelines/a.pipe';
@@ -262,6 +254,22 @@ test('use_app waits for an earlier edit of its app in the wave, and a later edit
 	assert.ok(at(events, 'write 0') < at(events, 'use start'), 'use_app read the page after the earlier edit');
 	assert.ok(at(events, 'use end') < at(events, 'start 2'), 'the later edit waited for use_app');
 	assert.ok(at(events, 'write 3') < at(events, 'write 0'), 'the edit of another app ran alongside');
+});
+
+test('deploy_app waits for an earlier edit of its app in the wave, and publish_app waits for the deploy before it', async () => {
+	const events: string[] = [];
+	const edit = loggedEdit(events, () => sleep(20));
+	const held = (name: string): AgentTool =>
+		stub(name, async () => {
+			events.push(`${name} start`);
+			await sleep(20);
+			events.push(`${name} end`);
+			return 'ok';
+		});
+	const wave = plan(['edit_file', { path: 'apps/daybook-ui/src/App.tsx', n: 0 }], ['deploy_app', { app: 'daybook-ui' }], ['publish_app', { app: 'daybook-ui' }]);
+	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [edit, held('deploy_app'), held('publish_app')]);
+	assert.ok(at(events, 'write 0') < at(events, 'deploy_app start'), 'the deploy packed the app after the edit');
+	assert.ok(at(events, 'deploy_app end') < at(events, 'publish_app start'), 'the publish picked a version after the deploy');
 });
 
 test('show_view and check_app hold their app like use_app: each waits for an earlier edit of the app, a later edit waits for show_view, a check listed after a show_view waits for it, a check by apps/<folder> holds the same app, and an edit of another app and a check by id run alongside', async () => {
@@ -346,23 +354,6 @@ test("a check_app by an id that a package.json write in the same wave creates wa
 	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [write, check], { appFolder: async (ref) => folders[ref] ?? null });
 	assert.ok(at(events, 'write apps/new-ui/package.json end') < at(events, 'check local.new start'), 'the check waited for the write that creates its id');
 	assert.ok(at(events, 'check local.new end') < at(events, 'write apps/old-ui/package.json start'), 'the later write that claims the id waited for the check');
-});
-
-test("a check_app naming its app by its own folder does not wait for another app's package.json write in the wave: the folder wins over any id", async () => {
-	const events: string[] = [];
-	const write = stub('write_file', async ({ path }) => {
-		events.push(`write ${String(path)} start`);
-		await sleep(30);
-		events.push(`write ${String(path)} end`);
-		return 'written';
-	});
-	const check = stub('check_app', async ({ app }) => {
-		events.push(`check ${String(app)}`);
-		return 'ok';
-	});
-	const wave = plan(['write_file', { path: 'apps/other-ui/package.json' }], ['check_app', { app: 'daybook-ui' }]);
-	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [write, check], { appFolder: async (ref) => (ref === 'daybook-ui' ? 'daybook-ui' : null) });
-	assert.ok(at(events, 'check daybook-ui') < at(events, 'write apps/other-ui/package.json end'), 'the check by folder ran alongside the write');
 });
 
 test('a call naming its app by id waits, at most a set time, for a timed-out call that may still write a package.json: past it, it is not run and says to name the app by its folder; when that call ends in time, it runs on the folder the id then names', async () => {
@@ -474,22 +465,6 @@ test('a stop ends a wave whose app-folder lookup stalls: no call starts and the 
 	assert.equal(check.seen.length, 0, 'the check never started');
 });
 
-test('deploy_app waits for an earlier edit of its app in the wave, and publish_app waits for the deploy before it', async () => {
-	const events: string[] = [];
-	const edit = loggedEdit(events, () => sleep(20));
-	const held = (name: string): AgentTool =>
-		stub(name, async () => {
-			events.push(`${name} start`);
-			await sleep(20);
-			events.push(`${name} end`);
-			return 'ok';
-		});
-	const wave = plan(['edit_file', { path: 'apps/daybook-ui/src/App.tsx', n: 0 }], ['deploy_app', { app: 'daybook-ui' }], ['publish_app', { app: 'daybook-ui' }]);
-	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [edit, held('deploy_app'), held('publish_app')]);
-	assert.ok(at(events, 'write 0') < at(events, 'deploy_app start'), 'the deploy packed the app after the edit');
-	assert.ok(at(events, 'deploy_app end') < at(events, 'publish_app start'), 'the publish picked a version after the deploy');
-});
-
 test('two use_app calls on one app run in planned order, even when the first waits on a card, and calls on two apps overlap', async () => {
 	const events: string[] = [];
 	const use = prepared('use_app', async ({ app, n }) => ({
@@ -512,7 +487,7 @@ test('two use_app calls on one app run in planned order, even when the first wai
 	assert.ok(at(events, 'start 2') < at(events, 'end 0'), 'the call on other-ui overlapped it');
 });
 
-both('waiting for an OK never counts against the limit, and a refused call runs nothing and is no change', async (native) => {
+test('waiting for an OK never counts against the limit, and a refused call runs nothing and is no change', async () => {
 	const ran: string[] = [];
 	const asking = (name: string): AgentTool =>
 		prepared(name, async (args) => ({
@@ -529,7 +504,7 @@ both('waiting for an OK never counts against the limit, and a refused call runs 
 		if (answers.shift() === 'deny') throw new Error(`The user declined: ${act.name}.`);
 		return run;
 	};
-	const model = scripted([plan(['publish_app']), plan(['delete_file', { path: APP_FILE }]), done('Not deleted: the user said no.')], native);
+	const model = scripted([plan(['publish_app']), plan(['delete_file', { path: APP_FILE }]), done('Not deleted: the user said no.')], true);
 	const result = await loop(model, [asking('publish_app'), asking('delete_file')], { approve, timeoutMs: () => 10 });
 	assert.deepEqual(ran, ['publish_app'], 'the refused call never ran');
 	assert.match(JSON.stringify(resultsIn(model.asked[1])), /publish_app ran/, 'the wait for an OK did not time the call out');
@@ -538,7 +513,7 @@ both('waiting for an OK never counts against the limit, and a refused call runs 
 	assert.equal(result.answer, 'Not deleted: the user said no.', 'the done after the refused call needed no check');
 });
 
-both('a call on a file a timed-out call still changes is not run, and done waits until the model reads how that call ended', async (native) => {
+test('a call on a file a timed-out call still changes is not run, and done waits until the model reads how that call ended', async () => {
 	const hang = deferred();
 	const events: string[] = [];
 	// The hung edit ends as the finish rule hears the second wave, after the loop took the timed-out calls that had ended.
@@ -548,7 +523,7 @@ both('a call on a file a timed-out call still changes is not run, and done waits
 		hang.resolve();
 		await sleep(5);
 	});
-	const model = scripted([plan(['edit_file', { path: APP_FILE, n: 0 }], ['edit_file', { path: APP_FILE, n: 1 }]), done('too soon'), done('too soon'), done('ok')], native);
+	const model = scripted([plan(['edit_file', { path: APP_FILE, n: 0 }], ['edit_file', { path: APP_FILE, n: 1 }]), done('too soon'), done('too soon'), done('ok')], true);
 	const edit = loggedEdit(events, (n) => (n === 0 ? hang.promise : Promise.resolve()));
 	const shown = new AgentTool({ name: edit.name, description: edit.description, parameters: edit.parameters, prepare: (args) => edit.prepare(args), show: (result, args) => `${result}, shown for n=${args.n}` });
 	const result = await loop(model, [shown], { finish, timeoutMs: () => 10 });
@@ -596,7 +571,7 @@ test("a call's time limit stands still while the user answers its question", asy
 // STOP AND STEERING
 // =============================================================================
 
-both('Stop mid-wave ends the run at once: nothing new starts, and what is still running is named', async (native) => {
+test('Stop mid-wave ends the run at once: nothing new starts, and what is still running is named', async () => {
 	const stop = new AbortController();
 	const emitted: string[] = [];
 	const edit = stub('edit_file');
@@ -605,7 +580,7 @@ both('Stop mid-wave ends the run at once: nothing new starts, and what is still 
 		stop.abort();
 		return new Promise<string>(() => undefined);
 	});
-	const model = scripted([plan(['edit_file', { path: 'a.ts' }], ['deploy_app', { app: 'x' }], ['edit_file', { path: 'a.ts' }])], native);
+	const model = scripted([plan(['edit_file', { path: 'a.ts' }], ['deploy_app', { app: 'x' }], ['edit_file', { path: 'a.ts' }])], true);
 	const result = await loop(model, [edit, deploy], { signal: stop.signal, emit: (_type, text) => emitted.push(text) });
 	assert.equal(result.stopReason, 'stopped');
 	assert.equal(model.asked.length, 1, 'no model call after the stop');
@@ -658,10 +633,10 @@ test('a model call with no answer inside the limit is asked again on a fresh pip
 	assert.deepEqual(model.fresh, [false, true], 'the hung send was retried once, on a fresh pipeline');
 });
 
-both('a message sent before done is read before the run finishes', async (native) => {
+test('a message sent before done is read before the run finishes', async () => {
 	const inbox: string[] = [];
 	// The user writes again just as the model says it is done.
-	const model = scripted([done('too soon'), done('final')], native, (step) => {
+	const model = scripted([done('too soon'), done('final')], true, (step) => {
 		if (step === 0) inbox.push('also do C');
 	});
 	const result = await loop(model, [], { takeQueued: () => inbox.splice(0) });
@@ -707,17 +682,17 @@ test('a chunk peek returns at most 32,000 characters, and a path peek past that 
 	assert.deepEqual({ ...rows, preview: rows.preview.length }, { path: 'rows', preview: 32_000, truncated: true, returned_items: 50, total_items: 60, returned_chars: 32_000, total_chars: 50 * 1_003 + 1 });
 });
 
-both('a reference in the final answer pastes at most 32,000 characters and says how many it cut, while one in a tool argument arrives whole', async (native) => {
+test('a reference in the final answer pastes at most 32,000 characters and says how many it cut, while one in a tool argument arrives whole', async () => {
 	const big = 'x'.repeat(40_000);
 	const take = stub('take');
-	const model = scripted([plan(['big']), plan(['take', { data: '{{memory.ref:wave-0.r0}}' }]), done('Here: {{memory.ref:wave-0.r0}}')], native);
+	const model = scripted([plan(['big']), plan(['take', { data: '{{memory.ref:wave-0.r0}}' }]), done('Here: {{memory.ref:wave-0.r0}}')], true);
 	const result = await loop(model, [stub('big', () => big), take]);
 	assert.equal(take.seen[0].data, big);
 	assert.equal(result.answer, `Here: ${'x'.repeat(32_000)} ... (cut at 32,000 of 40,000 characters)`);
 });
 
-both('the partial report shows a path peek cut by characters with its real counts', async (native) => {
-	const model = scripted([plan(['big']), plan(['memory.peek', { key: 'wave-0.r0', path: 'note' }]), new Error('down')], native);
+test('the partial report shows a path peek cut by characters with its real counts', async () => {
+	const model = scripted([plan(['big']), plan(['memory.peek', { key: 'wave-0.r0', path: 'note' }]), new Error('down')], true);
 	const result = await loop(model, [stub('big', () => JSON.stringify({ note: 'y'.repeat(40_000) }))]);
 	assert.match(result.answer, /note = y{2000} \.\.\. \(cut at 2,000 of 32,000 characters\) \(characters 0 to 32,000 of 40,000\)$/m);
 	assert.doesNotMatch(result.answer, /undefined/);

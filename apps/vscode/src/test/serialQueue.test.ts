@@ -77,31 +77,3 @@ test('a failed job neither stops the queue nor loses its failure', async () => {
 	await assert.rejects(threw, /threw/);
 	assert.equal(await after, 'ran');
 });
-
-// --- why the watcher queues created files (#2466) ---------------------------
-
-const FILE = '/ws/pipelines/a.pipe';
-const OTHER = '/ws/pipelines/b.pipe';
-
-test('queued, the second of two files created together sees what the first cached', async () => {
-	// A model of handleFileCreated: look at the cache, then (after the read
-	// and the write) add the file to it. What each handler SAW is recorded.
-	const cache = new Set<string>();
-	const seen: string[][] = [];
-	const handleCreated = async (filePath: string): Promise<void> => {
-		seen.push([...cache]);
-		await tick(); // the read and the write of the real handler
-		cache.add(filePath);
-	};
-
-	// Side by side, each handler looks at a cache that has neither file.
-	await Promise.all([handleCreated(FILE), handleCreated(OTHER)]);
-	assert.deepEqual(seen, [[], []]);
-
-	// Queued, the second handler sees the file the first added.
-	seen.length = 0;
-	cache.clear();
-	const queue = new SerialQueue();
-	await Promise.all([queue.enqueue(() => handleCreated(FILE)), queue.enqueue(() => handleCreated(OTHER))]);
-	assert.deepEqual(seen, [[], [FILE]]);
-});

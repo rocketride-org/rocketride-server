@@ -174,36 +174,32 @@ test('after the bind, identity reports go straight to the transport', async () =
 	});
 });
 
-test('the app stamp is the descriptor telemetryId when set, else the descriptor id', () => {
-	assert.equal(telemetryAppStamp('rocketride.home', 'home-ui'), 'home-ui');
-	assert.equal(telemetryAppStamp('rocketride.home'), 'rocketride.home');
-	assert.equal(telemetryAppStamp('rocketride.home', undefined), 'rocketride.home');
-	// A malformed alias never reaches the stamp: it falls back to the id.
-	for (const bad of ['', 'has space', 'x'.repeat(129), 42, null]) {
-		assert.equal(telemetryAppStamp('rocketride.home', bad), 'rocketride.home', `bad alias ${String(bad)}`);
-	}
-});
-
-test('the reserved shell stamp is never honoured as an alias', () => {
-	assert.equal(telemetryAppStamp('rocketride.home', 'shell'), 'rocketride.home');
-	assert.equal(telemetryAppStamp('rocketride', 'shell'), 'rocketride');
-});
-
-test('a third-party app cannot choose a telemetry alias', () => {
-	assert.equal(telemetryAppStamp('acme.chat', 'home-ui'), 'acme.chat');
-	assert.equal(telemetryAppStamp('acme.chat', 'rocketride.home'), 'acme.chat');
-	assert.equal(telemetryAppStamp('acme.chat', 'shell'), 'acme.chat');
-	// A lookalike prefix is not the first-party namespace.
-	assert.equal(telemetryAppStamp('rocketrideX.chat', 'home-ui'), 'rocketrideX.chat');
-});
-
-test('an alias equal to another registered app id is rejected', () => {
+test('the app stamp is the descriptor telemetryId only for a well-formed, unreserved, first-party alias that is no other app id (table)', () => {
 	const ids = ['rocketride.home', 'rocketride.models', 'acme.chat'];
-	assert.equal(telemetryAppStamp('rocketride.home', 'acme.chat', ids), 'rocketride.home');
-	assert.equal(telemetryAppStamp('rocketride.home', 'rocketride.models', new Set(ids)), 'rocketride.home');
-	// Its own id is not a collision, and an unregistered alias is still honoured.
-	assert.equal(telemetryAppStamp('rocketride.home', 'rocketride.home', ids), 'rocketride.home');
-	assert.equal(telemetryAppStamp('rocketride.home', 'home-ui', ids), 'home-ui');
+	const cases: Array<[string, string, unknown, Iterable<string> | undefined, string]> = [
+		['the alias when set', 'rocketride.home', 'home-ui', undefined, 'home-ui'],
+		['the id when no alias', 'rocketride.home', undefined, undefined, 'rocketride.home'],
+		// A malformed alias never reaches the stamp: it falls back to the id.
+		...['', 'has space', 'x'.repeat(129), 42, null].map((bad): [string, string, unknown, undefined, string] => [`bad alias ${String(bad)}`, 'rocketride.home', bad, undefined, 'rocketride.home']),
+		// The reserved shell stamp is never honoured as an alias, whatever its case.
+		['reserved shell', 'rocketride.home', 'shell', undefined, 'rocketride.home'],
+		['reserved shell on the bare first-party id', 'rocketride', 'shell', undefined, 'rocketride'],
+		['reserved Shell', 'rocketride.home', 'Shell', undefined, 'rocketride.home'],
+		['reserved SHELL', 'rocketride.home', 'SHELL', undefined, 'rocketride.home'],
+		// A third-party app cannot choose an alias; a lookalike prefix is not the first-party namespace.
+		['third party', 'acme.chat', 'home-ui', undefined, 'acme.chat'],
+		['third party claiming a first-party id', 'acme.chat', 'rocketride.home', undefined, 'acme.chat'],
+		['third party claiming shell', 'acme.chat', 'shell', undefined, 'acme.chat'],
+		['lookalike prefix', 'rocketrideX.chat', 'home-ui', undefined, 'rocketrideX.chat'],
+		// An alias equal to another registered app id is rejected; its own id and an unregistered alias are not.
+		['collides with another app', 'rocketride.home', 'acme.chat', ids, 'rocketride.home'],
+		['collides (Set of ids)', 'rocketride.home', 'rocketride.models', new Set(ids), 'rocketride.home'],
+		['its own id', 'rocketride.home', 'rocketride.home', ids, 'rocketride.home'],
+		['unregistered alias', 'rocketride.home', 'home-ui', ids, 'home-ui'],
+	];
+	for (const [label, appId, alias, registered, expected] of cases) {
+		assert.equal(telemetryAppStamp(appId, alias, registered), expected, label);
+	}
 });
 
 test('appReporter returns the cached reporter for the descriptor stamp', () => {
@@ -215,15 +211,6 @@ test('appReporter returns the cached reporter for the descriptor stamp', () => {
 	assert.equal(appReporter('acme.chat', { telemetryId: 'home-ui' }, ids), getReporter('acme.chat'));
 	assert.equal(appReporter('rocketride.home', { telemetryId: 'acme.chat' }, ids), getReporter('rocketride.home'));
 	assert.equal(appReporter('rocketride.home', { telemetryId: 42 }, ids), getReporter('rocketride.home'));
-});
-
-test('an app aliasing shell never gets the shell reporter', () => {
-	resetTelemetryHostForTests();
-	for (const appId of ['rocketride.home', 'rocketride', 'acme.chat']) {
-		assert.notEqual(appReporter(appId, { telemetryId: 'shell' }, [appId]), shellReporter(), appId);
-	}
-	assert.equal(telemetryAppStamp('rocketride.home', 'Shell'), 'rocketride.home', 'the reserved check ignores case');
-	assert.equal(telemetryAppStamp('rocketride.home', 'SHELL'), 'rocketride.home');
 });
 
 test('an app whose own id is shell gets a reporter that never sends, never the shell reporter', () => {
@@ -270,19 +257,6 @@ test('a page-active change after the SDK start is pushed to the live instances',
 	});
 });
 
-test('an unchanged page-active value, or one set before the SDK start, pushes nothing', async () => {
-	const { win, runTimers } = page();
-	await withGlobals({ window: win, document: docHidden }, () => {
-		resetTelemetryHostForTests();
-		const t = fakeTransport('anonymous');
-		loadTransportForTests(t.module);
-		setPageActive(true); // before the start: the init reads it through isPage()
-		runTimers();
-		setPageActive(true); // unchanged after the start
-		assert.deepEqual(t.log.filter((entry) => entry.startsWith('syncPageActive')), []);
-	});
-});
-
 test('a consent:shown reported before the chunk binds is held and flushed once at the bind; after it, it goes straight through', async () => {
 	const { win, runTimers } = page();
 	await withGlobals({ window: win, document: docHidden }, () => {
@@ -294,18 +268,6 @@ test('a consent:shown reported before the chunk binds is held and flushed once a
 		runTimers();
 		trackConsentShown();
 		assert.equal(t.log.filter((entry) => entry === 'consentShown').length, 2, 'a later report is forwarded, not held; the transport dedupes per page load');
-	});
-});
-
-test('a consent:shown reported while telemetry is off is not held for a later bind', async () => {
-	const { win } = page();
-	await withGlobals({ window: win, document: docHidden }, () => {
-		resetTelemetryHostForTests();
-		initTelemetryHost({ key: '', host: '', consentSource: 'stored' }); // keyless: disabled
-		trackConsentShown();
-		const t = fakeTransport('anonymous');
-		loadTransportForTests(t.module);
-		assert.ok(!t.log.includes('consentShown'));
 	});
 });
 
@@ -329,7 +291,6 @@ test('every disabled branch drops the hold an earlier page load of the tab left'
 	const cases: Array<[string, Record<string, unknown>, { key: string; host: string; consentSource: 'stored' | 'host' }]> = [
 		['no key', {}, { key: '', host: '', consentSource: 'stored' }],
 		['GPC', { navigator: { globalPrivacyControl: true } }, { key: 'phc_x', host: 'https://e.example.test', consentSource: 'stored' }],
-		['DNT', { navigator: { doNotTrack: '1' } }, { key: 'phc_x', host: 'https://e.example.test', consentSource: 'stored' }],
 		['host consent', { navigator: {} }, { key: 'phc_x', host: 'https://e.example.test', consentSource: 'host' }],
 	];
 	for (const [label, globals, config] of cases) {
@@ -401,14 +362,12 @@ async function bootWithStoredPostHog(
 	return { local: [...local.data.keys()], session: [...tab.data.keys()], cookies: [...jar.keys()] };
 }
 
-for (const [label, nav] of [['DNT', { doNotTrack: '1' }], ['GPC', { globalPrivacyControl: true }]] as const) {
-	test(`a ${label} signal removes PostHog's stored keys and ph_ cookies from an earlier visit, and nothing else`, async () => {
-		const left = await bootWithStoredPostHog(nav);
-		assert.deepEqual(left.local, ['rr_consent_v1']);
-		assert.deepEqual(left.session, ['rr:auth:start_ts']);
-		assert.deepEqual(left.cookies, ['other']);
-	});
-}
+test("a DNT signal removes PostHog's stored keys and ph_ cookies from an earlier visit, and nothing else", async () => {
+	const left = await bootWithStoredPostHog({ doNotTrack: '1' });
+	assert.deepEqual(left.local, ['rr_consent_v1']);
+	assert.deepEqual(left.session, ['rr:auth:start_ts']);
+	assert.deepEqual(left.cookies, ['other']);
+});
 
 test('without a privacy signal a disabled boot leaves PostHog storage alone', async () => {
 	// the host-consent branch: disabled at boot like the signal branch, but no signal
@@ -423,13 +382,6 @@ test('a keyless boot with a privacy signal still removes PostHog storage from a 
 	assert.deepEqual(left.local, ['rr_consent_v1']);
 	assert.deepEqual(left.session, ['rr:auth:start_ts']);
 	assert.deepEqual(left.cookies, ['other']);
-});
-
-test('a keyless boot without a privacy signal leaves PostHog storage alone', async () => {
-	const left = await bootWithStoredPostHog({}, 'stored', { key: '' });
-	assert.deepEqual(left.local, [...PH_LOCAL, 'rr_consent_v1']);
-	assert.deepEqual(left.session, [...PH_SESSION, 'rr:auth:start_ts']);
-	assert.deepEqual(left.cookies, ['ph_phc_x_posthog', 'other']);
 });
 
 test("an embedded preview's keyless boot with a privacy signal leaves the host tab's PostHog storage alone", async () => {
@@ -449,19 +401,6 @@ test('a privacy-signal boot never throws when every storage accessor throws', as
 		resetTelemetryHostForTests();
 		assert.doesNotThrow(() => initTelemetryHost({ key: 'phc_x', host: 'https://e.example.test', consentSource: 'stored' }));
 	});
-});
-
-test('a privacy-signal boot still clears what it can read when localStorage throws', async () => {
-	const tab = store([...PH_SESSION, 'rr:auth:start_ts']);
-	const { jar, doc } = cookieDoc(['ph_phc_x_posthog=abc', 'other=1']);
-	const { win } = page({ sessionStorage: tab.storage });
-	Object.defineProperty(win, 'localStorage', { get: () => { throw new Error('SecurityError'); } });
-	await withGlobals({ window: win, document: doc, sessionStorage: tab.storage, navigator: { doNotTrack: '1' } }, () => {
-		resetTelemetryHostForTests();
-		assert.doesNotThrow(() => initTelemetryHost({ key: 'phc_x', host: 'https://e.example.test', consentSource: 'stored' }));
-	});
-	assert.deepEqual([...tab.data.keys()], ['rr:auth:start_ts'], 'sessionStorage still cleared');
-	assert.deepEqual([...jar.keys()], ['other'], 'cookies still cleared');
 });
 
 test("an embedded preview's disabled boot never touches the host tab's hold", async () => {

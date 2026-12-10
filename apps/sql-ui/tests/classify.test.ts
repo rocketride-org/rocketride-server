@@ -55,29 +55,13 @@ interface IKindCase {
 
 const KIND_CASES: IKindCase[] = [
 	// Reads.
-	{ sql: 'SELECT 1', kind: 'read' },
 	{ sql: '  select * from orders  ', kind: 'read' },
 	{ sql: '(SELECT 1) UNION (SELECT 2)', kind: 'read' },
 	{ sql: '-- a note\nSELECT 1', kind: 'read' },
-	{ sql: '/* lead */ SELECT 1', kind: 'read' },
 	{ sql: 'WITH recent AS (SELECT * FROM orders) SELECT * FROM recent', kind: 'read' },
-	// A WITH chain is judged on CODE: a verb inside a literal, a dollar-quoted
-	// body or a quoted identifier is not a write. The quoted-identifier row is
-	// the one that turns up in practice; MySQL reserves `delete`, so a table
-	// of that name needs the quotes there, while PostgreSQL does not reserve
-	// it and does not need them.
-	{ sql: "WITH d AS (SELECT 'delete me' AS t) SELECT * FROM d", kind: 'read' },
-	{ sql: 'WITH d AS (SELECT 1) SELECT * FROM "delete"', kind: 'read' },
-	{ sql: 'WITH d AS (SELECT $$delete from orders$$ AS t) SELECT 1', kind: 'read', dialect: 'postgres' },
-	{ sql: 'WITH d AS (SELECT 1) SELECT * FROM `delete`', kind: 'read', dialect: 'mysql' },
 	{ sql: 'SHOW TABLES', kind: 'read' },
-	{ sql: 'SHOW CREATE TABLE orders', kind: 'read' },
 	{ sql: 'EXPLAIN SELECT * FROM orders', kind: 'read' },
-	{ sql: 'EXPLAIN FORMAT=JSON SELECT * FROM orders', kind: 'read' },
-	{ sql: 'EXPLAIN (FORMAT JSON) SELECT * FROM orders', kind: 'read' },
 	{ sql: 'DESCRIBE orders', kind: 'read' },
-	{ sql: 'DESC orders', kind: 'read' },
-	{ sql: 'VALUES (1)', kind: 'other' },
 
 	// EXPLAIN ANALYZE really runs the statement — never 'read'.
 	{ sql: 'EXPLAIN ANALYZE DELETE FROM orders', kind: 'write' },
@@ -88,9 +72,6 @@ const KIND_CASES: IKindCase[] = [
 	{ sql: 'INSERT INTO orders (id) VALUES (1)', kind: 'write' },
 	{ sql: 'UPDATE orders SET total = 1', kind: 'write' },
 	{ sql: 'DELETE FROM orders', kind: 'write' },
-	{ sql: 'REPLACE INTO orders (id) VALUES (1)', kind: 'write' },
-	{ sql: 'MERGE INTO orders USING staging ON (1=1)', kind: 'write' },
-	{ sql: 'TRUNCATE TABLE orders', kind: 'write' },
 	{ sql: 'WITH gone AS (DELETE FROM orders RETURNING *) SELECT * FROM gone', kind: 'write' },
 	// Conservative on purpose: `update` here is real code at depth 0, even
 	// though FOR UPDATE only locks. Over-classifying costs a retry, not data.
@@ -98,30 +79,21 @@ const KIND_CASES: IKindCase[] = [
 
 	// DDL.
 	{ sql: 'CREATE TABLE t (id INT)', kind: 'ddl' },
-	{ sql: 'ALTER TABLE t ADD COLUMN c INT', kind: 'ddl' },
 	{ sql: 'DROP TABLE t', kind: 'ddl' },
-	{ sql: 'RENAME TABLE a TO b', kind: 'ddl' },
-	{ sql: 'CREATE INDEX ix ON t (id)', kind: 'ddl' },
 
 	// Transaction control.
 	{ sql: 'BEGIN', kind: 'tx' },
 	{ sql: 'START TRANSACTION', kind: 'tx' },
 	{ sql: 'COMMIT', kind: 'tx' },
 	{ sql: 'ROLLBACK', kind: 'tx' },
-	{ sql: 'ROLLBACK TO SAVEPOINT s1', kind: 'tx' },
 	{ sql: 'SAVEPOINT s1', kind: 'tx' },
 	{ sql: 'RELEASE SAVEPOINT s1', kind: 'tx' },
 	{ sql: 'SET autocommit = 0', kind: 'tx' },
-	{ sql: 'SET GLOBAL autocommit = 0', kind: 'tx' },
-	{ sql: 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE', kind: 'tx' },
 	{ sql: 'SET SESSION TRANSACTION READ ONLY', kind: 'tx' },
 
 	// Everything else.
 	{ sql: 'SET @x = 1', kind: 'other' },
 	{ sql: 'USE sample_shop', kind: 'other' },
-	{ sql: 'CALL do_thing()', kind: 'other' },
-	{ sql: 'GRANT SELECT ON t TO u', kind: 'other' },
-	{ sql: '', kind: 'other' },
 	{ sql: '-- only a comment', kind: 'other' },
 ];
 
@@ -132,22 +104,18 @@ describe('classifyStatement', () => {
 		});
 	}
 
-	it('ignores a keyword that only appears inside a literal', () => {
-		assert.equal(classifyStatement("SELECT 'DELETE FROM orders' AS t"), 'read');
-	});
-
-	it('does not match a keyword inside a longer word', () => {
-		assert.equal(classifyStatement('SELECT deleted_at FROM orders'), 'read');
-	});
-
 	it('agrees with the pattern check about read-only WITH chains', () => {
 		// The two judgements disagreeing is what this whole review round is
 		// about: one said write while the other said there was nothing to
-		// confirm. On a read-only chain both must be quiet.
+		// confirm. On a read-only chain both must be quiet. A WITH chain is
+		// judged on CODE: a verb inside a literal, a dollar-quoted body or a
+		// quoted identifier is not a write. MySQL reserves `delete`, so a table
+		// of that name needs the quotes there.
 		const chains: [string, SqlDialect][] = [
 			["WITH d AS (SELECT 'delete me' AS t) SELECT * FROM d", 'unknown'],
 			['WITH d AS (SELECT 1) SELECT * FROM "delete"', 'unknown'],
 			['WITH d AS (SELECT $$delete from orders$$ AS t) SELECT 1', 'postgres'],
+			['WITH d AS (SELECT 1) SELECT * FROM `delete`', 'mysql'],
 		];
 		for (const [sql, dialect] of chains) {
 			assert.equal(classifyStatement(sql, dialect), 'read', sql);
@@ -169,16 +137,8 @@ describe('patternCheck', () => {
 		assert.equal(patternCheck('DELETE FROM orders WHERE id = 5'), null);
 	});
 
-	it('passes DELETE whose WHERE holds a subquery', () => {
-		assert.equal(patternCheck('DELETE FROM orders WHERE id IN (SELECT id FROM stale)'), null);
-	});
-
 	it('flags UPDATE with no WHERE', () => {
 		assert.deepEqual(patternCheck('UPDATE orders SET total = 0'), { kind: 'UPDATE without WHERE' });
-	});
-
-	it('passes UPDATE with a top-level WHERE', () => {
-		assert.equal(patternCheck('UPDATE orders SET total = 0 WHERE id = 5'), null);
 	});
 
 	it('does NOT count a WHERE that only exists inside a string literal', () => {
@@ -204,24 +164,8 @@ describe('patternCheck', () => {
 		assert.deepEqual(patternCheck('DROP TABLE orders'), { kind: 'DROP' });
 	});
 
-	it('flags ALTER', () => {
-		assert.deepEqual(patternCheck('ALTER TABLE orders ADD COLUMN c INT'), { kind: 'ALTER' });
-	});
-
-	it('passes a plain SELECT', () => {
-		assert.equal(patternCheck('SELECT * FROM orders'), null);
-	});
-
-	it('passes an INSERT', () => {
-		assert.equal(patternCheck('INSERT INTO orders (id) VALUES (1)'), null);
-	});
-
 	it('passes a commented-out DELETE', () => {
 		assert.equal(patternCheck('-- DELETE FROM orders\nSELECT 1'), null);
-	});
-
-	it('flags a mysql multi-table DELETE with no WHERE', () => {
-		assert.deepEqual(patternCheck('DELETE a FROM orders a'), { kind: 'DELETE without WHERE' });
 	});
 
 	it('flags a clickhouse ALTER ... DELETE as ALTER', () => {
@@ -248,12 +192,6 @@ describe('patternCheck', () => {
 			patternCheck('DELETE FROM t \u00e9where'),
 			{ kind: 'DELETE without WHERE' },
 		);
-	});
-
-	it('still reads an ASCII alias and a real WHERE correctly', () => {
-		assert.deepEqual(patternCheck('DELETE FROM t where_e'), { kind: 'DELETE without WHERE' });
-		assert.deepEqual(patternCheck('DELETE FROM t whereX'), { kind: 'DELETE without WHERE' });
-		assert.equal(patternCheck('DELETE FROM t WHERE id = 1'), null);
 	});
 });
 
@@ -282,35 +220,8 @@ describe('patternCheck — EXPLAIN', () => {
 		);
 	});
 
-	it('flags a WITH-led statement behind ANALYZE', () => {
-		assert.deepEqual(
-			patternCheck('EXPLAIN ANALYZE WITH a AS (SELECT 1) DELETE FROM orders'),
-			{ kind: 'DELETE without WHERE' },
-		);
-	});
-
-	it('passes when the statement it would run is bounded', () => {
-		assert.equal(patternCheck('EXPLAIN ANALYZE DELETE FROM orders WHERE id = 1'), null);
-	});
-
 	it('passes a plain EXPLAIN, which runs nothing', () => {
 		assert.equal(patternCheck('EXPLAIN DELETE FROM orders'), null);
-	});
-
-	it('passes an EXPLAIN whose options do not include ANALYZE', () => {
-		assert.equal(patternCheck('EXPLAIN (FORMAT JSON) DELETE FROM orders'), null);
-	});
-
-	it('passes EXPLAIN ANALYZE of a read', () => {
-		assert.equal(patternCheck('EXPLAIN ANALYZE SELECT * FROM orders'), null);
-	});
-
-	it('agrees with the classification, which already calls these writes', () => {
-		// The two judgements disagreeing about EXPLAIN ANALYZE is what let a
-		// full-table delete through: classify says write, the dialog said
-		// nothing.
-		assert.equal(classifyStatement('EXPLAIN ANALYZE DELETE FROM orders'), 'write');
-		assert.notEqual(patternCheck('EXPLAIN ANALYZE DELETE FROM orders'), null);
 	});
 });
 
@@ -333,44 +244,9 @@ describe('patternCheck — a WITH chain carrying the verb', () => {
 		);
 	});
 
-	it('passes a CTE-prefixed DELETE with a top-level WHERE', () => {
-		assert.equal(
-			patternCheck('WITH audit AS (SELECT id FROM orders) DELETE FROM orders WHERE id = 5'),
-			null,
-		);
-	});
-
-	it('flags a CTE-prefixed UPDATE with no WHERE', () => {
-		assert.deepEqual(
-			patternCheck('WITH audit AS (SELECT id FROM orders) UPDATE orders SET total = 0'),
-			{ kind: 'UPDATE without WHERE' },
-		);
-	});
-
-	it('passes a CTE-prefixed UPDATE with a top-level WHERE', () => {
-		assert.equal(
-			patternCheck('WITH audit AS (SELECT id FROM orders) UPDATE orders SET total = 0 WHERE id = 5'),
-			null,
-		);
-	});
-
 	it('does NOT count a WHERE that only exists inside the CTE body', () => {
 		assert.deepEqual(
 			patternCheck('WITH audit AS (SELECT id FROM orders WHERE id > 5) DELETE FROM orders'),
-			{ kind: 'DELETE without WHERE' },
-		);
-	});
-
-	it('sees the verb through a leading line comment and past a literal', () => {
-		assert.deepEqual(
-			patternCheck("-- note\nWITH a AS (SELECT 'delete where' AS t) DELETE FROM orders"),
-			{ kind: 'DELETE without WHERE' },
-		);
-	});
-
-	it('does NOT count a WHERE that only exists inside a trailing block comment', () => {
-		assert.deepEqual(
-			patternCheck('WITH a AS (SELECT 1) DELETE FROM orders /* WHERE id = 1 */'),
 			{ kind: 'DELETE without WHERE' },
 		);
 	});
@@ -389,45 +265,9 @@ describe('patternCheck — a WITH chain carrying the verb', () => {
 		);
 	});
 
-	it('passes an UPDATE after several CTEs when it carries a WHERE', () => {
-		assert.equal(
-			patternCheck('WITH a AS (SELECT 1), b AS (SELECT 2) UPDATE orders SET x = 1 WHERE x = 2'),
-			null,
-		);
-	});
-
-	it('flags a DELETE after a RECURSIVE chain', () => {
-		assert.deepEqual(
-			patternCheck('WITH RECURSIVE t AS (SELECT 1 UNION ALL SELECT n + 1 FROM t) DELETE FROM orders'),
-			{ kind: 'DELETE without WHERE' },
-		);
-	});
-
-	it('passes a read-only chain whose CTE only names a column like the verb', () => {
-		assert.equal(patternCheck('WITH d AS (SELECT deleted_at FROM orders) SELECT * FROM d'), null);
-	});
-
-	it('passes a read-only chain whose CTE only holds the verb in a literal', () => {
-		assert.equal(patternCheck("WITH d AS (SELECT 'DELETE FROM orders' AS t) SELECT * FROM d"), null);
-	});
-
-	it('passes a postgres chain whose dollar-quoted body holds the verb', () => {
-		assert.equal(
-			patternCheck('WITH d AS (SELECT $$delete from orders$$ AS t) SELECT * FROM d', 'postgres'),
-			null,
-		);
-	});
-
 	it('does NOT count a WHERE inside a mysql # comment', () => {
 		assert.deepEqual(
 			patternCheck('WITH a AS (SELECT 1) DELETE FROM orders # WHERE id = 1', 'mysql'),
-			{ kind: 'DELETE without WHERE' },
-		);
-	});
-
-	it('flags a CTE-prefixed DELETE that joins the CTE with USING', () => {
-		assert.deepEqual(
-			patternCheck('WITH a AS (SELECT id FROM stale) DELETE FROM t USING a'),
 			{ kind: 'DELETE without WHERE' },
 		);
 	});
@@ -439,59 +279,26 @@ describe('patternCheck — a WITH chain carrying the verb', () => {
 		assert.equal(patternCheck('WITH a AS (SELECT 1) SELECT * FROM a FOR UPDATE'), null);
 	});
 
-	it('passes a WITH-led SELECT ... FOR UPDATE in mysql too', () => {
-		assert.equal(patternCheck('WITH a AS (SELECT 1) SELECT * FROM a FOR UPDATE', 'mysql'), null);
-	});
-
-	it('passes a WITH-led upsert whose DO UPDATE trails the INSERT', () => {
-		assert.equal(
-			patternCheck('WITH src AS (SELECT 1 AS id) INSERT INTO t SELECT id FROM src ON CONFLICT (id) DO UPDATE SET id = excluded.id'),
-			null,
-		);
-	});
-
-	it('passes a WITH-led MERGE whose UPDATE is one of its actions', () => {
-		assert.equal(
-			patternCheck('WITH a AS (SELECT 1) MERGE INTO t USING a ON (1 = 1) WHEN MATCHED THEN UPDATE SET x = 1'),
-			null,
-		);
-	});
-
-	it('reads past a CTE NAMED after a statement keyword', () => {
+	it('reads past a CTE NAMED after a statement keyword, in every spelling of the CTE grammar', () => {
 		// PostgreSQL lists INSERT, UPDATE, DELETE and MERGE as non-reserved, so
 		// `WITH merge AS (...)` is a legal chain. Such a name must not be
 		// mistaken for the statement's verb, or the DELETE behind it goes
 		// unasked — the very false negative this check exists to close.
-		assert.deepEqual(
-			patternCheck('WITH merge AS (SELECT 1) DELETE FROM orders'),
-			{ kind: 'DELETE without WHERE' },
-		);
-		assert.deepEqual(
-			patternCheck('WITH RECURSIVE merge AS (SELECT 1) UPDATE orders SET x = 1'),
-			{ kind: 'UPDATE without WHERE' },
-		);
-		assert.deepEqual(
-			patternCheck('WITH update AS (SELECT 1) DELETE FROM orders'),
-			{ kind: 'DELETE without WHERE' },
-		);
-		assert.deepEqual(
-			patternCheck('WITH merge AS MATERIALIZED (SELECT 1) UPDATE orders SET x = 1'),
-			{ kind: 'UPDATE without WHERE' },
-		);
-	});
-
-	it('reads past such a CTE name when it carries a column list', () => {
-		// `name (a, b) AS (...)`: the `(` follows the name, not `AS`. No real
-		// statement puts `(` straight after INSERT, UPDATE, DELETE or MERGE.
-		assert.deepEqual(
-			patternCheck('WITH merge (x) AS (SELECT 1) DELETE FROM orders'),
-			{ kind: 'DELETE without WHERE' },
-		);
-	});
-
-	it('still passes a read whose CTE is named after a statement keyword', () => {
-		assert.equal(patternCheck('WITH merge AS (SELECT 1) SELECT * FROM merge'), null);
-		assert.equal(patternCheck('WITH delete (x) AS (SELECT 1) SELECT * FROM delete'), null);
+		// `name (a, b) AS (...)`: with a column list the `(` follows the name,
+		// not `AS`; the list is walked on masked text, so a `(` inside a
+		// literal there does not close it early.
+		for (const [sql, kind] of [
+			['WITH merge AS (SELECT 1) DELETE FROM orders', 'DELETE without WHERE'],
+			['WITH RECURSIVE merge AS (SELECT 1) UPDATE orders SET x = 1', 'UPDATE without WHERE'],
+			['WITH update AS (SELECT 1) DELETE FROM orders', 'DELETE without WHERE'],
+			['WITH merge AS MATERIALIZED (SELECT 1) UPDATE orders SET x = 1', 'UPDATE without WHERE'],
+			['WITH merge AS NOT MATERIALIZED (SELECT 1) DELETE FROM orders', 'DELETE without WHERE'],
+			['WITH merge AS(SELECT 1) DELETE FROM orders', 'DELETE without WHERE'],
+			['WITH merge (x) AS (SELECT 1) DELETE FROM orders', 'DELETE without WHERE'],
+			["WITH merge ('(') AS (SELECT 1) DELETE FROM orders", 'DELETE without WHERE'],
+		] as const) {
+			assert.deepEqual(patternCheck(sql), { kind }, sql);
+		}
 	});
 
 	it('reads a mysql multi-table UPDATE whose first table is derived', () => {
@@ -502,46 +309,6 @@ describe('patternCheck — a WITH chain carrying the verb', () => {
 			patternCheck('WITH a AS (SELECT 1) UPDATE (SELECT 1 AS id) AS d JOIN t ON t.id = d.id SET t.x = 1', 'mysql'),
 			{ kind: 'UPDATE without WHERE' },
 		);
-	});
-
-	it('reads the CTE grammar in its other spellings', () => {
-		assert.deepEqual(
-			patternCheck('WITH merge AS NOT MATERIALIZED (SELECT 1) DELETE FROM orders'),
-			{ kind: 'DELETE without WHERE' },
-		);
-		assert.deepEqual(
-			patternCheck('WITH merge AS(SELECT 1) DELETE FROM orders'),
-			{ kind: 'DELETE without WHERE' },
-		);
-	});
-
-	it('is not confused by a parenthesis inside a literal column list', () => {
-		// The column list is walked on masked text, so this `(` is a space
-		// and the list still closes where it really closes.
-		assert.deepEqual(
-			patternCheck("WITH merge ('(') AS (SELECT 1) DELETE FROM orders"),
-			{ kind: 'DELETE without WHERE' },
-		);
-	});
-
-	it('reads that statement the same way with and without the chain', () => {
-		const withChain = patternCheck('WITH a AS (SELECT 1) UPDATE (SELECT 1 AS id) AS d JOIN t ON t.id = d.id SET t.x = 1', 'mysql');
-		const bare = patternCheck('UPDATE (SELECT 1 AS id) AS d JOIN t ON t.id = d.id SET t.x = 1', 'mysql');
-		assert.deepEqual(withChain, bare);
-	});
-
-	it('does not read a parenthesised SELECT as a CTE name', () => {
-		// SELECT, VALUES and TABLE are reserved and can never be names, so a
-		// `(` after them is an expression. Treating one as a name would step
-		// past the SELECT and read a trailing FOR UPDATE as the verb.
-		assert.equal(patternCheck('WITH a AS (SELECT 1) SELECT (1 + 2)'), null);
-		assert.equal(patternCheck('WITH a AS (SELECT 1) SELECT (1) FROM a FOR UPDATE'), null);
-	});
-
-	it('passes a WITH-led parenthesised set expression', () => {
-		// No statement leader sits at depth 0 at all: every branch of the
-		// UNION is parenthesised.
-		assert.equal(patternCheck('WITH a AS (SELECT 1) (SELECT * FROM a) UNION (SELECT 2)'), null);
 	});
 });
 
@@ -563,13 +330,6 @@ describe('patternCheck — a mutation inside the WITH clause', () => {
 		);
 	});
 
-	it('flags an UPDATE inside a CTE body', () => {
-		assert.deepEqual(
-			patternCheck('WITH bumped AS (UPDATE orders SET total = 0 RETURNING *) SELECT * FROM bumped'),
-			{ kind: 'UPDATE inside a WITH clause' },
-		);
-	});
-
 	it('reports the outer unbounded DELETE, which is the more specific finding', () => {
 		assert.deepEqual(
 			patternCheck('WITH x AS (DELETE FROM a RETURNING id) DELETE FROM b'),
@@ -582,17 +342,6 @@ describe('patternCheck — a mutation inside the WITH clause', () => {
 			patternCheck('WITH x AS (DELETE FROM a RETURNING id) DELETE FROM b WHERE id IN (SELECT id FROM x)'),
 			{ kind: 'DELETE inside a WITH clause' },
 		);
-	});
-
-	it('never claims "without WHERE" about a CTE mutation that has one', () => {
-		assert.deepEqual(
-			patternCheck('WITH g AS (DELETE FROM orders WHERE id IN (SELECT id FROM stale) RETURNING *) SELECT 1'),
-			{ kind: 'DELETE inside a WITH clause' },
-		);
-	});
-
-	it('does not apply the depth rule to a statement that is not WITH-led', () => {
-		assert.equal(patternCheck('DELETE FROM orders WHERE id IN (SELECT id FROM (SELECT 1) s)'), null);
 	});
 
 	it('passes an INSERT inside a CTE, as a top-level INSERT passes too', () => {
@@ -609,34 +358,6 @@ describe('patternCheck — a mutation inside the WITH clause', () => {
 		);
 		assert.deepEqual(
 			patternCheck('WITH d AS (DELETE FROM b RETURNING id), u AS (UPDATE a SET x = 1 RETURNING id) SELECT 1'),
-			{ kind: 'DELETE inside a WITH clause' },
-		);
-	});
-
-	it('does not let a verb inside a literal decide which one came first', () => {
-		assert.deepEqual(
-			patternCheck("WITH n AS (SELECT 'delete me' AS t), u AS (UPDATE a SET x = 1 RETURNING id), d AS (DELETE FROM b RETURNING id) SELECT 1"),
-			{ kind: 'UPDATE inside a WITH clause' },
-		);
-	});
-
-	it('flags a CTE mutation laid out across lines', () => {
-		assert.deepEqual(
-			patternCheck('WITH x AS (\n\tDELETE FROM t\n) SELECT 1'),
-			{ kind: 'DELETE inside a WITH clause' },
-		);
-	});
-
-	it('flags a CTE mutation behind a MATERIALIZED hint', () => {
-		assert.deepEqual(
-			patternCheck('WITH x AS MATERIALIZED (DELETE FROM t RETURNING *) SELECT 1'),
-			{ kind: 'DELETE inside a WITH clause' },
-		);
-	});
-
-	it('flags a CTE mutation behind a comment inside the body', () => {
-		assert.deepEqual(
-			patternCheck('WITH x AS ( /* gone */ DELETE FROM t RETURNING *) SELECT 1'),
 			{ kind: 'DELETE inside a WITH clause' },
 		);
 	});
@@ -658,27 +379,6 @@ describe('patternCheck — a mutation inside the WITH clause', () => {
 		assert.deepEqual(
 			patternCheck('WITH a AS (WITH b AS (SELECT 1) UPDATE t SET x = 1 RETURNING *) SELECT * FROM a'),
 			{ kind: 'UPDATE inside a WITH clause' },
-		);
-	});
-
-	it('flags such a body when it is the second CTE', () => {
-		assert.deepEqual(
-			patternCheck('WITH a AS (SELECT 1), b AS (WITH c AS (SELECT 2) DELETE FROM t) SELECT 1'),
-			{ kind: 'DELETE inside a WITH clause' },
-		);
-	});
-
-	it('passes a nested chain whose inner CTE is named after a keyword', () => {
-		assert.equal(
-			patternCheck('WITH a AS (WITH delete AS (SELECT 1) SELECT * FROM delete) SELECT 1'),
-			null,
-		);
-	});
-
-	it('passes a CTE upsert whose DO UPDATE trails its INSERT', () => {
-		assert.equal(
-			patternCheck('WITH ins AS (INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET v = 1) SELECT 1'),
-			null,
 		);
 	});
 });

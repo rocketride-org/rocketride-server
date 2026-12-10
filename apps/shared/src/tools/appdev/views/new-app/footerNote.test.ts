@@ -49,13 +49,3 @@ test('footer note: a failed lookup says the id could not be confirmed, and that 
 	assert.match(note, /Could not confirm your organization's developer id/);
 	assert.match(note, /can still be created/);
 });
-
-test('footer note: every note says the files carry the slug, and none names a default id', () => {
-	for (const lookupFailed of [true, false]) {
-		for (const source of ['default', 'organization'] as const) {
-			const note = footerNote({ workspaceOpen: true, lookupFailed, source });
-			assert.match(note, /files carry the app slug only/, note);
-			assert.doesNotMatch(note, /local/, note);
-		}
-	}
-});

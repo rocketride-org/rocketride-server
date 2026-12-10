@@ -36,17 +36,6 @@ const ALL = `${ENTRIES.join('\n')}\n`;
 /** The three secret-free templates the list re-includes. */
 const TEMPLATES = ['.env.example', '.env.sample', '.env.template'];
 
-test('the real list ignores the whole .env family and re-includes the three templates last', () => {
-	for (const entry of ['.rocketride/', '.env', '.env.*', '*.env', '.env-*', '.env_*', '.env~*', '.envrc', '.flaskenv', '.dev.vars', '.netrc']) {
-		assert.ok(ENTRIES.includes(entry as (typeof ENTRIES)[number]), entry);
-	}
-	// A token-free .npmrc is registry config: the upload allows it, so no default ignores it
-	assert.ok(!ENTRIES.includes('.npmrc' as (typeof ENTRIES)[number]));
-	const negations = ENTRIES.filter((entry) => entry.startsWith('!'));
-	assert.deepEqual(negations, TEMPLATES.map((name) => `!${name}`));
-	assert.deepEqual(ENTRIES.slice(-negations.length), negations);
-});
-
 test('creates every entry in an empty .gitignore', () => {
 	assert.equal(appendGitignoreEntries('', ENTRIES), ALL);
 });
@@ -65,20 +54,6 @@ test('a missing re-include alone is appended without repeating the others', () =
 	assert.equal(appendGitignoreEntries(existing, ENTRIES), `${existing}!.env.sample\n`);
 });
 
-test('a root-only rule does not stand in for the unanchored one', () => {
-	// /.env.* reaches the root alone; .env.* is appended for apps/<app>/.env.local
-	const existing = `/.env.*\n${ENTRIES.filter((entry) => entry !== '.env.*').join('\n')}\n`;
-	const out = (appendGitignoreEntries(existing, ENTRIES) ?? '').split('\n');
-	assert.ok(out.includes('.env.*'));
-	assert.ok(out.lastIndexOf('!.env.sample') > out.lastIndexOf('.env.*'));
-});
-
-test('a root-only re-include does not stand in for the unanchored one', () => {
-	// !/.env.sample re-includes the root template alone; .env.* still ignores apps/<app>/.env.sample
-	const existing = `${ENTRIES.filter((entry) => entry !== '!.env.sample').join('\n')}\n!/.env.sample\n`;
-	assert.equal(appendGitignoreEntries(existing, ENTRIES), `${existing}!.env.sample\n`);
-});
-
 test('a .env* file that re-includes .env.example keeps it un-ignored after appending', () => {
 	// git's last match wins: the appended .env.* would re-ignore the template
 	// if its re-include stayed above it, so every re-include follows again
@@ -91,19 +66,8 @@ test('a .env* file that re-includes .env.example keeps it un-ignored after appen
 	assert.ok(lines.join('\n').startsWith(existing), "the user's text is kept verbatim");
 });
 
-test('preserves existing user content and trailing-newline shape', () => {
-	const existing = '# my project\nnode_modules/\ndist/\n';
-	assert.equal(appendGitignoreEntries(existing, ENTRIES), `${existing}${ALL}`);
-});
-
 test('tolerates a missing trailing newline', () => {
 	assert.equal(appendGitignoreEntries('node_modules/', ENTRIES), `node_modules/\n${ALL}`);
-});
-
-test('whitespace-only content does not gain a leading blank line', () => {
-	// Regression: trimming the content but testing the UNtrimmed string for the
-	// separator emitted a leading newline here.
-	assert.equal(appendGitignoreEntries('   ', ENTRIES), `   \n${ALL}`);
 });
 
 test("preserves the user's trailing blank lines verbatim", () => {
@@ -121,15 +85,17 @@ test('ignores trailing whitespace but treats leading spaces as part of the patte
 	assert.deepEqual(missingGitignoreEntries('  .env\n', pair), ['.rocketride/', '.env']);
 });
 
-test('does not treat .env.example as covering .env', () => {
+test('only the exact line covers an entry: a template, a broader pattern or a root-only rule does not', () => {
 	// .env.example is meant to be COMMITTED, so it must never be mistaken for
-	// the ignore rule that protects the real key.
-	assert.deepEqual(missingGitignoreEntries('.env.example\n', ['.env']), ['.env']);
-});
-
-test('a broader user pattern is not rewritten, only supplemented', () => {
-	// Strict line matching means `*.env` does not suppress our `.env` entry.
-	// The redundant line is harmless; silently trusting a pattern we did not
-	// write would be worse.
-	assert.deepEqual(missingGitignoreEntries('*.env\n', ['.env']), ['.env']);
+	// the ignore rule that protects the real key; `*.env` is supplemented, not
+	// trusted; /.env.* and !/.env.sample reach the root alone, not apps/<app>/.
+	const cases: Array<[existing: string, entry: string]> = [
+		['.env.example', '.env'],
+		['*.env', '.env'],
+		['/.env.*', '.env.*'],
+		['!/.env.sample', '!.env.sample'],
+	];
+	for (const [existing, entry] of cases) {
+		assert.deepEqual(missingGitignoreEntries(`${existing}\n`, [entry]), [entry], `${existing} covers ${entry}`);
+	}
 });

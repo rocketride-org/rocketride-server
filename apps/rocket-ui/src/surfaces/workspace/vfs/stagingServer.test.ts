@@ -27,8 +27,9 @@
 /**
  * The StagingStore, through the REAL TypeScript client's fs calls (their
  * requests, `call()` and its CommandException), against the server's REAL
- * rrext_store handler with a real FileStore over the memory and the
- * filesystem backends. The handler runs in a Python process spoken to over
+ * rrext_store handler with a real FileStore over the memory backend (the
+ * handler's behavior over each backend is covered in Python by
+ * test_cmd_store_versions.py). The handler runs in a Python process spoken to over
  * stdin/stdout (packages/ai/tests/ai/modules/task/commands/rrext_store_bridge.py):
  * no port, no engine server. The Python it runs is the built engine
  * interpreter (dist/server/engine.exe on Windows, dist/server/engine
@@ -41,8 +42,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
@@ -103,10 +103,9 @@ function decode(value: unknown): unknown {
  * The handler's process, and a real client whose requests it answers. `between` lands another writer inside the
  * window: it runs once, when the next manifest write has left the store and before the handler receives it.
  */
-async function serverClient(backend: 'memory' | 'filesystem'): Promise<{ client: ShellClient; between: (write: () => Promise<void>) => void; stop: () => Promise<void> }> {
+async function serverClient(): Promise<{ client: ShellClient; between: (write: () => Promise<void>) => void; stop: () => Promise<void> }> {
 	// step: the real handler over a real backend, in its own process
-	const root = backend === 'filesystem' ? mkdtempSync(join(tmpdir(), 'staging-server-')) : undefined;
-	const child: ChildProcessWithoutNullStreams = spawn(PYTHON, root ? [BRIDGE, backend, root] : [BRIDGE, backend], {
+	const child: ChildProcessWithoutNullStreams = spawn(PYTHON, [BRIDGE, 'memory'], {
 		env: { ...process.env, ROCKETRIDE_URI: 'http://127.0.0.1:9', ROCKETRIDE_APIKEY: '' },
 	});
 	let stderr = '';
@@ -151,14 +150,13 @@ async function serverClient(backend: 'memory' | 'filesystem'): Promise<{ client:
 		client: client as unknown as ShellClient,
 		between: (write) => void (pending = write),
 		stop: async () => {
-			// step: the process goes, and with it every handle it held, before its folder is removed
+			// step: the process goes, and with it every handle it held
 			lines.close();
 			child.stdin.end();
 			child.kill();
 			await exited;
 			child.stdout.destroy();
 			child.stderr.destroy();
-			if (root) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 		},
 	};
 }
@@ -171,47 +169,45 @@ function layer(id: string, path: string, content: string): Layer {
 /** Whether an error is the staging refusal with the sentences a person reads. */
 const refusedWithReload = (err: unknown): boolean => err instanceof StagingConflictError && /Reload to take those changes/.test(err.message);
 
-for (const backend of ['memory', 'filesystem'] as const) {
-	test(`${backend}: a writer that lands inside a store's write (after it left the store, before the server has it) is refused by the server's store, through the real client and handler`, { skip: SKIP }, async (t) => {
-		requireRunnable();
-		const { client, between, stop } = await serverClient(backend);
-		t.after(stop);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
-		const scope = `window-${backend}`;
+test("memory: a writer that lands inside a store's write (after it left the store, before the server has it) is refused by the server's store, through the real client and handler", { skip: SKIP }, async (t) => {
+	requireRunnable();
+	const { client, between, stop } = await serverClient();
+	t.after(stop);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const scope = 'window-memory';
 
-		// step: this tab loads and writes; it is verified, so nothing makes it re-read before its next write
-		const mine = new StagingStore('test.app', scope);
-		assert.equal(await mine.load(), null);
-		await mine.persist([layer('mine', 'a.ts', 'one')]);
-		const other = new StagingStore('test.app', scope);
-		assert.deepEqual((await other.load())?.map((l) => l.id), ['mine']);
+	// step: this tab loads and writes; it is verified, so nothing makes it re-read before its next write
+	const mine = new StagingStore('test.app', scope);
+	assert.equal(await mine.load(), null);
+	await mine.persist([layer('mine', 'a.ts', 'one')]);
+	const other = new StagingStore('test.app', scope);
+	assert.deepEqual((await other.load())?.map((l) => l.id), ['mine']);
 
-		// step: the other tab's write lands inside this tab's next write; the version this tab sends no longer holds
-		between(() => other.persist([layer('other', 'b.ts', 'theirs')]));
-		await assert.rejects(mine.persist([layer('mine', 'a.ts', 'two')]), refusedWithReload);
-		// and its sweep deletes nothing
-		await assert.rejects(mine.sweep(), refusedWithReload);
-		assert.deepEqual((await new StagingStore('test.app', scope).load())?.map((l) => l.id), ['other'], "the other tab's changes stand, blobs included");
+	// step: the other tab's write lands inside this tab's next write; the version this tab sends no longer holds
+	between(() => other.persist([layer('other', 'b.ts', 'theirs')]));
+	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'two')]), refusedWithReload);
+	// and its sweep deletes nothing
+	await assert.rejects(mine.sweep(), refusedWithReload);
+	assert.deepEqual((await new StagingStore('test.app', scope).load())?.map((l) => l.id), ['other'], "the other tab's changes stand, blobs included");
 
-		// step: the other tab keeps writing at the version it holds, then sweeps
-		await other.persist([layer('other', 'b.ts', 'more')]);
-		await other.sweep();
-		assert.equal(await new StagingStore('test.app', scope).load(), null);
-	});
+	// step: the other tab keeps writing at the version it holds, then sweeps
+	await other.persist([layer('other', 'b.ts', 'more')]);
+	await other.sweep();
+	assert.equal(await new StagingStore('test.app', scope).load(), null);
+});
 
-	test(`${backend}: a store that saw no manifest is refused when another tab creates one before its first write, through the real client and handler`, { skip: SKIP }, async (t) => {
-		requireRunnable();
-		const { client, stop } = await serverClient(backend);
-		t.after(stop);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
-		const scope = `create-${backend}`;
-		const mine = new StagingStore('test.app', scope);
-		const other = new StagingStore('test.app', scope);
-		assert.equal(await mine.load(), null);
-		assert.equal(await other.load(), null);
+test('memory: a store that saw no manifest is refused when another tab creates one before its first write, through the real client and handler', { skip: SKIP }, async (t) => {
+	requireRunnable();
+	const { client, stop } = await serverClient();
+	t.after(stop);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const scope = 'create-memory';
+	const mine = new StagingStore('test.app', scope);
+	const other = new StagingStore('test.app', scope);
+	assert.equal(await mine.load(), null);
+	assert.equal(await other.load(), null);
 
-		await other.persist([layer('other', 'b.ts', 'theirs')]);
-		await assert.rejects(mine.persist([layer('mine', 'a.ts', 'mine')]), refusedWithReload);
-		assert.deepEqual((await new StagingStore('test.app', scope).load())?.map((l) => l.id), ['other']);
-	});
-}
+	await other.persist([layer('other', 'b.ts', 'theirs')]);
+	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'mine')]), refusedWithReload);
+	assert.deepEqual((await new StagingStore('test.app', scope).load())?.map((l) => l.id), ['other']);
+});

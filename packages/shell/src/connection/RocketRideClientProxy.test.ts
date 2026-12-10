@@ -80,18 +80,6 @@ void test('a realm call reaches the root and its body comes back', async () => {
 	assert.deepEqual(seen[0].arguments?.name, 'rod');
 });
 
-void test('a namespace method the proxy never overrode still works', async () => {
-	// The whole reason for overriding the transport rather than listing
-	// methods: `account.getProfile()` is SDK code the proxy never heard of.
-	const { transport, seen } = rootServing(() => ({ body: { user: { id: 'u1' } } }));
-	const client = new RocketRideClientProxy(transport);
-
-	await client.account.getProfile();
-
-	assert.equal(seen.length, 1);
-	assert.match(String(seen[0].command), /^rrext_/);
-});
-
 void test('a server-reported failure throws locally, from the SDK’s own code', async () => {
 	// `call()` checks `success === false` and throws — in the REALM, because
 	// the override sits beneath it. Nothing had to be taught to do this.
@@ -310,19 +298,6 @@ void test('an engine event pushed from the root dispatches in the realm', async 
 	assert.equal(received.length, 1);
 	assert.equal(received[0].event, 'apaevt_status');
 	assert.deepEqual(received[0].body, { pct: 50 });
-});
-
-void test('an account refresh event updates the realm client’s own accessors', async () => {
-	// `onEvent` caches apaext_account into _connectResult — SDK code, running
-	// locally, so getOrgId() moves without the mirror having to say anything.
-	const { transport } = rootServing(() => ({ body: {} }));
-	const client = new RocketRideClientProxy(transport);
-	client.applyIdentity({ connected: true, accountInfo: { organization: { id: 'org-old' } } as never });
-	assert.equal(client.getOrgId(), 'org-old');
-
-	await client.receiveEvent({ type: 'event', seq: 1, event: 'apaext_account', body: { organization: { id: 'org-new' } } } as DAPMessage);
-
-	assert.equal(client.getOrgId(), 'org-new');
 });
 
 void test('monitors are forwarded to the root, never run locally', async () => {

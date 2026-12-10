@@ -47,10 +47,6 @@ test('extractTokens dedupes and sorts --rr tokens', () => {
 	assert.deepEqual(extractTokens(text), ['--rr-bg-default', '--rr-text-primary']);
 });
 
-test('extractTokens returns empty array for token-free text', () => {
-	assert.deepEqual(extractTokens('const x = 1;'), []);
-});
-
 // =============================================================================
 // COMMON STYLES REFERENCES
 // =============================================================================

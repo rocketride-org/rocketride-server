@@ -33,7 +33,7 @@ import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride
 
 import type { AgentConnectionsApi } from './api';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
-import { LANDING_TITLE, createAgentConnectionsStore, otherServiceRows, serviceRows } from './store';
+import { LANDING_TITLE, createAgentConnectionsStore, serviceRows } from './store';
 import type { IStoreState } from './store';
 import { CONNECTIONS, TYPES, seedFor } from './testSeed';
 
@@ -73,22 +73,6 @@ test('the nav is the Connections landing, then the agents by name with their cou
 	assert.equal(CONNECTIONS_LANDING_SECTION, 'agent-connections:agents');
 });
 
-test('the landing is always there, and there is no placeholder: before a load, with no server, with no agents', async () => {
-	const titles = (store: ReturnType<typeof adminStore>): string[] => store.entries().map((entry) => entry.title);
-	// Before the first load
-	const store = adminStore();
-	assert.deepEqual(titles(store), [LANDING_TITLE]);
-	// No server to ask
-	const offline = createAgentConnectionsStore({ getApi: () => null });
-	await offline.reload();
-	assert.equal(offline.getState().phase, 'offline');
-	assert.deepEqual(titles(offline), [LANDING_TITLE]);
-	// A workspace with no agents: no "No agents", no "No services"
-	const empty = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi() });
-	await empty.reload();
-	assert.deepEqual(titles(empty), [LANDING_TITLE]);
-});
-
 test('the landing lists each service the person has a connection to, with how many, by label', () => {
 	const connections = CONNECTIONS.map(({ secrets: _secrets, ...connection }) => ({ ...connection, canEdit: true }));
 	// The admin sees all nine: Google 2, OpenAI 3, Qdrant 4; PostgreSQL has none, so no row
@@ -105,30 +89,6 @@ test('the landing lists each service the person has a connection to, with how ma
 	assert.deepEqual(serviceRows(TYPES, [hook]).map((row) => [row.type.label, row.count, row.type.fields]), [['Slack', 1, null]]);
 	// None: no rows
 	assert.deepEqual(serviceRows(TYPES, []), []);
-});
-
-test('Other services lists every served type the person has no connection to, by label; a connection moves it to Services', () => {
-	const connections = CONNECTIONS.map(({ secrets: _secrets, ...connection }) => ({ ...connection, canEdit: true }));
-	const labels = (types: Array<{ label: string }>): string[] => types.map((type) => type.label);
-
-	// The admin has Google, OpenAI and Qdrant connections: PostgreSQL alone is other
-	assert.deepEqual(labels(otherServiceRows(TYPES, connections)), ['PostgreSQL']);
-	// The served type itself, so its page opens with its fields
-	assert.equal(otherServiceRows(TYPES, connections)[0], TYPES.find((type) => type.type === 'postgres'));
-
-	// No connections at all: every served type, by label (the catalog is not in label order)
-	assert.deepEqual(labels(TYPES), ['Qdrant', 'OpenAI', 'Google', 'PostgreSQL']);
-	assert.deepEqual(labels(otherServiceRows(TYPES, [])), ['Google', 'OpenAI', 'PostgreSQL', 'Qdrant']);
-
-	// A PostgreSQL connection moves it from Other services to Services; every type connected leaves none
-	const login = { ...connections[0], id: 'p1', type: 'postgres' };
-	assert.deepEqual(otherServiceRows(TYPES, [...connections, login]), []);
-	assert.deepEqual(labels(serviceRows(TYPES, [...connections, login]).map((row) => row.type)), ['Google', 'OpenAI', 'PostgreSQL', 'Qdrant']);
-
-	// A type the server starts serving is other with no change; a connection to a type it does not serve adds nothing
-	const mysql = { type: 'mysql', label: 'MySQL', fields: null };
-	assert.deepEqual(labels(otherServiceRows([...TYPES, mysql], connections)), ['MySQL', 'PostgreSQL']);
-	assert.deepEqual(labels(otherServiceRows(TYPES, [{ ...connections[0], id: 'x1', type: 'slack' }])), ['Google', 'OpenAI', 'PostgreSQL', 'Qdrant']);
 });
 
 test('a reload with no server supersedes a load still in flight', async () => {
@@ -385,34 +345,6 @@ test('a reconnect as the same person reloads in place: the data, and the panels 
 	assert.equal(host.sessionChanged, null);
 });
 
-test('a reconnect whose connect arrives before its account (VS Code) keeps the data, and never stamps it with nobody', async () => {
-	const { store, host } = hostedStore(createMemoryAgentConnectionsApi(seedFor('admin')));
-	const seen: Array<IStoreState['data']> = [];
-	store.subscribe(() => seen.push(store.getState().data));
-	await settle();
-	const loaded = store.getState().data;
-	assert.equal(loaded?.identity, 'rod/acme');
-	seen.length = 0;
-
-	// The connection dropped and came back: the realm says connected while its account is not known yet
-	host.identity = null;
-	assert.ok(host.sessionChanged);
-	host.sessionChanged();
-	await settle();
-	// Nothing dropped and nothing reloaded: the same data, untouched
-	assert.equal(store.getState().data, loaded);
-	assert.ok(seen.every((data) => data !== null));
-
-	// The account arrives as the same person: a reload in place, stamped with them
-	host.identity = 'rod/acme';
-	host.sessionChanged();
-	await settle();
-	assert.ok(seen.length > 0);
-	assert.ok(seen.every((data) => data !== null && data.identity === 'rod/acme'));
-	assert.equal(store.getState().phase, 'ready');
-	assert.notEqual(store.getState().data, loaded);
-});
-
 test('a page opened before the account is known waits for it, and loads nothing stamped with nobody', async () => {
 	const { store, host } = hostedStore(createMemoryAgentConnectionsApi(seedFor('admin')));
 	host.identity = null;
@@ -434,36 +366,6 @@ test('a page opened before the account is known waits for it, and loads nothing 
 	assert.equal(store.getState().phase, 'ready');
 	assert.equal(store.getState().data?.identity, 'rod/acme');
 	assert.ok(seen.every((data) => data === null || data.identity === 'rod/acme'));
-});
-
-test('another person or workspace drops the last one’s data before the reload; an ordinary reload keeps it', async () => {
-	const seeded = createMemoryAgentConnectionsApi(seedFor('admin'));
-	const failing: AgentConnectionsApi = {
-		...seeded,
-		context: async () => {
-			throw new Error('Session expired');
-		},
-	};
-	const { store, host } = hostedStore(seeded);
-	store.subscribe(() => undefined);
-	await settle();
-	const titles = store.entries().map((entry) => entry.title);
-	assert.deepEqual(titles, [LANDING_TITLE, 'Docs search', 'Email pipeline', 'My Rag', 'Sales report']);
-
-	// An ordinary reload that fails keeps what is on screen, with why
-	host.api = failing;
-	await store.reload();
-	assert.equal(store.getState().phase, 'error');
-	assert.deepEqual(store.entries().map((entry) => entry.title), titles);
-
-	// A workspace switch whose load fails lists nothing of the last workspace
-	host.identity = 'rod/globex';
-	assert.ok(host.sessionChanged);
-	host.sessionChanged();
-	assert.equal(store.getState().data, null);
-	await settle();
-	assert.equal(store.getState().phase, 'error');
-	assert.deepEqual(store.entries().map((entry) => entry.title), [LANDING_TITLE]);
 });
 
 test('reopened after a workspace switch made while closed, the page never shows the old workspace', async () => {

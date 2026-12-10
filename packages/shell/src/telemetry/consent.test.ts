@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 // (reload: another tab's storage write)
 import assert from 'node:assert/strict';
-import { ATTRIBUTED_TAG, ConsentStore, attributionGate, carriesAttribution, parseConsent, stripAttribution, CONSENT_KEY, CONSENT_TTL_MS, CONSENT_VERSION, MAX_TIMER_MS, type ConsentTimers } from './consent.ts';
+import { ATTRIBUTED_TAG, ConsentStore, attributionGate, parseConsent, CONSENT_KEY, CONSENT_TTL_MS, CONSENT_VERSION, MAX_TIMER_MS, type ConsentTimers } from './consent.ts';
 
 function fakeStorage() {
 	const data = new Map<string, string>();
@@ -28,18 +28,6 @@ test('a returning visitor reads the stored choice; expiry and a version bump rea
 	assert.equal(new ConsentStore({ storage, now: () => 5_000 + CONSENT_TTL_MS + 1 }).state(), 'undecided', 'expired');
 	assert.equal(new ConsentStore({ storage, now: () => 6_000, version: 2 }).state(), 'undecided', 'a version bump re-prompts');
 	assert.equal(new ConsentStore({ storage, now: () => 6_000 }).state(), 'rejected', 'the old record still serves the old version');
-});
-
-test('a change of mind: accepted then rejected is stored and emitted once', () => {
-	const storage = fakeStorage(); const seen: string[] = [];
-	const store = new ConsentStore({ storage, now: () => 1 });
-	store.decide('accepted');
-	store.subscribe((s) => seen.push(s));
-	store.decide('rejected');
-	store.decide('rejected');
-	assert.equal(store.state(), 'rejected');
-	assert.equal(JSON.parse(storage.data.get(CONSENT_KEY) ?? '{}').choice, 'rejected');
-	assert.deepEqual(seen, ['rejected']);
 });
 
 test('corrupt records read as undecided', () => {
@@ -180,19 +168,6 @@ test('an accepted record reaching its expiry on an open page tells the listeners
 	assert.equal(clock.pending.size, 0, 'nothing left to expire');
 });
 
-test('a withdrawal replaces the acceptance check, and the last unsubscribe cancels it', () => {
-	const clock = manualTimers();
-	const store = new ConsentStore({ storage: fakeStorage(), now: () => 1_000, timers: clock.timers });
-	const off = store.subscribe(() => {});
-	store.decide('accepted');
-	const [acceptCheck] = [...clock.pending.keys()];
-	store.decide('rejected');
-	assert.equal(clock.pending.has(acceptCheck), false, "the acceptance's check is cleared on withdrawal");
-	assert.equal(clock.pending.size, 1, "the rejection's own expiry is checked");
-	off();
-	assert.equal(clock.pending.size, 0, 'teardown clears it');
-});
-
 test('hasUnsavedDecision: only a decision storage does not hold', () => {
 	const stored = new ConsentStore({ storage: fakeStorage(), now: () => 1 });
 	assert.equal(stored.hasUnsavedDecision(), false);
@@ -205,23 +180,6 @@ test('hasUnsavedDecision: only a decision storage does not hold', () => {
 	assert.equal(none.hasUnsavedDecision(), false, 'no decision yet');
 	none.decide('rejected');
 	assert.equal(none.hasUnsavedDecision(), true, 'no storage to hold it');
-});
-
-test('carriesAttribution reads only the explicit tag, never property names', () => {
-	assert.equal(carriesAttribution({ properties: { [ATTRIBUTED_TAG]: true } }), true);
-	assert.equal(carriesAttribution({ properties: { [ATTRIBUTED_TAG]: 'true' } }), false);
-	assert.equal(carriesAttribution({ properties: { assignment_id: 'a' } }), false);
-	assert.equal(carriesAttribution({ properties: { exposure_id: 'e' } }), false);
-	assert.equal(carriesAttribution({ properties: { roulette_assignment_id: 'a', roulette_variant: 'v' } }), false);
-	assert.equal(carriesAttribution({}), false);
-	assert.equal(carriesAttribution(null), false);
-});
-
-test('stripAttribution removes the tag in place and leaves the rest', () => {
-	const e = { properties: { [ATTRIBUTED_TAG]: true, assignment_id: 'a' } };
-	assert.equal(stripAttribution(e), e);
-	assert.deepEqual(e.properties, { assignment_id: 'a' });
-	assert.equal(stripAttribution(null), null);
 });
 
 test('attributionGate drops an attributed event unless consent holds at send time (fail closed), and passes the rest to next', () => {

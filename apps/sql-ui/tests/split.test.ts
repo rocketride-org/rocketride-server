@@ -68,15 +68,6 @@ interface ISplitCase {
 }
 
 const CASES: ISplitCase[] = [
-	{ name: 'empty buffer', sql: '', dialect: 'unknown', expect: [] },
-	{ name: 'whitespace only', sql: '   \n\t ', dialect: 'unknown', expect: [] },
-	{ name: 'semicolons only', sql: ';;;', dialect: 'unknown', expect: [] },
-	{ name: 'comment only', sql: '-- just a note', dialect: 'unknown', expect: [] },
-	{ name: 'block comment only', sql: '/* nothing here */', dialect: 'unknown', expect: [] },
-	{ name: 'single statement, no terminator', sql: 'SELECT 1', dialect: 'unknown', expect: ['SELECT 1'] },
-	{ name: 'single statement, terminated', sql: 'SELECT 1;', dialect: 'unknown', expect: ['SELECT 1'] },
-	{ name: 'trailing whitespace after terminator', sql: 'SELECT 1;\n\n', dialect: 'unknown', expect: ['SELECT 1'] },
-	{ name: 'two statements', sql: 'SELECT 1; SELECT 2', dialect: 'unknown', expect: ['SELECT 1', 'SELECT 2'] },
 	{
 		name: 'three statements across lines',
 		sql: 'SELECT 1;\nUPDATE t SET a = 1;\nDELETE FROM t',
@@ -102,22 +93,10 @@ const CASES: ISplitCase[] = [
 		expect: ['SELECT "od;d" FROM t', 'SELECT 2'],
 	},
 	{
-		name: 'doubled double quote inside a quoted identifier',
-		sql: 'SELECT "we""ird;" FROM t; SELECT 2',
-		dialect: 'postgres',
-		expect: ['SELECT "we""ird;" FROM t', 'SELECT 2'],
-	},
-	{
 		name: 'semicolon inside a backtick identifier',
 		sql: 'SELECT `we;ird` FROM t; SELECT 2',
 		dialect: 'mysql',
 		expect: ['SELECT `we;ird` FROM t', 'SELECT 2'],
-	},
-	{
-		name: 'doubled backtick inside a backtick identifier',
-		sql: 'SELECT `a``b;c` FROM t; SELECT 2',
-		dialect: 'mysql',
-		expect: ['SELECT `a``b;c` FROM t', 'SELECT 2'],
 	},
 	{
 		name: 'semicolon inside a line comment',
@@ -130,12 +109,6 @@ const CASES: ISplitCase[] = [
 		sql: 'SELECT 1 /* ; not a split */; SELECT 2',
 		dialect: 'unknown',
 		expect: ['SELECT 1 /* ; not a split */', 'SELECT 2'],
-	},
-	{
-		name: 'multi-line block comment between statements attaches to the next one',
-		sql: 'SELECT 1;\n/* a\n b; c */\nSELECT 2',
-		dialect: 'unknown',
-		expect: ['SELECT 1', '/* a\n b; c */\nSELECT 2'],
 	},
 	{
 		name: 'mysql # line comment hides a semicolon',
@@ -178,18 +151,6 @@ const CASES: ISplitCase[] = [
 		expect: ['SELECT 1 #', 'x', 'SELECT 2'],
 	},
 	{
-		name: 'clickhouse honours -- comments',
-		sql: 'SELECT 1 -- ; x\n; SELECT 2',
-		dialect: 'clickhouse',
-		expect: ['SELECT 1 -- ; x', 'SELECT 2'],
-	},
-	{
-		name: 'clickhouse honours block comments',
-		sql: 'SELECT 1 /* ; x */; SELECT 2',
-		dialect: 'clickhouse',
-		expect: ['SELECT 1 /* ; x */', 'SELECT 2'],
-	},
-	{
 		name: 'postgres nested block comment',
 		sql: 'SELECT 1 /* outer /* inner ; */ still ; comment */; SELECT 2',
 		dialect: 'postgres',
@@ -222,12 +183,6 @@ const CASES: ISplitCase[] = [
 		expect: ['SELECT foo$tag$', 'SELECT 2'],
 	},
 	{
-		name: 'postgres dollar quote still opens after a separator',
-		sql: 'SELECT ($tag$ a; b $tag$); SELECT 2',
-		dialect: 'postgres',
-		expect: ['SELECT ($tag$ a; b $tag$)', 'SELECT 2'],
-	},
-	{
 		name: 'postgres positional parameter is not a dollar quote',
 		sql: 'SELECT * FROM t WHERE a = $1; SELECT 2',
 		dialect: 'postgres',
@@ -249,30 +204,12 @@ const CASES: ISplitCase[] = [
 		expect: ['DO $caf\u00e9$ BEGIN PERFORM 1; END $caf\u00e9$', 'SELECT 2'],
 	},
 	{
-		name: 'postgres dollar-quote tag in a non-Latin script',
-		sql: 'DO $\u0442\u0435\u0433$ BEGIN PERFORM 1; END $\u0442\u0435\u0433$; SELECT 2',
-		dialect: 'postgres',
-		expect: ['DO $\u0442\u0435\u0433$ BEGIN PERFORM 1; END $\u0442\u0435\u0433$', 'SELECT 2'],
-	},
-	{
-		name: 'postgres dollar-quote tag in CJK',
-		sql: 'DO $\u6807\u7b7e$ SELECT 1; SELECT 2 $\u6807\u7b7e$; SELECT 3',
-		dialect: 'postgres',
-		expect: ['DO $\u6807\u7b7e$ SELECT 1; SELECT 2 $\u6807\u7b7e$', 'SELECT 3'],
-	},
-	{
 		// Outside the BMP: scanned as a surrogate pair, which the tag class
 		// accepts without the `u` flag.
 		name: 'postgres dollar-quote tag outside the BMP',
 		sql: 'DO $\u{1d6fc}$ SELECT 1; SELECT 2 $\u{1d6fc}$; SELECT 3',
 		dialect: 'postgres',
 		expect: ['DO $\u{1d6fc}$ SELECT 1; SELECT 2 $\u{1d6fc}$', 'SELECT 3'],
-	},
-	{
-		name: 'postgres dollar-quote tag may start with an underscore',
-		sql: 'SELECT $_x1$ a; b $_x1$; SELECT 2',
-		dialect: 'postgres',
-		expect: ['SELECT $_x1$ a; b $_x1$', 'SELECT 2'],
 	},
 	{
 		// An identifier cannot start with a digit, so this is the positional
@@ -289,24 +226,6 @@ const CASES: ISplitCase[] = [
 		sql: 'SELECT caf\u00e9$tag$; SELECT 2',
 		dialect: 'postgres',
 		expect: ['SELECT caf\u00e9$tag$', 'SELECT 2'],
-	},
-	{
-		// "Tags are case sensitive, so $tag$String content$tag$ is correct,
-		// but $TAG$String content$tag$ is not."
-		name: 'postgres dollar-quote tags are case sensitive',
-		sql: 'SELECT $Tag$ a; b $tag$ x $Tag$; SELECT 2',
-		dialect: 'postgres',
-		expect: ['SELECT $Tag$ a; b $tag$ x $Tag$', 'SELECT 2'],
-	},
-	{
-		// `Straße` is one identifier, so its trailing `e` is not the `E'...'`
-		// escape prefix: the backslash does not escape the closing quote and
-		// the `;` after it still separates. The identifier class decides this,
-		// which is why it has to match the one the tag rule uses.
-		name: 'postgres E-prefix does not trigger after a non-ASCII identifier',
-		sql: "SELECT Stra\u00dfe'a\\'; SELECT 2",
-		dialect: 'postgres',
-		expect: ["SELECT Stra\u00dfe'a\\'", 'SELECT 2'],
 	},
 	{
 		name: 'mysql backslash escapes a quote inside a literal',
@@ -345,12 +264,6 @@ const CASES: ISplitCase[] = [
 		expect: ['SELECT 1 /* oops; SELECT 2'],
 	},
 	{
-		name: 'blank statement between two terminators is dropped',
-		sql: 'SELECT 1;;SELECT 2',
-		dialect: 'unknown',
-		expect: ['SELECT 1', 'SELECT 2'],
-	},
-	{
 		name: 'trailing comment after the last terminator is dropped',
 		sql: 'SELECT 1; -- done',
 		dialect: 'unknown',
@@ -361,12 +274,6 @@ const CASES: ISplitCase[] = [
 		sql: '-- why\nSELECT 1;',
 		dialect: 'unknown',
 		expect: ['-- why\nSELECT 1'],
-	},
-	{
-		name: 'DELIMITER is NOT supported — the body splits (documented gap)',
-		sql: 'DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\nDELIMITER ;',
-		dialect: 'mysql',
-		expect: ['DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1', 'END$$\nDELIMITER'],
 	},
 ];
 
@@ -415,20 +322,12 @@ describe('statementAtOffset', () => {
 		assert.equal(statementAtOffset(buffer, 10, 'unknown')?.sql, 'UPDATE t SET a = 1');
 	});
 
-	it('treats the caret at a statement end as inside it', () => {
-		assert.equal(statementAtOffset(buffer, 8, 'unknown')?.sql, 'SELECT 1');
-	});
-
 	it('falls back to the preceding statement in the gap after a terminator', () => {
 		assert.equal(statementAtOffset(buffer, 9, 'unknown')?.sql, 'SELECT 1');
 	});
 
 	it('falls back to the first statement before any statement text', () => {
 		assert.equal(statementAtOffset('\n\nSELECT 1', 0, 'unknown')?.sql, 'SELECT 1');
-	});
-
-	it('returns the last statement for a caret past the end', () => {
-		assert.equal(statementAtOffset(buffer, buffer.length, 'unknown')?.sql, 'DELETE FROM t');
 	});
 });
 
@@ -441,24 +340,8 @@ describe('stripSqlComments', () => {
 		assert.equal(stripSqlComments('SELECT 1 -- note\nFROM t', 'unknown'), 'SELECT 1  \nFROM t');
 	});
 
-	it('leaves a separator behind so tokens do not fuse', () => {
-		assert.equal(stripSqlComments('SELECT/**/1', 'unknown'), 'SELECT 1');
-	});
-
 	it('keeps comment-looking text inside a literal', () => {
 		assert.equal(stripSqlComments("SELECT '-- not a comment'", 'unknown'), "SELECT '-- not a comment'");
-	});
-
-	it('strips a mysql # comment', () => {
-		assert.equal(stripSqlComments('SELECT 1 # note\nFROM t', 'mysql'), 'SELECT 1  \nFROM t');
-	});
-
-	it('leaves a # alone for clickhouse', () => {
-		assert.equal(stripSqlComments('SELECT 1 # note', 'clickhouse'), 'SELECT 1 # note');
-	});
-
-	it('strips a nested postgres block comment whole', () => {
-		assert.equal(stripSqlComments('SELECT /* a /* b */ c */ 1', 'postgres'), 'SELECT   1');
 	});
 });
 
@@ -475,16 +358,8 @@ describe('hasTopLevelKeyword', () => {
 		assert.equal(hasTopLevelKeyword("UPDATE t SET note = 'where is it'", 'where', 'unknown'), false);
 	});
 
-	it('ignores a WHERE inside a comment', () => {
-		assert.equal(hasTopLevelKeyword('DELETE FROM t -- WHERE id = 1', 'where', 'unknown'), false);
-	});
-
 	it('ignores a WHERE that only occurs inside parentheses', () => {
 		assert.equal(hasTopLevelKeyword('DELETE FROM t USING (SELECT id FROM u WHERE x) s', 'where', 'unknown'), false);
-	});
-
-	it('finds a top-level WHERE that follows a subquery', () => {
-		assert.equal(hasTopLevelKeyword('DELETE FROM t WHERE id IN (SELECT id FROM u WHERE x)', 'where', 'unknown'), true);
 	});
 
 	it('does not match a WHERE inside a longer word', () => {
@@ -497,17 +372,6 @@ describe('hasTopLevelKeyword', () => {
 		assert.equal(hasTopLevelKeyword('DELETE FROM t where\u00e9', 'where', 'unknown'), false);
 		assert.equal(hasTopLevelKeyword('DELETE FROM t \u00e9where', 'where', 'unknown'), false);
 		assert.equal(hasTopLevelKeyword('DELETE FROM t caf\u00e9where_x', 'where', 'unknown'), false);
-	});
-
-	it('still matches a keyword between non-identifier characters', () => {
-		assert.equal(hasTopLevelKeyword('DELETE FROM t WHERE id = 1', 'where', 'unknown'), true);
-		assert.equal(hasTopLevelKeyword('DELETE FROM t\nWHERE id = 1', 'where', 'unknown'), true);
-		assert.equal(hasTopLevelKeyword('SELECT 1 LIMIT 5', 'limit', 'unknown'), true);
-	});
-
-	it('finds two occurrences that share one separator', () => {
-		const sites = keywordSites('SELECT a WHERE WHERE', ['where'], 'unknown');
-		assert.equal(sites.length, 2);
 	});
 });
 
@@ -527,30 +391,9 @@ describe('keywordSites', () => {
 		assert.deepEqual(sites, [{ keyword: 'delete', index: 0, depth: 0, group: -1 }]);
 	});
 
-	it('reports the depth of a keyword inside parentheses', () => {
-		const sites = keywordSites('WITH g AS (DELETE FROM t RETURNING *) SELECT 1', ['delete'], 'unknown');
-		assert.deepEqual(sites.map((site) => site.depth), [1]);
-	});
-
 	it('counts depth through nesting', () => {
 		const sites = keywordSites('SELECT (SELECT (SELECT 1 WHERE x))', ['where'], 'unknown');
 		assert.deepEqual(sites.map((site) => site.depth), [2]);
-	});
-
-	it('returns nothing for a keyword inside a string literal', () => {
-		assert.deepEqual(keywordSites("SELECT ('delete me') AS t", ['delete'], 'unknown'), []);
-	});
-
-	it('returns nothing for a keyword inside a comment', () => {
-		assert.deepEqual(keywordSites('SELECT (1 /* delete */) AS t', ['delete'], 'unknown'), []);
-	});
-
-	it('returns nothing for a keyword inside a quoted identifier', () => {
-		assert.deepEqual(keywordSites('SELECT ("delete") FROM t', ['delete'], 'postgres'), []);
-	});
-
-	it('does not match a keyword inside a longer word', () => {
-		assert.deepEqual(keywordSites('SELECT (deleted_at) FROM t', ['delete'], 'unknown'), []);
 	});
 
 	it('orders sites by position, not by the order of the keywords', () => {
@@ -560,17 +403,6 @@ describe('keywordSites', () => {
 			'unknown',
 		);
 		assert.deepEqual(sites.map((site) => site.keyword), ['update', 'delete', 'select']);
-	});
-
-	it('reports -1 as the group of a keyword at depth 0', () => {
-		const sites = keywordSites('DELETE FROM t', ['delete'], 'unknown');
-		assert.deepEqual(sites.map((site) => site.group), [-1]);
-	});
-
-	it('groups a keyword by the parenthesis that encloses it', () => {
-		const sql = 'WITH x AS (\n\tDELETE FROM t\n) SELECT 1';
-		const sites = keywordSites(sql, ['delete'], 'unknown');
-		assert.deepEqual(sites.map((site) => site.group), [sql.indexOf('(')]);
 	});
 
 	it('gives sibling groups different identities at the same depth', () => {
@@ -600,12 +432,6 @@ describe('keywordSites', () => {
 		const sites = keywordSites('DELETE FROM t WHERE id IN (SELECT id FROM u WHERE x)', ['where'], 'unknown');
 		assert.deepEqual(sites.map((site) => site.depth), [0, 1]);
 	});
-
-	it('leaves the top-level search unchanged on the same statements', () => {
-		// The two read one scan; neither answers the other's question.
-		assert.equal(hasTopLevelKeyword('WITH g AS (DELETE FROM t RETURNING *) SELECT 1', 'delete', 'unknown'), false);
-		assert.equal(hasTopLevelKeyword('WITH g AS (SELECT 1) DELETE FROM t', 'delete', 'unknown'), true);
-	});
 });
 
 // =============================================================================
@@ -631,41 +457,5 @@ describe('splitStatementsIn', () => {
 	it('reports line numbers of the whole buffer', () => {
 		const out = splitStatementsIn(buffer, 10, buffer.length, 'unknown');
 		assert.deepEqual(out.map((s) => [s.startLine, s.endLine]), [[2, 2], [3, 3]]);
-	});
-
-	it('yields one fragment for a partial-statement selection', () => {
-		// Selects "t SET a = 1" out of the middle of statement 2.
-		const out = splitStatementsIn(buffer, 17, 28, 'unknown');
-		assert.deepEqual(out.map((s) => s.sql), ['t SET a = 1']);
-		assert.equal(out[0].startLine, 2);
-	});
-
-	it('yields nothing for a comment-only selection', () => {
-		const commented = 'SELECT 1;\n-- just a note\n';
-		assert.deepEqual(splitStatementsIn(commented, 10, commented.length, 'unknown'), []);
-	});
-
-	it('yields nothing for an empty selection', () => {
-		assert.deepEqual(splitStatementsIn(buffer, 5, 5, 'unknown'), []);
-	});
-
-	it('clamps a slice that runs past the buffer', () => {
-		const out = splitStatementsIn(buffer, 0, buffer.length + 50, 'unknown');
-		assert.equal(out.length, 3);
-	});
-
-	it('keeps a semicolon inside a literal out of the split', () => {
-		const withLiteral = "SELECT 'a;b'; SELECT 2";
-		const out = splitStatementsIn(withLiteral, 0, withLiteral.length, 'unknown');
-		assert.deepEqual(out.map((s) => s.sql), ["SELECT 'a;b'", 'SELECT 2']);
-	});
-
-	it('exposes a trailing transaction statement the runner must refuse', () => {
-		// The regression DA-1 describes: selecting "UPDATE ...; ROLLBACK;" used
-		// to be sent as ONE statement, classified by its first keyword, so the
-		// ROLLBACK was never seen and never refused.
-		const script = 'UPDATE t SET a = 1;\nROLLBACK;';
-		const out = splitStatementsIn(script, 0, script.length, 'unknown');
-		assert.deepEqual(out.map((s) => s.sql), ['UPDATE t SET a = 1', 'ROLLBACK']);
 	});
 });

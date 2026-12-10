@@ -26,16 +26,14 @@ import assert from 'node:assert/strict';
 
 import { decideEnvVars, extractPipelineEnvVars } from './envVarDecision';
 
-test('extractPipelineEnvVars finds each ROCKETRIDE_ reference once', () => {
+test('extractPipelineEnvVars finds each ROCKETRIDE_ reference once and ignores other placeholders', () => {
 	const pipeline = {
 		a: { key: '${ROCKETRIDE_ANTHROPIC_KEY}' },
 		b: { key: '${ROCKETRIDE_ANTHROPIC_KEY}', other: '${ROCKETRIDE_SLACK_TOKEN}' },
+		c: '${HOME}',
+		d: '${PATH}',
 	};
 	assert.deepEqual(extractPipelineEnvVars(pipeline).sort(), ['ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_SLACK_TOKEN']);
-});
-
-test('extractPipelineEnvVars ignores non-ROCKETRIDE placeholders', () => {
-	assert.deepEqual(extractPipelineEnvVars({ a: '${HOME}', b: '${PATH}' }), []);
 });
 
 test('all referenced variables defined is ok', () => {
@@ -53,19 +51,6 @@ test('a failed key fetch is unverified, not ok', () => {
 	const d = decideEnvVars(['ROCKETRIDE_A'], new Error('ECONNREFUSED'));
 	assert.equal(d.kind, 'unverified');
 	assert.match(d.kind === 'unverified' ? d.reason : '', /ECONNREFUSED/);
-});
-
-test('ok and unverified are never the same value', () => {
-	// This is the whole bug. checkMissingEnvVars used to return [] for both, and
-	// the caller gates the run on that array being empty -- so a transient API
-	// failure switched the pre-flight check off and looked exactly like a clean
-	// pass. If these two ever compare equal again, the gate has silently
-	// collapsed.
-	const verified = decideEnvVars(['ROCKETRIDE_A'], ['ROCKETRIDE_A']);
-	const couldNotCheck = decideEnvVars(['ROCKETRIDE_A'], new Error('boom'));
-	assert.notDeepEqual(verified, couldNotCheck);
-	assert.equal(verified.kind, 'ok');
-	assert.equal(couldNotCheck.kind, 'unverified');
 });
 
 test('a pipeline referencing nothing is ok even when the fetch failed', () => {

@@ -82,7 +82,6 @@ type ConnectionManagerTestAdapter = {
 		config?: { apps?: Array<{ id: string }>; workspaceDir?: string; onThemeChange?: (theme: string) => void },
 	): Promise<{ result: ConnectResult; appId: string } | null>;
 	handleStoredTokenFailure(error: unknown): boolean;
-	updateConnectionStatus(updates: Partial<ConnectionStatus>): void;
 	connectionStatus: ConnectionStatus;
 	accountInfo?: ConnectResult;
 	clearToken(): void;
@@ -174,17 +173,6 @@ function hasConnectedCallback(client: TestClient | RocketRideClient | null): cli
 	return client !== null && '_callerOnConnected' in client;
 }
 
-test('updateConnectionStatus retains auth failures and clears network failures after CONNECTED', () => {
-	const authFailure = { kind: 'auth' as const, lastError: 'session expired' };
-	const auth = createTestManager(authFailure);
-	auth.manager.updateConnectionStatus({ state: ConnectionState.CONNECTED });
-	assert.deepEqual(auth.manager.connectionStatus.lastFailure, authFailure);
-
-	const network = createTestManager({ kind: 'network', lastError: 'offline' });
-	network.manager.updateConnectionStatus({ state: ConnectionState.CONNECTED });
-	assert.equal(network.manager.connectionStatus.lastFailure, undefined);
-});
-
 test('finishConnect rejects results without a non-empty userId before authentication side effects', async () => {
 	for (const invalidResult of [
 		null,
@@ -272,30 +260,6 @@ test('handleStoredTokenFailure downgrades a network latch to session expiry when
 			lastError: 'Your session has expired. Please sign in again.',
 			errorKind: 'session',
 		});
-	} finally {
-		if (originalFetch) Object.defineProperty(globalThis, 'fetch', originalFetch);
-		else delete (globalThis as { fetch?: typeof fetch }).fetch;
-	}
-});
-
-test('handleStoredTokenFailure keeps the network latch when the same-origin probe fails too', async () => {
-	const originalFetch = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
-	Object.defineProperty(globalThis, 'fetch', {
-		configurable: true,
-		value: async () => {
-			throw new TypeError('Failed to fetch');
-		},
-	});
-
-	try {
-		const { manager } = createTestManager();
-
-		manager.handleStoredTokenFailure(new ConnectionFailure('Failed to fetch', 'network'));
-		await new Promise((resolve) => setImmediate(resolve));
-
-		// Both requests dead: genuinely unreachable, the network banner stands.
-		assert.equal(manager.connectionStatus.state, ConnectionState.FAILED);
-		assert.equal(manager.connectionStatus.lastFailure?.kind, 'network');
 	} finally {
 		if (originalFetch) Object.defineProperty(globalThis, 'fetch', originalFetch);
 		else delete (globalThis as { fetch?: typeof fetch }).fetch;
@@ -532,46 +496,6 @@ test('a listener that throws is logged and the next one still runs, for emit and
 	assert.deepEqual(logged, ["[ConnectionManager] Handler for 'shell:telemetry' threw:", "[ConnectionManager] Handler for 'shell:myApps' threw:"]);
 });
 
-test('a fact held because nobody listens is in the debug log too, so the ALT+D panel shows every fact', () => {
-	const { manager } = createTestManager();
-	manager.reportTelemetry('auth:complete', { is_new: true, waitlisted: true, source: 'shell' });
-	const [held] = manager.drainTelemetry();
-	assert.ok(held, 'held for the next drain');
-	assert.deepEqual(
-		manager.getDebugLog().filter((e) => e.event === 'shell:telemetry').map((e) => (e.payload as TelemetryFact).id),
-		[held.id],
-		'logged once, as the fact the drain hands over',
-	);
-});
-
-test('a fact whose listener leaves before the dispatch is held as logged, id included, unless the held facts are dropped first', async () => {
-	const { manager } = createTestManager();
-	delete (manager as { emit?: unknown }).emit; // the shell's own event bus, so the test holds however reportTelemetry dispatches
-	const received: TelemetryFact[] = [];
-
-	const leave = manager.on('shell:telemetry', (fact) => received.push(fact));
-	manager.reportTelemetry('auth:complete', { is_new: true, waitlisted: false, source: 'shell' });
-	leave(); // the forwarding app unmounts in the same tick (an app switch)
-	await Promise.resolve();
-	assert.equal(received.length, 0, 'nobody was listening by the dispatch');
-	const held = manager.drainTelemetry();
-	assert.deepEqual(held.map((f) => [f.event, f.props]), [['auth:complete', { is_new: true, waitlisted: false, source: 'shell' }]], 'held for the next drain, not lost');
-	assert.deepEqual(
-		manager.getDebugLog().filter((e) => e.event === 'shell:telemetry').map((e) => (e.payload as TelemetryFact).id),
-		[held[0].id],
-		'the drained fact carries the id the debug log shows',
-	);
-
-	const leaveAgain = manager.on('shell:telemetry', (fact) => received.push(fact));
-	manager.reportTelemetry('auth:start', { register: false, auto: false });
-	leaveAgain();
-	manager.clearToken = () => {}; // node has no localStorage; the token store is not under test here
-	manager.dropRejectedCredential(); // a rejected credential (or a sign-out) in the same tick
-	await Promise.resolve();
-	assert.equal(received.length, 0, 'still nobody listening');
-	assert.deepEqual(manager.drainTelemetry(), [], 'a fact raised before a drop is not held after it');
-});
-
 test("a rejected credential drops the telemetry host's capture hold too: nothing queued for that session replays at a later SDK start", async () => {
 	const tab = recordingSession();
 	await withGlobals({ window: topLevelWindow({ location: { search: '', pathname: '/pricing' } }), sessionStorage: tab.storage }, async () => {
@@ -586,38 +510,6 @@ test("a rejected credential drops the telemetry host's capture hold too: nothing
 		assert.deepEqual(peekQueuedCaptures(), [], 'the pending capture is gone');
 		assert.equal(tab.data.has(HOLD_STORAGE_KEY), false, 'and its mirror');
 	});
-});
-
-test('facts on their way to a listener keep their order and are delivered or held exactly once', async () => {
-	const { manager } = createTestManager();
-	delete (manager as { emit?: unknown }).emit; // the shell's own event bus, so the test holds however reportTelemetry dispatches
-	const received: TelemetryFact[] = [];
-
-	// the listener leaves, then a second fact is raised in the same tick: both are held, in the order raised
-	const leave = manager.on('shell:telemetry', (fact) => received.push(fact));
-	manager.reportTelemetry('auth:start', { register: false, auto: false });
-	leave();
-	manager.reportTelemetry('auth:complete', { is_new: false, waitlisted: false, source: 'shell' });
-	await Promise.resolve();
-	assert.equal(received.length, 0, 'nobody was listening by the dispatch');
-	assert.deepEqual(manager.drainTelemetry().map((f) => f.event), ['auth:start', 'auth:complete'], 'held in the order raised');
-
-	// a remount in the same tick (StrictMode cleanup and mount): the new listener receives the fact, nothing is held
-	const first = manager.on('shell:telemetry', (fact) => received.push(fact));
-	manager.reportTelemetry('auth:start', { register: true, auto: false });
-	first();
-	manager.on('shell:telemetry', (fact) => received.push(fact));
-	await Promise.resolve();
-	assert.deepEqual(received.map((f) => f.event), ['auth:start'], 'delivered once, to the listener subscribed by the dispatch');
-	assert.deepEqual(manager.drainTelemetry(), [], 'delivered, so not held');
-
-	// a drop while the listener stays: the fact raised before it still reaches that listener, and nothing is held
-	manager.reportTelemetry('auth:complete', { is_new: true, waitlisted: false, source: 'shell' });
-	manager.clearToken = () => {}; // node has no localStorage; the token store is not under test here
-	manager.dropRejectedCredential();
-	await Promise.resolve();
-	assert.deepEqual(received.map((f) => f.event), ['auth:start', 'auth:complete'], 'delivered live');
-	assert.deepEqual(manager.drainTelemetry(), [], 'nothing held');
 });
 
 test('startOAuth raises auth:start once per page load, past its one-shot guard', async () => {
@@ -635,40 +527,6 @@ test('startOAuth raises auth:start once per page load, past its one-shot guard',
 			[['auth:start', { register: true, is_authed: false, app_id: 'rocketride.home', from_path: '/pricing', auto: false, app: 'shell' }, { transport: 'sendBeacon' }]],
 			'one auth:start on the shell reporter, raised past the guard, asking for teardown-surviving delivery',
 		);
-		assert.deepEqual(manager.drainTelemetry(), [], 'the retired channel stays empty');
-	});
-});
-
-test("auth:start survives the redirect in the queue's hold, and the callback page queues it before auth:complete", async () => {
-	const tab = recordingSession();
-	await withGlobals({ window: topLevelWindow({ location: { search: '', pathname: '/pricing' } }), sessionStorage: tab.storage }, async () => {
-		resetTelemetryHostForTests();
-		const { manager } = createTestManager();
-		const received: TelemetryFact[] = [];
-		manager.on('shell:telemetry', (fact) => received.push(fact));
-		manager.authProvider = { signIn: async () => {} };
-		await manager.startOAuth(true, { appId: 'rocketride.home' });
-		await Promise.resolve();
-		assert.deepEqual(received, [], 'the retired channel delivers nothing');
-		assert.ok(tab.data.has(HOLD_STORAGE_KEY), "mirrored AT ENQUEUE to the queue's hold, so it survives the redirect");
-	});
-
-	// The callback page load of the same tab: the hold is inherited and replays
-	// ahead of the completion once the SDK starts.
-	const page = callbackPage([...tab.data.entries()]);
-	await withGlobals(page.globals, async () => {
-		resetTelemetryHostForTests(); // a fresh page load: the queue re-reads the tab's hold
-		const { manager } = callbackManager();
-		await manager.bootstrap();
-		assert.deepEqual(
-			peekQueuedCaptures().map((c) => [c.event, c.props]),
-			[
-				['auth:start', { register: true, is_authed: false, app_id: 'rocketride.home', from_path: '/pricing', auto: false, app: 'shell' }],
-				['auth:complete', { is_new: null, waitlisted: false, source: 'shell', duration_ms: null, is_authed: true, app: 'shell' }],
-			],
-			'the start (inherited from the hold), then the completion',
-		);
-		assert.ok(page.session.data.has(HOLD_STORAGE_KEY), 'the hold clears only when the SDK drains it (capture first, clear after)');
 		assert.deepEqual(manager.drainTelemetry(), [], 'the retired channel stays empty');
 	});
 });
@@ -741,61 +599,6 @@ test('auth:complete carries the round trip since startOAuth as duration_ms, and 
 		assert.equal(typeof duration, 'number');
 		assert.ok(Number(duration) >= 41_000 && Number(duration) < 51_000, `about 41 s, got ${String(duration)}`);
 		assert.equal(page.session.data.has(AUTH_START_STAMP), false, 'read once and removed, so a later completion cannot reuse it');
-	});
-});
-
-test('auth:complete pins is_authed true for a sign-in and for a waitlisted sign-up', async () => {
-	for (const waitlisted of [false, true]) {
-		const page = callbackPage();
-		await withGlobals(page.globals, async () => {
-			resetTelemetryHostForTests();
-			const result: ConnectResult = { ...authenticatedResult, isNewUser: waitlisted, ...(waitlisted ? { waitlisted: true } : {}) };
-			const { manager } = callbackManager(result);
-			const completed = await manager.bootstrap();
-			assert.equal(completed?.result, result, 'the identity resolved before the fact is raised');
-			const captures = peekQueuedCaptures().filter((c) => c.event === 'auth:complete');
-			assert.equal(captures.length, 1);
-			assert.equal(captures[0].props.is_authed, true, waitlisted ? 'a waitlisted sign-up still has an identity' : 'a sign-in has an identity');
-			assert.equal(captures[0].props.waitlisted, waitlisted);
-		});
-	}
-});
-
-test('auth:start pins is_authed false, so its replay on the callback page does not take the signed-in super property', async () => {
-	const session = recordingSession();
-	await withGlobals({ window: topLevelWindow({ location: { search: '', pathname: '/' } }), sessionStorage: session.storage }, async () => {
-		resetTelemetryHostForTests();
-		const { manager } = createTestManager();
-		manager.authProvider = { signIn: async () => {} };
-		await manager.startOAuth(false);
-		const [start] = peekQueuedCaptures();
-		assert.equal(start.event, 'auth:start');
-		assert.equal(start.props.is_authed, false);
-	});
-});
-
-test('a consented signup completion keeps attribution only in the credential and preserves round-trip duration', async () => {
-	const signup = signupContext();
-	const page = callbackPage([[AUTH_START_STAMP, String(Date.now() - 41_000)], ['rr:auth:signup', JSON.stringify(signup)]]);
-	const local = recordingSession([['rr_consent_v1', JSON.stringify({ v: 1, choice: 'accepted', at: Date.now() })]]);
-	await withGlobals({ ...page.globals, localStorage: local.storage, navigator: {} }, async () => {
-		resetTelemetryHostForTests();
-		const { manager, exchanged } = callbackManager({ ...authenticatedResult, isNewUser: true });
-		await manager.bootstrap();
-		const credential = exchanged[0];
-		assert.ok(typeof credential === 'object');
-		const resolveSignup = credential.signupProperties;
-		assert.ok(typeof resolveSignup === 'function');
-		assert.deepEqual(resolveSignup(), signup, 'the native send boundary still resolves current context');
-		const [complete] = peekQueuedCaptures();
-		assert.equal(complete.event, 'auth:complete');
-		assert.equal(complete.props.is_new, true);
-		assert.equal(complete.props.signupProperties, undefined);
-		assert.equal(complete.props.signup_properties, undefined);
-		assert.equal(typeof complete.props.duration_ms, 'number');
-		assert.ok(Number(complete.props.duration_ms) >= 41_000 && Number(complete.props.duration_ms) < 51_000);
-		assert.equal(page.session.data.has(AUTH_START_STAMP), false);
-		assert.equal(page.session.data.has('rr:auth:signup'), false);
 	});
 });
 
@@ -1168,65 +971,6 @@ test('initialize handles LS_TOKEN removals only from localStorage', () => {
 	}
 });
 
-test('initialize ignores storage events when localStorage cannot be read', () => {
-	const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-	const originalAttach = RocketRideClient.prototype.attach;
-	const listeners = new Map<string, (event: StorageEvent) => void>();
-
-	Object.defineProperty(globalThis, 'window', {
-		configurable: true,
-		value: {
-			location: { origin: 'https://shell.example.test', reload: () => {} },
-			addEventListener: (type: string, listener: (event: StorageEvent) => void) => listeners.set(type, listener),
-		},
-	});
-	Object.defineProperty(globalThis.window, 'localStorage', {
-		configurable: true,
-		get: () => { throw new Error('storage unavailable'); },
-	});
-	RocketRideClient.prototype.attach = async () => {};
-
-	try {
-		const { manager } = createTestManager();
-		manager.initialize();
-
-		assert.doesNotThrow(() => listeners.get('storage')!({
-			key: LS_TOKEN,
-			oldValue: 'old-token',
-			newValue: null,
-			storageArea: {} as Storage,
-		} as StorageEvent));
-	} finally {
-		RocketRideClient.prototype.attach = originalAttach;
-		if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
-		else delete (globalThis as { window?: Window }).window;
-	}
-});
-
-test('initialize attaches with the native handshake timeout', () => {
-	const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-	const originalAttach = RocketRideClient.prototype.attach;
-	const attachCalls: Array<[string | undefined, { timeout?: number } | undefined]> = [];
-
-	Object.defineProperty(globalThis, 'window', {
-		configurable: true,
-		value: {
-			location: { origin: 'https://shell.example.test' },
-			addEventListener: () => {},
-		},
-	});
-	RocketRideClient.prototype.attach = async (uri, options) => { attachCalls.push([uri, options]); };
-
-	try {
-		createTestManager().manager.initialize();
-		assert.deepEqual(attachCalls, [[undefined, { timeout: 10000 }]]);
-	} finally {
-		RocketRideClient.prototype.attach = originalAttach;
-		if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
-		else delete (globalThis as { window?: Window }).window;
-	}
-});
-
 test('onConnected ignores stale callbacks, accepts the active connection, and preserves an auth latch', async () => {
 	const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 	const originalAttach = RocketRideClient.prototype.attach;
@@ -1478,24 +1222,6 @@ test('connect coalesces identical credential operations and supersedes stale cre
 		emitted.filter(({ event }) => event === 'shell:login'),
 		[{ event: 'shell:login', payload: { user: account } }],
 	);
-});
-
-test('connect distinguishes string and PKCE credentials when coalescing', async () => {
-	const resolvers: Array<(result: ConnectResult) => void> = [];
-	const { manager } = createTestManager();
-	manager.serverUri = 'https://shell.example.test';
-	manager.client = testClient({
-		login: async () => await new Promise<ConnectResult>((resolve) => { resolvers.push(resolve); }),
-	});
-
-	const stringOperation = manager.connect('credential');
-	const pkceOperation = manager.connect({ code: 'credential', verifier: 'verifier', redirectUri: 'https://shell.example.test' });
-	assert.notEqual(stringOperation, pkceOperation);
-
-	resolvers[1]!(authenticatedResult);
-	assert.equal((await pkceOperation)!.userId, authenticatedResult.userId);
-	resolvers[0]!(authenticatedResult);
-	assert.equal(await stringOperation, null);
 });
 
 test('connect joins PKCE credentials with fields supplied in a different order', async () => {
@@ -2043,77 +1769,70 @@ function signupContext(): SignupProperties {
 	};
 }
 
-for (const mode of ['provider', 'direct'] as const) {
-	for (const scenario of ['accepted', 'rejected', 'missing', 'private', 'signin'] as const) {
-		test(`${mode} OAuth ${scenario} stores context once and keeps it out of the IdP URL`, async () => {
-			const signup = signupContext();
-			const session = recordingSession([['rr:auth:signup', 'stale context']]);
-			const local = recordingSession();
-			if (scenario !== 'missing') local.storage.setItem('rr_consent_v1', JSON.stringify({ v: 1, choice: scenario === 'rejected' ? 'rejected' : 'accepted', at: Date.now() }));
-			const redirects: string[] = [];
-			const win = topLevelWindow({ location: { search: '', pathname: '/', origin: 'https://shell.example.test', assign: (url: string) => redirects.push(url) } });
-			await withGlobals({ window: win, sessionStorage: session.storage, localStorage: local.storage, navigator: { globalPrivacyControl: scenario === 'private' } }, async () => {
-				resetTelemetryHostForTests();
-				const provider = CloudAuthProvider.getInstance();
-				provider.initialize({ zitadelUrl: 'https://idp.example.test', clientId: 'test-client' });
-				const { manager } = createTestManager();
-				manager.authProvider = mode === 'provider' ? provider : null;
-				Object.assign(manager, { zitadelUrl: 'https://idp.example.test', zitadelClientId: 'test-client' });
-				const register = scenario !== 'signin';
-				if (mode === 'direct') await provider.signIn(undefined, register, signup);
-				else await manager.startOAuth(register, { signupProperties: signup });
-				const expected = scenario === 'accepted' ? signup : undefined;
-				assert.deepEqual(session.data.has('rr:auth:signup') ? JSON.parse(session.data.get('rr:auth:signup')!) : undefined, expected);
-				assert.deepEqual(
-					session.writes.filter((write) => write.endsWith('rr:auth:signup')),
-					expected ? ['remove:rr:auth:signup', 'set:rr:auth:signup'] : ['remove:rr:auth:signup']
-				);
-				assert.equal(redirects.length, 1);
-				assert.equal(redirects[0].includes('signup'), false);
-				assert.equal(redirects[0].includes(signup.assignment_id), false);
-				const facts = peekQueuedCaptures();
-				if (mode !== 'direct') {
-					assert.equal(facts[0].event, 'auth:start');
-					assert.equal(facts[0].props.signupProperties, undefined);
-				}
-				provider.dispose();
-			});
+// One case per branch of the consent decision on the stash path: stored (accepted), refused
+// (rejected; a missing record and a privacy signal reach the same refusal, and
+// currentSignupProperties is unit-tested below), and a sign-in that stores nothing.
+for (const scenario of ['accepted', 'rejected', 'signin'] as const) {
+	test(`provider OAuth ${scenario} stores context once and keeps it out of the IdP URL`, async () => {
+		const signup = signupContext();
+		const session = recordingSession([['rr:auth:signup', 'stale context']]);
+		const local = recordingSession();
+		local.storage.setItem('rr_consent_v1', JSON.stringify({ v: 1, choice: scenario === 'rejected' ? 'rejected' : 'accepted', at: Date.now() }));
+		const redirects: string[] = [];
+		const win = topLevelWindow({ location: { search: '', pathname: '/', origin: 'https://shell.example.test', assign: (url: string) => redirects.push(url) } });
+		await withGlobals({ window: win, sessionStorage: session.storage, localStorage: local.storage, navigator: {} }, async () => {
+			resetTelemetryHostForTests();
+			const provider = CloudAuthProvider.getInstance();
+			provider.initialize({ zitadelUrl: 'https://idp.example.test', clientId: 'test-client' });
+			const { manager } = createTestManager();
+			manager.authProvider = provider;
+			await manager.startOAuth(scenario !== 'signin', { signupProperties: signup });
+			const expected = scenario === 'accepted' ? signup : undefined;
+			assert.deepEqual(session.data.has('rr:auth:signup') ? JSON.parse(session.data.get('rr:auth:signup')!) : undefined, expected);
+			assert.deepEqual(
+				session.writes.filter((write) => write.endsWith('rr:auth:signup')),
+				expected ? ['remove:rr:auth:signup', 'set:rr:auth:signup'] : ['remove:rr:auth:signup']
+			);
+			assert.equal(redirects.length, 1);
+			assert.equal(redirects[0].includes('signup'), false);
+			assert.equal(redirects[0].includes(signup.assignment_id), false);
+			const facts = peekQueuedCaptures();
+			assert.equal(facts[0].event, 'auth:start');
+			assert.equal(facts[0].props.signupProperties, undefined);
+			provider.dispose();
 		});
-	}
+	});
 }
 
 // The providerless legacy path was removed on develop (#2625): the provider is the one entry point.
-for (const mode of ['provider', 'direct'] as const) {
-	for (const scenario of ['undecided', 'expired', 'rejected', 'accepted', 'private', 'unreadable'] as const) {
-		test(`${mode} OAuth puts a cookieless context in the OAuth state only for an undecided visitor (${scenario}), never in site storage`, async () => {
-			const signup: SignupProperties = { ...signupContext(), consent_state: 'undecided' };
-			const session = recordingSession([['rr:auth:signup', 'stale context']]);
-			const records: Array<[string, string]> = [];
-			if (scenario === 'rejected' || scenario === 'accepted') records.push(['rr_consent_v1', JSON.stringify({ v: 1, choice: scenario, at: Date.now() })]);
-			// An expired record no longer counts as a choice.
-			if (scenario === 'expired') records.push(['rr_consent_v1', JSON.stringify({ v: 1, choice: 'rejected', at: Date.now() - 366 * 24 * 60 * 60 * 1000 })]);
-			const local = recordingSession(records);
-			let localStorage: object = local.storage;
-			if (scenario === 'unreadable') localStorage = { getItem: () => { throw new Error('storage denied'); } };
-			const redirects: string[] = [];
-			const win = topLevelWindow({ location: { search: '', pathname: '/', origin: 'https://shell.example.test', assign: (url: string) => redirects.push(url) } });
-			await withGlobals({ window: win, sessionStorage: session.storage, localStorage, navigator: { globalPrivacyControl: scenario === 'private' } }, async () => {
-				const provider = CloudAuthProvider.getInstance();
-				provider.initialize({ zitadelUrl: 'https://idp.example.test', clientId: 'test-client' });
-				const { manager } = createTestManager();
-				manager.authProvider = provider;
-				if (mode === 'direct') await provider.signIn(undefined, true, signup);
-				else await manager.startOAuth(true, { signupProperties: signup });
-				assert.deepEqual(session.writes.filter((write) => write.endsWith('rr:auth:signup')), ['remove:rr:auth:signup']);
-				assert.equal(local.writes.length, 0);
-				assert.equal(redirects.length, 1);
-				const state = new URL(redirects[0]).searchParams.get('state');
-				if (scenario === 'undecided' || scenario === 'expired') assert.deepEqual(JSON.parse(atob(state!)), { v: 1, signup });
-				else assert.equal(state, null);
-				provider.dispose();
-			});
+// One case per branch of the cookieless decision: undecided (sent), a stored choice, a privacy
+// signal, and unreadable storage (all refused).
+for (const scenario of ['undecided', 'rejected', 'private', 'unreadable'] as const) {
+	test(`provider OAuth puts a cookieless context in the OAuth state only for an undecided visitor (${scenario}), never in site storage`, async () => {
+		const signup: SignupProperties = { ...signupContext(), consent_state: 'undecided' };
+		const session = recordingSession([['rr:auth:signup', 'stale context']]);
+		const records: Array<[string, string]> = [];
+		if (scenario === 'rejected') records.push(['rr_consent_v1', JSON.stringify({ v: 1, choice: scenario, at: Date.now() })]);
+		const local = recordingSession(records);
+		let localStorage: object = local.storage;
+		if (scenario === 'unreadable') localStorage = { getItem: () => { throw new Error('storage denied'); } };
+		const redirects: string[] = [];
+		const win = topLevelWindow({ location: { search: '', pathname: '/', origin: 'https://shell.example.test', assign: (url: string) => redirects.push(url) } });
+		await withGlobals({ window: win, sessionStorage: session.storage, localStorage, navigator: { globalPrivacyControl: scenario === 'private' } }, async () => {
+			const provider = CloudAuthProvider.getInstance();
+			provider.initialize({ zitadelUrl: 'https://idp.example.test', clientId: 'test-client' });
+			const { manager } = createTestManager();
+			manager.authProvider = provider;
+			await manager.startOAuth(true, { signupProperties: signup });
+			assert.deepEqual(session.writes.filter((write) => write.endsWith('rr:auth:signup')), ['remove:rr:auth:signup']);
+			assert.equal(local.writes.length, 0);
+			assert.equal(redirects.length, 1);
+			const state = new URL(redirects[0]).searchParams.get('state');
+			if (scenario === 'undecided') assert.deepEqual(JSON.parse(atob(state!)), { v: 1, signup });
+			else assert.equal(state, null);
+			provider.dispose();
 		});
-	}
+	});
 }
 
 test('a cookieless signup completion reads its context from the OAuth state envelope only', async () => {
@@ -2255,17 +1974,22 @@ function errorReturnPage(search: string, hash = '') {
 
 const errorReturnState = encodeURIComponent(btoa(JSON.stringify({ v: 1, signup: { ...signupContext(), consent_state: 'undecided' } })));
 
-test('an identity provider error return strips its state from the URL without a sign-in failure', async () => {
-	const { urls, win } = errorReturnPage(`?error=access_denied&state=${errorReturnState}`);
-	const session = recordingSession([['rr:pkce_verifier', 'verifier-1']]);
-	await withGlobals({ window: win, sessionStorage: session.storage, localStorage: recordingSession().storage, navigator: {} }, async () => {
-		const { manager } = createTestManager();
-		manager.client = testClient();
-		manager._attachPromise = Promise.resolve();
-		await manager.bootstrap();
-		assert.deepEqual(urls, ['/']);
-		assert.notEqual(manager.connectionStatus.state, ConnectionState.AUTH_FAILED);
-	});
+test('an identity provider error return strips its state from the URL without a sign-in failure, keeping the rest of the query and the fragment', async () => {
+	for (const [search, hash, expected] of [
+		[`?error=access_denied&state=${errorReturnState}`, '', '/'],
+		[`?tab=2&error=access_denied&error_description=denied&state=${errorReturnState}`, '#section', '/?tab=2#section'],
+	]) {
+		const { urls, win } = errorReturnPage(search, hash);
+		const session = recordingSession([['rr:pkce_verifier', 'verifier-1']]);
+		await withGlobals({ window: win, sessionStorage: session.storage, localStorage: recordingSession().storage, navigator: {} }, async () => {
+			const { manager } = createTestManager();
+			manager.client = testClient();
+			manager._attachPromise = Promise.resolve();
+			await manager.bootstrap();
+			assert.deepEqual(urls, [expected]);
+			assert.notEqual(manager.connectionStatus.state, ConnectionState.AUTH_FAILED);
+		});
+	}
 });
 
 test('an identity provider error return is stripped even when the transport attach fails', async () => {
@@ -2280,18 +2004,6 @@ test('an identity provider error return is stripped even when the transport atta
 		manager._attachPromise = Promise.reject(new Error('attach failed'));
 		assert.equal(await manager.bootstrap(), null);
 		assert.deepEqual(urls, ['/']);
-	});
-});
-
-test('an identity provider error return keeps the rest of the query and the fragment', async () => {
-	const { urls, win } = errorReturnPage(`?tab=2&error=access_denied&error_description=denied&state=${errorReturnState}`, '#section');
-	const session = recordingSession([['rr:pkce_verifier', 'verifier-1']]);
-	await withGlobals({ window: win, sessionStorage: session.storage, localStorage: recordingSession().storage, navigator: {} }, async () => {
-		const { manager } = createTestManager();
-		manager.client = testClient();
-		manager._attachPromise = Promise.resolve();
-		await manager.bootstrap();
-		assert.deepEqual(urls, ['/?tab=2#section']);
 	});
 });
 

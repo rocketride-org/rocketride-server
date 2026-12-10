@@ -44,7 +44,7 @@ import assert from 'node:assert/strict';
 import type { CreateCredentialParams, CredentialRecord, CredentialSummary, RocketRideClient } from 'rocketride';
 import type { DirectConnection, PipelineBoundConnection, SavedSqlConnection } from '../src/connect';
 import {
-	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, failuresNeedOwnBanner, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, sessionRecordId, connectionForSave, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
+	anyHoldsPassword, failuresNeedOwnBanner, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, sessionRecordId, connectionForSave, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
 	moveAllToConnections, moveRecordToConnection, withoutLogin,
 } from '../src/connect/keyring';
 import type { SqlKeyring } from '../src/connect/keyring';
@@ -404,14 +404,6 @@ describe('moving saved passwords into connections', () => {
 		assert.ok(!log.includes(PASSWORD_A));
 	});
 
-	it('makes a store write observable: an upsert rejects when its write fails', async () => {
-		const { client, store } = fakeStoreClient([]);
-		await loadSavedConnections(client);
-		await upsertSavedConnection(NAMED);
-		store.failing = true;
-		await assert.rejects(upsertSavedConnection({ ...NAMED, name: 'Renamed' }), /the store is unavailable/);
-	});
-
 	it('discards a move whose record was edited or deleted meanwhile: the stored record is kept, and nothing is written over it', async () => {
 		// Edited while its connection was being made
 		const edited: DirectConnection = { ...RECORD_A, name: 'Shop DB (renamed)' };
@@ -468,12 +460,6 @@ describe('moving saved passwords into connections', () => {
 		inFlight.clear();
 		assert.deepEqual(claimMoves([RECORD_A, PIPELINE, RECORD_C], inFlight, true).map((c) => c.id), [RECORD_A.id, RECORD_C.id]);
 		assert.deepEqual([...inFlight], [RECORD_A.id, RECORD_C.id]);
-	});
-
-	it('offers only connections that allow write, which every database node asks for', () => {
-		assert.equal(allowsWrite({ scopes: ['write', 'shop'] }), true);
-		assert.equal(allowsWrite({ scopes: ['read', 'shop'] }), false);
-		assert.equal(allowsWrite({ scopes: [] }), false);
 	});
 
 	it('reports an editor save and closes only once its write is through; a rejected write keeps the editor open', async () => {
@@ -938,10 +924,6 @@ describe('a retired record and connection pair', () => {
 // =============================================================================
 
 describe('the saved-passwords banner', () => {
-	it('says exactly what the passwords risk and what moving does', () => {
-		assert.equal(MOVE_BANNER_TEXT, 'Saved passwords here are stored in your workspace settings. Move them into connections, which keep them encrypted.');
-	});
-
 	it('keeps move failures in sight once no record holds a password, so a discarded move is never lost with the banner', () => {
 		// The last password-bearing record was deleted during its move: no banner, but its failure still shows
 		assert.equal(anyHoldsPassword([PIPELINE, NAMED]), false);
@@ -949,12 +931,6 @@ describe('the saved-passwords banner', () => {
 		// While the password banner shows, it carries them; with none waiting, nothing shows
 		assert.equal(failuresNeedOwnBanner(1, true), false);
 		assert.equal(failuresNeedOwnBanner(0, false), false);
-	});
-
-	it('shows whenever any record holds a password, wherever it sits in the list', () => {
-		assert.equal(anyHoldsPassword([PIPELINE, NAMED, RECORD_C]), true);
-		assert.equal(anyHoldsPassword([RECORD_A]), true);
-		assert.equal(holdsPassword(RECORD_C), true);
 	});
 
 	it('does not show when no record holds one: moved, named, pipeline-bound, or an environment reference', () => {

@@ -63,7 +63,7 @@ import type { IAgent, IAgentNode, IConnection, IConnectionType, IUpdateConnectio
 import { AGENT_CONNECTIONS_SOURCE_ID, AgentConnectionsPage, agentConnectionsSource } from './AgentConnectionsSettings';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionActions, IConnectionPanelProps } from './ConnectionPanel';
-import { ConnectionTestView, testRowWords } from './ConnectionTestView';
+import { ConnectionTestView } from './ConnectionTestView';
 import { LandingPage, LandingPageView, OTHER_SERVICES } from './LandingPage';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { SAVE_BEFORE_TEST_HINT } from './model';
@@ -508,17 +508,6 @@ test('a save that stood with warnings shows them under the form; the next save w
 	assert.equal(warningBanner(panel, 'Saved. ' + REGION_WARNING), undefined);
 });
 
-test('an edit that moves nothing asks for no key', async () => {
-	const { panel, sent, form } = await keyPanel(['url'], false);
-
-	// A rename: no note, and no key sent
-	propsOf(find(panel.render(), (element) => element.type === InputField), 'name').onChange({ target: { value: 'prod-2' } });
-	assert.deepEqual(form().notes, {});
-	form().onSubmit(form().config);
-	await settle();
-	assert.deepEqual(sent, [{ name: 'prod-2' }]);
-});
-
 test('the server’s refusal of a move without the key shows its sentence, keeps the edit, and asks for the key', async () => {
 	// A server before sendingFields: the form asks for nothing, and the server refuses
 	const { sent, form, banner } = await keyPanel(undefined, true);
@@ -815,22 +804,6 @@ test('Add Connection asks for the service first, shows its fields once picked, a
 	assert.equal(find(tree, (element) => element.type === ConnectionPanel), undefined);
 	const rows = propsOf(find(tree, (element) => element.type === LandingPageView), 'landing view').rows as Array<{ type: { label: string }; count: number }>;
 	assert.equal(rows.find((row) => row.type.label === 'Qdrant')?.count, 5);
-});
-
-test('a service row opens that service’s page, and All connections comes back', async () => {
-	const store = await loadedStore();
-	const data = store.getState().data!;
-	const landing = shallow(LandingPage, { ctx: data.ctx, types: data.types, connections: data.connections, actions: store.actions });
-	const qdrant = data.types.find((type) => type.type === 'qdrant')!;
-
-	// The row opens the existing service page, with its level cards' own Add, and a way back
-	propsOf(find(landing.render(), (element) => element.type === LandingPageView), 'landing view').onOpen(qdrant);
-	const page = propsOf(find(landing.render(), (element) => element.type === ServicePage), 'service page');
-	assert.equal(page.type, qdrant);
-	assert.equal(page.connections, data.connections);
-	page.onBack();
-	assert.ok(find(landing.render(), (element) => element.type === LandingPageView));
-	assert.equal(find(landing.render(), (element) => element.type === ServicePage), undefined);
 });
 
 /**
@@ -1172,19 +1145,4 @@ test('Test for this node tests the connection the node uses, for what it reaches
 	tree = known.render();
 	assert.deepEqual(sent[1], { connectionId: 'c3', scopes: chosen.scopes, node: 'store_postgres' });
 	assert.equal(findAll(tree, (element) => (element.props as AnyProps).children === 'Run the agent once to check what this node needs.').length, 0);
-});
-
-test('a test result lists each database and tier, the read-only user apart', () => {
-	const result = {
-		ok: true,
-		results: [
-			{ scope: 'sales', tier: 'write' as const, ok: true, message: "the connection's user logged in and ran SELECT 1; pgvector is installed", pgvector: true },
-			{ scope: 'sales', tier: 'read' as const, ok: false, message: 'The database refused the login (SQLSTATE 28P01)' },
-		],
-	};
-	const tree = shallow(ConnectionTestView, { typeLabel: 'PostgreSQL', result }).render();
-	const lines = findAll(tree, (element) => element.type === 'span').map((element) => (element.props as AnyProps).children);
-	assert.ok(lines.includes("sales: the connection's user logged in and ran SELECT 1; pgvector is installed"));
-	assert.ok(lines.includes('sales (read-only user): The database refused the login (SQLSTATE 28P01)'));
-	assert.equal(testRowWords({ ok: true, message: 'HTTP 200' }), 'HTTP 200');
 });

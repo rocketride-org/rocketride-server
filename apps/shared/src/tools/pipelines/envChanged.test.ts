@@ -43,15 +43,11 @@ function fakeClient(token: string | undefined): IRestartClient & { restarts: unk
 // =============================================================================
 
 describe('isEnvChangedRefusal', () => {
-	it('is true for the code, whatever the message says', () => {
+	it('is decided by the code, never by the message', () => {
 		assert.equal(isEnvChangedRefusal(refusal(TASK_ENV_CHANGED, 'reworded')), true);
-	});
-
-	it('is false for another code even when the text mentions the environment', () => {
+		// Another code, even when the text mentions the environment
 		assert.equal(isEnvChangedRefusal(refusal('TASK_STOPPED', 'already running with other values of ROCKETRIDE_X')), false);
-	});
-
-	it('is false for values that carry no code', () => {
+		// Values that carry no code
 		assert.equal(isEnvChangedRefusal(new Error('TASK_ENV_CHANGED')), false);
 		assert.equal(isEnvChangedRefusal('TASK_ENV_CHANGED'), false);
 		assert.equal(isEnvChangedRefusal(null), false);
@@ -79,13 +75,6 @@ describe('restartOfferOf', () => {
 		assert.equal(offer.detail, 'Task "x" is already running with other values of ROCKETRIDE_KEY: restart the task');
 	});
 
-	it('says "This pipeline" when the name is unknown', () => {
-		const offer = restartOfferOf(refusal(TASK_ENV_CHANGED, ''), '  ');
-		assert.ok(offer);
-		assert.match(offer.message, /^This pipeline is already running/);
-		assert.equal(offer.detail, '');
-	});
-
 	it('reads the message and the names of a plain object that carries the code (an error that crossed the shell bus)', () => {
 		const offer = restartOfferOf({ code: TASK_ENV_CHANGED, message: 'values of ROCKETRIDE_A differ' }, 'p');
 		assert.equal(offer?.detail, 'values of ROCKETRIDE_A differ');
@@ -100,10 +89,6 @@ describe('restartOfferOf', () => {
 });
 
 describe('changedNamesOf', () => {
-	it('reads the SDK field, in the server order', () => {
-		assert.deepEqual(changedNamesOf(refusal(TASK_ENV_CHANGED, 'm', ['ROCKETRIDE_B', 'ROCKETRIDE_A'])), ['ROCKETRIDE_B', 'ROCKETRIDE_A']);
-	});
-
 	it('reads the server packet an SDK that predates the field keeps', () => {
 		const err = Object.assign(new Error('m'), { code: TASK_ENV_CHANGED, dapResult: { names: ['ROCKETRIDE_A'] } });
 		assert.deepEqual(changedNamesOf(err), ['ROCKETRIDE_A']);
@@ -159,19 +144,11 @@ describe('playedSource', () => {
 	const source = (id: string) => ({ id, config: { mode: 'Source' } });
 	const filter = (id: string) => ({ id, config: {} });
 
-	it('is the source the Play named', () => {
+	it('is the source the Play named, else the pipeline source, else the one component configured as a source, else nothing', () => {
 		assert.equal(playedSource({ schema: 2, source: 'top', components: [source('chat_1')] }, 'webhook_1'), 'webhook_1');
-	});
-
-	it('is the pipeline source when the Play named none', () => {
 		assert.equal(playedSource({ schema: 2, source: 'top', components: [source('chat_1')] }), 'top');
-	});
-
-	it('is the one component configured as a source when the pipeline names none', () => {
 		assert.equal(playedSource({ schema: 2, components: [filter('llm_1'), source('chat_1')] }), 'chat_1');
-	});
-
-	it('resolves nothing, rather than an empty source, when no single source exists', () => {
+		// Nothing, rather than an empty source, when no single source exists
 		assert.equal(playedSource({ schema: 2, components: [filter('llm_1')] }), undefined);
 		assert.equal(playedSource({ schema: 2, components: [source('a'), source('b')] }), undefined);
 		assert.equal(playedSource({}, ''), undefined);

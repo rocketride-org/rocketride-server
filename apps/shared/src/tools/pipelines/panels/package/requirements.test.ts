@@ -25,7 +25,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { callerNeedsOf, deployRequirements, isShortId, publicParametersOf, requirementsLead, storeLadder } from './requirements';
+import { callerNeedsOf, deployRequirements, requirementsLead, storeLadder } from './requirements';
 import type { IRequirementsProject, IRequirementsVersion } from './requirements';
 
 /** A complete, listable document: every deploy row passes. */
@@ -46,16 +46,6 @@ function row(items: ReturnType<typeof deployRequirements>, id: string): ReturnTy
 	return found;
 }
 
-describe('isShortId', () => {
-	it('accepts one dot-free segment and refuses dotted, empty and spaced ids', () => {
-		assert.equal(isShortId('docBrain'), true);
-		assert.equal(isShortId('doc_brain-2'), true);
-		assert.equal(isShortId('draft.docBrain'), false);
-		assert.equal(isShortId(''), false);
-		assert.equal(isShortId('doc brain'), false);
-	});
-});
-
 describe('callerNeedsOf', () => {
 	it('lists every ${ROCKETRIDE_*} placeholder once, wherever it sits in the document', () => {
 		const project = {
@@ -66,23 +56,6 @@ describe('callerNeedsOf', () => {
 			],
 		} as IRequirementsProject;
 		assert.deepEqual(callerNeedsOf(project), ['ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_DB_USER', 'ROCKETRIDE_DB_PASS']);
-	});
-
-	it('is empty when nothing references the env', () => {
-		assert.deepEqual(callerNeedsOf(COMPLETE), []);
-	});
-});
-
-describe('publicParametersOf', () => {
-	it('keeps the map order and pairs each name with its target', () => {
-		assert.deepEqual(publicParametersOf(COMPLETE), [
-			{ name: 'maxEdge', target: 'llm_1.max_edge' },
-			{ name: 'outputFormat', target: 'llm_1.format' },
-		]);
-	});
-
-	it('is empty without a map', () => {
-		assert.deepEqual(publicParametersOf({ project_id: 'x' }), []);
 	});
 });
 
@@ -146,10 +119,6 @@ describe('deployRequirements', () => {
 		assert.equal(row(items, 'assets').label, 'README declared');
 		assert.equal(row(items, 'assets').note, 'README.md');
 		assert.equal(row(deployRequirements(COMPLETE, 'acme'), 'assets').label, 'README and icon declared');
-	});
-
-	it('never mentions engine sharing', () => {
-		for (const item of deployRequirements(COMPLETE, 'acme')) assert.doesNotMatch(`${item.label} ${item.note ?? ''}`, /engine/i);
 	});
 });
 

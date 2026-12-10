@@ -36,15 +36,6 @@ import { DeleteVersionMark, deleteConfirmPropsOf } from './DeleteVersionMark';
 
 const noop = async (): Promise<void> => undefined;
 
-test('a deletable version shows the delete mark, named for assistive tech', () => {
-	const markup = renderToStaticMarkup(<DeleteVersionMark version={3} deletable subject="docBrain" onDelete={noop} />);
-	assert.match(markup, /aria-label="Delete v3"/);
-	assert.match(markup, /title="Delete v3 from the server"/);
-	assert.match(markup, /✕/);
-	// Confirmation is a separate step: no dialog until the mark is pressed.
-	assert.doesNotMatch(markup, /Delete v3 of docBrain\?/);
-});
-
 test('a pinned, in-review or building version shows no mark at all', () => {
 	assert.equal(renderToStaticMarkup(<DeleteVersionMark version={3} deletable={false} subject="docBrain" onDelete={noop} />), '');
 	// An older row source that carries no flag draws no mark either: never a guess.

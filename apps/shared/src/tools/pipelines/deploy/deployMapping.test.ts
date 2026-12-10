@@ -30,7 +30,7 @@ import { mapHistoryRows, mapTeamDeploymentRows, withReviewStates } from './deplo
 import type { DeployTeamRefDTO, DeployVersionCardDTO } from './deployTypes';
 
 describe('mapTeamDeploymentRows', () => {
-	it("draws each row on the server's rung, names a team by the caller's roster, and keeps its audience and handle", () => {
+	it("draws each row on the server's rung (the org's by its handle, plan 8.3), names a team by the caller's roster, keeps its audience and handle, and drops a rung the panel does not draw", () => {
 		const teams: DeployTeamRefDTO[] = [{ id: '=team/team-prod', name: 'Production', canControl: true }];
 		const rows = mapTeamDeploymentRows(
 			[
@@ -40,7 +40,9 @@ describe('mapTeamDeploymentRows', () => {
 				{ projectId: 'acme.other', teamId: '=team/team-prod', rung: 'team', handle: '@Production', version: 1, state: 'enabled' },
 				{ projectId: 'acme.docBrain', teamId: '=user/u2', rung: 'personal', handle: 'Personal', version: 2, state: 'enabled' },
 				{ projectId: 'acme.docBrain', teamId: '=team/team-9', rung: 'team', handle: '=team/team-9', version: 1, state: 'enabled' },
-			] as Deployment[],
+				{ projectId: 'acme.docBrain', teamId: '=org/o1', rung: 'org', handle: '@org', version: 1, state: 'enabled' },
+				{ projectId: 'acme.docBrain', teamId: '@spec', rung: 'spec', handle: '@spec', version: 1, state: 'enabled' },
+			] as unknown as Deployment[],
 			'acme.docBrain',
 			teams
 		);
@@ -52,21 +54,9 @@ describe('mapTeamDeploymentRows', () => {
 				['@public', '@public', '@public', 'public', 3],
 				['=user/u2', 'Personal', 'Personal', 'personal', 2],
 				['=team/team-9', '=team/team-9', '=team/team-9', 'team', 1],
+				['=org/o1', '@org', '@org', 'org', 1],
 			]
 		);
-	});
-
-	it('draws the org rung by its handle (the organisation publishes there, plan 8.3)', () => {
-		const rows = mapTeamDeploymentRows([{ projectId: 'acme.docBrain', teamId: '=org/o1', rung: 'org', handle: '@org', version: 1, state: 'enabled' }] as Deployment[], 'acme.docBrain', []);
-		assert.deepEqual(
-			rows.map((r) => [r.teamId, r.teamName, r.rung, r.version]),
-			[['=org/o1', '@org', 'org', 1]]
-		);
-	});
-
-	it('drops a row on a rung the panel does not draw', () => {
-		const rows = mapTeamDeploymentRows([{ projectId: 'acme.docBrain', teamId: '@spec', rung: 'spec', handle: '@spec', version: 1, state: 'enabled' }] as unknown as Deployment[], 'acme.docBrain', []);
-		assert.deepEqual(rows, []);
 	});
 });
 

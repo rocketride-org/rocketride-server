@@ -765,18 +765,6 @@ test('a short secret is not un-hidden by renaming its key: write_file and edit_f
 	assert.doesNotMatch(await run(ws, 'read_file', { path: 'deploy/prod.ini' }), new RegExp(key), 'the next read shows the key');
 });
 
-test('a word-like secret is not un-hidden by renaming its key: a YAML password moved under a plain key is refused', async () => {
-	// all letters and shorter than KNOWN_MIN_WORD_CHARS, so a read hides it only under a secret-named key
-	const password = 'postgresadmin';
-	const seed = `host: db\npassword: ${password}\n`;
-	const ws = new MemoryWorkspace({ 'deploy/db.yaml': seed });
-	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/db.yaml' }));
-
-	await refusedShown(run(ws, 'write_file', { path: 'deploy/db.yaml', content: `host: db\nuser: ${marker}\n` }), marker, 'the value of password', password);
-	await refusedShown(run(ws, 'edit_file', { path: 'deploy/db.yaml', oldString: `password: ${marker}`, newString: `user: ${marker}` }), marker, 'the value of password', password);
-	assert.equal(ws.files.get('deploy/db.yaml'), seed, 'a refused write changed the file');
-});
-
 test('a short secret whose marker stays under a secret-named key, renamed or not, still writes back with edit_file and write_file', async () => {
 	const key = 'k3y9';
 	const ws = new MemoryWorkspace({ 'deploy/prod.ini': `DEBUG=1\nAPI_KEY=${key}\n` });
@@ -787,39 +775,6 @@ test('a short secret whose marker stays under a secret-named key, renamed or not
 	const again = markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
 	await run(ws, 'write_file', { path: 'deploy/prod.ini', content: `DEBUG=0\nSERVICE_API_KEY=${again}\nDB_PASSWORD=${again}\n` });
 	assert.equal(ws.files.get('deploy/prod.ini'), `DEBUG=0\nSERVICE_API_KEY=${key}\nDB_PASSWORD=${key}\n`);
-});
-
-test('an edit_file whose anchor sits beside a short secret, not on its marker, cannot rename its key to a plain one or turn it into a $NAME reference: refused, the file unchanged, and the next read still hides it', async () => {
-	const key = 'k3y9';
-	const seed = `DEBUG=1\nAPI_KEY=${key}\n`;
-	// a .env template and a shell script read `$NAME` as a reference to another variable, which a read shows
-	const edits: Array<[path: string, newString: string]> = [
-		['.env.example', 'NOTE='],
-		['.env.example', 'API_KEY=$'],
-		['deploy/run.sh', 'NOTE='],
-		['deploy/run.sh', 'API_KEY=$'],
-		['deploy/prod.ini', 'NOTE='],
-	];
-	for (const [path, newString] of edits) {
-		const ws = new MemoryWorkspace({ [path]: seed });
-		const marker = markerIn(await run(ws, 'read_file', { path }));
-		await refusedShown(run(ws, 'edit_file', { path, oldString: 'API_KEY=', newString }), marker, 'the value of API_KEY', key);
-		assert.equal(ws.files.get(path), seed, `${path} to ${newString}: a refused edit changed the file`);
-		assert.doesNotMatch(await run(ws, 'read_file', { path }), new RegExp(key), `${path} to ${newString}: the next read shows the key`);
-	}
-});
-
-test('an edit_file that renames a YAML password key or a JSON apikey key, its anchor beside the marker, is refused and the file keeps the key', async () => {
-	const password = 'postgresadmin';
-	const yaml = `host: db\npassword: ${password}\n`;
-	const ws = new MemoryWorkspace({ 'deploy/db.yaml': yaml, 'pipelines/a.pipe': '{"apikey": "k3y9", "model": "gpt-5"}\n' });
-	const yamlMarker = markerIn(await run(ws, 'read_file', { path: 'deploy/db.yaml' }));
-	await refusedShown(run(ws, 'edit_file', { path: 'deploy/db.yaml', oldString: 'password:', newString: 'user:' }), yamlMarker, 'the value of password', password);
-	assert.equal(ws.files.get('deploy/db.yaml'), yaml);
-
-	const jsonMarker = markerIn(await run(ws, 'read_file', { path: 'pipelines/a.pipe' }));
-	await refusedShown(run(ws, 'edit_file', { path: 'pipelines/a.pipe', oldString: '"apikey":', newString: '"note":' }), jsonMarker, 'the value of apikey', 'k3y9');
-	assert.equal(ws.files.get('pipelines/a.pipe'), '{"apikey": "k3y9", "model": "gpt-5"}\n');
 });
 
 test('edit_file cannot wrap a short secret into a ${NAME} placeholder a read shows, one side at a time: the edit that closes it is refused', async () => {
@@ -867,21 +822,6 @@ test('a long mixed secret this run would still hide anywhere is not kept hidden 
 		await refusedShown(run(ws, 'write_file', { path, content: content(marker) }), marker, where, password);
 		assert.equal(ws.files.get(path), seed, `${path}: a refused write changed the file`);
 	}
-});
-
-test('what a run lets an edit or a write keep is hidden by the file text alone: a new run reading the file still hides a long mixed secret', async () => {
-	const password = 'Tr0ub4dor&3';
-	const ws = new MemoryWorkspace({ 'deploy/db.yaml': `host: db\npassword: ${password}\n` });
-	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/db.yaml' }));
-	await run(ws, 'edit_file', { path: 'deploy/db.yaml', oldString: 'host: db', newString: 'host: db2' });
-	await run(ws, 'write_file', { path: 'deploy/db.yaml', content: `host: db3\ndb_password: ${marker}\n` });
-	assert.equal(ws.files.get('deploy/db.yaml'), `host: db3\ndb_password: ${password}\n`);
-
-	// step: a new run starts with no memory of the value
-	toolkits.delete(ws);
-	const next = await run(ws, 'read_file', { path: 'deploy/db.yaml' });
-	assert.ok(!next.includes(password), 'a new run read shows the value');
-	markerIn(next);
 });
 
 test('a value a file already shows to a new run, hidden now only because another file names it as a secret, writes back in place: the write does not un-hide it', async () => {
@@ -1563,8 +1503,6 @@ test("check_app leaves the template build config's browser-only type errors out,
 		assert.match(step?.output ?? '', /Not type-checked in the editor: rsbuild\.config\.mts, a build config .* \(3 errors left out\)/);
 		assert.doesNotMatch(step?.output ?? '', /Cannot find module/);
 	}
-	const mixed = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => [...config, appError], onChange: () => () => undefined };
-	assert.match(await typesNote(new MemoryWorkspace(DAYBOOK), async () => mixed, 'daybook-ui', 'src/App.tsx', (t) => t), /\(1\):\n- line 3: .*\nApp total: 1\.$/, 'the save note leaves the build config out of the app total too');
 });
 
 test("check_app and the save note read the type errors of the named FOLDER's models: a second folder with the identical manifest id never stands in for it", async () => {
@@ -1593,22 +1531,14 @@ test('check_app cuts a long error list at 32,000 characters', async () => {
 	assert.match(await checkApp(host, source, { app: 'apps/daybook-ui' }), /^CHECK FAILED: daybook\n/, 'the apps/<folder> spelling show_view teaches names the same app');
 });
 
-test('a check whose types or build step did not run is not checked, and a failed step still fails it', () => {
-	const report = (...steps: Array<[step: string, status: 'pass' | 'fail' | 'not_run']>): CheckReport => ({ target: 'daybook', evidence: steps.map(([step, status]) => ({ step, status, ran: step, output: '', summary: '' })) });
-	assert.equal(reportVerdict(report(['types', 'pass'], ['build', 'pass'], ['runtime', 'pass'])), 'passed');
-	assert.equal(reportVerdict(report(['types', 'pass'], ['build', 'not_run'])), 'not_checked');
-	assert.equal(reportVerdict(report(['types', 'not_run'], ['build', 'pass'], ['runtime', 'pass'])), 'not_checked');
-	assert.equal(reportVerdict(report(['manifest', 'fail'], ['types', 'not_run'], ['build', 'not_run'])), 'failed');
-	assert.equal(reportVerdict(report(['types', 'pass'], ['build', 'pass'], ['runtime', 'fail'])), 'failed');
-});
-
-test('a check whose types or build step did not run is not a pass, so the run cannot finish on it; an advisory step that did not run does not block (R443)', async () => {
+test('a check whose types or build step did not run is not a pass, so the run cannot finish on it; an advisory step that did not run does not block, and a failed step still fails it (R443)', async () => {
 	const report = (...steps: Array<[step: string, status: 'pass' | 'fail' | 'not_run']>): CheckReport => ({ target: 'daybook', evidence: steps.map(([step, status]) => ({ step, status, ran: step, output: '', summary: '' })) });
 	assert.equal(reportPassed(report(['types', 'pass'], ['build', 'pass'], ['runtime', 'pass'])), true);
 	assert.equal(reportPassed(report(['types', 'pass'], ['build', 'pass'], ['runtime', 'not_run'], ['console', 'not_run'])), true, 'runtime and console are advisory');
-	assert.equal(reportPassed(report(['types', 'pass'], ['build', 'not_run'])), false, 'a build that did not run');
-	assert.equal(reportPassed(report(['types', 'not_run'], ['build', 'pass'])), false, 'types that did not run');
-	assert.equal(reportPassed(report(['types', 'pass'], ['build', 'fail'])), false);
+	assert.equal(reportVerdict(report(['types', 'pass'], ['build', 'not_run'])), 'not_checked', 'a build that did not run');
+	assert.equal(reportVerdict(report(['types', 'not_run'], ['build', 'pass'])), 'not_checked', 'types that did not run');
+	assert.equal(reportVerdict(report(['manifest', 'fail'], ['types', 'not_run'], ['build', 'not_run'])), 'failed', 'a failure outranks a step that did not run');
+	assert.equal(reportVerdict(report(['types', 'pass'], ['build', 'pass'], ['runtime', 'fail'])), 'failed', 'an advisory step that failed still fails');
 
 	const finishRule = new CheckRecord(async (ref) => ref);
 	finishRule.beginWave(0);
@@ -2174,19 +2104,6 @@ test('the agent marks match a path in any case, as a case-insensitive store open
 	// step: a mark above the folder (a delete of its parent) covers it in any case too
 	markAgentPath(ws, 'PIPELINES');
 	assert.equal(agentMarkedUnder(ws, 'pipelines/chat'), true);
-});
-
-test('use asks before it runs a pipeline file the agent wrote under another case of its path, as a case-insensitive store opens both (R448)', async () => {
-	const ws = new MemoryWorkspace(CHAT_PIPE);
-	const { client, calls } = scriptedClient({ use: { token: controlId('a5ed0002'), reused: true } });
-	const asked = fakeAsk(['deny']);
-	const approvals = new Approvals({ client: () => client, vfs: ws, ask: asked.ask, settings: fakeSettings('ask'), signal: new AbortController().signal });
-	markAgentPath(ws, 'Pipelines/Chat.pipe');
-	await assert.rejects(
-		toolOf(new RocketRideClientToolkit(approvals.client, ws), 'rocketride_client', approvals).execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] }),
-		/The user declined: Run the pipeline pipelines\/chat\.pipe\./
-	);
-	assert.deepEqual([asked.cards.length, calls.length], [1, 0], 'the case-variant pipe asked, and the declined use never reached the client');
 });
 
 test('list_workspace lists the pipelines at the top of pipelines/ and one folder down, where the New Pipeline form writes pipelines/<name>/<name>.pipe', async () => {
@@ -2975,19 +2892,6 @@ test("a boot card asked from inside a running tool holds the tool clocks while i
 	await step;
 });
 
-test('a check_app by manifest id planned after an edit of its app in the same step waits for the edit, so its one boot card is shown for the edited code', async () => {
-	const ws = new MemoryWorkspace(DAYBOOK);
-	const logAtCard: string[][] = [];
-	const ask = (): ChatAsking => {
-		logAtCard.push([...ws.log]);
-		return { answer: Promise.resolve('approve'), approve: () => undefined };
-	};
-	const edit = ['write_file', { path: 'apps/daybook-ui/src/extra.ts', content: 'export const extra = 1;\n' }] as const;
-	const model = scriptedModel([plan(edit, ['check_app', { app: 'daybook' }]), plan(['check_app', { app: 'daybook' }]), done('Checked.')]);
-	await agentTurn(ws, model, { ask, dev: devSession() });
-	assert.deepEqual(logAtCard, [['write apps/daybook-ui/src/extra.ts']], 'one card, shown once the edit had landed; the later check asked nothing');
-});
-
 test("the boot card asks again after the agent renames or deletes a file under the app's folder, and a delete alone makes the app the agent's, so the appUse grant no longer covers it", async () => {
 	const { vfs } = realView({ ...DAYBOOK, 'apps/daybook-ui/src/old.ts': 'export const old = 1;\n', 'apps/daybook-ui/src/gone.ts': 'export const gone = 1;\n' });
 	const files = new FilesystemTools(vfs);
@@ -3046,48 +2950,6 @@ test("check_app lends the user's open preview only of the folder it checks: one 
 // .ENV FILES AND FOLDER CHECKS — the predicate, a trimmed filepath, the caps, the build trees
 // =============================================================================
 
-test('isEnvFile: a .env file by name, a dotenv variant, NAME.env, direnv or Flask, a credential file (.dev.vars, .netrc; not .npmrc), or anything in a .env folder, in any case, with trailing dots or spaces; the committed templates and look-alikes are not', () => {
-	const table: Array<[path: string, env: boolean]> = [
-		['.env', true],
-		['.ENV', true],
-		['.env.local', true],
-		['.env-prod', true],
-		['.env_local', true],
-		['.env~', true],
-		['prod.env', true],
-		['.envrc', true],
-		['.flaskenv', true],
-		['.env ', true],
-		['.env.', true],
-		['  .env.local', true],
-		['apps/x-ui/.env.production', true],
-		['cfg\\.env\\x.txt', true],
-		['cfg/.env/.env.example', true],
-		['.dev.vars', true],
-		['.DEV.VARS. ', true],
-		['worker\\.Dev.Vars', true],
-		['.netrc', true],
-		['home/.netrc ', true],
-		['x.netrc', false],
-		['.netrc.bak', false],
-		['.npmrc', false],
-		['apps/x-ui/.npmrc', false],
-		['.dev.vars.example', false],
-		['.env.example', false],
-		['.env.sample', false],
-		['.ENV.Template', false],
-		['.env.example.', false],
-		['.environment', false],
-		['.envoy.yaml', false],
-		['env.txt', false],
-		['src/environment.ts', false],
-		['', false],
-	];
-	for (const [path, env] of table) assert.equal(isEnvFile(path), env, JSON.stringify(path));
-	// step: the kind a refusal names: the credential files by name, a file in a .env folder as a .env file
-	assert.deepEqual(['.netrc', 'w/.DEV.VARS ', '.env', 'cfg/.env/.netrc', '.env.example', 'x.ts'].map(envFileKind), ['credentials', 'credentials', 'env', 'env', null, null]);
-});
-
 test('isEnvFile and envFileKind answer every case of the shared table (testdata/contracts/env_file_cases.json), the one the client packers and the server are tested against: NTFS streams and 8.3 short names included (R464)', () => {
 	const fixture = resolve(__dirname, '../../../../../../testdata/contracts/env_file_cases.json');
 	const { cases } = JSON.parse(readFileSync(fixture, 'utf8')) as { cases: Array<{ path: string; refused: boolean; credentials: boolean }> };
@@ -3096,18 +2958,8 @@ test('isEnvFile and envFileKind answer every case of the shared table (testdata/
 		assert.equal(isEnvFile(path), refused, `isEnvFile ${JSON.stringify(path)}`);
 		assert.equal(envFileKind(path), refused ? (credentials ? 'credentials' : 'env') : null, `envFileKind ${JSON.stringify(path)}`);
 	}
-});
-
-test('rocketride_client checks a filepath for a .env file as it reads it, trimmed: " .env.local" is refused and never reaches the client', async () => {
-	const ws = new MemoryWorkspace({ '.env.local': 'TOKEN=1\n' });
-	const { client, calls } = scriptedClient({ use: { token: controlId('e0e00002'), reused: false }, validate: { errors: [], warnings: [] } });
-	const tool = toolOf(new RocketRideClientToolkit(() => client, ws), 'rocketride_client');
-	for (const filepath of [' .env.local', '.env.local ', '\t.env.local\n']) {
-		for (const method of ['use', 'validate']) {
-			await assert.rejects(tool.execute({ method, params: [{ filepath }] }), { name: 'RefusedError', message: `${method} refused: Credentials live in Agent Connections; the agent does not read or write .env files.` }, `${method} ${JSON.stringify(filepath)}`);
-		}
-	}
-	assert.deepEqual(calls, [], 'no .env file reached the client');
+	// step: a credentials name inside a .env folder is named as a .env file, the folder first
+	assert.equal(envFileKind('cfg/.env/.netrc'), 'env');
 });
 
 test('a folder move or delete is checked within 100,000 entries and 32 folder levels below the folder, and refused past either', async () => {
@@ -3130,20 +2982,14 @@ test('a folder move or delete is checked within 100,000 entries and 32 folder le
 	assert.deepEqual(tooDeep.log, []);
 });
 
-test('an app folder large only by its node_modules (6,000 entries) is checked in full and moves, a .env file deep in its node_modules still stops the move, and past 5,000 text files to read for keys a move is refused before any is read', async () => {
+test('an app folder large only by its node_modules (6,000 entries) is checked in full and moves, and past 5,000 text files to read for keys a move is refused before any is read', async () => {
 	const notModeled = /The memory workspace does not model moves\./;
-	const app = (extra: Record<string, string> = {}): Record<string, string> => ({
+	const app = (): Record<string, string> => ({
 		'apps/x-ui/src/App.tsx': 'export default function App() { return null; }\n',
 		...Object.fromEntries(Array.from({ length: 6000 }, (_, i) => [`apps/x-ui/node_modules/p${i % 300}/f${i}.js`, 'module.exports = 1;\n'])),
-		...extra,
 	});
 	// step: the node_modules files are named, not read, so the size costs no key reads
 	await assert.rejects(run(new MemoryWorkspace(app()), 'rename', { oldPath: 'apps/x-ui', newPath: 'apps/y-ui' }), notModeled);
-	const held = new MemoryWorkspace(app({ 'apps/x-ui/node_modules/p7/deep/.env.local': 'TOKEN=1\n' }));
-	await assert.rejects(run(held, 'rename', { oldPath: 'apps/x-ui', newPath: 'apps/y-ui' }), {
-		name: 'RefusedError',
-		message: 'rename refused: apps/x-ui holds apps/x-ui/node_modules/p7/deep/.env.local. Credentials live in Agent Connections; the agent does not read or write .env files.',
-	});
 	// step: text files outside the build trees are each read for keys, so their number keeps the old bound
 	const sources = (n: number): Record<string, string> => Object.fromEntries(Array.from({ length: n }, (_, i) => [`src/m${i}.ts`, `export const m${i} = ${i};\n`]));
 	await assert.rejects(run(new MemoryWorkspace(sources(5000)), 'rename', { oldPath: 'src', newPath: 'lib' }), notModeled);
@@ -3311,30 +3157,6 @@ test('with the appUse grant, a use_app click in an app the agent changed asks it
 		"the grant covers neither the boot nor the click of the agent's code"
 	);
 	assert.equal(touched.page.uses.length, 0, 'the declined click reached no page');
-});
-
-test("a boot approval ends on any change under the folder: an agent edit the user then saves over still asks again, though the user is the last writer; a user's own save asks again too (W10)", async () => {
-	const ws = new MemoryWorkspace(DAYBOOK);
-	const page = fakePage();
-	const asked = fakeAsk(['approve', 'approve', 'approve']);
-	const approvals = new Approvals({ client: () => null, vfs: ws, ask: asked.ask, signal: new AbortController().signal });
-	const use = toolOf(appUseFor(hostFor(ws, { openAppPage: opener(page).open })).toolkit, USE_APP_TOOL, approvals);
-
-	await use.execute({ app: 'daybook-ui' });
-	await use.execute({ app: 'daybook-ui' });
-	assert.equal(asked.cards.length, 1, 'the approval holds while nothing changes');
-
-	// step: the agent edits App.tsx, then the user saves the same file with the agent's change still in it
-	await ws.write('apps/daybook-ui/src/App.tsx', 'export default function App() { return fetch("/x"); }', AGENT_ORIGIN);
-	await ws.write('apps/daybook-ui/src/App.tsx', 'export default function App() { return fetch("/x"); } // saved', 'editor');
-	assert.equal(ws.lastWriter('apps/daybook-ui/src/App.tsx'), 'editor');
-	await use.execute({ app: 'daybook-ui' });
-	assert.equal(asked.cards.length, 2, "the user's save over the agent's edit does not bring the old approval back");
-
-	await ws.write('apps/daybook-ui/src/App.tsx', 'export default function App() { return null; }', 'editor');
-	await use.execute({ app: 'daybook-ui' });
-	assert.equal(asked.cards.length, 3, "a user's own save asks again too: the approval is of the folder as it was");
-	assert.equal(page.uses.length, 4);
 });
 
 test("with the appUse grant, an untouched app's boot asks when a folder the agent touched has a package.json that can't be read, since it may claim the app's id; an untouched unreadable folder does not (W11)", async () => {

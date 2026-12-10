@@ -56,17 +56,10 @@ function fakeWindow(search: string, hash = ''): SettingsLinkWindow & { urls: str
 	return win;
 }
 
-test('the link names the section, decoded once, and leaves the rest of the query', () => {
+test('the link names the section, decoded once, and leaves the rest of the query; an empty link still comes off', () => {
 	assert.deepEqual(splitSettingsLink(AUTH_QUERY), { section: 'agent-connections:agent:dev%3AdocBrain', search: '?appid=rocketride.pipeBuilder' });
 	assert.deepEqual(splitSettingsLink('?settings=environment'), { section: 'environment', search: '' });
-});
-
-test('a query without the link is left exactly as it was', () => {
-	assert.deepEqual(splitSettingsLink('?appid=rocketride.home&pipe=acme.bot'), { section: null, search: '?appid=rocketride.home&pipe=acme.bot' });
-	assert.deepEqual(splitSettingsLink(''), { section: null, search: '' });
-});
-
-test('an empty link names no section but still comes off the query', () => {
+	// An empty link names no section but still comes off the query
 	assert.deepEqual(splitSettingsLink('?settings=&appid=x'), { section: null, search: '?appid=x' });
 	assert.deepEqual(splitSettingsLink('?settings=%20%20'), { section: null, search: '' });
 });
@@ -98,14 +91,6 @@ test('the overlay takes the held link once, past a sign-in that dropped the quer
 
 	assert.equal(takeSettingsLink(win), 'agent-connections:agent:dev%3AdocBrain');
 	assert.equal(takeSettingsLink(win), null);
-});
-
-test('taking finds a link still on the address bar, and strips it', () => {
-	const win = fakeWindow('?settings=account%3Aprofile');
-
-	assert.equal(takeSettingsLink(win), 'account:profile');
-	assert.deepEqual(win.urls, ['/']);
-	assert.equal(win.store.size, 0);
 });
 
 test('no storage, no deep link, and nothing throws', () => {

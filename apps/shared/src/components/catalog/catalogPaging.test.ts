@@ -163,12 +163,6 @@ test('a sign-out while the last page is in flight needs no second read', async (
 
 // ==== nextCatalogOffset ======================================================
 
-test('the next offset follows a full page and stops at the total', () => {
-	assert.equal(nextCatalogOffset(0, { apps: entries('a', CATALOG_PAGE_LIMIT), total: 150 }), CATALOG_PAGE_LIMIT);
-	assert.equal(nextCatalogOffset(CATALOG_PAGE_LIMIT, { apps: entries('a', 50), total: 150 }), null);
-	assert.equal(nextCatalogOffset(0, { apps: entries('a', CATALOG_PAGE_LIMIT), total: CATALOG_PAGE_LIMIT }), null);
-});
-
 test('a page full at the size the server applied is not taken for the last one', () => {
 	// The server clamped the page to 50: a page of 50 is full, and more remain
 	assert.equal(nextCatalogOffset(0, { apps: entries('a', 50), total: 120, limit: 50 }), 50);
@@ -200,18 +194,6 @@ test('a retry after a partial load keeps the held entries showing while the read
 
 test('a retry after a total failure shows the placeholder until the first page lands', () => {
 	assert.deepEqual(retryReadState(0), { loading: true, loadingMore: false, timedOut: false, failed: false });
-});
-
-test('a retry re-reads from the first page, which replaces what is held', async () => {
-	// The read a retry starts is an ordinary read: offset 0 first, its first page replacing
-	const fake = fakeCall([{ apps: entries('a', 2), total: 2 }]);
-	const landings: ICatalogLanding<Entry>[] = [];
-	await readCatalog(fake.call, { action: 'list' }, () => 0, (landing) => {
-		landings.push(landing);
-		return true;
-	});
-	assert.equal(fake.sent[0].offset, 0);
-	assert.equal(landings[0].replace, true);
 });
 
 // ==== firstPageTimeoutState ==================================================

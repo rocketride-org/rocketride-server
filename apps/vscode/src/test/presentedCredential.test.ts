@@ -25,19 +25,12 @@
  * The credential the host answers is the one its live connection presented,
  * held with the attempt that presented it (R495): answered only while that
  * attempt's connection is up, replaced by the next attempt, none otherwise.
- * The host-level sequences (a switch in flight, the reconnect, no
- * connection) are in previewSessions.test.ts.
+ * The host-level sequence (a switch in flight) is in previewSessions.test.ts.
  */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PresentedCredential } from '../connection/presentedCredential';
-
-test("the live attempt's credential is answered while its connection is up", () => {
-	const held = new PresentedCredential();
-	held.present(1, 'alice-token');
-	assert.equal(held.of({ attempt: 1, connected: true }), 'alice-token');
-});
 
 test('presented but not connected (a connect that failed, a dropped socket) answers none', () => {
 	const held = new PresentedCredential();

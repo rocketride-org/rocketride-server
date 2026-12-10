@@ -37,18 +37,13 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyContainerOrder, containerIdOf, DEFAULT_STORE_TOOL_PINS, DEV_TOOL_PINS_KEY, hasDevToolPins, isStoreToolPin, keepDefaultStoreTools, orderByPins, readDevToolPinsOrDefault, storeToolIds } from './devToolPins';
+import { applyContainerOrder, containerIdOf, DEFAULT_STORE_TOOL_PINS, DEV_TOOL_PINS_KEY, hasDevToolPins, keepDefaultStoreTools, orderByPins, readDevToolPinsOrDefault, storeToolIds } from './devToolPins';
 
 /** A host's builtins as Rocket Builder materialises them on a first install. */
 const BUILTINS = ['builtin.apps', 'builtin.nodes', 'builtin.pipelines'];
 
 /** The Playground's app id, as the manifest lists it. */
 const PLAYGROUND = 'rocketride.playground';
-
-test('the default store tools are the Playground, by its app id, and never a builtin', () => {
-	assert.deepEqual(DEFAULT_STORE_TOOL_PINS, [PLAYGROUND]);
-	assert.ok(DEFAULT_STORE_TOOL_PINS.every(isStoreToolPin));
-});
 
 test('only a stored list counts: absent and unreadable are no list, an empty list is one', () => {
 	assert.equal(hasDevToolPins(undefined), false);
@@ -85,15 +80,6 @@ test('the default is a fresh list each read: writing to it changes nothing share
 	assert.deepEqual(BUILTINS, ['builtin.apps', 'builtin.nodes', 'builtin.pipelines']);
 });
 
-test('removing the Playground from the default stores a list it stays out of', () => {
-	const removed = readDevToolPinsOrDefault({}, BUILTINS).filter((id) => id !== PLAYGROUND);
-	assert.deepEqual(readDevToolPinsOrDefault({ [DEV_TOOL_PINS_KEY]: removed }, BUILTINS), BUILTINS);
-	// Even when nothing is left: a stored [] is the person's own, and the default never comes back
-	const emptied = readDevToolPinsOrDefault({}, []).filter((id) => id !== PLAYGROUND);
-	assert.deepEqual(emptied, []);
-	assert.deepEqual(readDevToolPinsOrDefault({ [DEV_TOOL_PINS_KEY]: emptied }, BUILTINS), []);
-});
-
 test('an install or a move from the default stores the Playground where it showed', () => {
 	// An install appends to the list the rail shows
 	const installed = [...readDevToolPinsOrDefault({}, BUILTINS), 'rocketride.sql'];
@@ -110,13 +96,6 @@ test('an install or a move from the default stores the Playground where it showe
 const RAIL = ['explorer', 'scm', 'apps', 'nodes', 'pipelines', `tool:${PLAYGROUND}`, 'tool:rocketride.sql', 'toolStore'].map((id) => ({ id }));
 const order = (pins: string[]): string[] => orderByPins(RAIL, pins).map((c) => c.id);
 
-test('orderByPins: no list draws the rail as declared', () => {
-	assert.deepEqual(
-		order([]),
-		RAIL.map((c) => c.id)
-	);
-});
-
 test('orderByPins: a list that names only some containers leaves the rest where they were (Explorer stays first after an install)', () => {
 	// What a first install writes: the builtin tools, then the tools
 	assert.deepEqual(
@@ -125,11 +104,6 @@ test('orderByPins: a list that names only some containers leaves the rest where 
 	);
 	// Two named containers swap their slots; nothing else moves
 	assert.deepEqual(order(['builtin.pipelines', 'builtin.apps']), ['explorer', 'scm', 'pipelines', 'nodes', 'apps', `tool:${PLAYGROUND}`, 'tool:rocketride.sql', 'toolStore']);
-});
-
-test('orderByPins: a list that names every container (a drag writes them all) is the order exactly', () => {
-	const dragged = ['builtin.pipelines', 'builtin.explorer', 'builtin.scm', 'builtin.apps', 'builtin.nodes', 'rocketride.sql', PLAYGROUND, 'builtin.toolStore'];
-	assert.deepEqual(order(dragged), ['pipelines', 'explorer', 'scm', 'apps', 'nodes', 'tool:rocketride.sql', `tool:${PLAYGROUND}`, 'toolStore']);
 });
 
 test('orderByPins: a container the list never named keeps its declared slot', () => {

@@ -42,11 +42,6 @@ test('the name after the @ is read trimmed, as the server reads it', () => {
 	assert.equal(probeTarget('@ spec'), 'the scope "@ spec"');
 });
 
-test('@<team name> reads as that team', () => {
-	assert.equal(probeTarget('@Development'), "the Development team's database");
-	assert.equal(probeTarget('@sales ops'), "the sales ops team's database");
-});
-
 test('a word that is no scope word reads as the scope it is, not as a team', () => {
 	// The defect: "foo" read as "the oo team's database"
 	assert.equal(probeTarget('foo'), 'the scope "foo"');

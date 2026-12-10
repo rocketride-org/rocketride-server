@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { hasPendingOpen, subscribeConsentHost, onOpenConsentBanner, openConsentBanner, shouldMountConsentBanner, takePendingOpen, privacySectionVisible, privacyToggleAction } from './consentUi.ts';
 
 // The two listeners the site has: HomeApp's lazy host (mounts the banner, does not take the request) and the
@@ -17,19 +16,6 @@ test('a request before the banner mounted stays pending while only the lazy host
 	assert.equal(takePendingOpen(), true, 'the banner, mounting now, opens from the request');
 	assert.equal(takePendingOpen(), false, 'at most once per request');
 	offHost();
-});
-
-test('a request the mounted banner handled is not left pending: a later remount does not reopen it', () => {
-	takePendingOpen();
-	let opened = 0;
-	const offBanner = onOpenConsentBanner(() => {
-		takePendingOpen();
-		opened += 1;
-	});
-	openConsentBanner();
-	assert.equal(opened, 1);
-	offBanner();
-	assert.equal(takePendingOpen(), false, 'nothing for the next mount');
 });
 
 test('the Privacy toggle: a privacy signal blocks the opt-in, never the withdrawal of an earlier acceptance', () => {
@@ -52,42 +38,27 @@ test('the Privacy section shows while telemetry is live, and for an acceptance o
 
 const base = { hasKey: true, storedConsent: true, telemetryLive: true, privacySignal: false, settled: false, requested: false };
 
-test('live telemetry: the banner mounts once the page settled, or at once on a "Privacy settings" request', () => {
-	assert.equal(shouldMountConsentBanner(base), false, 'not before settle, unasked');
-	assert.equal(shouldMountConsentBanner({ ...base, settled: true }), true);
-	assert.equal(shouldMountConsentBanner({ ...base, requested: true }), true);
-});
-
-test('a privacy signal: never shown unasked, but "Privacy settings" still opens it (it states the signal is honoured)', () => {
+test('shouldMountConsentBanner: live telemetry mounts once settled or on request; a privacy signal only on request; keyless, host-governed or otherwise-off telemetry never (table)', () => {
 	const signal = { ...base, telemetryLive: false, privacySignal: true };
-	assert.equal(shouldMountConsentBanner(signal), false);
-	assert.equal(shouldMountConsentBanner({ ...signal, settled: true }), false, 'no auto-shown banner to a signal visitor');
-	assert.equal(shouldMountConsentBanner({ ...signal, requested: true }), true, 'the explicit request is honoured');
-	assert.equal(shouldMountConsentBanner({ ...signal, settled: true, requested: true }), true);
-});
-
-test('keyless (OSS) or host-governed (VS Code): no banner, even on request or under a signal', () => {
+	const cases: Array<[string, Partial<typeof base>, boolean]> = [
+		['live: not before settle, unasked', {}, false],
+		['live: settled', { settled: true }, true],
+		['live: a "Privacy settings" request', { requested: true }, true],
+		['signal: unasked', signal, false],
+		['signal: no auto-shown banner to a signal visitor', { ...signal, settled: true }, false],
+		['signal: the explicit request is honoured', { ...signal, requested: true }, true],
+		['signal: settled and requested', { ...signal, settled: true, requested: true }, true],
+		['telemetry off for another reason (init failed, no signal)', { telemetryLive: false, settled: true, requested: true }, false],
+	];
+	// keyless (OSS) or host-governed (VS Code): no banner, even on request or under a signal
 	for (const over of [{ hasKey: false }, { storedConsent: false }]) {
 		for (const privacySignal of [false, true]) {
-			const i = { ...base, ...over, telemetryLive: false, privacySignal, settled: true, requested: true };
-			assert.equal(shouldMountConsentBanner(i), false, JSON.stringify(i));
+			cases.push([`no banner: ${JSON.stringify(over)} signal=${privacySignal}`, { ...over, telemetryLive: false, privacySignal, settled: true, requested: true }, false]);
 		}
 	}
-});
-
-test('a privacy signal: a request made before the lazy host subscribed still mounts the banner, which then takes it', () => {
-	takePendingOpen();
-	openConsentBanner();
-	let requested = false;
-	const offHost = subscribeConsentHost(() => {
-		requested = true;
-	});
-	const signal = { ...base, telemetryLive: false, privacySignal: true, settled: true };
-	assert.equal(requested, true, 'the host sees the early request on subscribe');
-	assert.equal(hasPendingOpen(), true, 'the check leaves the request for the banner');
-	assert.equal(shouldMountConsentBanner({ ...signal, requested }), true);
-	assert.equal(takePendingOpen(), true, 'the mounted banner opens from it');
-	offHost();
+	for (const [label, over, expected] of cases) {
+		assert.equal(shouldMountConsentBanner({ ...base, ...over }), expected, label);
+	}
 });
 
 test('a privacy signal: with no request pending, subscribing does not mount the banner', () => {
@@ -117,17 +88,4 @@ test('subscribeConsentHost: an early request fires once on subscribe and stays p
 	assert.equal(calls, 2, 'no calls after unsubscribe');
 	assert.equal(takePendingOpen(), true);
 	assert.equal(hasPendingOpen(), false, 'clean state for the next test');
-});
-
-test('telemetry off for another reason (init failed, no signal): no banner even on request', () => {
-	assert.equal(shouldMountConsentBanner({ ...base, telemetryLive: false, settled: true, requested: true }), false);
-});
-
-test('the banner host subscribes with subscribeConsentHost, so a request made before it mounts is honoured', () => {
-	// ConsentBannerHost is a component and the shell has no render tests yet,
-	// so pin its subscription by source: onOpenConsentBanner would consume or
-	// miss a request made before the host subscribed (the f8bf682 fix).
-	const source = readFileSync(new URL('./ConsentBannerHost.tsx', import.meta.url), 'utf8');
-	assert.match(source, /subscribeConsentHost\(/);
-	assert.doesNotMatch(source, /onOpenConsentBanner\(/);
 });

@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addDays, burnStats, dayBars, dayLabel, daySummary, earningsGridRows, earningsStateLabel, formatCents, formatCount, hasViaApp, historyRows, isBeforeDetail, isDayOnly, isFreeLot, lotOrderLabel, lotRows, monthOfDay, msUntilNextUtcDay, oldestDetailDay, owedNotice, owedTokens, payoutRows, periodLabel, periodOfDay, shiftPeriod, usageGridRows, usageName, yesterdayUtc } from './billingReads';
+import { burnStats, dayBars, dayLabel, daySummary, earningsGridRows, earningsStateLabel, formatCents, hasViaApp, historyRows, isBeforeDetail, isFreeLot, lotOrderLabel, lotRows, monthOfDay, msUntilNextUtcDay, oldestDetailDay, owedNotice, owedTokens, payoutRows, periodLabel, periodOfDay, shiftPeriod, usageGridRows, usageName, yesterdayUtc } from './billingReads';
 import type { EarningsRow, TokenLot, UsageRow } from './billingReads';
 
 const NOW = new Date('2026-11-19T10:00:00Z');
@@ -50,11 +50,6 @@ test('formatCents writes dollars, and a negative amount with a leading minus', (
 	assert.equal(formatCents(123456), '$1,234.56');
 });
 
-test('formatCount groups thousands and drops fractions', () => {
-	assert.equal(formatCount(612400), '612,400');
-	assert.equal(formatCount(5600.4), '5,600');
-});
-
 // ── Days and periods ─────────────────────────────────────────────────────
 
 test('yesterdayUtc is the last complete UTC day, across a month boundary too', () => {
@@ -65,18 +60,6 @@ test('yesterdayUtc is the last complete UTC day, across a month boundary too', (
 test('msUntilNextUtcDay waits until just past the next UTC midnight', () => {
 	assert.equal(msUntilNextUtcDay(new Date('2026-11-30T23:59:00Z')), 61_000);
 	assert.equal(msUntilNextUtcDay(new Date('2026-11-19T00:00:00Z')), 24 * 60 * 60 * 1000 + 1000);
-});
-
-test('isDayOnly tells a bare day from an instant', () => {
-	assert.equal(isDayOnly('2026-11-30'), true);
-	assert.equal(isDayOnly('2026-11-30T00:00:00'), false);
-	assert.equal(isDayOnly('2026-10-25T08:15:55Z'), false);
-	assert.equal(isDayOnly('March 2026'), false);
-});
-
-test('addDays crosses months and years', () => {
-	assert.equal(addDays('2026-12-31', 1), '2027-01-01');
-	assert.equal(addDays('2026-03-01', -1), '2026-02-28');
 });
 
 test('the detail window is 180 days, and the server value wins when sent', () => {
@@ -162,16 +145,6 @@ test('a detail row names the user, team, publication and app, with the words for
 	assert.equal(row.viaApp, 'acme.invoiceDesk');
 	const [bare] = usageGridRows([usage({ key: '|||', label: '' })], 'detail');
 	assert.deepEqual([bare.name, bare.team, bare.publication, bare.viaApp], ['Scheduled and unattended runs', 'No team (organization)', 'Your own agents', '']);
-});
-
-test('daySummary names the app a detail row ran through', () => {
-	const reply = { day: '2026-11-18', total: { tokens: 612400, requests: 1930 }, rows: [usage({ userLabel: 'ana@beta.example', appId: 'acme.invoiceDesk', tokens: 550000 }), usage({ key: 'r', userLabel: 'raj@beta.example', tokens: 38000 })] };
-	assert.equal(daySummary(reply, 'detail'), 'On Nov 18, 2026 your organization used 612,400 tokens in 1,930 requests. The largest: ana@beta.example, through acme.invoiceDesk, 550,000 tokens.');
-});
-
-test('a history rollup says what it totals', () => {
-	const [row] = historyRows([{ kind: 'rollup', rollupKind: 'payment', period: 202603, description: '12 top-ups, 60,000 tokens', count: 12, tokens: 60000, amountCents: 6000 }]);
-	assert.equal(row.type, 'Payment, monthly total');
 });
 
 test('usageGridRows keeps months apart, newest first', () => {

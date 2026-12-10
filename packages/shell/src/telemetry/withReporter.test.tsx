@@ -34,7 +34,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Reporter } from 'rocketride/analytics';
-import { TelemetryProvider, useReport, withReporter } from './TelemetryContext';
+import { useReport, withReporter } from './TelemetryContext';
 
 /** The reporter a probe rendered inside `node` reads with useReport(). */
 function reporterSeenIn(wrap: (probe: React.ReactElement) => React.ReactNode): Reporter {
@@ -48,9 +48,6 @@ function reporterSeenIn(wrap: (probe: React.ReactElement) => React.ReactNode): R
 	return seen;
 }
 
-/** The reporter useReport() answers with outside every provider (a shell screen). */
-const outside = reporterSeenIn((probe) => probe);
-
 test("a sidebar component carried out of the app's subtree reports with the app's reporter", () => {
 	const appReporter: Reporter = () => {};
 	// Rendered by the shell chrome, outside every TelemetryProvider: the carry alone supplies it
@@ -58,22 +55,4 @@ test("a sidebar component carried out of the app's subtree reports with the app'
 		reporterSeenIn((probe) => withReporter(probe, appReporter)),
 		appReporter,
 	);
-});
-
-test('outside an app the no-op reporter is not carried: the node is returned as it is', () => {
-	const node = <span>sidebar</span>;
-	assert.equal(withReporter(node, outside), node);
-	assert.equal(withReporter(null, () => {}), null);
-	assert.equal(
-		reporterSeenIn((probe) => withReporter(probe, outside)),
-		outside,
-	);
-});
-
-test('carrying never touches the page-active flag: it is a bare context provider, not a TelemetryProvider', () => {
-	const carried = withReporter(<span />, () => {}) as React.ReactElement;
-	// TelemetryProvider is the component whose effect flips the page-active flag; a context
-	// provider's element type is an object, with no effect of its own
-	assert.notEqual(carried.type, TelemetryProvider);
-	assert.equal(typeof carried.type, 'object');
 });

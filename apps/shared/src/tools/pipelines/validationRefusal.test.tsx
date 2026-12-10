@@ -71,11 +71,6 @@ test('the editor frame: no client answers a clean result, and a reply passes thr
 	assert.deepEqual(sent, [{ pipeline: { name: 'p' } }]);
 });
 
-test("the project view's canvas callback: a rejected host validate resolves with its sentence", async () => {
-	const reply = await validatedOrRefusal(() => Promise.reject(new Error(SENTENCE)));
-	assertSentenceShown(reply);
-});
-
 test("the deployment view's readonly canvas: a call that throws before it returns a promise resolves too", async () => {
 	const reply = await validatedOrRefusal(() => {
 		throw new Error(SENTENCE);

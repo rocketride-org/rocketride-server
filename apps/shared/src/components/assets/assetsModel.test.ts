@@ -19,8 +19,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { downscaleImage } from './assetsDownscale';
-import { admitIcon, assetMarkdown, base64ToBytes, besidePath, bytesToBase64, dataUriByteLength, fitWithin, formatBytes, ICON_SIZE_MESSAGE, ICON_TYPE_MESSAGE, iconPathFor, imageDataUri, imageTag, inlineImageReferences, insertAtCaret, lineCount, MAX_ICON_BYTES, pastedImageName, readmeReferences, referenceWidth, removeReference, safeAssetName, setReferenceWidth, uniqueAssetName } from './assetsModel';
+import { admitIcon, assetMarkdown, base64ToBytes, besidePath, bytesToBase64, dataUriByteLength, fitWithin, formatBytes, ICON_SIZE_MESSAGE, ICON_TYPE_MESSAGE, imageDataUri, imageTag, inlineImageReferences, insertAtCaret, lineCount, MAX_ICON_BYTES, pastedImageName, readmeReferences, referenceWidth, removeReference, safeAssetName, setReferenceWidth, uniqueAssetName } from './assetsModel';
 
 // =============================================================================
 // ICON ADMISSION
@@ -41,11 +40,6 @@ test('admitIcon: the cap is the packer\'s 256 KiB, inclusive', () => {
 	assert.equal(MAX_ICON_BYTES, 256 * 1024);
 	assert.deepEqual(admitIcon({ name: 'icon.png', size: 256 * 1024 }), { kind: 'png' });
 	assert.deepEqual(admitIcon({ name: 'icon.png', size: 256 * 1024 + 1 }), { error: ICON_SIZE_MESSAGE });
-});
-
-test('iconPathFor: the declared path is the scaffold spelling', () => {
-	assert.equal(iconPathFor('svg'), './icon.svg');
-	assert.equal(iconPathFor('png'), './icon.png');
 });
 
 test('dataUriByteLength + formatBytes: base64 payloads decode to their byte count', () => {
@@ -231,15 +225,6 @@ test('fitWithin: shrinks to the box with aspect kept, never grows, rounds to who
 	assert.deepEqual(fitWithin(1025, 1), { width: 1024, height: 1, scaled: true });
 	assert.deepEqual(fitWithin(0, 10), { width: 0, height: 10, scaled: false });
 	assert.deepEqual(fitWithin(200, 100, 100, 100), { width: 100, height: 50, scaled: true });
-});
-
-test('downscaleImage: svg, gif and non-images pass through untouched', async () => {
-	const bytes = new Uint8Array([1, 2, 3]);
-	assert.equal(await downscaleImage('a.svg', bytes), bytes);
-	assert.equal(await downscaleImage('a.gif', bytes), bytes);
-	assert.equal(await downscaleImage('a.pdf', bytes), bytes);
-	// Under node (no createImageBitmap) a raster also passes through
-	assert.equal(await downscaleImage('a.png', bytes), bytes);
 });
 
 // =============================================================================

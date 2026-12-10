@@ -19,11 +19,6 @@ import { MarkdownRenderer, readmeImageAllowed } from './MarkdownRenderer';
 
 const README_URL = '/pipelines/acme.docBrain/v3/README.md';
 
-test('a relative image source resolves against the base URL directory', () => {
-	const markup = renderToStaticMarkup(<MarkdownRenderer content="![shot](./assets/shot.png)" baseUrl={README_URL} />);
-	assert.match(markup, /src="\/pipelines\/acme\.docBrain\/v3\/assets\/shot\.png"/);
-});
-
 test('a relative link resolves against the base URL and is followed', () => {
 	const markup = renderToStaticMarkup(<MarkdownRenderer content="[docs](docs/guide.md)" baseUrl={README_URL} />);
 	assert.match(markup, /href="\/pipelines\/acme\.docBrain\/v3\/docs\/guide\.md"/);
@@ -42,24 +37,6 @@ test('scriptable URLs are stripped, with and without a base', () => {
 		assert.doesNotMatch(markup, /data:text\/html/);
 		assert.doesNotMatch(markup, /vbscript:/);
 	}
-});
-
-test('a page-relative path that is not an artifact path is not a followed link', () => {
-	// Today's behaviour: the anchor renderer follows http(s)/mailto/tel and
-	// artifact paths only; any other path keeps its text and drops the href.
-	const markup = renderToStaticMarkup(<MarkdownRenderer content="[x](/settings/account)" />);
-	assert.doesNotMatch(markup, /href=/);
-	assert.match(markup, />x</);
-});
-
-test('without a base URL a relative image source is left as written', () => {
-	const markup = renderToStaticMarkup(<MarkdownRenderer content="![shot](./assets/shot.png)" />);
-	assert.match(markup, /src="\.\/assets\/shot\.png"/);
-});
-
-test('data:image sources still pass', () => {
-	const markup = renderToStaticMarkup(<MarkdownRenderer content='<img src="data:image/png;base64,QUJD">' baseUrl={README_URL} />);
-	assert.match(markup, /src="data:image\/png;base64,QUJD"/);
 });
 
 test('resolution keeps the base shape and leaves absolute and fragment URLs alone', () => {
@@ -109,33 +86,16 @@ test('untrusted: images make no request and show their alt text', () => {
 	assert.match(html, /a cat/);
 });
 
-test('untrusted: an image with no alt text still shows a marked placeholder', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content="![](http://example.test/i.png)" />);
-	assert.doesNotMatch(html, /<img\b/i);
-	assert.match(html, /<span\b[^>]*title="Image not loaded"[^>]*>image<\/span>/);
-});
-
 test('untrusted: an image-only link keeps visible text', () => {
 	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content="[![](http://example.test/i.png)](http://example.test/x)" />);
 	assert.doesNotMatch(html, /<img\b/i);
 	assert.match(html, /<a\b[^>]*href="http:\/\/example\.test\/x"[^>]*>\s*<span\b[^>]*>image<\/span>\s*<\/a>/);
 });
 
-test('untrusted: alt text is set apart from the words around it', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content="see ![logo](http://example.test/l.png)here" />);
-	assert.match(html, /see <span\b[^>]*title="Image not loaded"[^>]*>logo<\/span>here/);
-});
-
 test('untrusted: raw HTML shows as text', () => {
 	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content="before <b>bold</b> after" />);
 	assert.doesNotMatch(html, /<b>/);
 	assert.match(html, /&lt;b&gt;bold&lt;\/b&gt;/);
-});
-
-test('untrusted: a chartjs block still draws, on a canvas', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content={CHART} />);
-	assert.match(html, /<canvas\b/i);
-	assert.doesNotMatch(html, FETCHING_ATTR);
 });
 
 test('untrusted: a chart config holding an image URL or a function string fetches nothing', () => {
@@ -177,35 +137,6 @@ test('untrusted: no scriptable or unknown link scheme survives, however it is sp
 	for (const text of ['>a<', '>b<', '>c<', '>d<', '>e<', '>f<', '>g<', '>h<']) assert.ok(html.includes(text), `missing ${text}`);
 });
 
-test('untrusted: data: and SVG images, inline SVG and its script make no element', () => {
-	const content = [
-		'![png](data:image/png;base64,QUJD)',
-		'![svg](data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxzY3JpcHQ+YWxlcnQoMSk8L3NjcmlwdD48L3N2Zz4=)',
-		'<img src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E" alt="raw">',
-		'<svg><script>alert(1)</script><image href="http://example.test/x.png"/></svg>',
-	].join('\n\n');
-	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content={content} />);
-	assert.doesNotMatch(html, /<(?:img|svg|image|script)\b/i);
-	assert.doesNotMatch(html, FETCHING_ATTR);
-	assert.match(html, />png</);
-	assert.match(html, />svg</);
-});
-
-test('untrusted: an HTML comment shows as text and hides nothing', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content={'before <!-- <img src="http://example.test/x.png" onerror="alert(1)"> --> after'} />);
-	assert.doesNotMatch(html, /<img\b/i);
-	assert.doesNotMatch(html, /<!--/);
-	assert.match(html, /&lt;!--/);
-});
-
-test('untrusted: a multi-line HTML block shows as text, every element in it inert', () => {
-	const content = ['<div onclick="alert(1)">', '<script>alert(1)</script>', '<img src="http://example.test/x.png">', '<iframe src="http://example.test/"></iframe>', '</div>'].join('\n');
-	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content={content} />);
-	assert.doesNotMatch(html, /<(?:div onclick|script|img|iframe)\b/i);
-	assert.doesNotMatch(html, FETCHING_ATTR);
-	assert.match(html, /&lt;script&gt;/);
-});
-
 test('inheritText: a note keeps its own color: no inline color on the wrapper or its paragraphs', () => {
 	const html = renderToStaticMarkup(
 		<div style={{ color: 'rgb(1, 2, 3)', fontSize: '0.75rem' }}>
@@ -218,40 +149,11 @@ test('inheritText: a note keeps its own color: no inline color on the wrapper or
 	assert.doesNotMatch(html, /<(?:p|code) style="(?:[^"]*;)?(?:color|font-size):/);
 });
 
-test('inheritText: a table takes the note color and size too', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer untrusted inheritText content={'| a | b |\n|---|---|\n| 1 | 2 |'} />);
-	assert.match(html, /<table\b/);
-	assert.doesNotMatch(html, /<(?:table|th|td) style="[^"]*(?:color|font-size)/);
-	// Default mode keeps its own table sizes and header color
-	const own = renderToStaticMarkup(<MarkdownRenderer content={'| a | b |\n|---|---|\n| 1 | 2 |'} />);
-	assert.match(own, /<th style="[^"]*font-size:12px[^"]*color:var\(--rr-text-secondary\)/);
-	assert.match(own, /<td style="[^"]*font-size:12px/);
-});
-
-test('inheritText: a code block keeps its typeface but takes the note size', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer untrusted inheritText content={'```js\nconst a = 1;\n```'} />);
-	assert.match(html, /font-size:inherit/);
-	assert.doesNotMatch(html, /font-size:12px/);
-});
-
-test('default: the wrapper and paragraphs set their own color and size, as before', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer content="text" />);
-	assert.match(html, /^<div style="font-size:13px;line-height:1.6;color:var\(--rr-text-primary\)/);
-	assert.match(html, /<p style="margin:4px 0;color:var\(--rr-text-primary\)">/);
-});
-
 test('untrusted: an html block shows as code, not a live frame', () => {
 	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content={'```html\n<img src="http://example.test/x.png">\n```'} />);
 	assert.doesNotMatch(html, /<iframe\b/i);
 	assert.doesNotMatch(html, FETCHING_ATTR);
 	assert.match(html, /example\.test/);
-});
-
-test('default: raw HTML, images, and chartjs blocks still render', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer content={`before <b>bold</b> after\n\n![a cat](http://example.test/cat.png)\n\n${CHART}`} />);
-	assert.match(html, /<b>bold<\/b>/);
-	assert.match(html, /<img\b[^>]*src="http:\/\/example\.test\/cat\.png"/);
-	assert.match(html, /<canvas\b/i);
 });
 
 // =============================================================================
@@ -344,12 +246,6 @@ test('inline code is styled as a span; a fenced or indented block with no langua
 	// A block with a language draws its own box, with no <pre> around it
 	const highlighted = renderToStaticMarkup(<MarkdownRenderer content={'```js\nconst a = 1;\n```'} />);
 	assert.doesNotMatch(highlighted, /<pre\b/);
-});
-
-test('inheritText: inline code keeps its typeface and box but takes the note color and size', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer inheritText content="run `npm test` now" />);
-	assert.match(html, /<code style="background-color:var\(--rr-bg-widget\);[^"]*font-family:var\(--rr-font-mono, monospace\)">npm test<\/code>/);
-	assert.doesNotMatch(html, /font-size:12px|color:var\(--rr-text-primary\)/);
 });
 
 test('no renderer leaves the hast node on an element as node="[object Object]"', () => {

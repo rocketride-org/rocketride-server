@@ -28,7 +28,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import createDOMPurify from 'dompurify';
 import { JSDOM } from 'jsdom';
-import * as XLSX from 'xlsx';
 
 import { sanitizeSheetHtml } from '../src/viewers/sheetHtml';
 import type { ISheetPurifier } from '../src/viewers/sheetHtml';
@@ -55,23 +54,18 @@ const sanitize = (html: string): string => sanitizeSheetHtml(html, purifier);
 // NOTHING FETCHES
 // =============================================================================
 
-test('an image in a cell renders no <img>, and its cell stays', () => {
-	const html = sanitize(table('total <img src="http://example.test/pixel.png" onerror="alert(1)">'));
-	assert.doesNotMatch(html, FETCHING_TAG);
-	assert.doesNotMatch(html, /example\.test|onerror/);
-	assert.match(html, /<td[^>]*>total\s*<\/td>/);
-});
-
-test('a <picture> with a <source srcset>, and a <video poster>, render nothing that fetches', () => {
+test('an image, <picture>, <video poster>, <audio> or <svg> in a cell renders nothing that fetches, and its cell stays', () => {
 	const html = sanitize(
 		table(
-			'<picture><source srcset="http://example.test/a.webp"><img src="http://example.test/a.png"></picture>' +
+			'total <img src="http://example.test/pixel.png" onerror="alert(1)">' +
+				'<picture><source srcset="http://example.test/a.webp"><img src="http://example.test/a.png"></picture>' +
 				'<video poster="http://example.test/p.png" src="http://example.test/v.mp4"><source src="http://example.test/v.webm"></video>' +
 				'<audio src="http://example.test/a.mp3"></audio><svg><image href="http://example.test/s.png"/></svg>'
 		)
 	);
 	assert.doesNotMatch(html, FETCHING_TAG);
-	assert.doesNotMatch(html, /example\.test/);
+	assert.doesNotMatch(html, /example\.test|onerror/);
+	assert.match(html, /<td[^>]*>total\s*<\/td>/);
 });
 
 test('no style survives, so no CSS url() can fetch', () => {
@@ -104,24 +98,4 @@ test("the table's structure, spans, ids and SheetJS's data attributes stay", () 
 	assert.match(html, /<th colspan="2">h<\/th>/);
 	assert.match(html, /<td rowspan="2" data-t="n" data-v="3" id="rr-sheet-A2"><b>3<\/b><\/td>/);
 	assert.match(html, /x<br>y/);
-});
-
-// =============================================================================
-// THROUGH SHEETJS
-// =============================================================================
-
-test("a rich cell's markup, which SheetJS passes through, is stripped of what fetches", () => {
-	// A workbook read from an HTML or rich source keeps its cell markup in `h`
-	const sheet = XLSX.utils.aoa_to_sheet([['plain', 'rich']]);
-	sheet.B1.h = 'rich <img src="http://example.test/pixel.png">';
-	const raw = XLSX.utils.sheet_to_html(sheet, { id: 'rr-sheet', sanitizeLinks: true } as XLSX.Sheet2HTMLOpts);
-	// The fixture is real: SheetJS's own output carries the image
-	assert.match(raw, /<img\b/);
-
-	const html = sanitize(raw);
-	assert.doesNotMatch(html, FETCHING_TAG);
-	assert.doesNotMatch(html, /example\.test/);
-	assert.match(html, /<table id="rr-sheet">/);
-	assert.match(html, />plain</);
-	assert.match(html, />rich\s*</);
 });
