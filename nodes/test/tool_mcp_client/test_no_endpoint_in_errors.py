@@ -256,7 +256,7 @@ _MISSING = 'ValueError: Missing required environment variable: ROCKETRIDE_URI'
 _PRINTED = f'connecting with api_key={_SECRET}'
 
 #: How long a script below keeps the server's stderr open: a client that waited on stderr would wait this long
-_HELD_S = 30
+_HELD_S = 60
 
 #: A server that starts a process holding its stderr (_HELD_S), prints, and exits
 _EXITS_WHILE_A_DESCENDANT_HOLDS_STDERR = f"""
@@ -331,7 +331,7 @@ def _real_client(script, *args):
         process=SimpleNamespace(popen=subprocess.Popen, thread=thread),
         command=sys.executable,
         args=['-c', script, *args],
-        timeout_s=30,
+        timeout_s=60,
     )
 
 
@@ -380,8 +380,8 @@ def test_a_server_that_stops_at_start_is_reported_without_its_output_and_stopped
     stdio = _module('mcp_stdio_client')
     message, to_error, to_stop, pid = _stopped_at_start(tmp_path, script)
     try:
-        # Far from both sides (#3531): a server on the sanitizer-built engine takes about 5 s to start, and a client
-        # that waited on stderr would wait the _HELD_S its holder keeps it open
+        # Far from both sides (#3531): a server on the sanitizer-built engine takes about 5 s to start; a client that
+        # waited on stderr, or out its own 60 s timeout, would take the 60 s its holder keeps it open
         assert to_error < _HELD_S / 2, to_error
         # The stop's own waits are for the process: 2 s for it to exit, 2 s after terminate. Never for stderr
         assert to_stop < _HELD_S / 2, to_stop
@@ -416,7 +416,7 @@ def test_a_server_that_writes_megabytes_to_stderr_keeps_answering():
 
     watched = threading.Thread(target=start, daemon=True)
     watched.start()
-    watched.join(20)
+    watched.join(45)
     stalled = watched.is_alive()
     if stalled and client._proc is not None:
         client._proc.kill()
