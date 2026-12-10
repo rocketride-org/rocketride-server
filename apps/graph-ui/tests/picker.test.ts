@@ -63,7 +63,7 @@ describe('the frame docKey', () => {
 
 describe('the probe notice', () => {
 	it('tells a node without Cypher that it does not speak Cypher, and shows no notice for a Cypher node', () => {
-		assert.match(probeNotice({ kind: 'not-cypher', dialect: 'aql' }, 'Arango')!.description, /does not speak Cypher/);
+		assert.match(probeNotice({ kind: 'not-cypher', dialect: null }, 'HydraDB')!.description, /does not speak Cypher/);
 		assert.equal(probeNotice({ kind: 'cypher', dialect: 'age' }, 'Kb'), null);
 		assert.equal(probeNotice({ kind: 'error', message: 'pipeline is not running' }, 'Kb')!.description, 'pipeline is not running');
 	});

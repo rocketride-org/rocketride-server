@@ -62,13 +62,13 @@ const NO_TOOL = new Error('No handler found for tool "dialect" on node "neo4j_1"
 
 describe('read_query', () => {
 	it('runs on the env\'s own client, on the endpoint\'s address and node', async () => {
-		const reply = { valid: true, query: 'MATCH (n) RETURN n', rows: [{ n: { kind: 'node', id: '1' } }], nodes: [{ id: '1', labels: ['Movie'], properties: {} }], relationships: [] };
+		const reply = { valid: true, query: 'MATCH (n) RETURN n', rows: [{ n: { kind: 'node', id: '1' } }], nodes: [{ id: '1', labels: ['Movie'], properties: {} }], relationships: [], row_limit: 50, truncated: true, truncated_by: 'rows' };
 		const frame = fakeClient({ read_query: reply });
 		const other = fakeClient({});
 		// Another realm caches a session for the same endpoint first.
 		createGraphEnv(other.client).getSession(ENDPOINT);
 		const session = createGraphEnv(frame.client).getSession(ENDPOINT);
-		await session.readQuery('MATCH (n) RETURN n', { limit: 50 });
+		assert.deepEqual(await session.readQuery('MATCH (n) RETURN n', { limit: 50 }), reply);
 		assert.deepEqual(frame.calls, [{ address: 'acme.movies.chat_1', nodeId: 'neo4j_1', tool: 'read_query', input: { query: 'MATCH (n) RETURN n', limit: 50 } }]);
 		assert.deepEqual(other.calls, []);
 	});
@@ -88,8 +88,8 @@ describe('the Cypher probe', () => {
 	}
 
 	it('says a node with another dialect does not speak Cypher', async () => {
-		const { client } = fakeClient({ dialect: { dialect: 'aql' } });
-		assert.deepEqual(await probeGraphEndpoint(createGraphSession(client, ENDPOINT)), { kind: 'not-cypher', dialect: 'aql' });
+		const { client } = fakeClient({ dialect: { dialect: 'arango' } });
+		assert.deepEqual(await probeGraphEndpoint(createGraphSession(client, ENDPOINT)), { kind: 'not-cypher', dialect: 'arango' });
 	});
 
 	it('says a node without a dialect tool that answers get_schema does not speak Cypher (Arango, HydraDB)', async () => {
