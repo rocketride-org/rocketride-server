@@ -50,7 +50,7 @@ Each default module offers only the names a script needs, and no module object t
 | `typing.overload` | leave out the overload stubs and define the one function (it records functions in a registry shared by the whole process) |
 | `re.purge` | compile a pattern once with `re.compile` and reuse it (it clears the pattern cache shared by the whole process) |
 | `functools.wraps`, `functools.update_wrapper` | define the wrapper function plainly |
-| `functools.singledispatch`, `functools.singledispatchmethod` | `isinstance` checks, or a dict keyed by type |
+| `functools.singledispatch`, `functools.singledispatchmethod` | `isinstance` checks; a dict keyed by `type(x)` matches only the exact type, not subclasses |
 | `dataclasses.dataclass`, `dataclasses.make_dataclass` | `collections.namedtuple`, `typing.NamedTuple` or a dict |
 | `string.Formatter` | an f-string or the `format()` builtin (`str.format` is refused by RestrictedPython itself) |
 | `typing.get_type_hints`, `typing.ForwardRef` | `typing.get_origin` / `typing.get_args` on the type itself |

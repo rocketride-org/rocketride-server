@@ -270,11 +270,11 @@ _WITHHELD: Dict[str, tuple] = {
     'functools.update_wrapper': ('a wrapper-attribute copier', 'define the wrapper function plainly instead'),
     'functools.singledispatch': (
         'a generic function that evaluates type hints',
-        'use isinstance checks, or a dict keyed by type, instead',
+        'use isinstance checks instead; a dict keyed by type(x) matches only the exact type, not subclasses',
     ),
     'functools.singledispatchmethod': (
         'a generic function that evaluates type hints',
-        'use isinstance checks, or a dict keyed by type, instead',
+        'use isinstance checks instead; a dict keyed by type(x) matches only the exact type, not subclasses',
     ),
     'dataclasses.dataclass': (
         'a class generator',
