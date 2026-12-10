@@ -61,13 +61,30 @@ def _engine(env=None) -> TaskEngine:
     )
 
 
+#: What the platform itself needs in a process's environment (the home and temporary folders included), kept when a
+#: test narrows the environment to its own inputs
+_PLATFORM_NAMES = frozenset(
+    {'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH'}
+)
+
+
+def _only(monkeypatch, **values: str) -> None:
+    """The process environment as just the platform's own names and ``values``: nothing of the runner's own."""
+    import os
+
+    for name in list(os.environ):
+        if name.upper() not in _PLATFORM_NAMES:
+            monkeypatch.delenv(name)
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('hosted', [False, True])
 async def test_a_requests_value_fills_its_placeholder_and_never_reaches_the_child(monkeypatch, hosted):
-    monkeypatch.setenv(REQUEST_NAME, REQUEST_VALUE)
-    monkeypatch.setenv('ROCKETRIDE_URI', 'http://client.example')
-    monkeypatch.setenv('PATH', '/usr/bin')
-    monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
+    # Only this test's inputs: a runner's own variables (a credentialed index URL, a crash-reporting override)
+    # would decide the result instead
+    _only(monkeypatch, **{REQUEST_NAME: REQUEST_VALUE, 'ROCKETRIDE_URI': 'http://client.example', 'PATH': '/usr/bin'})
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: hosted)
     task = _engine(env={REQUEST_NAME: REQUEST_VALUE})
     monkeypatch.setattr(task, '_remove_task_home', _nothing)
