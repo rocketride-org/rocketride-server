@@ -624,8 +624,39 @@ class IInstance(IInstanceBase):
                 lane = name
                 break
         if lane and self.instance.hasListener(lane):
+            # Imported here, not at module scope: `ai.common.avi` pulls its frame
+            # extractor in its package __init__, which imports rocketlib's own names, and
+            # this node is loaded against a stubbed rocketlib by its tests
+            from ai.common.avi.descriptor import (
+                audio_begin_payload,
+                image_begin_payload,
+                next_stream_index,
+                video_begin_payload,
+            )
+
+            builder = {
+                'image': image_begin_payload,
+                'audio': audio_begin_payload,
+                'video': video_begin_payload,
+            }[lane]
             writer = getattr(self.instance, 'write' + lane.capitalize())
-            writer(AVI_ACTION.BEGIN, mime)
+            # THE WHOLE DESCRIPTOR: this sent the BEGIN with no payload at all, and the
+            # engine built one from the object being read. With that gone, a receiver got
+            # no metadata for anything a workflow returned. Everything it needs is here
+            # before the first byte - the bytes are complete in `data` - so the size is
+            # declared rather than omitted, and `origin` is `generated`: these bytes come
+            # out of a workflow run, they are not extracted from the object
+            writer(
+                AVI_ACTION.BEGIN,
+                mime,
+                builder(
+                    None,
+                    size=len(data),
+                    source_mime=mime,
+                    origin='generated',
+                    stream_index=next_stream_index(self, lane),
+                ),
+            )
             writer(AVI_ACTION.WRITE, mime, data)
             writer(AVI_ACTION.END, mime)
         elif self.instance.hasListener('text'):
