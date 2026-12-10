@@ -100,7 +100,7 @@ async def _drain(ts) -> None:
         await asyncio.sleep(0)
 
 
-async def _live_control_on(ts, ring, row_id: str):
+async def _live_control_on(ts, ring, row_id: str, project_id: str = 'docBrain'):
     """Start one control and resolve its prompt onto ``row_id``, as a start on that connection would.
 
     The value is built by hand in the shape a start gives it (the node, the control, the type, the scopes and the
@@ -110,11 +110,12 @@ async def _live_control_on(ts, ring, row_id: str):
         ts: The task server.
         ring: The keyring holding the row.
         row_id: The row the control's prompt runs on.
+        project_id: The pipeline's project: another one starts another control.
 
     Returns:
         The control, its global key computed from that value, on a running engine.
     """
-    control = await _start(ts, _pipeline())
+    control = await _start(ts, _pipeline(project_id=project_id))
     account = ring.get(row_id)
     value = {
         'node': 'prompt_1',
@@ -249,3 +250,71 @@ async def test_a_disabled_connection_stops_a_live_control_whose_work_holds_the_o
 
     assert body['status'] == 'disabled'
     assert stopped == [(control.key, 'connection revoked')]
+
+
+# =============================================================================
+# WHAT THE REPLY COUNTS
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_control_whose_engine_is_not_running_is_not_counted_as_released(
+    catalog, engines, file_keyring, released, monkeypatch
+):
+    """An engine that is stopping holds no IGlobal to end: nothing is sent to it, and the reply counts nothing.
+
+    A count of a release that was never sent would tell the person rotating the key that a pipeline was reached
+    when it was not.
+    """
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    control = await _live_control_on(ts, file_keyring, created['id'])
+    monkeypatch.setattr(control.task, 'state', EngineState.STOPPING)
+
+    destination = {'url': _create_args()['fields']['url']}
+    body = await _call(
+        conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED}, destination=destination
+    )
+    await _drain(ts)
+
+    assert body['released'] == 0 and body['stillHeld'] == 0
+    assert released == []
+
+
+@pytest.mark.asyncio
+async def test_a_control_that_cannot_be_counted_leaves_every_other_control_on_the_row_reached(
+    catalog, engines, file_keyring, released, monkeypatch
+):
+    """One control on the row whose state cannot be read: the others are still released and counted.
+
+    A failure on one control must not leave every later control on the row running on the old secret.
+    """
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    broken = await _live_control_on(ts, file_keyring, created['id'])
+    fine = await _live_control_on(ts, file_keyring, created['id'], project_id='docBrainOther')
+    assert broken.key != fine.key
+
+    # Reading whether the first control's work holds its IGlobal fails, for that control alone
+    bindings_of = broken.task.bindings_of
+
+    def unreadable(key):
+        if key == broken.key:
+            raise RuntimeError('unreadable')
+        return bindings_of(key)
+
+    monkeypatch.setattr(broken.task, 'bindings_of', unreadable)
+
+    destination = {'url': _create_args()['fields']['url']}
+    body = await _call(
+        conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED}, destination=destination
+    )
+    await _drain(ts)
+
+    # Both controls' engines were told, the unreadable one included, and the reply counts both
+    assert sorted(key for _, key in released) == sorted([broken.key, fine.key])
+    assert body['released'] == 2
