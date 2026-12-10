@@ -374,14 +374,25 @@ export function createToolChannel(peer: IToolPeer): ToolChannel {
 		call(op, args, opts) {
 			const timeoutMs = opts?.timeoutMs ?? DEFAULT_OP_TIMEOUT_MS;
 			const id = `${prefix}:${++seq}`;
+			const deadline = Date.now() + timeoutMs;
 			return new Promise((resolve, reject) => {
-				const timer = setTimeout(() => {
+				const expire = (): void => {
+					// The timer's clock can fire just before the wall-clock
+					// deadline a holding controller checks: wait out the rest,
+					// so a held call is never run after its caller gave up. A
+					// clock set back further than the timeout does not count.
+					const left = deadline - Date.now();
+					if (left > 0 && left <= timeoutMs) {
+						entry.timer = setTimeout(expire, left);
+						return;
+					}
 					pending.delete(id);
 					// Honest timeout: not answering is NOT not happening.
 					reject(new Error(`'${op}' did not answer within ${Math.round(timeoutMs / 1000)}s; the controller may still be executing it.`));
-				}, timeoutMs);
-				pending.set(id, { resolve, reject, timer });
-				peer.post({ [ENVELOPE]: 'call', id, op, args, deadline: Date.now() + timeoutMs } satisfies IToolCallMessage);
+				};
+				const entry = { resolve, reject, timer: setTimeout(expire, timeoutMs) };
+				pending.set(id, entry);
+				peer.post({ [ENVELOPE]: 'call', id, op, args, deadline } satisfies IToolCallMessage);
 			});
 		},
 		serveOp(op, handler) {

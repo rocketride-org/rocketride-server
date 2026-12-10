@@ -259,7 +259,8 @@ channel until the controller starts serving, then is answered like a new call:
 by its op's handler, or with the "no handler" error if the ops served in that
 same turn do not include it. Serve all of a controller's ops together. A held
 call whose caller has already timed out is dropped, never run (the call carries
-its caller's `deadline`). A caller that went away before its deadline (a
+its caller's `deadline`, and the caller gives up only once the wall clock
+passes it). A caller that went away before its deadline (a
 closed frame) is not seen: its held call still runs at the serve and the reply
 reaches no one, so a handler that acquires something the caller must release
 can leave it acquired. At most 64 wait; past that the oldest is dropped and

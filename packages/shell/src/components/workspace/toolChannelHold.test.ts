@@ -24,7 +24,7 @@
 // Tests for the op lane's hold: a call that reaches a controller's channel
 // before it serves anything waits for the serve instead of being dropped.
 
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createToolChannel } from './toolChannel';
 import type { IToolPeer, ToolChannel } from './toolChannel';
@@ -62,13 +62,28 @@ test('a call that arrives before its op is served is held, then answered once se
 	assert.equal(runs, 1);
 });
 
-test('a held call whose caller already timed out is not run when the op is served later', async () => {
+test('a caller gives up only once the wall clock passes its deadline, and its held call is then not run', async (t) => {
+	t.after(() => mock.timers.reset());
+	mock.timers.enable({ apis: ['Date'], now: 1_000 });
 	const { frame, controller } = channelPair();
-	await assert.rejects(frame.call('test.echo', 'late', { timeoutMs: 20 }), /did not answer/);
+	let gaveUp = false;
+	const late = assert.rejects(frame.call('test.echo', 'late', { timeoutMs: 20 }), /did not answer/).then(() => (gaveUp = true));
+	await new Promise((resolve) => setTimeout(resolve, 60));
+	assert.equal(gaveUp, false, 'its timer fired, but the wall clock is short of the deadline');
+	mock.timers.tick(20);
+	await late;
 	let ran = false;
 	controller.serveOp('test.echo', () => (ran = true));
 	await settle();
 	assert.equal(ran, false);
+});
+
+test('a caller whose wall clock was set back further than its timeout still gives up on its timer', async (t) => {
+	t.after(() => mock.timers.reset());
+	mock.timers.enable({ apis: ['Date'], now: 1_000 });
+	const late = channelPair().frame.call('test.echo', 'late', { timeoutMs: 20 });
+	mock.timers.setTime(0);
+	await assert.rejects(late, /did not answer/);
 });
 
 test('the hold is capped: a call beyond the cap drops the oldest, which gets an error reply and is never run', async () => {
