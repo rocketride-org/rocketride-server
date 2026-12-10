@@ -22,17 +22,18 @@
 # =============================================================================
 
 """
-An OpenSearch credential a saved variable did not fill never reaches the server; Elasticsearch holds none.
+An OpenSearch credential written as a ${...} placeholder never reaches the server; Elasticsearch holds none.
 
 The node reads the resolved config: the OpenSearch password is on the
-basic-auth branch. An unfilled ${...} stops the store before the client is
-built, naming the variable, and a save (which never contacts the server,
-R418) warns with the same name. Elasticsearch's two Elastic Cloud types hold
+basic-auth branch. Nothing fills a placeholder, so one stops the store before
+the client is built, naming it, and a save (which never contacts the server,
+R418) warns with the same sentence. Elasticsearch's two Elastic Cloud types hold
 no key (their cluster's URL and key are the node's Elasticsearch connection's,
 tested in store_elasticsearch/test_connection.py), and a self-managed cluster
 is reached with no key, as before.
 """
 
+import re
 import sys
 import types
 from types import SimpleNamespace
@@ -49,7 +50,10 @@ import nodes.store_elasticsearch.IValidator as validator
 from nodes.store_elasticsearch.IGlobal import IGlobal
 
 PLACEHOLDER = '${ROCKETRIDE_SEARCH_SECRET}'
-MISSING = 'no variable named ROCKETRIDE_SEARCH_SECRET was found'
+MISSING = (
+    f'is set to {PLACEHOLDER}, a placeholder that is never filled. '
+    'Enter the key itself in the node settings or in its connection.'
+)
 
 
 def _resolve(logical_type, conn_config):
@@ -89,11 +93,11 @@ def warnings(monkeypatch):
 
 
 def test_opensearch_with_basic_auth_stops_on_an_unfilled_password(opensearch_client):
-    """With basic auth on, an unfilled password stops the node before the client is built."""
+    """With basic auth on, a placeholder password stops the node before the client is built."""
     stored = {'basic': {'password': PLACEHOLDER}}
     config = _resolve('opensearch', stored)
 
-    with pytest.raises(UnresolvedCredentialError, match=MISSING):
+    with pytest.raises(UnresolvedCredentialError, match=re.escape(MISSING)):
         _iglobal('opensearch', stored)._begin_opensearch(config)
 
     opensearch_client.assert_not_called()
@@ -116,7 +120,7 @@ def test_the_opensearch_password_is_required_with_basic_auth():
 
 
 def test_the_opensearch_save_time_ping_is_not_sent_with_an_unfilled_password(opensearch_client, warnings):
-    """The save-time ping is not sent with an unfilled password; a warning names the variable."""
+    """The save-time ping is not sent with a placeholder password; a warning names the placeholder."""
     _validator('opensearch', {'basic': {'password': PLACEHOLDER}}).validateConfig()
 
     assert any(MISSING in line for line in warnings)

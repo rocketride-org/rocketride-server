@@ -6513,9 +6513,9 @@ class TaskEngine(DAPBase):
             if self._pipeline.get('avoidMocks'):
                 subprocess_env.pop('RR_MOCK', None)
 
-            # A stop that arrived during the awaits above (loading the
-            # placeholder values, building the environment) found no process
-            # to end: honour it here instead of starting one
+            # A stop that arrived during the awaits above (building the
+            # environment) found no process to end: honour it here instead of
+            # starting one
             if self._stop_reason is not None:
                 raise RuntimeError('the task was stopped before it started')
 

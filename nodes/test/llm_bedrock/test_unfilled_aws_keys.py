@@ -5,14 +5,15 @@
 
 """Bedrock signs requests with accessKey and secretKey, which ChatBase does not check.
 
-A key left as an unfilled ${ROCKETRIDE_...} must stop both the save-time probe and
-the chat before anything is signed with it. The resolver carries such a value
-through untouched (it is filled per caller), so the node's own check is what
+A key written as a ${...} placeholder must stop both the save-time probe and
+the chat before anything is signed with it. Nothing fills a placeholder, and the
+schema types such a value as the string it is, so the node's own check is what
 catches it. Drives the real driver and validator over the engine-resolved schema.
 """
 
 import importlib.util
 import os
+import re
 import sys
 import types
 from unittest.mock import MagicMock
@@ -27,11 +28,14 @@ from ai.common.config import UnresolvedCredentialError
 _NODE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'llm_bedrock')
 _LOGICAL_TYPE = 'llm_bedrock'
 PLACEHOLDER = '${ROCKETRIDE_AWS_KEY}'
-MISSING = 'no variable named ROCKETRIDE_AWS_KEY was found'
+MISSING = (
+    f'is set to {PLACEHOLDER}, a placeholder that is never filled. '
+    'Enter the key itself in the node settings or in its connection.'
+)
 
 
 def _config(field):
-    """A stored custom-model config whose ``field`` is the unfilled placeholder."""
+    """A stored custom-model config whose ``field`` is the placeholder."""
     config = {
         'model': 'custom',
         'custom': {
@@ -82,7 +86,7 @@ def _stub_sdks(monkeypatch):
 def test_the_chat_does_not_start_with_an_unfilled_aws_key(monkeypatch, field, _stub_sdks):
     module = _load('_llm_bedrock_unfilled_key_chat', 'bedrock.py')
     monkeypatch.setattr(module, '_ChatBedrock', MagicMock())
-    with pytest.raises(UnresolvedCredentialError, match=MISSING):
+    with pytest.raises(UnresolvedCredentialError, match=re.escape(MISSING)):
         module.Chat(_LOGICAL_TYPE, _view(field), {})
     module._ChatBedrock.assert_not_called()
     _stub_sdks.ChatBedrockConverse.assert_not_called()

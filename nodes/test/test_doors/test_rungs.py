@@ -26,8 +26,7 @@
 The doors probe on every rung of a live server: @spec, @me, @team, @org, @public.
 
 One pipeline (webhook -> test_doors -> response) runs inline on @spec and is
-deployed to the four published rungs, with a variant whose config is a
-``${ROCKETRIDE_*}`` placeholder. Every call carries a JSON script the probe
+deployed to the four published rungs. Every call carries a JSON script the probe
 runs against its doors; its report says what each door answered. The test
 reads that report AND the account store on disk (``~/.rocketlib/store``, or
 the ``filesystem://`` root ``RR_STORE_URL`` names) to show:
@@ -53,9 +52,10 @@ the ``filesystem://`` root ``RR_STORE_URL`` names) to show:
 - a sub-pipe is the same call (caller, request tree, control, params); a
   forged sub-pipe caller only mislabels, a forged binding reaches nothing,
   and nesting stops at the engine's depth guard;
-- a ``${ROCKETRIDE_*}`` value reaches the config, an unreferenced one reaches
-  nothing, a name outside the namespace refuses the start, and the engine
-  process holds none of the server's own settings.
+- a pipe holding a ``${...}`` placeholder, whatever its name, is refused at
+  the start; a request's env changes nothing and the reply lists it as
+  ignored; a caller carries no env; and the engine process holds none of the
+  server's own settings.
 
 A standalone server has one user, one team and one org, every id ``local``:
 it cannot stand up a second caller, a caller of another org, or a team or org
@@ -63,8 +63,7 @@ deployment run with no caller. ``test_scopes.py`` drives the same probe
 through the replica harness for those.
 
 The run deploys to every rung, @public included, so it only runs against a
-server on this machine. It writes no environment variable: the env pipe
-references one the server's launcher already set. It removes its
+server on this machine. It writes no environment variable. It removes its
 publications, versions, controls, state keys and files when it ends.
 """
 
@@ -88,6 +87,7 @@ import pytest_asyncio
 from rocketlib.doors import FILES_URL_EXPIRES_IN
 
 from ai.constants import CONST_STATE_MAX_KEYS_PER_SCOPE, CONST_STATE_MAX_TTL_SECONDS, CONST_STATE_MAX_VALUE_BYTES
+from ai.modules.task.pipeline import ENV_PLACEHOLDER_REFUSED
 
 # ==== Constants ==================================================================
 
@@ -127,13 +127,6 @@ LINK_MAX_SECONDS = 3600
 #: flight by the binder, so a node nests fewer sub-pipes than this.
 MAX_BIND_DEPTH = 64
 
-#: A variable the builder's test-server launcher gives the server AND this
-#: test process (``ROCKETRIDE_DIST_ROOT``), which the env pipe references, and
-#: another from the same launcher it does not. Reading the launcher's own values
-#: lets the env tests run on every rung without writing a variable anywhere.
-ENV_REFERENCED = 'ROCKETRIDE_DIST_ROOT'
-ENV_UNREFERENCED = 'ROCKETRIDE_BUILD_ROOT'
-
 #: The only RR_* names an engine process may hold: the non-secret settings the
 #: server hands it on purpose (``CONST_SUBPROCESS_ENV_NAMES`` in task_engine.py;
 #: ``RR_MOCK`` is the test-mock directory the node-test launcher sets, and the
@@ -165,7 +158,7 @@ def _pipeline(project_id: str, *, label: str = 'doors', node_id: str = NODE_ID) 
 
     Args:
         project_id: The pipe's own project id, so no other run shares its controls.
-        label: The probe's control value (a ``${ROCKETRIDE_*}`` placeholder for the env pipe).
+        label: The probe's control value.
         node_id: The probe's component id.
 
     Returns:
@@ -259,21 +252,15 @@ class Report:
 
 class Rig:
     """
-    The run's client, its deployments, its environment variables, and where each write belongs on disk.
+    The run's client, its deployment, and where each write belongs on disk.
 
-    Two deployed pipes share the probe: ``main`` and ``env`` (its label is a
-    ``${ROCKETRIDE_*}`` placeholder). Each has its own project, so each rung
-    serves it from its own control.
-
-    The env pipe references a variable the process that launched the server
-    gave it (``ENV_REFERENCED``), so the run writes no variable anywhere: on
-    a standalone server ``set_env`` rewrites the server's whole ``.env`` file
-    from its process environment.
+    One deployed pipe, ``main``, with its own project, so each rung serves it
+    from its own control.
     """
 
     #: The pipes the fixture deploys, and the rungs it points at each version.
-    DEPLOYED = ('main', 'env')
-    PUBLISHED = {'main': ('team', 'org', 'public'), 'env': ('team', 'org', 'public')}
+    DEPLOYED = ('main',)
+    PUBLISHED = {'main': ('team', 'org', 'public')}
 
     def __init__(self, client: Any, store: Path, nonce: str):
         """
@@ -289,25 +276,17 @@ class Rig:
         self.store = store
         self.nonce = nonce
         #: One project per pipe; ``main`` keeps the short spelling.
-        self.projects = {'main': f'doorsprobe_{nonce}', 'env': f'doorsprobe_env_{nonce}'}
+        self.projects = {'main': f'doorsprobe_{nonce}'}
         self.project = self.projects['main']
         self.pipes: Dict[str, Dict[str, Any]] = {'main': _pipeline(self.project)}
         #: The run's folder inside every .node-storage it writes.
         self.folder = f'doors-probe-{nonce}'
-        #: The variable the env pipe references, and one it does not, with the
-        #: values this process inherited from the same launcher ('' when absent)
-        self.env_name, self.env_value = ENV_REFERENCED, os.environ.get(ENV_REFERENCED, '')
-        self.env_other, self.env_other_value = ENV_UNREFERENCED, os.environ.get(ENV_UNREFERENCED, '')
         self.developer = ''
         self.user = self.team = self.org = self.team_name = ''
         self.versions: Dict[str, int] = {}
         self.tokens: set = set()
         #: Every state key the run wrote, by the scope word it was written through, to delete at the end
         self.keys: set = set()
-
-    def build_pipes(self) -> None:
-        """Build the env pipe once identity is known."""
-        self.pipes['env'] = _pipeline(self.projects['env'], label='${' + self.env_name + '}')
 
     def key(self, name: str) -> str:
         """A state key of the run, named by the probe's provider as every node names its keys."""
@@ -358,9 +337,7 @@ class Rig:
             self.tokens.add(result['token'])
         return result
 
-    async def call(
-        self, rung: str, ops: List[Dict[str, Any]], params=None, on_sse=None, pipe='main', env=None
-    ) -> Report:
+    async def call(self, rung: str, ops: List[Dict[str, Any]], params=None, on_sse=None, pipe='main') -> Report:
         """
         Run one script on one rung and parse the probe's report.
 
@@ -370,15 +347,11 @@ class Rig:
             params: Per-call parameters by public name.
             on_sse: An async ``(type, data)`` callback for the call's events.
             pipe: Which of the run's pipes, or a pipeline dict for an inline @spec call.
-            env: ``ROCKETRIDE_*`` overrides (a @spec call applies them; a published one ignores them).
 
         Returns:
             The probe's report.
         """
-        options = {'params': params, 'on_sse': on_sse}
-        if env is not None:
-            options['env'] = env
-        return Report(rung, await self.submit(rung, ops, pipe, **options))
+        return Report(rung, await self.submit(rung, ops, pipe, params=params, on_sse=on_sse))
 
     # ---- The disk ----------------------------------------------------------------
 
@@ -524,7 +497,6 @@ async def rig(tmp_path_factory):
         # Step 3: the default team's NAME, which a named-team scope spells
         teams = ((client.get_account_info() or {}).get('organization') or {}).get('teams') or []
         probe.team_name = next(str(team.get('name')) for team in teams if team.get('id') == probe.team)
-        probe.build_pipes()
 
         # Step 4: one version per pipe, deployed to @me and pointed at by each rung it may reach
         folder = tmp_path_factory.mktemp('test_doors')
@@ -1353,125 +1325,44 @@ async def test_sub_pipes_nest_no_deeper_than_the_engine_allows(rig, rung):
     assert 1 < level <= MAX_BIND_DEPTH, (level, error)
 
 
-# ==== ${ROCKETRIDE_*} and the engine's environment ===============================
+# ==== ${...} placeholders and the engine's environment ===========================
 
 
-def _need_launcher_env(rig) -> None:
-    """Skip unless this process inherited the launcher's variables the env pipe relies on."""
-    if not rig.env_value or not rig.env_other_value:
-        pytest.skip(f'{ENV_REFERENCED} and {ENV_UNREFERENCED} come from the builder test-server launcher')
+@pytest.mark.parametrize(
+    'name', ['ROCKETRIDE_DIST_ROOT', 'ROCKETRIDE_UNSET', 'PATH', 'HOME', 'RR_SIGNING_KEY', 'RR_STORE_URL']
+)
+async def test_a_pipe_holding_a_placeholder_is_refused_at_the_start(rig, name):
+    # Whatever the name, set or not, in the clients' namespace or not: nothing fills
+    # a placeholder, so the start door refuses the pipe and says where it holds one
+    pipe = _pipeline(f'doorsprobe_placeholder_{rig.nonce}', label='${' + name + '}')
+    sentence = ENV_PLACEHOLDER_REFUSED.format(where=f'{NODE_ID}: config.label', name=name)
+    with pytest.raises(Exception) as refused:
+        await rig.call('spec', [{'op': 'report'}], pipe=pipe)
+    assert f'placeholders: {sentence}' in str(refused.value), str(refused.value)
 
 
 @pytest.mark.parametrize('rung', RUNGS)
-async def test_a_referenced_variable_reaches_the_config_and_an_unreferenced_one_reaches_nothing(rig, rung):
-    _need_launcher_env(rig)
-    report = (await rig.call(rung, [{'op': 'report'}], pipe='env')).value(0)
+async def test_a_requests_env_changes_nothing_and_is_listed_as_ignored(rig, rung):
+    plain = (await rig.call(rung, [{'op': 'report'}])).value(0)
+    name, value = 'ROCKETRIDE_DOORS_PROBE', f'sent-{rig.nonce}'
+    result = await rig.submit(rung, [{'op': 'report'}], env={name: value})
+    report = Report(rung, result).value(0)
 
-    # The environment's value filled the control's config, and the caller names it
-    assert report['configLabel'] == rig.env_value
-    assert report['caller']['env'].get(rig.env_name) == rig.env_value
+    # The reply names the env it did not apply, and the same control answered with its config as written
+    assert 'env' in (result.get('ignored') or []), result.get('ignored')
+    assert report['caller']['controlId'] == plain['caller']['controlId']
+    assert report['configLabel'] == 'doors'
 
-    # The server expands before the engine sees the config, so the view cannot tell
-    assert report['envKeys'] == []
-
-    # A variable the pipe does not reference is nowhere in what the node can read
-    assert rig.env_other not in report['caller']['env']
+    # Nothing the call sent is anywhere the node can read
     body = json.dumps(report)
-    assert rig.env_other not in body
-    # The referenced value may itself contain the other one (/work/build/dist holds
-    # /work/build): its own occurrences are permitted, so the search runs on what is left
-    # once they are removed. When it does not contain the other, the whole report is searched
-    other, referenced = json.dumps(rig.env_other_value)[1:-1], json.dumps(rig.env_value)[1:-1]
-    rest = body.replace(referenced, '') if other in referenced else body
-    assert other not in rest
+    assert name not in body and value not in body
 
 
-async def test_a_spec_override_starts_a_control_with_it_and_is_never_dropped_silently(rig):
-    _need_launcher_env(rig)
-    # A project of its own, so no live @spec control exists before the first call
-    pipe = _pipeline(f'doorsprobe_override_{rig.nonce}', label='${' + rig.env_name + '}')
-    first, second = f'first-{rig.nonce}', f'second-{rig.nonce}'
-
-    # The control starts with the call's override over the environment's value
-    report = (await rig.call('spec', [{'op': 'report'}], pipe=pipe, env={rig.env_name: first})).value(0)
-    assert report['configLabel'] == first
-    assert report['caller']['env'][rig.env_name] == first
-
-    # Another override for the same pipe: either a new control carries it, or
-    # the server says it ignored it; silently serving the old value is neither
-    result = await rig.submit('spec', [{'op': 'report'}], pipe=pipe, env={rig.env_name: second})
-    label = Report('spec', result).value(0)['configLabel']
-    assert label == second or 'env' in (result.get('ignored') or []), (label, result.get('ignored'))
-
-
-async def test_a_submit_with_other_values_runs_them_on_the_same_control(rig):
-    _need_launcher_env(rig)
-    # A project of its own, so the first call creates the control
-    pipe = _pipeline(f'doorsprobe_resubmit_{rig.nonce}', label='${' + rig.env_name + '}')
-    first, second = f'first-{rig.nonce}', f'second-{rig.nonce}'
-    before = await rig.submit('spec', [{'op': 'report'}], pipe=pipe, env={rig.env_name: first})
-    started = (await rig.client.get_task_status(before['token'])).get('startTime')
-
-    # The new values go on the live control in place: the same control id
-    # answers, the request runs with them, and nothing is listed as ignored
-    after = await rig.submit('spec', [{'op': 'report'}], pipe=pipe, env={rig.env_name: second})
-    report = Report('spec', after).value(0)
-    assert after['token'] == before['token']
-    assert report['configLabel'] == second and report['caller']['env'][rig.env_name] == second
-    assert 'env' not in (after.get('ignored') or [])
-
-    # The probe is a request source: its engine was not started again for the
-    # new values (every start stamps a new start time on the engine's status)
-    assert started and (await rig.client.get_task_status(after['token'])).get('startTime') == started
-
-
-async def test_a_use_with_other_values_attaches_with_use_existing_and_says_so(rig):
-    _need_launcher_env(rig)
-    pipe = _pipeline(f'doorsprobe_reuse_{rig.nonce}', label='${' + rig.env_name + '}')
-    first = await rig.client.use(pipeline=pipe, env={rig.env_name: f'first-{rig.nonce}'})
-    rig.tokens.add(first['token'])
-
-    # useExisting attaches to the live control as it runs and names what it ignored
-    again = await rig.client.use(pipeline=pipe, env={rig.env_name: f'second-{rig.nonce}'}, use_existing=True)
-    assert again['token'] == first['token']
-    assert 'env' in (again.get('ignored') or [])
-
-
-async def test_a_use_with_other_values_is_refused_naming_the_variable_not_the_value(rig):
-    _need_launcher_env(rig)
-    pipe = _pipeline(f'doorsprobe_refuse_{rig.nonce}', label='${' + rig.env_name + '}')
-    first, second = f'first-{rig.nonce}', f'second-{rig.nonce}'
-    started = await rig.client.use(pipeline=pipe, env={rig.env_name: first})
-    rig.tokens.add(started['token'])
-
-    # Without useExisting the call is refused: the code, the variable's name,
-    # the two ways out, and neither value
-    with pytest.raises(Exception) as err:
-        await rig.client.use(pipeline=pipe, env={rig.env_name: second})
-    message = str(err.value)
-    assert getattr(err.value, 'code', None) == 'TASK_ENV_CHANGED', (getattr(err.value, 'code', None), message)
-    assert rig.env_name in message and 'restart' in message and 'useExisting' in message
-    assert first not in message and second not in message
-
-
-async def test_a_published_call_ignores_an_override_and_says_so(rig):
-    _need_launcher_env(rig)
-    result = await rig.submit('me', [{'op': 'report'}], pipe='env', env={rig.env_name: f'spec-{rig.nonce}'})
-    assert 'env' in (result.get('ignored') or [])
-    assert Report('me', result).value(0)['configLabel'] == rig.env_value
-
-
-async def test_an_unset_variable_stays_a_placeholder(rig):
-    unset = '${' + f'{rig.env_name}_UNSET' + '}'
-    pipe = _pipeline(f'doorsprobe_unset_{rig.nonce}', label=unset)
-    assert (await rig.call('spec', [{'op': 'report'}], pipe=pipe)).value(0)['configLabel'] == unset
-
-
-@pytest.mark.parametrize('name', ['PATH', 'HOME', 'RR_SIGNING_KEY', 'RR_STORE_URL', 'RR_BASE_URL'])
-async def test_a_placeholder_outside_the_pipeline_namespace_refuses_the_start(rig, name):
-    pipe = _pipeline(f'doorsprobe_leak_{rig.nonce}', label='${' + name + '}')
-    with pytest.raises(Exception, match='placeholders'):
-        await rig.call('spec', [{'op': 'report'}], pipe=pipe)
+@pytest.mark.parametrize('rung', RUNGS)
+async def test_a_caller_carries_no_env(rig, rung):
+    report = (await rig.call(rung, [{'op': 'report'}])).value(0)
+    assert 'env' not in report['caller']
+    assert 'envKeys' not in report
 
 
 @pytest.mark.parametrize('rung', RUNGS)
@@ -1482,5 +1373,5 @@ async def test_the_engine_process_holds_no_server_setting(rig, rung):
     # on purpose, and none of the database plumbing it strips by hand
     assert sorted(name for name in names if name.startswith('RR_') and name not in ENGINE_RR_NAMES) == []
     assert names.isdisjoint(STRIPPED_DB_NAMES)
-    # Nor any name of the clients' namespace: the launcher's ROCKETRIDE_* values reach a config, never the process
+    # Nor any name of the clients' namespace: the launcher's ROCKETRIDE_* values never reach the process
     assert sorted(name for name in names if name.startswith('ROCKETRIDE_')) == []

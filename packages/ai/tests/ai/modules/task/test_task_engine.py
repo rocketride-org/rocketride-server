@@ -15,9 +15,8 @@ Focus areas:
 - ``note_activity`` / ``idle_since`` / ``idle_seconds`` / ``ages`` — the engine's own inactivity timer
 - ``send_scheduled_updates`` — state setter
 
-Two methods are already exercised by separate, security-focused tests:
+One method is already exercised by separate, security-focused tests:
 
-- ``_resolve_pipeline`` — see ``test_env_var_exfil.py``
 - ``_task_file_bytes`` with the subprocess runtime's writer — see
   ``test_temp_file_security.py``
 
@@ -108,9 +107,8 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t._refusal_reports = {}
     t._is_terminating = False
     t.shared = False
-    # A request source's engine: it runs no work of its own, so it keeps no started values
+    # A request source's engine: it runs no work of its own
     t.self_driven = False
-    t.started_env = None
     # One hold, which lets the engine age: the control that started it
     t._holds = {'dev.user-1.acme.proj-test.src-id': True}
     # No first holder recorded, as __init__ leaves it: the first acquire on an engine holding nothing records it
@@ -948,38 +946,26 @@ async def test_every_task_subprocess_loads_no_dotenv_whatever_the_parent_or_an_o
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ('components', 'env'),
+    'components',
     [
-        # A cloud database node beside a provider that only becomes a source after expansion.
-        (
-            [{'id': 'src', 'provider': '${ROCKETRIDE_SOURCE}'}, {'id': 'db', 'provider': 'rocketride_sql'}],
-            {'ROCKETRIDE_SOURCE': 'webhook'},
-        ),
-        # A DB node and its target that only appear after expansion.
-        (
-            [
-                {'id': 'src', 'provider': 'tools'},
-                {
-                    'id': 'db',
-                    'provider': '${ROCKETRIDE_DB_NODE}',
-                    'config': {'scope': 'team', 'target': '${ROCKETRIDE_TEAM}'},
-                },
-            ],
-            {'ROCKETRIDE_DB_NODE': 'rocketride_graph', 'ROCKETRIDE_TEAM': 'team-9'},
-        ),
+        # A cloud database node beside a source.
+        [{'id': 'src', 'provider': 'webhook'}, {'id': 'db', 'provider': 'rocketride_sql'}],
+        # A DB node with its scope written in its setting.
+        [
+            {'id': 'src', 'provider': 'tools'},
+            {'id': 'db', 'provider': 'rocketride_graph', 'config': {'scope': '@team'}},
+        ],
     ],
 )
-async def test_a_start_asks_the_account_nothing_about_databases(monkeypatch, components, env):
+async def test_a_start_asks_the_account_nothing_about_databases(monkeypatch, components):
     """R7 §7.5: nothing is approved at engine start, because nothing is handed to the engine; each
-    handle is authorized when it opens. The start writes the spec with its placeholders in place.
+    handle is authorized when it opens. The start writes the spec as written.
     """
     import ai.modules.task.task_engine as engine
 
     asked = _database_questions(monkeypatch)
     t = _env_task(pipeline={'schema': 2, 'components': components})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value=env)
-    t._restart_env = None
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
     t._server = MagicMock(_config={})
@@ -1001,13 +987,10 @@ async def test_a_start_asks_the_account_nothing_about_databases(monkeypatch, com
     assert asked == []
     # The child is spawned with no connection string in its environment
     assert [name for name in _RETIRED_DB_NAMES if name in spawn.call_args.kwargs['env']] == []
-    # What RUNS keeps its placeholders (plan 6.2): the writer gets the spec as
-    # written plus the engine's default env (the referenced values), which it
-    # puts on the launch line, never in the task file (R293)
+    # The writer gets the spec as written, and no environment beside it
     written = t._task_file_bytes.call_args.args[0]
-    default_env = t._task_file_bytes.call_args.kwargs['env']
-    assert '${' in json.dumps(written['components'])
-    assert default_env == env
+    assert written['components'] == components
+    assert 'env' not in t._task_file_bytes.call_args.kwargs
 
 
 def _without_credentialed_urls(monkeypatch):
@@ -1099,8 +1082,6 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
     t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value={})
-    t._restart_env = None
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': user}
     t._server = MagicMock(_config={})
@@ -1167,8 +1148,6 @@ async def test_a_hosted_engine_takes_only_trace_from_a_pipelines_own_options(mon
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
     t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value={})
-    t._restart_env = None
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': ['--trace=debugOut', option]}
     t._server = MagicMock(_config={})
@@ -1203,8 +1182,6 @@ def _flag_task(engine, monkeypatch):
     monkeypatch.setattr(engine, 'startup_args', lambda: [])
     t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value={})
-    t._restart_env = None
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': []}
     t._server = MagicMock(_config={})
@@ -1295,8 +1272,6 @@ async def _start_argv(monkeypatch, *, saas, user, modelserver='localhost:5590', 
     _without_credentialed_urls(monkeypatch)
     t = _env_task(pipeline=pipeline or {'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value={})
-    t._restart_env = None
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': list(user)}
     t._server = MagicMock(_config={'modelserver': modelserver} if modelserver else {})
@@ -1641,7 +1616,6 @@ async def test_start_puts_the_pipelines_nodes_on_disk_before_the_spawn(monkeypat
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._server = MagicMock(_config={})
     t._launch_args = {}
-    t._default_env = AsyncMock(return_value={})
     t._is_debugging = lambda: False
     t._shares_host = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
@@ -3086,48 +3060,21 @@ def test_task_rejects_unknown_run_classifications():
 
 
 @pytest.mark.asyncio
-async def test_task_loads_nothing_for_a_pipeline_without_placeholders():
-    """No ROCKETRIDE_* placeholder, no load: other ${...} are redacted anyway."""
-    from unittest.mock import MagicMock
-
-    source = AsyncMock(return_value={'ROCKETRIDE_KEY': 'v'})
-    task = TaskEngine(
-        server=MagicMock(),
-        id='t-1',
-        project_id='p-1',
-        source='s-1',
-        engine_key='enginehash:u-1',
-        address='acme.p-1.s-1',
-        pipeline={},
-        env_source=source,
-    )
-
-    assert (await task._resolve_pipeline({'config': 'plain', 'other': '${HOME}'})) == {
-        'config': 'plain',
-        'other': '<REDACTED>',
-    }
-    source.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_a_stop_during_the_first_start_load_ends_the_start(monkeypatch):
-    """A stop that lands while start_task loads the placeholder values finds no
+async def test_a_stop_while_the_start_builds_the_environment_ends_the_start(monkeypatch):
+    """A stop that lands while start_task builds the child's environment finds no
     process yet; the start then ends through _terminated() instead of
     launching the engine.
     """
     import ai.modules.task.task_engine as engine
 
-    t = _env_task(
-        # old shape on purpose: the environment a task loads; never started
-        pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools', 'config': {'k': '${ROCKETRIDE_KEY}'}}]}
-    )
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
 
-    async def load_while_stopping():
+    async def build_while_stopping():
         t._stop_reason = 'user'  # what stop_task records when it arrives now
-        return {'ROCKETRIDE_KEY': 'v'}
+        return {'PATH': '/usr/bin'}
 
-    t._env_source = load_while_stopping
+    t._build_subprocess_env = build_while_stopping
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
     t._server = MagicMock(_config={})
@@ -3153,7 +3100,6 @@ async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
 
     t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value={})
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
     t._server = MagicMock(_config={})
@@ -3188,7 +3134,6 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
     # A start whose runtime never comes back with the task
     t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value={})
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
     t._server = MagicMock(_config={})
@@ -3215,14 +3160,9 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
     t._terminated.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_task_loads_placeholder_values_at_each_resolve():
-    """A Task given an env_source calls it every time it resolves the pipeline
-    and keeps no copy of the values; a plain env dict still works.
-    """
-    from unittest.mock import MagicMock
-
-    common = dict(
+def test_an_engine_has_no_values_for_placeholders():
+    """No pipeline takes a ``${...}`` placeholder, so an engine loads, keeps and fills none: it has nothing for one."""
+    task = TaskEngine(
         server=MagicMock(),
         id='t-1',
         project_id='p-1',
@@ -3231,17 +3171,9 @@ async def test_task_loads_placeholder_values_at_each_resolve():
         address='acme.p-1.s-1',
         pipeline={},
     )
-    source = AsyncMock(side_effect=[{'ROCKETRIDE_KEY': 'v1'}, {'ROCKETRIDE_KEY': 'v2'}])
-    task = TaskEngine(**common, env_source=source)
-    pipeline = {'config': '${ROCKETRIDE_KEY}'}
 
-    assert (await task._resolve_pipeline(pipeline))['config'] == 'v1'
-    assert (await task._resolve_pipeline(pipeline))['config'] == 'v2'
-    assert source.await_count == 2
-    assert not hasattr(task, '_env')
-
-    fixed = TaskEngine(**common, env={'ROCKETRIDE_KEY': 'fixed'})
-    assert (await fixed._resolve_pipeline(pipeline))['config'] == 'fixed'
+    for name in ('_env_source', 'started_env', '_load_env', '_default_env', '_resolve_pipeline'):
+        assert not hasattr(task, name), name
 
 
 def test_cap_trace_payload_passes_small_payloads_through():
@@ -4857,7 +4789,6 @@ def _startable_task(monkeypatch):
     t = _task()
     t._status = SimpleNamespace(state=TASK_STATE.NONE.value, completed=False, startTime=None)
     t._launch_args = {}
-    t._resolve_pipeline = AsyncMock(return_value={'schema': 2, 'components': []})
     t._check_pipeline = MagicMock()
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._is_debugging = MagicMock(return_value=False)
@@ -4919,22 +4850,6 @@ async def test_start_task_passes_only_the_token_hash_ahead_of_pipeline_args(monk
     assert not any(t._data_token in value for value in env.values())
 
 
-@pytest.mark.parametrize('self_driven', [True, False])
-async def test_a_self_driven_engines_started_values_are_the_ones_its_start_loaded(monkeypatch, self_driven):
-    """The building control's snapshot is replaced by what the start loads: a stored value changed since is the one run."""
-    # An engine built with the building control's values, whose owner's stored value changed before the start
-    t, _ = _startable_task(monkeypatch)
-    t.self_driven = self_driven
-    t.started_env = {'ROCKETRIDE_TONE': 'dry'} if self_driven else None
-    t._default_env = AsyncMock(return_value={'ROCKETRIDE_TONE': 'warm'})
-
-    with pytest.raises(_LaunchStop):
-        await TaskEngine.start_task(t)
-
-    # A self-driven engine is compared by the values it runs on; any other keeps none
-    assert t.started_env == ({'ROCKETRIDE_TONE': 'warm'} if self_driven else None)
-
-
 async def test_a_self_driven_engine_that_names_no_one_control_fails_its_start(monkeypatch):
     """MUST 1 (R57): with no one control to take its config from, the start fails and ends its run; nothing launches.
 
@@ -4944,8 +4859,6 @@ async def test_a_self_driven_engine_that_names_no_one_control_fails_its_start(mo
     # An engine whose key names its owner but no control, with the real task-file writer
     t, launches = _startable_task(monkeypatch)
     t.self_driven = True
-    t.started_env = {}
-    t._default_env = AsyncMock(return_value={})
     del t._task_file_bytes
 
     with pytest.raises(RuntimeError, match="^Refusing to run: the source's engine names no control in its key"):
@@ -5110,25 +5023,12 @@ async def test_start_task_retries_a_run_log_open_that_failed_in_the_previous_run
     assert t._run_log_failed == set()
 
 
-@pytest.mark.parametrize(
-    ('provider', 'kind', 'expected'),
-    [
-        ('${ROCKETRIDE_SOURCE}', 'listener', False),
-        ('${ROCKETRIDE_SOURCE}', 'scan', True),
-        ('discord', 'listener', False),
-    ],
-    ids=['variable_listener', 'variable_scan', 'literal_listener'],
-)
-async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypatch, provider, kind, expected):
-    """CodeRabbit (#3750 AQ8D2, #3767): the metrics bill the source the run LAUNCHES, its variables resolved.
+@pytest.mark.parametrize(('kind', 'expected'), [('listener', False), ('scan', True)])
+async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypatch, kind, expected):
+    """CodeRabbit (#3750 AQ8D2, #3767): the metrics bill the source the run LAUNCHES, by its kind.
 
     A private engine bills its whole run only when its entry source is a scan
-    (``own_source``). Its provider written ``${ROCKETRIDE_SOURCE}`` resolves to
-    Discord here: a listener is never billed its idle CPU, whether named
-    literally or through the variable, and a scan named through it is. On
-    the code before, the kind was read from the stored spec, whose
-    ``${ROCKETRIDE_SOURCE}`` names no definition: the variable listener got
-    ``own_source=True``, billed as a scan.
+    (``own_source``): a listener is never billed its idle CPU, and a scan is.
     """
     import ai.account
     import rocketlib
@@ -5137,9 +5037,7 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
     t, _ = _startable_task(monkeypatch)
     t._status.name = ''
     t.shared, t.self_driven, t.app_id = False, True, ''
-    t._pipeline = {'schema': 2, 'source': 'src-id', 'components': [{'id': 'src-id', 'provider': provider}]}
-    # The owner's values for the run: what ${ROCKETRIDE_SOURCE} names
-    t._default_env = AsyncMock(return_value={'ROCKETRIDE_SOURCE': 'discord'})
+    t._pipeline = {'schema': 2, 'source': 'src-id', 'components': [{'id': 'src-id', 'provider': 'discord'}]}
     control = SimpleNamespace(
         owner='=user/user-1',
         owner_id='user-1',
