@@ -884,18 +884,18 @@ CONST_HF_IMPLICIT_TOKEN_ENV = 'HF_HUB_DISABLE_IMPLICIT_TOKEN'
 # Whether a full release of a control that let go of an engine asks the engine
 # for a release mark, so that control's values stop masking the engine's text
 # as soon as its teardown is over (release_globals, _settle_release_mark).
-# OFF: no release asks for one, no mark is written, and a control that let go
-# keeps masking the engine's text until the engine's output ends (_end_output).
-# The cost is only that: that control's values stay masked in that engine's
-# later output. Why off: the engine's putPipe() can keep a pipe back
-# (quarantined) after it returns, while a call is still in flight or an
-# instance's end is deferred, and run that endInstance, and the slot's
-# endGlobal, later. Python is told nothing of it, so a mark could be written
-# before that teardown prints. The mark waits for the engine to report it:
-# putPipe() saying a pipe was kept back, and the pipe's true give-back being
-# reported. Turning this on then is this line and that wiring; the mark logic
-# and its cases run with it on in the tests until then.
-CONST_RELEASE_MARKS = False
+# ON since B73, which closed the one thing that made an early mark unsafe:
+# the engine's putPipe() can keep a pipe back (quarantined) while a call is
+# still in flight or an instance's end is deferred, returning before that
+# endInstance - and the slot's endGlobal with it - has run and printed. It now
+# answers whether the pipe is free, and reports the give-back of one it kept
+# back (IServiceEndpoint::onPipeFreed), so the node engine holds a control's
+# mark until its pipes are back AND none is kept back (_ControlPipes).
+# A mark that never comes is still safe in the only direction that matters:
+# the control's values keep masking that engine's later output, which is what
+# every release did before this. An engine built without the report behaves
+# exactly that way.
+CONST_RELEASE_MARKS = True
 
 
 def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
