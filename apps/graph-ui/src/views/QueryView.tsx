@@ -30,7 +30,9 @@
 // node without Cypher gets a notice and nothing to run. read_query reports a
 // refusal or a Cypher error as a value (`valid: false`), shown as an error
 // banner; when the error names a position, the editor marks it and puts the
-// caret there. Only a transport failure throws. Saved and Styles open the
+// caret there. Only a transport failure throws. The editor's completion comes
+// from `get_schema`, asked once the probe finds Cypher; when it cannot be read,
+// completion offers clauses only. Saved and Styles open the
 // per-connection drawers kept in workspace prefs; opening a saved query over
 // text that has not been run asks first.
 // =============================================================================
@@ -46,8 +48,11 @@ import { SavedQueriesPanel } from '../components/SavedQueriesPanel';
 import { StylesPanel } from '../components/StylesPanel';
 import { probeGraphEndpoint } from '../connect';
 import type { GraphEndpoint, GraphProbe, ReadQueryResult } from '../connect';
+import type { ICompletionModel } from '../cypher/completion';
 import { failureMark, locateFailure } from '../graph/errorPosition';
 import { cellText, resolveResult, truncationText } from '../graph/results';
+import { parseSchema } from '../graph/schemaView';
+import type { SchemaView } from '../graph/schemaView';
 import { useGraphEnv } from '../graphEnv';
 import { GraphIcon } from '../icons';
 
@@ -105,6 +110,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const env = useGraphEnv();
 	const session = useMemo(() => (env.ready ? env.getSession(endpoint) : null), [env, endpoint]);
 	const [probe, setProbe] = useState<GraphProbe | null>(null);
+	const [schema, setSchema] = useState<SchemaView | null>(null);
 	const [query, setQuery] = useState(DEFAULT_QUERY);
 	// The editor text now, so a failure is marked only in the text it was found in.
 	const queryRef = useRef(DEFAULT_QUERY);
@@ -127,6 +133,18 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 		void probeGraphEndpoint(session).then((outcome) => { if (alive) setProbe(outcome); });
 		return () => { alive = false; };
 	}, [session]);
+
+	const dialect = probe?.kind === 'cypher' ? probe.dialect : null;
+	useEffect(() => {
+		setSchema(null);
+		if (!session || !dialect) return undefined;
+		let alive = true;
+		session.getSchema()
+			.then((answer) => { if (alive) setSchema(parseSchema(answer)); })
+			.catch(() => undefined);
+		return () => { alive = false; };
+	}, [session, dialect]);
+	const completion = useMemo<ICompletionModel | null>(() => (dialect ? { schema, dialect } : null), [schema, dialect]);
 
 	const edit = (text: string): void => {
 		queryRef.current = text;
@@ -192,7 +210,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	return (
 		<div style={styles.root}>
 			<div style={styles.header}>{endpoint.nodeName} · {endpoint.pipelineName} · {probe.dialect}</div>
-			<CypherEditor value={query} onChange={edit} onRun={run} mark={mark} />
+			<CypherEditor value={query} onChange={edit} onRun={run} mark={mark} completion={completion} />
 			<div style={styles.actions}>
 				<Button variant="primary" onClick={run} disabled={running || !query.trim()}>{running ? 'Running…' : 'Run'}</Button>
 				<Button variant="ghost" pressed={drawer === 'saved'} ariaExpanded={drawer === 'saved'} title="Save the editor's query, or open one saved on this connection" onClick={() => setDrawer(drawer === 'saved' ? null : 'saved')}>
