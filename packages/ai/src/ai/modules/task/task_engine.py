@@ -1817,6 +1817,10 @@ class TaskEngine(DAPBase):
     # removed it (_terminated); on the class too, so an end that finds none set removes nothing
     _task_home: Optional[str] = None
 
+    # The stop the teardown read (R219), as a 1-tuple, while it reports the exit line the transport
+    # kept (_teardown): that line goes by it, not by a stop asked for since; None outside
+    _settling_stop: Optional[Tuple[Optional[str]]] = None
+
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
 
@@ -3755,10 +3759,13 @@ class TaskEngine(DAPBase):
         # before the code is judged as a run's that sent none. Not for a task
         # its runtime lost: the line did not tell how that one ended
         if self._debug_stdio and not (self._launch and self._launch.lost):
+            self._settling_stop = (stop_reason,)
             try:
                 await self._debug_stdio.settle_exit()
             except Exception as e:
                 self.debug_message(f'Error reporting the kept exit line: {e}')
+            finally:
+                self._settling_stop = None
 
         reported = self._crash
         self._apply_process_exit_code(exit_code, stop_reason)
@@ -5156,8 +5163,10 @@ class TaskEngine(DAPBase):
             exit_code = body.get('exitCode', 1)
             exit_message = body.get('message', 'Task exited unexpectedly')
 
-            # Save it; a requested stop (whatever its reason) keeps its existing exit code, as without >EXIT
-            if self._stop_reason is None:
+            # Save it; a requested stop (whatever its reason) keeps its existing exit code, as without >EXIT.
+            # A line the teardown reports goes by the stop that teardown read (R219)
+            stop_reason = self._settling_stop[0] if self._settling_stop else self._stop_reason
+            if stop_reason is None:
                 self._status.exitCode = exit_code
                 self._status.exitMessage = exit_message
             self._exit_event_seen = True

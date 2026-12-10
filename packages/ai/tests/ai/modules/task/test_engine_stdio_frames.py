@@ -448,6 +448,44 @@ async def test_a_kept_exit_line_of_a_task_its_runtime_lost_tells_nothing(catalog
     assert engine._crash == lost and teardowns == [1]
 
 
+@pytest.mark.asyncio
+async def test_a_stop_asked_for_while_the_teardown_runs_never_drops_a_kept_crash_lines_code(
+    catalog, engines, tmp_path, monkeypatch
+):
+    """The pod's code came before the teardown and its crash line was kept: a stop asked for meanwhile changes nothing."""
+    ts, a, b, engine, teardowns = await _shared_engine()
+    cancel = engine._cancel_refusal_reports
+    teardown = engine._teardown
+    held = []
+
+    async def the_code_shown_before_the_teardown():
+        # The line was kept with no code; the watch shows it before the teardown starts, so the run's end is
+        # observed then
+        held.append(engine._debug_stdio._transport._held_exit)
+        engine._launch.show(139)
+        await teardown()
+
+    async def a_stop_arrives_meanwhile():
+        engine._stop_reason = 'user'
+        await cancel()
+
+    engine._teardown = the_code_shown_before_the_teardown
+    engine._cancel_refusal_reports = a_stop_arrives_meanwhile
+    monkeypatch.setattr(engine._launcher, 'isolated', True)
+    proc, _launch, _stdio, _data_client = await _engine_runs(
+        engine, tmp_path, _print('>EXIT*Crash*boom*x'), launch_type=_LatePodLaunch
+    )
+    await asyncio.wait_for(engine._teardown_done.wait(), 30)
+    await asyncio.wait_for(proc.wait(), 30)
+
+    # Recorded as the crash it was, with the pod's code
+    assert held == ['>EXIT*Crash*boom*x'] and teardowns == [1]
+    assert engine._exit_event_seen and engine._status.exitCode == 139
+    assert engine._crash == 'boom' and engine.dormant_reason == 'crash'
+    ts.engine_crashed.assert_called_once_with(engine)
+    assert engine._settling_stop is None
+
+
 # =============================================================================
 # A TRACE ID NAMING ANOTHER ENGINE
 # =============================================================================
