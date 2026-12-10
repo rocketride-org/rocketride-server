@@ -38,8 +38,8 @@
 
 import type { SqlDialect } from '../connect';
 import type { StatementKind } from './classify';
-import { CTE_WRITE_WORDS } from './classify';
-import { codeOnly, keywordSites, stripSqlComments } from './split';
+import { CTE_WRITE_WORDS, selectsInto } from './classify';
+import { codeOnly, codeWithOperands, keywordSites, stripSqlComments } from './split';
 
 // =============================================================================
 // TYPES
@@ -335,8 +335,8 @@ function trailingLockingClauseAt(sql: string, dialect: SqlDialect): number {
 /**
  * Whether inserting the limit at `lockingAt` would split a `#` line comment.
  *
- * `#` introduces a line comment in MySQL only, so {@link codeOnly} masks it
- * for that dialect alone. On every other dialect — `unknown` included, which
+ * {@link codeOnly} masks a `#` line comment on MySQL (and ClickHouse's `# `
+ * and `#!`) only. On every other dialect — `unknown` included, which
  * is where the app lands when the dialect probe fails — `SELECT * FROM t # for
  * update` reads as a statement whose last clause is a lock, and splicing the
  * limit in front of that clause would move `for update` onto a line of its
@@ -373,6 +373,60 @@ function hashCommentPrecedesClause(sql: string, lockingAt: number, dialect: SqlD
  * FOLLOWS `fetch`, not of the keyword alone.
  */
 const FETCH_LIMIT_HEAD = /^fetch\s+(?:first|next)(?![\w$])/i;
+
+/**
+ * ClickHouse's per-group `LIMIT n BY expr` (also `LIMIT m, n BY` and
+ * `LIMIT n OFFSET m BY`): not the statement's row limit.
+ */
+const LIMIT_BY_HEAD = /^limit\s+[^\s,()]+(?:\s*,\s*[^\s,()]+)?(?:\s+offset\s+[^\s,()]+)?\s+by(?![\w$])/i;
+
+/**
+ * Whether the dialect may be ClickHouse (or was not probed), where `LIMIT n
+ * BY`, `SETTINGS` and `FORMAT` exist.
+ *
+ * @param dialect - The engine dialect.
+ * @returns True on ClickHouse and an unprobed dialect.
+ */
+function mayLimitByGroup(dialect: SqlDialect): boolean {
+	return dialect === 'clickhouse' || dialect === 'unknown';
+}
+
+/**
+ * ClickHouse's trailing `SETTINGS name = value` and `FORMAT Name` clauses,
+ * which must follow every LIMIT. FORMAT must end the statement (apart from a
+ * trailing SETTINGS, a `;` and `#` comments, which an unprobed dialect leaves
+ * unmasked).
+ */
+const SETTINGS_CLAUSE_HEAD = /^settings\s+[a-z_][\w]*\s*=/i;
+const FORMAT_CLAUSE = /^format\s+[a-z_][\w]*(?:\s+settings\s+[a-z_][\w]*\s*=[\s\S]*?)?\s*;?\s*(?:#[^\n]*\s*)*$/i;
+
+/**
+ * Text before a `settings`/`format` site that still expects an operand (a
+ * comma, `(`, a dot, an operator, or a keyword such as BY or FROM): there the
+ * word is a name, not the clause. No lookbehind (Safari 13).
+ */
+const EXPECTS_OPERAND = /(?:[,(.=<>+\-/%|&^~!]|(?:^|[^A-Za-z0-9_$\u0080-\uffff])(?:by|from|join|select|distinct|where|prewhere|having|on|using|and|or|not|in|is|like|ilike|between|as|case|when|then|else))\s*$/i;
+
+/**
+ * Where a trailing ClickHouse `SETTINGS` or `FORMAT` clause starts (the first
+ * of them when both are present), or -1.
+ *
+ * @param sql - The statement.
+ * @param dialect - The engine dialect.
+ * @returns The clause's start index, or -1.
+ */
+function trailingClickHouseClauseAt(sql: string, dialect: SqlDialect): number {
+	if (!mayLimitByGroup(dialect)) return -1;
+	const masked = codeOnly(sql, dialect);
+	// Keeps literals as operands, so `kind = 'click' SETTINGS ...` is complete.
+	const operands = codeWithOperands(sql, dialect);
+	for (const site of keywordSites(sql, ['settings', 'format'], dialect)) {
+		if (site.depth !== 0 || EXPECTS_OPERAND.test(operands.slice(0, site.index))) continue;
+		const rest = masked.slice(site.index);
+		if (site.keyword === 'settings' ? SETTINGS_CLAUSE_HEAD.test(rest) : FORMAT_CLAUSE.test(rest)) return site.index;
+	}
+	return -1;
+}
 
 /**
  * Where the statement's own outermost row-limit clause starts — `LIMIT` or
@@ -424,7 +478,12 @@ function inStatementLimitAt(sql: string, dialect: SqlDialect): number {
 	const masked = codeOnly(sql, dialect);
 	for (const site of keywordSites(sql, ['limit', 'fetch'], dialect)) {
 		if (site.depth !== 0) continue;
-		if (site.keyword === 'limit' || FETCH_LIMIT_HEAD.test(masked.slice(site.index))) return site.index;
+		if (site.keyword === 'limit') {
+			// A per-group `LIMIT n BY` is not the bound; a real LIMIT may follow it.
+			if (mayLimitByGroup(dialect) && LIMIT_BY_HEAD.test(masked.slice(site.index))) continue;
+			return site.index;
+		}
+		if (FETCH_LIMIT_HEAD.test(masked.slice(site.index))) return site.index;
 	}
 	return -1;
 }
@@ -433,7 +492,8 @@ function inStatementLimitAt(sql: string, dialect: SqlDialect): number {
  * How a result's row limit came about.
  *
  * - `applied` — the app added the header's limit: appended at the end, or
- *   inserted before a trailing locking clause.
+ *   inserted before a trailing locking clause or, on ClickHouse and an
+ *   unprobed dialect, before a trailing `SETTINGS` or `FORMAT` clause.
  * - `in-statement` — the statement carried its own LIMIT, so the app added
  *   none and the row count is the STATEMENT's bound, not the table's size.
  * - `none` — no limit is in play at all.
@@ -445,12 +505,14 @@ export type LimitState = 'applied' | 'in-statement' | 'none';
  *
  * The limit is APPENDED at the end, except on a statement whose last clause is
  * a lock, where it is INSERTED before that clause — the one placement both
- * MySQL and PostgreSQL accept.
+ * MySQL and PostgreSQL accept — or before a trailing ClickHouse `SETTINGS` or
+ * `FORMAT` clause.
  *
  * A statement that already carries its own LIMIT is left alone: the user's
  * limit governs, and the meta line reports that none was applied by the app.
  * Nothing is added to writes, DDL, SHOW, EXPLAIN or DESCRIBE, where the clause
- * is either invalid or silently changes what the statement does.
+ * is either invalid or silently changes what the statement does, nor to a
+ * `SELECT ... INTO`, where it would truncate what is written.
  *
  * @param sql - The statement.
  * @param limit - The header selection ('200', '1000' or 'All').
@@ -468,6 +530,8 @@ export function applyRowLimit(sql: string, limit: string, dialect: SqlDialect = 
 	const returnsRows = RETURNS_ROWS.test(bare)
 		|| stripped.startsWith('(')
 		|| (/^with\b/i.test(bare) && keywordSites(bare, CTE_WRITE_WORDS, dialect).length === 0);
+	// A SELECT ... INTO returns no rows: sent as typed, with no limit reported.
+	if (returnsRows && selectsInto(sql, dialect)) return { sql, limit: null, state: 'none' };
 	// Checked BEFORE the header selection, so `All` on a statement that limits
 	// itself still reports the statement's limit instead of claiming none. Two
 	// spellings count: `LIMIT n` and the SQL standard's `FETCH { FIRST | NEXT }
@@ -522,6 +586,12 @@ export function applyRowLimit(sql: string, limit: string, dialect: SqlDialect = 
 		// the line would revive it. Such a statement goes out untouched.
 		if (hashCommentPrecedesClause(sql, lockingAt, dialect)) return { sql, limit: null, state: 'none' };
 		return { sql: `${sql.slice(0, lockingAt).trimEnd()}\nLIMIT ${value}\n${sql.slice(lockingAt)}`, limit: value, state: 'applied' };
+	}
+	// A LIMIT after ClickHouse's SETTINGS or FORMAT does not parse.
+	const trailingAt = trailingClickHouseClauseAt(sql, dialect);
+	if (trailingAt >= 0) {
+		if (hashCommentPrecedesClause(sql, trailingAt, dialect)) return { sql, limit: null, state: 'none' };
+		return { sql: `${sql.slice(0, trailingAt).trimEnd()}\nLIMIT ${value}\n${sql.slice(trailingAt)}`, limit: value, state: 'applied' };
 	}
 	// The clause is joined with a NEWLINE, not a space: the checks above run on
 	// comment-stripped text but the statement is sent RAW, so appending after a

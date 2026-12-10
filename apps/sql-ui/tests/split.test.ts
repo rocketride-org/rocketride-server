@@ -172,10 +172,10 @@ const CASES: ISplitCase[] = [
 		expect: ['SELECT 1--2; SELECT 3'],
 	},
 	{
-		name: 'clickhouse has NO # comment — the semicolon splits',
+		name: 'clickhouse takes # followed by a space as a comment',
 		sql: 'SELECT 1 # ; x\n; SELECT 2',
 		dialect: 'clickhouse',
-		expect: ['SELECT 1 #', 'x', 'SELECT 2'],
+		expect: ['SELECT 1 # ; x', 'SELECT 2'],
 	},
 	{
 		name: 'clickhouse honours -- comments',
@@ -397,6 +397,45 @@ describe('splitStatements', () => {
 });
 
 // =============================================================================
+// DIALECT LEXICAL RULES
+// =============================================================================
+
+describe('splitStatements — what each server reads as code or comment', () => {
+	it('MySQL/MariaDB executable comments: the text inside /*! */ and /*M! */ is code', () => {
+		assert.deepEqual(texts('SELECT 1; /*!50000 DELETE FROM orders */', 'mysql'), ['SELECT 1', '/*!50000 DELETE FROM orders */']);
+		assert.deepEqual(texts("/*M!100000 SELECT ';*/' */; SELECT 2", 'mysql'), ["/*M!100000 SELECT ';*/' */", 'SELECT 2']);
+		assert.deepEqual(texts('/*!50000 SELECT 1 */ /*!50000 ; DELETE FROM orders */', 'mysql'), ['/*!50000 SELECT 1 */ /*!50000', 'DELETE FROM orders */']);
+		assert.equal(stripSqlComments('/*! DELETE FROM orders */', 'unknown'), '  DELETE FROM orders  ');
+		assert.equal(stripSqlComments('/*!50000 DELETE FROM orders */', 'postgres'), ' ');
+		assert.equal(stripSqlComments('SELECT /*+ BKA(t) */ 1', 'mysql'), 'SELECT   1', 'an optimizer hint stays a comment');
+	});
+
+	it('PostgreSQL bare CR: a carriage return ends a -- comment', () => {
+		assert.deepEqual(texts('SELECT 1 -- x\r; DELETE FROM orders', 'postgres'), ['SELECT 1 -- x', 'DELETE FROM orders']);
+		// A comment ended by LF does not run on to a later CR (a pasted CRLF line).
+		assert.deepEqual(texts('SELECT 1 -- x\n; DELETE FROM orders;\r\nSELECT 2', 'postgres'), ['SELECT 1 -- x', 'DELETE FROM orders', 'SELECT 2']);
+	});
+
+	it('ClickHouse #: `# ` and `#!` start a comment, any other # is code', () => {
+		assert.deepEqual(texts('SELECT 1 #!; x\n; SELECT 2', 'clickhouse'), ['SELECT 1 #!; x', 'SELECT 2']);
+		assert.deepEqual(texts('SELECT 1 #x; SELECT 2', 'clickhouse'), ['SELECT 1 #x', 'SELECT 2']);
+	});
+
+	it('ClickHouse //: starts a line comment', () => {
+		assert.deepEqual(texts('SELECT 1 // x; y\n; SELECT 2', 'clickhouse'), ['SELECT 1 // x; y', 'SELECT 2']);
+	});
+
+	it('ClickHouse $$: a closed heredoc is a string, an unclosed tag is code', () => {
+		assert.deepEqual(texts('SELECT $h$c;d$h$; SELECT 2', 'clickhouse'), ['SELECT $h$c;d$h$', 'SELECT 2']);
+		assert.deepEqual(texts('SELECT $$a; SELECT 2', 'clickhouse'), ['SELECT $$a', 'SELECT 2']);
+	});
+
+	it('ClickHouse block comments nest', () => {
+		assert.deepEqual(texts('SELECT /* a /* b */ ; */ 1; SELECT 2', 'clickhouse'), ['SELECT /* a /* b */ ; */ 1', 'SELECT 2']);
+	});
+});
+
+// =============================================================================
 // STATEMENT AT OFFSET
 // =============================================================================
 
@@ -451,10 +490,6 @@ describe('stripSqlComments', () => {
 
 	it('strips a mysql # comment', () => {
 		assert.equal(stripSqlComments('SELECT 1 # note\nFROM t', 'mysql'), 'SELECT 1  \nFROM t');
-	});
-
-	it('leaves a # alone for clickhouse', () => {
-		assert.equal(stripSqlComments('SELECT 1 # note', 'clickhouse'), 'SELECT 1 # note');
 	});
 
 	it('strips a nested postgres block comment whole', () => {

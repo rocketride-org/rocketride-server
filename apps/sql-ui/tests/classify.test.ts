@@ -156,6 +156,37 @@ describe('classifyStatement', () => {
 	});
 });
 
+describe('classifyStatement — SELECT INTO and other transaction spellings', () => {
+	const expectKind = (kind: StatementKind, cases: [string, SqlDialect][]) => {
+		for (const [sql, dialect] of cases) assert.equal(classifyStatement(sql, dialect), kind, `${dialect}: ${sql}`);
+	};
+
+	it('SELECT INTO: a SELECT that fills a table, a file or variables is a write', () => {
+		expectKind('write', [
+			['SELECT * INTO orders_backup FROM orders', 'postgres'],
+			['WITH r AS (SELECT 1) SELECT * INTO t FROM r', 'postgres'],
+			["SELECT * FROM orders INTO OUTFILE '/tmp/o.csv'", 'mysql'],
+		]);
+		expectKind('read', [["SELECT 'into' AS w", 'unknown']]);
+	});
+
+	it('ABORT/END/XA: each dialect\'s other transaction-control spellings are tx', () => {
+		expectKind('tx', [
+			['ABORT', 'postgres'],
+			['ABORT', 'unknown'],
+			['END', 'postgres'],
+			['END WORK AND NO CHAIN', 'postgres'],
+			["PREPARE TRANSACTION 'x'", 'postgres'],
+			["XA START 'x'", 'mysql'],
+			["XA COMMIT 'x'", 'unknown'],
+			['SET @@session.autocommit = 0', 'mysql'],
+			['/*!40101 START TRANSACTION */', 'mysql'],
+			['/*M!100000 START TRANSACTION */', 'mysql'],
+		]);
+		expectKind('other', [['END', 'unknown'], ["SET @@sql_mode = ''", 'mysql']]);
+	});
+});
+
 // =============================================================================
 // PATTERN CHECK
 // =============================================================================
