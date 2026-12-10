@@ -322,3 +322,21 @@ The automated tests make no paid calls. To check renders by hand:
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->
+
+## What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On `audio`, `video` or `image`, for whatever the provider returns:
+
+- `source_mime` — the emitted stream's own mime type; as the provider typed it
+- `size` — the stream's byte length; always known: the result is complete before it is sent
+- `origin` — how the stream came about; always `generated`
+- `stream_index` — which stream of this object, on this lane, counting from 0; the lane's count
+- `duration` — playing time in seconds; as the provider reports it; absent when it does not
+- `width` — pixel width; as the provider reports it
+- `height` — pixel height; as the provider reports it
+- `format` — container or codec short name; for audio, `mp3`
+- `name` — a name for this output; the job id with a suffix for its kind

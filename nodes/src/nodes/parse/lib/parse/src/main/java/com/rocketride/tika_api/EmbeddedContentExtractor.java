@@ -345,12 +345,12 @@ public class EmbeddedContentExtractor {
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    // Builds the media fields carried inside the BEGIN descriptor's `metadata`
-    // (wrapInDescriptor puts them there). origin/source_mime/container_mime come from
-    // the call context; media detail is best-effort from the Tika metadata (fps only
-    // with the external ffmpeg parser). Absent fields are omitted. No key of the
-    // object's identity is here, by design: a receiver reads that off the current
-    // object, and a stream's metadata says only what is true of the stream.
+    // Builds the keys of the BEGIN description, which wrapInDescriptor sends as one flat
+    // object. origin/source_mime/container_mime come from the call context; media detail
+    // is best-effort from the Tika metadata (fps only with the external ffmpeg parser).
+    // Absent fields are omitted - nothing requires any key. No key of the object's
+    // identity is here, by design: a receiver reads that off the current object, and a
+    // description says only what is true of the stream.
     public static byte[] buildMediaDescriptorPayload(Metadata metadata, String origin,
             String sourceMime, String containerMime) {
         StringBuilder sb = new StringBuilder(256);
