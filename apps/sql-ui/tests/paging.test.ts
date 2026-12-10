@@ -82,6 +82,24 @@ describe('quoteIdent', () => {
 		assert.equal(quoteIdent('mysql', 'we`ird'), '`we``ird`');
 		assert.equal(quoteIdent('postgres', 'we"ird'), '"we""ird"');
 	});
+
+	it('round-trips ClickHouse names containing backslashes and leaves MySQL alone', () => {
+		// ClickHouse's reading of a backquoted name: a backslash escapes the next character, a doubled backtick is one.
+		const decode = (quoted: string): string => {
+			let out = '';
+			for (let i = 1; i < quoted.length; i++) {
+				if (quoted[i] === '\\') out += quoted[++i];
+				else if (quoted[i] === '`' && quoted[i + 1] === '`') out += quoted[++i];
+				else if (quoted[i] === '`') return i === quoted.length - 1 ? out : assert.fail(`closed early: ${quoted}`);
+				else out += quoted[i];
+			}
+			return assert.fail(`never closed: ${quoted}`);
+		};
+		for (const name of ['orders', 'a\\', 'a\\b\\', 'a\\`b', 'x\\y', 'we`ird', '\\`']) {
+			assert.equal(decode(quoteIdent('clickhouse', name)), name);
+		}
+		assert.equal(quoteIdent('mysql', 'a\\'), '`a\\`');
+	});
 });
 
 // =============================================================================
