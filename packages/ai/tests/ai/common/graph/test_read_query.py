@@ -86,8 +86,9 @@ def test_reads_one_row_past_the_capped_limit_and_flags_the_cut():
 @pytest.mark.parametrize('cap', ['nodes', 'relationships'])
 def test_an_entity_cap_drops_the_row_that_passes_it_so_every_reference_resolves(cap):
     make = (lambda i: GraphNode(i, ['P'])) if cap == 'nodes' else (lambda i: GraphRelationship(i, 'K', 0, 1))
-    out = collect_graph([{'n': make(i)} for i in range(3)], row_limit=3, sanitize=str, **{f'max_{cap}': 2})
-    assert [r['n']['id'] for r in out['rows']] == ['0', '1']
+    # The repeat of 1 lands with the cap already full: only distinct entities count.
+    out = collect_graph([{'n': make(i)} for i in (0, 1, 1, 2)], row_limit=4, sanitize=str, **{f'max_{cap}': 2})
+    assert [r['n']['id'] for r in out['rows']] == ['0', '1', '1']
     assert [e['id'] for e in out[cap]] == ['0', '1']
     assert out['truncated'] is True and out['truncated_by'] == cap
 
