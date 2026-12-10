@@ -2512,6 +2512,151 @@ def test_a_non_identifier_edge_label_is_never_spliced(connect):
     assert not any('weird' in s for s in made[0].log)
 
 
+def _properties(count, *, key=lambda i: f'p{i}'):
+    """One vertex's properties map as the sample's agtype text: ``count`` int properties."""
+    return '{' + ', '.join(f'"{key(i)}": {i}' for i in range(count)) + '}'
+
+
+def _sampled(text, *labels):
+    """Schema rules whose every vertex label samples ``text``; no edge labels."""
+    return (
+        (GRAPH_EXISTS, [(1,)]),
+        (LABELS, [(label, 'v') for label in labels or ('Person',)]),
+        ('SELECT properties FROM', [(text,)]),
+    )
+
+
+def test_a_schema_sample_is_reserved_before_it_is_decoded_and_given_back_after(monkeypatch):
+    # Failing first: _sample_properties decoded the sample with no reservation (the pool held nothing at the decode)
+    # and with no check, so a large properties map was held uncounted and could not be stopped by the clock
+    text = '{"k": [' + ','.join(str(i) for i in range(200_000)) + ']}'
+    pool = DoorMemory(256 * 1024 * 1024, 1.0)
+    _pooled(monkeypatch, pool, *_sampled(text))
+    seen = []
+    real = graph.decode_agtype
+
+    def watched(value, **kwargs):
+        seen.append((pool.used, kwargs.get('check')))
+        return real(value, **kwargs)
+
+    monkeypatch.setattr(graph, 'decode_agtype', watched)
+    body, _ = GraphBackend(TARGET).call('schema', {}, None)
+    assert body == {'nodes': {'Person': [['k', 'list']]}, 'edges': []}
+    ((used, check),) = seen
+    assert used >= graph._shaping_bound([text]) > 0
+    assert callable(check)
+    # Nothing of the sample is a reply's: the reservation went back with the pairs built
+    assert pool.used == 0
+
+
+def test_a_schema_sample_its_operation_could_never_hold_is_refused_before_it_is_decoded(monkeypatch):
+    # Failing first: the sample was decoded whatever its size, and the schema answered and cached
+    text = _properties(2_000)
+    pool = DoorMemory(256 * 1024 * 1024, 1.0)
+    _pooled(monkeypatch, pool, *_sampled(text))
+    monkeypatch.setattr(graph, 'OPERATION_CEILING', graph._shaping_bound([text]) // 2)
+    decoded = []
+    monkeypatch.setattr(graph, 'decode_agtype', lambda value, **kwargs: decoded.append(value))
+    with pytest.raises(DoorMemoryFailure) as info:
+        GraphBackend(TARGET).call('schema', {}, None)
+    assert info.value.error_class == 'memory' and info.value.kind == KIND_OVERFLOW
+    assert decoded == []
+    assert SCHEMAS.get((TARGET.key, 'rocketride')) is None
+    assert pool.used == 0
+
+
+def test_a_wide_label_lists_at_most_the_cap_and_the_reply_says_it_was_cut(connect):
+    # Failing first: every property of the sample was listed (100,000 pairs for one label, kept in the cache too),
+    # and nothing said the schema was cut
+    connect(*_sampled(_properties(100_000), 'Wide'))
+    body, _ = GraphBackend(TARGET).call('schema', {}, None)
+    pairs = body['nodes']['Wide']
+    assert pairs == [[f'p{i}', 'int'] for i in range(graph.SCHEMA_PROPERTY_LIMIT)]
+    # The query's convention for a cut answer (``more``), with the full count kept per cut label
+    assert body['more'] is True
+    assert body['propertyCounts'] == {'Wide': 100_000}
+    assert len(json.dumps(body)) < 1024 * 1024
+    # The same cut answer is what the cache serves
+    assert SCHEMAS.get((TARGET.key, 'rocketride')) == body
+
+
+def test_a_schema_lists_at_most_its_pair_cap_in_all_and_each_cut_label_keeps_its_count(connect):
+    full = graph.SCHEMA_PAIR_LIMIT // graph.SCHEMA_PROPERTY_LIMIT
+    labels = [f'L{i}' for i in range(full + 3)]
+    connect(*_sampled(_properties(graph.SCHEMA_PROPERTY_LIMIT), *labels))
+    body, _ = GraphBackend(TARGET).call('schema', {}, None)
+    assert sum(len(pairs) for pairs in body['nodes'].values()) == graph.SCHEMA_PAIR_LIMIT
+    assert all(len(body['nodes'][label]) == graph.SCHEMA_PROPERTY_LIMIT for label in labels[:full])
+    assert body['more'] is True
+    assert body['propertyCounts'] == {label: graph.SCHEMA_PROPERTY_LIMIT for label in labels[full:]}
+
+
+def test_a_property_name_over_the_key_cap_is_not_listed_and_the_cut_is_told(connect):
+    long_name = 'n' * (graph.SCHEMA_KEY_CHARS + 1)
+    connect(*_sampled(_properties(2, key=lambda i: long_name if i else 'name')))
+    body, _ = GraphBackend(TARGET).call('schema', {}, None)
+    assert body['nodes'] == {'Person': [['name', 'int']]}
+    assert body['more'] is True and body['propertyCounts'] == {'Person': 2}
+
+
+def test_a_schema_within_every_cap_carries_no_cut_keys(connect):
+    connect(*_sampled(_properties(graph.SCHEMA_PROPERTY_LIMIT)))
+    body, _ = GraphBackend(TARGET).call('schema', {}, None)
+    assert set(body) == {'nodes', 'edges'}
+    assert len(body['nodes']['Person']) == graph.SCHEMA_PROPERTY_LIMIT
+
+
+def _wide_schema(label, count):
+    return {'nodes': {label: [[f'p{i}', 'int'] for i in range(count)]}, 'edges': []}
+
+
+def test_the_schema_cache_byte_cap_is_named_and_is_the_process_caches():
+    assert graph.SCHEMA_CACHE_BYTES == 16 * 1024 * 1024
+    assert SCHEMAS.max_bytes == graph.SCHEMA_CACHE_BYTES
+
+
+def test_the_schema_cache_stops_growing_at_its_byte_cap_and_still_answers():
+    # Failing first: the cache was bounded by entries only (1,024 of any size): it had no byte cap to hold to
+    one = graph._schema_bytes(_wide_schema('L0', 200))
+    cache = graph._SchemaCache(60.0, 1024, clock=lambda: 0.0, max_bytes=3 * one + one // 2)
+    for i in range(10):
+        cache.put(('t', f'g{i}'), _wide_schema(f'L{i}', 200))
+        assert cache.bytes <= cache.max_bytes
+    assert len(cache) == 3
+    # The latest are answered as stored; the first went, so its next read reflects it again
+    assert cache.get(('t', 'g9')) == _wide_schema('L9', 200)
+    assert cache.get(('t', 'g0')) is None
+    # A schema larger than the whole cap is never kept, and pushes nothing out
+    cache.put(('t', 'huge'), _wide_schema('H', 4000))
+    assert cache.get(('t', 'huge')) is None and len(cache) == 3
+    cache.drop(('t', 'g9'))
+    cache.clear()
+    assert cache.bytes == 0 and len(cache) == 0
+
+
+def test_the_schema_cache_sweeps_expired_entries_when_it_keeps_a_new_one():
+    now = [0.0]
+    cache = graph._SchemaCache(60.0, 1024, clock=lambda: now[0])
+    cache.put(('t', 'a'), _wide_schema('A', 10))
+    now[0] += 61.0
+    cache.put(('t', 'b'), _wide_schema('B', 10))
+    assert len(cache) == 1 and cache.bytes == graph._schema_bytes(_wide_schema('B', 10))
+
+
+def test_a_schema_the_cache_let_go_for_its_byte_cap_is_reflected_again_and_answered_whole(connect, monkeypatch):
+    made = connect(*_schema_rules())
+    backend = GraphBackend(TARGET)
+    assert backend.call('schema', {}, None)[0] == SCHEMA
+    # A cap of exactly the one schema it holds; another target's schema takes the whole cap, so the first one goes
+    assert SCHEMAS.bytes > 0
+    monkeypatch.setattr(SCHEMAS, 'max_bytes', SCHEMAS.bytes)
+    assert GraphBackend(OTHER).call('schema', {}, None)[0] == SCHEMA
+    assert SCHEMAS.bytes <= SCHEMAS.max_bytes and len(SCHEMAS) == 1
+    before = len([s for s in made[0].log if LABELS in s])
+    assert backend.call('schema', {}, None)[0] == SCHEMA
+    assert len([s for s in made[0].log if LABELS in s]) == before + 1
+
+
 # ==== close ==================================================================
 
 
