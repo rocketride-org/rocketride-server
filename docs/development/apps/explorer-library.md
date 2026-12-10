@@ -26,8 +26,8 @@ SQL passes its resolver's `directAddressFor` and `revivalFor`, with
 
 ## Saved connections
 
-`createSavedConnectionsStore({ storePath, logPrefix, log, accept })` keeps the
-user's list in one server-store file per app (SQL:
+`createSavedConnectionsStore({ storePath, logPrefix, log, accept, afterCommit })`
+keeps the user's list in one server-store file per app (SQL:
 `.workspace/rocketride.sql.json`). Records extend `SavedConnectionBase`
 (`id`, `name`).
 
@@ -52,6 +52,10 @@ user's list in one server-store file per app (SQL:
 - `reset()` is skipped while any listener remains.
 - `accept(record)` drops stored records the app can no longer use (SQL drops
   pipeline records saved before addresses).
+- `afterCommit(previous, next, client)` runs once a commit's write has
+  landed, with the list before and after it and the owner realm's client;
+  a failed write runs nothing, and a failure inside it is the app's to log.
+  SQL uses it to forget the keyring pairs a commit retired.
 
 ## Bridge, ops and navigation
 
@@ -61,8 +65,8 @@ user's list in one server-store file per app (SQL:
   `connections` state once the list is ready and on every change, follows
   `active` and `openError`, serves the app's ops (saves among them), and has
   `dispose()`. Open failures reach `subscribeError` as an
-  `ExplorerOpenFailure` (`message`, `connId`, `chooseConnections`, true when
-  the run was refused with `TASK_AUTH_REQUIRED`).
+  `ExplorerOpenFailure` with `connId: null` and `chooseConnections: false`;
+  in the shell the frame handles an authorization refusal itself.
 - `attachDocumentHost(ctx)`: the frame side, ref-counted per realm. It applies
   `connections` as the replica and sends `active` on change and whenever the
   document becomes visible again.
@@ -71,7 +75,9 @@ user's list in one server-store file per app (SQL:
   store write landed and rejects when it failed, so the editor closes only
   on a save that landed.
 - `createLocalSidebarBridge({ open, openEditor })` for the full app, where
-  sidebar and frame share a document.
+  sidebar and frame share a document. Its open failures carry the
+  connection's `connId`, and `chooseConnections` is true when the run was
+  refused with `TASK_AUTH_REQUIRED`.
 
 The protocol maps are `ExplorerStateMap<C>` and `ExplorerEventMap<C>`.
 Endpoint lifecycle stays in the controller realm because direct-mode temp
