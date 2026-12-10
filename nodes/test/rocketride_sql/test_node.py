@@ -292,13 +292,15 @@ def test_the_iglobal_holds_only_the_settings():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('scope, name', [('@team', '@team'), ('', 'unscoped')])
-def test_the_session_is_the_door_scoped_by_the_configuration(door, scope, name):
-    """The configured word goes to self.database.scope(); one session per instance, made on first use."""
+@pytest.mark.parametrize('scope, word', [('@team', '@team'), ('', '@org')])
+def test_the_session_is_the_door_scoped_by_the_configuration(door, scope, word):
+    """The configured word goes to self.database.scope(), an empty one as @org (never the caller's own database);
+    one session per instance, made on first use.
+    """
     inst = _node(door, scope=scope)
     session = inst._sqlSession()
-    assert isinstance(session, DoorSqlSession) and session.database == name
-    assert inst._sqlSession() is session and door.words == [scope]
+    assert isinstance(session, DoorSqlSession) and session.database == word
+    assert inst._sqlSession() is session and door.words == [word]
 
 
 def test_the_pipe_ending_closes_the_door_it_scoped(door):

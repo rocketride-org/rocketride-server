@@ -16,8 +16,8 @@ before the setting existed.
 import base64
 import importlib.util
 import ssl
-import sys
 import types
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -27,10 +27,20 @@ import pytest
 from ai.common.utils import outbound
 from ai.common.utils.outbound import (
     CA_FILE_VARIABLE,
+    MAX_CONNECTION_CA,
     PROXY_VARIABLE,
     Outbound,
+    PINNED_REFUSAL,
+    PROXY_CERTIFICATE_UNTRUSTED,
     aiohttp_kwargs,
     OutboundSettingError,
+    ca_problem,
+    chain_untrusted,
+    pinned_refusal,
+    connection_aiohttp_kwargs,
+    connection_context,
+    connection_httpx_kwargs,
+    connection_roots_pem,
     from_section,
     httpx_kwargs,
     launch_members,
@@ -39,6 +49,7 @@ from ai.common.utils.outbound import (
     requests_kwargs,
     roots_pem,
     set_current,
+    ssl_context,
     urllib_opener,
     with_operator_roots,
 )
@@ -433,23 +444,140 @@ def test_the_urllib_opener_is_the_setting_at_the_call_never_an_earlier_one():
     assert len(_proxy_handlers(urllib_opener())) == 1
 
 
-def test_an_https_operator_proxy_is_not_used_by_urllib_and_said_once(monkeypatch):
-    set_current(Outbound(proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw'))
-    # In the caller's own words, through the caller's own once-only warning
-    said = []
-    assert _proxy_handlers(urllib_opener(https_proxy_warning='a node: direct', warn=said.append)) == []
-    assert said == ['a node: direct']
-    # By default, once per process, saying why
-    warned = []
-    rocketlib = types.ModuleType('rocketlib')
-    rocketlib.warning = warned.append
-    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
-    outbound._warn_once.cache_clear()
+# ---- An https:// operator proxy: TLS to the proxy, CONNECT inside it, TLS to the target inside the tunnel ---------
+
+#: The proxy's login in these tests, and how it would show on the wire in clear
+_PROXY_LOGIN = 'ops:Prx-pw-77'
+_PROXY_LOGIN_B64 = base64.b64encode(_PROXY_LOGIN.encode()).decode()
+
+
+@pytest.fixture
+def tunnel(tmp_path):
+    """A TLS target and an https:// proxy in front of it (``tls_test_server.serve_tunnel``), stopped after the test."""
+    proxy, target_port, proxy_pem, target_pem, stop = tls_test_server.serve_tunnel(tmp_path)
     try:
-        assert _proxy_handlers(urllib_opener()) == [] and _proxy_handlers(urllib_opener()) == []
-        assert warned == [outbound.HTTPS_PROXY_WARNING] and 'clear' in warned[0]
+        yield types.SimpleNamespace(proxy=proxy, target_port=target_port, proxy_pem=proxy_pem, target_pem=target_pem)
     finally:
-        outbound._warn_once.cache_clear()
+        stop()
+
+
+def _through(tunnel, *, ca_pem):
+    """The operator's https:// proxy at the tunnel's relay, with a login and ``ca_pem`` as the operator's CA file."""
+    user, password = _PROXY_LOGIN.split(':')
+    set_current(
+        Outbound(proxy=f'https://127.0.0.1:{tunnel.proxy.port}', proxy_auth=f'{user}:{password}', ca_pem=ca_pem)
+    )
+
+
+def test_an_https_proxy_carries_the_tunnel_and_its_login_inside_tls(tunnel):
+    # Failing first: the opener went direct to the target with a warning, and the proxy saw nothing
+    _through(tunnel, ca_pem=tunnel.proxy_pem + tunnel.target_pem)
+    with urllib_opener().open(f'https://127.0.0.1:{tunnel.target_port}/', timeout=10) as response:
+        assert response.read() == b'target-ok'
+    [head] = tunnel.proxy.heads
+    assert head.startswith(f'CONNECT 127.0.0.1:{tunnel.target_port} ')
+    assert f'Proxy-Authorization: Basic {_PROXY_LOGIN_B64}'.lower() in head.lower()
+    # On the wire: TLS only. No byte of the login, the CONNECT or the request crossed in clear
+    wire = bytes(tunnel.proxy.wire)
+    assert wire and wire[0] == 0x16  # a TLS handshake record
+    for clear in (_PROXY_LOGIN.encode(), _PROXY_LOGIN_B64.encode(), b'CONNECT', b'Proxy-Authorization', b'target-ok'):
+        assert clear not in wire
+
+
+def test_an_http_target_goes_to_an_https_proxy_once_in_absolute_form_inside_tls(tunnel):
+    # Failing first: urllib reopened the request as https and the proxy was applied a second time, so the proxy
+    # became the tunnel's host and the connection sent CONNECT to the proxy itself
+    _through(tunnel, ca_pem=tunnel.proxy_pem + tunnel.target_pem)
+    target = 'http://plain.example.test:8080/path?q=1'
+    with urllib_opener().open(target, timeout=10) as response:
+        assert response.read() == b'proxied'
+    [head] = tunnel.proxy.heads
+    assert head.startswith(f'GET {target} ')
+    assert 'host: plain.example.test:8080' in head.lower()
+    assert f'Proxy-Authorization: Basic {_PROXY_LOGIN_B64}'.lower() in head.lower()
+    # Still TLS only on the wire: the login and the request travel inside the proxy's session
+    wire = bytes(tunnel.proxy.wire)
+    assert wire and wire[0] == 0x16
+    for clear in (_PROXY_LOGIN.encode(), _PROXY_LOGIN_B64.encode(), b'GET', b'plain.example.test'):
+        assert clear not in wire
+
+
+def test_an_https_proxy_trusted_only_through_the_operators_ca_is_used_and_an_untrusted_one_is_refused(tunnel):
+    # Trusted only through the operator's CA file: used (the test above). Not in it: refused before any CONNECT,
+    # naming the setting, never the proxy's login
+    _through(tunnel, ca_pem=tunnel.target_pem)
+    with pytest.raises(urllib.error.URLError) as refused:
+        urllib_opener().open(f'https://127.0.0.1:{tunnel.target_port}/', timeout=10)
+    assert 'RR_OUTBOUND_CA_FILE' in str(refused.value.reason)
+    assert _PROXY_LOGIN not in str(refused.value) and _PROXY_LOGIN_B64 not in str(refused.value)
+    assert tunnel.proxy.heads == []
+
+
+def test_the_targets_certificate_is_still_verified_inside_the_tunnel(tunnel):
+    # The proxy is trusted, the target is not: the tunnel opens, the target's TLS is refused
+    _through(tunnel, ca_pem=tunnel.proxy_pem)
+    with pytest.raises(urllib.error.URLError) as refused:
+        urllib_opener().open(f'https://127.0.0.1:{tunnel.target_port}/', timeout=10)
+    assert isinstance(refused.value.reason, ssl.SSLCertVerificationError)
+    assert len(tunnel.proxy.heads) == 1
+
+
+def test_no_proxy_in_the_environment_does_not_take_a_request_off_the_https_proxy(tunnel, monkeypatch):
+    monkeypatch.setenv('NO_PROXY', '*')
+    monkeypatch.setenv('no_proxy', '*')
+    _through(tunnel, ca_pem=tunnel.proxy_pem + tunnel.target_pem)
+    with urllib_opener().open(f'https://127.0.0.1:{tunnel.target_port}/', timeout=10) as response:
+        assert response.read() == b'target-ok'
+    assert len(tunnel.proxy.heads) == 1
+
+
+@pytest.mark.parametrize('status', [407, 403])
+def test_a_proxy_refusing_the_connect_says_so_without_the_login(tmp_path, status):
+    proxy, target_port, proxy_pem, target_pem, stop = tls_test_server.serve_tunnel(tmp_path, status=status)
+    try:
+        _through(types.SimpleNamespace(proxy=proxy), ca_pem=proxy_pem + target_pem)
+        with pytest.raises(urllib.error.URLError) as refused:
+            urllib_opener().open(f'https://127.0.0.1:{target_port}/', timeout=10)
+    finally:
+        stop()
+    said = str(refused.value)
+    assert str(status) in said
+    assert _PROXY_LOGIN not in said and _PROXY_LOGIN_B64 not in said
+
+
+@pytest.mark.parametrize('status', [200, 403])
+def test_the_test_proxy_stops_both_accept_loops_when_it_closes(tmp_path, status):
+    # The fixture's teardown leaves no thread behind, after a served request and after a refused one. Red first on
+    # Linux only: there closing a listener does not wake a blocked accept, so both loops outlived close(); on Windows
+    # closing it wakes them
+    proxy, target_port, proxy_pem, target_pem, stop = tls_test_server.serve_tunnel(tmp_path, status=status)
+    try:
+        _through(types.SimpleNamespace(proxy=proxy), ca_pem=proxy_pem + target_pem)
+        try:
+            urllib_opener().open(f'https://127.0.0.1:{target_port}/', timeout=10).close()
+        except urllib.error.URLError:
+            assert status != 200
+    finally:
+        stop()
+    assert [thread.is_alive() for thread in proxy._threads] == [False, False]
+
+
+def test_an_http_proxy_and_no_proxy_keep_the_plain_https_handler():
+    set_current(Outbound(proxy='http://proxy.corp.example:3128'))
+    handlers = urllib_opener().handlers
+    assert not any(isinstance(h, outbound._HttpsProxyTunnelHandler) for h in handlers)
+    set_current(None)
+    assert not any(isinstance(h, outbound._HttpsProxyTunnelHandler) for h in urllib_opener().handlers)
+    set_current(Outbound(proxy='https://proxy.corp.example:8443'))
+    assert any(isinstance(h, outbound._HttpsProxyTunnelHandler) for h in urllib_opener().handlers)
+
+
+def test_the_tunnel_rests_on_urllib3s_tls_in_tls_transport():
+    # Pinned: the transport is urllib3's own (``urllib3.util.ssltransport``). If a urllib3 upgrade moves it, this
+    # fails first, and the fallback is a hand-written SSLObject and MemoryBIO transport of the standard library
+    from urllib3.util.ssltransport import SSLTransport
+
+    assert callable(SSLTransport) and hasattr(SSLTransport, 'makefile') and hasattr(SSLTransport, 'sendall')
 
 
 def test_the_callers_own_handlers_join_the_urllib_opener():
@@ -460,3 +588,369 @@ def test_the_callers_own_handlers_join_the_urllib_opener():
     opener = urllib_opener(Redirects)
     assert any(isinstance(handler, Redirects) for handler in opener.handlers)
     assert len(_proxy_handlers(opener)) == 1
+
+
+# ==== A connection's trust: base, the operator's certificates, its own CA, pinned or not ====================
+
+
+def _ders(context):
+    """The DER of every certificate a context trusts."""
+    return set(context.get_ca_certs(binary_form=True))
+
+
+def _der(pem):
+    return ssl.PEM_cert_to_DER_cert(pem)
+
+
+@pytest.fixture
+def operator_ca(tmp_path):
+    """A second self-signed certificate, the operator's here, and its PEM text."""
+    (tmp_path / 'operator').mkdir()
+    cert, _ = tls_test_server.make_cert(tmp_path / 'operator')
+    return Path(cert).read_text(encoding='ascii')
+
+
+def test_a_pinned_connection_trusts_its_own_ca_and_the_operators_only(ca, operator_ca):
+    _, _, own = ca
+    set_current(Outbound(ca_pem=operator_ca))
+    for base in ('system', 'certifi'):
+        context = connection_context(own, base=base, pinned=True)
+        assert _ders(context) == {_der(own), _der(operator_ca)}
+
+
+def test_an_unpinned_connection_adds_its_ca_and_the_operators_to_its_base(ca, operator_ca):
+    import certifi
+
+    _, _, own = ca
+    set_current(Outbound(ca_pem=operator_ca))
+    with open(certifi.where(), encoding='ascii') as f:
+        certifi_count = f.read().count('BEGIN CERTIFICATE')
+    on_certifi = _ders(connection_context(own, base='certifi'))
+    assert {_der(own), _der(operator_ca)} <= on_certifi and len(on_certifi) >= certifi_count
+    on_system = connection_context(own, base='system')
+    on_system.load_default_certs()
+    assert {_der(own), _der(operator_ca)} <= _ders(on_system) and len(_ders(on_system)) > 2
+
+
+def test_pinned_with_no_ca_given_is_the_base(operator_ca):
+    set_current(Outbound(ca_pem=operator_ca))
+    assert _ders(connection_context('', base='certifi', pinned=True)) == _ders(connection_context('', base='certifi'))
+
+
+def test_each_client_shape_carries_the_same_trust(ca, operator_ca):
+    _, _, own = ca
+    set_current(Outbound(ca_pem=operator_ca))
+    pinned = connection_httpx_kwargs(own, base='certifi', pinned=True)
+    # Pinned with a CA, the context rides the transport that says the refusal (httpx keeps it on httpcore's pool)
+    assert pinned['trust_env'] is False and 'verify' not in pinned
+    assert _ders(pinned['transport']._pool._ssl_context) == {_der(own), _der(operator_ca)}
+    assert _ders(connection_aiohttp_kwargs(own, base='certifi', pinned=True)['ssl']) == {_der(own), _der(operator_ca)}
+    # Unpinned, the shape is exactly the existing helper's
+    assert _ders(connection_httpx_kwargs(own, base='certifi')['verify']) == _ders(httpx_kwargs(extra_pem=own)['verify'])
+    # The connection's own switch off still wins over any pin
+    assert connection_httpx_kwargs(own, base='certifi', pinned=True, verify=False)['verify'] is False
+
+
+def test_the_file_text_is_the_base_the_operators_and_the_connections_or_pinned_the_last_two(ca, operator_ca):
+    _, _, own = ca
+    set_current(Outbound(ca_pem=operator_ca))
+    assert connection_roots_pem(own, base='certifi') == roots_pem(extra_pem=own)
+    assert connection_roots_pem(own, base='certifi', pinned=True) == roots_pem(extra_pem=own, public=False)
+    on_system = connection_roots_pem(own, base='system')
+    assert on_system.endswith(roots_pem(extra_pem=own, public=False))
+    assert on_system.count('BEGIN CERTIFICATE') > 2
+
+
+def test_an_unknown_base_is_refused():
+    for call in (lambda: connection_context(base='os'), lambda: connection_roots_pem(base='os')):
+        with pytest.raises(ValueError, match='system or certifi'):
+            call()
+
+
+def test_a_server_signed_by_the_connections_ca_is_reached_pinned_and_not_on_certifi_alone(ca):
+    cert, key, own = ca
+    server, port = tls_test_server.serve_https(cert, key)
+    try:
+        url = f'https://127.0.0.1:{port}/'
+        with httpx.Client(**connection_httpx_kwargs('', base='certifi')) as client, pytest.raises(httpx.ConnectError):
+            client.get(url)
+        with httpx.Client(**connection_httpx_kwargs(own, base='certifi', pinned=True)) as client:
+            assert client.get(url).status_code > 0
+    finally:
+        server.shutdown()
+
+
+def _pinned_through(tunnel, connection_ca):
+    """A pinned httpx client (the connection's CA ``connection_ca``) asking the tunnel's target, through its proxy."""
+    with httpx.Client(**connection_httpx_kwargs(connection_ca, base='certifi', pinned=True)) as client:
+        return client.get(f'https://127.0.0.1:{tunnel.target_port}/')
+
+
+def test_a_pinned_connection_behind_an_untrusted_https_proxy_is_told_about_the_proxy_not_its_ca(tunnel):
+    # Failing first: the proxy's own untrusted certificate was reported as PINNED_REFUSAL, telling the person to clear
+    # the connection's CA field, which cannot mend the proxy's trust. The operator's CA file here vouches for the
+    # target only, so the proxy's TLS is the one refused
+    _through(tunnel, ca_pem=tunnel.target_pem)
+    with pytest.raises(httpx.ConnectError) as refused:
+        _pinned_through(tunnel, tunnel.target_pem)
+    assert str(refused.value) == PROXY_CERTIFICATE_UNTRUSTED
+    assert tunnel.proxy.heads == []
+
+
+def test_a_pinned_connection_whose_target_its_ca_does_not_sign_still_hears_so_through_a_trusted_proxy(tunnel, tmp_path):
+    # The mutation pair: the proxy is trusted and the tunnel opens; the target's chain is the one refused, which is
+    # the connection's CA's business. (A pinned context trusts the operator's CA file too, so it holds the proxy's
+    # certificate only)
+    (tmp_path / 'other').mkdir()
+    other, _ = tls_test_server.make_cert(tmp_path / 'other', 'Another CA')
+    _through(tunnel, ca_pem=tunnel.proxy_pem)
+    with pytest.raises(httpx.ConnectError) as refused:
+        _pinned_through(tunnel, Path(other).read_text(encoding='ascii'))
+    assert str(refused.value) == PINNED_REFUSAL
+    assert len(tunnel.proxy.heads) == 1
+
+
+def test_a_pinned_connection_through_a_trusted_https_proxy_reaches_its_target(tunnel):
+    _through(tunnel, ca_pem=tunnel.proxy_pem)
+    assert _pinned_through(tunnel, tunnel.target_pem).text == 'target-ok'
+
+
+# ==== Each type moved onto the connection helper trusts exactly what it trusted before ======================
+#
+# One row per call site: the expression the node used, and the one it uses now. Each is asked with and without
+# the connection's CA, and with and without the operator's certificates.
+
+_SITES = {
+    # db_mysql/IGlobal.py _tls_context: the system store, beside it the operator's CA and the connection's
+    'mysql': (
+        lambda ca: ssl_context(system_store=True, extra_pem=ca),
+        lambda ca: connection_context(ca, base='system'),
+    ),
+    # store_qdrant/IGlobal.py and db_hotdata/IGlobal.py: certifi's bundle, the same beside it
+    'qdrant, hotdata': (
+        lambda ca: httpx_kwargs(extra_pem=ca),
+        lambda ca: connection_httpx_kwargs(ca, base='certifi'),
+    ),
+    # graph_hydradb/IGlobal.py: the system store when the connection gives a CA, else certifi's
+    'hydradb': (
+        lambda ca: httpx_kwargs(system_store=bool(ca), extra_pem=ca),
+        lambda ca: connection_httpx_kwargs(ca, base='system' if ca else 'certifi'),
+    ),
+    # tool_cognee/IGlobal.py: as hydradb, and verify=True for a client that always passed it
+    'cognee': (
+        lambda ca: httpx_kwargs(system_store=bool(ca), extra_pem=ca, verify=True),
+        lambda ca: connection_httpx_kwargs(ca, base='system' if ca else 'certifi', verify=True),
+    ),
+    # store_chroma/client.py and store_milvus/IGlobal.py: a file, pinned to the connection's CA when it gives one
+    'chroma, milvus': (
+        lambda ca: roots_pem(extra_pem=ca, public=not ca),
+        lambda ca: connection_roots_pem(ca, base='certifi', pinned=True),
+    ),
+    # common/database/tls.py (db_postgres, its Supabase form, store_postgres): pinned when the connection gives one
+    'postgres, own CA': (
+        lambda ca: roots_pem(extra_pem=ca, public=False) if ca else roots_pem(),
+        lambda ca: (
+            connection_roots_pem(ca, base='certifi', pinned=True) if ca else connection_roots_pem(base='certifi')
+        ),
+    ),
+}
+
+
+def _trust(answer):
+    """What an answer trusts, comparably: a context's certificates, a kwargs dict's keys and verify, or the text."""
+    if isinstance(answer, ssl.SSLContext):
+        answer.load_default_certs() if not answer.get_ca_certs() else None
+        return ('context', frozenset(answer.get_ca_certs(binary_form=True)))
+    if isinstance(answer, dict):
+        verify = answer.get('verify')
+        shown = (
+            ('context', frozenset(verify.get_ca_certs(binary_form=True)))
+            if isinstance(verify, ssl.SSLContext)
+            else verify
+        )
+        return ('kwargs', tuple(sorted(answer)), shown, answer.get('trust_env'))
+    return ('text', answer)
+
+
+@pytest.mark.parametrize('site', sorted(_SITES))
+@pytest.mark.parametrize('with_ca', [True, False], ids=['own CA', 'no CA'])
+@pytest.mark.parametrize('with_operator', [True, False], ids=['operator CA', 'no operator CA'])
+def test_a_type_moved_onto_the_connection_helper_trusts_what_it_did(site, with_ca, with_operator, ca, operator_ca):
+    _, _, own = ca
+    set_current(Outbound(ca_pem=operator_ca) if with_operator else None)
+    before, after = _SITES[site]
+    given = own if with_ca else ''
+    assert _trust(after(given)) == _trust(before(given))
+
+
+# ==== A pinned connection: its CA, and the operator's, are the only authorities it trusts ====================
+
+
+def _verify_error(code, words):
+    """An ssl.SSLCertVerificationError as OpenSSL raises it, with its verify code and words."""
+    error = ssl.SSLCertVerificationError(1, f'[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: {words}')
+    error.verify_code = code
+    error.verify_message = words
+    return error
+
+
+@pytest.mark.parametrize(
+    'code, words, untrusted',
+    [
+        (20, 'unable to get local issuer certificate', True),
+        (19, 'self-signed certificate in certificate chain', True),
+        (21, 'unable to verify the first certificate', True),
+        (2, 'unable to get issuer certificate', True),
+        # A server certificate that is its own issuer, which the connection's CA did not sign
+        (18, 'self-signed certificate', True),
+        # Signed by the right authority: its own error, never the sentence that sends the person to clear the field
+        (10, 'certificate has expired', False),
+        (62, "Hostname mismatch, certificate is not valid for 'db.example.com'", False),
+    ],
+)
+def test_only_a_chain_that_reaches_no_trusted_authority_is_the_pinned_refusal(code, words, untrusted):
+    error = _verify_error(code, words)
+    wrapped = ConnectionError('could not connect')
+    wrapped.__cause__ = error
+    assert chain_untrusted(wrapped) is untrusted
+    assert (pinned_refusal(wrapped, '-----BEGIN CERTIFICATE-----') == PINNED_REFUSAL) is untrusted
+    # A driver that keeps only OpenSSL's words reads the same
+    assert chain_untrusted(RuntimeError(f"(2003, 'certificate verify failed: {words}')")) is untrusted
+
+
+def test_no_ca_given_is_never_the_pinned_refusal():
+    assert pinned_refusal(_verify_error(20, 'unable to get local issuer certificate'), '  ') is None
+
+
+@pytest.fixture
+def public_ca(tmp_path, monkeypatch):
+    """A certificate standing in for a public one: put in a copy of certifi's bundle, as a public root is there."""
+    import certifi
+
+    (tmp_path / 'public').mkdir()
+    cert, key = tls_test_server.make_cert(tmp_path / 'public')
+    bundle = tmp_path / 'certifi.pem'
+    with open(certifi.where(), encoding='ascii') as f:
+        bundle.write_text(f.read() + '\n' + Path(cert).read_text(encoding='ascii'), encoding='ascii')
+    monkeypatch.setattr(certifi, 'where', lambda: str(bundle))
+    return cert, key
+
+
+@pytest.mark.parametrize(
+    'node, call',
+    [
+        ('store_qdrant', lambda ca: connection_httpx_kwargs(ca, base='certifi', pinned=True)),
+        ('db_hotdata', lambda ca: connection_httpx_kwargs(ca, base='certifi', pinned=True)),
+        ('graph_hydradb', lambda ca: connection_httpx_kwargs(ca, base='system' if ca else 'certifi', pinned=True)),
+        (
+            'tool_cognee',
+            lambda ca: connection_httpx_kwargs(ca, base='system' if ca else 'certifi', pinned=True, verify=True),
+        ),
+    ],
+)
+def test_a_pinned_connection_refuses_a_public_certificate_with_the_sentence(node, call, public_ca, ca):
+    # The server presents a certificate a public root signs; the connection gives another authority
+    public_cert, public_key = public_ca
+    _, _, own = ca
+    server, port = tls_test_server.serve_https(public_cert, public_key)
+    try:
+        url = f'https://127.0.0.1:{port}/'
+        # Before: the connection's CA was added beside the public roots, so the public certificate was accepted
+        with httpx.Client(**httpx_kwargs(extra_pem=own)) as client:
+            assert client.get(url).status_code > 0
+        # Now: refused, saying the connection's CA is the only authority and to clear it for a public certificate
+        with httpx.Client(**call(own)) as client, pytest.raises(httpx.ConnectError) as refused:
+            client.get(url)
+        assert str(refused.value) == PINNED_REFUSAL
+        assert chain_untrusted(refused.value.__cause__)
+        # With no CA of its own, the connection trusts its base, and the public certificate passes
+        with httpx.Client(**call('')) as client:
+            assert client.get(url).status_code > 0
+    finally:
+        server.shutdown()
+
+
+def test_a_server_the_connections_ca_signs_for_another_name_keeps_its_own_error(ca):
+    # Signed by the right authority, reached under a name the certificate does not hold: not the sentence
+    cert, key, own = ca
+    server, port = tls_test_server.serve_https(cert, key)
+    try:
+        with httpx.Client(**connection_httpx_kwargs(own, base='certifi', pinned=True)) as client:
+            with pytest.raises(httpx.ConnectError) as refused:
+                client.get(f'https://localhost:{port}/')
+        assert str(refused.value) != PINNED_REFUSAL
+    finally:
+        server.shutdown()
+
+
+def test_a_pinned_client_still_sends_through_the_operators_proxy(ca):
+    _, _, own = ca
+    set_current(Outbound(proxy='http://proxy.corp.example:3128'))
+    kwargs = connection_httpx_kwargs(own, base='certifi', pinned=True)
+    assert set(kwargs) == {'trust_env', 'transport'} and kwargs['trust_env'] is False
+    assert kwargs['transport']._pool._proxy_url.host == b'proxy.corp.example'
+
+
+# ==== A connection's CA field: at most 64 KB, PEM that loads ==================
+
+_OVER_LIMIT = (
+    "caCertificate is over 64 KB: a connection's CA is its own server's certificate chain. A provider's public "
+    "bundle (Amazon RDS's, for example) goes in the server's RR_OUTBOUND_CA_FILE"
+)
+
+
+def test_a_ca_field_holding_a_certificate_is_no_problem_up_to_the_limit_exactly(ca):
+    _, _, own = ca
+    assert ca_problem(own, 'caCertificate') is None
+    padded = own + '\n' * (MAX_CONNECTION_CA - len(own))
+    assert len(padded) == MAX_CONNECTION_CA and ca_problem(padded, 'caCertificate') is None
+    assert ca_problem(padded + '\n', 'caCertificate') == _OVER_LIMIT
+
+
+@pytest.mark.parametrize(
+    'value, problem',
+    [
+        (None, 'sslrootcert is the PEM text of one or more certificates'),
+        ('not a certificate', 'sslrootcert is not the PEM text of a certificate'),
+        (
+            '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n',
+            'sslrootcert is not the PEM text of a certificate',
+        ),
+        ('café', 'sslrootcert is not the PEM text of a certificate'),
+    ],
+    ids=['not text', 'not pem', 'broken pem', 'not ascii'],
+)
+def test_a_ca_field_that_does_not_load_is_named_never_quoted(value, problem):
+    assert ca_problem(value, 'sslrootcert') == problem
+
+
+def test_the_over_limit_sentence_names_the_field_and_points_at_the_operators_file():
+    sentence = ca_problem('x' * (MAX_CONNECTION_CA + 1), 'sslrootcert')
+    assert sentence.startswith('sslrootcert is over 64 KB: ') and sentence.endswith(CA_FILE_VARIABLE)
+
+
+@pytest.mark.parametrize(
+    'build',
+    [
+        lambda ca, **kw: connection_context(ca, **kw),
+        lambda ca, **kw: connection_context(ca, pinned=True, **kw),
+        lambda ca, **kw: connection_httpx_kwargs(ca, base='certifi', **kw),
+        lambda ca, **kw: connection_httpx_kwargs(ca, base='certifi', pinned=True, **kw),
+        lambda ca, **kw: connection_aiohttp_kwargs(ca, **kw),
+        lambda ca, **kw: connection_roots_pem(ca, **kw),
+        lambda ca, **kw: connection_roots_pem(ca, pinned=True, **kw),
+    ],
+    ids=['context', 'context pinned', 'httpx', 'httpx pinned', 'aiohttp', 'roots pem', 'roots pem pinned'],
+)
+def test_every_connection_helper_refuses_a_ca_over_the_limit_in_the_same_words(ca, build):
+    # A row saved before the check: no client is built, and the sentence names the field it was given
+    _, _, own = ca
+    big = own + '\n' * (MAX_CONNECTION_CA + 1 - len(own))
+    with pytest.raises(ValueError) as refused:
+        build(big)
+    assert str(refused.value) == _OVER_LIMIT
+    with pytest.raises(ValueError) as refused:
+        build(big, field='sslrootcert')
+    assert str(refused.value).startswith('sslrootcert is over 64 KB: ')
+    # The same certificate within the limit builds
+    build(own)

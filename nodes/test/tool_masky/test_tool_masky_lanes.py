@@ -204,7 +204,15 @@ def test_talking_head_video():
     assert json.loads(calls[0][2])['size'] == len(calls[1][2]) == len(mp4)
     kind, _, desc, mime, data, kw = FORWARDS[0]
     assert (kind, desc, mime, data) == ('Video', None, 'video/mp4', mp4)
-    assert kw == {'duration': 3.042, 'width': 960, 'height': 960, 'name': 'speak-G1.mp4'}
+    # `stream_index` rides with them now: the producer states its stream's number on the
+    # lane, where the engine used to number it from a counter of its own
+    assert kw == {
+        'duration': 3.042,
+        'width': 960,
+        'height': 960,
+        'name': 'speak-G1.mp4',
+        'stream_index': 0,
+    }
     texts = inst.instance.of('writeText')
     assert len(texts) == 1
     out = json.loads(texts[0][0])

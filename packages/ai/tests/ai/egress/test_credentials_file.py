@@ -1544,3 +1544,33 @@ def test_a_secret_edit_of_a_secret_that_does_not_open_writes_nothing(ring, path)
 
     assert path in str(refused.value) and 'db-pass' not in str(refused.value)
     assert _load(path) == content
+
+
+def test_a_secret_edit_removes_the_fields_it_clears_and_keeps_the_others(ring):
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET))
+
+    ring.update(stored.id, org_id=ORG, secret_edit=SecretEdit.of({}, ['readPassword', 'sslpassword']))
+    assert json.loads(ring.secret(stored.id)) == {'password': 'db-pass-0001', 'sslkey': 'client-key-pem-0001'}
+
+    # Set and remove in one edit; removing one no longer held removes nothing
+    ring.update(
+        stored.id, org_id=ORG, secret_edit=SecretEdit.of({'password': 'db-pass-0002'}, ['sslkey', 'readPassword'])
+    )
+    assert json.loads(ring.secret(stored.id)) == {'password': 'db-pass-0002'}
+
+
+def test_a_secret_edit_that_gives_and_removes_one_field_is_refused(ring, path):
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET))
+    before = _load(path)
+
+    with pytest.raises(CredentialsInvalid) as refused:
+        ring.update(
+            stored.id, org_id=ORG, secret_edit=SecretEdit(fields=(('password', 'x' * 12),), clear=('password',))
+        )
+
+    assert refused.value.field == 'clearSecretFields' and 'x' * 12 not in str(refused.value)
+    assert _load(path) == before

@@ -1,4 +1,6 @@
 import argparse
+import json
+import os
 import sys
 import asyncio
 import threading
@@ -27,6 +29,10 @@ from engLib import debug, warning
 
 class TaskNotPrivateError(RuntimeError):
     """The task should be private and is not; __main__ exits non-zero on it."""
+
+
+class TaskRequirementsError(RuntimeError):
+    """The published nodes the pipeline names cannot be installed together; __main__ exits non-zero on it."""
 
 
 # Total budget for the shared WebServer to come up: the startup callback plus
@@ -427,6 +433,42 @@ def _teardown_shared_web_server(server: Optional[Any], future: Optional[Any]) ->
             debug(f'shared WebServer serve() future raised: {e}')
 
 
+def _solve_published_requirements() -> None:
+    """Solve the requirements of the published nodes the pipeline names around the server's pins, before they load.
+
+    A published node's provider is ``<developerId>.<name>`` and its folder ``nodes/<developerId>__<name>``;
+    the server's own solve already holds every other node's.
+
+    Raises:
+        TaskRequirementsError: Two of them, or one and the server, cannot be installed together.
+    """
+    import importlib.util
+
+    # The server names the run's published folders; a run with none (the rail off included) solves nothing here
+    try:
+        published = json.loads(os.environ.get('RR_PUBLISHED_NODES') or '{}')
+    except ValueError:
+        published = {}
+    if not isinstance(published, dict) or not published:
+        return
+
+    from depends import RequirementsConflict, ensure_run_constraints
+
+    dirs = set()
+    for module in published:
+        spec = importlib.util.find_spec(f'nodes.{module}')
+        if spec and spec.submodule_search_locations:
+            dirs.add(list(spec.submodule_search_locations)[0])
+    if not dirs:
+        return
+    try:
+        ensure_run_constraints(sorted(dirs))
+    except RequirementsConflict as e:
+        message = f'Refusing to run: {e}'
+        warning(message)
+        raise TaskRequirementsError(message) from e
+
+
 def run():
     """
     Execute the script.
@@ -507,6 +549,9 @@ def run():
     # Let the engine connect now, before the pipeline exists
     _announce_channel(shared_web_server, _shared_web_server_future)
 
+    # The run's published nodes are on disk (EaaS placed them); solve their requirements before they load
+    _solve_published_requirements()
+
     # Block direct GPU library imports (torch, tensorflow, etc.) when running
     # in model server mode — all GPU inference goes through ModelClient RPC
     from ai.common.models.gpu_guard import install_gpu_guard
@@ -550,7 +595,7 @@ if __name__ == '__main__':
     try:
         run()
 
-    except TaskNotPrivateError:
+    except (TaskNotPrivateError, TaskRequirementsError):
         # Non-zero exit with no >EXIT event: the engine records the task as
         # ended abnormally rather than completed.
         sys.exit(1)

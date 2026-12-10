@@ -4767,3 +4767,61 @@ class TestConcurrentMessages:
         endpoint._skip_reason.assert_not_awaited()
         endpoint._react.assert_not_awaited()
         endpoint._send_response.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# The media lanes: what a BEGIN says about the stream
+# ---------------------------------------------------------------------------
+
+
+#: The type marker each lane's descriptor carries (ai.common.avi.descriptor.STREAM_TYPES).
+_STREAM_TYPE = {'writeImage': 'ImageStream', 'writeAudio': 'AudioStream', 'writeVideo': 'VideoStream'}
+
+
+@pytest.mark.parametrize(
+    'mime_type,writer',
+    [('image/png', 'writeImage'), ('audio/ogg', 'writeAudio'), ('video/mp4', 'writeVideo')],
+)
+def test_an_attachment_describes_its_stream_on_begin(mime_type, writer):
+    """
+    Each lane's BEGIN carries the stream's own metadata, built by this node.
+
+    A Discord attachment is one whole object as one stream, so its number is 0 and its
+    name is the object's - which a receiver reads off its current object, not from here.
+    What only this node can say is the stream's byte length: the engine fills that in from
+    the object today, and when that injection goes, a stream with no declared size is one
+    whose delivery nothing can check. Before this the BEGIN carried mime and nothing else.
+
+    The four endpoint helpers around the write are stubbed because none of them is what
+    this case is about: the entry, the capture, the metadata document and the SSE frame.
+    """
+    endpoint = IEndpoint.__new__(IEndpoint)
+    endpoint._new_entry = mock.Mock(name='entry')
+    endpoint._capture_event = mock.Mock(name='capture')
+    endpoint._send_metadata = mock.Mock(name='metadata')
+    endpoint._send_sse = mock.Mock(name='sse')
+    endpoint.target = mock.Mock(name='target')
+    pipe = endpoint.target.getPipe.return_value
+    data = b'0123456789abcd'
+
+    endpoint._run_binary_pipeline(data, mime_type, 11, 22, 33, 2, {})
+
+    action, mime, payload = getattr(pipe, writer).call_args_list[0].args
+    assert mime == mime_type
+    # The endpoint is loaded against a stubbed rocketlib here, so the action is
+    # compared against the constant the MODULE holds rather than to a number
+    assert action == _ENDPOINT_MODULE.AVI_ACTION.BEGIN
+    # The payload is the whole descriptor - {type, metadata} - which this node builds;
+    # the lane's own type marker is what makes a receiver read it as one
+    sent = json.loads(bytes(payload).decode('utf-8'))
+    assert sent['type'] == _STREAM_TYPE[writer]
+    assert sent['metadata'] == {
+        'origin': 'ingested',
+        'size': len(data),
+        # the stream's own mime, which the engine used to fill in from the BEGIN mime
+        'source_mime': mime_type,
+        'stream_index': 0,
+    }
+
+    # The bytes still go out on their own write, untouched by the metadata
+    assert getattr(pipe, writer).call_args_list[1].args[2] == data

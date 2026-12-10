@@ -607,16 +607,54 @@ class IEndpoint(IEndpointBase):
         try:
             pipe.open(entry)
 
+            # IMPORTED HERE, NOT AT THE TOP OF THE MODULE. `ai.common.avi`
+            # pulls its frame extractor in its __init__, which imports
+            # rocketlib's own names, and this endpoint is loaded standalone
+            # against a STUBBED rocketlib by its tests (and by anything else
+            # that reads the class without the engine). A module-level import
+            # breaks that load outright; media_inspect imports the same
+            # helpers inside its method for the same reason
+            from ai.common.avi.descriptor import (
+                audio_begin_payload,
+                image_begin_payload,
+                video_begin_payload,
+            )
+
+            # ONE WHOLE OBJECT AS ONE STREAM, so its number is 0 and its name
+            # is the object's, which a receiver reads off the current object
+            # rather than from here. What only this producer can say is the
+            # stream's own byte length: the engine fills it in from the
+            # object's Entry today, and when that injection goes, a stream
+            # with no declared size is one whose delivery nothing can check
+            # (rocketlib's media lane compares what arrives against it)
             if mime_type.startswith('image/'):
-                pipe.writeImage(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeImage(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    image_begin_payload(
+                        None, size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
+                )
                 pipe.writeImage(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeImage(AVI_ACTION.END, mime_type)
             elif mime_type.startswith('audio/'):
-                pipe.writeAudio(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeAudio(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    audio_begin_payload(
+                        None, size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
+                )
                 pipe.writeAudio(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeAudio(AVI_ACTION.END, mime_type)
             elif mime_type.startswith('video/'):
-                pipe.writeVideo(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeVideo(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    video_begin_payload(
+                        None, size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
+                )
                 pipe.writeVideo(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeVideo(AVI_ACTION.END, mime_type)
             else:

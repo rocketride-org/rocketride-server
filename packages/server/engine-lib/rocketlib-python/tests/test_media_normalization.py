@@ -32,10 +32,12 @@ def _descriptor(size, kind='ImageStream'):
 
 
 def _enrichment(size):
-    """A producer's raw enrichment: carries a size, but no `type`.
+    """Bytes that carry a size but no `type`: not a descriptor, whatever is inside.
 
-    What a consumer receives with RR_STREAM_DESCRIPTOR=0, when the engine
-    forwards the producer's payload unwrapped.
+    A producer that writes its own JSON on BEGIN without the marker, or anything else
+    that lands in that slot, reaches a receiver like this. It used to be the shape the
+    engine forwarded with its descriptor hook turned off; the hook and its switch are
+    gone, and what remains is the simpler rule - no marker, no promise.
     """
     return json.dumps({'origin': 'extracted', 'size': size}).encode('utf-8')
 
@@ -168,11 +170,13 @@ def test_undeclared_stream_gets_no_end_and_is_reported(warnings):
     assert 'declared=None' in warnings[0]
 
 
-def test_enrichment_without_a_type_marker_is_not_read_as_a_descriptor(warnings):
-    """The RR_STREAM_DESCRIPTOR=0 shape: a real size, but no `type`.
+def test_a_payload_without_a_type_marker_is_not_read_as_a_descriptor(warnings):
+    """A real size, but no `type`: the lane holds nobody to a promise it cannot read.
 
-    Reading it would make the kill switch change behaviour rather than disable the
-    feature, so the parser requires the marker the C++ builder adds.
+    The marker is the whole test of whether BEGIN bytes describe a stream. A producer
+    builds the descriptor itself now, so anything in that slot without the marker is
+    something else - raw bytes, a node's own JSON - and a `size` found inside it is
+    not a declaration this lane may check a stream against.
     """
     node = _Node()
     _stream(node, 4, payload=_enrichment(4), data=b'AAAA')
@@ -727,3 +731,29 @@ def test_bytes_are_counted_once_through_two_live_wrappers(warnings):
     _stream(node, 4, data=b'BBBB')
 
     assert node.actions().count(AVI_ACTION.END) == 1
+
+
+def test_the_stream_numbering_starts_again_at_every_open_even_for_the_same_object(warnings):
+    """``stream_index`` counts per OBJECT, and the open is the boundary - not the object's id.
+
+    A held pipe can finish an object, close it, and reopen THE SAME objectId on this same
+    Python instance. Keying the reset on the id changing would see no change and keep
+    counting, so the next object's first stream would arrive as 1. The engine reset its own
+    counters on every open; ``_avi_reset_lanes`` does the same for the producer's count.
+    """
+    from ai.common.avi.descriptor import next_stream_index
+
+    node = _Node()
+
+    # Two streams of the first object
+    assert [next_stream_index(node, 'image') for _ in range(2)] == [0, 1]
+
+    # The object closes and the SAME id is opened again - which is the case the id cannot
+    # see, and the one that mattered: the count has to start over anyway
+    node.close()
+    node.open(_Obj(objectId='obj-1'))
+    assert next_stream_index(node, 'image') == 0, 'the numbering carried across an open'
+
+    # And the lanes still count apart after the reset
+    assert next_stream_index(node, 'audio') == 0
+    assert next_stream_index(node, 'image') == 1

@@ -33,7 +33,14 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from pipediff_git_helpers import commit_all, init_repo, isolate_git_environment, make_symlink, run_git
+from pipediff_git_helpers import (
+    commit_all,
+    init_repo,
+    isolate_git_environment,
+    make_directory_link,
+    make_symlink,
+    run_git,
+)
 
 from rocketride.pipediff import PipeDiffError, resolve_git_ref
 
@@ -262,7 +269,7 @@ def test_repository_reached_through_a_symlinked_directory(tmp_path):
     real.mkdir()
     (real / 'pipeline.pipe').write_text(json.dumps(SAMPLE_PIPE), encoding='utf-8')
     init_repo(real, 'pipeline.pipe')
-    make_symlink(tmp_path / 'alias', real, directory=True)
+    make_directory_link(tmp_path / 'alias', real)
     assert resolve_git_ref('HEAD', str(tmp_path / 'alias' / 'pipeline.pipe')) == SAMPLE_PIPE
 
 
@@ -427,7 +434,7 @@ def test_directory_that_is_now_a_symlink_is_still_read_as_a_directory_at_the_ref
     _write_pipe(tmp_path / 'elsewhere' / 'rag.pipe', 2)
     init_repo(tmp_path, 'flows', 'elsewhere')
     shutil.rmtree(tmp_path / 'flows')
-    make_symlink(tmp_path / 'flows', 'elsewhere', directory=True)
+    make_directory_link(tmp_path / 'flows', tmp_path / 'elsewhere')
 
     assert resolve_git_ref('HEAD', str(tmp_path / 'flows' / 'rag.pipe')) == _pipe_with(1)
 

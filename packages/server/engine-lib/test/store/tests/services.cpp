@@ -1454,6 +1454,55 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(rel["properties"][1]["secret"] == true);
     }
 
+    SECTION("a published node the run resolved loads at the digest the server names; it never changes a release node's") {
+        const auto pub = [](const char *protocol) {
+            return formNode(protocol, "Fx Pub", R"js({ "type": "fxpubtype", "properties": ["fxf.url"] })js");
+        };
+        // What EaaS sets for a run with published nodes: folder -> the sha256 it resolved for the caller
+        plat::setEnv("RR_PUBLISHED_NODES",
+                     R"js({ "acme__pub": "pppp", "acme__other": "pppp", "fx_pubsame": "zzzz", "fx_pubold": "cccc" })js");
+        const auto root = writeFixture(
+            "published-nodes",
+            {{"index.json", R"js({ "contract": 2, "nodes": {
+                  "fx_pubsame": { "sha256": "aaaa" }, "fx_pubold": { "sha256": "bbbb" } } })js"},
+             // The version the run resolved
+             {"acme__pub/services.json", pub("fxpub")},
+             {"acme__pub/.rrnode.sha256", "pppp\n"},
+             // Another version left on disk by an earlier run
+             {"acme__other/services.json", pub("fxpubother")},
+             {"acme__other/.rrnode.sha256", "qqqq"},
+             // A published node this run does not name
+             {"acme__unnamed/services.json", pub("fxpubunnamed")},
+             {"acme__unnamed/.rrnode.sha256", "pppp"},
+             // Release nodes: the list cannot replace the digest the index names
+             {"fx_pubsame/services.json", pub("fxpubsame")},
+             {"fx_pubsame/.rrnode.sha256", "aaaa"},
+             {"fx_pubold/services.json", pub("fxpubold")},
+             {"fx_pubold/.rrnode.sha256", "cccc"}});
+        loadFixture(root);
+        plat::setEnv("RR_PUBLISHED_NODES", "");
+
+        CHECK(IServices::getServiceDefinition((Text) "fxpub"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxpubother"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxpubunnamed"));
+        CHECK(IServices::getServiceDefinition((Text) "fxpubsame"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxpubold"));
+
+        // A list that is not a JSON object loads no published node, and the start goes on
+        for (const char *list : {"[]", "pppp", R"js({ "acme__bad": 5 })js"}) {
+            INFO(list);
+            plat::setEnv("RR_PUBLISHED_NODES", list);
+            const auto bad = writeFixture(
+                _ts("published-nodes-bad-", list[0] == '[' ? 0 : list[0] == 'p' ? 1 : 2).c_str(),
+                {{"index.json", R"js({ "nodes": {} })js"},
+                 {"acme__bad/services.json", pub("fxpubbad")},
+                 {"acme__bad/.rrnode.sha256", "pppp"}});
+            REQUIRE_NO_ERROR(IServices::loadServices(bad, (Text) "*"));
+            plat::setEnv("RR_PUBLISHED_NODES", "");
+            CHECK_FALSE(IServices::getServiceDefinition((Text) "fxpubbad"));
+        }
+    }
+
     SECTION("an index that cannot be read, or is not shaped as one, loads no unpacked folder and the start goes on") {
         // Each holds one folder the node store unpacked, whose digest a good
         // index would name; none of these indexes names it

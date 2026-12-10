@@ -307,3 +307,54 @@ def test_run_raises_named_error_when_no_shared_server():
     with patch('ai.node.shared_web_server', None):
         with pytest.raises(RuntimeError, match='data_port'):
             ep._run()
+
+
+# ---------------------------------------------------------------------------
+# The media lanes: what a BEGIN says about the stream
+# ---------------------------------------------------------------------------
+
+
+#: The type marker each lane's descriptor carries (ai.common.avi.descriptor.STREAM_TYPES).
+_STREAM_TYPE = {'writeImage': 'ImageStream', 'writeAudio': 'AudioStream', 'writeVideo': 'VideoStream'}
+
+
+@pytest.mark.parametrize(
+    'mime_type,writer',
+    [('image/png', 'writeImage'), ('audio/ogg', 'writeAudio'), ('video/mp4', 'writeVideo')],
+)
+def test_a_binary_file_describes_its_stream_on_begin(mime_type, writer):
+    """
+    Each lane's BEGIN carries the stream's own metadata, built by this node.
+
+    A Telegram attachment is one whole object as one stream, so its number is 0 and its
+    name is the object's - which a receiver reads off its current object, not from here.
+    What only this node can say is the stream's byte length: the engine fills that in from
+    the object today, and when that injection goes, a stream with no declared size is one
+    whose delivery nothing can check. Before this the BEGIN carried mime and nothing else.
+    """
+    import json
+
+    ep = _make_endpoint()
+    pipe = ep.target.getPipe.return_value
+    data = b'0123456789'
+
+    with patch('telegram.IEndpoint.getObject', MagicMock(name='getObject')):
+        ep._run_binary_pipeline(data, mime_type, 'file-1', 42)
+
+    action, mime, payload = getattr(pipe, writer).call_args_list[0].args
+    assert mime == mime_type
+    assert int(action) == 0  # AVI_ACTION.BEGIN
+    # The payload is the whole descriptor - {type, metadata} - which this node builds;
+    # the lane's own type marker is what makes a receiver read it as one
+    sent = json.loads(bytes(payload).decode('utf-8'))
+    assert sent['type'] == _STREAM_TYPE[writer]
+    assert sent['metadata'] == {
+        'origin': 'ingested',
+        'size': len(data),
+        # the stream's own mime, which the engine used to fill in from the BEGIN mime
+        'source_mime': mime_type,
+        'stream_index': 0,
+    }
+
+    # The bytes still go out on their own write, untouched by the metadata
+    assert getattr(pipe, writer).call_args_list[1].args[2] == data

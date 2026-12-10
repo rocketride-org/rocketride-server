@@ -492,8 +492,22 @@ OUTBOUND_MODULE = 'ai.common.utils.outbound'
 #: The helpers of ai.common.utils.outbound whose keywords and values ARE the outbound settings: a
 #: ``verify=`` given to one of them, or one of them given as a client's ``verify=``, is taken from there
 OUTBOUND_HELPERS = frozenset(
-    {'httpx_kwargs', 'requests_kwargs', 'aiohttp_kwargs', 'ssl_context', 'roots_pem', 'with_operator_roots'}
+    {
+        'httpx_kwargs',
+        'requests_kwargs',
+        'aiohttp_kwargs',
+        'ssl_context',
+        'roots_pem',
+        'with_operator_roots',
+        'connection_context',
+        'connection_httpx_kwargs',
+        'connection_aiohttp_kwargs',
+        'connection_roots_pem',
+    }
 )
+#: The helpers whose answer is an httpx client's keywords (trust_env=False always), and an aiohttp request's
+HTTPX_HELPERS = ('httpx_kwargs', 'connection_httpx_kwargs')
+AIOHTTP_HELPERS = ('aiohttp_kwargs', 'connection_aiohttp_kwargs')
 
 #: The definitions whose body is a scope of its own (a comprehension's variables are counted in the scope around it).
 OUTBOUND_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
@@ -1629,6 +1643,85 @@ def _bound_names(target: Optional[ast.AST]) -> Set[str]:
     return {name for t in flat_targets(target) for name in assigned_names(t)}
 
 
+def _imports_outbound(sub: ast.AST, name: str) -> Optional[bool]:
+    """
+    Whether an import statement binds ``name`` to the outbound module or one of its helpers (True), binds it to
+    something else (False), or does not bind it (None).
+    """
+    if isinstance(sub, ast.ImportFrom):
+        for alias in sub.names:
+            if (alias.asname or alias.name) != name:
+                continue
+            if sub.level == 0 and sub.module == OUTBOUND_MODULE and alias.name in (*HTTPX_HELPERS, *AIOHTTP_HELPERS):
+                return True
+            # ``from ai.common.utils import outbound``: the module itself
+            return sub.level == 0 and sub.module == OUTBOUND_MODULE.rsplit('.', 1)[0] and alias.name == 'outbound'
+    elif isinstance(sub, ast.Import):
+        for alias in sub.names:
+            if (alias.asname or alias.name.split('.')[0]) == name:
+                return alias.name == OUTBOUND_MODULE
+    return None
+
+
+def _scope_binds(scope: ast.AST, name: str) -> Optional[bool]:
+    """
+    What a function or lambda makes ``name`` in its own body: the outbound module or a helper of it (True: a local
+    import of one, or a global declaration, so the file's import), something else (False: a parameter, an assignment,
+    a definition or another import of that spelling), or None when it does not bind the name.
+    """
+    nodes = list(own_nodes(scope))
+    if any(isinstance(sub, ast.Global) and name in sub.names for sub in nodes):
+        return True
+    params = scope.args
+    declared = [*params.posonlyargs, *params.args, *params.kwonlyargs, params.vararg, params.kwarg]
+    if name in {a.arg for a in declared if a}:
+        return False
+    in_comprehension = comprehension_targets(scope)
+    for sub in nodes:
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id == name:
+            if id(sub) not in in_comprehension:
+                return False
+        elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub.name == name:
+            return False
+        elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+            found = _imports_outbound(sub, name)
+            if found is not None:
+                return found
+    return None
+
+
+def outbound_import_at(name: str, node: ast.AST, parents: Dict[ast.AST, ast.AST]) -> bool:
+    """
+    Whether ``name`` (a helper's spelling, or the outbound module's) read at ``node`` is the outbound import, not a
+    comprehension's, function's or lambda's own binding of that spelling (a parameter defaulting to a stand-in, say).
+
+    Walked from ``node`` out: a comprehension whose ``for`` binds the name decides (its first iterable runs in the
+    scope around it); a function or lambda that binds it decides, by what it binds it to (a default or decorator runs
+    in the scope around its function). Reaching the module, it is the file's import.
+
+    Args:
+        name: The first part of the spelling at the call (``connection_httpx_kwargs``, or ``outbound``).
+        node: Where it is read (the helper's call).
+        parents: Every node's parent in the file.
+
+    Returns:
+        True when the name there is the outbound import.
+    """
+    child, parent = node, parents.get(node)
+    while parent is not None:
+        if isinstance(parent, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            in_first = any(sub is node for sub in ast.walk(parent.generators[0].iter))
+            if not in_first and any(name in _bound_names(gen.target) for gen in parent.generators):
+                return False
+        elif isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            in_header = child is parent.args or child in getattr(parent, 'decorator_list', [])
+            found = None if in_header else _scope_binds(parent, name)
+            if found is not None:
+                return found
+        child, parent = parent, parents.get(parent)
+    return True
+
+
 def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
     """
     The names holding a caller identity where each node of ``func`` runs, followed in statement order.
@@ -2759,7 +2852,7 @@ class FileLint:
                 owner = dict_owner(node, parents)
                 for key_node, value in zip(node.keys, node.values):
                     if key_node is None:
-                        aiohttp_spread = aiohttp_spread or self.is_aiohttp_kwargs(value, imports)
+                        aiohttp_spread = aiohttp_spread or self.is_aiohttp_kwargs(value, imports, parents)
                         continue
                     key = key_node.value if isinstance(key_node, ast.Constant) else None
                     if key in OUTBOUND_KEYWORDS or (
@@ -2773,7 +2866,8 @@ class FileLint:
             name = dotted_name(node.func)
             full = resolve_imported(name, imports)
             spreads = any(
-                keyword.arg is None and self.is_aiohttp_kwargs(keyword.value, imports) for keyword in node.keywords
+                keyword.arg is None and self.is_aiohttp_kwargs(keyword.value, imports, parents)
+                for keyword in node.keywords
             )
             if full == 'aiohttp.ClientSession':
                 aiohttp_sessions.append(
@@ -2841,22 +2935,38 @@ class FileLint:
                 continue
             self.add('outbound-client', session, f'{written}() in node code: {OUTBOUND_AIOHTTP_ADVICE}')
 
-    def is_aiohttp_kwargs(self, value: ast.AST, imports: Dict[str, str]) -> bool:
+    def is_aiohttp_kwargs(self, value: ast.AST, imports: Dict[str, str], parents: Dict[ast.AST, ast.AST]) -> bool:
         """
-        Whether a spread (``**value``) is aiohttp_kwargs's answer: the call itself, or a name or attribute this
-        file binds from that call (``self._outbound = aiohttp_kwargs(...)``, then ``**self._outbound``) and binds
-        from nothing else: a name the file also binds to any other value (rebound, augmented, unpacked into, a
-        loop or ``with`` target) is not the helper's answer, whichever binding a request sees.
+        Whether a spread (``**value``) is the answer of one of the aiohttp helpers (``AIOHTTP_HELPERS``): the call
+        itself, or a name or attribute this file binds from that call (``self._outbound = aiohttp_kwargs(...)``, then
+        ``**self._outbound``) and binds from nothing else: a name the file also binds to any other value (rebound,
+        augmented, unpacked into, a loop or ``with`` target) is not the helper's answer, whichever binding a
+        request sees.
+
+        A helper's call counts only where its name is the outbound import: a parameter or local of that spelling
+        (outbound_import_at) is not the helper, whatever the file imports.
 
         Args:
             value: The spread's value.
             imports: The file's imports (file_imports).
+            parents: Every node's parent in the file.
 
         Returns:
-            True when the spread carries aiohttp_kwargs's answer.
+            True when the spread carries an aiohttp helper's answer.
         """
+        helpers = {f'{OUTBOUND_MODULE}.{name}' for name in AIOHTTP_HELPERS}
+
+        def is_helper_call(call: Optional[ast.AST]) -> bool:
+            # The helper's call, its name the outbound import where it is called
+            if not isinstance(call, ast.Call):
+                return False
+            spelled = dotted_name(call.func)
+            return resolve_imported(spelled, imports) in helpers and outbound_import_at(
+                spelled.split('.')[0], call, parents
+            )
+
         if isinstance(value, ast.Call):
-            return resolve_imported(dotted_name(value.func), imports) == f'{OUTBOUND_MODULE}.aiohttp_kwargs'
+            return is_helper_call(value)
         name = dotted_name(value)
         if not name:
             return False
@@ -2874,11 +2984,7 @@ class FileLint:
                 spelled = dotted_name(target)
                 return [spelled] if spelled else []
 
-            def is_helper_call(value: Optional[ast.AST]) -> bool:
-                return isinstance(value, ast.Call) and (
-                    resolve_imported(dotted_name(value.func), imports) == f'{OUTBOUND_MODULE}.aiohttp_kwargs'
-                )
-
+            # A name bound from the helper's call, its name the outbound import there (is_helper_call, above)
             for node in ast.walk(self.tree):
                 if isinstance(node, ast.Assign):
                     for target in node.targets:
@@ -3091,14 +3197,19 @@ class FileLint:
         for node in ast.walk(self.tree):
             if isinstance(node, ast.ImportFrom) and node.level == 0:
                 for alias in node.names:
-                    if node.module == OUTBOUND_MODULE and alias.name == 'httpx_kwargs':
+                    if node.module == OUTBOUND_MODULE and alias.name in HTTPX_HELPERS:
                         outbound_helpers.add(alias.asname or alias.name)
                     elif node.module == OUTBOUND_MODULE.rsplit('.', 1)[0] and alias.name == 'outbound':
-                        outbound_helpers.add(f'{alias.asname or alias.name}.httpx_kwargs')
+                        outbound_helpers.update(f'{alias.asname or alias.name}.{helper}' for helper in HTTPX_HELPERS)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == OUTBOUND_MODULE:
-                        outbound_helpers.add(f'{alias.asname or alias.name}.httpx_kwargs')
+                        outbound_helpers.update(f'{alias.asname or alias.name}.{helper}' for helper in HTTPX_HELPERS)
+
+        # Every node's parent, so a helper's name is resolved where it is called (outbound_import_at)
+        parents: Dict[ast.AST, ast.AST] = {
+            child: node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)
+        }
 
         def takes_outbound(call: ast.Call) -> bool:
             """
@@ -3106,12 +3217,15 @@ class FileLint:
 
             That helper always answers ``trust_env=False``, with the operator's
             proxy and roots when set, so a client built with it reads nothing
-            from the environment.
+            from the environment. A call whose helper name is bound to
+            something else where it is called (a parameter, a local) is not given it.
             """
-            return any(
-                k.arg is None and isinstance(k.value, ast.Call) and dotted_name(k.value.func) in outbound_helpers
-                for k in call.keywords
-            )
+            for k in call.keywords:
+                if k.arg is None and isinstance(k.value, ast.Call):
+                    name = dotted_name(k.value.func)
+                    if name in outbound_helpers and outbound_import_at(name.split('.')[0], k.value, parents):
+                        return True
+            return False
 
         def mentions(expr, names) -> bool:
             """Whether the expression names one of ``names`` anywhere inside it."""
@@ -3914,33 +4028,98 @@ class FileLint:
         # nested function (or lambda, or class) binds is that scope's local, never the method's, so a nested
         # `BINDINGS = []` does not hide the method's own BINDINGS.append(self) on the shared registry
         def own_scope(node: ast.AST):
-            for child in ast.iter_child_nodes(node):
+            # An explicit stack, never one frame per level: a method holding an expression nested past the
+            # recursion limit (a long chained sum) is read like any other. Each entry says whether its node is
+            # judged by the scope rule: a definition header's part is yielded as it stands and only its children
+            # are judged, as for the method itself. A function's own scope starts at its body: its header
+            # (decorators, default values) runs in the scope it is written in, which yields it as a header part
+            body = getattr(node, 'body', None)
+            start = body if isinstance(body, list) else [body] if isinstance(body, ast.AST) else []
+            todo = [(child, True) for child in start]
+            while todo:
+                child, judged = todo.pop()
                 yield child
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                if judged and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                     # Its header runs here: decorators, default values (a walrus in one binds here)
                     header = [*getattr(child, 'decorator_list', []), *child.args.defaults]
                     header += [d for d in child.args.kw_defaults if d is not None]
-                    for part in header:
-                        yield part
-                        yield from own_scope(part)
-                elif isinstance(child, ast.ClassDef):
-                    for part in [*child.decorator_list, *child.bases, *(k.value for k in child.keywords)]:
-                        yield part
-                        yield from own_scope(part)
+                    todo.extend((part, False) for part in header)
+                elif judged and isinstance(child, ast.ClassDef):
+                    parts = [*child.decorator_list, *child.bases, *(k.value for k in child.keywords)]
+                    todo.extend((part, False) for part in parts)
                 else:
-                    yield from own_scope(child)
+                    todo.extend((sub, True) for sub in ast.iter_child_nodes(child))
 
-        mine = list(own_scope(method))
-        declared = {name for sub in mine if isinstance(sub, ast.Global) for name in sub.names}
-        local = {a.arg for a in ast.walk(method.args) if isinstance(a, ast.arg)}
-        closures: Set[str] = set()
-        for sub in mine:
-            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id not in declared:
-                local.add(sub.id)
-            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                local.add(sub.name)
-                if not isinstance(sub, ast.ClassDef) and uses_self(sub):
-                    closures.add(sub.name)
+        def bindings(scope: ast.AST) -> Tuple[List[ast.AST], Set[str], Set[str]]:
+            """A function's own nodes, the names it declares global, and the names it binds itself."""
+            nodes = list(own_scope(scope))
+            declared = {name for sub in nodes if isinstance(sub, ast.Global) for name in sub.names}
+            # A nonlocal name is the enclosing function's, so it is looked up there, never bound here
+            outer = {name for sub in nodes if isinstance(sub, ast.Nonlocal) for name in sub.names}
+            # Its declared parameters only: a lambda written in one of its default values has parameters of its own
+            params = scope.args
+            local = {
+                a.arg for a in [*params.posonlyargs, *params.args, *params.kwonlyargs, params.vararg, params.kwarg] if a
+            }
+            # A comprehension's `for` target binds only inside the comprehension, never in the function around it
+            in_comprehension = comprehension_targets(scope)
+            for sub in nodes:
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id not in declared | outer:
+                    if id(sub) not in in_comprehension:
+                        local.add(sub.id)
+                elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    local.add(sub.name)
+            return nodes, declared, local
+
+        mine, declared, local = bindings(method)
+        closures = {
+            sub.name for sub in mine if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and uses_self(sub)
+        }
+
+        # Each function (and lambda) under the method, with what it binds and the function it sits in, and for
+        # every node the function whose own scope holds it. A store in a nested function is resolved with that
+        # function's bindings first, then each enclosing one's, out to the method: its own `BINDINGS = []` makes
+        # its BINDINGS.append(self) a local store, and its own `global BINDINGS` makes it the module's whatever
+        # the method binds. A header (decorator, default) belongs to the function it is written in, which is
+        # walked first, so the first owner recorded stands. A node in a nested class's body has no owner here
+        # and is read with the method's bindings
+        scopes: Dict[int, Tuple[Set[str], Set[str], Optional[ast.AST]]] = {}
+        owner: Dict[int, ast.AST] = {}
+        todo: List[Tuple[ast.AST, Optional[ast.AST]]] = [(method, None)]
+        # Each scope is processed once: a definition listed by more than one walk is not read again
+        queued: Set[int] = {id(method)}
+        in_comprehension: Dict[int, Set[str]] = {}
+        while todo:
+            scope, enclosing = todo.pop()
+            nodes, names_declared, names_local = (mine, declared, local) if scope is method else bindings(scope)
+            scopes[id(scope)] = (names_declared, names_local, enclosing)
+            for sub in nodes:
+                owner.setdefault(id(sub), scope)
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and id(sub) not in queued:
+                    queued.add(id(sub))
+                    todo.append((sub, scope))
+            # The names a comprehension's for clauses bind, for every node that comprehension runs in its own scope:
+            # there a name of that spelling is the comprehension's, never the module's
+            for node_id, names in comprehension_bound(scope).items():
+                in_comprehension.setdefault(node_id, set()).update(names)
+
+        def declared_at(node: ast.AST) -> Set[str]:
+            """The names the function whose own scope holds ``node`` declares global."""
+            return scopes[id(owner.get(id(node), method))][0]
+
+        def module_name_at(name: str, node: ast.AST) -> bool:
+            """Whether ``name`` read at ``node`` is the module's: no comprehension or function around it binds it."""
+            if name in in_comprehension.get(id(node), ()):
+                return False
+            scope: Optional[ast.AST] = owner.get(id(node), method)
+            while scope is not None:
+                names_declared, names_local, scope_enclosing = scopes[id(scope)]
+                if name in names_declared:
+                    return True
+                if name in names_local:
+                    return False
+                scope = scope_enclosing
+            return True
 
         def holds_self(value: Optional[ast.AST]) -> Optional[str]:
             """What of the instance a stored value carries, or None."""
@@ -3979,7 +4158,7 @@ class FileLint:
                     return f'self.{chain[0]}' if chain and chain[0] in ('IGlobal', 'IEndpoint', '__class__') else None
                 if root.id == cls.name:
                     return f'the class {cls.name}'
-                if root.id in module and (root.id not in local or root.id in declared):
+                if root.id in module and module_name_at(root.id, root):
                     return f'the module name {root.id}'
             if isinstance(root, ast.Call) and call_name(root) == 'type' and root.args and uses_self(root.args[0]):
                 return 'type(self)'
@@ -4012,7 +4191,7 @@ class FileLint:
                     if not carried:
                         continue
                     if isinstance(target, ast.Name):
-                        where = f'the module global {target.id}' if target.id in declared else None
+                        where = f'the module global {target.id}' if target.id in declared_at(target) else None
                     elif isinstance(target, (ast.Attribute, ast.Subscript)):
                         where = shared(target.value)
                     else:

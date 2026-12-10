@@ -54,13 +54,15 @@ Both are optional. Unset, the nodes connect exactly as before.
 
 A listed node builds its clients through the helpers. Its HTTP clients take both the proxy and the CA. A database connector in the list (`db_mysql`, `db_postgres`) takes the CA only: its database protocol does not go through an HTTP proxy, so it connects directly. A library inside a listed node that opens connections with a transport of its own can still go direct (see *Not covered yet*). The node lint refuses a proxy, trust roots or certificate checking written by hand in the forms it reads (a client's keywords, a context's attributes, a root-creating call through the file's imports). It cannot see every spelling: a value or function reached through a name bound at run time, or a relative import, can pass it.
 
-With an `https://` proxy, the clients built on Python's `urllib` cannot reach it without sending its login in clear, so they connect directly and log a warning once. These are the Microsoft 365 nodes, the Google Workspace token refresh and the image orientation model download. An `http://` proxy carries all of them.
+The clients built on Python's `urllib` (the Microsoft 365 nodes, the Google Workspace token refresh and the image orientation model download) take an `https://` proxy too. They open TLS to the proxy, verified with the usual roots plus `RR_OUTBOUND_CA_FILE`, send the tunnel request and the proxy's login inside it, and then open the target's TLS through the tunnel. A proxy whose certificate neither the usual roots nor `RR_OUTBOUND_CA_FILE` trusts is refused, naming `RR_OUTBOUND_CA_FILE`, before anything is sent. Before this release these clients connected directly with an `https://` proxy and logged a warning.
 
 **The pipelines' environment.** The server passes these variables from its own environment to pipeline processes: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `FTP_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`.
 
 - A node's own HTTP client ignores them: it is built not to read the environment.
 - A library that reads the environment itself can still follow them. Examples are the AWS SDK, gRPC's default roots, and Python's `urllib`.
 - To steer the nodes' own clients, use `RR_OUTBOUND_PROXY` and `RR_OUTBOUND_CA_FILE`.
+
+**The database doors.** The server's managed database tools (and an agent's database login) verify the database's certificate against the system's roots plus `RR_OUTBOUND_CA_FILE`'s certificates, the same file the nodes' clients trust. No other variable adds to that trust: `RR_EGRESS_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE` and `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` are not read there. Put the certificates any of them named in `RR_OUTBOUND_CA_FILE`'s file.
 
 **What stops the start.** The server checks both variables when it starts, and refuses to start, naming the variable, when:
 

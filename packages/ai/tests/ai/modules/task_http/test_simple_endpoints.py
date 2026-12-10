@@ -17,6 +17,7 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -293,12 +294,20 @@ def _hosted(monkeypatch, hosted):
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: hosted)
 
 
-def test_task_execute_on_a_hosted_engine_refuses_a_trace_that_is_no_trace_level(monkeypatch):
-    """Item 5: on a hosted engine a trace that could spell $ENV[ refuses the run in words naming which, never
-    quoting it; a self-hosted engine forwards it as before. Which values refuse is pipeline_arg_refusal's table in
+@pytest.mark.parametrize(
+    ('trace', 'words'),
+    [
+        ('$ENV[ROCKETRIDE_OPENAI_KEY]', 'holds $ENV[...]'),
+        # Not the engine's trace level names: ENV would make %trace% the very text the macro needs
+        ('ENV', "not one of the engine's trace levels"),
+    ],
+)
+def test_task_execute_on_a_hosted_engine_refuses_a_trace_that_is_no_trace_level(monkeypatch, trace, words):
+    """Item 5: on a hosted engine a trace that could spell $ENV[, or that is not the engine's own trace level
+    names, refuses the run in words naming which, never quoting it; a self-hosted engine refuses the first in the
+    same words and forwards the second as before. Which values refuse is pipeline_arg_refusal's table in
     test_task_engine.py.
     """
-    trace, words = '$ENV[ROCKETRIDE_OPENAI_KEY]', 'holds $ENV[...]'
     client = MagicMock()
     client.connect = AsyncMock()
     client.disconnect = AsyncMock()
@@ -314,8 +323,14 @@ def test_task_execute_on_a_hosted_engine_refuses_a_trace_that_is_no_trace_level(
 
     _hosted(monkeypatch, False)
     r = TestClient(app).post('/exec', params={'trace': trace}, json={'schema': 2, 'components': []}, headers=_AUTH)
-    assert r.status_code == 200
-    assert client.use.await_args.kwargs['args'] == [f'--trace={trace}']
+    if words == 'holds $ENV[...]':
+        # No engine takes the macro, a self-hosted one included
+        assert r.status_code == 400
+        assert words in r.text and 'no engine takes one' in r.text and 'OPENAI' not in r.text and 'HOME' not in r.text
+        client.use.assert_not_awaited()
+    else:
+        assert r.status_code == 200
+        assert client.use.await_args.kwargs['args'] == [f'--trace={trace}']
 
 
 def test_task_execute_on_a_hosted_engine_forwards_a_trace_level(monkeypatch):

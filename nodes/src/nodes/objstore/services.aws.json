@@ -150,13 +150,8 @@
 			"type": "string",
 			"title": "CA certificate (optional)",
 			"description": "The PEM certificate of the CA that issued the store's own certificate, for a store behind a private CA (MinIO, Ceph, an internal gateway). It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
-			"format": "textarea"
-		},
-		"s3.verifyCertificate": {
-			"type": "boolean",
-			"title": "Verify the store's certificate",
-			"description": "Leave on. Turned off, nothing checks who answers at the endpoint: anyone between the server and the store can pose as it and read and change the data both ways. The key itself is never sent (each request is signed), but the data is. Only for a self-signed store whose CA you cannot give above.",
-			"default": true
+			"format": "textarea",
+			"role": "ca"
 		},
 		"s3.scopes": {
 			"type": "array",
@@ -210,7 +205,7 @@
 		"type": "s3",
 		"label": "S3",
 		"description": "Amazon S3 or an S3-compatible store (MinIO ...): its endpoint, region and access key, and the buckets the connection may reach. Each request is signed with the key (AWS Signature Version 4); the key itself is never sent.",
-		"properties": ["s3.endpoint", "s3.region", "s3.accessKeyId", "s3.secretAccessKey", "s3.sessionToken", "s3.caCertificate", "s3.verifyCertificate", "s3.scopes"],
+		"properties": ["s3.endpoint", "s3.region", "s3.accessKeyId", "s3.secretAccessKey", "s3.sessionToken", "s3.caCertificate", "s3.scopes"],
 		"scopes": [{ "field": "buckets" }]
 	}
 }

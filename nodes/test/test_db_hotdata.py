@@ -30,7 +30,7 @@ import httpx
 import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-from ._operator_ca import built_contexts, certifi_names, common_names, operator_ca
+from ._operator_ca import certifi_names, common_names, no_operator_ca, operator_ca
 from ._operator_ca import private_ca as _operator_private_ca
 
 # ---------------------------------------------------------------------------
@@ -1060,16 +1060,16 @@ def _private_ca() -> str:
     return certificate.public_bytes(serialization.Encoding.PEM).decode('ascii')
 
 
-def test_a_connections_ca_is_trusted_beside_the_usual_roots_never_instead_of_them(monkeypatch):
-    # The usual roots, the server's outbound CA and the connection's own for the API client; the uploads client,
-    # which reaches the storage URL an upload names, the usual roots and the server's CA
+def test_a_connections_ca_pins_the_api_client_and_leaves_the_uploads_client_on_the_usual_roots(monkeypatch):
+    # The API client trusts the connection's CA and the server's outbound CA only; the uploads client, which
+    # reaches the storage URL an upload names, the usual roots and the server's CA
     operator_ca(monkeypatch, 'Hotdata test operator CA')
-    built = built_contexts(monkeypatch)
 
     g = _begun(server=_server(customEndpoint='https://hd.internal.example/', caCertificate=_private_ca()))
     try:
-        api, uploads = built
-        assert common_names(api) == [*certifi_names(), 'Hotdata test operator CA', 'Hotdata test private CA']
+        api = g.client.http._transport._pool._ssl_context
+        uploads = g.client.uploads._transport._pool._ssl_context
+        assert common_names(api) == ['Hotdata test operator CA', 'Hotdata test private CA']
         assert common_names(uploads) == [*certifi_names(), 'Hotdata test operator CA']
     finally:
         g.endGlobal()
@@ -3825,3 +3825,53 @@ def test_a_failed_run_behind_a_truncated_preview_is_still_a_statement_failure():
     out = inst.get_data({'question': 'x'})
     assert out['attempts'] == 2
     assert 'Divide by zero' in inst.asked[1].all_text(), 'the model must see why the first statement failed'
+
+
+def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(monkeypatch, tmp_path):
+    """The API client trusts only the connection's CA (and the operator's): a public certificate is refused, in words."""
+    from ._operator_ca import private_ca, public_stand_in_server
+    from ._real_utils import real_utils
+
+    no_operator_ca(monkeypatch)
+    url, server = public_stand_in_server(monkeypatch, tmp_path)
+    try:
+        g = _begun(server=_server(customEndpoint=url, caCertificate=private_ca('Hotdata connection CA')))
+        try:
+            with pytest.raises(httpx.ConnectError) as refused:
+                g.client.http.get('/')
+            assert str(refused.value) == real_utils('outbound').PINNED_REFUSAL
+        finally:
+            g.endGlobal()
+        # Naming no CA, the usual roots stand and the public certificate is reached
+        g = _begun(server=_server(customEndpoint=url))
+        try:
+            assert g.client.http.get('/').status_code == 200
+        finally:
+            g.endGlobal()
+    finally:
+        server.shutdown()
+
+
+def test_a_client_call_on_a_pinned_connection_keeps_the_refusals_sentence_and_does_not_retry(monkeypatch, tmp_path):
+    """Through a Hotdata call, as the node makes it: the refusal reaches the error in its own words, at once."""
+    # Failing first: the client retried the refusal until its budget ran out, then said only that Hotdata could not
+    # be reached, so the instruction to clear the CA field was lost
+    from ._operator_ca import private_ca, public_stand_in_server
+    from ._real_utils import real_utils
+
+    no_operator_ca(monkeypatch)
+    url, server = public_stand_in_server(monkeypatch, tmp_path)
+    try:
+        g = _begun(server=_server(customEndpoint=url, caCertificate=private_ca('Hotdata connection CA')))
+        try:
+            g.client.retry_budget_s = 3.0
+            started = time.monotonic()
+            with pytest.raises(Exception) as refused:
+                g.client.information_schema('conn-1')
+            assert type(refused.value).__name__ == 'HotdataError'
+            assert real_utils('outbound').PINNED_REFUSAL in str(refused.value)
+            assert time.monotonic() - started < 2.0
+        finally:
+            g.endGlobal()
+    finally:
+        server.shutdown()

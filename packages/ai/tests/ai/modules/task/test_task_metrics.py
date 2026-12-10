@@ -2229,6 +2229,79 @@ def test_a_control_that_released_the_engine_pays_nothing_for_a_tree_given_up_lat
     assert 'a' not in tm._controls and tm._reserved == {}
 
 
+def test_a_tree_given_up_before_its_window_is_split_still_weighs_there_charged_to_nobody(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """S, never claimed, measures 100 ms beside A's 100 ms of a 1 s window, then 200 ms more beside A's 100 ms.
+
+    S's grace lapses before the second window is split (a late report, or
+    a slow ledger): the 200 ms it measured there still weighs, so A pays
+    its own third of that window (333 ms) and S's two thirds are charged
+    to nobody. On the code before, S left the split when it was given up
+    and A paid the whole second window (1 s), S's share with its own.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    _window(tm, 1000.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(100.0, 0.0, 0.0, False))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.5})
+    posts.clear()
+
+    # S's last copy arrives closed and waits for a claim that never lands; its grace lapses inside the window
+    _window(tm, 2000.0, 0.0, t1=(200.0, 0.0, 0.0, False), t2=(300.0, 0.0, 0.0, True))
+    _lapse(tm, 2)
+    _window(tm, 2000.0, 0.0, t1=(200.0, 0.0, 0.0, False))
+    assert 2 not in tm._orphans
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 1.0 / 3.0})
+    assert tm._reserved == {}
+
+    # The weight belongs to that window alone: the next one charges A its own 100 ms, all of it
+    posts.clear()
+    _window(tm, 2100.0, 0.0, t1=(300.0, 0.0, 0.0, False))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+
+
+def test_the_engines_end_weighs_an_unclaimed_trees_last_cpu_charged_to_nobody(fake_psutil, no_gpu, monkeypatch):
+    """At the engine's end S is still unclaimed, with 200 ms measured since its last split beside A's 100 ms of 300 ms.
+
+    A pays its own 100 ms and S's 200 ms is charged to nobody. On the code
+    before, the end gave S up before the final split, and A paid all 300 ms.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    _window(tm, 200.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(100.0, 0.0, 0.0, False))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+    posts.clear()
+
+    _window(tm, 500.0, 0.0, t1=(200.0, 0.0, 0.0, True), t2=(300.0, 0.0, 0.0, False))
+    asyncio.run(tm.stop_monitoring())
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+    assert tm._reserved == {}
+
+
+def test_a_given_up_trees_share_never_moves_onto_a_caller_held_to_its_window_bound(fake_psutil, no_gpu, monkeypatch):
+    """A, B and S (given up before the split) each measure 100 ms of a 1.2 s window; A's window bound is 250 ms.
+
+    Each weighs a third (400 ms). A keeps 250 ms, and its 150 ms over goes
+    to B, the window's other control with room: B pays 550 ms. S's 400 ms
+    goes to nobody and moves onto neither, so the window charges 800 ms of
+    the 1.2 s it measured. On the code before, S left the split: A and B
+    weighed 600 ms each, A's 350 ms over went to B, and B paid 950 ms.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    tm._window_room = lambda key, in_flight_ms: 250.0 if key == 'a' else float('inf')
+    _window(tm, 1200.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(100.0, 0.0, 0.0, False), t3=(100.0, 0.0, 0.0, True))
+    _lapse(tm, 3)
+    _window(tm, 1200.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(100.0, 0.0, 0.0, False))
+    assert 3 not in tm._orphans
+    _report(tm, monkeypatch)
+    shares = _cpu_shares(posts)
+    assert shares == pytest.approx({'a': 0.25, 'b': 0.55})
+    assert sum(shares.values()) <= 1.2
+    assert tm._reserved == {}
+
+
 def test_a_long_open_unclaimed_tree_holds_one_figure_and_is_charged_to_nobody(fake_psutil, no_gpu, monkeypatch):
     """R238: an unclaimed tree open for many reports beside one caller holds one reserved figure, not one per report.
 

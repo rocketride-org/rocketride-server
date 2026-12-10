@@ -29,9 +29,10 @@ The store, its region and its access key are not the node's. They belong to an
 - the region requests are signed for;
 - the access key ID and secret, and a session token for temporary credentials;
 - the buckets the connection may reach;
-- for a store behind a private CA, that CA's certificate (PEM), trusted beside
-  the usual roots; and, only for a self-signed store whose CA cannot be given,
-  **Verify the store's certificate** turned off.
+- for a store behind a private CA, or a self-signed one, that CA's certificate
+  (PEM; a self-signed certificate is its own CA), trusted beside the usual
+  roots. The store's certificate is always verified: there is no switch to
+  turn the check off.
 
 Choose a connection for the node at any level (you, a team, the workspace). The
 node asks the server for the connection when it opens an endpoint, builds its
@@ -86,8 +87,11 @@ connection is not refused for naming one, because a connection shared with
 Linux engines may name a CA the Windows store already trusts.
 
 A store that could not be reached, or that answered nothing, says so and names
-the two fields that settle the commonest cause: **CA certificate (optional)**
-and **Verify the store's certificate**. A refusal whose answer carries no body
+the field that settles the commonest cause: **CA certificate (optional)**,
+where the store's own authority belongs (on Windows, the Windows certificate
+store), and ends "Certificate verification can no longer be turned off". A CA
+field holding no certificate that can be read fails the start, naming the
+field. A refusal whose answer carries no body
 to explain it - a HEAD's does not - says what its status means and what to
 check, rather than handing on a bare number.
 

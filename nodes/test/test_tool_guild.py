@@ -325,8 +325,10 @@ def test_extract_output_preserves_content_byte_exact():
 
 def test_call_requires_both_halves_of_the_key():
     for kid, secret in (('', 's'), ('k', ''), ('', '')):
-        with pytest.raises(ValueError, match='API key is required'):
+        with pytest.raises(ValueError, match="API key is required. Set the node's API Key ID and API Key Secret") as e:
             gc.call(_http(kid, secret), 'https://app.guild.ai', 'GET', '/api/sessions/x')
+        # The node's fields, never a variable: no ROCKETRIDE_* name reaches a task
+        assert 'ROCKETRIDE_' not in str(e.value)
 
 
 def test_call_uses_http_basic_with_the_key_pair():

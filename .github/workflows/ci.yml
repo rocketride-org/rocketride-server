@@ -365,6 +365,8 @@ jobs:
       - run: node --test nodes/scripts/container-checks.test.js
       # Actions that run on some OSes only, and the global commands over them
       - run: node --test scripts/lib/registry.test.js
+      # Flags a task module declares, accepted for its own commands only
+      - run: node --test scripts/lib/module-options.test.js
 
   # ---------------------------------------------------------------------------
   #  gitleaks — secret scan. Installs the binary directly because the upstream

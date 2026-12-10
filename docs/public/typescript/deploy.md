@@ -33,11 +33,41 @@ for (const dep of live.rows) {
 ```
 
 `add({ pipeline, deployTo })` collapses add + deploy into one step.
-Listings (`deploy.list`, `deploy.versions`, `deploy.history`) return the standard
+Listings (`deploy.list`, `deploy.versions`, `deploy.history`, `deploy.failures`) return the standard
 `{ rows, total, page, pageSize }` envelope, server-paged. `deploy.list` and
 `deploy.history` take an optional `teamId` to scope the listing to one team.
 `deploy.artifact(projectId, version)` fetches one immutable version's pipeline
 JSON, sha256-verified server-side.
+
+## Failures
+
+`deploy.failures(projectId, { version? })` says why a deployment failed: its
+shared engine failed to start, stopped unexpectedly or exited with an error, or
+its schedule was refused. It returns the same envelope as `deploy.history`,
+newest first, and takes the same paging and filter params. Each row is a
+`DeployFailure`: a history row with the action `engine_failed` and its record in
+`data`: `kind`, `sentence`, and when known `text`, `startedBy`, `audience`,
+`source` and `repeated` (how many more of the same kind were held back since the
+last row).
+
+`text` is the engine's own text of a failed start the publishing side
+started, or the server's own refusal of a scheduled run. `startedBy` stands in
+place of `text` on a failed start that a caller outside the publishing team
+started. A crash or an error exit carries neither.
+
+A version's rows are readable by an org admin. Any other caller needs
+`task.monitor` on at least one team, and then reads a version it published
+itself, or every version of a deployment that someone else pointed (a deploy or
+a rollback) at a team the caller monitors; a pointer the caller set does not
+count. A version the caller may not read is answered as one that does not
+exist. `deploy.history` shows the same rows without their `data`.
+
+```ts
+const failures = await client.deploy.failures('proj-1', { version: 3 });
+for (const row of failures.rows) {
+	console.log(row.at, row.data?.kind, row.data?.sentence);
+}
+```
 
 ## Schedules
 

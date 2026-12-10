@@ -39,7 +39,7 @@ import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 
-from test._operator_ca import common_names, no_operator_ca, operator_ca, private_ca
+from test._operator_ca import client_context, common_names, no_operator_ca, operator_ca, private_ca
 from test.framework.controls import control_config
 
 #: The node's logical type (its protocol, db_hydradb://).
@@ -124,10 +124,10 @@ def test_a_private_deployment_is_reached_at_its_custom_endpoint_with_its_ca(monk
 
     (client,) = _Client.built
     assert client.kwargs['base_url'] == 'https://gw.example.com/hydradb'
-    # The deployment's CA and the server's outbound CA beside the machine's usual roots, never instead of them
-    machine = common_names(ssl.create_default_context())
-    trusted = common_names(client.kwargs['verify'])
-    assert trusted == [*machine, 'HydraDB test operator CA', 'HydraDB test deployment CA']
+    # The deployment's CA and the server's outbound CA only: a deployment that names its CA is pinned to it
+    trusted = common_names(client_context(client.kwargs))
+    assert trusted == ['HydraDB test operator CA', 'HydraDB test deployment CA']
+    assert client_context(client.kwargs).verify_mode == ssl.CERT_REQUIRED
 
 
 def test_a_refused_fetch_fails_the_start(monkeypatch):
@@ -140,3 +140,28 @@ def test_a_refused_fetch_fails_the_start(monkeypatch):
     with pytest.raises(CredentialRefused, match='No connection is chosen for this node'):
         iglobal.beginGlobal()
     assert iglobal.client is None
+
+
+def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(monkeypatch, tmp_path):
+    """The client the node builds trusts only the connection's CA (and the operator's): a public one is refused, in words."""
+    import httpx
+
+    from test._operator_ca import public_stand_in_server
+    from test._real_utils import real_utils
+
+    url, server = public_stand_in_server(monkeypatch, tmp_path)
+    try:
+        for ca, reached in ((private_ca('HydraDB connection CA'), False), ('', True)):
+            fields = {'apikey': CONNECTION_KEY, 'customEndpoint': url, **({'caCertificate': ca} if ca else {})}
+            _begun(monkeypatch, fields)
+            (built,) = _Client.built
+            sent = {name: value for name, value in built.kwargs.items() if name in ('trust_env', 'transport', 'verify')}
+            with httpx.Client(**sent) as client:
+                if reached:
+                    assert client.get(url).status_code == 200
+                else:
+                    with pytest.raises(httpx.ConnectError) as refused:
+                        client.get(url)
+                    assert str(refused.value) == real_utils('outbound').PINNED_REFUSAL
+    finally:
+        server.shutdown()

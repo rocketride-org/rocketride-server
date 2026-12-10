@@ -29,7 +29,7 @@ from rocketlib import IInstanceBase, AVI_ACTION, debug
 from ai.common.image import ImageProcessor
 from ai.common.image.dense_resize import resize_for_inference, restore_dense_output
 from ai.common.utils import colorize_depth
-from ai.common.avi.descriptor import descriptor_from_payload, forward_enriched_image
+from ai.common.avi.descriptor import descriptor_from_payload, forward_enriched_image, index_after_forwarded
 from .IGlobal import IGlobal
 
 
@@ -86,7 +86,15 @@ class IInstance(IInstanceBase):
 
         if self.instance.hasListener('image'):
             image_bytes = ImageProcessor.get_bytes(colorize_depth(depth_full), fmt='JPEG')
-            forward_enriched_image(self.instance, self._source_descriptor, 'image/jpeg', image_bytes)
+            forward_enriched_image(
+                self.instance,
+                self._source_descriptor,
+                'image/jpeg',
+                image_bytes,
+                # The engine forwards the inbound stream on (only END is suppressed), so
+                # this one is the stream AFTER it on this lane, not the lane's first
+                stream_index=index_after_forwarded(self, 'image', self._source_descriptor),
+            )
 
     def writeImage(self, action: int, mimeType: str, buffer: bytes):
         """Accumulate an inbound image stream and run depth estimation on END.

@@ -421,6 +421,11 @@ def _question(text: str):
 # ---------------------------------------------------------------------------
 
 
+def test_an_empty_scope_is_kept_as_org_never_the_callers_own():
+    """An empty scope is read as @org, as the setting says: the instances' doors get '@org', not the empty word."""
+    assert _global('').scope == '@org'
+
+
 def test_a_scope_word_the_door_takes_is_valid_at_save():
     for word in ('', '@me', '@team', '@org', '@Development', '=team/t-1', '=TEAM/t-1'):
         validator = _validator_mod.IValidator()
@@ -466,12 +471,16 @@ def test_the_iglobal_opens_nothing_and_has_no_driver_session():
 # ---------------------------------------------------------------------------
 
 
-def test_the_session_is_the_instances_door_for_the_configured_scope():
-    """Before: AttributeError, the instance had no _graph_session and the IGlobal held the connection."""
+@pytest.mark.parametrize(('word', 'door_word'), [('', '@org'), ('@Development', '@Development')])
+def test_the_session_is_the_instances_door_for_the_configured_scope(word, door_word):
+    """Before: AttributeError, the instance had no _graph_session and the IGlobal held the connection.
+
+    An empty scope reaches the door as @org, as the setting says, never as the empty word (the caller's own).
+    """
     door = _FakeGraphDoor()
-    inst = _instance(door, scope='@Development')
+    inst = _instance(door, scope=word)
     assert inst._graph_session() is door
-    assert door.scopes == ['@Development']
+    assert door.scopes == [door_word]
 
 
 def test_a_call_cannot_switch_the_scope():

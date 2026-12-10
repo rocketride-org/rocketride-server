@@ -1889,6 +1889,25 @@ async def test_a_spec_that_cannot_be_keyed_is_refused_at_start(catalog, engines)
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_before_a_shared_engine_starts_names_its_own_reason(catalog, engines):
+    """A shared engine's holders read a fixed end, but a start refused before any engine names what refused it."""
+    ts = _server()
+    unknown = {'id': 'x_1', 'provider': 'no_such_node', 'config': {}}
+    deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='docBrain')
+
+    # A team's publication, on its team's rung: the rung whose engines are shared
+    with pytest.raises(TaskError) as err:
+        await _start(ts, _pipeline(extra=unknown), user='', run_kind='deploy', owner_kind='team', deployment=deployment)
+
+    assert err.value.code == TaskError.ENGINE_START_FAILED
+    assert str(err.value).startswith('The pipeline cannot start: ') and 'no_such_node' in str(err.value)
+    assert ts._task_control == {} and ts._engines == {}
+    # The same publication without the unknown node runs on a shared engine
+    control = await _start(ts, _pipeline(), user='', run_kind='deploy', owner_kind='team', deployment=deployment)
+    assert control.task.shared
+
+
+@pytest.mark.asyncio
 async def test_a_restart_keeps_the_id_and_the_engine_when_the_shape_holds(catalog, engines):
     """A restart puts the new spec on the same control: its id, its engine and both holds stay."""
     ts = _server()
@@ -3469,7 +3488,7 @@ async def test_a_dormant_controls_restart_asks_the_pre_launch_refusal_again(
     catalog, engines, clock, deployments, monkeypatch, hosted
 ):
     """Item 9: ensure_engine refuses, in Step 7's words, a dormant control whose values now fill a placeholder with
-    the engine's $ENV[...] macro, before it starts an engine or takes a hold; a self-hosted engine starts it again.
+    the engine's $ENV[...] macro, before it starts an engine or takes a hold, on every engine, self-hosted included.
 
     The control's values are set by hand: ensure_engine itself reloads none (``control.env`` is set by
     ``_build_spec`` and by a restart's ``apply``), so the check reads the rules (hosted or not, the engine's
@@ -3485,10 +3504,26 @@ async def test_a_dormant_controls_restart_asks_the_pre_launch_refusal_again(
     control.env = {'ROCKETRIDE_TONE': '$ENV[ROCKETRIDE_OPENAI_KEY]'}
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
 
-    if hosted:
-        with pytest.raises(ValueError, match=r'prompt_1: config\.instructions\[0\] holds \$ENV\[\.\.\.\]'):
-            await ts.ensure_engine(control)
-        assert control.dormant and control.task is stopped
-    else:
-        engine = await ts.ensure_engine(control)
-        assert engine is not stopped and control.task is engine
+    with pytest.raises(ValueError, match=r'prompt_1: config\.instructions\[0\] holds \$ENV\[\.\.\.\]'):
+        await ts.ensure_engine(control)
+    assert control.dormant and control.task is stopped
+
+
+@pytest.mark.asyncio
+async def test_two_versions_of_a_published_node_run_on_two_engines(catalog, engines, monkeypatch):
+    """Each control's spec resolves its callers' version of a published node: one version shares, two do not."""
+    versions = iter(['sha-1', 'sha-2', 'sha-1'])
+
+    async def resolve(account_info, pipeline):
+        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}
+
+    monkeypatch.setattr(task_server.node_store, 'resolve', resolve)
+    ts = _server()
+    a = await _publish(ts, _pipeline(), user='user-a', org='org-a')
+    b = await _publish(ts, _pipeline(), user='user-b', org='org-b')
+    c = await _publish(ts, _pipeline(), user='user-c', org='org-c')
+
+    assert a.task is not b.task and a.task is c.task
+    assert a.nodes['acme.echo']['sha256'] == 'sha-1' and b.nodes['acme.echo']['sha256'] == 'sha-2'
+    # The engine unpacks the version its key names
+    assert a.task.nodes == a.nodes and b.task.nodes == b.nodes

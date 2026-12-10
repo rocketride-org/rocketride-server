@@ -117,10 +117,11 @@ def _engine_that(state: int, *, self_driven: bool, exit_code: int = 0, exit_mess
     Returns:
         The engine, with only what the wait reads set.
     """
-    # Only the status, the source's kind and the liveness clock are read by the wait
+    # Only the status, the source's kind, whether the engine is shared and the liveness clock are read by the wait
     engine = TaskEngine.__new__(TaskEngine)
     engine._status = TASK_STATUS(state=state, exitCode=exit_code, exitMessage=exit_message)
     engine.self_driven = self_driven
+    engine.shared = False
     engine._last_event_time = time.time()
     engine.engine_key = 'hash-1:user-a'
     engine.state = EngineState.STOPPED

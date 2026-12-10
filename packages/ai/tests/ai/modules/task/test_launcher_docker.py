@@ -214,12 +214,6 @@ def _spec(**overrides):
             'UV_CACHE_DIR': '/host/uv',
             'XDG_CACHE_HOME': '/home/eas/.cache',
             'LANG': 'C.UTF-8',
-            'ROCKETRIDE_DB_DSNS': json.dumps(
-                {
-                    'org': 'postgresql://u:p%40ss@127.0.0.1:5432/tenant',
-                    'team:t1': 'postgresql://u:p@db.example:5432/team',
-                }
-            ),
             'OPENAI_API_KEY': 'sk-secret',
             'MULTI': 'line one\nline two',
         },
@@ -583,22 +577,6 @@ async def test_host_only_variables_stay_out_and_the_cli_keeps_its_own():
     assert create.env['HOME'] == '/home/eas'
     assert create.env['DOCKER_API_VERSION'] == '1.43'
     assert create.env['DOCKER_TLS'] == '1'
-
-
-async def test_loopback_dsn_moves_to_the_host_gateway():
-    """Each database DSN on loopback points at host.docker.internal inside the container; others stay."""
-    cli = FakeCli()
-    await _launcher(cli).start(_spec())
-    assert json.loads(cli.call('create').env['ROCKETRIDE_DB_DSNS']) == {
-        'org': 'postgresql://u:p%40ss@host.docker.internal:5432/tenant',
-        'team:t1': 'postgresql://u:p@db.example:5432/team',
-    }
-
-
-@pytest.mark.parametrize('value', ['not json', '["postgresql://127.0.0.1/x"]', '{"org": 5}'])
-def test_a_dsn_map_that_is_no_map_of_strings_stays_as_it_is(value):
-    """The nodes report a malformed map themselves: the launcher does not reshape it."""
-    assert dk.rewrite_loopback_dsns(value) == value
 
 
 async def test_models_volume_and_hf_home_only_when_configured(tmp_path):
@@ -1609,8 +1587,8 @@ def test_parse_size_and_percent_reject_junk():
         'PIP_WHEEL_DIR',
         'PIP_PATH',
         # The engine's crash-reporting overrides
-        'ROCKETRIDE_CRASHPAD_HANDLER',
-        'ROCKETRIDE_CRASHDB_DIR',
+        'RR_CRASHPAD_HANDLER',
+        'RR_CRASHDB_DIR',
         # datasets' folders, torch's debug and log output, the CUDA toolkit and its JIT cache
         'HF_DATASETS_DOWNLOADED_DATASETS_PATH',
         'HF_DATASETS_EXTRACTED_DATASETS_PATH',
@@ -1650,7 +1628,6 @@ def test_no_home_or_model_cache_name_reaches_a_container():
     [
         'LANG',
         'OPENAI_API_KEY',
-        'ROCKETRIDE_DB_DSNS',
         'AWS_REGION',
         'HTTP_PROXY',
         'CUDA_VISIBLE_DEVICES',

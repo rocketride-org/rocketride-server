@@ -142,7 +142,8 @@ class TestRotated(unittest.TestCase):
         rec = _record(rotation=90, width=600, height=800)
         _, capture, _ = _run((b'rotated-bytes', rec))
 
-        payload = json.loads(capture.calls[0][2])
+        # the dimensions sit in the descriptor's metadata, which this node builds whole
+        payload = json.loads(capture.calls[0][2])['metadata']
         self.assertEqual(payload.get('width'), 600)
         self.assertEqual(payload.get('height'), 800)
 

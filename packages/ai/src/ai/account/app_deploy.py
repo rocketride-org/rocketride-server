@@ -89,9 +89,9 @@ from ai.account.models import APP_ENTRY_ADAPTER, resolve_org_permissions, team_i
 from ai.account.pipe_deploy import pipe_serving_block_of
 from ai.account.roots import KIND_ORG, format_root
 
-#: The artifact kinds that walk the store review ladder (plan S8): apps, and
-#: pipes since C.17; nodes join when the node rail publishes to the store.
-REVIEWED_KINDS = ('app', 'pipe')
+#: The artifact kinds that walk the store review ladder (plan S8): apps,
+#: pipes since C.17, and the nodes the node rail publishes to the store.
+REVIEWED_KINDS = ('app', 'pipe', 'node')
 
 #: The artifact kinds whose publish rows the ``where`` verb and the version
 #: chips read: a pipe's rows read as an app's do (plan 10.1).

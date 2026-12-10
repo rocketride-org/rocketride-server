@@ -14,9 +14,15 @@ timeout.
 
 from __future__ import annotations
 
+import importlib
+import keyword
+import os
+import sys
+import types
+
 import pytest
 
-from ai.common.sandbox import execute_sandboxed
+from ai.common.sandbox import _DEFAULT_ALLOWED_MODULES, execute_sandboxed
 
 
 # ---------------------------------------------------------------------------
@@ -112,8 +118,7 @@ def test_custom_allowed_modules_extend_the_allowlist():
 
 
 def test_submodule_top_level_check():
-    """The allowlist is enforced on the top-level package, not the dotted submodule."""
-    # ``json.decoder`` should be importable because ``json`` is allowed at the top.
+    """A listed submodule of a default module imports (``json.decoder``); unlisted ones are refused (see below)."""
     out = execute_sandboxed('import json.decoder\nresult = 1')
     assert out['exit_code'] == 0
 
@@ -206,3 +211,910 @@ def test_hosted_alone_keeps_extra_modules(monkeypatch):
 
     allowed = execute_sandboxed('import os\nresult = os.name', allowed_modules={'os'})
     assert allowed['exit_code'] == 0
+
+
+# ---------------------------------------------------------------------------
+# Reach from a module stops at modules the script may not import and at the
+# builtins: by attribute, by item, by ``from ... import`` and by submodule
+# ---------------------------------------------------------------------------
+
+
+def _off_shared_host(monkeypatch):
+    """Run as an engine that is not shared-host, so a call's extra modules apply."""
+    import ai.common.sandbox as sandbox
+
+    monkeypatch.setattr(sandbox.sys, 'argv', [a for a in sandbox.sys.argv if a != '--shared-host'])
+
+
+def _refused(out):
+    """The script stopped with an error and handed back no result."""
+    return out['exit_code'] != 0 and 'result' not in out
+
+
+@pytest.mark.parametrize(
+    ('code', 'attribute'),
+    [
+        ('import typing\nresult = repr(typing.sys)', 'typing.sys'),
+        ('import dataclasses\nresult = repr(dataclasses.inspect)', 'dataclasses.inspect'),
+        ('import calendar\nresult = repr(calendar.sys)', 'calendar.sys'),
+    ],
+)
+def test_module_held_by_a_default_module_is_refused_as_an_attribute(code, attribute):
+    """A module object is never handed out through a default module's attributes: refused as that attribute, by name."""
+    out = execute_sandboxed(code)
+    assert _refused(out)
+    # The attribute guard's own refusal, naming the attribute, so an unrelated failure of the script cannot pass for it
+    assert 'AttributeError' in out['stderr']
+    assert f"'{attribute}' is not available in the sandbox" in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'from typing import sys\nresult = repr(sys)',
+        'from dataclasses import inspect\nresult = repr(inspect)',
+    ],
+)
+def test_module_held_by_a_default_module_is_refused_by_from_import(code):
+    """``from <default module> import <name>`` refuses a name that is a module not allowed."""
+    assert _refused(execute_sandboxed(code))
+
+
+def test_module_read_from_a_mapping_is_refused(monkeypatch):
+    """An item that is a module the script may not import is refused; an allowed one still reads."""
+    _off_shared_host(monkeypatch)
+    assert _refused(execute_sandboxed("import sys\nresult = repr(sys.modules['os'])", allowed_modules={'sys'}))
+
+    ok = execute_sandboxed("import json, sys\nresult = sys.modules['json'].dumps([1])", allowed_modules={'sys'})
+    assert ok['exit_code'] == 0, ok['stderr']
+    assert ok['result'] == '[1]'
+
+
+@pytest.mark.parametrize('code', ['import json.tool\nresult = 1', 'from json import tool\nresult = 1'])
+def test_submodule_of_a_default_module_not_on_its_list_is_refused(code):
+    """Only the listed submodules of a default module import; the rest are refused."""
+    out = execute_sandboxed(code)
+    assert _refused(out)
+    assert 'ImportError' in out['stderr']
+
+
+def test_builtins_module_is_refused_even_when_listed(monkeypatch):
+    """The builtins module is refused by import and by item, whatever the call allows."""
+    _off_shared_host(monkeypatch)
+    assert _refused(execute_sandboxed('import builtins\nresult = repr(builtins.open)', allowed_modules={'builtins'}))
+    assert _refused(execute_sandboxed("import sys\nresult = repr(sys.modules['builtins'])", allowed_modules={'sys'}))
+
+
+# Each name withheld from a default module's list, and what its refusal tells the script to use instead
+_SHARED = 'shared by the whole process'
+_WITHHELD_NAMES = {
+    'operator.attrgetter': 'use a lambda',
+    'operator.methodcaller': 'use a lambda',
+    'operator.setitem': 'obj[key] = value',
+    'operator.delitem': 'del obj[key]',
+    'functools.wraps': 'define the wrapper function plainly',
+    'functools.update_wrapper': 'define the wrapper function plainly',
+    'dataclasses.dataclass': 'collections.namedtuple',
+    'dataclasses.make_dataclass': 'collections.namedtuple',
+    'string.Formatter': 'f-string',
+    'typing.get_type_hints': 'typing.get_args',
+    'typing.ForwardRef': 'the type itself',
+    'typing.clear_overloads': _SHARED,
+    'copy.dispatch_table': _SHARED,
+    'csv.register_dialect': 'csv.reader',
+    'csv.unregister_dialect': 'csv.reader',
+    'csv.field_size_limit': _SHARED,
+    'calendar.setfirstweekday': 'calendar.Calendar',
+    'calendar.LocaleTextCalendar': 'calendar.TextCalendar',
+    'calendar.LocaleHTMLCalendar': 'calendar.HTMLCalendar',
+    'enum.global_enum': _SHARED,
+    'enum.global_enum_repr': _SHARED,
+    'enum.global_flag_repr': _SHARED,
+    'enum.global_str': _SHARED,
+    'enum.EnumType': 'enum.Enum',
+    'enum.EnumMeta': 'enum.Enum',
+    # objects every caller in the process shares
+    'hashlib.algorithms_available': 'hashlib.new(name)',
+    'hashlib.algorithms_guaranteed': 'hashlib.new(name)',
+    'decimal.DefaultContext': 'decimal.localcontext',
+    'decimal.BasicContext': 'decimal.localcontext',
+    'decimal.ExtendedContext': 'decimal.localcontext',
+    'random.seed': 'random.Random(seed)',
+    'random.getstate': 'random.Random(seed)',
+    'random.setstate': 'random.Random(seed)',
+    'textwrap.TextWrapper.unicode_whitespace_trans': 'str.translate',
+    'calendar.HTMLCalendar.cssclasses': _SHARED,
+    'calendar.HTMLCalendar.cssclasses_weekday_head': _SHARED,
+    # in-place operations as functions: the operator goes through the sandbox's guard
+    'operator.iadd': 'use the operator instead: x += y',
+    'operator.iconcat': 'use the operator instead: x += y',
+    'operator.isub': 'use the operator instead: x -= y',
+    'operator.imul': 'use the operator instead: x *= y',
+    'operator.imatmul': 'use the operator instead: x @= y',
+    'operator.itruediv': 'use the operator instead: x /= y',
+    'operator.ifloordiv': 'use the operator instead: x //= y',
+    'operator.imod': 'use the operator instead: x %= y',
+    'operator.ipow': 'use the operator instead: x **= y',
+    'operator.ilshift': 'use the operator instead: x <<= y',
+    'operator.irshift': 'use the operator instead: x >>= y',
+    'operator.iand': 'use the operator instead: x &= y',
+    'operator.ior': 'use the operator instead: x |= y',
+    'operator.ixor': 'use the operator instead: x ^= y',
+    # process-wide registries and caches
+    'typing.overload': 'define the one function',
+    're.purge': 're.compile',
+}
+
+
+@pytest.mark.parametrize('full, hint', sorted(_WITHHELD_NAMES.items()))
+def test_withheld_name_is_refused_with_what_to_use_instead(full, hint):
+    """A withheld name is refused, and the refusal says what it is and what to use instead."""
+    out = execute_sandboxed(f'import {full.split(".")[0]}\nresult = repr({full})')
+    assert _refused(out)
+    assert f"'{full}' is not available in the sandbox" in out['stderr']
+    assert hint in out['stderr']
+
+
+def test_withheld_name_is_refused_by_from_import_with_what_to_use_instead():
+    """``from <module> import <withheld name>`` gets the same refusal."""
+    out = execute_sandboxed('from string import Formatter\nresult = 1')
+    assert _refused(out)
+    assert "'string.Formatter' is not available in the sandbox" in out['stderr']
+    assert 'f-string' in out['stderr']
+
+
+def test_every_withheld_name_is_off_its_list_and_tested():
+    """The sandbox's withheld names are exactly the ones tested here, and none is on its module's list."""
+    import ai.common.sandbox as sandbox
+
+    withheld = getattr(sandbox, '_WITHHELD', {})
+    assert set(withheld) == set(_WITHHELD_NAMES)
+    shared = {full for _, names in getattr(sandbox, '_SHARED_OBJECTS', {}).values() for full in names}
+    for full in withheld:
+        module, name = full.split('.', 1)
+        if '.' in name:  # a class attribute: refused as that object, wherever it is reached
+            assert full in shared
+        else:
+            assert name not in sandbox._MODULE_NAMES[module]
+
+
+@pytest.mark.parametrize(
+    'code, full',
+    [
+        (
+            'import textwrap\nresult = repr(textwrap.TextWrapper().unicode_whitespace_trans)',
+            'textwrap.TextWrapper.unicode_whitespace_trans',
+        ),
+        ('import calendar\nresult = repr(calendar.HTMLCalendar().cssclasses)', 'calendar.HTMLCalendar.cssclasses'),
+    ],
+)
+def test_shared_class_attribute_is_refused_through_an_instance(code, full):
+    """A container a class shares with the whole process is refused through an instance too."""
+    out = execute_sandboxed(code)
+    assert _refused(out)
+    assert f"'{full}' is not available in the sandbox" in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        # a lambda in place of operator.attrgetter / methodcaller
+        (
+            'from collections import namedtuple\nP = namedtuple("P", "name")\n'
+            'result = max([P("a"), P("b")], key=lambda p: p.name).name',
+            'b',
+        ),
+        ('result = list(map(lambda s: s.lower(), ["A", "B"]))', ['a', 'b']),
+        # item assignment and deletion in place of operator.setitem / delitem
+        ('d = {"a": 1}\nd["b"] = 2\ndel d["a"]\nresult = d', {'b': 2}),
+        # a plain wrapper function in place of functools.wraps / update_wrapper
+        (
+            'def deco(f):\n    def inner(x):\n        return f(x) + 1\n    return inner\n'
+            '@deco\ndef g(x):\n    return x\nresult = g(1)',
+            2,
+        ),
+        # collections.namedtuple / typing.NamedTuple in place of dataclasses.dataclass / make_dataclass
+        ('from collections import namedtuple\nP = namedtuple("P", "x y")\nresult = P(1, 2).y', 2),
+        ('from typing import NamedTuple\nP = NamedTuple("P", [("x", int)])\nresult = P(4).x', 4),
+        # an f-string or format() in place of string.Formatter
+        ('x = 5\nresult = f"v={x:03d}"', 'v=005'),
+        ('result = format(3.14159, ".2f")', '3.14'),
+        # typing.get_origin / get_args in place of typing.get_type_hints
+        (
+            'import typing\nresult = [typing.get_origin(typing.List[int]) is list, '
+            'list(typing.get_args(typing.Dict[str, int])) == [str, int]]',
+            [True, True],
+        ),
+        # dialect options passed to csv.reader in place of csv.register_dialect
+        ('import csv\nresult = list(csv.reader(["a;b"], delimiter=";"))', [['a', 'b']]),
+        # firstweekday passed to a calendar in place of calendar.setfirstweekday
+        ('import calendar\nresult = list(calendar.Calendar(firstweekday=6).iterweekdays())[0]', 6),
+        # calendar.TextCalendar in place of calendar.LocaleTextCalendar
+        ('import calendar\nresult = "January" in calendar.TextCalendar().formatmonth(2026, 1)', True),
+        # hashlib.new(name) in place of hashlib.algorithms_available / algorithms_guaranteed
+        (
+            'import hashlib\ntry:\n    hashlib.new("no-such-hash")\n    known = True\nexcept ValueError:\n'
+            '    known = False\nresult = [known, hashlib.new("sha256").name]',
+            [False, 'sha256'],
+        ),
+        # decimal.localcontext(prec=...) or decimal.Context(prec=...) in place of the shared contexts
+        (
+            'import decimal\nwith decimal.localcontext(prec=3):\n    r = str(decimal.Decimal(1) / decimal.Decimal(7))\n'
+            'result = r',
+            '0.143',
+        ),
+        (
+            'import decimal\nresult = str(decimal.Context(prec=3).divide(decimal.Decimal(1), decimal.Decimal(7)))',
+            '0.143',
+        ),
+        ('import decimal\nresult = decimal.getcontext().prec', 28),
+        # random.Random(seed) in place of random.seed / getstate / setstate
+        ('import random\nresult = random.Random(42).randint(1, 100) == random.Random(42).randint(1, 100)', True),
+        # str.translate in place of textwrap.TextWrapper.unicode_whitespace_trans; textwrap and HTMLCalendar still work
+        ('result = "a\\tb".translate({9: 32})', 'a b'),
+        ('import textwrap\nresult = textwrap.fill("a b c", width=3)', 'a b\nc'),
+        ('import calendar\nresult = "<table" in calendar.HTMLCalendar().formatmonth(2026, 1)', True),
+    ],
+)
+def test_what_to_use_instead_still_runs(code, expected):
+    """Each alternative a refusal names works in the sandbox."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+# ---------------------------------------------------------------------------
+# The sandbox's type(): one argument only, and never a class that creates classes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('result = [type(1) is int, type("s") == str, type([]) in (list, dict)]', [True, True, True]),
+        ('result = [isinstance(type(1), type), isinstance(1, type), issubclass(int, type)]', [True, False, False]),
+        ('result = [isinstance(x, (int, float)) for x in [1, 2.0, "a"]]', [True, True, False]),
+        ('import collections\nresult = type(collections.Counter("ab")) is collections.Counter', True),
+        (
+            'result = [type(int) is type, type(type) is type, [type(v) is type for v in [1, int]]]',
+            [True, True, [False, True]],
+        ),
+    ],
+)
+def test_type_with_one_argument_still_returns_the_type(code, expected):
+    """``type(x)`` returns x's type, and ``isinstance(x, type)`` still asks whether x is a class."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_issubclass_against_type_matches_the_builtin():
+    """``issubclass(type, type)`` is True, ``issubclass(int, type)`` False, and a non-class raises TypeError."""
+    code = (
+        'hit = False\ntry:\n    issubclass(1, type)\nexcept TypeError:\n    hit = True\n'
+        'result = [issubclass(type, type), issubclass(int, type), hit]'
+    )
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [True, False, True]
+
+
+def test_type_with_three_arguments_is_refused_with_what_to_use_instead():
+    """The three-argument form of ``type()`` is refused, and the refusal names a class statement."""
+    out = execute_sandboxed('A = type("A", (), {"x": 1})\nresult = 1')
+    assert _refused(out)
+    assert 'type() takes one argument in the sandbox' in out['stderr']
+    assert 'class statement' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'result = repr(type(int)("A", (), {}))',
+        'result = repr(type(type(1))("A", (), {}))',
+        'import collections.abc\nresult = repr(type(collections.abc.Mapping)("A", (), {}))',
+    ],
+)
+def test_type_of_a_class_creates_no_class(code):
+    """``type()`` of a class is the sandbox's own one-argument ``type``, so it creates no class."""
+    out = execute_sandboxed(code)
+    assert _refused(out)
+    assert 'type() takes one argument in the sandbox' in out['stderr']
+
+
+def test_class_derived_from_type_creates_no_class():
+    """A class statement deriving from the sandbox's ``type`` gives no way to create classes."""
+    out = execute_sandboxed('class M(type):\n    pass\nA = M("A", (), {"x": 3})\nresult = 1')
+    assert _refused(out)
+    assert 'type() takes one argument in the sandbox' in out['stderr']
+
+
+def test_class_built_for_a_class_generator_is_refused():
+    """A class with a hand-built field table cannot be built, and the dataclass generators stay withheld."""
+    code = (
+        'import dataclasses\n'
+        'Base = type("Base", (), {"__dataclass_fields__": {}})\n'
+        'P = dataclasses.make_dataclass("P", [("y", int)], bases=(Base,))\n'
+        'result = 1'
+    )
+    out = execute_sandboxed(code)
+    assert _refused(out)
+    assert 'type() takes one argument in the sandbox' in out['stderr']
+    assert _refused(execute_sandboxed('import dataclasses\nresult = repr(dataclasses.make_dataclass)'))
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        (
+            'class A:\n    x = 1\n    def f(self):\n        return self.x + 1\n'
+            'class B(A):\n    x = 5\nresult = [A().f(), B().f(), isinstance(B(), A)]',
+            [2, 6, True],
+        ),
+        ('from collections import namedtuple\nP = namedtuple("P", "x y")\nresult = P(1, 2).y', 2),
+        ('from typing import NamedTuple\nP = NamedTuple("P", [("x", int)])\nresult = P(4).x', 4),
+        ('import enum\nclass Color(enum.Enum):\n    RED = 1\nresult = Color.RED.value', 1),
+        ('import enum\nColor = enum.Enum("Color", "RED GREEN")\nresult = Color.GREEN.value', 2),
+    ],
+)
+def test_class_statement_namedtuple_and_enum_still_define_classes(code, expected):
+    """What the type() and metaclass refusals point to works in the sandbox."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+# ---------------------------------------------------------------------------
+# In-place operators and item writes: the script's own values change, objects
+# the script did not create do not
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('x = [1]\nx += [2]\nx += (3,)\nresult = x', [1, 2, 3]),
+        ('a = [1]\nb = a\nb += [2]\nresult = a', [1, 2]),
+        ('d = {"a": 1}\nd |= {"b": 2}\nresult = d', {'a': 1, 'b': 2}),
+        ('s = {1, 2}\ns |= {3}\ns -= {1}\ns &= {2, 3}\ns ^= {4}\nresult = s == {2, 3, 4}', True),
+        ('n = 1\nn += 2\nn -= 1\nn *= 5\nn //= 3\nresult = n', 3),
+        ('t = "a"\nt += "b"\nt *= 2\nresult = t', 'abab'),
+        ('import collections\nc = collections.Counter("ab")\nc += collections.Counter("a")\nresult = c["a"]', 2),
+        (
+            'import collections\nc = collections.Counter(a=5)\nc |= {"a": 2, "b": 3}\n'
+            'result = [type(c) is collections.Counter, c["a"], c["b"]]',
+            [True, 5, 3],
+        ),
+        ('import collections\nc = collections.Counter(a=1)\nc += {"a": 2}\nresult = c["a"]', 3),
+        (
+            'import collections\nclass C(collections.Counter):\n    pass\nc = C(a=5)\nc |= {"a": 2, "b": 3}\n'
+            'result = [type(c) is C, c["a"], c["b"]]',
+            [True, 5, 3],
+        ),
+        ('class A:\n    items = [1]\nx = A.items\nx += [2]\nresult = A.items', [1, 2]),
+    ],
+)
+def test_in_place_operators_on_the_scripts_own_values_still_work(code, expected):
+    """``+=``, ``|=``, ``-=``, ``&=``, ``^=`` on the script's own list, dict, set, int, str and classes work."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_in_place_operator_on_a_set_gives_a_new_value():
+    """On a set (anything but a list or dict) an in-place operator gives a new value; the original is unchanged."""
+    out = execute_sandboxed('a = {1}\nb = a\nb |= {2}\nresult = [a == {1}, b == {1, 2}]')
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [True, True]
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'import collections\na = collections.Counter("a")\nb = a\nb += collections.Counter("a")\n'
+        'result = [a["a"], b["a"]]',
+        'import collections\na = collections.Counter(a=1)\nb = a\nb |= {"a": 2}\nresult = [a["a"], b["a"]]',
+        'import collections\nclass C(collections.Counter):\n    pass\na = C(a=1)\nb = a\nb |= {"a": 2}\n'
+        'result = [a["a"], b["a"]]',
+        'a = bytearray(b"x")\nb = a\nb += b"y"\nresult = [len(a), len(b)]',
+    ],
+)
+def test_in_place_operator_on_counter_or_bytearray_leaves_the_other_name(code):
+    """The documented quirk: on a Counter or bytearray the other name keeps the old value."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [1, 2]
+
+
+def test_in_place_operator_on_a_counter_subclass_with_its_own_constructor_keeps_counter_arithmetic():
+    """A subclass whose constructor takes other arguments: the copy is made without it, and keeps the subclass.
+
+    A script cannot write such a subclass (a name starting with an underscore, ``__init__`` included, is refused at
+    compile), so the guard itself is called, with a subclass whose constructor takes its counts by keyword only.
+    """
+    import collections
+
+    import ai.common.sandbox as sandbox
+
+    class Keyed(collections.Counter):
+        """A Counter subclass whose constructor takes its counts by keyword only, with an attribute of its own."""
+
+        def __init__(self, *, count=None):
+            super().__init__(count or {})
+            self.label = 'kept'
+
+    a = Keyed(count={'a': 5})
+    b = sandbox._guarded_inplace('|=', a, collections.Counter(a=2, b=3), foreign={})
+    assert type(b) is Keyed and dict(b) == {'a': 5, 'b': 3} and b.label == 'kept'
+    assert dict(a) == {'a': 5} and b is not a
+
+
+def test_in_place_operator_on_a_counter_subclass_whose_copy_is_itself_leaves_the_original():
+    """A subclass whose copy() hands back the value itself: the in-place form still never changes the original."""
+    out = execute_sandboxed(
+        'import collections\n'
+        'class C(collections.Counter):\n'
+        '    def copy(self):\n'
+        '        return self\n'
+        'a = C(a=1)\n'
+        'b = a\n'
+        'b |= collections.Counter(a=5)\n'
+        'result = [dict(a), dict(b)]'
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [{'a': 1}, {'a': 5}]
+
+
+def test_an_iterator_from_outside_the_script_is_handed_to_iter_once():
+    """The guard makes the iterator once and advances it with next: its __iter__ runs once, as without the guard."""
+    import ai.common.sandbox as sandbox
+
+    class Counting:
+        """An iterator that counts the calls to its __iter__ (an object the script did not make)."""
+
+        def __init__(self):
+            self.iter_calls = 0
+            self.left = [1, 2]
+
+        def __iter__(self):
+            self.iter_calls += 1
+            return self
+
+        def __next__(self):
+            if not self.left:
+                raise StopIteration
+            return self.left.pop(0)
+
+    counting = Counting()
+    foreign = {id(counting): counting}
+    assert list(sandbox._guarded_getiter(counting, foreign=foreign)) == [1, 2]
+    assert counting.iter_calls == 1
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        # an Enum member's value, made by the script
+        ('import enum\nE = enum.Enum("E", [("A", [1])])\nx = E.A.value\nx += [2]\nresult = x', [1, 2]),
+        # a partial's keywords, made by the script
+        (
+            'import functools\np = functools.partial(max, key=None)\nk = p.keywords\nk["d"] = 1\nresult = k',
+            {'key': None, 'd': 1},
+        ),
+        # an exception's args, made by the script
+        ('e = ValueError([1])\nx = e.args[0]\nx += [2]\nresult = x', [1, 2]),
+    ],
+)
+def test_value_the_script_made_is_its_own(code, expected):
+    """A value the script made, read back through a library class's descriptor, can be changed."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+_STAND_IN = 'h1_shared_stand_in'
+
+
+@pytest.fixture
+def stand_in(monkeypatch):
+    """A module the call allows, holding mutable state like a module the whole process shares; on no list."""
+    _off_shared_host(monkeypatch)
+    module = types.ModuleType(_STAND_IN)
+    module.ITEMS = [0]
+    module.TABLE = {'a': 1}
+    module.TAGS = {0}
+    module.NESTED = ([0],)
+    module.NESTED_SET = ({0},)
+    module.MODS = [os]  # a module the call does not allow, held in a container
+    module.PAIR = ('os', os)
+
+    class Holder:
+        shared = [0]
+
+    module.Holder = Holder
+    monkeypatch.setitem(sys.modules, _STAND_IN, module)
+    yield module
+    # The stand-in's state is exactly as it was: nothing the script ran changed it
+    assert module.ITEMS == [0] and module.TABLE == {'a': 1} and module.TAGS == {0}
+    assert module.NESTED == ([0],) and module.NESTED_SET == ({0},) and Holder.shared == [0]
+    assert module.MODS == [os] and module.PAIR == ('os', os)
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'x = h.ITEMS\nx += [1]',
+        'x = h.TABLE\nx |= {"k": 1}',
+        'x = h.TAGS\nx |= {1}',
+        'x = h.TAGS\nx -= {0}',
+        'x = h.TAGS\nx &= {1}',
+        'x = h.TAGS\nx ^= {1}',
+        'x = h.NESTED[0]\nx += [1]',
+        'for x in h.NESTED:\n    x += [1]',
+        'x, = h.NESTED\nx += [1]',
+        'for x, in [h.NESTED]:\n    x += [1]',
+        'x = h.Holder.shared\nx += [1]',
+        'x = h.Holder().shared\nx += [1]',
+    ],
+)
+def test_in_place_operator_on_an_object_the_script_did_not_create_is_refused(stand_in, body):
+    """An in-place operator on state a module holds is refused however it is reached; the state is unchanged."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'is not available in the sandbox' in out['stderr']
+    assert 'copy.deepcopy(x)' in out['stderr']
+
+
+def test_in_place_operator_after_from_import_is_refused(stand_in):
+    """A mutable name bound by ``from <module> import`` is refused for in-place change too."""
+    out = execute_sandboxed(
+        f'from {_STAND_IN} import ITEMS\nx = ITEMS\nx += [1]\nresult = 1', allowed_modules={_STAND_IN}
+    )
+    assert _refused(out)
+    assert 'copy.deepcopy(x)' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'h.TABLE["k"] = 1',
+        'del h.TABLE["a"]',
+        'h.ITEMS[0] = 1',
+        'h.ITEMS[0:0] = [1]',
+        'h.NESTED[0][0] = 1',
+        'for x, in [h.NESTED]:\n    x[0] = 1',
+        'ys = [x for x, in [h.NESTED]]\nys[0][0] = 1',
+    ],
+)
+def test_item_write_into_an_object_the_script_did_not_create_is_refused(stand_in, body):
+    """Item assignment and deletion use the same guard: state a module holds is refused, and unchanged."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'copy.deepcopy(x)' in out['stderr']
+
+
+def test_shared_set_reached_through_a_call_is_not_changed(stand_in):
+    """A shared set the script reaches through a call is never changed in place: it gets a new value."""
+    code = f'import {_STAND_IN} as h\nx = list(h.NESTED_SET)[0]\nx |= {{9}}\nresult = 9 in x'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
+def test_copy_of_an_object_the_script_did_not_create_can_be_changed(stand_in):
+    """A copy of a flat list or dict a module holds is the script's own."""
+    code = f'import {_STAND_IN} as h\nx = list(h.ITEMS)\nx += [1]\nd = dict(h.TABLE)\nd["k"] = 2\nresult = [x, d]'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [[0, 1], {'a': 1, 'k': 2}]
+
+
+def test_deepcopy_of_nested_state_can_be_changed_and_leaves_the_module_value(stand_in):
+    """What the refusal points to works: copy.deepcopy(x) of nested state changes at depth two; the module's is unchanged."""
+    code = (
+        f'import copy\nimport {_STAND_IN} as h\n'
+        'y = copy.deepcopy(h.NESTED)\ny[0][0] = 9\nresult = [y[0][0], h.NESTED[0][0]]'
+    )
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [9, 0]
+    assert stand_in.NESTED == ([0],)
+
+
+def test_iterating_none_raises_when_the_generator_is_created():
+    """``(x for x in None)`` raises TypeError at once, as in Python: None is never taken for a value from a module."""
+    out = execute_sandboxed(
+        'hit = False\ntry:\n    g = (x for x in None)\nexcept TypeError:\n    hit = True\nresult = hit'
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
+def test_iterating_a_remembered_value_that_is_not_iterable_raises_when_the_generator_is_created():
+    """``(x for x in MISSING)`` raises TypeError at once, as in Python, though MISSING is a value from a module."""
+    out = execute_sandboxed(
+        'from dataclasses import MISSING\n'
+        'hit = False\ntry:\n    g = (x for x in MISSING)\nexcept TypeError:\n    hit = True\nresult = hit'
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
+def test_items_of_a_value_from_a_module_are_checked_only_when_reached(stand_in):
+    """Control: a generator over a module's tuple is made without checking its items; the refused item (a module the
+    call does not allow) stops the script only when the generator reaches it, after the item before it.
+    """
+    code = (
+        f'import {_STAND_IN} as h\n'
+        'g = (x for x in h.PAIR)\n'
+        'print("made")\n'
+        'print(next(g))\n'
+        'second = next(g)\n'
+        'result = True'
+    )
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert out['stdout'].split() == ['made', 'os']
+    assert 'SandboxRefusal' in out['stderr']
+
+
+def test_slice_of_an_object_the_script_did_not_create_is_its_own(stand_in):
+    """``x = MOD.LIST[:]`` is a copy, so the script may change it."""
+    out = execute_sandboxed(
+        f'import {_STAND_IN} as h\nx = h.ITEMS[:]\nx += [1]\nresult = x', allowed_modules={_STAND_IN}
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [0, 1]
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'for m in h.MODS:\n    found = m',
+        'name, m = h.PAIR',
+        'for name, m in [h.PAIR]:\n    found = m',
+        'ms = [x for x in h.MODS]',
+    ],
+)
+def test_module_reached_by_iteration_or_unpacking_is_refused(stand_in, body):
+    """A module the script may not import is refused when a loop or unpacking hands it over."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert "Module 'os' is not available in the sandbox" in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'import sys\nresult = sys.modules.get("os").getcwd()',
+        'import sys\nx = [sys.modules.get("os")]\nresult = x[0].getcwd()',
+        'import sys\nfor m in list(sys.modules.values()):\n    if repr(m).startswith("<module \'os\'"):\n'
+        '        result = m.getcwd()',
+    ],
+)
+def test_module_reached_through_a_call_cannot_be_used(monkeypatch, code):
+    """A module a call hands over is refused as soon as the script reads an attribute of it."""
+    _off_shared_host(monkeypatch)
+    out = execute_sandboxed(code, allowed_modules={'sys'})
+    assert _refused(out)
+    assert "Module 'os' is not available in the sandbox" in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('import os.path as p\nresult = p.join("a", "b") == p.join("a", "b")', True),
+        ('import os\nresult = os.path.basename("a/b")', 'b'),
+        ('import json.decoder as d\nresult = d.JSONDecodeError is not None', True),
+        ('import os.path as p\nresult = [p][0].basename("a/b")', 'b'),
+        ('import os\nd = {"p": os.path}\nresult = d["p"].basename("a/b")', 'b'),
+    ],
+)
+def test_imported_modules_and_their_submodules_still_work(monkeypatch, code, expected):
+    """Modules the script imported, their listed submodules and an allowed module's own submodule still read."""
+    _off_shared_host(monkeypatch)
+    out = execute_sandboxed(code, allowed_modules={'os'})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_from_import_of_a_module_held_by_an_extra_module_is_refused(monkeypatch):
+    """``from <extra module> import <a module it holds>`` is refused by the check on imported values."""
+    _off_shared_host(monkeypatch)
+    out = execute_sandboxed('from os import sys\nresult = repr(sys)', allowed_modules={'os'})
+    assert _refused(out)
+    assert "Module 'sys' is not available in the sandbox" in out['stderr']
+
+
+def test_class_that_creates_classes_read_from_an_extra_module_is_refused(monkeypatch):
+    """A metaclass read as an attribute is refused, whatever module holds it."""
+    _off_shared_host(monkeypatch)
+    out = execute_sandboxed('import abc\nresult = repr(abc.ABCMeta)', allowed_modules={'abc'})
+    assert _refused(out)
+    assert 'A class that creates classes is not available in the sandbox' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'body, hint',
+    [
+        ('setattr(h.TABLE, "x", 1)', 'copy.deepcopy(x)'),
+        ('delattr(h.Holder, "shared")', 'make a value of your own instead'),
+        ('setattr(h.Holder, "shared", 1)', 'make a value of your own instead'),
+        ('h.Holder.shared = 1', 'make a value of your own instead'),
+        ('setattr(h, "ITEMS", 1)', 'make a value of your own instead'),
+        ('h.ITEMS = 1', 'make a value of your own instead'),
+    ],
+)
+def test_setattr_and_delattr_use_the_write_guard(stand_in, body, hint):
+    """Attribute assignment and the setattr/delattr builtins refuse an object the script did not create.
+
+    A data value gets the copy.deepcopy advice; a module or a class, which a copy keeps as it is, is told to
+    make a value of the script's own.
+    """
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert hint in out['stderr']
+    if hint != 'copy.deepcopy(x)':
+        assert 'copy.deepcopy' not in out['stderr']
+
+
+@pytest.mark.parametrize('caught', ['KeyError', 'LookupError', 'IndexError'])
+def test_item_refusal_is_not_swallowed_by_a_lookup_handler(monkeypatch, caught):
+    """A refused item is not a missing key: ``except KeyError`` (or LookupError) does not hide it."""
+    _off_shared_host(monkeypatch)
+    code = f'import sys\ntry:\n    m = sys.modules["os"]\nexcept {caught}:\n    m = None\nresult = 1'
+    out = execute_sandboxed(code, allowed_modules={'sys'})
+    assert _refused(out)
+    assert "Module 'os' is not available in the sandbox" in out['stderr']
+
+
+def test_listed_name_this_python_lacks_raises():
+    """A name on a default module's list that the running Python does not have raises; it does not read as None."""
+    import ai.common.sandbox as sandbox
+
+    missing = [
+        (module, name)
+        for module, names in sorted(sandbox._MODULE_NAMES.items())
+        for name in sorted(names)
+        if not hasattr(importlib.import_module(module), name)
+    ]
+    if not missing:
+        pytest.skip('this Python has every listed name')
+    module, name = missing[0]
+    out = execute_sandboxed(f'import {module.split(".")[0]}\nresult = repr({module}.{name})')
+    assert _refused(out)
+    assert 'AttributeError' in out['stderr']
+
+
+def test_module_held_by_an_extra_module_is_refused(monkeypatch):
+    """A call's extra module keeps its own submodules; another module it holds is refused."""
+    _off_shared_host(monkeypatch)
+    ok = execute_sandboxed("import os\nresult = os.path.join('a', 'b')", allowed_modules={'os'})
+    assert ok['exit_code'] == 0, ok['stderr']
+    assert _refused(execute_sandboxed('import os\nresult = repr(os.sys)', allowed_modules={'os'}))
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('import collections.abc\nresult = isinstance({}, collections.abc.Mapping)', True),
+        ('from collections.abc import Mapping\nresult = isinstance({}, Mapping)', True),
+        ('from collections import Counter, abc\nresult = Counter("aab")["a"]', 2),
+        ('import json.decoder\nresult = json.decoder.JSONDecodeError is json.JSONDecodeError', True),
+        ('from json.decoder import JSONDecodeError\nresult = 1', 1),
+        ('from typing import Dict, List, Optional\nresult = 1', 1),
+        ('import datetime\nresult = datetime.timedelta(days=1).days', 1),
+        ('import re\nresult = re.findall(r"\\d+", "a1b22")', ['1', '22']),
+        ('import statistics\nresult = statistics.mean([1, 2, 3])', 2),
+        (
+            'from decimal import Decimal, ROUND_HALF_UP\nresult = str(Decimal("1.25").quantize(Decimal("0.1"), ROUND_HALF_UP))',
+            '1.3',
+        ),
+        ('import operator\nresult = list(map(operator.itemgetter(0), [(2, "b"), (1, "a")]))', [2, 1]),
+        ('import functools\nresult = functools.reduce(lambda a, b: a + b, [1, 2, 3])', 6),
+        ('import hashlib\nresult = hashlib.sha256(b"x").hexdigest()[:8]', '2d711642'),
+        ('import string\nresult = string.Template("$a!").substitute(a="hi")', 'hi!'),
+        ('import json\nresult = json.loads(json.dumps({"a": [1, 2], "b": None}))', {'a': [1, 2], 'b': None}),
+    ],
+)
+def test_everyday_scripts_still_run(code, expected):
+    """What a script uses the default modules for keeps working."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_every_default_module_has_a_name_list():
+    """No default module is handed out without a list of the names a script may read."""
+    import ai.common.sandbox as sandbox
+
+    assert set(_DEFAULT_ALLOWED_MODULES) <= set(getattr(sandbox, '_MODULE_NAMES', {}))
+
+
+# The sweep: every public attribute of every default module (and of its listed
+# submodules), and one level below each that is not a module, read through the
+# sandbox's own guards. A module reached must be one a script may import itself;
+# the builtins module or dict must never be reached.
+
+_LISTED_SUBMODULES = frozenset({'collections.abc', 'json.decoder'})
+_SWEEP_MODULES = sorted(_DEFAULT_ALLOWED_MODULES | _LISTED_SUBMODULES)
+_SUB_LIMIT = 400
+_KEY_LIMIT = 100
+
+_CHECK = """
+MT = type(m)
+MISSING = object()
+TUPLE = type(())  # the sandbox has no tuple builtin
+found = []
+def what(v):
+    if type(v) is MT:
+        return repr(v)
+    if type(v) is dict and "exec" in v and "open" in v:
+        return "builtins dict"
+    return None
+def check(v, where):
+    said = what(v)
+    if said is not None:
+        found.append(where + " " + said)
+    elif type(v) in (list, TUPLE, set, frozenset, dict):
+        for x in (list(v.values()) if type(v) is dict else list(v))[:200]:
+            said = what(x)
+            if said is not None:
+                found.append(where + " holds " + said)
+"""
+
+
+def _public(names):
+    """Names a script can write as an attribute."""
+    return [n for n in names if n.isidentifier() and not n.startswith('_') and not keyword.iskeyword(n)]
+
+
+def _sweep_script(module_name):
+    """A script that reads each public attribute of *module_name*, and one level below, collecting what it reaches."""
+    module = importlib.import_module(module_name)
+    lines = [f'import {module_name}', f'm = {module_name}', _CHECK]
+    for name in _public(dir(module)):
+        try:
+            value = getattr(module, name)
+        except Exception:
+            continue
+        lines += ['try:', f'    v = m.{name}', 'except Exception:', '    v = MISSING', 'if v is not MISSING:']
+        lines.append(f'    check(v, {name!r})')
+        if isinstance(value, types.ModuleType):
+            continue
+        try:
+            subs = _public(dir(value))[:_SUB_LIMIT]
+        except Exception:
+            subs = []
+        for sub in subs:
+            lines += [
+                '    try:',
+                f'        check(m.{name}.{sub}, {name + "." + sub!r})',
+                '    except Exception:',
+                '        pass',
+            ]
+        if isinstance(value, dict):
+            for key in [k for k in value if isinstance(k, (str, int))][:_KEY_LIMIT]:
+                where = f'{name}[{key!r}]'
+                lines += [
+                    '    try:',
+                    f'        check(m.{name}[{key!r}], {where!r})',
+                    '    except Exception:',
+                    '        pass',
+                ]
+    lines.append('result = found')
+    return '\n'.join(lines)
+
+
+@pytest.mark.parametrize('module_name', _SWEEP_MODULES)
+def test_sweep_default_module_hands_out_no_module_or_builtins(module_name):
+    """Every public attribute of a default module, one level down, yields no refused module and no builtins."""
+    out = execute_sandboxed(_sweep_script(module_name), timeout=120)
+    assert out['exit_code'] == 0, out['stderr']
+    importable = _DEFAULT_ALLOWED_MODULES | _LISTED_SUBMODULES
+    reached = []
+    for entry in out.get('result') or []:
+        name = entry.split("<module '", 1)[1].split("'", 1)[0] if "<module '" in entry else None
+        if name not in importable:
+            reached.append(entry)
+    assert reached == [], f'{module_name}: {reached}'

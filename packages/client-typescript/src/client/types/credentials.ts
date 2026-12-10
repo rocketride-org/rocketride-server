@@ -107,6 +107,12 @@ export interface CredentialRecord extends CredentialSummary {
 	 * still listed, and may still be changed or deleted.
 	 */
 	problem?: string;
+	/** On a `get` answer, the names of the secret fields it holds, sorted, never a value; absent otherwise and when `heldUnknown`. */
+	secretFieldsHeld?: string[];
+	/** On a `get` answer, set when the server cannot say which secret fields it holds (not active, or a saved secret that does not open); never beside `secretFieldsHeld`. */
+	heldUnknown?: boolean;
+	/** Why `heldUnknown`, in words a person reads. */
+	heldUnknownReason?: string;
 }
 
 /** Which of the person's credentials a list answers: each filter is optional. */
@@ -134,6 +140,13 @@ export interface UpdateCredentialParams {
 	 * nothing (a connection's secret is removed by deleting the connection).
 	 */
 	secretFields?: Record<string, string>;
+	/**
+	 * Held optional secret fields to remove, by path, at least one, none of
+	 * them in `secretFields`. A required one is refused: it can only be
+	 * replaced. One the credential does not hold removes nothing; `get` says
+	 * which it holds.
+	 */
+	clearSecretFields?: string[];
 	/**
 	 * Beside `secretFields`, on a type whose fields decide where
 	 * its key goes: those sending fields as the person entering the key sees

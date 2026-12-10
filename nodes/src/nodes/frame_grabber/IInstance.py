@@ -40,8 +40,10 @@ from ai.common.avi.descriptor import (
     descriptor_from_payload,
     attach_source,
     attach_name,
+    current_object_path,
     derived_name,
     image_begin_payload,
+    next_stream_index,
     image_dims,
 )
 from ai.common.table import Table
@@ -263,9 +265,12 @@ class IInstance(IInstanceBase):
         """Build the ImageStream BEGIN enrichment for an extracted frame.
 
         Mirrors the documents lane: top level describes the image stream itself
-        (`size` = the frame's own byte length, `origin`, per-frame `name`), while the
-        source video's media detail is nested under `source`. The engine assigns the
-        image stream_index (the per-frame index).
+        (`size` = the frame's own byte length, `source_mime`, `origin`, per-frame `name`
+        and the stream's number), while the source video's media detail is nested under
+        `source`. THE NUMBER IS THIS NODE'S NOW: the engine used to assign it from a
+        counter of its own, and the frame ordinal below is not the same thing - it names
+        the frame, and it would number a stream wrongly the moment this node emitted
+        anything else on the image lane. So the number comes from the lane's own count.
 
         Args:
             frame_ordinal (int): The frame's ordinal within the object, used for the name.
@@ -280,8 +285,25 @@ class IInstance(IInstanceBase):
         """
         # One-to-many: per-frame name '<stem>.frame<N>.png'. image_begin_payload projects the
         # source video under `source` (nesting any existing chain) and omits absent dims.
-        name = derived_name(self._source_descriptor, index=frame_ordinal, marker='frame', ext='png')
-        return image_begin_payload(self._source_descriptor, size=image_size, width=width, height=height, name=name)
+        # The stem comes from the video's own name when it has one, else from the object
+        # this node is reading - which is where the engine used to read it for the
+        # descriptor's `parent`, and the only place it is true now
+        name = derived_name(
+            self._source_descriptor,
+            index=frame_ordinal,
+            marker='frame',
+            ext='png',
+            fallback_path=current_object_path(self),
+        )
+        return image_begin_payload(
+            self._source_descriptor,
+            size=image_size,
+            source_mime='image/png',
+            stream_index=next_stream_index(self, 'image'),
+            width=width,
+            height=height,
+            name=name,
+        )
 
     def _frame_callback(self, image: bytes, frame_number: int, time_stamp: float):
         """Handle a frame from the video stream.
@@ -364,9 +386,9 @@ class IInstance(IInstanceBase):
             self.instance.writeDocuments([doc])
 
         if self.instance.hasListener('image'):
-            # The BEGIN buffer carries stream-descriptor enrichment (the frame's own
-            # detail + origin + name, with the source video nested); the engine merges
-            # it into the ImageStream descriptor for this frame.
+            # The BEGIN buffer carries the whole ImageStream descriptor for this frame:
+            # the frame's own detail, its mime, its number on this lane, origin and name,
+            # with the source video nested under `source`. The engine forwards it as sent.
             width, height = image_dims(image)
             self.instance.writeImage(
                 AVI_ACTION.BEGIN,

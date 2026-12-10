@@ -38,7 +38,7 @@ from __future__ import annotations
 import datetime
 import ssl
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import pytest
 
@@ -134,6 +134,24 @@ def common_names(context: ssl.SSLContext) -> List[str]:
     return [dict(part[0] for part in cert['subject']).get('commonName', '') for cert in context.get_ca_certs()]
 
 
+def client_context(kwargs: Dict[str, Any]) -> ssl.SSLContext:
+    """The context an httpx client built from these keywords checks a server with.
+
+    A connection pinned to its own CA hands its client a transport carrying the context (the operator's proxy
+    beside it), not ``verify``; httpx keeps a transport's context on httpcore's pool.
+
+    Args:
+        kwargs: The keywords the node built its client with.
+
+    Returns:
+        The transport's context, or ``verify``.
+    """
+    transport = kwargs.get('transport')
+    if transport is not None:
+        return transport._pool._ssl_context
+    return kwargs['verify']
+
+
 def operator_setting(monkeypatch: Any, **setting: str) -> Any:
     """Set the server's whole outbound setting (proxy, its credentials, CA) for this test, where a node's import finds it.
 
@@ -184,8 +202,119 @@ def opened_connections(monkeypatch: Any) -> List[Dict[str, Any]]:
     return opened
 
 
+def dialed(monkeypatch: Any) -> List[tuple]:
+    """Record every TCP connection this test dials, and dial none: each attempt fails at once.
+
+    Below every client: what a request would reach first (a proxy, or the target itself), whatever its TLS.
+
+    Args:
+        monkeypatch: The test's monkeypatch, which puts the socket module back after it.
+
+    Returns:
+        The list each ``(host, port)`` is appended to, in order.
+    """
+    import socket
+
+    dials: List[tuple] = []
+
+    def create_connection(address: Any, *args: Any, **kwargs: Any) -> Any:
+        dials.append((address[0], address[1]))
+        raise OSError('no connection is opened in a test')
+
+    monkeypatch.setattr(socket, 'create_connection', create_connection)
+    return dials
+
+
 def certifi_names() -> List[str]:
     """The common names of certifi's roots: the usual roots a client that names no store trusts."""
     import certifi
 
     return common_names(ssl.create_default_context(cafile=certifi.where()))
+
+
+def public_stand_in_server(monkeypatch: Any, tmp_path: Any) -> Tuple[str, Any]:
+    """
+    An HTTPS server on 127.0.0.1 whose certificate a stand-in for a public root signs, that root put where the
+    usual roots are read (a copy of certifi's bundle), as a public certificate's root is.
+
+    A client trusting the usual roots reaches it; one pinned to a connection's own authority does not. The
+    server answers every GET with 200; the test stops it (``server.shutdown()``) when done.
+
+    Args:
+        monkeypatch: The test's monkeypatch, which puts certifi back after it.
+        tmp_path: A folder of the test's for the bundle, the certificate and its key.
+
+    Returns:
+        ``(base URL, server)``: ``https://127.0.0.1:<port>``, and the server to stop.
+    """
+    import http.server
+    import ipaddress
+    import threading
+
+    import certifi
+
+    x509 = pytest.importorskip('cryptography.x509')
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def built(subject: Any, issuer: Any, key: Any, signer: Any, ca: bool) -> Any:
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+        )
+        if not ca:
+            builder = builder.add_extension(
+                x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), critical=False
+            )
+        return builder.sign(signer, hashes.SHA256())
+
+    # Step 1: the stand-in public root, and the server's certificate it signs
+    root_key = ec.generate_private_key(ec.SECP256R1())
+    root_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'RocketRide test public root stand-in')])
+    root = built(root_name, root_name, root_key, root_key, ca=True)
+    leaf_key = ec.generate_private_key(ec.SECP256R1())
+    leaf = built(
+        x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, '127.0.0.1')]), root_name, leaf_key, root_key, ca=False
+    )
+    pem = lambda cert: cert.public_bytes(serialization.Encoding.PEM).decode('ascii')  # noqa: E731
+    cert_file = tmp_path / 'public-server.pem'
+    key_file = tmp_path / 'public-server.key'
+    cert_file.write_text(pem(leaf) + pem(root), encoding='ascii')
+    key_file.write_bytes(
+        leaf_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+    )
+
+    # Step 2: the root among the usual roots, as a public certificate's root is
+    bundle = tmp_path / 'certifi-with-stand-in.pem'
+    with open(certifi.where(), encoding='ascii') as f:
+        bundle.write_text(f.read() + '\n' + pem(root), encoding='ascii')
+    monkeypatch.setattr(certifi, 'where', lambda: str(bundle))
+
+    # Step 3: the server, on a thread of its own, stopped when the test ends
+    class _Ok(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - the http.server name
+            self.send_response(200)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'{}')
+
+        def log_message(self, *args: Any) -> None:
+            """Quiet."""
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), _Ok)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(str(cert_file), str(key_file))
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f'https://127.0.0.1:{server.server_address[1]}', server

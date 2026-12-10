@@ -56,6 +56,7 @@ import {
 	nodePanelSections,
 	nodeRowStatus,
 	pointsToWords,
+	removableSecretPaths,
 	rebaseDraft,
 	nodeTestTarget,
 	resolveChoices,
@@ -384,15 +385,14 @@ const LOGIN_SENDING = ['host', 'port', 'sslmode', 'sslrootcert'];
 
 /**
  * One case per distinct way a sending field's value is compared: a held text
- * changed, an absent field set, a number default the row never stored, a
- * textarea kept exactly, and a boolean turned off (a falsy value).
+ * changed, an absent field set, a number default the row never stored, and a
+ * textarea kept exactly.
  */
 const SENDING_CLASSES: ISendingClass[] = [
 	{ name: 'origin "$field" (Qdrant’s url)', fields: [{ name: 'url', path: 'url', title: 'Server', type: 'string', required: true } as ServiceProperty, APIKEY], sendingFields: ['url'], held: { url: 'https://qdrant.acme.io:6333' }, edit: { url: 'https://attacker.example:6333' }, moved: 'url', secret: 'apikey' },
 	{ name: 'customOrigin (Reducto’s customEndpoint)', fields: [APIKEY, { name: 'customEndpoint', path: 'customEndpoint', title: 'Custom endpoint', type: 'string' } as ServiceProperty], sendingFields: ['customEndpoint'], held: {}, edit: { customEndpoint: 'https://attacker.example' }, moved: 'customEndpoint', secret: 'apikey' },
 	{ name: 'a login’s port', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { port: 6543 }, moved: 'port', secret: 'password' },
 	{ name: 'a login’s sslrootcert', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { sslrootcert: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' }, moved: 'sslrootcert', secret: 'password' },
-	{ name: 'tls.verify (S3’s verifyCertificate off)', fields: [APIKEY, { name: 'endpoint', path: 'endpoint', title: 'Endpoint', type: 'string' } as ServiceProperty, { name: 'verifyCertificate', path: 'verifyCertificate', title: 'Verify certificate', type: 'boolean', default: true } as ServiceProperty], sendingFields: ['endpoint', 'verifyCertificate'], held: { endpoint: 'https://s3.acme.io' }, edit: { verifyCertificate: false }, moved: 'verifyCertificate', secret: 'apikey' },
 ];
 
 /**
@@ -654,4 +654,32 @@ test('on a type that takes patterns, "*" in what a connection allows admits ever
 	const named = connectionIndex([conn(['logs'])]);
 	assert.deepEqual(nodeRowStatus(node, CALLERS.admin, named, [...TYPES, BUCKETS]), { kind: 'needs_access', connection: named.get('c3'), missing: ['photos'] });
 	assert.deepEqual(sectionMissing(section('admin', 'user'), draftOf(node.choices), node, named, BUCKETS), { connection: named.get('c3'), missing: ['photos'] });
+});
+
+test('an update sends the held optional secrets removed by name, and one typed again as typed', () => {
+	const pg = TYPES.find((type) => type.type === 'postgres')!;
+	const { secrets: _secrets, ...seeded } = CONNECTIONS[0];
+	// As saved: the form fills the port's default, so the connection holds it too and no field changes
+	const connection: IConnection = { ...seeded, type: 'postgres', fields: { host: 'h', port: 5432 }, secretsSet: ['password'], canEdit: true };
+	const removed = buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h' }, [], ['password']);
+	assert.deepEqual(removed, { clearSecretFields: ['password'] });
+	// Typed again in the same save: sent as typed, not removed
+	const typed = buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h', password: 'pw-9999' }, [], ['password']);
+	assert.deepEqual(typed?.secretFields, { password: 'pw-9999' });
+	assert.equal(typed?.clearSecretFields, undefined);
+	// Nothing removed, nothing changed: no update
+	assert.equal(buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h' }), null);
+});
+
+test('only an optional secret the server says is held may be removed', () => {
+	const fields = [
+		{ name: 'url', path: 'url', title: 'URL', type: 'string' },
+		{ name: 'apikey', path: 'apikey', title: 'Key', type: 'string', secret: true, required: true },
+		{ name: 'signing', path: 'signing', title: 'Signing', type: 'string', secret: true },
+		{ name: 'extra', path: 'extra', title: 'Extra', type: 'string', secret: true },
+	] as unknown as ServiceProperty[];
+	assert.deepEqual(removableSecretPaths(fields, {}, ['apikey', 'signing']), ['signing']);
+	// Not known (heldUnknown, or no get): nothing removable
+	assert.deepEqual(removableSecretPaths(fields, {}, undefined), []);
+	assert.deepEqual(removableSecretPaths(null, {}, ['signing']), []);
 });

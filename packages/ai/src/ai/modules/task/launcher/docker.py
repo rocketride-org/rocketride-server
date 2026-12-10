@@ -50,7 +50,7 @@ import sys
 import tarfile
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from rocketlib import debug
@@ -196,8 +196,8 @@ HOST_ONLY_ENV_NAMES = frozenset(
         'PIP_WHEEL_DIR',
         'PIP_PATH',
         # The engine's crash-reporting overrides: in the image, the engine's own defaults apply
-        'ROCKETRIDE_CRASHPAD_HANDLER',
-        'ROCKETRIDE_CRASHDB_DIR',
+        'RR_CRASHPAD_HANDLER',
+        'RR_CRASHDB_DIR',
         # The ML libraries' caches and data: a host path there would win over the
         # image's home and over the models mount
         'HF_HOME',
@@ -436,7 +436,7 @@ def rewrite_loopback(address: str, gateway: str = HOST_GATEWAY) -> str:
     (``5590``) has no host and is left alone, as is any other host.
 
     Args:
-        address: A model server address or a database DSN.
+        address: A model server address.
         gateway: The name the host is reached by; ``host.docker.internal`` under docker.
 
     Returns:
@@ -451,27 +451,6 @@ def rewrite_loopback(address: str, gateway: str = HOST_GATEWAY) -> str:
     if address.isdigit():
         return address
     return _swap_loopback_host(address, gateway)
-
-
-def rewrite_loopback_dsns(value: str, rewrite: Callable[[str], str] = rewrite_loopback) -> str:
-    """
-    ``rewrite_loopback`` for each DSN of a ``ROCKETRIDE_DB_DSNS`` map.
-
-    Args:
-        value: The map, as JSON.
-        rewrite: What each DSN goes through; the k8s runtime passes its own.
-
-    Returns:
-        The map with each loopback host rewritten; a value that is no map of
-        strings, as it was.
-    """
-    try:
-        dsns = json.loads(value)
-    except ValueError:
-        return value
-    if not isinstance(dsns, dict) or not all(isinstance(dsn, str) for dsn in dsns.values()):
-        return value
-    return json.dumps({key: rewrite(dsn) for key, dsn in dsns.items()})
 
 
 def task_tar(data: bytes, uid: int = CONST_IMAGE_UID, gid: int = CONST_IMAGE_GID) -> bytes:
@@ -1169,8 +1148,8 @@ class DockerLauncher(Launcher):
         """
         The task's environment as the container gets it.
 
-        Host-only variables stay out, a loopback DSN moves to the host gateway,
-        and the runtime's own values (the mounted directories, the model cache) go on top.
+        Host-only variables stay out, and the runtime's own values (the mounted directories, the model cache) go on
+        top. No database DSN is in it: a task's environment carries none (``TaskEngine._build_subprocess_env``).
 
         Args:
             spec: What to launch.
@@ -1181,8 +1160,6 @@ class DockerLauncher(Launcher):
         """
         # docker create gives the CLI's own value to a name it needs itself: none goes in
         env = {name: value for name, value in spec.env.items() if not is_host_only(name) and name not in CLI_ENV_NAMES}
-        if env.get('ROCKETRIDE_DB_DSNS'):
-            env['ROCKETRIDE_DB_DSNS'] = rewrite_loopback_dsns(env['ROCKETRIDE_DB_DSNS'])
         if self.config['models']:
             env['HF_HOME'] = '/models'
         env.update(overrides)

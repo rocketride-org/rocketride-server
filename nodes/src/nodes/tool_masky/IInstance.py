@@ -129,9 +129,7 @@ class IInstance(IInstanceBase):
     def invoke(self, param: Any) -> Any:  # noqa: ANN401
         driver = self._driver()
         if driver is None:
-            raise RuntimeError(
-                'tool_masky: driver not initialized. Set the API key on the node or in ROCKETRIDE_MASKY_KEY'
-            )
+            raise RuntimeError("tool_masky: driver not initialized. Set the node's API Key")
         return driver.handle_invoke(param)
 
     # ------------------------------------------------------------------
@@ -165,9 +163,7 @@ class IInstance(IInstanceBase):
         driver = self._driver()
         settings = self._call_settings()
         if driver is None:
-            raise RuntimeError(
-                'tool_masky: driver not initialized. Set the API key on the node or in ROCKETRIDE_MASKY_KEY'
-            )
+            raise RuntimeError("tool_masky: driver not initialized. Set the node's API Key")
         action = settings.get('action', 'talking_head')
 
         if action == 'talking_head':
@@ -418,11 +414,23 @@ class IInstance(IInstanceBase):
         media.update(details)
         name = f'{str(job).replace(":", "-")}.{_EXTENSIONS.get(mime, "bin")}'
 
-        from ai.common.avi.descriptor import forward_enriched_audio, forward_enriched_image, forward_enriched_video
+        from ai.common.avi.descriptor import (
+            forward_enriched_audio,
+            forward_enriched_image,
+            forward_enriched_video,
+            next_stream_index,
+        )
 
         if mime.startswith('audio/'):
             forward_enriched_audio(
-                self.instance, None, mime, data, duration=details.get('duration_sec'), format='mp3', name=name
+                self.instance,
+                None,
+                mime,
+                data,
+                duration=details.get('duration_sec'),
+                format='mp3',
+                name=name,
+                stream_index=next_stream_index(self, 'audio'),
             )
         elif mime.startswith('video/'):
             forward_enriched_video(
@@ -434,6 +442,7 @@ class IInstance(IInstanceBase):
                 width=details.get('width'),
                 height=details.get('height'),
                 name=name,
+                stream_index=next_stream_index(self, 'video'),
             )
         else:
             forward_enriched_image(
@@ -444,6 +453,7 @@ class IInstance(IInstanceBase):
                 width=details.get('width'),
                 height=details.get('height'),
                 origin='generated',
+                stream_index=next_stream_index(self, 'image'),
             )
 
         self.instance.writeText(json.dumps(receipt))

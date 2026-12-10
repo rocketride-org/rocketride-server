@@ -108,7 +108,7 @@ def server(request, tmp_path_factory):
     env = dict(
         os.environ,
         RR_APIKEY=_APIKEY,
-        ROCKETRIDE_CRASHDB_DIR=str(workspace / 'crashdb'),
+        RR_CRASHDB_DIR=str(workspace / 'crashdb'),
         RR_STORE_URL=f'filesystem://{store}',
     )
     # Checked as the server will open it: the URL after its own expansion (%VAR%, ${VAR},

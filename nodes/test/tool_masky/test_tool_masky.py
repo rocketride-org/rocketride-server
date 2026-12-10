@@ -327,7 +327,7 @@ def _call(http, resp=None, exc=None):
 
 def test_auth_errors_401(http):
     e = _call(http, FakeResp(401, {'error': 'nope'}))
-    assert 'ROCKETRIDE_MASKY_KEY' in str(e) and 'ROCKETRIDE_MASKY_API_KEY' not in str(e)
+    assert "the node's API Key" in str(e) and 'ROCKETRIDE_' not in str(e)
     assert e.status == 401
     assert KEY not in str(e)
 

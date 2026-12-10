@@ -476,3 +476,18 @@ def test_the_engine_refuses_two_components_with_one_id():
     duplicated['components'][2]['id'] = 'parse'
     with pytest.raises(Exception):
         pipeline_stack(duplicated, 'hook')
+
+
+def test_two_versions_of_a_published_node_never_share_an_engine(stub_binding):
+    """The digest of each published node the spec resolved is part of the key; without one the key is the shape's."""
+
+    def facts(provider, stored):
+        return dict(stored), 'request'
+
+    content = engine_content(_pipeline(), 'webhook_1', facts)
+    v1 = content.key(rung='public', owner_id='u', nodes={'acme.echo': 'sha-1'})
+    v2 = content.key(rung='public', owner_id='u', nodes={'acme.echo': 'sha-2'})
+
+    assert v1 != v2
+    assert v1 == content.key(rung='public', owner_id='u', nodes={'acme.echo': 'sha-1'})
+    assert content.key(rung='public', owner_id='u', nodes={}) == content.key(rung='public', owner_id='u')

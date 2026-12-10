@@ -153,6 +153,25 @@ Each entry is one of:
   the shape only (`validateConfig(syntaxOnly=True)`) still holds a value to it,
   as it holds the value to its type and its bounds. What shape-only mode leaves
   out is a node's own judgements, not the schema's.
+- **`reserved`** — the values a string field may not take, and the sentence
+  that says so:
+  ```jsonc
+  "reserved": {
+      "values": ["result_types", "name", "metadata"],
+      "message": "Result key {keys} is reserved: the result already holds {reserved}. Choose another key."
+  }
+  ```
+  `{keys}` names the forbidden values the config uses, quoted and sorted;
+  `{reserved}` names the whole list. Fields that carry the same declaration (a
+  top-level field and the same field inside an array's items) are answered in
+  one sentence. Unlike `pattern`, this is not checked while a config resolves,
+  so it does not refuse a save on every component: validate and publish check
+  it only for the nodes the pipeline's source reaches (the engine's own walk:
+  its data consumers, the nodes it invokes and theirs), and a node checks it in
+  its own validator and at each call, all through `rocketlib.reserved_problems`.
+  So one list and one sentence serve all three. Whole-pipeline validate with no
+  source checks it on no node and says so; publish checks the nodes every
+  source of the pipeline reaches.
 - **Enum** — `"enum": [["value", "Label"], ...]`.
 - **Enum with property sets** — when different values expose different
   sub-properties, `"enum"` is an object keyed by value instead of an array:
@@ -329,6 +348,18 @@ Change a type, or convert a node onto a new one, in one pass over:
    `packages/ai/tests/ai/modules/mcp/test_credentials_real_definitions.py`
    walks every shipped services file and fails on a `when` the server would
    refuse.
+
+A field that holds the connection's own CA (the PEM certificate its server's
+chain ends in, such as `caCertificate` or `sslrootcert`) carries
+`"role": "ca"` beside its `"format": "textarea"`. The server finds a
+type's CA fields by that marker, not by name: when a connection is saved it
+refuses a CA field over 64 KB, or one that is not PEM that loads, naming the
+field; the connection helpers in `ai.common.utils.outbound` refuse one over
+64 KB again when a client is built from a row saved before the check. A
+provider's public bundle (Amazon RDS's global one is about 170 KB) is the
+operator's `RR_OUTBOUND_CA_FILE`, not a connection's field. The forms lint's
+`ca-role` rule fails a `caCertificate` or `sslrootcert` field without the
+marker, a marker on anything but a plain text field, and any other role.
 
 ## `credentials.when`: one auth mode on a connection
 

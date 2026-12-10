@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncio
+import json
 import threading
 
 import pytest
@@ -216,26 +217,82 @@ def test_warn_on_unconsumed_lane_resolves_raw_through_the_tags_method(monkeypatc
 # ---------------------------------------------------------------------------
 
 
-def _make_pipe_conn(lane, mime_type='text/plain'):
-    """Build a DataConnPipe stand-in with the bare attributes _begin/_end use."""
+def _make_pipe_conn(lane, mime_type='text/plain', size=None):
+    """Build a DataConnPipe stand-in with the bare attributes _begin/_end use.
+
+    ``size`` is the byte count the caller declared for this upload, which the lane's
+    BEGIN now carries: the engine fills it from the object today, and when that
+    injection goes, a stream with no declared size is one whose delivery the media lane
+    cannot check.
+    """
     pipe = MagicMock()
     return SimpleNamespace(
-        pipe=pipe, lane=lane, mime_type=mime_type, text_decoder=None, text_parts=None, has_failed=False, cancelled=False
+        pipe=pipe,
+        lane=lane,
+        mime_type=mime_type,
+        size=size,
+        text_decoder=None,
+        text_parts=None,
+        has_failed=False,
+        cancelled=False,
     )
 
 
+#: The type marker each lane's descriptor carries (ai.common.avi.descriptor.STREAM_TYPES).
+_LANE_TYPE = {'audio/wav': 'AudioStream', 'video/mp4': 'VideoStream', 'image/png': 'ImageStream'}
+
+
+def _begin_payload(call):
+    """The stream metadata a lane's BEGIN carried, from inside the descriptor sent.
+
+    The payload is the whole descriptor - ``{type, metadata}`` - because the producer
+    builds it; the engine used to wrap a producer's bare fields in one of its own and
+    is now a pipe. The ``type`` marker is checked here, against the lane's mime, so
+    each case below can read the metadata alone.
+    """
+    action, mime, payload = call.args
+    sent = json.loads(bytes(payload).decode('utf-8'))
+    assert sent['type'] == _LANE_TYPE[mime], f'{mime} carries no descriptor of its lane'
+    return action, mime, sent['metadata']
+
+
 @pytest.mark.parametrize(
-    'lane, mime, write',
-    [('audio', 'audio/wav', 'writeAudio'), ('video', 'video/mp4', 'writeVideo'), ('image', 'image/png', 'writeImage')],
+    'lane, mime, write, size',
+    [
+        ('audio', 'audio/wav', 'writeAudio', 9),
+        ('video', 'video/mp4', 'writeVideo', 11),
+        ('image', 'image/png', 'writeImage', 7),
+    ],
 )
-def test_begin_writes_the_avi_begin_on_its_media_lane(lane, mime, write):
-    """Each media lane opens with an AVI_ACTION.BEGIN on its own write call."""
+def test_begin_writes_the_avi_begin_on_its_media_lane(lane, mime, write, size):
+    """Each media lane opens with an AVI_ACTION.BEGIN on its own write call, carrying the stream's own metadata."""
     from rocketlib import AVI_ACTION
 
     conn = _make_conn()
-    pipe_conn = _make_pipe_conn(lane, mime)
+    pipe_conn = _make_pipe_conn(lane, mime, size=size)
     conn._begin(pipe_conn)
-    getattr(pipe_conn.pipe, write).assert_called_once_with(AVI_ACTION.BEGIN, mime)
+
+    action, sent_mime, payload = _begin_payload(getattr(pipe_conn.pipe, write).call_args)
+    assert (action, sent_mime) == (AVI_ACTION.BEGIN, mime)
+    # One upload as one stream: number 0, the size the caller declared, and no identity -
+    # the object's name and id are the receiver's to read off its current object
+    assert payload == {'origin': 'ingested', 'size': size, 'source_mime': mime, 'stream_index': 0}
+
+
+def test_begin_omits_a_size_the_caller_never_declared():
+    """
+    An upload that declared no size sends none, rather than a guess.
+
+    A zero would be worse than silence: the media lane compares what arrives against the
+    declared size, so "0" would mark a stream that delivered its bytes as over-long,
+    where an absent key simply means nothing can be checked.
+    """
+    conn = _make_conn()
+    pipe_conn = _make_pipe_conn('image', 'image/png', size=None)
+    conn._begin(pipe_conn)
+
+    _, _, payload = _begin_payload(pipe_conn.pipe.writeImage.call_args)
+    assert payload == {'origin': 'ingested', 'source_mime': 'image/png', 'stream_index': 0}
 
 
 def test_begin_raw_writes_tag_object_and_stream():

@@ -25,7 +25,7 @@
 #
 # One command with subcommands: the Agent Connections screens' (context,
 # types, agents, choose, allow; apps/shared agent-connections/api.ts) and the
-# management of connections (create, test, list, update, delete). Each acts
+# management of connections (create, test, list, get, update, delete). Each acts
 # for the CALLER of the connection: the org, the person and their teams come
 # from the session alone, never trusted from the arguments, so nothing
 # crosses an org.
@@ -67,9 +67,15 @@ says what to do, for the caller of the connection:
     see (their own, their home team's, those of the teams they administer,
     the workspace's), whatever its status, with whether they may change it
     (``canEdit``) and how many choices name it (``usedBy``);
+  - ``get`` ``{credentialId}``: one connection the caller can see, as
+    ``list`` shows it, with the names of the secret fields it holds
+    (``secretFieldsHeld``), or ``heldUnknown`` and why when that is not
+    known here (not active, or a saved secret that does not open);
   - ``update`` ``{credentialId, name?, fields?, secretFields?,
-    destination?, status?, scopesLoaded?}``: rename it, seal new secret
-    fields (stating where they go, ``destination``), change its fields,
+    clearSecretFields?, destination?, status?, scopesLoaded?}``: rename it,
+    seal new secret fields (each replacing its own, the others kept;
+    stating where they go, ``destination``), remove held optional ones
+    (``clearSecretFields``), change its fields,
     or set it ``active`` or ``disabled``; with ``scopesLoaded`` (what the
     form loaded) the scopes among the fields change only by this save's own
     removals and additions, applied to what the keyring holds then (R254);
@@ -155,7 +161,8 @@ from typing import (
 from ai.account import account
 from ai.account.models import home_team, team_order
 from ai.common.dap import DAPConn, TransportBase
-from ai.connections.catalogue import catalogue_types, field_paths, listing_entry
+from ai.common.utils.outbound import ca_problem
+from ai.connections.catalogue import ca_field_paths, catalogue_types, field_paths, listing_entry
 from ai.egress.credential_types import (
     CredentialType,
     credential_types,
@@ -174,7 +181,7 @@ from ai.egress.keyring import (
     keyring_backend,
     secret_fields,
 )
-from ai.egress.login.lane import client_cert_problem, options_problem, rootcert_problem
+from ai.egress.login.lane import client_cert_problem, options_problem
 from ai.egress.origins import KEY_AGAIN, KeyElsewhere, KeyGuard, KeyNotCarried, effective_fields
 from ai.common.scopes import is_scope_pattern, scope_pattern_problem, target_refusal, usable_target
 
@@ -249,7 +256,7 @@ _MAX_SCOPE = 256
 _MAX_SCOPES = 256
 
 #: What ``update`` may change, as the request names it.
-_UPDATABLE = ('name', 'fields', 'secretFields', 'status')
+_UPDATABLE = ('name', 'fields', 'secretFields', 'clearSecretFields', 'status')
 
 #: The refusal of a ``scopesLoaded`` with no scopes saved beside it.
 _LOADED_ALONE = 'scopesLoaded goes with the scopes among the fields: what the form loaded beside what it saves'
@@ -699,6 +706,70 @@ _NO_SECRET_EDIT = (
     'every secret field this save leaves out: update the keyring to this release'
 )
 
+
+def _cleared_names(value: Any) -> Tuple[str, ...]:
+    """
+    An update's ``clearSecretFields``: the held optional secret fields it removes, by path.
+
+    Args:
+        value: The argument as sent.
+
+    Returns:
+        The names, each once, in name order.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` (``clearSecretFields``), not a
+            list of at least one non-empty text.
+    """
+    if not isinstance(value, list) or not value or not all(isinstance(name, str) and name for name in value):
+        raise _refuse(
+            'clearSecretFields',
+            'clearSecretFields is a list of the secret fields to remove, at least one, each by name',
+        )
+    return tuple(sorted(set(value)))
+
+
+def _check_cleared(kind: str, cleared: Iterable[str]) -> None:
+    """
+    Refuse removing a secret field a connection of a type does not declare, or one it requires.
+
+    Args:
+        kind: The credential type.
+        cleared: The names an update removes.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` (``clearSecretFields``), naming
+            the fields, never a value.
+    """
+    resolved = catalogue_types().get(kind)
+    sealed = field_paths(resolved)[1] if resolved is not None else {}
+    unknown = sorted(name for name in cleared if name not in sealed)
+    if unknown:
+        raise _refuse(
+            'clearSecretFields',
+            f'clearSecretFields names {", ".join(unknown)}: no secret field of a {kind} connection, which takes '
+            f'{", ".join(sealed) or "none"}',
+        )
+    required = sorted(name for name in cleared if sealed[name])
+    if required:
+        raise _refuse(
+            'clearSecretFields',
+            f'A {kind} connection requires {", ".join(required)}: a required secret field can be replaced, never removed',
+        )
+
+
+#: Why ``get`` does not say which secret fields a credential holds: it is not active, so its secret is not opened
+_HELD_NOT_ACTIVE = 'A connection that is not active opens no secret: enable it to see which secret fields it holds'
+
+#: ... its saved secret does not open (a damaged keyring file, or a key that no longer matches)
+_HELD_DOES_NOT_OPEN = (
+    "This connection's saved secret does not open, so which secret fields it holds is not known: enter every "
+    'secret field again'
+)
+
+#: ... its saved secret is not kept as fields
+_HELD_NOT_FIELDS = "This connection's saved secret is not kept as fields: enter every secret field again"
+
 #: secretFields {} in an update: a field left out is kept, so it would change nothing
 _NO_EMPTY_SECRET_FIELDS = (
     'secretFields names at least one secret field: a secret field left out of an update is kept. To remove a '
@@ -858,13 +929,15 @@ def _check_declared(
         if missing:
             raise _refuse(argument, f'A {kind} connection needs {", ".join(missing)} in {argument}')
 
-    # A database login's own root certificate (E6): PEM that loads, refused
-    # here so the form says so, not at the first login
-    rootcert = (fields or {}).get('sslrootcert')
-    if rootcert not in (None, ''):
-        problem = rootcert_problem(rootcert)
-        if problem is not None:
-            raise _refuse('fields', problem)
+    # Each CA field the type marks (a connection's own CA, a database login's
+    # root certificate): PEM that loads, at most 64 KB, refused here so the
+    # form says so, not at the first login or call
+    for path in ca_field_paths(resolved):
+        value = (fields or {}).get(path)
+        if value not in (None, ''):
+            problem = ca_problem(value, path)
+            if problem is not None:
+                raise _refuse('fields', problem)
     # A postgres login's options (libpq's PGOPTIONS): the lane's own check, at
     # save, so the form says so, not the first login
     options = (fields or {}).get('options')
@@ -1407,6 +1480,7 @@ class CredentialsCommands(DAPConn):
             'create': self._credentials_create,
             'test': self._credentials_test,
             'list': self._credentials_list,
+            'get': self._credentials_get,
             'update': self._credentials_update,
             'delete': self._credentials_delete,
         }
@@ -1876,7 +1950,7 @@ class CredentialsCommands(DAPConn):
         )
 
     # =========================================================================
-    # MANAGING: create, list, update, delete
+    # MANAGING: create, list, get, update, delete
     # =========================================================================
 
     async def _credentials_create(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -2076,6 +2150,75 @@ class CredentialsCommands(DAPConn):
             request, body={'credentials': [_listed(row, reach, used_by) for row, used_by in zip(rows, used)]}
         )
 
+    async def _credentials_get(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        ``get``: one credential the caller can see, as ``list`` shows it, with the names of the secret fields it holds.
+
+        The form that edits a connection asks this when it opens one: which
+        optional secret fields it holds decides where it offers Remove. The
+        secret is opened only to read its fields' names, and only for an
+        active credential; no value is answered, logged or quoted.
+
+        Args:
+            request: The DAP request.
+            args: ``credentialId``.
+
+        Returns:
+            The credential as ``list`` shows it (``usedBy`` included), and
+            either ``secretFieldsHeld`` (the names of the secret fields it
+            holds, a field of spaces alone not held, sorted) or, when which
+            ones it holds is not known here, ``heldUnknown: true`` with
+            ``heldUnknownReason`` (a credential not active, whose secret is
+            not opened, or a saved secret that does not open or is not kept
+            as fields): never both, so "holds nothing" is never read from an
+            unknown.
+
+        Raises:
+            TaskError: ``TASK_INVALID_ARGUMENT`` for an id that is not well formed.
+            PermissionError: :data:`NOT_YOURS`, for a credential that is
+                gone, another org's or out of the caller's reach: one answer
+                for all, as for an id no credential has.
+            RuntimeError: The keyring cannot manage credentials.
+        """
+        caller = self._credentials_caller()
+        row_id = _credential_id(args.get('credentialId'))
+
+        # Step 1: the row among those the caller can see, as list finds them
+        backend = _admin('list', 'list', 'secret')
+        reach = await self._credentials_reach(caller)
+        row = next((found for found in await _visible(backend, reach) if found.id == row_id), None)
+        if row is None:
+            raise PermissionError(NOT_YOURS)
+        used = await asyncio.to_thread(lambda: int(backend.choices_of(org_id=caller.org_id, row_id=row.id)))
+        body = _listed(row, reach, used)
+
+        # Step 2: the names of the secret fields it holds, its secret opened only for that and only when active
+        unknown = None
+        if row.status != 'active':
+            unknown = _HELD_NOT_ACTIVE
+        else:
+            try:
+                kept = secret_fields(await asyncio.to_thread(backend.secret, row.id))
+            except KeyError:
+                # Active when listed, gone or disabled by the time its secret was asked for
+                raise PermissionError(NOT_YOURS) from None
+            except Exception:  # noqa: BLE001 - a seal that does not open answers unknown, never blocks the form
+                kept, unknown = None, _HELD_DOES_NOT_OPEN
+            if kept is None and unknown is None:
+                unknown = _HELD_NOT_FIELDS
+            if kept is not None:
+                body['secretFieldsHeld'] = sorted(
+                    held_fields(trimmed_fields(credential_types().get(row.provider), kept))
+                )
+        if unknown is not None:
+            body['heldUnknown'] = True
+            body['heldUnknownReason'] = unknown
+
+        # The secret was read: answered only while the session is still the caller's
+        if not self._credentials_acts_for(caller):
+            raise PermissionError(NOT_YOURS)
+        return self.build_response(request, body=body)
+
     async def _credentials_update(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
         ``update``: change a credential the caller may change.
@@ -2096,7 +2239,11 @@ class CredentialsCommands(DAPConn):
                 key goes they replace the held ones whole instead, every
                 required one included, so no held field reaches the new
                 place; ``{}`` is refused, since it would change nothing;
-                omitted keeps the secret); ``destination`` (beside
+                omitted keeps the secret); ``clearSecretFields`` (the held
+                optional secret fields to remove, by path, at least one, none
+                of them in ``secretFields``: removed in the same edit, the
+                others kept; a required one is refused, since it can only be
+                replaced, and one not held removes nothing); ``destination`` (beside
                 ``secretFields``, on a type whose sending
                 fields decide where its key goes: those fields as the person
                 entering the key sees them, ``{"url": "https://..."}``, as
@@ -2167,7 +2314,15 @@ class CredentialsCommands(DAPConn):
         if secrets is not None:
             changes['secret'] = _sealed_secret(secrets)
             _apart(changes.get('fields') or {}, secrets)
-        if not changes:
+        # The held optional secret fields this update removes, by name, never one it also gives
+        cleared = None if args.get('clearSecretFields') is None else _cleared_names(args['clearSecretFields'])
+        if cleared is not None:
+            both = sorted(set(cleared) & set(secrets or {}))
+            if both:
+                raise _refuse(
+                    'clearSecretFields', f'{", ".join(both)} cannot be both given in secretFields and removed'
+                )
+        if not changes and cleared is None:
             raise TaskError(TaskError.INVALID_ARGUMENT, f'update changes at least one of {", ".join(_UPDATABLE)}')
         # What the form loaded, only beside the fields that carry what it saves
         loaded = None
@@ -2215,6 +2370,10 @@ class CredentialsCommands(DAPConn):
         if whole:
             # Replaced whole, so every required secret field is among those given
             _check_declared(row.provider, None, secrets, field='credentialId')
+        if cleared is not None:
+            # Only an optional secret field the type declares is removed; a required one is only ever replaced
+            _check_cleared(row.provider, cleared)
+        removed = set(cleared or ())
         if 'fields' in changes:
             changes['fields'], scopes = _split_scopes(row.provider, normalized)
             if scopes is not None and loaded is not None:
@@ -2233,16 +2392,19 @@ class CredentialsCommands(DAPConn):
         # keyring's own check (row_check) reads what its write would hold
         secret_names: Iterable[str] = ()
         names_known = True
-        if 'fields' in changes or secrets is not None:
+        if 'fields' in changes or secrets is not None or cleared is not None:
             plain = changes['fields'] if 'fields' in changes else effective_fields(ctype, row)
-            if secrets is not None and (whole or row.status != 'active'):
-                secret_names, secrets_held = set(secrets), held_fields(secrets)
+            given_secrets = secrets or {}
+            if (secrets is not None or cleared is not None) and (whole or row.status != 'active'):
+                secret_names, secrets_held = set(given_secrets), held_fields(given_secrets)
                 names_known = whole
-            elif secrets is not None:
+            elif secrets is not None or cleared is not None:
                 kept_names, kept_held = await _secret_names(backend, row, ctype)
                 if not self._credentials_acts_for(caller):
                     raise PermissionError(NOT_YOURS_TO_CHANGE)
-                secret_names, secrets_held = set(kept_names) | set(secrets), kept_held | held_fields(secrets)
+                # The kept ones less those removed, and those given
+                secret_names = (set(kept_names) - removed) | set(given_secrets)
+                secrets_held = frozenset(kept_held - removed) | held_fields(given_secrets)
             else:
                 secret_names, secrets_held = await _secret_names(backend, row, ctype)
             _apart(plain, secret_names, 'fields' if 'fields' in changes else 'secretFields')
@@ -2272,13 +2434,17 @@ class CredentialsCommands(DAPConn):
             # together on a worker: when this save gives secret fields or changes the certificate, the
             # side it does not give read from the row there (a kept key never returned or logged)
             cert = plain.get('sslcert')
-            if names_known and (secrets is not None or cert != (row.fields or {}).get('sslcert')):
+            if names_known and (
+                secrets is not None or cleared is not None or cert != (row.fields or {}).get('sslcert')
+            ):
                 # Given whole, the secret fields are the pair's; an edit's are applied to the kept ones
                 given = secrets if whole else None
 
                 def kept_secret() -> Dict[str, Any]:
                     kept = secret_fields(backend.secret(row.id)) or {}
-                    return {**kept, **secrets} if secrets is not None and not whole else kept
+                    if whole:
+                        return kept
+                    return {**{name: value for name, value in kept.items() if name not in removed}, **(secrets or {})}
 
                 try:
                     await _check_client_cert(cert, given, kept_secret)
@@ -2341,17 +2507,20 @@ class CredentialsCommands(DAPConn):
         # form's scope edit, a rotation of the key) cannot leave the connection holding no group or a pair
         # that does not load. A keyring of an earlier release, which cannot take the check, keeps the one
         # above alone
-        if ('fields' in changes or secrets is not None) and _takes_key_guard(backend, 'row_check'):
+        if ('fields' in changes or secrets is not None or cleared is not None) and _takes_key_guard(
+            backend, 'row_check'
+        ):
             changes['row_check'] = _row_check(row.provider, ctype, secrets if whole else None)
 
-        # Step 4d: secret fields that do not replace the held ones whole go as an edit, applied in the keyring's
-        # write to the secret it holds then, so a field another save set meanwhile is kept too. A keyring that
-        # cannot apply one is refused in words: sealing the given fields whole would drop every other held one
-        if secrets is not None and not whole:
+        # Step 4d: secret fields that do not replace the held ones whole, and those removed, go as an edit,
+        # applied in the keyring's write to the secret it holds then, so a field another save set meanwhile is
+        # kept too. A keyring that cannot apply one is refused in words: sealing the given fields whole would drop
+        # every other held one. On a whole replacement the fields removed are among those it drops
+        if (secrets is not None and not whole) or (cleared is not None and secrets is None):
             if not _takes_key_guard(backend, 'secret_edit'):
                 raise RuntimeError(_NO_SECRET_EDIT)
-            del changes['secret']
-            changes['secret_edit'] = SecretEdit.of(secrets)
+            changes.pop('secret', None)
+            changes['secret_edit'] = SecretEdit.of(secrets or {}, cleared or ())
 
         # Step 5: change it in the caller's org; one deleted meanwhile is the protocol's KeyError
         try:
@@ -2383,6 +2552,9 @@ class CredentialsCommands(DAPConn):
             'fields': sorted(changes['fields']) if 'fields' in changes else [],
             'secretFields': sorted(secrets) if secrets is not None else [],
         }
+        if cleared is not None:
+            # The secret fields removed, by name, never a value
+            receipt['secretFieldsCleared'] = list(cleared)
         if moved:
             # Where its key goes, or how safely, changed: the fields by name, never a value (T1)
             receipt['moved'] = list(moved)

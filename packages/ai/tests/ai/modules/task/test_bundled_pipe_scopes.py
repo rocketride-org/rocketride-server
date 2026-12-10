@@ -23,8 +23,8 @@
 """The pipelines this repository ships read their credential scopes as a run reads them (spec §2 rule 6, §6).
 
 Every bundled pipeline (the examples, the nodes' ``example.pipe`` files, the
-apps' pipes, the server's test pipelines, the MCP package's pipeline, and the
-whole-pipeline examples in the docs) is read with the engine's own services,
+apps' pipes, the MCP package's pipeline, and the whole-pipeline examples in
+the docs) is read with the engine's own services,
 as a start reads it. Each carries its format marker, each component's config
 resolves against its node's current schema with no member it does not know,
 and each component whose service declares a
@@ -225,27 +225,67 @@ def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
     if marker_problem is not None:
         problems.append(f'{name}: {marker_problem}')
     for component in pipeline.get('components') or []:
-        if not isinstance(component, dict) or not isinstance(component.get('provider'), str):
-            continue
-        if component['provider'] == '...':
-            continue  # a skeleton's elided provider (the docs' field-layout examples), no node to check
-        schema = node_schema(component['provider'])
-        if schema is None:
-            problems.append(f'{name} {component.get("id")}: no node serves the provider {component["provider"]!r}')
-            continue
-        config = component.get('config') or {}
-        try:
-            resolveConfig(schema, IJson.toDict(config))
-        except (ConfigError, ValueError) as error:
-            # A ${ROCKETRIDE_*} value is checked when a run fills it, so the complaint about that one setting is
-            # set aside; every other complaint (another setting's value, an unknown or misplaced key) is a problem
-            filled = _filled_later(config)
-            for part in str(error).split('; '):
-                named = re.match(r'"([^"]+)"', part)
-                if named and named.group(1).split('[')[0] in filled and 'unknown config key' not in part:
-                    continue
-                problems.append(f'{name} {component.get("id")}: {part}')
+        problems.extend(_component_problems(name, component))
     return problems
+
+
+def _component_problems(name: str, component: Any) -> List[str]:
+    """
+    What the current format refuses in one component: a provider no node serves, or a config its schema refuses.
+
+    Args:
+        name: What the problems are named by (the file, or the doc and its block).
+        component: The component as it is written.
+
+    Returns:
+        One line per problem.
+    """
+    if not isinstance(component, dict) or not isinstance(component.get('provider'), str):
+        return []
+    if component['provider'] == '...':
+        return []  # a skeleton's elided provider (the docs' field-layout examples), no node to check
+    schema = node_schema(component['provider'])
+    if schema is None:
+        return [f'{name} {component.get("id")}: no node serves the provider {component["provider"]!r}']
+    config = component.get('config') or {}
+    problems = []
+    try:
+        resolveConfig(schema, IJson.toDict(config))
+    except (ConfigError, ValueError) as error:
+        # A ${ROCKETRIDE_*} value is checked when a run fills it, so the complaint about that one setting is
+        # set aside; every other complaint (another setting's value, an unknown or misplaced key) is a problem
+        filled = _filled_later(config)
+        for part in str(error).split('; '):
+            named = re.match(r'"([^"]+)"', part)
+            if named and named.group(1).split('[')[0] in filled and 'unknown config key' not in part:
+                continue
+            problems.append(f'{name} {component.get("id")}: {part}')
+    return problems
+
+
+def _doc_fragments() -> List[Tuple[str, Dict[str, Any]]]:
+    """
+    Every component a doc shows on its own, outside a whole pipeline, with a config: named ``file#n``.
+
+    A block with neither the format marker nor a components list is a fragment, and the whole-pipeline
+    checks above do not read it; a reader still copies the component's config into a pipeline, so the
+    config is held to its node's schema the same way. A block that does not parse (``...`` for the rest)
+    is not read, and neither is a component with no config, which shows where a node goes, not a setting.
+    """
+    found = []
+    for path in sorted({path for pattern in DOC_GLOBS for path in REPO_ROOT.glob(pattern)}):
+        text = path.read_text(encoding='utf-8')
+        for index, block in enumerate(_JSON_BLOCK.findall(text), 1):
+            if '"components"' in block or '"schema"' in block or '"provider"' not in block:
+                continue
+            try:
+                parsed = json5.loads(block) if json5 else json.loads(block)
+            except ValueError:
+                continue
+            for item in parsed if isinstance(parsed, list) else [parsed]:
+                if isinstance(item, dict) and isinstance(item.get('config'), dict):
+                    found.append((f'{path.relative_to(REPO_ROOT).as_posix()}#{index}', item))
+    return found
 
 
 def _filled_later(config: Any, prefix: str = '') -> set:
@@ -266,6 +306,16 @@ def test_every_shipped_pipeline_is_in_the_current_format():
     problems = []
     for name, pipeline in _shipped():
         problems.extend(_config_problems(name, pipeline))
+    assert problems == []
+
+
+def test_every_doc_component_shown_on_its_own_is_in_the_current_format():
+    """A component a doc shows outside a whole pipeline: its config resolves against its node's schema, as written."""
+    fragments = _doc_fragments()
+    assert fragments, 'no doc shows a component on its own: the fragment scan reads nothing'
+    problems = []
+    for name, component in fragments:
+        problems.extend(_component_problems(name, component))
     assert problems == []
 
 
