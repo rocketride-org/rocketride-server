@@ -102,7 +102,11 @@ def test_image_cleanup_forwards_nested_source_and_name():
     _, begin_mime, begin_payload = capture.calls[0]
     assert begin_mime == 'image/png'
 
-    payload = json.loads(begin_payload.decode('utf-8'))
+    # The BEGIN carries the whole descriptor the node built - {type, metadata} - which
+    # the engine forwards untouched; it used to wrap these fields in one of its own
+    sent = json.loads(begin_payload.decode('utf-8'))
+    assert sent['type'] == 'ImageStream'
+    payload = sent['metadata']
     # The transform's own size at the top; the input's chain nested under `source`.
     assert payload['size'] == len(_OUT_BYTES)
     assert payload['name'] == 'BBC.frame0.png'  # inherited (one-to-one)

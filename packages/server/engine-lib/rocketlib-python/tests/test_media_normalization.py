@@ -32,10 +32,12 @@ def _descriptor(size, kind='ImageStream'):
 
 
 def _enrichment(size):
-    """A producer's raw enrichment: carries a size, but no `type`.
+    """Bytes that carry a size but no `type`: not a descriptor, whatever is inside.
 
-    What a consumer receives with RR_STREAM_DESCRIPTOR=0, when the engine
-    forwards the producer's payload unwrapped.
+    A producer that writes its own JSON on BEGIN without the marker, or anything else
+    that lands in that slot, reaches a receiver like this. It used to be the shape the
+    engine forwarded with its descriptor hook turned off; the hook and its switch are
+    gone, and what remains is the simpler rule - no marker, no promise.
     """
     return json.dumps({'origin': 'extracted', 'size': size}).encode('utf-8')
 
@@ -179,11 +181,13 @@ def test_undeclared_stream_gets_no_end_and_is_reported(warnings):
     assert 'declared=None' in warnings[0]
 
 
-def test_enrichment_without_a_type_marker_is_not_read_as_a_descriptor(warnings):
-    """The RR_STREAM_DESCRIPTOR=0 shape: a real size, but no `type`.
+def test_a_payload_without_a_type_marker_is_not_read_as_a_descriptor(warnings):
+    """A real size, but no `type`: the lane holds nobody to a promise it cannot read.
 
-    Reading it would make the kill switch change behaviour rather than disable the
-    feature, so the parser requires the marker the C++ builder adds.
+    The marker is the whole test of whether BEGIN bytes describe a stream. A producer
+    builds the descriptor itself now, so anything in that slot without the marker is
+    something else - raw bytes, a node's own JSON - and a `size` found inside it is
+    not a declaration this lane may check a stream against.
     """
     node = _Node()
     _stream(node, 4, payload=_enrichment(4), data=b'AAAA')

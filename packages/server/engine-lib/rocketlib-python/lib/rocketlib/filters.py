@@ -1053,15 +1053,16 @@ def _avi_declared_size(payload: Any) -> Optional[int]:
     """
     Read the byte count a media BEGIN payload declares.
 
-    Only the size is wanted, so this deliberately accepts payloads that
-    ``ai.common.avi.descriptor.descriptor_from_payload`` rejects: that parser also
-    demands ``metadata.objectId``, which the C++ builder emits only when the entry
-    carries one. A stream can declare a perfectly usable size without it.
+    Only the size is wanted, and the two readers of a media BEGIN now agree on what
+    a descriptor is: the ``type`` marker alone. There is no identity key to demand -
+    the producer describes its stream and nothing of the object it came from - and
+    ``descriptor_from_payload`` dropped its ``metadata.objectId`` requirement with
+    the engine's own builder.
 
-    A ``type`` marker is required, though. With ``RR_STREAM_DESCRIPTOR=0``
-    the engine forwards the producer's own enrichment unwrapped, and that carries a
-    ``size`` but never a ``type`` — reading it would make the kill switch quietly
-    change behaviour instead of disabling the feature.
+    A ``type`` marker is still required. A producer that sends raw bytes on BEGIN, or
+    media on a lane with no descriptor, leaves something there that is not a
+    descriptor, and a ``size`` found inside it is not a promise this lane may hold
+    anyone to.
 
     Args:
         payload (Any): The raw BEGIN byte slot.

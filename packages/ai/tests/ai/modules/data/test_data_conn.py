@@ -325,10 +325,22 @@ def _make_pipe_conn(lane, mime_type='text/plain', size=None):
     )
 
 
+#: The type marker each lane's descriptor carries (ai.common.avi.descriptor.STREAM_TYPES).
+_LANE_TYPE = {'audio/wav': 'AudioStream', 'video/mp4': 'VideoStream', 'image/png': 'ImageStream'}
+
+
 def _begin_payload(call):
-    """The stream metadata a lane's BEGIN carried, as the dict the producer sent."""
+    """The stream metadata a lane's BEGIN carried, from inside the descriptor sent.
+
+    The payload is the whole descriptor - ``{type, metadata}`` - because the producer
+    builds it; the engine used to wrap a producer's bare fields in one of its own and
+    is now a pipe. The ``type`` marker is checked here, against the lane's mime, so
+    each case below can read the metadata alone.
+    """
     action, mime, payload = call.args
-    return action, mime, json.loads(bytes(payload).decode('utf-8'))
+    sent = json.loads(bytes(payload).decode('utf-8'))
+    assert sent['type'] == _LANE_TYPE[mime], f'{mime} carries no descriptor of its lane'
+    return action, mime, sent['metadata']
 
 
 def test_begin_audio_calls_writeAudio_with_begin_action():

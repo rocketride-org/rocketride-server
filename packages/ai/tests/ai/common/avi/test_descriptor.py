@@ -132,6 +132,24 @@ def test_unset_optionals_are_omitted_not_null():
     assert 'fps' not in payload['metadata']
 
 
+#: Each lane's type marker, as the wire contract names it.
+_LANE_TYPES = {'image': 'ImageStream', 'audio': 'AudioStream', 'video': 'VideoStream'}
+
+
+def _sent(payload: bytes, kind: str) -> dict:
+    """The metadata inside a lane builder's payload, with its type marker checked.
+
+    A lane builder returns the WHOLE descriptor - ``{type, metadata}`` - because the
+    producer builds it; the engine used to wrap a producer's bare fields in a
+    descriptor of its own and now forwards the buffer untouched. Checking the marker
+    here is not ceremony: it is the only thing that tells a receiver these bytes
+    describe the stream instead of being the stream.
+    """
+    sent = json.loads(bytes(payload).decode('utf-8'))
+    assert sent['type'] == _LANE_TYPES[kind], sent
+    return sent['metadata']
+
+
 # ---------------------------------------------------------------------------
 # safety: bad payloads -> None (never raise)
 # ---------------------------------------------------------------------------
@@ -196,10 +214,12 @@ def test_the_builder_takes_no_identity_from_an_instance():
 
     assert payload['type'] == 'VideoStream'
     assert (metadata['size'], metadata['stream_index'], metadata['source_mime']) == (11, 0, 'video/mp4')
-    # None of the object's own identity, whatever the instance holds
-    assert metadata.get('objectId') == ''
-    for key in ('parent', 'permissionId', 'signature', 'nodeId'):
-        assert key not in metadata, f'{key} came from the instance'
+    # None of the object's own identity, whatever the instance holds - and the empty
+    # objectId the model demands does not reach the wire either: the serializer drops
+    # the placeholder, the parser puts it back, and a receiver is never handed a key
+    # that reads as "this stream belongs to nothing"
+    for key in ('objectId', 'parent', 'permissionId', 'signature', 'nodeId'):
+        assert key not in metadata, f'{key} reached the wire'
 
 
 def test_missing_chunkid_is_defaulted():
@@ -243,22 +263,21 @@ def test_every_lane_payload_carries_the_stream_number():
     """
     All three lane builders put the producer's number in the payload.
 
-    Until the engine stops injecting its own descriptor the engine's counter wins over
-    this value - it sets the key before merging a producer's payload - so what this pins
-    is that the producer SENDS it, which is what the engine's removal then relies on.
+    The number is the producer's alone now: the engine kept three counters of its own
+    and overwrote this key with them, and both are gone with its builder.
     """
-    for payload in (
-        D.image_begin_payload(None, size=1, stream_index=2),
-        D.audio_begin_payload(None, size=1, stream_index=2),
-        D.video_begin_payload(None, size=1, stream_index=2),
+    for kind, payload in (
+        ('image', D.image_begin_payload(None, size=1, stream_index=2)),
+        ('audio', D.audio_begin_payload(None, size=1, stream_index=2)),
+        ('video', D.video_begin_payload(None, size=1, stream_index=2)),
     ):
-        assert json.loads(payload.decode('utf-8'))['stream_index'] == 2
+        assert _sent(payload, kind)['stream_index'] == 2
 
     # 0 is sent, not dropped as a false-y value: a single-stream producer says 0
-    assert json.loads(D.audio_begin_payload(None, size=1, stream_index=0).decode('utf-8'))['stream_index'] == 0
+    assert _sent(D.audio_begin_payload(None, size=1, stream_index=0), 'audio')['stream_index'] == 0
 
     # And a producer that does not know its number leaves the key out entirely
-    assert 'stream_index' not in json.loads(D.audio_begin_payload(None, size=1).decode('utf-8'))
+    assert 'stream_index' not in _sent(D.audio_begin_payload(None, size=1), 'audio')
 
 
 def test_build_stream_descriptor_rejects_unknown_kind():
@@ -499,10 +518,9 @@ def test_inherited_or_derived_name():
 
 def test_image_begin_payload_shape_and_nesting():
     """image_begin_payload assembles {origin,size,dims,source,name} and nests a prior chain."""
-    payload = json.loads(
-        D.image_begin_payload(_image_descriptor(), size=1234, width=128, height=128, name='BBC.frame0.png').decode(
-            'utf-8'
-        )
+    payload = _sent(
+        D.image_begin_payload(_image_descriptor(), size=1234, width=128, height=128, name='BBC.frame0.png'),
+        'image',
     )
     assert payload['origin'] == 'extracted'
     assert payload['size'] == 1234
@@ -510,8 +528,8 @@ def test_image_begin_payload_shape_and_nesting():
     assert payload['name'] == 'BBC.frame0.png'
     assert payload['source']['source_mime'] == 'image/png'  # the frame layer
     assert payload['source']['source'] == {'source_mime': 'video/mp4', 'duration': 74.05}  # video nested
-    # no descriptor + absent dims/name -> just {origin, size}
-    assert json.loads(D.image_begin_payload(None, size=10).decode('utf-8')) == {'origin': 'extracted', 'size': 10}
+    # no descriptor + absent dims/name -> just {origin, size} inside the descriptor
+    assert _sent(D.image_begin_payload(None, size=10), 'image') == {'origin': 'extracted', 'size': 10}
 
 
 class _CaptureInstance:
@@ -537,7 +555,7 @@ def test_forward_enriched_image_emits_enriched_triplet():
     assert (a0, a1, a2) == (AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END)
     assert m0 == m1 == m2 == 'image/png'
     assert b1 == img  # WRITE carries the exact bytes
-    payload = json.loads(b0.decode('utf-8'))
+    payload = _sent(b0, 'image')
     assert payload['size'] == len(img)
     assert payload['width'] == 8 and payload['height'] == 4  # best-effort decoded from bytes
     assert payload['name'] == 'BBC.frame0.png'  # inherited (one-to-one)
@@ -578,7 +596,7 @@ def _audio_descriptor(**overrides):
 
 def test_audio_begin_payload_shape_and_nesting():
     """audio_begin_payload assembles {origin,size,detail,source,name} and nests a prior chain."""
-    payload = json.loads(
+    payload = _sent(
         D.audio_begin_payload(
             _audio_descriptor(),
             size=4410,
@@ -587,7 +605,8 @@ def test_audio_begin_payload_shape_and_nesting():
             channels=1,
             format='wav',
             name='speech.wav',
-        ).decode('utf-8')
+        ),
+        'audio',
     )
     assert payload['origin'] == 'generated'  # these producers synthesize, they do not extract
     assert payload['size'] == 4410
@@ -601,10 +620,11 @@ def test_audio_begin_payload_shape_and_nesting():
 
 def test_video_begin_payload_shape_and_nesting():
     """video_begin_payload does the same with the video-side detail keys."""
-    payload = json.loads(
+    payload = _sent(
         D.video_begin_payload(
             _video_descriptor(), size=98765, duration=12.5, fps=30, width=1280, height=720, name='out.mp4'
-        ).decode('utf-8')
+        ),
+        'video',
     )
     assert payload['origin'] == 'generated'
     assert payload['size'] == 98765
@@ -617,12 +637,15 @@ def test_video_begin_payload_shape_and_nesting():
 def test_media_begin_payloads_omit_what_they_were_not_told():
     """`size` is optional here: a producer streaming its bytes cannot know the total.
 
-    Omitting the key leaves the engine's own fallback in place, which is honest;
-    inventing a number would make every consumer read the stream as truncated.
+    There is no engine fallback behind it any more - the engine filled an absent size
+    from the source object's own byte count, which for an extracted stream was the
+    CONTAINER's size and not the stream's. An absent key now means exactly what it
+    says: nothing promised, so the media lane checks nothing. Inventing a number would
+    make every consumer read the stream as truncated.
     """
-    assert json.loads(D.audio_begin_payload(None).decode('utf-8')) == {'origin': 'generated'}
-    assert json.loads(D.video_begin_payload(None).decode('utf-8')) == {'origin': 'generated'}
-    assert json.loads(D.audio_begin_payload(None, size=10, origin='ingested').decode('utf-8')) == {
+    assert _sent(D.audio_begin_payload(None), 'audio') == {'origin': 'generated'}
+    assert _sent(D.video_begin_payload(None), 'video') == {'origin': 'generated'}
+    assert _sent(D.audio_begin_payload(None, size=10, origin='ingested'), 'audio') == {
         'origin': 'ingested',
         'size': 10,
     }
@@ -654,7 +677,7 @@ def test_forward_enriched_audio_emits_enriched_triplet():
     assert (a0, a1, a2) == (AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END)
     assert m0 == m1 == m2 == 'audio/wav'
     assert b1 == clip  # WRITE carries the exact bytes
-    payload = json.loads(b0.decode('utf-8'))
+    payload = _sent(b0, 'audio')
     assert payload['size'] == len(clip)  # the clip's own length, not the source object's
     assert payload['format'] == 'wav'
     assert payload['name'] == 'speech.wav'
@@ -674,7 +697,7 @@ def test_forward_enriched_video_emits_enriched_triplet():
     assert (a0, a2) == (AVI_ACTION.BEGIN, AVI_ACTION.END)
     assert m0 == 'video/mp4'
     assert b1 == movie
-    payload = json.loads(b0.decode('utf-8'))
+    payload = _sent(b0, 'video')
     assert payload == {'origin': 'generated', 'size': len(movie), 'duration': 2.0, 'fps': 30, 'name': 'out.mp4'}
 
 
@@ -702,15 +725,19 @@ def test_parser_accepts_every_canonical_key():
     """Consumer conformance: descriptor_from_payload parses a descriptor carrying every
     canonical metadata key, preserving each one.
 
-    Pairs with the C++ builder-conformance test (which asserts the builder emits only
-    canonical keys): together they enforce that the C++-produced key set and the
-    Python-consumed key set both agree with the descriptor_keys.json contract.
+    The C++ builder-conformance half of this pair went with the builder: the engine
+    produces no descriptor now. What this guards is that every key the fixture declares
+    is one the parser keeps, so a producer - this module, or the parse node's Java
+    extractor, which is held to the same fixture - can send any of them and have it
+    arrive.
     """
     fixture = json.loads(_FIXTURE.read_text(encoding='utf-8'))
     m = fixture['metadata']
     keys = m['required'] + m['optional_common'] + m['optional_video'] + m['optional_audio']
 
     # Type-correct sample per canonical key (DocMetadata validates its declared fields).
+    # permissionId is no longer a canonical key; it stays here because the parser must
+    # still take it as an int from a descriptor an older engine put on the wire.
     int_keys = {'permissionId', 'size', 'stream_index', 'width', 'height', 'sample_rate'}
     float_keys = {'start_offset', 'duration', 'fps'}
 
