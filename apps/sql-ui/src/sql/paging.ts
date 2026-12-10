@@ -170,6 +170,7 @@ export interface PageStatements {
  * @param tableName - The table to page over.
  * @param table - The table's reflected schema.
  * @param req - The grid's page request.
+ * @param extra - Rows to read past the page's end (the count cache's probe).
  * @returns The page statements and their bind values.
  */
 export function buildPageStatements(
@@ -177,6 +178,7 @@ export function buildPageStatements(
 	tableName: string,
 	table: SqlSchemaTable,
 	req: IDataGridPageRequest,
+	extra = 0,
 ): PageStatements {
 	const target = quoteIdent(dialect, tableName);
 	const { clause: where, params } = buildWhere(dialect, table, req);
@@ -195,7 +197,7 @@ export function buildPageStatements(
 	// text, and several engines reject a bind parameter in those positions.
 	const offset = (req.page - 1) * req.size;
 	return {
-		select: `SELECT * FROM ${target}${where}${orderBy} LIMIT ${req.size} OFFSET ${offset}`,
+		select: `SELECT * FROM ${target}${where}${orderBy} LIMIT ${req.size + extra} OFFSET ${offset}`,
 		count: `SELECT COUNT(*) AS total FROM ${target}${where}`,
 		params,
 	};
