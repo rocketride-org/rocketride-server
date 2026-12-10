@@ -25,35 +25,28 @@
 """
 A media stream's description: whatever JSON the node that sends it chooses to send.
 
-THERE IS NO CONTRACT HERE. The ``BEGIN`` buffer of a media lane carries a JSON object if
-its producer wants it to, and that object holds whatever that producer has to say. No key is
-required - not a type, not a mime, not a size, not a stream number - and no key is
-forbidden. A producer may send nothing at all.
+There is no fixed shape. A media lane's ``BEGIN`` buffer carries a JSON object if its
+producer wants it to, holding whatever that producer has to say. No key is required - not a
+type, a mime, a size or a stream number - none is forbidden, and a producer may send
+nothing at all.
 
-So the receiving side is one function, :func:`description_from_payload`, which parses the
-buffer and hands back a plain dict. Everything else here is an OPTIONAL CONVENIENCE for
-producers and receivers that happen to want it. Nothing is a gate: a node may build its own
-JSON and write it, and some do.
+So receiving is one function, :func:`description_from_payload`, which gives back a plain
+dict or None. Everything else here is optional: a node may build its own JSON instead.
 
-WHAT A RECEIVER MUST THEREFORE DO. Read every key with a default, look at the stream itself,
-or raise an error naming what it needed and did not get. A receiver that assumes a key is
-there is wrong about this lane rather than unlucky.
+A RECEIVER reads every key with a default, looks at the stream itself, or raises an error
+naming what it needed and did not get.
 
-WHERE THE KEYS ARE WRITTEN DOWN. In the producing node's own README, which says what it puts
-in a description, what each key means, and when it leaves one out. That is the only place:
-there is no schema, no fixture, no list of blessed keys, because the set belongs to the
-producer and changes without anyone's permission.
+THE KEYS A PRODUCER SENDS are written in that node's own README - what it puts in a
+description, what each key means, and when it leaves one out. There is no schema and no
+list of blessed keys, because the set belongs to the producer.
 
 THE OBJECT'S IDENTITY IS NOT A STREAM'S. ``objectId``, ``chunkId``, ``parent``,
-``permissionId``, ``signature`` and ``nodeId`` are facts about the OBJECT a node is working
-on, and a receiver reads them from its current object, where they are true. Nothing here
-writes them, defaults them or carries them on, and :func:`nested_source` strips them should
-an upstream description somehow hold one.
+``permissionId``, ``signature`` and ``nodeId`` belong to the object a node is working on,
+and a receiver reads them from its current object. Nothing here writes them, and
+:func:`nested_source` strips them if an upstream description holds one.
 
-ONE SHAPE CONVENTION, and only one: a description nested inside another - an upstream hop's,
-carried by a node that transforms its input - sits under the key ``source``. A producer that
-chooses its own key called ``source`` has it overwritten by the nesting helpers; that is the
-whole of the convention, and the producing READMEs say so.
+ONE CONVENTION: a description nested inside another sits under the key ``source``, which the
+nesting helpers overwrite.
 """
 
 from __future__ import annotations
@@ -82,15 +75,13 @@ def description_from_payload(buffer: Optional[bytes]) -> Optional[Dict[str, Any]
     Read a media ``BEGIN`` buffer as the stream's description.
 
     Args:
-        buffer (Optional[bytes]): The raw ``BEGIN`` byte slot. It may be empty, and it may
-            hold anything at all: a producer is free to put something else there, or
-            nothing.
+        buffer (Optional[bytes]): The raw ``BEGIN`` byte slot, which may be empty and may
+            hold anything at all.
 
     Returns:
         Optional[Dict[str, Any]]: The JSON object the producer sent, as a plain dict, or
-        None when the buffer is empty, is not valid UTF-8, is not valid JSON, or holds JSON
-        that is not an object. None means "this stream came with no description", which is
-        allowed, and the receiver copes.
+        None when the buffer is empty, is not UTF-8, is not JSON, or is JSON that is not an
+        object. None means this stream came with no description, which is allowed.
     """
     if not buffer:
         return None
@@ -105,10 +96,8 @@ def description_to_payload(**fields: Any) -> bytes:
     """
     Encode a description for the ``BEGIN`` buffer, leaving out what the producer does not know.
 
-    A convenience, not a requirement: a producer may just as well build a dict and
-    ``json.dumps`` it. A key whose value is None is omitted rather than sent as null,
-    because an absent key says "I do not know this" where a null says "I know it is
-    nothing".
+    A key whose value is None is omitted rather than sent as null: an absent key says "I do
+    not know this", a null says "I know it is nothing".
 
     Args:
         **fields: Whatever this producer has to say about the stream it is beginning.
@@ -123,9 +112,8 @@ def nested_source(description: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """
     An upstream description, ready to nest under ``source`` in this hop's own.
 
-    The chain nests by recursion of the data: an upstream description that already carries a
-    ``source`` brings it along, so provenance goes as deep as the pipeline is long with no
-    per-hop bookkeeping.
+    An upstream description that already carries a ``source`` brings it along, so the chain
+    goes as deep as the pipeline is long with no per-hop bookkeeping.
 
     Args:
         description (Optional[Dict[str, Any]]): The description this node received, or None.
@@ -148,23 +136,18 @@ def next_stream_index(owner: Any, lane: str) -> int:
     """
     The producer's own number for the stream it is about to begin, from 0 per object.
 
-    THE RULE, for a producer that wants to number its streams: per object, per lane, from 0,
+    The rule, for a producer that wants to number its streams: per object, per lane, from 0,
     in the order the producer begins them, a document's embedded media counting as one
-    sequence however deeply it was nested. Nothing requires a producer to say this at all.
+    sequence however deeply nested. Nothing requires a producer to number anything.
 
-    The count is kept on the caller and cleared at the object boundary by ``rocketlib``'s
-    ``_avi_reset_lanes``, which the wrapped ``open()`` calls - the one place every object
-    passes through. It also starts again here when the current object's id changes, which
-    covers a producer whose ``open`` is not wrapped, since that hook is installed only on a
-    node that consumes a media lane. An id alone would not do: a held pipe can close an
-    object and reopen the same id on the same instance, where the id has not changed and the
-    object has.
+    The count lives on the caller and is cleared at each object's ``open()`` by
+    ``rocketlib``'s ``_avi_reset_lanes``; it also restarts here when the current object's id
+    changes, which covers a producer whose ``open`` is not wrapped.
 
     Args:
         owner (Any): The producer to keep the count on, normally the node instance. Its
-            current object is read defensively, so a producer running without one still
-            counts.
-        lane (str): ``'image'``, ``'audio'`` or ``'video'``; each lane counts separately.
+            current object is read defensively, so a producer without one still counts.
+        lane (str): ``'image'``, ``'audio'`` or ``'video'``; each counts separately.
 
     Returns:
         int: The stream's number, 0 for the first of this object on this lane.
@@ -185,8 +168,7 @@ def index_after_forwarded(owner: Any, lane: str, description: Optional[Dict[str,
 
     For a node that suppresses the engine's default forwarding on END only: the inbound
     ``BEGIN`` and its writes are passed through, so two streams leave on that lane and this
-    node's own count cannot see the first of them. The emitted stream takes the number after
-    the forwarded one, read off the description that went with it.
+    node's own count cannot see the first. The emitted one takes the number after it.
 
     Args:
         owner (Any): The producer, for the fallback count.
@@ -212,8 +194,7 @@ def image_dims(image_bytes: Optional[bytes]) -> tuple:
     """
     Best-effort ``(width, height)`` of an encoded image, or ``(None, None)``.
 
-    Reads the header through Pillow, with no full decode, and never raises - so a producer
-    can always try it before describing an image it is about to send.
+    Reads the header through Pillow, with no full decode, and never raises.
 
     Args:
         image_bytes (Optional[bytes]): The encoded image.
@@ -238,8 +219,8 @@ def current_object_path(owner: Any) -> Optional[str]:
     """
     The path of the object a node is working on, read defensively.
 
-    One place, so a node naming a stream does not copy the walk. Either shape is accepted: a
-    node (holding ``instance``) or the binding itself (holding ``currentObject``).
+    Either shape is accepted: a node (holding ``instance``) or the binding itself (holding
+    ``currentObject``).
 
     Args:
         owner (Any): The node instance or its ``instance``.
@@ -258,11 +239,10 @@ def _source_stem(description: Optional[Dict[str, Any]], fallback_path: Optional[
     """
     The source media's own file name without its extension.
 
-    Reads ``resource_name`` - the name a stream had inside its container, if its producer
-    said so - and falls back to the object's path, which only the caller has. The stream's
-    own ``name`` is deliberately not consulted: that is this hop's output name, and using it
-    as the stem would rename every chained output, a crop of a frame becoming
-    ``clip.frame0.crop0.jpg`` instead of ``clip.crop0.jpg``.
+    Reads ``resource_name``, the name a stream had inside its container, and falls back to
+    the object's path, which only the caller has. The stream's own ``name`` is not
+    consulted: that is this hop's output name, and using it as the stem would rename every
+    chained output (``clip.frame0.crop0.jpg`` rather than ``clip.crop0.jpg``).
 
     Args:
         description (Optional[Dict[str, Any]]): The inbound description, or None.
@@ -380,10 +360,8 @@ def attach_name(
     Stamp a derived ``metadata.name`` onto a document, in place.
 
     A no-op when nothing names the source, so a bare ``.frame0.png`` is never emitted. The
-    document's own ``parent`` is the fallback - the caller has already filled it from the
-    instance - and it is used only when a description arrived and named nothing: with NO
-    description there is no stream being described, and naming the output after the object
-    would invent provenance that never arrived.
+    document's own ``parent`` is the fallback, used only when a description arrived and
+    named nothing: with no description there is no stream to name the output after.
 
     Args:
         metadata (DocMetadata): The output document's metadata.
@@ -411,8 +389,8 @@ def rename_ext(metadata: Optional[DocMetadata], ext: str) -> Optional[DocMetadat
     """
     A copy of ``metadata`` whose ``name`` ends in ``ext`` instead of what it ended in.
 
-    For a node that changes a document's content type, image to text say. Copies before
-    mutating, so a shared upstream metadata object is not altered.
+    For a node that changes a document's content type. Copies before mutating, so a shared
+    upstream metadata object is not altered.
 
     Args:
         metadata (Optional[DocMetadata]): The document metadata, or None.
@@ -448,10 +426,9 @@ def forward_enriched_image(
     """
     Send one complete image as a stream, describing it on the way.
 
-    What it chooses to say: the emitted image's own mime and byte length, its dimensions
-    (best-effort from the bytes when not given), how it came about, this hop's name, the
-    stream's number when the caller passes one, and the input's description nested under
-    ``source``. A producer wanting to say something else builds its own dict instead.
+    It says: the image's mime and byte length, its dimensions (read from the bytes when not
+    given), ``origin``, this hop's name, the stream's number when given, and the input's
+    description under ``source``. A producer wanting to say something else builds its own.
 
     Args:
         instance (Any): The node's ``self.instance``, or anything exposing ``writeImage``.
@@ -499,8 +476,7 @@ def forward_enriched_audio(
     """
     Send one complete audio clip as a stream, describing it on the way.
 
-    Derives no name: these producers have no inbound stream to derive one from, so a caller
-    that wants a name passes one.
+    Derives no name: a caller that wants one passes it.
 
     Args:
         instance (Any): Anything exposing ``writeAudio``.
