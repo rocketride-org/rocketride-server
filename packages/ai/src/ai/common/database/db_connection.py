@@ -921,6 +921,14 @@ class AbortedCommitError(TransactionAbortedError, TransactionNotCommittedError):
 class GeneratedQueryInTransactionError(ValueError):
     """A generated query, or the plan of one, was asked for while a transaction is open on the pipe."""
 
+    code = 'GENERATED_QUERY_IN_TRANSACTION'
+
+
+class RowLimitExceededError(RuntimeError):
+    """An execute result carried more rows than ``max_execute_rows``, so it is refused rather than cut short."""
+
+    code = 'ROW_LIMIT_EXCEEDED'
+
 
 # What every generated-query path answers while the pipe's transaction is open: the tools, the questions lane, the
 # plan and the query itself, on every database
@@ -998,8 +1006,9 @@ def _run_statement(
     Raises:
         StatementError: The statement has values and cannot be bound for certain, or a placeholder names a value
             past the end of ``params``; nothing is sent.
-        RuntimeError: The result carries more than ``max_rows`` rows. Raised inside the caller's transaction, so a
-            unit of its own rolls back and a write that overflowed (``INSERT ... RETURNING``) is not committed.
+        RowLimitExceededError: The result carries more than ``max_rows`` rows. Raised inside the caller's
+            transaction, so a unit of its own rolls back and a write that overflowed (``INSERT ... RETURNING``) is
+            not committed.
     """
     # Step 1: on MySQL through PyMySQL, what the session read still holds right before the send
     raw = _pymysql_of(conn)
@@ -1029,7 +1038,7 @@ def _run_statement(
     shaped = shape_execute_result(result, max_rows, row_mode)
     if shaped is None:
         error(EXECUTE_OVERFLOW.format(max_rows=max_rows))
-        raise RuntimeError(EXECUTE_OVERFLOW.format(max_rows=max_rows))
+        raise RowLimitExceededError(EXECUTE_OVERFLOW.format(max_rows=max_rows))
     return shaped
 
 
@@ -1442,7 +1451,7 @@ class PipeConnection:
             match: The ``_SAVEPOINT_STMT`` match of the statement.
 
         Raises:
-            ValueError: RELEASE or ROLLBACK TO names a savepoint the pipe does not hold.
+            StatementError: RELEASE or ROLLBACK TO names a savepoint the pipe does not hold; nothing is sent.
             TransactionAbortedError: RELEASE in a transaction PostgreSQL aborted; nothing is sent.
         """
         # Step 1: the savepoint's key, as the database names it: a quoted name as written (its doubled quotes made
@@ -1481,7 +1490,7 @@ class PipeConnection:
                     conn.dialect.do_release_savepoint(conn, savepoint._savepoint)
                     self._savepoints.append((name, conn.begin_nested()))
                 return
-        raise ValueError(f'unknown savepoint: {name}')
+        raise StatementError(f'unknown savepoint: {name}')
 
     def _join(self, conn: Connection) -> NestedTransaction:
         """Take a savepoint in the pipe's open transaction for the node's own work; caller holds the lock.

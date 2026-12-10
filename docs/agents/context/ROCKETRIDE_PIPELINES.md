@@ -552,6 +552,16 @@ LLM/tool/memory node declares which component invokes it — `from` points at th
   pipeline that only stores or reads data with SQL should wire no LLM and no agent. Storing
   through an agent ties every save to that agent's LLM provider and key: a missing key stops
   the save.
+- `db_postgres`, `db_supabase`, `db_mysql`, `db_mariadb`, `db_clickhouse` and `rocketride_sql`
+  give these refusals a stable `code` beside their unchanged message (`EXECUTE_DISABLED`,
+  `INVALID_STATEMENT`, `ROW_LIMIT_EXCEEDED`, `GENERATED_QUERY_IN_TRANSACTION`, `UNSAFE_SQL`,
+  `QUERY_VALIDATION_FAILED`, `QUERY_EXECUTION_FAILED`, `TRANSACTION_NOT_COMMITTED`): branch on
+  the code, not the text, when one is present. `INVALID_STATEMENT` comes from the database
+  nodes only: `rocketride_sql`'s statement check runs in the server's database door, which
+  refuses with its text and no code. Every other error carries none: the database's, the
+  LLM's and the node's other refusals (a malformed call, `begin` while a transaction is
+  open). `db_hotdata` gives no codes: its refusals carry only their text. Each node's README
+  lists the codes under "Error codes".
 
 ### Invoke requirements by agent type
 

@@ -852,7 +852,7 @@ def test_get_sql_surfaces_explain_error_not_rejected_sql():
 
     result = inst.get_sql({'question': 'all users'})
 
-    assert result == {'error': 'column "userz" does not exist', 'valid': False}
+    assert result == {'error': 'column "userz" does not exist', 'code': 'QUERY_VALIDATION_FAILED', 'valid': False}
 
 
 class _FakeInstance:
@@ -902,7 +902,10 @@ def test_write_questions_surfaces_explain_error_not_rejected_sql(is_valid_value)
     inst.writeQuestions(question)
 
     assert fake_instance.text_written == 'syntax error near FROM'
-    assert fake_instance.answer_written.getJson() == {'error': 'syntax error near FROM'}
+    assert fake_instance.answer_written.getJson() == {
+        'error': 'syntax error near FROM',
+        'code': 'QUERY_VALIDATION_FAILED',
+    }
 
 
 @pytest.mark.parametrize('is_valid_value', [True, 'true'])
@@ -964,7 +967,10 @@ def test_write_questions_emits_error_for_unsafe_sql_not_as_data():
     inst.writeQuestions(question)
 
     assert fake_instance.text_written == 'Generated query contains unsafe SQL'
-    assert fake_instance.answer_written.getJson() == {'error': 'Generated query contains unsafe SQL'}
+    assert fake_instance.answer_written.getJson() == {
+        'error': 'Generated query contains unsafe SQL',
+        'code': 'UNSAFE_SQL',
+    }
     assert fake_instance.table_written is None
 
 
@@ -1005,7 +1011,10 @@ def test_write_questions_reports_a_failed_execution_not_the_string_none():
     inst.writeQuestions(question)
 
     assert fake_instance.text_written == 'Query execution failed'
-    assert fake_instance.answer_written.getJson() == {'error': 'Query execution failed'}
+    assert fake_instance.answer_written.getJson() == {
+        'error': 'Query execution failed',
+        'code': 'QUERY_EXECUTION_FAILED',
+    }
     assert fake_instance.table_written is None
 
 
@@ -1088,6 +1097,29 @@ def test_every_failure_fails_a_table_only_question(reply, explain_ok, rows, mess
     assert fake_instance.table_written is None
 
 
+@pytest.mark.parametrize(
+    ('tool', 'reply', 'packet'),
+    [
+        (
+            'get_sql',
+            {'isValid': True, 'query': 'DELETE FROM users'},
+            {'error': 'Generated query contains unsafe SQL', 'code': 'UNSAFE_SQL', 'sql': 'DELETE FROM users'},
+        ),
+        (
+            'get_data',
+            {'isValid': True, 'query': 'SELECT 1'},
+            {'error': 'Query execution failed', 'code': 'QUERY_EXECUTION_FAILED', 'sql': 'SELECT 1', 'rows': []},
+        ),
+    ],
+    ids=['unsafe-sql', 'execution-failed'],
+)
+def test_a_tool_refusal_carries_its_code_beside_its_message(tool, reply, packet):
+    """get_sql and get_data answer a refused query with a stable code next to the unchanged error text."""
+    inst, _ = _question_instance(reply, [], rows=None)
+
+    assert getattr(inst, tool)({'question': 'the question'}) == {**packet, 'valid': False}
+
+
 def test_an_unexpected_failure_reaches_the_lanes_as_a_fixed_message():
     """Exception text we did not write (here an LLM error quoting the rejected SQL) stays in the log."""
     leak = ValueError('Cause: bad JSON. Last response: SELECT secret FROM users WHERE token = 1...')
@@ -1111,8 +1143,12 @@ def test_an_unexpected_failure_of_a_table_only_question_raises_the_fixed_message
     assert raised.value.__suppress_context__
 
 
-# An error key the prompt never asked for: the LLM's own text, here echoing a statement
-_LLM_ERROR_REPLY = {'isValid': False, 'error': 'I would run SELECT token FROM users but the table is missing'}
+# An error key the prompt never asked for: the LLM's own text, here echoing a statement, and a code it made up
+_LLM_ERROR_REPLY = {
+    'isValid': False,
+    'error': 'I would run SELECT token FROM users but the table is missing',
+    'code': 'MADE_UP_BY_THE_LLM',
+}
 
 
 def test_an_error_the_llm_reports_reaches_the_lanes_as_a_fixed_message():
@@ -1276,7 +1312,10 @@ def test_write_questions_reports_a_clickhouse_failure_on_the_lanes():
     inst.writeQuestions(question)
 
     assert fake_instance.text_written == 'Query execution failed'
-    assert fake_instance.answer_written.getJson() == {'error': 'Query execution failed'}
+    assert fake_instance.answer_written.getJson() == {
+        'error': 'Query execution failed',
+        'code': 'QUERY_EXECUTION_FAILED',
+    }
 
 
 def _empty_widgets_global(base):

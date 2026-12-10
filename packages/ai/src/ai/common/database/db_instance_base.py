@@ -108,6 +108,17 @@ def _format_table(table_info: dict) -> dict:
 # What get_data and the question lanes report when _executeSQLQuery returns None
 _QUERY_EXECUTION_FAILED = 'Query execution failed'
 
+# The stable codes get_sql, get_data and the questions lane carry beside a refused generated query's message
+_CODE_UNSAFE_SQL = 'UNSAFE_SQL'
+_CODE_QUERY_VALIDATION_FAILED = 'QUERY_VALIDATION_FAILED'
+_CODE_QUERY_EXECUTION_FAILED = 'QUERY_EXECUTION_FAILED'
+
+
+class ExecuteDisabledError(ValueError):
+    """A raw-SQL tool call reached a node whose owner has not enabled ``allow_execute``."""
+
+    code = 'EXECUTE_DISABLED'
+
 
 class MissingLlmError(ValueError):
     """A natural-language question reached a node with no llm connected."""
@@ -115,6 +126,11 @@ class MissingLlmError(ValueError):
 
 class _QuestionFailed(RuntimeError):
     """A question failed with a message this module wrote for the caller, safe to put on the lanes."""
+
+    def __init__(self, message: str, code: str | None = None):
+        """Carry ``message`` and, for a refused query, its stable ``code``."""
+        super().__init__(message)
+        self.code = code
 
 
 # What the caller gets for a failure whose text the node did not write; the cause goes to the log only
@@ -383,10 +399,10 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         """Refuse a raw-SQL tool call when the node's owner has not enabled ``allow_execute``.
 
         Raises:
-            ValueError: The gate is off.
+            ExecuteDisabledError: The gate is off.
         """
         if not self.IGlobal.allow_execute:
-            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+            raise ExecuteDisabledError('execute tool is disabled for this node (set allow_execute=true)')
 
     @staticmethod
     def _refuseSessionId(args: Any) -> None:
@@ -451,6 +467,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 'truncated': {'type': 'boolean', 'description': 'True if rows were cut at the row limit.'},
                 'valid': {'type': 'boolean', 'description': 'Whether a valid SQL query was generated.'},
                 'error': {'type': 'string', 'description': 'Error message if query generation or execution failed.'},
+                'code': {'type': 'string', 'description': 'Stable code of a refused query; absent on other errors.'},
                 'answer': {
                     'type': 'string',
                     'description': 'LLM text response when the question is not a database query.',
@@ -494,7 +511,13 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             # A result the door could not page (one row over its cap) is a failed query, in the gateway's words
             return {'valid': False, 'error': str(e), 'sql': sql_query, 'rows': []}
         if result is None:
-            return {'valid': False, 'error': _QUERY_EXECUTION_FAILED, 'sql': sql_query, 'rows': []}
+            return {
+                'valid': False,
+                'error': _QUERY_EXECUTION_FAILED,
+                'code': _CODE_QUERY_EXECUTION_FAILED,
+                'sql': sql_query,
+                'rows': [],
+            }
 
         rows = [self._sanitize_row(row) for row in result[:limit]]
         return {'valid': True, 'rows': rows, 'sql': sql_query, 'row_limit': limit, 'truncated': len(result) > limit}
@@ -568,6 +591,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 'sql': {'type': 'string'},
                 'valid': {'type': 'boolean'},
                 'error': {'type': 'string'},
+                'code': {'type': 'string', 'description': 'Stable code of a refused query; absent on other errors.'},
                 'answer': {'type': 'string'},
             },
         },
@@ -593,12 +617,20 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         if is_valid and sql_query and is_sql_safe(sql_query):
             return {'sql': sql_query, 'valid': True}
         elif is_valid and sql_query:
-            return {'error': 'Generated query contains unsafe SQL', 'sql': sql_query, 'valid': False}
+            return {
+                'error': 'Generated query contains unsafe SQL',
+                'code': _CODE_UNSAFE_SQL,
+                'sql': sql_query,
+                'valid': False,
+            }
         elif result.get('error'):
             # EXPLAIN rejected the query on every attempt (or the LLM reported an
             # error) -- surface the error instead of the rejected SQL, so callers
             # can tell this apart from a genuinely off-topic question.
-            return {'error': result['error'], 'valid': False}
+            packet = {'error': result['error'], 'valid': False}
+            if result.get('code'):
+                packet['code'] = result['code']
+            return packet
         else:
             return {'answer': sql_query, 'valid': False}
 
@@ -913,7 +945,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             limit: The row limit the generated query must apply.
 
         Returns:
-            The LLM's reply as a dict with ``isValid`` and ``query``, plus ``error`` when the question failed.
+            The LLM's reply as a dict with ``isValid`` and ``query``, plus ``error`` when the question failed and
+            ``code`` when the database refused every attempt.
 
         Raises:
             GeneratedQueryInTransactionError: A transaction is open on this pipe; the LLM was not asked.
@@ -928,7 +961,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
         for attempt in range(self.IGlobal.max_validation_attempts):
             result = self._buildSQLQueryOnce(question_text, limit=limit, previous_sql=previous_sql, error=last_error)
-            # The prompt asks for no error key: whatever the LLM wrote there is its text, not ours
+            # The prompt asks for no error or code key: whatever the LLM wrote there is its text, not ours
+            result.pop('code', None)
             if result.get('error'):
                 warning(f'The LLM reported an error for the question: {result["error"]}')
                 result['error'] = _QUESTION_FAILED
@@ -961,6 +995,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # so callers can tell this apart from a non-SQL question.
         result['isValid'] = False
         result['error'] = last_error or 'SQL validation failed'
+        result['code'] = _CODE_QUERY_VALIDATION_FAILED
         return result
 
     def _explain(self, query: str) -> tuple[bool, str]:
@@ -1244,11 +1279,11 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             # The EXPLAIN repair loop gave up (`query` still holds the rejected SQL,
             # not an answer) or the LLM reported an error. Report it, never print it as prose.
             if query_json.get('error'):
-                raise _QuestionFailed(query_json['error'])
+                raise _QuestionFailed(query_json['error'], query_json.get('code'))
             # The LLM claimed valid SQL but it fails the safety gate: same rule
             # -- surface the rejection, never emit the unsafe SQL as prose/data.
             if is_valid_query and sql_query and not is_sql_safe(sql_query):
-                raise _QuestionFailed('Generated query contains unsafe SQL')
+                raise _QuestionFailed('Generated query contains unsafe SQL', _CODE_UNSAFE_SQL)
             # Neither SQL to run nor a prose answer: report it instead of emitting the text 'None'
             if not sql_query:
                 raise _QuestionFailed('The LLM returned neither a query nor an answer')
@@ -1258,7 +1293,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             result = self._executeSQLQuery(sql_query) if executed else sql_query
             # The database rejected the statement at run time (the cause is in the log)
             if executed and result is None:
-                raise _QuestionFailed(_QUERY_EXECUTION_FAILED)
+                raise _QuestionFailed(_QUERY_EXECUTION_FAILED, _CODE_QUERY_EXECUTION_FAILED)
 
         except Exception as e:
             # The caller needs to know the question failed, not only the log: on the
@@ -1282,25 +1317,29 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 if written_here:
                     raise
                 raise _QuestionFailed(_QUESTION_FAILED) from None
-            self._emitError(str(e) if written_here else _QUESTION_FAILED, lanes)
+            if written_here:
+                self._emitError(str(e), lanes, getattr(e, 'code', None))
+            else:
+                self._emitError(_QUESTION_FAILED, lanes)
             return
 
         # Outside the try: a lane write runs the downstream nodes, so their failure fails the question with their own error
         self._emit(result, lanes, executed=executed)
 
-    def _emitError(self, message: str, lanes) -> None:
+    def _emitError(self, message: str, lanes, code: str | None = None) -> None:
         """Emit a validation/safety error to the wired lanes, never a rejected query as prose.
 
         The answers lane wraps the message as ``{'error': message}`` JSON (matching
         graph_instance_base.py), so a real prose answer and an error are structurally
         distinguishable one lane down -- both would otherwise be indistinguishable
-        plain strings.
+        plain strings. A refused query's stable ``code`` rides beside it there; the
+        text lane carries the message alone.
         """
         if 'text' in lanes:
             self.instance.writeText(message)
         if 'answers' in lanes:
             answer = Answer()
-            answer.setAnswer(json.dumps({'error': message}))
+            answer.setAnswer(json.dumps({'error': message, 'code': code} if code else {'error': message}))
             self.instance.writeAnswers(answer)
 
     def _emit(self, result, lanes, *, executed: bool) -> None:

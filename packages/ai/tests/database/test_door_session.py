@@ -53,6 +53,7 @@ from ai.common.database.db_connection import (
     GeneratedQueryInTransactionError,
     NoTransactionOpenError,
     PipeConnection,
+    RowLimitExceededError,
     TransactionAbortedError,
     TransactionLostError,
     TransactionNotCommittedError,
@@ -442,14 +443,14 @@ def test_a_memory_refusal_whose_kind_r10_names_keeps_r10s_meaning(kind, expected
 
 
 def test_an_execute_over_its_row_cap_fails_in_r10s_words_naming_the_cap():
-    """The door's overflow on execute is R10's own RuntimeError, worded as R10 words it, with the call's cap.
+    """The door's overflow on execute is R10's own error (a RuntimeError with its code), worded as R10 words it.
 
     Fails before this change: the gateway's sentence was raised as it came.
     """
     session = DoorSqlSession(RecordingDoor(execute=_query_error('overflow', 'the gateway sentence')), name='@org')
     with pytest.raises(RuntimeError) as raised:
         session.execute('SELECT 1', None, 'object', 10)
-    assert type(raised.value) is RuntimeError
+    assert type(raised.value) is RowLimitExceededError and raised.value.code == 'ROW_LIMIT_EXCEEDED'
     assert str(raised.value) == EXECUTE_OVERFLOW.format(max_rows=10)
 
 

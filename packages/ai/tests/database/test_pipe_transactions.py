@@ -707,7 +707,7 @@ def test_the_questions_lane_writes_the_refusal_to_its_lanes(glb):
     # The question is answered with the refusal on both lanes, and the LLM is never asked
     pipe.writeQuestions(_question('all values'))
     assert lanes.text == [GENERATED_QUERY_IN_TRANSACTION]
-    assert lanes.answers == [{'error': GENERATED_QUERY_IN_TRANSACTION}]
+    assert lanes.answers == [{'error': GENERATED_QUERY_IN_TRANSACTION, 'code': 'GENERATED_QUERY_IN_TRANSACTION'}]
     assert asked == []
     pipe.rollback({})
     pipe.endInstance()
