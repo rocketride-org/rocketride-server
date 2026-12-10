@@ -217,15 +217,15 @@ A media stream carries a description on its `BEGIN`: one JSON object, chosen by 
 node that sends the stream. Nothing in the engine requires any key, so a consumer
 reads each one with a default. This is what this node sends.
 
-On the `image` lane, for each crop it cuts, and for the untouched scan it forwards:
+On the `image` lane, for each crop it cuts, and for the untouched scan it re-sends when it cannot read the image or finds nothing to cut — one object yields crops or the scan, never both:
 
-- `source_mime` — the emitted stream's own mime type; the crop, re-encoded by this node
+- `source_mime` — the emitted stream's own mime type; `image/jpeg` for a crop, which this node encodes; for the untouched scan, the mime it arrived as
 - `size` — the stream's byte length; always known: the crop is cut before it is sent
 - `origin` — how the stream came about; always `extracted`
-- `stream_index` — which stream of this object, on this lane, counting from 0; the lane's count, because the crops AND the forwarded scan share this lane
-- `width` — pixel width
-- `height` — pixel height
-- `name` — a name for this output; `<stem>.crop<N>.jpg`; absent when nothing names the scan or the object
+- `stream_index` — which stream of this object, on this lane, counting from 0; this lane's count, not a crop ordinal, so the crops and the scan are numbered by the one count the object sees
+- `width` — pixel width; measured when cutting a crop, read from the bytes for the scan
+- `height` — pixel height; the same
+- `name` — a name for this output; `<stem>.crop<N>.jpg` for a crop, and for the untouched scan the name it arrived with or one derived from the object; absent when nothing names either
 
 A description this node received is nested under `source`, with the object's identity
 keys removed. The chain goes as deep as the pipeline is long.

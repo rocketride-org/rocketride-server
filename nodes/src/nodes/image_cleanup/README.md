@@ -89,12 +89,12 @@ A media stream carries a description on its `BEGIN`: one JSON object, chosen by 
 node that sends the stream. Nothing in the engine requires any key, so a consumer
 reads each one with a default. This is what this node sends.
 
-On the `image` lane, for the cleaned image, in the mime it arrived as:
+On the `image` lane, for the cleaned image:
 
-- `source_mime` — the emitted stream's own mime type; the mime this node encodes to
+- `source_mime` — the emitted stream's own mime type; always `image/png`, whatever arrived: the image is converted before it is binarized
 - `size` — the stream's byte length; always known: the image is encoded before it is sent
 - `origin` — how the stream came about; always `extracted`
-- `stream_index` — which stream of this object, on this lane, counting from 0; the number AFTER the stream this node passes through: the inbound stream is forwarded on, so two streams leave on this lane
+- `stream_index` — which stream of this object, on this lane, counting from 0; this lane's count. This node forwards nothing, so the cleaned image is the only stream that leaves
 - `width` — pixel width; best-effort, read from the bytes
 - `height` — pixel height; best-effort, read from the bytes
 - `name` — a name for this output; the input's name, kept; else derived from the object
