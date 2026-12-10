@@ -206,20 +206,38 @@ def build_stream_descriptor(pInstance: Any, kind: str, **media_fields: Any) -> D
 # ---------------------------------------------------------------------------
 
 
-def _source_stem(descriptor: Optional[Doc]) -> Optional[str]:
-    """The source media's own file name without extension, from the descriptor.
+def _source_stem(descriptor: Optional[Doc], fallback_path: Optional[str] = None) -> Optional[str]:
+    """The source media's own file name without extension.
+
+    THE OBJECT'S PATH IS THE CALLER'S TO SUPPLY. This used to read ``parent`` off the
+    descriptor when the stream carried no name of its own - and ``parent`` was one of
+    the five identity keys the ENGINE injected into every descriptor. With the engine
+    out of the business of describing streams no descriptor carries it, so that
+    fallback would always be absent and a derived document would quietly lose its name.
+    The path is the same path it always was; what changes is where it is read, which is
+    the current object, and only the caller has that.
+
+    The stream's own ``name`` is deliberately NOT consulted here. A hop's name is what
+    :func:`inherited_or_derived_name` is for, and reading it as the stem would rename
+    every chained output - a crop of a frame would become ``BBC.frame0.crop0.jpg``
+    instead of ``BBC.crop0.jpg``. The chain of stems stays rooted in the object, which
+    is what it was rooted in when the engine supplied ``parent``.
 
     Args:
         descriptor: A parsed stream descriptor (:func:`descriptor_from_payload`), or None.
+        fallback_path: The current object's own path, used when the stream names
+            nothing. A receiver building a document already holds it on the metadata it
+            is filling; a receiver naming a stream reads it off its current object.
+            Omitted, a nameless stream yields no name, as it did.
 
     Returns:
-        The basename of ``resource_name`` (else ``parent``) with its extension dropped,
-        or ``None`` when no descriptor / name is available.
+        The basename of ``resource_name`` (else ``fallback_path``) with its extension
+        dropped, or ``None`` when nothing names it.
     """
-    if descriptor is None or descriptor.metadata is None:
-        return None
-    md = descriptor.metadata
-    base = getattr(md, 'resource_name', None) or getattr(md, 'parent', None)
+    base = None
+    if descriptor is not None and descriptor.metadata is not None:
+        base = getattr(descriptor.metadata, 'resource_name', None)
+    base = base or fallback_path
     if not base:
         return None
     base = base.replace('\\', '/').rsplit('/', 1)[-1]  # basename
@@ -332,7 +350,9 @@ def _ext_for_mime(mime: Optional[str]) -> str:
     return _MIME_EXT.get((mime or '').lower(), 'png')
 
 
-def inherited_or_derived_name(descriptor: Optional[Doc], *, ext: str) -> Optional[str]:
+def inherited_or_derived_name(
+    descriptor: Optional[Doc], *, ext: str, fallback_path: Optional[str] = None
+) -> Optional[str]:
     """The one-to-one output name: keep the input's own ``name`` if present, else derive one.
 
     A one-to-one transform (thumbnail, background removal, an annotated frame, ...) represents
@@ -342,13 +362,44 @@ def inherited_or_derived_name(descriptor: Optional[Doc], *, ext: str) -> Optiona
     Args:
         descriptor: The input stream descriptor, or None.
         ext: Extension for the derived fallback (used only when the input carries no name).
+        fallback_path: The current object's path, for the derived fallback when the
+            input names nothing at all (:func:`_source_stem`). Without it an un-named
+            raw input yields no name, where the engine's old descriptor always carried
+            the object's ``parent`` to derive one from.
 
     Returns:
         The name, or None when neither an inherited nor a derivable name exists.
     """
     md = descriptor.metadata if (descriptor is not None and descriptor.metadata is not None) else None
     inherited = getattr(md, 'name', None) if md is not None else None
-    return inherited or derived_name(descriptor, ext=ext)
+    return inherited or derived_name(descriptor, ext=ext, fallback_path=fallback_path)
+
+
+def current_object_path(owner: Any) -> Optional[str]:
+    """The path of the object a node is working on, read defensively.
+
+    The one place that reads it, so a node naming a stream does not copy the walk.
+    It is what a descriptor's ``parent`` used to carry: the engine put the object's
+    path into every stream descriptor, and a receiver that wanted the object's name
+    took it from there. The object is where it is true, and every instance has one;
+    a run without a current object yields ``None`` rather than raising, which is
+    what every other read of the instance in this module does.
+
+    Either shape is accepted: a node (``self``, holding ``instance``) or the engine
+    binding itself (``self.instance``, holding ``currentObject``), because the helpers
+    here are handed one or the other depending on the call.
+
+    Args:
+        owner: The node instance (``self``) or its ``instance``.
+
+    Returns:
+        The object's path, or ``None`` when there is no current object.
+    """
+    for holder in (getattr(owner, 'instance', None), owner):
+        path = getattr(getattr(holder, 'currentObject', None), 'path', None)
+        if path:
+            return path
+    return None
 
 
 def next_stream_index(owner: Any, lane: str) -> int:
@@ -512,7 +563,7 @@ def forward_enriched_image(
     """
     if width is None or height is None:
         width, height = image_dims(image_bytes)
-    name = inherited_or_derived_name(descriptor, ext=_ext_for_mime(mime))
+    name = inherited_or_derived_name(descriptor, ext=_ext_for_mime(mime), fallback_path=current_object_path(instance))
     payload = image_begin_payload(
         descriptor, size=len(image_bytes), width=width, height=height, name=name, origin=origin
     )
@@ -741,6 +792,7 @@ def derived_name(
     index: Optional[int] = None,
     marker: str = 'frame',
     ext: Optional[str] = None,
+    fallback_path: Optional[str] = None,
 ) -> Optional[str]:
     """Build the derived-document name string from the source media.
 
@@ -752,11 +804,15 @@ def derived_name(
         index: Per-item index for one-to-many outputs; omit for one-to-one.
         marker: Item marker for one-to-many names (e.g. ``'frame'``, ``'segment'``).
         ext: Output extension (e.g. ``'png'``, ``'txt'``); omit for extensionless outputs.
+        fallback_path: The current object's path, used when the stream names nothing
+            (see :func:`_source_stem`). A caller naming a STREAM passes it from its own
+            current object; :func:`attach_name` takes it from the metadata it is given.
 
     Returns:
-        The derived name, or ``None`` when the source has no name.
+        The derived name, or ``None`` when neither the source nor ``fallback_path``
+        names anything.
     """
-    stem = _source_stem(descriptor)
+    stem = _source_stem(descriptor, fallback_path)
     if not stem:
         return None
     name = stem if index is None else f'{stem}.{marker}{index}'
@@ -773,8 +829,13 @@ def attach_name(
 ) -> DocMetadata:
     """Stamp a human-readable ``metadata.name`` derived from the source media (in place).
 
-    Thin wrapper over :func:`derived_name`; no-op when the source has no name, so a bare
-    ``.frame0.png`` is never emitted.
+    Thin wrapper over :func:`derived_name`; no-op when nothing names the source, so a
+    bare ``.frame0.png`` is never emitted. The document's own ``parent`` is the
+    fallback: it is the current object's path, which the caller has already filled in
+    from the instance (``DocMetadata.defaultMetadata``), and it is what a descriptor's
+    ``parent`` was before the engine stopped putting the object's identity into a
+    stream's metadata. So a name derived from the object survives the removal without
+    one caller changing.
 
     Args:
         metadata: The output document's metadata to enrich.
@@ -786,7 +847,16 @@ def attach_name(
     Returns:
         The same ``metadata`` (for chaining).
     """
-    name = derived_name(descriptor, index=index, marker=marker, ext=ext)
+    # Only a descriptor that names nothing falls back to the object. With NO descriptor
+    # there is no stream being described, and naming the output after the object would
+    # invent provenance where none arrived - which is what the no-descriptor cases pin.
+    name = derived_name(
+        descriptor,
+        index=index,
+        marker=marker,
+        ext=ext,
+        fallback_path=getattr(metadata, 'parent', None) if descriptor is not None else None,
+    )
     if name:
         metadata.name = name
     return metadata

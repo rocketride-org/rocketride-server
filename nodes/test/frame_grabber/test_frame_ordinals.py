@@ -55,6 +55,9 @@ class _Obj:
 
     objectId = 'v1'
     parent = '/inbox/clip.mp4'
+    # the real currentObject's own attribute, and what names a derived frame now that
+    # no descriptor carries the object's path
+    path = '/inbox/clip.mp4'
     permissionId = 0
     componentId = 'comp-test'
     hasName = False
