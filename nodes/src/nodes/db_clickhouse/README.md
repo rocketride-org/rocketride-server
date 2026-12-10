@@ -153,6 +153,28 @@ alone are ambiguous—for example, explain whether `amount` is a gross or net
 value. Change it when queries choose the wrong interpretation; it does not
 replace the actual table and column information collected at startup.
 
+### Sign in with
+
+**Sign in with** chooses where the host and login come from. With **these
+settings** (the default, and what a pipeline that names no mode gets) the node
+logs in with its own host, user, password and TLS, as it always has; an empty
+password is a valid login for a ClickHouse user that has none. With **a
+ClickHouse connection**, chosen in **Settings > Agent Connections**, it uses
+the connection instead: the server's host and port, the user (empty is
+`default`), an optional password, and whether to use TLS. The node fetches the
+connection once when it starts and sends the login only to that server. Its own
+host, user and TLS are not used then, and its own password must be left empty:
+one set beside the connection is refused rather than either one silently
+winning. The database, table and every other setting stay the node's in both
+modes. The save-time check does not probe a node on a connection; its start
+does.
+
+The connection's host is a host name or address, not a URL: the node speaks
+ClickHouse's native protocol (port 9000, or 9440 with TLS), not its HTTP
+interface, so an `http://` or `https://` address there is refused. The login
+travels encrypted only with TLS on, on the node's own settings and on a
+connection alike.
+
 ### ClickHouse host and TLS
 
 With TLS off, a host without an explicit port uses ClickHouse's native default
@@ -256,12 +278,13 @@ columns and best-effort primary keys but no foreign-key relationships.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
+| `clickhouse.authMode` | `string` | **Sign in with**<br/>Where the ClickHouse host, user, password and TLS come from: the settings below, or a ClickHouse connection (Settings > Agent Connections). On a connection the node's own password must be left empty, and its host, user and TLS are not used; the database name and the other settings are still the node's. | `"settings"` |
 | `clickhouse.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
 | `clickhouse.database` | `string` | **Database name**<br/>Name of database | `"default"` |
 | `clickhouse.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
 | `clickhouse.host` | `string` | **ClickHouse host**<br/>Host name or IP address of the ClickHouse server, optionally including a native-protocol port (e.g. localhost:9440). Defaults to port 9000 when none is given. | `"localhost"` |
 | `clickhouse.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `clickhouse.password` | `string` | **Password**<br/>Password to connect to the ClickHouse server |  |
+| `clickhouse.password` | `string` | **Password**<br/>Password to connect to the ClickHouse server. Leave it empty when signing in with a ClickHouse connection. |  |
 | `clickhouse.profile` | `string` |  | `"default"` |
 | `clickhouse.table` | `string` | **Table name**<br/>Name of table | `"table"` |
 | `clickhouse.tls` | `boolean` | **Use TLS**<br/>Connect over TLS. Required for managed services such as ClickHouse Cloud (native TLS port 9440 is assumed when the host has no explicit port). Leave OFF for a plaintext local server on port 9000. ClickHouse-specific, MySQL/PostgreSQL nodes do not expose this. | `false` |
