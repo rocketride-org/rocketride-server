@@ -5298,6 +5298,28 @@ async def test_disabling_a_row_read_as_disabled_still_ends_its_nodes(keyring):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('subcommand', 'change', 'why'),
+    [('update', {'status': 'disabled'}, 'disabled'), ('delete', {}, 'deleted')],
+    ids=['disable', 'delete'],
+)
+async def test_a_receipt_that_fails_still_ends_the_nodes_built_on_it(keyring, monkeypatch, subcommand, change, why):
+    """The release goes before the receipt is awaited: a receipt that fails never leaves a revoked connection in use."""
+    # Failing first: the receipt was awaited first, and its failure skipped the release
+    server = _ReleaseServer(keyring)
+    conn = _egress_conn(server)
+
+    async def unrecorded(caller, action, data):
+        raise RuntimeError('the audit log cannot be written')
+
+    monkeypatch.setattr(cmd_credentials, '_audit', unrecorded)
+    with pytest.raises(RuntimeError):
+        await _call(conn, subcommand, credentialId='own', **change)
+
+    assert server.released == [('own', why)]
+
+
+@pytest.mark.asyncio
 async def test_a_release_that_fails_never_fails_the_change(keyring, monkeypatch):
     """The row change stands and is answered as before; the failure is logged with the row id, never a value."""
     server = _ReleaseServer(keyring, fail=True)

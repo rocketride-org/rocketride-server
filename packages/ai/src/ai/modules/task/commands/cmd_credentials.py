@@ -2574,14 +2574,15 @@ class CredentialsCommands(DAPConn):
             receipt['scopesAdded'], receipt['scopesRemoved'] = list(edit.added), list(edit.removed)
         elif changes.get('scopes') is not None:
             receipt['scopes'] = list(changes['scopes'])
-        await _audit(caller, 'update', receipt)
 
-        # Step 7: a connection disabled now ends the nodes built on it (best effort, after the change stands); any
+        # Step 7: a connection disabled now ends the nodes built on it (best effort, after the change stands, and
+        # before the receipt is awaited, so a receipt that fails or a cancelled request never leaves it in use); any
         # other change reaches a node at its next build, and a refresh's auth_required is the server's, not this.
         # The status read before the write is not consulted: it may be stale (enabled and built on meanwhile), and a
         # release with nothing built on the row does nothing
         if changes.get('status') == 'disabled':
             self._credentials_release(row.id, 'disabled')
+        await _audit(caller, 'update', receipt)
 
         body = _listed(updated, reach)
         # A new key goes where the connection's sending fields say: the answer
@@ -2647,9 +2648,10 @@ class CredentialsCommands(DAPConn):
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
 
-        # Step 4: the receipt as soon as the row is gone
-        await _audit(caller, 'delete', {'credentialId': row.id, 'type': row.provider, 'scope': row.scope_kind})
-
-        # Step 5: the nodes built on it end (best effort, after the change stands)
+        # Step 4: the nodes built on it end (best effort, after the change stands, and before the receipt is
+        # awaited, so a receipt that fails or a cancelled request never leaves it in use)
         self._credentials_release(row.id, 'deleted')
+
+        # Step 5: the receipt as soon as the row is gone
+        await _audit(caller, 'delete', {'credentialId': row.id, 'type': row.provider, 'scope': row.scope_kind})
         return self.build_response(request, body={'id': row.id})
