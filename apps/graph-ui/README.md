@@ -53,8 +53,9 @@ Opening a connection first asks the node for its `dialect`:
   document you are in, and the rows show in the results grid under
   **Table**, with a count of rows, nodes and relationships beside **Run**;
   **Graph** draws the same result (see [The graph canvas](#the-graph-canvas)).
-  The grid's gear menu chooses columns (export waits for the shell's CSV
-  formula guard), and the grid saves no layout between queries; column names
+  The grid's gear menu exports the rows (see
+  [Overview and export](#overview-and-export)) and chooses columns, and the
+  grid saves no layout between queries; column names
   keep their case, and a name with a dot (`n.name`) is a column like any
   other. Clicking a row opens it in full in a drawer: each value whole (a
   node with its id, labels and properties), with **Copy** beside it and
@@ -213,7 +214,32 @@ Cypher first, so it is seen even if you keep your text. Cypher the
 node refused, a prose answer, or a failed call (no LLM connected) is shown as
 the node's text and never loaded.
 
+## Overview and export
+
+**Overview** next to Run opens a drawer with what the node's `get_schema`
+lists, asked each time it opens: how many labels, relationship types,
+property keys and `(type, start, end)` patterns, then each label with its
+property keys and each relationship type with the label pairs it joins.
+`get_schema` reports no node or relationship counts, so the drawer shows
+none.
+
+**Export** on the Graph tab saves the canvas as SVG or PNG. The picture holds
+every node drawn (the first 300, or up to 1,000 after **Show more nodes**, as
+the line above the canvas says), not only the part in view, with its
+relationships, captions and type labels in the current theme's colours. A
+PNG is drawn at up to twice the SVG's size; when even a quarter would not fit
+in a browser canvas it is refused and the SVG is offered instead. In the VS
+Code panel, which refuses downloads, **Copy SVG** puts the SVG on the
+clipboard and PNG is off.
+
+The rows go out as CSV or JSON from the results grid's gear menu under
+**Table**, written by the shell grid. The CSV header carries the column names;
+the JSON keys are positional (`c0`, `c1`, … in column order), since the grid
+reads a dotted name such as `n.name` as a nested path. Its CSV guards
+spreadsheet formulas: a cell starting with `=`, `+`, `-`, `@`, a tab or a
+carriage return is written with a leading `'`, unless it is a plain number.
+
 ## Not here yet
 
 Expanding, collapsing and dismissing nodes, finding a path, inspecting a
-relationship on its own, tabs, export and a write console are later work.
+relationship on its own, tabs and a write console are later work.

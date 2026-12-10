@@ -62,7 +62,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, us
 import type { Options } from 'tabulator-tables';
 import { Tabulator } from './modules';
 import { createPortal } from 'react-dom';
-import { applyDefaultLayout, buildAutoColumns, closeHeaderPopup, defaultGroupFields, defaultSorters, exportRowsAsCsv, exportRowsAsJson, matchesSearch, normalizeColumns, rowMatchesFilters, toggleColumnWithFit } from './defaults';
+import { applyDefaultLayout, buildAutoColumns, closeHeaderPopup, defaultGroupFields, defaultSorters, exportRowsAsCsv, exportRowsAsJson, matchesSearch, normalizeColumns, readSavedWidths, rowMatchesFilters, toggleColumnWithFit } from './defaults';
 import { BxCog, BxSearch } from '../BoxIcon';
 import type { GridColumnDefinition, HeaderFilterMode, IColumnFormat, IExportColumn, IGridInstanceState, IHeaderFilterBridge, IHeaderFormatBridge } from './defaults';
 import { FilterStrip } from './FilterStrip';
@@ -1249,6 +1249,9 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 	// reset on rebuild so Reset layout re-derives from the next data load.
 	const autoKeysRef = useRef<Set<string>>(new Set());
 
+	/** A saved columns blob with every width floored at its column's minimum. */
+	const readSavedColumns = (blob: unknown): unknown => readSavedWidths(blob, columnsRef.current, options);
+
 	/**
 	 * Extend the column set with hidden columns for any row keys not covered
 	 * yet (the rows ARE the shape). Persisted visibility/width for an auto
@@ -1264,7 +1267,7 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 			}
 		}
 		// Step 2: build defs for the uncovered keys of the sample row.
-		const persisted = tableId && persistenceRef.current ? persistenceRef.current.read(tableId, 'columns') : undefined;
+		const persisted = tableId && persistenceRef.current ? readSavedColumns(persistenceRef.current.read(tableId, 'columns')) : undefined;
 		const extras = buildAutoColumns(rows[0], autoKeysRef.current, Array.isArray(persisted) ? persisted : undefined);
 		if (extras.length === 0) return;
 		for (const def of extras) {
@@ -1578,7 +1581,10 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 						// targeted the raw tableId — so Clear could never empty the
 						// sort Tabulator then restored. Ignore Tabulator's id and
 						// key EVERYTHING by the raw tableId.
-						persistenceReaderFunc: (_id: string, type: string) => persistenceRef.current?.read(tableId!, type) ?? false,
+						persistenceReaderFunc: (_id: string, type: string) => {
+							const blob = persistenceRef.current?.read(tableId!, type) ?? false;
+							return type === 'columns' ? readSavedColumns(blob) : blob;
+						},
 						persistenceWriterFunc: (_id: string, type: string, blob: unknown) => persistenceRef.current?.write(tableId!, type, blob),
 					}
 				: {}),

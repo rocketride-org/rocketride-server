@@ -37,6 +37,7 @@
 //     click opens the inspector, Escape closes it (graph/keynav.ts). React
 //     Flow's own keyboard handling is off.
 //   - Under reduced motion the view moves without animation.
+//   - An export reads the drawn nodes and relationships through `picture`.
 // =============================================================================
 
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -55,6 +56,8 @@ import type { LabelStyle } from '../userData/styles';
 import { ensureCanvasStyle, useReducedMotion, useThemeMode } from './canvasStyle';
 import { EdgeLayer } from './EdgeLayer';
 import type { IEdgeDraw, INodeCircle } from './EdgeLayer';
+import { pictureOf } from './exportImage';
+import type { PictureSource } from './exportImage';
 import { fitDue, nextDrawn, nodesMeasured, paneSized } from './fit';
 import type { IDrawn } from './fit';
 import { GraphNodeView } from './GraphNodeView';
@@ -72,6 +75,8 @@ export interface IGraphCanvasProps {
 	onInspect(id: GraphId): void;
 	onClear(): void;
 	onHelp(): void;
+	/** Set to a function that hands out the drawn graph, for an export. */
+	picture?: PictureSource;
 }
 
 /**
@@ -213,6 +218,19 @@ function CanvasInner(props: IGraphCanvasProps): React.ReactElement {
 		}
 		return list;
 	}, [model, captions, selectedId]);
+
+	// What an export draws: every drawn node where it is now, read only when asked.
+	const { picture } = props;
+	useEffect(() => {
+		if (!picture) return undefined;
+		picture.current = () => {
+			const element = container.current;
+			return element ? { ...pictureOf(drawn.nodes, circles, edges), element } : null;
+		};
+		return () => {
+			picture.current = null;
+		};
+	}, [picture, drawn.nodes, circles, edges]);
 
 	// Whether the pane has a size, kept by a ResizeObserver so the canvas re-renders
 	// when a hidden document (display: none) is shown. React Flow's store cannot say:
