@@ -285,6 +285,13 @@ model server read it from their own environment. A hosted engine, or one
 whose tasks share its host, refuses to start with `RR_TRUSTED_MODEL_CODE`
 set, and so does each task: there, no model's repository code runs.
 
+The default is in the task's own code (its model loaders), not in the
+server. A task the server starts as a process runs the server's own code, so
+it has the default at once. A task in a container or a pod runs the code of
+its image: it has the default only when the image was built from a release
+that has it, and an image built before that still runs every model's
+repository code. Rebuild the task image when you upgrade.
+
 ## Network exposure
 
 The engine binds to `localhost` by default:
