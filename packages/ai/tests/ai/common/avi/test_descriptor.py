@@ -91,10 +91,19 @@ def test_a_json_object_comes_back_as_the_dict_the_producer_sent():
         pytest.param(b'"a string"', id='a-string'),
         pytest.param(b'null', id='null'),
         pytest.param(b'\xff\xfe\x00', id='not-utf8'),
+        # json.loads raises RecursionError here, which is a RuntimeError and NOT a
+        # ValueError, so catching (UnicodeDecodeError, ValueError) let it escape into the
+        # receiver. This case fails with RecursionError rather than returning None on a
+        # version that does not catch it
+        pytest.param(b'[' * 100000, id='nested-past-the-recursion-limit'),
     ],
 )
 def test_anything_that_is_not_a_json_object_reads_as_no_description(buffer):
-    """A producer may put anything in that slot; only an object is a description."""
+    """A producer may put anything in that slot; only an object is a description.
+
+    The one thing this read must never do is raise: it is handed whatever a producer wrote,
+    which a receiver does not choose and cannot check first.
+    """
     assert D.description_from_payload(buffer) is None
 
 

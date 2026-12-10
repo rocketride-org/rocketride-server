@@ -357,8 +357,10 @@ class IInstance(IInstanceBase):
 
         # WHAT THE PRODUCER SENT, as it sent it: this node does not curate a stream's
         # description, because there is no shape to curate it into. A caller sees the keys
-        # that producer chose, no `metadata` key at all for a producer that described
-        # nothing, and the object's identity keys stripped if one ever arrives carrying them
+        # that producer chose, and no `metadata` key at all for a stream that came with no
+        # description. Nothing is filtered on the way out: no producer puts the object's
+        # identity in a stream's description, and a filter here would be another fixed key
+        # list - the guarantee lives on what producers send (test_embedded_media_join)
         entry = {'mime_type': mimeType, lane: payload}
         detail = nested_source(self._media_descriptors.get(lane))
         if detail:

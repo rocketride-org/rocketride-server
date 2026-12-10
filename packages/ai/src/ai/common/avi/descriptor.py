@@ -85,7 +85,10 @@ def description_from_payload(buffer: Optional[bytes]) -> Optional[Dict[str, Any]
         return None
     try:
         parsed = json.loads(bytes(buffer).decode('utf-8'))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        # RecursionError is NOT a ValueError - it is a RuntimeError - and json.loads raises
+        # it for deeply nested input: b'[' * 100000 is enough. A receiver reads this slot
+        # with whatever a producer put there, so the one thing it must never do is raise
         return None
     return parsed if isinstance(parsed, dict) else None
 
@@ -273,6 +276,11 @@ def _swap_ext(name: Optional[str], ext: str) -> Optional[str]:
     ``clip.frame0`` - and swapping that away collapses every frame of one video onto the
     same name. So a trailing part is replaced only where it looks like an extension, short
     and alphanumeric; otherwise it is kept and the new extension appended.
+
+    Where that rule still cannot tell: a part of five characters or fewer that is a marker
+    rather than a type - ``clip.crop0`` - is read as an extension and replaced. No caller
+    produces such a name today (the crop names carry ``.jpg``), so the rule is left as it
+    is rather than guessing at a longer list of markers.
 
     Args:
         name (Optional[str]): The existing name, or None.

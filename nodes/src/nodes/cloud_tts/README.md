@@ -104,9 +104,9 @@ On the `audio` lane, for each clip the provider returns:
 
 - `source_mime` — the emitted stream's own mime type
 - `size` — the stream's byte length; always known: the clip is complete before it is sent
-- `format` — container or codec short name; read from the mime, e.g. `mpeg`
+- `format` — container or codec short name; the part of the mime after its slash, e.g. `mpeg`. A mime with no slash gives the whole of it, and only an empty mime, or one ending in the slash, leaves the key out
 - `origin` — how the stream came about; always `generated`
-- `stream_index` — which stream of this object, on this lane, counting from 0; one text pass can speak several clips
+- `stream_index` — which stream of this object, on this lane, counting from 0; one text pass speaks ONE clip, so a number above 0 means this node was asked to speak more than once for the same object
 
 ## Upstream docs
 
