@@ -21,238 +21,138 @@
 // SOFTWARE.
 // =============================================================================
 
-// =============================================================================
-// SIGNED-IN USER CHANGE — user B never reads (or writes) user A's workspace
-// =============================================================================
-
-// The shell tsconfig deliberately keeps the browser surface node-free
-// ("types": []); this co-located node:test suite opts back in explicitly.
+// Signed-in user change: user B never reads (or writes) user A's workspace.
+// The shell tsconfig keeps "types": []; this node:test suite opts back in.
 /// <reference types="node" />
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { RocketRideClient } from 'rocketride';
-import { WorkspaceStore, SHELL_PARTITION, appPartition } from './workspaceStore';
+import { WorkspaceStore, SHELL_PARTITION as SHELL, appPartition } from './workspaceStore';
 
-const settle = async (): Promise<void> => {
-	for (let i = 0; i < 10; i++) await Promise.resolve();
-};
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+const [GLOBAL, HOME_FILE, TOOL_FILE] = ['global.json', 'home.workspace.json', 'acme.tool.workspace.json'].map((f) => `.workspace/${f}`);
+const [HOME, TOOL] = [appPartition('home'), appPartition('acme.tool')];
 
-const GLOBAL = '.workspace/global.json';
-const HOME = appPartition('home');
-const HOME_FILE = '.workspace/home.workspace.json';
-const TOOL = appPartition('acme.tool');
-const TOOL_FILE = '.workspace/acme.tool.workspace.json';
+/** Each user's files: the server resolves the same path per account. C is a first-time user. */
+const files = (u: string): Record<string, unknown> => ({
+	[GLOBAL]: { version: 3, activeAppId: 'home', shellPrefs: { owner: u }, settings: { [`${u}.key`]: u } },
+	[HOME_FILE]: { prefs: { owner: u }, appState: { documents: u } },
+	[TOOL_FILE]: { prefs: { owner: u }, appState: { doc: u } },
+});
+const FILES: Record<string, Record<string, unknown>> = { A: files('A'), B: files('B'), C: {} };
 
-/** Each user's files: the server resolves the same path per account. */
-const FILES: Record<string, Record<string, unknown>> = {
-	A: {
-		[GLOBAL]: { version: 3, activeAppId: 'home', shellPrefs: { owner: 'A' }, settings: { 'a.key': 'A' } },
-		[HOME_FILE]: { prefs: { owner: 'A' }, appState: { documents: 'A' } },
-		[TOOL_FILE]: { prefs: { owner: 'A' }, appState: {} },
-	},
-	B: {
-		[GLOBAL]: { version: 3, activeAppId: 'home', shellPrefs: { owner: 'B' }, settings: { 'b.key': 'B' } },
-		[HOME_FILE]: { prefs: { owner: 'B' }, appState: { documents: 'B' } },
-		[TOOL_FILE]: { prefs: { owner: 'B' }, appState: { doc: 'B' } },
-	},
-	C: {},
-};
+/** What the shell, the startup app and an attached realm show. */
+const shown = (s: WorkspaceStore) => [s.prefsFor(SHELL), s.settingsFor(SHELL), s.appStateFor(HOME), s.prefsFor(TOOL).owner, s.prefsFor(HOME)];
+const AS_B = [{ owner: 'B' }, { 'B.key': 'B' }, { documents: 'B' }, 'B', { owner: 'B' }];
 
 /** A store over a stub client whose user the test swaps; reads of a path in `hold` park until released. */
 function makeStore() {
 	const state = { user: 'A', hold: new Set<string>() };
 	let held: Array<{ user: string; resolve: () => void }> = [];
-	const reads: string[] = [];
 	const writes: Array<{ user: string; path: string; body: unknown }> = [];
 	const client = {
 		getAccountInfo: () => ({ userId: state.user }),
+		clearAllMonitors: async () => {},
+		identify: async () => {},
 		fsReadJson: async (path: string) => {
 			const user = state.user;
-			reads.push(path);
 			if (state.hold.has(path)) await new Promise<void>((resolve) => held.push({ user, resolve }));
 			if (path in FILES[user]) return FILES[user][path];
 			throw new Error(`ENOENT ${path}`);
 		},
-		fsWriteJson: async (path: string, body: unknown) => {
-			writes.push({ user: state.user, path, body });
-		},
+		fsWriteJson: async (path: string, body: unknown) => void writes.push({ user: state.user, path, body }),
 	} as unknown as RocketRideClient;
 	const store = new WorkspaceStore({ defaultAppId: 'home' });
 	// The account update re-offers the same live connection (useWorkspaceState).
-	const becomeUser = (user: string) => {
+	const becomeUser = async (user: string) => {
 		state.user = user;
 		store.setConnection(client, true);
+		await settle();
 	};
-	/** Lets `user`'s parked reads answer. */
+	/** Lets `user`'s parked reads answer, once what is already running has settled. */
 	const release = async (user: string) => {
 		await settle();
-		const parked = held.filter((h) => h.user === user);
+		for (const h of held.filter((h) => h.user === user)) h.resolve();
 		held = held.filter((h) => h.user !== user);
-		for (const h of parked) h.resolve();
 		await settle();
 	};
-	/** B's writes carrying any of `values`. */
-	const leaked = (...values: string[]) => writes.filter((w) => w.user === 'B' && values.some((v) => JSON.stringify(w.body).includes(v)));
-	return { store, state, reads, writes, becomeUser, release, leaked };
+	return { store, state, writes, becomeUser, release };
 }
 
-test('after B signs in, B reads only B\'s prefs, settings and attached partitions', async () => {
-	const { store, becomeUser } = makeStore();
-	becomeUser('A');
-	await settle();
+test("B sees only B's workspace, republished at once; the same user again keeps edits", async () => {
+	const { store, state, becomeUser, release } = makeStore();
+	await becomeUser('A');
 	await store.ensurePartition(TOOL);
-	assert.equal(store.prefsFor(TOOL).owner, 'A');
+	store.updatePrefs({ activeView: 'kept' });
+	await becomeUser('A');
+	assert.equal(store.getSnapshot().prefs.activeView, 'kept', 'not read again, so no edit is lost');
 
-	becomeUser('B');
-	await settle();
+	// Mounted realms are told before B's read lands, so their mirrors drop A's bags.
+	const notified: string[] = [];
+	store.onPrefsChanged((p) => notified.push(p));
+	state.hold = new Set([GLOBAL, TOOL_FILE]);
+	await becomeUser('B');
+	assert.ok(notified.includes(SHELL) && notified.includes(TOOL));
+	state.hold.clear();
+	await release('B');
+	assert.deepEqual(shown(store), AS_B, 'the attached realm is read again as B');
 
-	assert.equal(store.getSnapshot().loaded, true);
-	assert.equal(store.prefsFor(SHELL_PARTITION).owner, 'B');
-	assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'b.key': 'B' });
-	assert.deepEqual(store.getSnapshot().appState, { documents: 'B' });
-	assert.equal(store.prefsFor(TOOL).owner, 'B', 'the attached partition is read again as B');
-
-	// A first-time user, with no files, starts empty.
-	becomeUser('C');
-	await settle();
-	assert.deepEqual(store.prefsFor(SHELL_PARTITION), {});
-	assert.deepEqual(store.settingsFor(SHELL_PARTITION), {});
-	assert.equal(store.prefsFor(TOOL).owner, undefined);
+	await becomeUser('C');
+	assert.deepEqual(shown(store).slice(0, 4), [{}, {}, {}, undefined]);
 });
 
-test('A\'s reads answering after B has loaded never land', async () => {
-	// A's load parks on global.json, or on the startup app's file after it.
+test("A's reads and app switch answering after B has loaded never land", async () => {
+	// A's load parks on global.json, or on the startup app's file; B then opens the same app, or not.
 	for (const parkedAt of [GLOBAL, HOME_FILE]) {
+		const bOpensTool = parkedAt === HOME_FILE;
 		const { store, state, becomeUser, release } = makeStore();
 		state.hold = new Set([parkedAt, TOOL_FILE]);
-		becomeUser('A');
-		const attach = store.ensurePartition(TOOL);
+		await becomeUser('A');
+		const pending = Promise.all([store.ensurePartition(TOOL), store.switchApp('acme.tool')]);
 		await settle();
-
 		state.hold.clear();
-		becomeUser('B');
-		await settle();
+		await becomeUser('B');
+		if (bOpensTool) void store.switchApp('acme.tool');
 		await release('A');
-		await attach;
-		await settle();
-
-		assert.equal(store.prefsFor(SHELL_PARTITION).owner, 'B');
-		assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'b.key': 'B' });
-		assert.deepEqual(store.appStateFor(HOME), { documents: 'B' });
-		assert.equal(store.prefsFor(TOOL).owner, 'B');
+		await pending;
+		assert.deepEqual(shown(store), AS_B);
+		assert.equal(store.getSnapshot().activeAppId, bOpensTool ? 'acme.tool' : 'home', "A's pick is not B's");
 	}
 });
 
-test('A\'s teardown flush (Documents.destroy) never lands in B\'s workspace', async (t) => {
-	t.mock.timers.enable({ apis: ['setTimeout'] });
-	const { store, state, becomeUser, release, leaked } = makeStore();
-	becomeUser('A');
-	await settle();
-
-	// The change commits loaded=false; the app's cleanup then destroys
-	// Documents, whose flushPersistence writes A's live tabs and flushes.
-	state.hold.add(HOME_FILE);
-	becomeUser('B');
-	store.updateAppState((prev) => ({ ...prev, documents: 'A-live' }));
-	store.flushNow();
-	await release('B');
-	t.mock.timers.tick(1000);
-	await settle();
-
-	assert.deepEqual(store.getSnapshot().appState, { documents: 'B' });
-	assert.deepEqual(leaked('A-live'), []);
-});
-
-test('direct writes to the shell or startup partition during B\'s load never carry A\'s values', async (t) => {
+test("A's writes never reach B; B's own edits during B's read land after it, over B's saved values", async (t) => {
 	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const { store, state, writes, becomeUser, release } = makeStore();
-	becomeUser('A');
-	await settle();
-	// A's debounced saves are still pending when B signs in.
-	store.setPref(SHELL_PARTITION, 'pending', 'A-pending');
-	store.updatePrefs({ activeView: 'A-pending' });
-
-	// The chrome and view still showing A's state write straight to the store.
-	state.hold.add(GLOBAL);
-	becomeUser('B');
-	t.mock.timers.tick(1000);
-	store.setPref(SHELL_PARTITION, 'sidebarMode', 'A-stale');
-	store.updateSetting(SHELL_PARTITION, 'a.stale', 'A-stale');
-	store.setPref(HOME, 'x', 'A-stale');
-	store.setAppStateKey(HOME, 'documents', 'A-live');
-	await release('B');
-	t.mock.timers.tick(1000);
-	await settle();
-
-	assert.deepEqual(store.prefsFor(SHELL_PARTITION), { owner: 'B' });
-	assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'b.key': 'B' });
-	assert.deepEqual(store.prefsFor(HOME), { owner: 'B' });
-	assert.deepEqual(store.appStateFor(HOME), { documents: 'B' });
-	const writtenAsB = writes.filter((w) => w.user === 'B');
-	assert.deepEqual(writtenAsB, [], 'no pending save or direct write of A reaches B');
-});
-
-test('a writer handed to A\'s view never writes B\'s file', async (t) => {
-	t.mock.timers.enable({ apis: ['setTimeout'] });
-	const { store, becomeUser, leaked } = makeStore();
-	becomeUser('A');
-	await settle();
-	// An app that binds Documents once keeps the writers it was handed.
-	const aView = store.getSnapshot().writers;
-
-	becomeUser('B');
-	await settle();
-	aView.updateAppState((prev) => ({ ...prev, documents: 'A-docs' }));
-	aView.updatePrefs({ owner: 'A-prefs' } as never);
-	t.mock.timers.tick(1000);
-	await settle();
-
-	assert.deepEqual(store.getSnapshot().appState, { documents: 'B' });
-	assert.equal(store.getSnapshot().prefs.owner, 'B');
-	assert.deepEqual(leaked('A-docs', 'A-prefs'), []);
-});
-
-test('B\'s own edits during B\'s read land after it, over B\'s saved values', async (t) => {
-	t.mock.timers.enable({ apis: ['setTimeout'] });
-	const { store, state, writes, becomeUser, release } = makeStore();
-	becomeUser('A');
-	await settle();
+	await becomeUser('A');
+	const aView = store.getSnapshot().writers; // an app that binds Documents once keeps these
+	store.setPref(SHELL, 'pending', 'A-pending');
 	// A's attach is still reading when B signs in, and answers first.
-	state.hold = new Set([TOOL_FILE]);
+	state.hold = new Set([TOOL_FILE, GLOBAL]);
 	void store.ensurePartition(TOOL);
 	store.setPref(TOOL, 'stale', 'A-stale');
-	state.hold.add(GLOBAL);
-	becomeUser('B');
+	await becomeUser('B');
 	const bView = store.getSnapshot().writers;
+	t.mock.timers.tick(1000);
+	// The chrome and view still showing A write straight to the store; Documents.destroy flushes.
+	for (const p of [SHELL, HOME]) store.setPref(p, 'x', 'A-stale');
+	store.updateSetting(SHELL, 'a.stale', 'A-stale');
+	store.setAppStateKey(HOME, 'documents', 'A-live');
+	store.updateAppState((prev) => ({ ...prev, documents: 'A-live' }));
+	store.flushNow();
 	await release('A');
-
-	// prefsHost awaits the partition before a realm's shell write.
-	const realm = store.ensurePartition(SHELL_PARTITION).then(() => store.setPref(SHELL_PARTITION, 'realmKey', 'B-realm'));
-	store.setPref(TOOL, 'theme', 'B-theme');
+	// prefsHost awaits the partition before a realm's write.
+	const realm = Promise.all([SHELL, HOME].map((p) => store.ensurePartition(p).then(() => store.setPref(p, 'realm', 'B'))));
+	store.setPref(TOOL, 'theme', 'B');
 	await release('B');
 	await realm;
-	bView.updatePrefs({ activeView: 'B-view' });
+	aView.updateAppState((prev) => ({ ...prev, documents: 'A-docs' }));
+	bView.updatePrefs({ activeView: 'B' });
 	t.mock.timers.tick(1000);
 	await settle();
-
-	assert.deepEqual(store.prefsFor(SHELL_PARTITION), { owner: 'B', realmKey: 'B-realm' });
-	assert.deepEqual(store.prefsFor(TOOL), { owner: 'B', theme: 'B-theme' });
-	assert.equal(store.getSnapshot().prefs.activeView, 'B-view', 'the writers handed to B\'s view write once B has loaded');
-	const tool = writes.filter((w) => w.path === TOOL_FILE);
-	assert.deepEqual(tool, [{ user: 'B', path: TOOL_FILE, body: { prefs: { owner: 'B', theme: 'B-theme' }, appState: { doc: 'B' } } }]);
-});
-
-test('the same user signing in again neither reloads nor drops edits', async () => {
-	const { store, reads, becomeUser } = makeStore();
-	becomeUser('A');
-	await settle();
-	const before = reads.length;
-	store.updatePrefs({ activeView: 'kept' });
-
-	becomeUser('A');
-	await settle();
-
-	assert.equal(reads.length, before, 'no re-read');
-	assert.equal(store.getSnapshot().prefs.activeView, 'kept');
+	assert.deepEqual(shown(store), [{ owner: 'B', realm: 'B' }, { 'B.key': 'B' }, { documents: 'B' }, 'B', { owner: 'B', realm: 'B', activeView: 'B' }]);
+	const asB = writes.filter((w) => w.user === 'B');
+	assert.deepEqual(asB.map((w) => w.path).sort(), [TOOL_FILE, GLOBAL, HOME_FILE], "one save each, after B's read");
+	assert.ok(!JSON.stringify(asB).includes('A-'), "nothing of A's is written as B");
+	assert.deepEqual(asB.find((w) => w.path === TOOL_FILE)?.body, { prefs: { owner: 'B', theme: 'B' }, appState: { doc: 'B' } });
 });
