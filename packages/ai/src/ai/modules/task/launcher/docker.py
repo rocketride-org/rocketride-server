@@ -33,7 +33,7 @@ comes from ``docker wait``, not from the
 CLI, which can die before the container does; the CLI's code stands only when
 the daemon cannot say (see ``_wait_for_exit``). The launch line, when the
 launch has one, goes to the attached stdin once the container has started, as
-a child's goes to its own (R293, R294).
+a child's goes to its own.
 """
 
 from __future__ import annotations

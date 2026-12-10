@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-What the doors listener and its three backends share (R7, plan Appendix K §7.2).
+What the doors listener and its three backends share.
 
 The listener (:mod:`ai.egress.doors.service`) owns the wire, the handles and
 the order of one handle's operations; a backend (:mod:`.database`,

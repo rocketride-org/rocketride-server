@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The doors' on-demand probe: can this person's door reach its database, and has it what the door needs (R7).
+The doors' on-demand probe: can this person's door reach its database, and has it what the door needs.
 
 :func:`probe` answers one question for a signed-in person, on demand only
 (never from a validation, which stays light): would a node of theirs, run on

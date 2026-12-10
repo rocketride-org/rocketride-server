@@ -938,7 +938,7 @@ def _operator_roots() -> OperatorRoots:
 
 
 #: Whether this process is the hosted server (:func:`set_hosted`): every gate opened then reaches a host with a
-#: public address over verify-full, as the login lane does (R75). None, never said (a gate opened before the
+#: public address over verify-full, as the login lane does. None, never said (a gate opened before the
 #: egress service started, by a test seam, another start order, or a doors service started without it), FAILS
 #: CLOSED: the gate takes the hosted rule (:func:`hosted_rule`). Only an explicit False is the lenient one.
 _HOSTED: Optional[bool] = None
@@ -1099,7 +1099,7 @@ def read_config(dsn: str, connect_timeout: Optional[float], *, hosted: bool = Fa
         connect_timeout: The door's connect timeout, per host as libpq applies it; None takes the DSN's
             (:func:`_connect_seconds`).
         hosted: True on the hosted server: a host with a public address is reached over ``verify-full``
-            whatever the DSN's sslmode, as the login lane reaches it (R75). Its addresses are known only
+            whatever the DSN's sslmode, as the login lane reaches it. Its addresses are known only
             at the connect, so the rule is applied there (:meth:`Gate._hosted_tls`).
 
     Returns:
@@ -2383,7 +2383,7 @@ class Gate:
 
     async def _hosted_tls(self, config: _Config, candidate: Upstream, addresses: List[str]) -> Upstream:
         """
-        One host's TLS policy under the login lane's hosted rule (R75): :meth:`TlsPolicy.mode_for`.
+        One host's TLS policy under the login lane's hosted rule: :meth:`TlsPolicy.mode_for`.
 
         On the hosted server a host with any public address is reached over
         ``verify-full`` whatever the DSN's sslmode, its name checked against

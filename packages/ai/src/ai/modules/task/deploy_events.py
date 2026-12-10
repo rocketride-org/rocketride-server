@@ -103,7 +103,7 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
     except Exception as e:
         error(f'[DEPLOY] {project_id}: serving-cache invalidation failed: {e}')
     # What its served versions need, recomputed whole: every deploy, publish,
-    # review and build change reaches this event (R76 gap 1). Its own task: the
+    # review and build change reaches this event. Its own task: the
     # broadcast below never waits for a registry read, and never raises for it
     from .served_requirements import schedule_serve_change
 

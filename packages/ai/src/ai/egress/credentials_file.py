@@ -522,7 +522,7 @@ def _check_given_scopes(value: Any) -> List[str]:
 
 def _check_scope_edit(edit: Any, scopes: Any) -> Optional[ScopeEdit]:
     """
-    Check an edit of an account's scopes (R254) before the write that applies it.
+    Check an edit of an account's scopes before the write that applies it.
 
     What it adds is checked as any scope given is (:func:`_check_given_scopes`).
     What it removes needs only to be names: removing a scope stored before
@@ -1351,7 +1351,7 @@ class FileKeyringBackend:
 
     def connection_id(self, row_id: str) -> str:
         """
-        A stable, non-secret id of an account (R377), from the key file's key (``keyring.connection_id_from``).
+        A stable, non-secret id of an account, from the key file's key (``keyring.connection_id_from``).
 
         Args:
             row_id: The account's id.
@@ -1671,7 +1671,7 @@ class FileKeyringBackend:
             scopes: New scopes, replacing the old; ``()`` clears them.
             status: A new status, one of :data:`STATUSES`.
             scope_edit: An edit of the scopes, applied inside this write to
-                the scopes the file holds then (R254); never with ``scopes``.
+                the scopes the file holds then; never with ``scopes``.
             key_guard: The rules the update is held to (T1): a fields update
                 without a new key moves no stored key, and a key carried or
                 cleared goes where its stated destination says. Checked

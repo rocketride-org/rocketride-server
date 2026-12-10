@@ -323,7 +323,7 @@ static bool findUnexpandedEnv(const json::Value &value, const Text &at,
 ///		Complete json task configuration
 //-------------------------------------------------------------------------
 Error executeTask(const file::Path &path, json::Value &value) noexcept {
-    // The launch's secrets (R293, R294): a task that says a launch line is
+    // The launch's secrets: a task that says a launch line is
     // due gets the line's env, in memory, before anything reads it (the
     // pipeline's config.env) and before the macros are expanded, as when it
     // was in the file. The line's egress section stays held in launch.cpp

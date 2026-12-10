@@ -22,8 +22,8 @@
 # =============================================================================
 
 #
-# The content hash of the engine headers a C++ node module compiles against
-# (R394). The engine (engLib) and every node module (rocketride_add_node) call
+# The content hash of the engine headers a C++ node module compiles against.
+# The engine (engLib) and every node module (rocketride_add_node) call
 # rocketride_engine_abi on their target, so both hash the same header set from
 # the same tree: every *.h, *.hpp and *.ipp of engLib and apLib, and apLib's
 # public include directory, in sorted order, line endings normalised (a CRLF

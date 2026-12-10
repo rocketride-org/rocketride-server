@@ -968,7 +968,7 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
     scope drops the pipes it may not call; a version stored without a store
     block is unlisted and never shown. There is no entry-point filter: every
     listed pipe opens in the one host app. The registry is read once for the
-    whole listing (``deployments_version_entries``, R16): a version it does
+    whole listing (``deployments_version_entries``): a version it does
     not hold is left off, and a registry that cannot be read leaves the
     agents off (logged), as an app whose artifact cannot be read is.
 
@@ -1002,7 +1002,7 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
         seen.add(pipe_name)
         picks.append((pipe_name, str(row.get('orgId') or org_id), int(row['version']), 'public'))
 
-    # Step 3: the listed versions' registry entries, in one read for the whole listing (R16)
+    # Step 3: the listed versions' registry entries, in one read for the whole listing
     wanted = [(publisher_org, pipe_name, version) for pipe_name, publisher_org, version, _rung in picks]
     try:
         entries = await account.deployments_version_entries(wanted) if wanted else {}

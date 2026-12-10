@@ -55,11 +55,11 @@ from urllib.parse import urlsplit
 #: ``RR_*`` setting that replaced it.
 RENAMED_SETTINGS = {
     'ROCKETRIDE_MOCK': 'RR_MOCK',
-    # The data-core provisioner the server calls for tenant databases (R29)
+    # The data-core provisioner the server calls for tenant databases
     'ROCKETRIDE_DB_BROKER_URL': 'RR_DB_BROKER_URL',
     'ROCKETRIDE_DB_BROKER_TOKEN': 'RR_DB_BROKER_TOKEN',
     # The media toolkit's FFmpeg and its encode bound, which the media nodes read from their
-    # environment; the server now reads them and passes --media-ffmpeg / --media-ffmpeg-timeout (R427)
+    # environment; the server now reads them and passes --media-ffmpeg / --media-ffmpeg-timeout
     'MEDIA_TOOLKIT_FFMPEG': 'RR_MEDIA_FFMPEG',
     'ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT': 'RR_MEDIA_FFMPEG_TIMEOUT',
     # The engine's crash-reporting overrides on Linux, which the engine and each task's engine read as they start
