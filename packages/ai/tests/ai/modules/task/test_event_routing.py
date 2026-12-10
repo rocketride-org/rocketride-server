@@ -1091,8 +1091,9 @@ async def _ended_with_its_release_sent(monkeypatch, marks=True):
 
     Args:
         monkeypatch: The test's monkeypatch.
-        marks: Whether a full release asks for a release mark (``CONST_RELEASE_MARKS``). The mark logic is tested
-            with it on; the server ships with it off until the engine reports a pipe it kept back.
+        marks: Whether a full release asks for a release mark (``CONST_RELEASE_MARKS``), or None to leave the
+            shipped value alone - which is what the as-shipped case needs, since setting it would prove
+            nothing about what ships. The shipped value is on since B73.
 
     Returns:
         The control, its engine, the frames sent on the data channel, and the server's broadcast recorders.
@@ -1101,7 +1102,8 @@ async def _ended_with_its_release_sent(monkeypatch, marks=True):
     from ai.modules.task import task_engine as task_engine_module
     from ai.modules.task.types import EngineState
 
-    monkeypatch.setattr(task_engine_module, 'CONST_RELEASE_MARKS', marks)
+    if marks is not None:
+        monkeypatch.setattr(task_engine_module, 'CONST_RELEASE_MARKS', marks)
 
     ts = _server()
     control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
@@ -1308,25 +1310,38 @@ async def test_a_later_departures_mark_ends_the_masking_even_if_an_earlier_one_c
 
 
 @pytest.mark.asyncio
-async def test_as_shipped_a_full_release_asks_for_no_mark_and_the_values_keep_masking(catalog, engines, monkeypatch):
+async def test_as_shipped_a_full_release_asks_for_a_mark_and_the_mark_ends_the_masking(catalog, engines, monkeypatch):
     """
-    The server ships with release marks off: the engine can keep a pipe back after putPipe returns and run its
-    teardown later, which it does not yet report. A full release then carries no token, and the control's values
-    mask the engine's text until the engine's output ends.
+    The server ships with release marks ON (B73): a full release of a control that let go of the engine carries a
+    token, and the control's values stop masking the engine's text at the mark rather than at the end of its output.
+
+    What made this unsafe until B73 was the engine, not the server: putPipe could keep a pipe back and run its
+    deferred endInstance - and the slot's endGlobal with it - after it had returned, telling the node engine
+    nothing, so a mark could be written while that teardown still had text to print. The engine now answers
+    whether the pipe is free and reports the give-back of one it kept back, and the node engine holds the mark
+    until a control's pipes are back and none is kept back.
     """
     from ai.modules.task import credential_scrub
     from ai.modules.task import task_engine as task_engine_module
 
-    # As shipped, before any test turns it on
-    assert task_engine_module.CONST_RELEASE_MARKS is False
-    control, engine, frames, _ = await _ended_with_its_release_sent(monkeypatch, marks=False)
+    # As shipped, with no test touching the switch
+    assert task_engine_module.CONST_RELEASE_MARKS is True
+    control, engine, frames, _ = await _ended_with_its_release_sent(monkeypatch, marks=None)
 
     assert [frame['arguments'].get('subcommand') for frame in frames] == ['release']
-    assert _token_of(frames[0]) is None and engine._release_marks() == {}
-    for stream in ('stdout', 'stderr'):
-        late = await _engine_line(engine, f'endGlobal closed session {HANDED_OUT}\n', stream)
-        assert late['output'] == 'endGlobal closed session ***\n'
+    token = _token_of(frames[0])
+    assert token and engine._release_marks()
+
+    # Before the mark the teardown's text is still masked, as every release did before this
+    late = await _engine_line(engine, f'endGlobal closed session {HANDED_OUT}\n')
+    assert late['output'] == 'endGlobal closed session ***\n'
     assert control.key in engine.masking_keys() and credential_scrub.held_count(control.key) > 0
+
+    # The mark on both streams ends it: the control's values are let go
+    for stream in ('stdout', 'stderr'):
+        await _engine_line(engine, f'{_MARK}{token}\n', stream)
+    assert control.key not in engine.masking_keys()
+    assert credential_scrub.held_count(control.key) == 0
 
     engine._end_output()
     assert credential_scrub.held_count(control.key) == 0
