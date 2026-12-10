@@ -41,6 +41,7 @@ import React from 'react';
 import type { ServiceProperty } from 'rocketride';
 
 import { find, shallow } from '../../util/testShallow';
+import { Banner } from '../banner/Banner';
 import type { IConfigTree } from './model';
 import NodeConfigForm from './NodeConfigForm';
 import type { INodeConfigFormHandle, INodeConfigFormProps } from './NodeConfigForm';
