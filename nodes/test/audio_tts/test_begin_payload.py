@@ -44,14 +44,26 @@ class _Capture:
 
 
 def _instance(tmp_path, capture, mime='audio/wav', raw=b'0123456789'):
-    """The node with its synthesis stubbed to a file on disk."""
-    clip = tmp_path / 'clip.wav'
-    clip.write_bytes(raw)
+    """The node with its synthesis stubbed to a file on disk.
+
+    A FRESH file per call, because the node deletes the clip it was handed once it
+    has read it - which is the contract a real synthesis has, and which a single
+    reused path would break on the second call.
+    """
+    made = {'n': 0}
+
+    def synthesize(text, voice):
+        made['n'] += 1
+        clip = tmp_path / f'clip{made["n"]}.wav'
+        clip.write_bytes(raw)
+        return {'path': str(clip), 'mime_type': mime}
 
     node = IInstance.__new__(IInstance)
     node.instance = capture
-    node.IGlobal = SimpleNamespace(synthesize=lambda text, voice: {'path': str(clip), 'mime_type': mime})
-    node.settings = SimpleNamespace(kokoro_voice='af_heart')
+    node.IGlobal = SimpleNamespace(synthesize=synthesize)
+    # `settings` is a read-only property that returns `_settings` when it is
+    # set, so a case fills the field rather than the property
+    node._settings = SimpleNamespace(kokoro_voice='af_heart')
     return node
 
 
