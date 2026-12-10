@@ -39,10 +39,25 @@ test('after a close removes the focused tab, focus goes to the active tab, or th
 	assert.equal(doc.activeElement, add);
 });
 
-test('a declined close (the host kept the entry) moves no focus', () => {
+test('a declined close (the host kept the entry) or one after which the host moved focus moves no focus', () => {
 	const focus = createTabFocus();
 	doc.activeElement = doc.body;
 	focus.markClosing('b');
 	focus.afterEntriesChange(['a', 'b'], [el(), el()], 1, el(), doc);
 	assert.equal(doc.activeElement, doc.body);
+
+	const host = el();
+	host.focus();
+	focus.markClosing('c');
+	focus.afterEntriesChange(['a', 'b'], [el(), el()], 1, el(), doc);
+	assert.equal(doc.activeElement, host);
+});
+
+test('an arrow onto a tab that only shows after the render gets focus then', () => {
+	const [a, b] = [el(), el()];
+	const focus = createTabFocus();
+	a.focus();
+	focus.focusTab(['a', 'b'], [a, null], 1);
+	focus.afterRender(['a', 'b'], [a, b], doc);
+	assert.equal(doc.activeElement, b);
 });
