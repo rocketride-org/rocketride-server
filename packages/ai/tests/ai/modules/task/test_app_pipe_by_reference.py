@@ -46,6 +46,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import ai.account.app_deploy as app_deploy_mod
+from ai.account.store import Store
 from ai.modules.task import app_pipe
 from ai.modules.task.task_control import REF_SUFFIX, AppPipeRef, TaskControl, control_key
 from ai.modules.task.task_credentials import (
@@ -56,6 +57,7 @@ from ai.modules.task.task_credentials import (
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server_facade import _InProcessConn
 from ai.modules.task.types import TaskError
+from tests.ai.account.test_app_build import _TextBlobStore
 
 from . import test_task_engine_sharing as sharing
 from .test_task_engine_sharing import _caller, _pipeline, _server
@@ -272,6 +274,25 @@ async def test_a_version_deployed_before_its_pipes_were_recorded_is_refused_unti
 
 
 @pytest.mark.asyncio
+async def test_an_unmarked_pipe_of_the_version_is_refused_with_the_publish_again_sentence(
+    catalog, engines, deployments, app_version
+):
+    """The pipe is a registry version's, as validate of it says: the run is told to publish again, and starts nothing."""
+    from ai.modules.task.pipeline import FORMAT_MARKER_MISSING_VERSION
+
+    ts = _server()
+    unmarked = json.dumps({'pipeline': {k: v for k, v in _pipeline().items() if k != 'schema'}}).encode('utf-8')
+    app_version.files[f'{CONTENT}/source/{PIPE}'] = unmarked
+    app_version.pipes = [{'path': PIPE, 'projectId': 'docBrain', 'sha256': hashlib.sha256(unmarked).hexdigest()}]
+
+    with pytest.raises(TaskError) as err:
+        await _execute(_conn(ts), app=_app())
+
+    assert (err.value.code, err.value.field) == (TaskError.INVALID_ARGUMENT, 'pipeline')
+    assert str(err.value) == FORMAT_MARKER_MISSING_VERSION
+    assert len(ts._task_control) == 0
+
+
 async def test_a_pipe_the_version_did_not_ship_is_refused(catalog, engines, deployments, app_version):
     """Only a recorded path: a file in the tree that is not listed, or a path the version never had, is not run."""
     ts = _server()
@@ -538,7 +559,7 @@ async def test_concurrent_by_reference_starts_of_two_versions_never_share_a_twin
 
     release = asyncio.Event()
 
-    async def held_start(self, *, credential=None):
+    async def held_start(self):
         await release.wait()
         self.state = EngineState.STARTING
         self._confirm_running()
@@ -629,6 +650,102 @@ async def test_an_overlong_app_key_is_refused_cleanly(catalog, engines, deployme
     assert overlong_key(app_key_for(long_app, 'docBrain')) is not None
     assert len(app_key_for(long_app, 'docBrain')) > MAX_PIPELINE_KEY
     assert overlong_key(app_key_for(APP, 'docBrain')) is None
+
+
+# =============================================================================
+# THE SOURCE FILE ON A BACKEND THAT KEEPS TEXT AS UTF-8 (Azure's semantics)
+# =============================================================================
+
+#: The store read itself, kept before the fixture replaces the seam
+_READ_STORE_BYTES = app_pipe.read_store_bytes
+
+#: A pipe's name, by what its bytes are: plain ASCII; characters above U+00FF, which write_bytes'
+#: encoding never produces; Latin-1-range characters only, whose two readings are both well-formed
+NAMES = {
+    'ascii': 'Doc brain',
+    'above U+00FF': 'Doc brain — 文档',
+    'latin-1 range': 'Café über straße',
+}
+
+#: The two writers of a source/ tree: the deploy stores the file raw, the seeder through write_bytes
+WRITERS = {'raw as the deploy writes': 'write_object', 'write_bytes as the seeder writes': 'write_bytes'}
+
+
+def _named_pipe(name: str) -> bytes:
+    """The pipe's file, its name as given (UTF-8, not escaped)."""
+    return json.dumps({'pipeline': _pipeline(name=name)}, ensure_ascii=False).encode('utf-8')
+
+
+async def _in_text_store(monkeypatch, app_version, recorded: bytes) -> _TextBlobStore:
+    """The version's pipe recorded as ``recorded``, its source tree in a text backend the resolver reads for real."""
+    backend = _TextBlobStore()
+    monkeypatch.setattr(Store, '_instance', Store(backend))
+    monkeypatch.setattr(app_pipe, 'read_store_bytes', _READ_STORE_BYTES)
+    app_version.pipes = [{'path': PIPE, 'projectId': 'docBrain', 'sha256': hashlib.sha256(recorded).hexdigest()}]
+    return backend
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('writer', list(WRITERS.values()), ids=list(WRITERS))
+@pytest.mark.parametrize('name', list(NAMES.values()), ids=list(NAMES))
+async def test_a_pipe_on_a_text_backend_runs_whichever_writer_stored_it(monkeypatch, app_version, name, writer):
+    """The stored object is read raw; the raw bytes or their Latin-1 pair decoding, whichever is the recorded file, runs."""
+    original = _named_pipe(name)
+    backend = await _in_text_store(monkeypatch, app_version, original)
+    await getattr(backend, writer)(f'{CONTENT}/source/{PIPE}', original)
+
+    pipeline, ref = await app_pipe.resolve_app_pipe(None, {'app': _app()})
+
+    assert pipeline['name'] == name and pipeline['project_id'] == 'docBrain'
+    assert ref == AppPipeRef(app_id=APP, version=VERSION, path=PIPE, project_id='docBrain', org_id='org-pub')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('writer', list(WRITERS.values()), ids=list(WRITERS))
+async def test_latin1_range_text_is_settled_by_the_recorded_sha256_alone(monkeypatch, app_version, writer):
+    """Each stored object has two well-formed, different readings; the one whose sha256 was recorded is returned."""
+    original = _named_pipe(NAMES['latin-1 range'])
+    where = f'{CONTENT}/source/{PIPE}'
+    backend = await _in_text_store(monkeypatch, app_version, original)
+    await getattr(backend, writer)(where, original)
+    stored = backend.blobs[where]
+    paired = stored.decode('utf-8').encode('latin-1')
+    assert stored != paired and original in (stored, paired)
+
+    for recorded in (stored, paired):
+        assert await app_pipe.read_recorded_bytes(where, hashlib.sha256(recorded).hexdigest()) == recorded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'stored, writer',
+    [
+        (_named_pipe('Doc brain (changed)'), 'write_object'),
+        (_named_pipe('Doc brain — 文档 (changed)'), 'write_object'),
+        (_named_pipe('Café über straße (changed)'), 'write_object'),
+        (_named_pipe('Café über straße (changed)'), 'write_bytes'),
+        (b'\x89PNG\r\n\x1a\n' + bytes(range(256)), 'write_object'),
+    ],
+    ids=['ascii', 'above U+00FF', 'latin-1 range raw', 'latin-1 range through write_bytes', 'not UTF-8'],
+)
+async def test_a_pipe_on_a_text_backend_matching_neither_reading_is_not_run(monkeypatch, app_version, stored, writer):
+    """Neither reading is the recorded file: the same refusal as any changed file, never a read error."""
+    backend = await _in_text_store(monkeypatch, app_version, _named_pipe(NAMES['latin-1 range']))
+    await getattr(backend, writer)(f'{CONTENT}/source/{PIPE}', stored)
+
+    with pytest.raises(RuntimeError) as err:
+        await app_pipe.resolve_app_pipe(None, {'app': _app()})
+    assert 'is not the file it shipped' in str(err.value)
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_missing_from_a_text_backend_could_not_be_read(monkeypatch, app_version):
+    """An object the store does not hold is still the read failure it was."""
+    await _in_text_store(monkeypatch, app_version, _named_pipe(NAMES['ascii']))
+
+    with pytest.raises(RuntimeError) as err:
+        await app_pipe.resolve_app_pipe(None, {'app': _app()})
+    assert 'could not be read' in str(err.value)
 
 
 # =============================================================================

@@ -1,6 +1,6 @@
 # tool_mem0
 
-Long-term, shared agent memory exposed as **tools** (`mem0.remember` / `mem0.recall`),
+Long-term, shared agent memory exposed as **tools** (`remember` / `recall`),
 backed by the hosted [Mem0 Platform](https://docs.mem0.ai) REST API.
 
 This is a `tool` node (`classType: ["tool"]`, no data lanes), not the agent's run-scoped
@@ -21,9 +21,11 @@ same configured scope.
 
 ## As a tool
 
-- **`mem0.remember`** → `POST /v1/memories/`: ingest conversation turns; Mem0 extracts and
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_mem0_1.remember` for a node with id `tool_mem0_1`).
+
+- **`remember`** → `POST /v1/memories/`: ingest conversation turns; Mem0 extracts and
   stores salient facts server-side.
-- **`mem0.recall`** → `POST /v1/memories/search/`: semantic search over the pool; returns
+- **`recall`** → `POST /v1/memories/search/`: semantic search over the pool; returns
   ranked memories.
 
 ## Configuration

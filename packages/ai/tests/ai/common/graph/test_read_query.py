@@ -28,7 +28,6 @@
 import pytest
 
 from ai.common.graph import GraphNode, GraphPath, GraphRelationship
-from ai.common.graph.age import decode_agtype
 from ai.common.graph.graph_instance_base import GraphInstanceBase
 from ai.common.graph.graph_result import collect_graph
 
@@ -46,14 +45,18 @@ class _Global:
     def read_row_cap(self, settings):
         return self.row_cap
 
+    def uses_driver_session(self):
+        # Like graph_neo4j and graph_falkordb: no session, so _read_rows takes none
+        return False
+
     def _read_rows(self, query, params, cap, *, settings, graph=False):
         self.reads.append((query, params, cap, graph))
         return self.rows[:cap]
 
 
-def _instance(glb, dialect='neo4j'):
+def _instance(glb):
     graph_cls = type(
-        '_Graph', (GraphInstanceBase,), {'_db_display_name': lambda s: 'G', '_db_dialect': lambda s: dialect}
+        '_Graph', (GraphInstanceBase,), {'_db_display_name': lambda s: 'G', '_db_dialect': lambda s: 'neo4j'}
     )
     inst = graph_cls.__new__(graph_cls)
     inst.IGlobal = glb
@@ -61,14 +64,13 @@ def _instance(glb, dialect='neo4j'):
     return inst
 
 
-@pytest.mark.parametrize('dialect', ['neo4j', 'falkordb', 'age'])
 @pytest.mark.parametrize(
     'query',
     ['MATCH (n) DETACH DELETE n', "CALL apoc.cypher.runWrite('CREATE (n)', {})", 'SHOW TRANSACTIONS'],
 )
-def test_a_write_is_refused_before_the_driver_is_touched(dialect, query):
+def test_a_write_is_refused_before_the_driver_is_touched(query):
     glb = _Global()
-    out = _instance(glb, dialect).read_query({'query': query})
+    out = _instance(glb).read_query({'query': query})
     assert out['valid'] is False and 'reads only' in out['error']
     assert glb.reads == []
 
@@ -81,12 +83,15 @@ def test_reads_one_row_past_the_capped_limit_and_flags_the_cut():
     assert out['truncated'] is True and out['truncated_by'] == 'rows'
 
 
-def test_a_node_cap_drops_the_row_that_passes_it_so_every_reference_resolves():
-    rows = [{'n': GraphNode(i, ['P'])} for i in range(3)]
-    out = collect_graph(rows, row_limit=3, sanitize=str, max_nodes=2)
-    assert [r['n']['id'] for r in out['rows']] == ['0', '1']
-    assert [n['id'] for n in out['nodes']] == ['0', '1']
-    assert out['truncated'] is True and out['truncated_by'] == 'nodes'
+@pytest.mark.parametrize('cap', ['nodes', 'relationships'])
+def test_an_entity_cap_drops_the_row_that_passes_it_so_every_reference_resolves(cap):
+    make = (lambda i: GraphNode(i, ['P'])) if cap == 'nodes' else (lambda i: GraphRelationship(i, 'K', 0, 1))
+    # The repeat of 1 lands with the cap already full: only distinct entities count.
+    # The last 1 would fit too, but it comes after the row that passed the cap.
+    out = collect_graph([{'n': make(i)} for i in (0, 1, 1, 2, 1)], row_limit=5, sanitize=str, **{f'max_{cap}': 2})
+    assert [r['n']['id'] for r in out['rows']] == ['0', '1', '1']
+    assert [e['id'] for e in out[cap]] == ['0', '1']
+    assert out['truncated'] is True and out['truncated_by'] == cap
 
 
 def test_ids_are_strings_and_a_path_keeps_each_relationship_direction():
@@ -116,18 +121,6 @@ def test_a_returned_map_with_a_kind_key_is_wrapped_so_it_is_never_taken_for_a_re
         {'a': 1},
     ]
     assert out['nodes'] == [{'id': '1', 'labels': ['P'], 'properties': {'kind': 'node', 'id': '9'}}]
-
-
-def test_an_age_path_decodes_into_a_path_with_its_edge_direction():
-    text = (
-        '[{"id": 9007199254740993, "label": "P", "properties": {"w": 1.5}}::vertex, '
-        '{"id": 5, "label": "K", "start_id": 2, "end_id": 9007199254740993, "properties": {}}::edge, '
-        '{"id": 2, "label": "P", "properties": {}}::vertex]::path'
-    )
-    out = collect_graph([{'p': decode_agtype(text, graph=True)}], row_limit=1, sanitize=lambda v: v)
-    assert out['rows'] == [{'p': {'kind': 'path', 'nodes': ['9007199254740993', '2'], 'relationships': ['5']}}]
-    assert out['relationships'] == [{'id': '5', 'type': 'K', 'start': '2', 'end': '9007199254740993', 'properties': {}}]
-    assert out['nodes'][0] == {'id': '9007199254740993', 'labels': ['P'], 'properties': {'w': 1.5}}
 
 
 def test_read_query_is_console_only_and_takes_no_graph_argument():

@@ -24,15 +24,19 @@
 // What only React shows (a split drawing the chat again, the turn going on) is the real run's job.
 
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { ConnectionManager, Documents, type LayoutNode, type RocketRideClient } from 'shell';
+import { test, type TestContext } from 'node:test';
+import { ConnectionManager, Documents, type ChatAskCard, type ChatAsking, type LayoutNode, type RocketRideClient } from 'shell';
 import type { WatchStatus } from 'shared/tools/appdev';
-import { AGENT_ORIGIN } from 'shared/modules/agent/toolkits/filesystem';
+import { grantsFrom, type ApprovalPrefs } from 'shared/modules/agent/host';
+import { Approvals } from 'shared/modules/agent/toolkits/approval';
+import { AGENT_ORIGIN, isBuildWrite } from 'shared/modules/agent/toolkits/filesystem';
+import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { createDocs, destroyDocs } from '../docs';
 import { registerUntitledSave, saveUntitledCanvas } from '../surfaces/pipelines/canvasDocument';
 import { builderDocKey, parseBuilderDocKey, pickStoredApp, type StoredApp } from '../surfaces/preview/session/appStore';
+import type { AtaEngine } from '../surfaces/preview/session/ata';
 import { appModelUri, builderSession, findAgentOpenedSession, findDevSession, HELD_MESSAGE, holdAgentOpenedBuilder, WebDevSession } from '../surfaces/preview/session/devSession';
-import { createWorkspace, storePathToVirtual, toScopedStorePath } from '../surfaces/workspace/vfs/workspace';
+import { createWorkspace, storePathToVirtual, toScopedStorePath, type Workspace } from '../surfaces/workspace/vfs/workspace';
 import { createRocketAgentHost } from './agentHost';
 import { RunRecorder } from './appPage';
 import { builderUri, showBeside } from './userView';
@@ -153,7 +157,13 @@ test("a view already open outside the chat's group is brought to the front where
 });
 
 test("the agent uses only its own team's open app: a session still open in another team is skipped, even for the same app id", async (t) => {
-	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	const client = {
+		fsListDir: async () => ({ entries: [] }),
+		fsReadJson: async (path: string) => {
+			throw new Error(`File not found: ${path}`);
+		},
+		getAccountInfo: () => null,
+	} as unknown as RocketRideClient;
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const switchTo = (teamId: string) => createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId } });
 	const { id, folder, name } = DAYBOOK.app;
@@ -185,7 +195,13 @@ test('an App Builder show_view opens names its FOLDER, never only the manifest i
 	assert.ok(docs.getState().documents['tool:apps/b/b-ui'], "the named folder's builder opened");
 
 	// step: a session is found by its folder alone, so the agent's folder never stands in for the user's
-	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	const client = {
+		fsListDir: async () => ({ entries: [] }),
+		fsReadJson: async (path: string) => {
+			throw new Error(`File not found: ${path}`);
+		},
+		getAccountInfo: () => null,
+	} as unknown as RocketRideClient;
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'by-folder' } });
 	const agents = new WebDevSession(client, 'b', 'a-ui', 'Imposter');
@@ -198,7 +214,13 @@ test('an App Builder show_view opens names its FOLDER, never only the manifest i
 });
 
 test("a builder the agent opened is held by its FOLDER: every session of that folder's document (a split, a re-scan) starts held, its first build asks the folder's boot approval before it reads the files, and a later session links the folder's approved build with no ask", async (t) => {
-	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	const client = {
+		fsListDir: async () => ({ entries: [] }),
+		fsReadJson: async (path: string) => {
+			throw new Error(`File not found: ${path}`);
+		},
+		getAccountInfo: () => null,
+	} as unknown as RocketRideClient;
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'held' } });
 	const asked: string[] = [];
@@ -273,7 +295,13 @@ function fakePreview(): { win: Window; linked: string[] } {
 type SessionInner = { monaco: unknown; previewWindow: Window | null; queueBuild(): Promise<void> };
 
 test("a builder restored from a by-folder key with no hold in memory (a page reload, a team switch and back) starts held: it builds nothing and says so until a live turn's approval reaches it, and the user's Reload preview makes it theirs", async (t) => {
-	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	const client = {
+		fsListDir: async () => ({ entries: [] }),
+		fsReadJson: async (path: string) => {
+			throw new Error(`File not found: ${path}`);
+		},
+		getAccountInfo: () => null,
+	} as unknown as RocketRideClient;
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'restored' } });
 	const NO_DESCRIPTOR = /has no src\/AppDescriptor\.ts/;
@@ -346,7 +374,13 @@ test('a builder document key is read as an open by folder only in the exact shap
 });
 
 test('two folders with the identical manifest id get distinct Monaco model URIs, keyed by folder, and two sessions of one folder share one model', async (t) => {
-	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	const client = {
+		fsListDir: async () => ({ entries: [] }),
+		fsReadJson: async (path: string) => {
+			throw new Error(`File not found: ${path}`);
+		},
+		getAccountInfo: () => null,
+	} as unknown as RocketRideClient;
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'models' } });
 	// step: a Monaco stand-in that keeps one model per URI, as the real one does
@@ -415,6 +449,13 @@ function storeClient(): RocketRideClient {
 			if (text === undefined) throw new Error(`File not found: ${path}`);
 			return text;
 		},
+		// step: the staging manifest, missing as the server says it (R450: a load proves absence, never infers it)
+		fsReadJson: async (path: string) => {
+			const text = files.get(path);
+			if (text === undefined) throw new Error(`File not found: ${path}`);
+			return JSON.parse(text);
+		},
+		fsWriteJson: async (path: string, value: unknown) => void files.set(path, JSON.stringify(value)),
 		fsReadMany: async (paths: string[]) => paths.map((path) => (files.has(path) ? { ok: true, data: new TextEncoder().encode(files.get(path)) } : { ok: false })),
 		fsWriteString: async (path: string, text: string) => void files.set(path, text),
 		fsStat: async (path: string) => (files.has(path) ? { type: 'file' } : null),
@@ -478,7 +519,10 @@ test("D8: a builder the user opened adopts the user's own change live, holds a c
 	assert.deepEqual([session.agentOpened, session.adoptsExternalChanges, session.holdsAgentChanges, session.awaitingApproval], [false, true, false, false]);
 	const from = statuses.length;
 	await inner.queueBuild();
-	assert.ok(statuses.slice(from).some((status) => status.state === 'building'), 'the reload built');
+	assert.ok(
+		statuses.slice(from).some((status) => status.state === 'building'),
+		'the reload built'
+	);
 	assert.match(JSON.stringify(last()), NO_DESCRIPTOR);
 	assert.equal(await change('editor'), true);
 	session.dispose();
@@ -573,6 +617,259 @@ test("D8: show_view on the user's own open builder shows it without adopting the
 	assert.equal(lease.ok, false, "the user's builder was not lent");
 	assert.equal(session.holdsAgentChanges, true, 'still held');
 	session.dispose();
+});
+
+/** A Monaco stand-in that keeps one model per URI and calls a model's content listeners when its text is set, as the real one does. */
+function fakeMonaco(): unknown {
+	const models = new Map<string, object>();
+	return {
+		Uri: { parse: (text: string) => ({ toString: () => text }) },
+		editor: {
+			getModel: (uri: { toString(): string }) => models.get(uri.toString()) ?? null,
+			createModel: (text: string, _language: string, uri: { toString(): string }) => {
+				let value = text;
+				const listeners = new Set<() => void>();
+				const model = {
+					uri,
+					getValue: () => value,
+					setValue: (next: string) => {
+						value = next;
+						for (const listener of [...listeners]) listener();
+					},
+					onDidChangeContent: (listener: () => void) => {
+						listeners.add(listener);
+						return { dispose: () => void listeners.delete(listener) };
+					},
+					dispose: () => void models.delete(uri.toString()),
+				};
+				models.set(uri.toString(), model);
+				return model;
+			},
+		},
+	};
+}
+
+/** A session's private parts type acquisition reaches: its engine, its models and how open() wires one, and the changes being read in. */
+type AtaInner = ChangeInner & {
+	ata: AtaEngine | null;
+	models: Map<string, { getValue(): string }>;
+	adoptions: Set<Promise<void>>;
+	vfs: { readMany(paths: string[]): Promise<Record<string, unknown>> };
+	wireModel(path: string, text: string): unknown;
+};
+
+/**
+ * A spy in place of the type acquisition engine (ata.ts) that keeps its work as the engine does: `pending`
+ * is what the next debounced pass would fetch types for (each file's supplier, read when that pass runs),
+ * which cancel() drops; pass() runs that pass and answers each file with the text it read.
+ */
+interface AtaSpy {
+	/** Each file the engine was asked to acquire types for, with the text its supplier gave when asked. */
+	queued: Array<[string, string]>;
+	pending: Map<string, () => string>;
+	cancels: number;
+	pass(): Array<[string, string]>;
+}
+
+/**
+ * Mounts a session of daybook-ui with Monaco stood in and its type acquisition engine (ata.ts) replaced by
+ * a spy: `queued` records each file it is asked to acquire types for, with the text it would read.
+ */
+function mountForTypes(client: RocketRideClient, opts: { byFolder: boolean }): { session: WebDevSession; inner: AtaInner; queued: Array<[string, string]>; spy: AtaSpy } {
+	const session = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', opts);
+	const inner = session as unknown as AtaInner;
+	const spy: AtaSpy = {
+		queued: [],
+		pending: new Map(),
+		cancels: 0,
+		pass: () => {
+			const fetched = [...spy.pending].map(([key, getSource]): [string, string] => [key, getSource()]);
+			spy.pending.clear();
+			return fetched;
+		},
+	};
+	inner.ata = {
+		enqueue: (key, getSource) => {
+			spy.queued.push([key, getSource()]);
+			spy.pending.set(key, getSource);
+		},
+		cancel: () => {
+			spy.cancels += 1;
+			spy.pending.clear();
+		},
+		dispose: () => spy.pending.clear(),
+	};
+	inner.monaco = fakeMonaco();
+	return { session, inner, queued: spy.queued, spy };
+}
+
+/** Writes a file of apps/daybook-ui as `origin` and has the session read the change in, as the notification bus does. */
+async function writeAndAdopt(ws: Workspace, inner: AtaInner, path: string, text: string, origin: string): Promise<void> {
+	await ws.view.write(`apps/daybook-ui/${path}`, text, origin);
+	inner.onFsChange(daybookStorePath(path), origin);
+	while (inner.adoptions.size > 0) await Promise.allSettled([...inner.adoptions]);
+}
+
+const APP_TSX = "import confetti from 'canvas-confetti';\nexport default confetti;\n";
+const UTIL_TS = "import pad from 'left-pad';\nexport const padded = pad('1', 2);\n";
+
+test("a held builder fetches no types for what the agent wrote: an agent-opened builder that opens .ts models and reads in the agent's edit and new module queues no type acquisition, nor does a user's builder once it holds the agent's change", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'types-held' } });
+	await ws.view.write('apps/daybook-ui/src/App.tsx', APP_TSX, AGENT_ORIGIN);
+	await ws.view.write('apps/daybook-ui/src/util.ts', UTIL_TS, AGENT_ORIGIN);
+
+	// step: an agent-opened builder opens (open() wires each text file this way) and reads in the agent's edit and new module
+	const held = mountForTypes(client, { byFolder: true });
+	held.inner.wireModel('src/App.tsx', APP_TSX);
+	held.inner.wireModel('src/util.ts', UTIL_TS);
+	await writeAndAdopt(ws, held.inner, 'src/App.tsx', `${APP_TSX}import axios from 'axios';\n`, AGENT_ORIGIN);
+	await writeAndAdopt(ws, held.inner, 'src/extra.ts', "import lodash from 'lodash';\n", AGENT_ORIGIN);
+	assert.match(held.inner.models.get('src/App.tsx')!.getValue(), /axios/, 'the edit was read into the model');
+	assert.ok(held.inner.models.has('src/extra.ts'), 'the new module was wired');
+	assert.equal(held.session.agentOpened, true);
+	assert.deepEqual(held.queued, [], 'nothing was queued for type acquisition while held');
+	held.session.dispose();
+
+	// step: a user's builder acquires its own files' types live, until the agent's change is held in it
+	const users = mountForTypes(client, { byFolder: false });
+	users.inner.wireModel('src/App.tsx', APP_TSX);
+	assert.deepEqual(users.queued, [['src/App.tsx', APP_TSX]], "the user's own builder acquires as before");
+	users.queued.length = 0;
+	await writeAndAdopt(ws, users.inner, 'src/App.tsx', `${APP_TSX}import dayjs from 'dayjs';\n`, AGENT_ORIGIN);
+	await writeAndAdopt(ws, users.inner, 'src/more.ts', "import zod from 'zod';\n", AGENT_ORIGIN);
+	assert.equal(users.session.holdsAgentChanges, true);
+	assert.match(users.inner.models.get('src/App.tsx')!.getValue(), /dayjs/, "the agent's change was read into the model");
+	assert.deepEqual(users.queued, [], "nothing was queued for the agent's held change");
+	users.session.dispose();
+});
+
+test("a user's builder drops the type acquisition it queued before the agent's change held it: the agent writes while open() reads the tree, the read's text is wired and queued, the held bus event then holds the session, and nothing queued before the hold is fetched after it until the user's Reload preview", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'types-open-race' } });
+	const agentsText = `${APP_TSX}import axios from 'axios';\n`;
+
+	// step: the user opens their builder. open() has joined the bus and awaits its read of the tree when the agent
+	// writes src/App.tsx, so the read returns the agent's text and the write's bus event waits in open()'s buffer.
+	// open() itself needs Monaco and a DOM, so what it does once the read returns runs here in its order: the read
+	// text is wired into a model, then the buffered event goes through onFsChange
+	const users = mountForTypes(client, { byFolder: false });
+	await ws.view.write('apps/daybook-ui/src/App.tsx', agentsText, AGENT_ORIGIN);
+	const read = await users.inner.vfs.readMany(['src/App.tsx']);
+	assert.equal(String(read['src/App.tsx']), agentsText, "the read holds the agent's write");
+	users.inner.wireModel('src/App.tsx', String(read['src/App.tsx']));
+	assert.deepEqual(users.queued, [['src/App.tsx', agentsText]], 'not held yet, the wiring queued the read text');
+	assert.deepEqual([...users.spy.pending.keys()], ['src/App.tsx'], 'the debounced pass has not run');
+
+	// step: the buffered bus event holds the session, and the hold drops the work queued before it
+	users.inner.onFsChange(daybookStorePath('src/App.tsx'), AGENT_ORIGIN);
+	while (users.inner.adoptions.size > 0) await Promise.allSettled([...users.inner.adoptions]);
+	assert.equal(users.session.holdsAgentChanges, true);
+	assert.equal(users.spy.cancels, 1, 'the hold cancelled the engine');
+	assert.equal(users.spy.pending.size, 0, 'nothing is left for the debounced pass');
+	assert.deepEqual(users.spy.pass(), [], "the debounced pass fetches nothing for the agent's text");
+	assert.equal(users.queued.length, 1, 'nothing was queued after the hold');
+
+	// step: the agent's next write lands held, and queues nothing either
+	const agentsNext = `${agentsText}import zod from 'zod';\n`;
+	await writeAndAdopt(ws, users.inner, 'src/App.tsx', agentsNext, AGENT_ORIGIN);
+	assert.equal(users.inner.models.get('src/App.tsx')!.getValue(), agentsNext);
+	assert.deepEqual([users.queued.length, users.spy.pending.size], [1, 0]);
+
+	// step: the user's Reload preview approves what the files hold, so it is queued and fetched then
+	users.session.approveByUser();
+	assert.deepEqual(users.queued.slice(1), [['src/App.tsx', agentsNext]]);
+	assert.deepEqual(users.spy.pass(), [['src/App.tsx', agentsNext]]);
+
+	// step: the user's own edit is acquired live again, until the agent's next change holds the builder: that drops
+	// the edit's queued pass too, since the agent's change is read into the same model after it
+	const usersEdit = `${agentsNext}import dayjs from 'dayjs';\n`;
+	await writeAndAdopt(ws, users.inner, 'src/App.tsx', usersEdit, 'editor');
+	assert.deepEqual([...users.spy.pending.keys()], ['src/App.tsx']);
+	await writeAndAdopt(ws, users.inner, 'src/App.tsx', `${usersEdit}import lodash from 'lodash';\n`, AGENT_ORIGIN);
+	assert.deepEqual([users.session.holdsAgentChanges, users.spy.cancels, users.spy.pending.size], [true, 2, 0]);
+	assert.deepEqual(users.spy.pass(), []);
+	users.session.dispose();
+});
+
+test("a new session of an agent-opened builder that relinks the folder's approved build queues types for the text that build was approved with, never the agent's newer text in its models", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'types-relinked' } });
+	await ws.view.write('apps/daybook-ui/src/App.tsx', APP_TSX, AGENT_ORIGIN);
+	const asked: string[] = [];
+	const release = holdAgentOpenedBuilder(ws.view, 'daybook-ui', async () => void asked.push('boot'));
+
+	// step: the first session's build asks the folder's boot approval, reads its models, and queues their text
+	const first = mountForTypes(client, { byFolder: true });
+	first.inner.previewWindow = fakePreview().win;
+	first.inner.readSources = async () => new Map();
+	first.inner.wireModel('src/App.tsx', APP_TSX);
+	await first.inner.queueBuild();
+	assert.deepEqual(asked, ['boot']);
+	assert.deepEqual(first.queued, [['src/App.tsx', APP_TSX]]);
+
+	// step: a split's session, whose model holds the agent's newer write, links the folder's approved build with no ask
+	const newer = `${APP_TSX}import axios from 'axios';\n`;
+	const split = mountForTypes(client, { byFolder: true });
+	split.inner.wireModel('src/App.tsx', newer);
+	assert.deepEqual(split.queued, [], 'held, wiring queues nothing');
+	await split.session.attachPreview(fakePreview().win);
+	assert.deepEqual(asked, ['boot'], 'the split relinked with no ask');
+	assert.deepEqual(split.queued, [['src/App.tsx', APP_TSX]], 'the approved text, not the newer one');
+	first.session.dispose();
+	split.session.dispose();
+	release();
+});
+
+test("on approval a held builder fetches the types of the models open then: the user's Reload preview (approveByUser), after which it acquires live, and an approved build from the files (a check's catch-up), after which the agent's next change waits again", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'types-approved' } });
+	await ws.view.write('apps/daybook-ui/src/App.tsx', APP_TSX, AGENT_ORIGIN);
+	await ws.view.write('apps/daybook-ui/src/util.ts', UTIL_TS, AGENT_ORIGIN);
+
+	// step: the user's Reload preview queues every open source model (a stylesheet has no imports to type)
+	const reloaded = mountForTypes(client, { byFolder: true });
+	reloaded.inner.wireModel('src/App.tsx', APP_TSX);
+	reloaded.inner.wireModel('src/util.ts', UTIL_TS);
+	reloaded.inner.wireModel('src/app.css', 'body { margin: 0; }\n');
+	assert.deepEqual(reloaded.queued, [], 'nothing before the approval');
+	reloaded.session.approveByUser();
+	assert.deepEqual(reloaded.queued, [
+		['src/App.tsx', APP_TSX],
+		['src/util.ts', UTIL_TS],
+	]);
+	// step: the builder is the user's now, so a change is acquired for as it lands
+	reloaded.queued.length = 0;
+	const edited = `${UTIL_TS}import dayjs from 'dayjs';\n`;
+	await writeAndAdopt(ws, reloaded.inner, 'src/util.ts', edited, 'editor');
+	assert.deepEqual(reloaded.queued, [['src/util.ts', edited]]);
+	reloaded.session.dispose();
+
+	// step: an agent-opened builder's check: the catch-up's approval lets the build read the files, and that approved build queues the open models
+	const checked = mountForTypes(client, { byFolder: true });
+	checked.inner.previewWindow = fakePreview().win;
+	checked.inner.readSources = async () => new Map();
+	checked.inner.wireModel('src/App.tsx', APP_TSX);
+	checked.inner.wireModel('src/util.ts', edited);
+	assert.deepEqual(checked.queued, [], 'nothing before the approval');
+	const asked: string[] = [];
+	await checked.session.catchUp({ force: true, confirm: async () => void asked.push('check_app') });
+	await checked.session.settled({ limitMs: 2_000 });
+	assert.deepEqual(asked, ['check_app', 'check_app'], 'the build asked the approval again before it read the files');
+	assert.deepEqual(checked.queued, [
+		['src/App.tsx', APP_TSX],
+		['src/util.ts', edited],
+	]);
+	// step: still the agent's builder, so the agent's next change waits for the next approval
+	checked.queued.length = 0;
+	await writeAndAdopt(ws, checked.inner, 'src/util.ts', "import zod from 'zod';\n", AGENT_ORIGIN);
+	assert.equal(checked.session.agentOpened, true);
+	assert.deepEqual(checked.queued, []);
+	checked.session.dispose();
 });
 
 test("a hidden preview's approved catch-up asks again when a module is made and deleted again while its build reads the files, so the build never runs a file the approval did not see", async (t) => {
@@ -700,6 +997,320 @@ test("a reload of a hidden preview while its FIRST build waits on the boot appro
 	assert.equal(no.last.state, 'error');
 });
 
+/** A registry answer for a dependency's package.json, as the module source gives it. */
+function registryAnswer(version: string): Response {
+	return new Response(JSON.stringify({ version }), { status: 200, headers: { 'content-type': 'application/json' } });
+}
+
+/** The dependencies a session settled, by package name ([] when none are settled yet). */
+function settledDeps(session: WebDevSession): string[] {
+	const deps = (session as unknown as { deps: { entries: ReadonlyMap<string, string> } | null }).deps;
+	return deps ? [...deps.entries.keys()] : [];
+}
+
+test('a package.json change that lands while a build settles the dependencies is not overwritten by the set settled from the old package.json: the build settles again from the new one', async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'deps-overwrite' } });
+	await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ dependencies: { 'left-pad': '^1' } }), 'editor');
+	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
+	hidden.confirmNextBuild(async () => undefined);
+	const inner = hidden as unknown as ChangeInner;
+	inner.monaco = {};
+	inner.previewWindow = fakePreview().win;
+	// step: while the first registry read is out, package.json is saved with another dependency, and the bus announces it
+	let changed = false;
+	t.mock.method(globalThis, 'fetch', async (url: string | URL) => {
+		const text = String(url);
+		if (!text.endsWith('/package.json')) return new Response('', { status: 404 });
+		if (!changed) {
+			changed = true;
+			await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ dependencies: { 'is-odd': '^3' } }), 'editor');
+			inner.onFsChange(daybookStorePath('package.json'), 'editor');
+		}
+		return registryAnswer(text.includes('is-odd') ? '3.0.1' : '1.3.0');
+	});
+	await inner.queueBuild();
+	assert.deepEqual(settledDeps(hidden), ['is-odd'], 'the dependencies are those of the package.json now in the folder');
+	hidden.dispose();
+});
+
+test('a package.json change that lands while a build links the resolved dependencies is not overwritten by the linked set either: the build resolves again from the new one', async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'deps-overwrite-link' } });
+	await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ dependencies: { 'left-pad': '^1' } }), 'editor');
+	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
+	hidden.confirmNextBuild(async () => undefined);
+	const inner = hidden as unknown as ChangeInner;
+	inner.monaco = {};
+	inner.previewWindow = fakePreview().win;
+	// step: the registry answers at once; while the first module source is fetched (the link), package.json is saved with another dependency
+	let changed = false;
+	t.mock.method(globalThis, 'fetch', async (url: string | URL) => {
+		const text = String(url);
+		if (text.endsWith('/package.json')) return registryAnswer(text.includes('is-odd') ? '3.0.1' : '1.3.0');
+		if (!changed) {
+			changed = true;
+			await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ dependencies: { 'is-odd': '^3' } }), 'editor');
+			inner.onFsChange(daybookStorePath('package.json'), 'editor');
+		}
+		return new Response('export default 1;\n');
+	});
+	await inner.queueBuild();
+	assert.ok(changed, 'package.json changed during the link');
+	assert.deepEqual(settledDeps(hidden), ['is-odd'], 'the dependencies are those of the package.json now in the folder');
+	hidden.dispose();
+});
+
+/**
+ * A hidden preview of daybook-ui whose package.json declares left-pad and whose lock file holds nothing, its
+ * builds gated by a real boot approval (Approvals.confirmBoot) whose cards `answer` answers; the registry
+ * resolves every range to 1.3.0. `events` records each registry read ('registry') and card ('card') in
+ * order. `opts.noChat` leaves the approvals no chat to ask in; `opts.mode` sets the approval mode; `opts.registry` answers
+ * the registry reads in place of 1.3.0, given each read's abort signal.
+ */
+async function lockSettling(t: TestContext, teamId: string, answer: (card: number, ws: Awaited<ReturnType<typeof createWorkspace>>) => Promise<'approve'>, opts: { noChat?: boolean; mode?: ApprovalPrefs['mode']; registry?: (signal: AbortSignal | undefined) => Promise<Response> } = {}): Promise<{ cards: string[]; events: string[]; hidden: WebDevSession; inner: ChangeInner; confirm: () => Promise<void>; ws: Awaited<ReturnType<typeof createWorkspace>>; approvals: Approvals }> {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId } });
+	// step: the view's first walk of the stand-in store (which lists nothing) would drop what the view listed before it, so it walks first
+	await ws.view.stat('apps');
+	await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ appManifest: { id: 'daybook', name: 'Daybook' }, dependencies: { 'left-pad': '^1' } }), 'editor');
+	await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', 'editor');
+	const events: string[] = [];
+	t.mock.method(globalThis, 'fetch', async (url: string | URL, init?: RequestInit) => {
+		if (!String(url).endsWith('/package.json')) return new Response('export default 1;\n');
+		events.push('registry');
+		return opts.registry ? opts.registry(init?.signal ?? undefined) : registryAnswer('1.3.0');
+	});
+	const cards: string[] = [];
+	const mode = opts.mode ?? 'ask';
+	const approvals = new Approvals({
+		client: () => null,
+		vfs: ws.view,
+		...(opts.noChat
+			? {}
+			: {
+					ask: (card: ChatAskCard): ChatAsking => {
+						cards.push(card.title);
+						events.push('card');
+						return { answer: answer(cards.length, ws), approve: () => undefined };
+					},
+				}),
+		settings: { read: () => ({ mode, grants: grantsFrom(() => false) }), subscribe: () => () => undefined, grant: () => undefined },
+		signal: new AbortController().signal,
+	});
+	const confirm = (): Promise<void> => approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
+	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
+	hidden.confirmNextBuild(confirm);
+	const inner = hidden as unknown as ChangeInner;
+	inner.monaco = {};
+	inner.previewWindow = fakePreview().win;
+	return { cards, events, hidden, inner, confirm, ws, approvals };
+}
+
+test('a build reads the registry right before its boot card shows, so the card covers the versions it settles', async (t) => {
+	const { events, hidden, inner } = await lockSettling(t, 'registry-before-card', async () => 'approve');
+	await inner.queueBuild();
+	assert.deepEqual(events, ['registry', 'card']);
+	assert.deepEqual(settledDeps(hidden), ['left-pad']);
+	hidden.dispose();
+});
+
+/**
+ * A build of daybook-ui (left-pad declared) that settles its dependencies over a view whose tree is not loaded:
+ * the view lists nothing and knows no path's kind. `readLock` answers the lock file's read. Resolves and settles
+ * once, with an approval that saw the lock file at version 0, and returns the view and the lock file's path.
+ */
+async function settledOverUnlistedView(t: TestContext, teamId: string, readLock: () => Promise<string>): Promise<{ view: IWorkspaceFileSystem; lock: string }> {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId } });
+	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
+	const lock = 'apps/daybook-ui/rr-lock.json';
+	const versions = new Map<string, number>();
+	const view = {
+		version: (path: string) => versions.get(path) ?? 0,
+		read: async (path: string) => (path === lock ? readLock() : JSON.stringify({ dependencies: { 'left-pad': '^1' } })),
+		stat: async () => null,
+		entryType: () => null,
+		listEntries: () => [],
+		write: (path: string) => {
+			versions.set(path, (versions.get(path) ?? 0) + 1);
+			return Promise.resolve();
+		},
+	};
+	(hidden as unknown as { workspace: { view: unknown } }).workspace = { view };
+	t.mock.method(globalThis, 'fetch', async (url: string | URL) => (String(url).endsWith('/package.json') ? registryAnswer('1.3.0') : new Response('export default 1;\n')));
+	const inner = hidden as unknown as { resolveDeps(): Promise<unknown>; settleDeps(pending: unknown, confirmed: Map<string, number> | null, scope: object): Promise<boolean> };
+	const pending = await inner.resolveDeps();
+	assert.equal(
+		await inner.settleDeps(
+			pending,
+			new Map([
+				['apps/daybook-ui/package.json', 0],
+				[lock, 0],
+			]),
+			{}
+		),
+		true
+	);
+	assert.equal(view.version(lock), 1, 'the build wrote the lock file');
+	hidden.dispose();
+	return { view: view as unknown as IWorkspaceFileSystem, lock };
+}
+
+test("the build's lock write counts as making the file only when the resolve proved it absent: one the view does not list (its tree not loaded) but can read is not made by the build, so a stamp without it does not cover the write", async (t) => {
+	const stored = `${JSON.stringify({ 'is-odd': '3.0.1', 'is-odd#range': '^3' }, null, '\t')}\n`;
+	const { view, lock } = await settledOverUnlistedView(t, 'lock-not-listed', async () => stored);
+	assert.equal(isBuildWrite(view, lock, undefined, 1), false, 'a stamp that did not list the file does not cover the write');
+	assert.equal(isBuildWrite(view, lock, 0, 1), true, 'a stamp that saw the file at the version written over does');
+});
+
+test('a lock file whose read fails for any reason but not-found is not taken as made by the build, so the approval asks again rather than covering the write; a not-found answer is', async (t) => {
+	const failed = await settledOverUnlistedView(t, 'lock-read-fails', async () => {
+		throw new Error('connection lost');
+	});
+	assert.equal(isBuildWrite(failed.view, failed.lock, undefined, 1), false, 'a failed read proves nothing, so a stamp without the file does not cover the write');
+	const missing = await settledOverUnlistedView(t, 'lock-not-found', async () => {
+		throw new Error('File not found: .projects/.appdev/daybook-ui/rr-lock.json');
+	});
+	assert.equal(isBuildWrite(missing.view, missing.lock, undefined, 1), true, 'a not-found answer proves the build made the file');
+});
+
+test('a registry that never answers holds neither the boot card nor the build: at 10 s the read is aborted, the card shows, and the build resolves again after the approval', async (t) => {
+	// step: the first registry read never answers until it is aborted; later reads answer
+	const aborted: string[] = [];
+	let reads = 0;
+	const { cards, events, hidden, inner } = await lockSettling(t, 'registry-hangs', async () => 'approve', {
+		registry: (signal) => {
+			reads += 1;
+			if (reads > 1) return Promise.resolve(registryAnswer('1.3.0'));
+			return new Promise<Response>((_resolve, reject) => {
+				signal?.addEventListener('abort', () => {
+					aborted.push(String(signal.reason));
+					reject(signal.reason);
+				});
+			});
+		},
+	});
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	let ended = false;
+	const build = inner.queueBuild().finally(() => (ended = true));
+	// step: the clock moves a second at a time; nothing else ends the hung read
+	for (let i = 0; i < 60 && !ended; i++) {
+		await new Promise((resolve) => setImmediate(resolve));
+		t.mock.timers.tick(1_000);
+	}
+	assert.ok(ended, 'the build ended');
+	await build;
+	assert.deepEqual(aborted, ['Error: the registry did not answer within 10 s'], 'the hung read was aborted');
+	assert.deepEqual(events, ['registry', 'card', 'registry'], 'the card showed, then the build resolved after the approval');
+	assert.equal(cards.length, 1);
+	assert.deepEqual(settledDeps(hidden), ['left-pad']);
+	hidden.dispose();
+});
+
+test('with nobody to ask, or a held builder with no approval to ask, a build reads nothing from the registry; with no card to show (Auto) it reads it after the approval and still saves the lock file as approved', async (t) => {
+	// step: no chat to ask in: the boot approval refuses, and nothing was resolved for it
+	const unasked = await lockSettling(t, 'no-chat', async () => 'approve', { noChat: true });
+	await unasked.inner.queueBuild();
+	assert.deepEqual(unasked.events, [], 'no registry read with nobody to ask');
+	assert.deepEqual(settledDeps(unasked.hidden), []);
+	unasked.hidden.dispose();
+
+	// step: a held builder restored with no hold in memory: it builds nothing and says so, and reads nothing
+	const held = await lockSettling(t, 'held-no-record', async () => 'approve');
+	const restored = builderSession(storeClient(), 'daybook', 'daybook-ui', 'Daybook', { byFolder: true });
+	const statuses: WatchStatus[] = [];
+	restored.subscribeWatch((status) => void statuses.push(status));
+	const restoredInner = restored as unknown as SessionInner;
+	restoredInner.monaco = {};
+	restoredInner.previewWindow = fakePreview().win;
+	await restoredInner.queueBuild();
+	assert.deepEqual(statuses[statuses.length - 1], { state: 'error', reason: HELD_MESSAGE });
+	assert.deepEqual(held.events, [], 'no registry read for a held builder');
+	restored.dispose();
+	held.hidden.dispose();
+
+	// step: Auto shows no card: the build resolves after the approval, writes the lock file as approved, and a later approval asks nothing
+	const auto = await lockSettling(t, 'auto-no-card', async () => 'approve', { mode: 'auto' });
+	await auto.inner.queueBuild();
+	await auto.confirm();
+	assert.deepEqual(auto.events, ['registry'], 'no card, one registry read');
+	assert.match(String(await auto.ws.view.read('apps/daybook-ui/rr-lock.json')), /"left-pad": "1\.3\.0"/);
+	assert.deepEqual(settledDeps(auto.hidden), ['left-pad']);
+	auto.hidden.dispose();
+});
+
+test("a first build that settles a dependency asks the folder's boot approval once: the lock file it writes after the approval is part of what was approved, so neither its next pass nor a later check asks again", async (t) => {
+	const { cards, hidden, inner, confirm, ws } = await lockSettling(t, 'one-card', async () => 'approve');
+	await inner.queueBuild();
+	assert.equal(cards.length, 1, 'one card for the build and the versions it settled');
+	assert.deepEqual(settledDeps(hidden), ['left-pad']);
+	assert.match(String(await ws.view.read('apps/daybook-ui/rr-lock.json')), /"left-pad": "1\.3\.0"/, 'the settled version was saved after the approval');
+	await confirm();
+	assert.equal(cards.length, 1, 'a later approval of the folder sees the lock write as approved');
+	hidden.dispose();
+});
+
+test("a user's own save between the dependency resolve and the boot approval still asks again: two cards, none for the lock file written after the approval", async (t) => {
+	const { cards, hidden, inner, confirm } = await lockSettling(t, 'save-during-card', async (card, ws) => {
+		if (card === 1) await ws.view.write('apps/daybook-ui/src/List.tsx', 'export default 2;\n', 'editor');
+		return 'approve';
+	});
+	await inner.queueBuild();
+	await confirm();
+	assert.equal(cards.length, 2, "the user's save asked again; the lock file did not");
+	assert.deepEqual(settledDeps(hidden), ['left-pad']);
+	hidden.dispose();
+});
+
+/** A lock map the agent writes: left-pad's range settled to a version of its choosing. */
+const AGENT_LOCK = `${JSON.stringify({ 'left-pad': '9.9.9', 'left-pad#range': '^1' }, null, '\t')}\n`;
+
+test("the agent's write to the lock file after the build's own write asks the boot approval again", async (t) => {
+	const { cards, hidden, inner, confirm, ws } = await lockSettling(t, 'agent-lock-after', async () => 'approve');
+	await inner.queueBuild();
+	assert.equal(cards.length, 1);
+	await ws.view.write('apps/daybook-ui/rr-lock.json', AGENT_LOCK, AGENT_ORIGIN);
+	await confirm();
+	assert.equal(cards.length, 2, "the agent's lock write is not the build's");
+	hidden.dispose();
+});
+
+test("the agent's write to the lock file between the resolve and the approval asks again, and the build writes nothing from the old resolve: it settles from the agent's lock map once that is approved", async (t) => {
+	const { cards, hidden, inner, confirm, ws } = await lockSettling(t, 'agent-lock-during', async (card, view) => {
+		if (card === 1) await view.view.write('apps/daybook-ui/rr-lock.json', AGENT_LOCK, AGENT_ORIGIN);
+		return 'approve';
+	});
+	await inner.queueBuild();
+	await confirm();
+	assert.equal(cards.length, 2, "the agent's lock write asked again");
+	assert.equal(String(await ws.view.read('apps/daybook-ui/rr-lock.json')), AGENT_LOCK, 'the old resolve wrote nothing over it');
+	const entries = (hidden as unknown as { deps: { entries: ReadonlyMap<string, string> } }).deps.entries;
+	assert.match(entries.get('left-pad') ?? '', /left-pad@9\.9\.9/, 'the approved lock map is what the build settled from');
+	hidden.dispose();
+});
+
+test("the build's lock write is approved for its own app only: the agent's first lock write in another app, or in a folder that differs only in letter case, asks again", async (t) => {
+	const { cards, hidden, inner, ws, approvals } = await lockSettling(t, 'lock-other-app', async () => 'approve');
+	await inner.queueBuild();
+	assert.equal(cards.length, 1);
+	// step: the build made daybook-ui's lock file; each other folder is approved, then gets its first lock write from the agent
+	for (const folder of ['apps/other-ui', 'apps/Daybook-ui']) {
+		await ws.view.write(`${folder}/src/App.tsx`, 'export default 1;\n', 'editor');
+		const before = cards.length;
+		await approvals.confirmBoot('check_app', 'other', folder);
+		assert.equal(cards.length, before + 1, `${folder} is asked for once`);
+		await ws.view.write(`${folder}/rr-lock.json`, AGENT_LOCK, AGENT_ORIGIN);
+		await approvals.confirmBoot('check_app', 'other', folder);
+		assert.equal(cards.length, before + 2, `the agent's lock write in ${folder} asks again`);
+	}
+	hidden.dispose();
+});
+
 test("a folder's Monaco models are lent only within one workspace: another team's same-named folder waits until that team's session lets go", async (t) => {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
@@ -735,7 +1346,11 @@ test('Ctrl+S on an untitled pipeline opens the Save As of the canvas on screen, 
 	const opened: string[] = [];
 	let backShown = false;
 	const front = registerUntitledSave('Untitled-9.pipe', () => void opened.push('front'));
-	const back = registerUntitledSave('Untitled-9.pipe', () => void opened.push('back'), () => backShown);
+	const back = registerUntitledSave(
+		'Untitled-9.pipe',
+		() => void opened.push('back'),
+		() => backShown
+	);
 	assert.equal(saveUntitledCanvas('Untitled-9.pipe'), true);
 	backShown = true;
 	saveUntitledCanvas('Untitled-9.pipe');

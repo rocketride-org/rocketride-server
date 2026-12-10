@@ -629,12 +629,12 @@ def test_chunk_write_failure_discards_the_stream():
 
 def test_failed_cleanup_is_reported_not_swallowed():
     """An undeletable leftover must at least be named, or it is only found by hand."""
-    import tool_filesystem.IInstance as mod
-
     fs = _fs()
     fs.close_write.side_effect = RuntimeError('close failed')
     fs.delete.side_effect = RuntimeError('still open')
     inst = _sink_instance(fs, has_name=False, object_id='o8', on_conflict='overwrite')
+    # The node's module as this test's instance was built from it (the harness put its package in place)
+    import tool_filesystem.IInstance as mod
     from rocketlib import AVI_ACTION
 
     said = []

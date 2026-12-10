@@ -113,7 +113,7 @@ non-loopback host; and a dev server reached by LAN IP or a forwarded hostname
 unsupported: dev remotes, token seeding and the relay are bound to loopback so
 that a dev flavor served from a real origin (the production origin included)
 cannot be steered by a link, and the loopback predicate (`isLoopbackHostname`,
-devGate.ts) cannot tell a LAN dev server from an attacker's host. Only the
+devGate.ts) does not take a LAN dev server, which it cannot tell from any other host on the network. Only the
 embedder cases (`*.vscode-cdn.net`, code-server) are governed by the allow-list
 `isAllowedEmbedderOrigin`; supporting one of them is a deliberate change there,
 with its own review.

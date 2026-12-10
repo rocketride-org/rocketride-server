@@ -112,23 +112,19 @@ self-hosted or BYOC LlamaCloud is the connection's **Custom endpoint**.
 
 The node reads no environment variable. `LLAMA_CLOUD_BASE_URL` and
 `LLAMA_CLOUD_API_KEY`, which once chose the host and the key when the node
-set none, are no longer read: the node passes the connection's address and a
-placeholder key to the client itself. A pipe that relied on
+set none, are no longer read: the node passes the connection's address and
+key to the client itself. A pipe that relied on
 `LLAMA_CLOUD_BASE_URL` for the EU or its own LlamaCloud needs a connection for
 that region, or one with that address as its Custom endpoint.
 
-The node reaches LlamaParse through the egress proxy, which writes the
-connection's key into each request (`Authorization: Bearer`) and lets through
-only the calls a parse makes: the upload, the job's status and its result.
-A run with no connection chosen for the node is refused before it starts. A
+The node fetches its key when the pipeline starts. A run with no connection chosen for the node is refused before it starts. A
 pipe saved with a key still opens: the stored key is dropped when it is
 converted, with a warning, and a person chooses a connection.
 
 Saving the node checks its configuration locally and never calls LlamaParse;
 a connection's key is tested in Agent Connections. When LlamaParse refuses the
 key, the document fails with "LlamaParse: LlamaParse refused the key: check the
-connection chosen for this node in Agent Connections"; when the egress proxy
-refuses a request, with the proxy's own reason. The first refused request
+connection chosen for this node in Agent Connections". The first refused request
 stops the parse at once (the SDK would otherwise poll a refused job's status
 until its `max_timeout`), and a parse any of whose requests was refused fails
 even when other requests brought text back: with `partition_pages` each
@@ -148,20 +144,8 @@ this node's option list and calls were read from) and `llama-cloud==0.1.46`
 
 ### Limitations
 
-A `base_url` in the advanced block used to be any URL, reached straight from
-the engine. Its replacement, the connection's **Custom endpoint**, is reached
-through the egress proxy, which does not reach two of those addresses:
-
-- A LlamaCloud on a public address over plain `http://`: the proxy sends a key
-  to a public address over TLS only, so the endpoint must be `https://`.
-- A LlamaCloud on a private or loopback address (`localhost` included) while
-  the server's `egress.allow_private` is off: the proxy refuses it.
-
-These are accepted as stated losses (Rod, 2026-12-05), as the same ones for
-the Cognee node are; a per-connection switch to reach them is plan row R481. Today every engine is a subprocess of the server, so
-`localhost` means the same machine it did. Once engines run in containers (a
-runtime not built yet), `localhost` will mean the server host, where the proxy
-runs, not the engine's own container.
+A `base_url` in the advanced block used to be any URL. Its replacement is the
+connection's **Custom endpoint**, which the node reaches straight from the engine.
 
 ### Scale-header preservation
 
@@ -197,8 +181,8 @@ Markdown note to `text` in its place, headed `# Document Processing Result`
 (`# Image Processing Result` for an `image/` MIME type), saying that no text
 was extracted and giving the MIME type and size. A parse that fails inside the
 LlamaParse call (an error it raises, or the worker timing out) gives that
-empty result with no tables, except a refused request (the connection's key,
-or the egress proxy: see Authentication), which fails the object instead; a result with no text but with structured tables
+empty result with no tables, except a refused request (the connection's key:
+see Authentication), which fails the object instead; a result with no text but with structured tables
 still writes them to a connected `table` lane. A client that cannot be built
 (the `llama_parse` import failing, or a configuration it refuses) fails the
 object instead, and nothing is written for it. Any other error while the node

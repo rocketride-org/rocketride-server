@@ -145,6 +145,86 @@ def test_the_request_is_signed_with_the_nodes_keys_for_aws_own_endpoint(environm
     assert request.url.startswith('https://bedrock-runtime.us-east-1.amazonaws.com/')
 
 
+#: A Nova, which langchain-aws answers through the Converse API (chat_models/bedrock.py:921-925)
+_NOVA = 'us.amazon.nova-2-lite-v1:0'
+
+#: The LangSmith gateway's variables, which langchain-core reads for a Converse object's endpoint and key
+_GATEWAY = {'LANGSMITH_GATEWAY': 'true', 'LANGSMITH_GATEWAY_API_KEY': 'gateway-key-from-environment'}
+
+
+@pytest.mark.parametrize('gateway', [False, True], ids=['bearer-token', 'langsmith-gateway'])
+def test_a_nova_call_goes_on_the_nodes_clients_and_builds_none_from_the_environment(
+    environment, monkeypatch, tmp_path, gateway
+):
+    """
+    A Nova call is signed with the node's keys on the node's client, and langchain-aws builds no client.
+
+    The AWS variables (``environment``), the proxy, CA-bundle and .netrc ones are all set. The one AWS
+    call made is the Converse on the chat's runtime client. botocore still reads the proxy and CA-bundle
+    variables for the node's own clients, a stated limit, so what is checked is which client sent.
+    """
+    import requests
+    from botocore.client import BaseClient
+    from langchain_aws.chat_models import bedrock as chat_bedrock
+    from langchain_aws.chat_models import bedrock_converse
+    from langchain_aws.llms import bedrock as llm_bedrock
+
+    if gateway:
+        for name, value in _GATEWAY.items():
+            monkeypatch.setenv(name, value)
+    # Every other variable a client could take a route, a trust root or a login from: proxies to an address
+    # nothing answers on, CA bundles that do not exist, a .netrc login
+    for name in ('HTTPS_PROXY', 'HTTP_PROXY'):
+        monkeypatch.setenv(name, 'http://127.0.0.1:9')
+    for name in ('REQUESTS_CA_BUNDLE', 'SSL_CERT_FILE'):
+        monkeypatch.setenv(name, os.path.join(str(tmp_path), 'no-such-bundle.pem'))
+    monkeypatch.setattr(requests.sessions, 'get_netrc_auth', lambda url, raise_errors=False: ('netrc-user', 'netrc-pw'))
+    chat = _module().Chat('llm_bedrock', _view(), {})
+
+    # Every AWS call made, and on which client: only the chat's two may make one
+    calls = []
+    real_call = BaseClient._make_api_call
+
+    def make_api_call(self, operation, params):
+        calls.append((self, operation))
+        return real_call(self, operation, params)
+
+    monkeypatch.setattr(BaseClient, '_make_api_call', make_api_call)
+
+    # Every client langchain-aws builds from here on, in each module that builds one for a chat model
+    built = []
+    for module in (chat_bedrock, bedrock_converse, llm_bedrock):
+
+        def recorded(*args, _real=module.create_aws_client, **kwargs):
+            built.append(kwargs)
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(module, 'create_aws_client', recorded)
+
+    captured = {}
+
+    def stop(request, **kwargs):
+        captured['request'] = request
+        raise _Stopped()
+
+    chat._client.meta.events.register('before-send.bedrock-runtime.Converse', stop)
+    try:
+        llm = chat._build(_NOVA, 1024)
+        with pytest.raises(_Stopped):
+            llm.invoke('Say hello.')
+    finally:
+        chat.close()
+
+    assert built == [], 'langchain-aws built a client of its own'
+    assert [(client is chat._client, operation) for client, operation in calls] == [(True, 'Converse')]
+    request = captured['request']
+    authorization = request.headers['Authorization']
+    if isinstance(authorization, bytes):
+        authorization = authorization.decode()
+    assert authorization.startswith('AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/')
+    assert request.url.startswith('https://bedrock-runtime.us-east-1.amazonaws.com/')
+
+
 def test_without_the_nodes_arguments_langchain_aws_would_take_the_bearer_token(environment):
     """The control: left to its defaults, ChatBedrock reads the bearer token and the session token."""
     from langchain_aws import ChatBedrock

@@ -76,7 +76,7 @@ const uri = 'https://api.rocketride.ai';
 const client = new RocketRideClient({ auth, uri, onEvent: async (e) => console.log(e.event, e.body) });
 await client.connect();
 const { token } = await client.use({ filepath: './vectorize.pipe' });
-await client.setEvents(token, ['apaevt_status_upload', 'apaevt_status_processing']);
+await client.addMonitor({ token }, ['summary']);
 
 const files = [new File([content1], 'a.md'), new File([content2], 'b.md')];
 const uploadResults = await client.sendFiles(

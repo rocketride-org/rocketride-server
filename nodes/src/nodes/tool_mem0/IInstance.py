@@ -176,7 +176,7 @@ class IInstance(IInstanceBase):
         try:
             # Ingest is a non-idempotent write (no idempotency key in the API),
             # so don't retry on ambiguous 5xx/timeout — only on 429.
-            resp = _request_with_retry('POST', url, _headers(cfg), payload=payload, idempotent=False)
+            resp = _request_with_retry(cfg.session, 'POST', url, _headers(cfg), payload=payload, idempotent=False)
         except RuntimeError as exc:
             return {'success': False, 'status': 'failed', 'error': str(exc)}
 
@@ -256,7 +256,7 @@ class IInstance(IInstanceBase):
 
         url = f'{cfg.base_url}/v1/memories/search/'
         try:
-            resp = _request_with_retry('POST', url, _headers(cfg), payload=payload)
+            resp = _request_with_retry(cfg.session, 'POST', url, _headers(cfg), payload=payload)
         except RuntimeError as exc:
             return {'success': False, 'results': [], 'count': 0, 'error': str(exc)}
 
@@ -309,7 +309,9 @@ class IInstance(IInstanceBase):
             try:
                 # Clamp the socket timeout to the remaining budget so one slow
                 # poll can't overrun ingest_timeout.
-                polled = _request_with_retry('GET', url, _headers(cfg), timeout=min(_REQUEST_TIMEOUT, remaining))
+                polled = _request_with_retry(
+                    cfg.session, 'GET', url, _headers(cfg), timeout=min(_REQUEST_TIMEOUT, remaining)
+                )
             except RuntimeError as exc:
                 debug(f'mem0: event poll failed: {exc}')
                 break
@@ -438,6 +440,7 @@ def _shape_results(resp: Any) -> List[Dict[str, Any]]:
 
 
 def _request_with_retry(
+    session: requests.Session,
     method: str,
     url: str,
     headers: Dict[str, str],
@@ -451,6 +454,7 @@ def _request_with_retry(
     """Execute an HTTP request to the Mem0 API with bounded retries (via tenacity).
 
     Args:
+        session: The HTTP session the node's IGlobal opened at start; every request goes through it.
         method: HTTP verb, e.g. ``'GET'`` or ``'POST'``.
         url: Fully-qualified request URL.
         headers: Request headers (auth + content type).
@@ -483,7 +487,7 @@ def _request_with_retry(
 
     def _attempt() -> Any:
         """Perform one HTTP request and return the parsed JSON body."""
-        resp = requests.request(method, url, headers=headers, json=payload, params=params, timeout=timeout)
+        resp = session.request(method, url, headers=headers, json=payload, params=params, timeout=timeout)
         resp.raise_for_status()
         return resp.json() if resp.content else {}
 

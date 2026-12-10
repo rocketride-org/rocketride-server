@@ -77,6 +77,12 @@ import {
 /** A stamp further than this from the completion is not this round trip: auth:complete then reports no duration. */
 const AUTH_ROUND_TRIP_MAX_MS = 60 * 60 * 1000;
 
+/**
+ * The root states a bridged realm's `shell:status` delivery may carry that are not settled yet: the root
+ * is still connecting, or (the VS Code host) still starting its local engine (R486, isStatusKnown).
+ */
+const TRANSITIONAL_ROOT_STATES: ReadonlySet<string> = new Set(['connecting', 'starting-engine']);
+
 // =============================================================================
 // TYPES
 // =============================================================================
@@ -1637,6 +1643,26 @@ export class ConnectionManager implements IConnectionManager {
 			(this.client?.isConnected() ?? false);
 	}
 
+	/**
+	 * Whether this realm knows the connection's state yet. Always true in a
+	 * realm that owns its socket. A realm bridged to the root (a VS Code
+	 * webview, setRetainedPort) knows it only once a `shell:status` delivery
+	 * has carried a settled root state: not before the first delivery, and
+	 * not while the root is still starting its engine or connecting, when
+	 * isConnected() answers false for a root that is about to be connected
+	 * (R486). Once known it stays known: a later reconnect does not hide the
+	 * product again. A `shell:statusChange` follows the delivery that makes
+	 * this true.
+	 *
+	 * @returns False only in a bridged realm before its first settled status delivery.
+	 */
+	public isStatusKnown(): boolean {
+		return !this.bridgedRealm || this.mirrorSettled;
+	}
+
+	/** True once a `shell:status` delivery carried a settled root state (see isStatusKnown). */
+	private mirrorSettled = false;
+
 	/** Root-mirrored liveness for socketless realms (null = unmirrored). */
 	private mirrorConnected: boolean | null = null;
 
@@ -2290,6 +2316,9 @@ export class ConnectionManager implements IConnectionManager {
 			if (mirror.engineHttpUrl !== undefined) this.serverUri = mirror.engineHttpUrl;
 			const wasConnected = this.isConnected();
 			this.mirrorConnected = mirror.connected;
+			// The root's own state, before the normalize below collapses it: a
+			// root still starting its engine or connecting has not settled yet
+			if (!TRANSITIONAL_ROOT_STATES.has(String(mirror.status.state))) this.mirrorSettled = true;
 			// Normalize the root's status onto this realm's enum so every state
 			// reader agrees with the liveness flag.
 			this.connectionStatus = { ...mirror.status, state: mirror.connected ? ConnectionState.CONNECTED : ConnectionState.DISCONNECTED };

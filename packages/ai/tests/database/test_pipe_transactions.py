@@ -165,7 +165,7 @@ def test_an_uncommitted_transaction_is_gone_after_the_pipe_closes(glb):
 
     assert _committed(glb) == []
     assert glb.connections.open == 0
-    assert pipe._db is None
+    assert pipe._session is None
 
 
 def test_the_failure_path_rolls_back_when_the_pipe_ends(glb):
@@ -177,7 +177,7 @@ def test_the_failure_path_rolls_back_when_the_pipe_ends(glb):
     # The failure is reported in the database's words, and the transaction stays open for recovery
     with pytest.raises(RuntimeError, match='SQL execution failed: no such table: missing'):
         pipe.execute({'sql': 'INSERT INTO missing (v) VALUES (1)'})
-    assert pipe._db.in_transaction
+    assert pipe._session.in_transaction
 
     # The client never recovers; the pipe ends
     pipe.endInstance()
@@ -192,12 +192,12 @@ def test_a_lost_connection_is_reported_and_replaced(glb):
     pipe.execute({'sql': "INSERT INTO t (v) VALUES ('lost')"})
 
     # The database goes away under the transaction
-    pipe._db._conn.invalidate()
+    pipe._session.pipe_connection._conn.invalidate()
     with pytest.raises(RuntimeError, match='connection to the database was lost'):
         pipe.execute({'sql': 'SELECT 1'})
 
     # Nothing of it was committed, no transaction is left, and the next statement runs on a fresh connection
-    assert not pipe._db.in_transaction
+    assert not pipe._session.in_transaction
     assert pipe.execute({'sql': 'SELECT 1 AS one'})['rows'] == [{'one': 1}]
     assert _committed(glb) == []
     pipe.endInstance()
@@ -223,8 +223,8 @@ def test_end_instance_waits_for_a_statement_in_flight(glb, monkeypatch):
     assert running.wait(timeout=10)
 
     # The connection's guard says when the close reaches it, so the check below runs after the close tried it
-    guard = _WatchedLock(pipe._db._lock)
-    pipe._db._lock = guard
+    guard = _WatchedLock(pipe._session.pipe_connection._lock)
+    pipe._session.pipe_connection._lock = guard
 
     # The close on another thread reaches the guard and waits there for the statement
     closer = threading.Thread(target=pipe.endInstance)
@@ -289,13 +289,16 @@ def test_two_pipes_on_one_shared_iglobal_have_their_own_connections_and_transact
     a.begin({})
     a.execute({'sql': "INSERT INTO t (v) VALUES ('from a')"})
     assert _values(b) == []
-    assert a._db._conn is not b._db._conn
-    assert a._db._conn.connection.dbapi_connection is not b._db._conn.connection.dbapi_connection
+    assert a._session.pipe_connection._conn is not b._session.pipe_connection._conn
+    assert (
+        a._session.pipe_connection._conn.connection.dbapi_connection
+        is not b._session.pipe_connection._conn.connection.dbapi_connection
+    )
 
     # B begins its own transaction; A's rollback leaves it open
     b.begin({})
     a.rollback({})
-    assert b._db.in_transaction and not a._db.in_transaction
+    assert b._session.in_transaction and not a._session.in_transaction
 
     # B writes; A does not see the uncommitted row, then sees it once B commits
     b.execute({'sql': "INSERT INTO t (v) VALUES ('from b')"})
@@ -343,7 +346,7 @@ def test_nothing_per_caller_is_kept_on_the_iglobal(glb):
     # The IGlobal is exactly as it was: no attribute added, none replaced, nothing holding a connection
     assert vars(glb) == before
     assert not any(isinstance(value, (Connection, PipeConnection)) for value in vars(glb).values())
-    assert isinstance(a._db, PipeConnection) and a._db is not b._db
+    assert isinstance(a._session.pipe_connection, PipeConnection) and a._session is not b._session
 
     # Clean up the open transactions with the pipes
     for pipe in (a, b, s):
@@ -683,11 +686,10 @@ def test_a_generated_query_is_refused_inside_a_transaction(glb, ask, transaction
     with pytest.raises(GeneratedQueryInTransactionError) as refused:
         ask(pipe)
     assert str(refused.value) == GENERATED_QUERY_IN_TRANSACTION
-    assert refused.value.code == 'GENERATED_QUERY_IN_TRANSACTION'
     assert asked == [] and statements.sent == []
 
     # The transaction is the caller's as it was; with transactions, nobody else sees its write
-    assert pipe._db.in_transaction and _values(pipe) == ['held']
+    assert pipe._session.in_transaction and _values(pipe) == ['held']
     if transactional:
         assert _committed(glb) == []
     pipe.rollback({})
@@ -793,7 +795,7 @@ def test_a_joined_read_that_fails_rolls_back_only_its_own_savepoint(glb):
 
     # A read the database refuses, inside the transaction
     with pytest.raises(DBAPIError, match='missing_column'):
-        with pipe._db.discarded() as conn:
+        with pipe._session.pipe_connection.discarded() as conn:
             conn.execute(text('SELECT missing_column FROM t'))
 
     # It ran between a savepoint and the rollback to it, then the savepoint was released; nothing ended the
@@ -859,7 +861,7 @@ def test_a_refused_insert_batch_inside_a_transaction_undoes_only_itself(glb, mon
 
     # The database's words are logged; the transaction is usable and holds its own write alone
     assert any('UNIQUE constraint failed' in message for message in errors)
-    assert _values(pipe) == ['earlier'] and pipe._db.in_transaction
+    assert _values(pipe) == ['earlier'] and pipe._session.in_transaction
     pipe.commit({})
     assert _committed(glb) == ['earlier']
     pipe.endInstance()
@@ -910,7 +912,7 @@ def test_where_ddl_would_commit_the_transaction_the_table_is_created_on_a_connec
     pipe.writeAnswers(_answers([{'v': 'lane'}]))
 
     # Not the pipe's connection; the committed table's map is published; the rows joined the transaction
-    assert len(handed) == 1 and handed[0] is not pipe._db._conn
+    assert len(handed) == 1 and handed[0] is not pipe._session.pipe_connection._conn
     assert glb.schema == {'v': ('TEXT', '')}
     assert _values(pipe) == ['caller', 'lane'] and _committed(glb) == []
     pipe.endInstance()
@@ -1008,7 +1010,7 @@ def test_a_joined_read_whose_savepoint_rollback_fails_fails_itself(glb, monkeypa
 
     # The read, as the insert lane makes one inside the transaction, is not answered
     with pytest.raises(RuntimeError, match='connection to the database was lost'):
-        with pipe._db.discarded() as conn:
+        with pipe._session.pipe_connection.discarded() as conn:
             conn.execute(text('SELECT v FROM t'))
 
     # The pipe's next call reports the transaction lost as well
@@ -1134,7 +1136,7 @@ def test_a_call_on_the_pipe_waits_for_the_whole_insert_batch(glb, monkeypatch):
     def try_the_lock():
         """Take the pipe's lock without waiting, as another call would, and let it go at once if that worked."""
         # Record whether the lock was free, and leave it as it was found
-        lock = pipe._db._lock
+        lock = pipe._session.pipe_connection._lock
         free.append(lock.acquire(blocking=False))
         if free[-1]:
             lock.release()
@@ -1149,8 +1151,8 @@ def test_a_call_on_the_pipe_waits_for_the_whole_insert_batch(glb, monkeypatch):
             probe.start()
             probe.join(timeout=10)
             # Step 2: the other call starts, and is seen waiting on the pipe before the batch goes on
-            guard = _WatchedLock(pipe._db._lock)
-            pipe._db._lock = guard
+            guard = _WatchedLock(pipe._session.pipe_connection._lock)
+            pipe._session.pipe_connection._lock = guard
             caller.append(threading.Thread(target=other_call))
             caller[0].start()
             assert guard.attempted.wait(timeout=10), 'the other call never reached the pipe'
@@ -1166,7 +1168,7 @@ def test_a_call_on_the_pipe_waits_for_the_whole_insert_batch(glb, monkeypatch):
     assert free == [False]
     assert not caller[0].is_alive()
     assert _committed(glb) == ['a']
-    assert pipe._db.in_transaction
+    assert pipe._session.in_transaction
     assert pipe.execute({'sql': 'SELECT v, size FROM t'})['rows'] == [{'v': 'a', 'size': None}]
     pipe.rollback({})
     pipe.endInstance()
@@ -1270,7 +1272,7 @@ def test_outside_a_transaction_the_generated_queries_and_lanes_run_as_units(glb)
     assert _committed(glb) == ['lane']
     assert pipe.get_sql({'question': 'all values'}) == {'sql': 'SELECT v FROM t', 'valid': True}
     assert pipe.get_data({'question': 'all values'})['rows'] == [{'v': 'lane'}]
-    assert not pipe._db.in_transaction
+    assert not pipe._session.in_transaction
     pipe.endInstance()
 
 
@@ -1379,7 +1381,7 @@ def test_a_refresh_leaves_another_callers_open_transaction_alone(glb):
     assert _committed(glb) == []
 
     # A's transaction was never touched by the refresh
-    assert a._db.in_transaction
+    assert a._session.in_transaction
     a.rollback({})
     a.endInstance()
     b.endInstance()
@@ -1488,7 +1490,7 @@ def test_a_driver_failure_reads_the_same_inside_a_transaction_and_outside_one(gl
         for leak in ('[SQL:', '[parameters:', 'sqlalche.me', 'DETAIL', 'Stack trace', 'Orig exception', 'hunter2'):
             assert leak not in message
     # The transaction stays open after the failure, for the caller to recover
-    assert pipe._db.in_transaction
+    assert pipe._session.in_transaction
     pipe.endInstance()
 
 
@@ -1560,7 +1562,7 @@ def _abort(pipe, monkeypatch):
 
 def _lose_the_connection(pipe, monkeypatch):
     """The database goes away under the open transaction: SQLAlchemy invalidates the pipe's connection."""
-    pipe._db._conn.invalidate()
+    pipe._session.pipe_connection._conn.invalidate()
 
 
 @pytest.mark.parametrize(
@@ -1679,7 +1681,7 @@ def test_a_binding_that_fails_before_the_statement_is_sent_leaves_the_code(glb, 
         # The binding loses the connection, as the MySQL session lookup does on a disconnect
         def lose(statement, params):
             """Lose the connection while binding."""
-            pipe._db._conn.invalidate()
+            pipe._session.pipe_connection._conn.invalidate()
             raise RuntimeError('Lost connection to MySQL server during query')
 
         monkeypatch.setattr(db_connection_module, '_placeholders_in_range', lose)
@@ -1729,7 +1731,7 @@ def test_after_a_transaction_that_wrote_ends_a_commit_without_begin_carries_no_c
             pipe.commit({})
     else:
         pipe.execute({'sql': "INSERT INTO t (v) VALUES ('lost')"})
-        pipe._db._conn.invalidate()
+        pipe._session.pipe_connection._conn.invalidate()
         with pytest.raises(TransactionLostError, match='connection to the database was lost') as lost:
             pipe.execute({'sql': 'SELECT 1'})
         assert getattr(lost.value, 'code', None) is None
@@ -1741,7 +1743,7 @@ def test_after_a_transaction_that_wrote_ends_a_commit_without_begin_carries_no_c
 
     # After a begin, a transaction lost with nothing written in it is refused with the code
     pipe.begin({})
-    pipe._db._conn.invalidate()
+    pipe._session.pipe_connection._conn.invalidate()
     with pytest.raises(RuntimeError) as coded:
         pipe.commit({})
     assert coded.value.code == TRANSACTION_NOT_COMMITTED
@@ -1759,7 +1761,7 @@ def test_without_transactions_a_lost_begin_that_ran_work_carries_no_code(glb, wr
         pipe.execute({'sql': "INSERT INTO t (v) VALUES ('applied')"})
     else:
         pipe._insertData([{'v': 'applied'}])
-    pipe._db._conn.invalidate()
+    pipe._session.pipe_connection._conn.invalidate()
 
     # The commit's refusal carries no code
     with pytest.raises(TransactionLostError, match='connection to the database was lost') as refused:

@@ -76,6 +76,7 @@ from ai.account.audience import (
     user_audience,
 )
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle
+from ai.account.store import StorageError
 from ai.account.models import resolve_team_permissions, team_id_of_name
 from ai.account.pipe_bundle import (
     default_store_block,
@@ -90,6 +91,10 @@ from ai.common.list_rows import paginate_rows
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
 from ..types import SessionChanged, require_standing, session_standing, standing_holds
+
+#: The history actions that set an audience's pointer (``deployments_deploy``): the only rows that say who
+#: pointed a team at a project, for the artifact read (``_may_read_artifact``)
+_POINTER_SETTING_ACTIONS = frozenset({'deploy', 'rollback'})
 
 #: The refusal of a deploy request whose session was replaced while it awaited, before it changed anything (R314)
 _DEPLOY_SESSION_CHANGED = 'The session changed while the request ran, so nothing was changed: send it again'
@@ -1031,18 +1036,107 @@ class DeployCommands(_DeployBase):
         if not isinstance(version, int):
             raise ValueError('version is required and must be an integer')
 
-        # The artifact BODY is the full pipeline JSON — prompts and node
-        # configuration that can carry literal sensitive values. The registry
-        # is org+project scoped (one immutable version shared across teams via
-        # per-team pointers), so there is no single owning team on the artifact
-        # row. This gate requires task.monitor on SOME team (matches develop),
-        # which blocks a teamless org member but does NOT stop a monitor on one
-        # team from reading a project only ever deployed to another. Tightening
-        # to owning-team visibility needs a meta.json deployments lookup.
-        if not self._teams_with('task.monitor'):
-            raise PermissionError("Permission 'task.monitor' denied")
-        body = await account.deployments_artifact(self._org_id(), project_id, version)
+        # The artifact BODY is the full pipeline JSON: prompts and node configuration that can carry
+        # literal sensitive values. Only the readers _may_read_artifact admits see it; anyone else is
+        # answered exactly as for a version that does not exist, so a refusal says nothing of the project
+        org_id = self._org_id()
+        standing, _actor = self._session_snapshot()
+        missing = f'{project_id} v{version}: not in the registry'
+        if not await self._may_read_artifact(org_id, project_id, version):
+            raise StorageError(missing)
+        # The gate's answer is the session it read; another principal that took the connection meanwhile is
+        # answered as a missing version too, and the body never goes to it
+        if not standing_holds(self, standing):
+            raise StorageError(missing)
+        body = await account.deployments_artifact(org_id, project_id, version)
+        if not standing_holds(self, standing):
+            raise StorageError(missing)
         return self.build_response(request, body=body)
+
+    async def _may_read_artifact(self, org_id: str, project_id: str, version: int) -> bool:
+        """
+        Whether the caller may read one deployed version's artifact.
+
+        A version is one immutable copy shared by every audience that points at it, so it has no
+        owning team. The gate never admits a caller the earlier rule refused, and narrows from it:
+
+        1. ``task.monitor`` on some team of the organization, or org admin: refused otherwise, as
+           before. Nothing below can admit a caller this refuses (a scoped key without the grant
+           included).
+        2. An org admin reads every version.
+        3. The publisher of exactly this version (its ``publishedBy``) reads it: they wrote the bytes.
+        4. Otherwise a pointer someone ELSE set admits: a row of the project's history in the
+           audience of a team on which the caller holds ``task.monitor``, whose actor is not the
+           caller. A pointer the caller set themselves never admits them (any member may point their
+           own space, and a team they hold control of, at any project of the organization), and a
+           personal, @org or @public row admits no one. Each row is checked here, never by the list
+           filter alone, over every page.
+
+        A version that does not exist is decided as any other; the read that follows reports it
+        missing.
+
+        Args:
+            org_id: The caller's organization.
+            project_id: The project's registry id.
+            version: The version asked for.
+
+        Returns:
+            True when the caller may read it.
+        """
+        # Step 1: the session read once, before the first await (a second auth may replace it while
+        # this is suspended); the earlier rule first: no task.monitor anywhere, not an admin, refused
+        is_admin = self._is_org_admin()
+        monitored = self._teams_with('task.monitor')
+        if not is_admin and not monitored:
+            return False
+
+        # Step 2: an org admin reads every version
+        if is_admin:
+            return True
+
+        # Step 3: the publisher of exactly this version
+        user_id = str(getattr(self._account_info, 'userId', '') or '')
+        if user_id:
+            for entry in await account.deployments_versions(org_id, project_id):
+                if entry.get('version') != version:
+                    continue
+                by = entry.get('publishedBy')
+                if isinstance(by, dict) and str(by.get('userId') or '') == user_id:
+                    return True
+                break
+
+        # Step 4: a pointer someone else set, on a team the caller monitors. The filter narrows the
+        # read on both editions (a list is set membership); every row is still checked, since a row
+        # without the filtered key, or a backend that skips the filter, must admit nobody
+        audiences = {team_audience(team_id) for team_id in monitored}
+        page_size = 100
+        page = 1
+        while True:
+            trail = await account.deployments_history(
+                org_id,
+                project_id,
+                None,
+                {'filters': {'teamId': sorted(audiences)}, 'page': page, 'page_size': page_size},
+            )
+            rows = trail.get('rows') if isinstance(trail, dict) else None
+            if not isinstance(rows, list) or not rows:
+                return False
+            for row in rows:
+                if not isinstance(row, dict) or row.get('teamId') not in audiences:
+                    continue
+                # Only a row that SET a pointer (a deploy or a rollback) says who pointed the team here; a state
+                # change (disable, enable, remove) by someone else never turns the caller's own pointer into theirs
+                if row.get('action') not in _POINTER_SETTING_ACTIONS:
+                    continue
+                actor = row.get('actor')
+                actor_id = str(actor.get('userId') or '') if isinstance(actor, dict) else ''
+                # A row with no actor, or the caller's own, admits nobody
+                if actor_id and actor_id != user_id:
+                    return True
+            total = trail.get('total')
+            if not isinstance(total, int) or page * page_size >= total:
+                return False
+            page += 1
 
     async def _deploy_history(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """The immutable audit trail for a project (optionally one team's)."""

@@ -31,12 +31,42 @@ from ai.common.chat import ChatBase
 from ai.common.config import check_credential_resolved
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, apply_prompt_cache_breakpoint
 from botocore.config import Config
-from langchain_aws import ChatBedrock
+from langchain_aws import ChatBedrock, ChatBedrockConverse
+from langchain_aws.utils import create_aws_client
 from packaging.version import InvalidVersion, Version
+from pydantic import SecretStr
 
 #: Why the node will not start without both AWS keys: a blank one would leave the
 #: credentials to boto3's default chain (the environment, ~/.aws, the instance role).
 NO_AWS_KEYS = "Amazon Bedrock: no AWS key: set the node's Access key and Secret key."
+
+#: Why a call on a model given as an ARN is refused before anything is sent: Bedrock words each provider's
+#: request and reply its own way, and an ARN does not say whose model it is (F36).
+NO_PROVIDER_FOR_ARN = (
+    "Amazon Bedrock: the model id is an ARN, which does not name its provider: set the custom model's "
+    'Model provider (Anthropic, Meta, Amazon, ...).'
+)
+
+#: Why a call on an imported model with OpenAI as its Model provider is refused before anything is sent: an
+#: imported GPT-OSS model (Custom Model Import) is served neither by Converse nor by the InvokeModel body the
+#: Bedrock client words for OpenAI; it takes an OpenAI chat-completions body, which the node does not send yet.
+IMPORTED_GPT_OSS = (
+    'Amazon Bedrock: an imported model with OpenAI as its Model provider (an imported GPT-OSS) is not supported '
+    "yet: choose another model that Bedrock serves in the node's Region."
+)
+
+#: The resource type an imported model's ARN names (``arn:aws:bedrock:<region>:<account>:imported-model/<id>``).
+_IMPORTED_MODEL = ':imported-model/'
+
+#: The choices of the custom model's Model provider. An Anthropic ARN is called through InvokeModel, as every
+#: Claude is; any other through the Converse API (``_build``), which words one request and reply for all of
+#: them, so the model's own prompt format (a Llama 2 or a Llama 3 template, a Command or a Command R body),
+#: which an opaque ARN does not reveal, is Bedrock's to apply.
+MODEL_PROVIDERS = ('anthropic', 'amazon', 'cohere', 'deepseek', 'meta', 'mistral', 'openai', 'qwen', 'writer')
+
+#: The one provider whose ARN stays on InvokeModel: its request carries the prompt-cache marker and is metered
+#: from Bedrock's own counts (``_ChatBedrock``).
+_INVOKE_MODEL_PROVIDER = 'anthropic'
 
 #: The boto3 client settings every model object is built with. Signing with the node's
 #: keys is chosen in code, so botocore never prefers an AWS_BEARER_TOKEN_BEDROCK from
@@ -68,6 +98,38 @@ def _bedrock_model_id(model: str, prefix: str) -> str:
     if model.startswith('arn:') or model.startswith(_PROFILE_PREFIXES):
         return model
     return prefix + model
+
+
+def _arn_provider(model_id: str, settings: Any) -> Optional[str]:
+    """
+    The provider a call on ``model_id`` names to Bedrock: the custom model's Model provider, for an ARN only.
+
+    A model id names its provider itself (``anthropic.claude-...``, ``us.meta.llama...``) and the Bedrock
+    client reads it from there, so the setting is not passed for one: a provider set by mistake can never
+    re-word a request to a model whose id says otherwise. An ARN does not say whose model it is.
+
+    Args:
+        model_id: The id the call is made with (``_bedrock_model_id``).
+        settings: The call's settings view (``ChatCall.settings``).
+
+    Returns:
+        The provider for an ARN; None for any other id.
+
+    Raises:
+        ValueError: ``NO_PROVIDER_FOR_ARN``, for an ARN whose call names no provider, or one the client cannot
+            read (not in ``MODEL_PROVIDERS``); ``IMPORTED_GPT_OSS``, for an imported model whose provider is
+            OpenAI.
+    """
+    if not model_id.startswith('arn:'):
+        return None
+    provider = settings.get('modelProvider') if hasattr(settings, 'get') else None
+    if not isinstance(provider, str) or provider.strip().lower() not in MODEL_PROVIDERS:
+        raise ValueError(NO_PROVIDER_FOR_ARN)
+    provider = provider.strip().lower()
+    # An imported OpenAI model is a GPT-OSS, whose chat-completions body neither API here words
+    if provider == 'openai' and _IMPORTED_MODEL in model_id:
+        raise ValueError(IMPORTED_GPT_OSS)
+    return provider
 
 
 # ==== First use: what AWS refused, in one sentence per kind ========================
@@ -180,6 +242,13 @@ def _accepts_cache_marker(model_id: str) -> bool:
 
     Listing the old models that lack caching, rather than the new ones that have it,
     keeps every Claude released after this code cached without a change here.
+
+    An ARN is read the same way: one that names its model (a foundation-model or
+    system inference-profile ARN, ``...:foundation-model/anthropic.claude-...``) is
+    marked as that model is. One that does not (a provisioned, custom or imported
+    model, an application inference profile) is never marked, even with Anthropic as
+    its Model provider: the provider does not say which Claude it is, and a Claude 3
+    without caching rejects the marker, failing the call (F36).
     """
     model_id = (model_id or '').lower()
     if 'anthropic.claude-' not in model_id:
@@ -326,11 +395,6 @@ class Chat(ChatBase):
         # Get the AWS region, save it
         self.region = config.get('region')
 
-        # The boto3 clients of the model objects built so far, by the credentials and
-        # region they were built with: a model object shares clients only with one built
-        # with the same ones (_build)
-        self._clients: Dict[tuple, tuple] = {}
-
         # The cross-region inference prefix of the region
         self._model_prefix = 'us.'
         if self.region[:2] == 'eu':
@@ -338,48 +402,140 @@ class Chat(ChatBase):
         elif self.region[:2] == 'ap':
             self._model_prefix = 'apac.'
 
-    def _llm_for(self) -> ChatBedrock:
-        """Return the ``_ChatBedrock`` of this call's model and output window (keyed cache)."""
+        # The two boto3 clients every model object shares, built once from the node's keys and
+        # region and closed by close(); a region botocore refuses is named in the same sentence
+        # a first call would name it in. A start that fails half way closes what it built: the
+        # engine calls no endGlobal after a failed beginGlobal
+        try:
+            runtime = self._create_client('bedrock-runtime')
+            try:
+                self._bedrock_client = self._create_client('bedrock')
+            except Exception:
+                runtime.close()
+                raise
+            self._client = runtime
+        except Exception as e:
+            sentence = _first_use_sentence(e)
+            if sentence is None:
+                raise
+            raise ValueError(sentence) from e
+
+    def _llm_for(self) -> Any:
+        """Return the model object of this call's model and output window (keyed cache): see ``_build``."""
         call = self.call
         model_id = _bedrock_model_id(call.model, self._model_prefix)
+        # An ARN names no provider: the call's Model provider does, and a call without one is refused here,
+        # before anything is sent (F36); the provider keys the cache with the id it words requests for
+        provider = _arn_provider(model_id, call.settings)
         return self._keyed_handle(
-            ('llm', model_id, call.output_tokens), lambda: self._build(model_id, call.output_tokens)
+            ('llm', model_id, call.output_tokens, provider),
+            lambda: self._build(model_id, call.output_tokens, provider),
         )
 
-    def _build(self, model_id: str, output_tokens: int) -> ChatBedrock:
-        """Build one model's object, sharing boto3 clients only with an object built with the same credentials.
+    def _build(self, model_id: str, output_tokens: int, provider: Optional[str] = None) -> Any:
+        """Build one model's object on the chat's two boto3 clients.
 
-        A boto3 client signs with the credentials and region it was made with, so one
-        built for other credentials must never serve this object; until credentials can
-        differ within one driver, every object here shares the first object's clients.
-        Runs under the keyed cache's lock, like every build.
+        A model id that names its provider, and an Anthropic ARN, get a ``_ChatBedrock`` (InvokeModel), unless
+        langchain-aws chooses the Converse API for it (as for Nova): that model gets a ``ChatBedrockConverse``.
+        So does an ARN of any other provider: an opaque ARN does not say which of a provider's models it is, and
+        InvokeModel words each one's prompt its own way (a Llama 2 template is not a Llama 3 one), while Converse
+        words them all alike. Each Converse object is built here, not through ``ChatBedrock``'s own switch to
+        Converse, which builds a new object on every call without the node's arguments, so it would read
+        ``AWS_BEARER_TOKEN_BEDROCK`` and build a Bedrock client from it.
+
+        A boto3 client signs with the credentials and region it was made with; the chat
+        builds its two once from the node's own (``__init__``) and hands them to every
+        object, so no object builds one of its own. Runs under the keyed cache's lock,
+        like every build.
         """
-        # Step 1: the clients of an object already built with these credentials and region, if any
-        credentials = (self._access_key, self._secret_key, self.region)
-        shared = self._clients.get(credentials)
-        # Step 2: the model object; without shared clients it opens its own. The session
-        # token and the Bedrock API key are given as None: left out, langchain-aws reads
-        # AWS_SESSION_TOKEN and AWS_BEARER_TOKEN_BEDROCK, and that bearer token would be
-        # used instead of the node's keys
-        llm = _ChatBedrock(
-            model=model_id,
-            aws_access_key_id=self._access_key,
-            aws_secret_access_key=self._secret_key,
-            aws_session_token=None,
-            api_key=None,
-            config=_CLIENT_CONFIG,
-            endpoint_url=_ENDPOINT_URL,
-            region=self.region,
-            temperature=0,
-            max_tokens=output_tokens,
-            custom_get_token_ids=self._estimate_token_ids,
-            client=shared[0] if shared is not None else None,
-            bedrock_client=shared[1] if shared is not None else None,
-        )
-        # Step 3: the first object of these credentials lends its clients to the next ones
-        if shared is None:
-            self._clients[credentials] = (llm.client, llm.bedrock_client)
+        # Step 1: the chat's clients, built once from the node's keys and region
+        client, bedrock_client = self._client, self._bedrock_client
+        # Step 2: what every object is built with. The session token is given as None: left out, langchain-aws
+        # reads AWS_SESSION_TOKEN. The clients are the driver's, so nothing an object reads from the environment
+        # signs or routes a request
+        common: Dict[str, Any] = {
+            'model': model_id,
+            'aws_access_key_id': self._access_key,
+            'aws_secret_access_key': self._secret_key,
+            'aws_session_token': None,
+            'config': _CLIENT_CONFIG,
+            'temperature': 0,
+            'max_tokens': output_tokens,
+            'custom_get_token_ids': self._estimate_token_ids,
+            'client': client,
+            'bedrock_client': bedrock_client,
+        }
+        if provider is not None and provider != _INVOKE_MODEL_PROVIDER:
+            # Step 3a: a non-Anthropic ARN, on the Converse API, the provider named (it cannot read one from an
+            # ARN). Its API key is given as empty, not None: ChatBedrockConverse takes None as "not given" and
+            # reads AWS_BEARER_TOKEN_BEDROCK (langchain-core's gateway settings), and an empty key is no key
+            llm = ChatBedrockConverse(
+                **common,
+                provider=provider,
+                api_key=SecretStr(''),
+                base_url=_ENDPOINT_URL,
+                region_name=self.region,
+            )
+        else:
+            # Step 3b: InvokeModel. The Bedrock API key is given as None: left out, langchain-aws reads
+            # AWS_BEARER_TOKEN_BEDROCK. For an ARN, whose model it is (_arn_provider), and InvokeModel said
+            # outright, so ChatBedrock's own choice of API, which reads an application inference profile's model
+            # from Bedrock, is skipped. Its base class still reads that model (GetInferenceProfile) for every
+            # application inference profile, to know which Claude it is: the node cannot tell it from the ARN, so
+            # it does not set base_model_id. For any other id, None lets the client read the provider from it, and
+            # it chooses the API as before
+            arn: Dict[str, Any] = {'beta_use_converse_api': False} if provider is not None else {}
+            llm = _ChatBedrock(
+                **common,
+                **arn,
+                provider=provider,
+                api_key=None,
+                endpoint_url=_ENDPOINT_URL,
+                region=self.region,
+            )
+            if llm.beta_use_converse_api:
+                # Step 4: langchain-aws chose the Converse API for this model (a Nova id). It would answer every
+                # call through a Converse object it builds on the spot without the node's Bedrock client or an
+                # API key (langchain_aws/chat_models/bedrock.py:1662), so that object reads
+                # AWS_BEARER_TOKEN_BEDROCK or the LangSmith gateway's variables and builds a Bedrock client of its
+                # own from them (bedrock_converse.py:1124-1139), one per call, never closed. Its choice is kept;
+                # the object is built here instead, once, on the chat's two clients, as for an ARN on Converse. Its
+                # provider is left empty, as langchain-aws leaves it, so Converse reads it from the model id
+                # (bedrock_converse.py:1029-1035). _ChatBedrock's cache marker and metering apply to InvokeModel
+                # only, so nothing of the node's is lost
+                llm = ChatBedrockConverse(
+                    **common,
+                    provider='',
+                    api_key=SecretStr(''),
+                    base_url=_ENDPOINT_URL,
+                    region_name=self.region,
+                )
         return llm
+
+    def _create_client(self, service: str) -> Any:
+        """Return one boto3 client of the node's credentials and region for ``service``.
+
+        Built as langchain-aws builds its own (``create_aws_client``), with the node's keys, no session token,
+        no API key (so no bearer token), the node's client settings (SigV4, no configured endpoint) and the
+        node's endpoint (AWS's own for the region).
+        """
+        return create_aws_client(
+            service,
+            region_name=self.region,
+            aws_access_key_id=SecretStr(self._access_key),
+            aws_secret_access_key=SecretStr(self._secret_key),
+            aws_session_token=None,
+            endpoint_url=_ENDPOINT_URL,
+            config=_CLIENT_CONFIG,
+            api_key=None,
+        )
+
+    def close(self) -> None:
+        """Close the chat's two boto3 clients, the second even when the first fails to; nothing is sent on them after this."""
+        try:
+            self._client.close()
+        finally:
+            self._bedrock_client.close()
 
     def map_exception(self, error: Exception) -> Exception:
         """
