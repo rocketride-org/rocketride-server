@@ -66,11 +66,14 @@ export const AskBar: React.FC<AskBarProps> = ({ session, onDraft }) => {
 	const [reply, setReply] = useState<AskReply | null>(null);
 	// An answer to an older question, after Stop waiting, after unmount or for another session is dropped.
 	const turnRef = useRef(0);
-	useEffect(() => () => {
-		turnRef.current += 1;
-		setAsking(false);
-		setReply(null);
-	}, [session]);
+	useEffect(
+		() => () => {
+			turnRef.current += 1;
+			setAsking(false);
+			setReply(null);
+		},
+		[session]
+	);
 
 	const ask = async (): Promise<void> => {
 		const asked = question.trim();
@@ -98,10 +101,19 @@ export const AskBar: React.FC<AskBarProps> = ({ session, onDraft }) => {
 					maxLength={MAX_QUESTION_CHARS}
 					onChange={(event) => setQuestion(event.target.value)}
 					// Not while an input method is composing: its Enter picks a candidate.
-					onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void ask(); }}
+					onKeyDown={(event) => {
+						if (event.key === 'Enter' && !event.nativeEvent.isComposing) void ask();
+					}}
 				/>
 				{asking ? (
-					<Button variant="ghost" title="Stop waiting for the answer; the node is not stopped" onClick={() => { turnRef.current += 1; setAsking(false); }}>
+					<Button
+						variant="ghost"
+						title="Stop waiting for the answer; the node is not stopped"
+						onClick={() => {
+							turnRef.current += 1;
+							setAsking(false);
+						}}
+					>
 						Stop waiting
 					</Button>
 				) : (
@@ -110,7 +122,9 @@ export const AskBar: React.FC<AskBarProps> = ({ session, onDraft }) => {
 						disabled={question.trim() === ''}
 						disabledReason="Type a question first"
 						title="The node writes Cypher for the question; it goes into the editor and nothing runs"
-						onClick={() => { void ask(); }}
+						onClick={() => {
+							void ask();
+						}}
 					>
 						Ask
 					</Button>

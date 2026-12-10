@@ -50,7 +50,7 @@ const ENDPOINT = endpointForOpenTool('acme.movies.chat_1', 'neo4j_1');
 const CYPHER = 'MATCH (m:Movie) RETURN m LIMIT 10';
 
 describe('ask', () => {
-	it('offers Cypher only when the node marked it valid; otherwise the node\'s text', () => {
+	it("offers Cypher only when the node marked it valid; otherwise the node's text", () => {
 		assert.deepEqual(askOutcome({ query: ` ${CYPHER}\n`, valid: true }), { kind: 'cypher', cypher: CYPHER });
 		assert.equal(askOutcome({ query: CYPHER }).kind, 'refused');
 		assert.deepEqual(askOutcome({ error: 'Write clauses are refused', query: 'CREATE (n)', valid: false }), { kind: 'refused', text: 'Write clauses are refused' });
@@ -64,7 +64,15 @@ describe('ask', () => {
 		});
 		const session = createGraphSession(client, ENDPOINT);
 		const drafts: string[][] = [];
-		assert.equal(await askForDraft(session, 'ten movies', () => true, (cypher, asked) => drafts.push([cypher, asked])), null);
+		assert.equal(
+			await askForDraft(
+				session,
+				'ten movies',
+				() => true,
+				(cypher, asked) => drafts.push([cypher, asked])
+			),
+			null
+		);
 		assert.deepEqual(drafts, [[CYPHER, 'ten movies']]);
 		assert.deepEqual(calls, [{ tool: 'get_query', input: { question: 'ten movies' } }]);
 

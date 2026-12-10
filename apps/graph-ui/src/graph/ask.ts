@@ -43,8 +43,7 @@ import type { GetQueryResult, GraphSession } from '../connect';
 export const MAX_QUESTION_CHARS = 1000;
 
 /** What goes to the model, and what does not happen. */
-export const ASK_CONTEXT_TEXT = 'Your question goes to the LLM connected to this graph node, with the node\'s schema (labels, property names and types, relationship types, and the node\'s graph description if set). '
-	+ 'No rows are sent. The node checks the Cypher with EXPLAIN and does not run it; nothing runs until you press Run.';
+export const ASK_CONTEXT_TEXT = "Your question goes to the LLM connected to this graph node, with the node's schema (labels, property names and types, relationship types, and the node's graph description if set). " + 'No rows are sent. The node checks the Cypher with EXPLAIN and does not run it; nothing runs until you press Run.';
 
 /** The headline of the banner over a draft from Ask. */
 export const ASK_DRAFT_HEADLINE = 'Draft from Ask, not run.';
@@ -53,11 +52,7 @@ export const ASK_DRAFT_HEADLINE = 'Draft from Ask, not run.';
 const QUOTED_QUESTION_CHARS = 100;
 
 /** What one question came back as. */
-export type AskOutcome =
-	| { kind: 'cypher'; cypher: string }
-	| { kind: 'refused'; text: string }
-	| { kind: 'answer'; text: string }
-	| { kind: 'failed'; text: string };
+export type AskOutcome = { kind: 'cypher'; cypher: string } | { kind: 'refused'; text: string } | { kind: 'answer'; text: string } | { kind: 'failed'; text: string };
 
 /**
  * Map the node's answer: Cypher only when the node marked it valid, else the
@@ -104,12 +99,7 @@ export type AskReply = Exclude<AskOutcome, { kind: 'cypher' }>;
  * @param onDraft - Puts the Cypher into the editor, with the question.
  * @returns The node's text to show, or null when the Cypher was drafted or the answer is stale.
  */
-export async function askForDraft(
-	session: Pick<GraphSession, 'getQuery'>,
-	question: string,
-	current: () => boolean,
-	onDraft: (cypher: string, question: string) => void,
-): Promise<AskReply | null> {
+export async function askForDraft(session: Pick<GraphSession, 'getQuery'>, question: string, current: () => boolean, onDraft: (cypher: string, question: string) => void): Promise<AskReply | null> {
 	const outcome = await runAsk(session, question);
 	if (!current()) return null;
 	if (outcome.kind !== 'cypher') return outcome;
