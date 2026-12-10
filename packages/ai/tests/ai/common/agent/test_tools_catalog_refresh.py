@@ -239,8 +239,12 @@ class TestConsoleOnly:
     def test_naming_it_is_refused_without_a_call(self, instance, tools):
         with pytest.raises(ToolNotFoundError, match='console-only'):
             tools.invoke('n1.srv.browse', {})
+        with pytest.raises(ToolNotFoundError, match='console-only'):
+            tools.get('n1.srv.browse')
+        with pytest.raises(ToolNotFoundError, match='console-only'):
+            tools.validate('n1.srv.browse', {})
 
-        assert instance.invocations == []
+        assert instance.invocations == [] and instance.validations == []
 
     def test_one_that_appears_after_discovery_is_refused(self, instance, tools):
         instance.tools_by_node['n1'].append({**_descriptor('srv.later'), 'console_only': True})

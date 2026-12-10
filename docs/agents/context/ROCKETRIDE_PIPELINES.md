@@ -872,7 +872,12 @@ whose node, relationship and path cells are references (`{kind, id}`, or for a p
 `RETURN id(n)`, stays a number), and every relationship keeps its `start` and `end`.
 `truncated_by` names the cap that cut the result: `rows` (the read row cap), or `nodes` /
 `relationships` (5,000 each per call). `read_query` is console-only: an agent's tool list
-does not include it, but an app or SDK client calls it over DAP.
+does not include it, but an app or SDK client calls it over DAP. `rocketride_graph` gets
+vertices, edges and paths as plain values and reads them back by shape, so there a
+zero-length path (`MATCH p = (n) RETURN p`) comes back as a list holding one node reference,
+a list the query builds as node, relationship, node comes back as a path, and a map built
+with exactly a vertex's or edge's keys and an integer id comes back as a node or
+relationship with a string id (see its README).
 
 **Writing to a graph store** goes through its `execute` tool (node config
 `allow_execute: true`) or `client.database.query` — raw Cypher, no LLM. A write whose result
