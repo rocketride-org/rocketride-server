@@ -260,8 +260,14 @@ describe('RocketRideClient Integration Tests', () => {
 				expect(typeof result.objectId).toBe('string');
 				expect(result.objectId).toMatch(/^[0-9a-f-]{36}$/); // UUID format
 
-				// Without MIME type, should not have processed content
-				expect(result.result_types).toBeUndefined();
+				// A string with no MIME type IS text, so the reply is the one the explicit `text/plain`
+				// case asserts below: the text lane is filled and named. This used to expect no
+				// `result_types` at all and pin the opposite -- the string arriving as unprocessed
+				// bytes, which is the defect that was fixed. The BINARY send's own case keeps the
+				// old expectation, because bytes are still binary.
+				expect(result.result_types).toEqual({ text: 'text' });
+				expect(Array.isArray(result.text)).toBe(true);
+				expect((result.text as unknown[]).length).toBeGreaterThan(0);
 			},
 			TEST_CONFIG.timeout
 		);

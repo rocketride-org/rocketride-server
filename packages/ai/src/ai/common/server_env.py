@@ -62,6 +62,8 @@ RENAMED_SETTINGS = {
     # environment; the server now reads them and passes --media-ffmpeg / --media-ffmpeg-timeout (R427)
     'MEDIA_TOOLKIT_FFMPEG': 'RR_MEDIA_FFMPEG',
     'ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT': 'RR_MEDIA_FFMPEG_TIMEOUT',
+    # The operator's switch for the engine's stream-descriptor hook, which each task's engine reads at start
+    'ROCKETRIDE_STREAM_DESCRIPTOR': 'RR_STREAM_DESCRIPTOR',
 }
 
 #: The settings the server hands every task as a command-line flag (rocketlib's ``hosting`` reads them).

@@ -100,9 +100,7 @@ The token is the connection's, kept encrypted in the server's keyring. The node 
 
 The client verifies the server's certificate, against the connection's CA certificate when it has one, and against the usual public roots otherwise. The engine's `CHROMA_SERVER_SSL_VERIFY`, `CHROMA_CLIENT_AUTH_PROVIDER`, `CHROMA_CLIENT_AUTH_CREDENTIALS` and `CHROMA_AUTH_TOKEN_TRANSPORT_HEADER` no longer change the node, and the node does not read them (it used to warn when one was set). No other `CHROMA_*` variable, and no `.env` file, changes the node's client settings: its connection pool takes chromadb's defaults (`CHROMA_HTTP_KEEPALIVE_SECS`, `CHROMA_HTTP_MAX_CONNECTIONS` and the like are not read), and Chroma's anonymous telemetry is off.
 
-A pipe saved before the node took a connection converts when it is opened, validated, started or published: its API key is dropped, and its host type, host, port and Use TLS switch are dropped with a warning naming each, so you can make the connection for the server the pipe used. Its tenant and database are kept.
-
-The node no longer reads `ROCKETRIDE_CHROMA_APIKEY`. A pipe whose API key was `${ROCKETRIDE_CHROMA_APIKEY}` (from a `.env` or an account variable) loses it on conversion, and the conversion's warning for its server names the variable: put that key on the Chroma connection, as its API key or token.
+The node no longer reads `ROCKETRIDE_CHROMA_APIKEY`: put that key on the Chroma connection, as its API key or token.
 
 A failed connection names the tenant and database, says to check the node's Chroma connection, and gives the reason: Chroma's message, or what failed.
 

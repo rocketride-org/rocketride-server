@@ -20,7 +20,7 @@ import tempfile
 import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 if TYPE_CHECKING:
     from .file_store import FileStore
@@ -122,6 +122,84 @@ class VersionMismatchError(StorageError):
         super().__init__(msg)
 
 
+#: The most one start-up check of the store may take, in seconds. A store that has not answered by then is
+#: refused as unreachable, and the refusal names this limit, so an operator can tell a slow store from a wrong one.
+PROBE_TIMEOUT_SECONDS = 15
+
+
+async def call_within(call: Callable[[], Any], seconds: float) -> Any:
+    """
+    Run one blocking call on a thread of its own and wait for it at most ``seconds``.
+
+    The thread is a daemon outside the event loop's executor: a call that is
+    still blocked when the time is up (a DNS lookup, a socket, a network
+    filesystem's ``stat``) is left behind, and neither this await nor the
+    loop's shutdown (``asyncio.run`` waits for its default executor) waits for
+    it, so a start-up refusal finishes at the deadline. Its late answer is
+    dropped.
+
+    Args:
+        call: The blocking call, with no arguments.
+        seconds: The most to wait.
+
+    Returns:
+        What the call returned.
+
+    Raises:
+        asyncio.TimeoutError: The call had not returned within ``seconds``.
+        Exception: What the call raised.
+    """
+    loop = asyncio.get_running_loop()
+    done: 'asyncio.Future[Any]' = loop.create_future()
+
+    def settle(result: Any, error: Optional[BaseException]) -> None:
+        """Hand the call's outcome to the waiting future, unless the wait is already over."""
+        if done.done():
+            return
+        if error is not None:
+            done.set_exception(error)
+        else:
+            done.set_result(result)
+
+    def run() -> None:
+        """The call, on its own thread; its outcome goes back to the loop."""
+        try:
+            outcome: tuple = (call(), None)
+        except BaseException as error:  # noqa: BLE001 - handed back to the waiting caller as raised
+            outcome = (None, error)
+        try:
+            loop.call_soon_threadsafe(settle, *outcome)
+        except RuntimeError:
+            # The loop has closed: nobody is waiting any more
+            pass
+
+    threading.Thread(target=run, name='store-probe', daemon=True).start()
+    return await asyncio.wait_for(done, seconds)
+
+
+class StoreUnavailable(Exception):
+    """
+    The store a server names is missing, or cannot be reached (``IStore.probe``).
+
+    Attributes:
+        what: The store as a sentence names it (``The store bucket <name>``), with no credential in it.
+        missing: True when the store answered that it does not exist; False for any other failure.
+        reason: The provider's own reason, for an unreachable store ('' for a missing one).
+    """
+
+    def __init__(self, what: str, *, missing: bool, reason: str = ''):
+        """Record what was found; the message is the reason (or 'does not exist')."""
+        super().__init__(reason or 'does not exist')
+        self.what = what
+        self.missing = missing
+        self.reason = reason
+
+
+def store_display_name(name: str) -> str:
+    """A bucket, container or folder name as a sentence may quote it: any ``userinfo@`` before it is masked."""
+    return name if '@' not in name else '***@' + name.rsplit('@', 1)[1]
+
+
 class IStore(ABC):
     """Abstract base class for storage implementations."""
 
@@ -135,6 +213,20 @@ class IStore(ABC):
         """
         self._url = url
         self._secret_key = secret_key
+
+    async def probe(self) -> None:
+        """
+        Check, once before a server serves, that the store it names exists and answers.
+
+        Read-only: a probe creates, lists and writes nothing, and takes at most
+        ``PROBE_TIMEOUT_SECONDS``. The server calls it (``ai.eaas``); an engine
+        and a command that only reads a store never do. A store with nothing
+        to check (one held in memory) passes.
+
+        Raises:
+            StoreUnavailable: The store does not exist (``missing``), or could not be reached.
+        """
+        return None
 
     @abstractmethod
     async def write_file(self, filename: str, data: str) -> None:  # noqa: D102
@@ -374,12 +466,12 @@ class IStore(ABC):
 
         What the handle API (``open_read`` / ``read_chunk``) reads back is
         then ``data`` itself: the twin of a write through the handle API, in
-        one request. ``write_bytes`` does not promise that on every backend:
-        the base one goes through ``write_file`` as Latin-1 text, which a
-        text backend may store re-encoded (Azure stores it as UTF-8), and it
-        is undone only by the base ``read_bytes``. Existing data written that
-        way keeps being read that way; this method is for callers that read
-        with the handle API (``FileStore.put_bytes``).
+        one request. ``write_bytes`` does not promise that on a backend that
+        keeps the base one: that goes through ``write_file`` as Latin-1 text,
+        which a text backend may store re-encoded, and it is undone only by
+        the base ``read_bytes``. The filesystem, S3 and Azure each store the
+        bytes as given in their own ``write_bytes``. This method is for
+        callers that read with the handle API (``FileStore.put_bytes``).
 
         A write that does not complete leaves the object as it was.
 

@@ -20,19 +20,20 @@ For every node in the approved topology, in order:
    while designing (Phase 1b) this session, reuse it with `--cache-ok` (serves the cached copy with
    no reconnect — still schema-grounded, just not re-fetched); a full re-fetch only on a cache miss.
 2. **State what the schema says** before filling: the **required** fields, any **conditional**
-   rules in prose ("if `batch_size` set, `max_batch_wait_ms` is required"), and the profile shape
-   for LLM/embedding/store nodes. (Forcing function 10.)
+   rules in prose ("if `batch_size` set, `max_batch_wait_ms` is required"), and the selector
+   (`model`, `profile`, ...) and its branches for LLM/embedding/store nodes. (Forcing function 10.)
 3. **Fill only fields the schema defines.** A node whose schema has no key field (LLM, embedding,
    store and the other connection-backed nodes) takes its key from the connection chosen for it in
    Settings > Agent Connections: write no key at all. A node that still declares its own key field
    takes a `${ROCKETRIDE_*}` env reference there — never a literal key. Secret **values** never travel through tools or the model: over MCP,
    credentials are configured out-of-band — `list_integrations` reports per-integration readiness
-   and (with a `name`) returns concrete setup steps to relay to the user. LLM/embedding/store nodes use a profile block:
+   and (with a `name`) returns concrete setup steps to relay to the user. An LLM node selects its model with
+   its `model` selector (other nodes name theirs in the schema, e.g. `embedding_transformer`'s `profile`):
    ```json
-   "config": { "profile": "openai-5", "openai-5": {}, "parameters": {} }
+   "config": { "model": "gpt-5" }
    ```
    Source nodes need the full source config, not `{}`:
-   `{ "hideForm": true, "mode": "Source", "parameters": {}, "type": "<provider>" }`.
+   `{ "hideForm": true, "mode": "Source", "type": "<provider>" }`.
 
    The block above is the `<Good>` shape. The `<Bad>` shape — guessed from memory — fails validation
    and leaks a key:
@@ -54,7 +55,7 @@ For every node in the approved topology, in order:
 
 1. **Assemble** the `.pipe`: `components` first (each with `id`, `provider`, `config`, and
    `input` for non-source nodes; `control` on controlled nodes), then a **literal-GUID**
-   `project_id`, `viewport`, `version: 1`. File extension **`.pipe`**.
+   `project_id`, `viewport`, `"schema": 2`. File extension **`.pipe`**.
 2. **validate()** the whole pipeline (L3): `validate_pipeline` tool / `tools/validate-pipeline.py <file>`
    (calls `client.validate()` → `{errors, warnings}`) / `--static` lint if no engine.
 3. **The re-validation loop** (Forcing function 11): if `errors` is non-empty, show them
