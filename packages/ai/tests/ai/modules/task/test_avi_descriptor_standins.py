@@ -47,8 +47,8 @@ gets the rest. This test holds every stand-in to that, by reading the test tree.
 
 from __future__ import annotations
 
+import ast
 import io
-import re
 from pathlib import Path
 from typing import List
 
@@ -68,64 +68,176 @@ _FACTORY = 'avi_descriptor_stub'
 #: because nothing matched
 _FACTORY_FILE = _REPO_ROOT / 'nodes' / 'test' / '_avi_descriptor_stub.py'
 
-#: A file BUILDS a stand-in when it constructs one inline for that module name: a
-#: ``SimpleNamespace(...)`` or ``ModuleType(...)`` as the value under the module's name, or
-#: a ``ModuleType`` named after it. Installing an object built ELSEWHERE is not building one
-#: — ``test_tool_masky_lanes.py`` installs the one its package's ``_stubs`` already made, and
-#: holding that file to the rule would be asking it to repeat the factory call it inherits.
-_BUILDS = (
-    # 'ai.common.avi.descriptor': types.SimpleNamespace(... )  /  ModuleType(...)
-    re.compile(
-        r"['\"]" + re.escape(_MODULE) + r"['\"]\s*:\s*(?:types\.)?(?:SimpleNamespace|ModuleType)\s*\(",
-        re.S,
-    ),
-    # sys.modules['ai.common.avi.descriptor'] = types.SimpleNamespace(...)
-    re.compile(
-        r"sys\.modules\[\s*['\"]"
-        + re.escape(_MODULE)
-        + r"['\"]\s*\]\s*=\s*(?:types\.)?(?:SimpleNamespace|ModuleType)\s*\(",
-        re.S,
-    ),
-    # monkeypatch.setitem(sys.modules, 'ai.common.avi.descriptor', types.SimpleNamespace(...))
-    re.compile(
-        r"setitem\(\s*sys\.modules\s*,\s*['\"]"
-        + re.escape(_MODULE)
-        + r"['\"]\s*,\s*(?:types\.)?(?:SimpleNamespace|ModuleType)\s*\(",
-        re.S,
-    ),
-    # desc = types.ModuleType('ai.common.avi.descriptor')
-    re.compile(r"(?:SimpleNamespace|ModuleType)\(\s*['\"]" + re.escape(_MODULE) + r"['\"]"),
-)
+#: The constructors that make a bare stand-in
+_BARE = ('SimpleNamespace', 'ModuleType')
 
 
-#: A file INSTALLS a stand-in when it puts anything under the module's name, however that
-#: value was obtained. Used only to prove this scan still sees the test tree.
-_INSTALLS = (
-    re.compile(r"sys\.modules\[\s*['\"]" + re.escape(_MODULE) + r"['\"]\s*\]\s*="),
-    re.compile(r"setitem\(\s*sys\.modules\s*,\s*['\"]" + re.escape(_MODULE) + r"['\"]"),
-    re.compile(r"['\"]" + re.escape(_MODULE) + r"['\"]\s*:"),
-)
+def _called_name(call: ast.Call) -> str:
+    """The callee's last name part, for ``types.SimpleNamespace()`` or a bare call."""
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    return ''
 
 
-def _matching(patterns) -> List[Path]:
+def _is_module_name(node: ast.AST) -> bool:
+    """Whether a node is the string literal naming the module being stood in for."""
+    return isinstance(node, ast.Constant) and node.value == _MODULE
+
+
+def _installed_values(tree: ast.Module) -> List[ast.AST]:
     """
-    Every test file matching any of ``patterns``, excluding the factory and this test.
+    Every value a module installs under the stood-in module's name.
+
+    Three spellings, all of them in use in this tree: a subscript assignment into
+    ``sys.modules``, a ``setitem(sys.modules, name, value)`` call, and an entry in a dict of
+    stubs that a helper installs afterwards.
 
     Args:
-        patterns: Compiled expressions to try against each file's text.
+        tree (ast.Module): The parsed test file.
 
     Returns:
-        List[Path]: The files, sorted.
+        List[ast.AST]: The value expressions, in source order.
+    """
+    values: List[ast.AST] = []
+    for node in ast.walk(tree):
+        # sys.modules['...'] = value
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Subscript) and _is_module_name(target.slice):
+                    values.append(node.value)
+        # monkeypatch.setitem(sys.modules, '...', value)
+        elif isinstance(node, ast.Call) and _called_name(node) == 'setitem' and len(node.args) == 3:
+            if _is_module_name(node.args[1]):
+                values.append(node.args[2])
+        # {'...': value}
+        elif isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if key is not None and _is_module_name(key):
+                    values.append(value)
+    return values
+
+
+def _assignments(tree: ast.Module, name: str) -> List[ast.AST]:
+    """Every value assigned to a plain name anywhere in a module."""
+    found: List[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == name:
+                    found.append(node.value)
+    return found
+
+
+def _verdict(tree: ast.Module, value: ast.AST, depth: int = 0) -> str:
+    """
+    Whether one installed value is built by the factory, built by hand, or built elsewhere.
+
+    Args:
+        tree (ast.Module): The file it was found in, for resolving a local name.
+        value (ast.AST): The expression installed under the module's name.
+        depth (int): Recursion guard for a name assigned from another name.
+
+    Returns:
+        str: ``'factory'``, ``'hand'``, or ``'elsewhere'`` — the last being an object this
+        file did not build, which is not this rule's business.
+    """
+    if isinstance(value, ast.Call):
+        called = _called_name(value)
+        if called == _FACTORY:
+            return 'factory'
+        if called in _BARE:
+            return 'hand'
+        return 'elsewhere'
+    if isinstance(value, ast.Name) and depth < 3:
+        # Built into a local and installed afterwards: resolve it. Any assignment that
+        # builds it bare condemns the file - a stand-in half built by the factory and half
+        # by hand is still hand-built on the path that matters
+        verdicts = {_verdict(tree, assigned, depth + 1) for assigned in _assignments(tree, value.id)}
+        if 'hand' in verdicts:
+            return 'hand'
+        if 'factory' in verdicts:
+            return 'factory'
+    return 'elsewhere'
+
+
+def _hand_built() -> List[str]:
+    """
+    Every test file that builds a stand-in for the module by hand.
+
+    Read from the AST, not from the file's text: a file that mentions the factory elsewhere,
+    in an import or even in a comment, is not thereby excused, and a stand-in built into a
+    local variable and installed afterwards is still built here.
+
+    Returns:
+        List[str]: Repository-relative paths, sorted.
     """
     found = []
-    for tree in _TEST_TREES:
-        for path in sorted(tree.rglob('*.py')):
-            if path in (_FACTORY_FILE, Path(__file__).resolve()):
-                continue
-            text = io.open(path, encoding='utf-8', errors='replace').read()
-            if _MODULE in text and any(pattern.search(text) for pattern in patterns):
-                found.append(path)
-    return found
+    for path in _test_files():
+        text = io.open(path, encoding='utf-8', errors='replace').read()
+        if _MODULE not in text:
+            continue
+        try:
+            tree = ast.parse(text, filename=str(path))
+        except SyntaxError:  # pragma: no cover - a broken test file fails elsewhere
+            continue
+        if any(_verdict(tree, value) == 'hand' for value in _installed_values(tree)):
+            found.append(str(path.relative_to(_REPO_ROOT)).replace('\\', '/'))
+    return sorted(found)
+
+
+def _installers() -> List[str]:
+    """Every test file that installs a stand-in at all, however the value was obtained."""
+    found = []
+    for path in _test_files():
+        text = io.open(path, encoding='utf-8', errors='replace').read()
+        if _MODULE not in text:
+            continue
+        try:
+            tree = ast.parse(text, filename=str(path))
+        except SyntaxError:  # pragma: no cover
+            continue
+        if _installed_values(tree):
+            found.append(str(path.relative_to(_REPO_ROOT)).replace('\\', '/'))
+    return sorted(found)
+
+
+def _test_files() -> List[Path]:
+    """Every test file that could hold a stand-in, excluding the factory and this test."""
+    mine = Path(__file__).resolve()
+    return [path for tree in _TEST_TREES for path in sorted(tree.rglob('*.py')) if path not in (_FACTORY_FILE, mine)]
+
+
+#: Sample sources for this rule's own self-check. The detector has to answer these, because
+#: the rule is only as good as what it can see - and the two it could not see were found by
+#: review rather than by itself.
+_SAMPLES = (
+    ("sys.modules['" + _MODULE + "'] = types.SimpleNamespace(a=1)", 'hand'),
+    ("desc = types.SimpleNamespace()\nsys.modules['" + _MODULE + "'] = desc", 'hand'),
+    ("desc = types.ModuleType('x')\nmonkeypatch.setitem(sys.modules, '" + _MODULE + "', desc)", 'hand'),
+    ("stubs = {'" + _MODULE + "': types.SimpleNamespace(a=1)}", 'hand'),
+    ("stubs = {'" + _MODULE + "': " + _FACTORY + '(a=1)}', 'factory'),
+    ('desc = ' + _FACTORY + "(a=1)\nsys.modules['" + _MODULE + "'] = desc", 'factory'),
+    ("sys.modules['" + _MODULE + "'] = _env_stubs.descriptor", 'elsewhere'),
+    ("stubs = {'" + _MODULE + "': _DESC}", 'elsewhere'),
+)
+
+
+def test_this_rule_can_see_what_it_claims_to_see():
+    """The detector answers each spelling a stand-in can take, including the two review found.
+
+    A guard is worth what its detection is worth. Two spellings got past the first version of
+    this rule - a stand-in built into a local and installed afterwards, and a file excused
+    because the factory's name appeared somewhere else in it - so the detector is held to
+    samples of each rather than trusted.
+    """
+    for source, expected in _SAMPLES:
+        tree = ast.parse(source)
+        values = _installed_values(tree)
+        assert values, f'no installation seen in: {source!r}'
+        verdicts = {_verdict(tree, value) for value in values}
+        assert verdicts == {expected}, f'{source!r} read as {verdicts}, not {expected!r}'
 
 
 def test_the_factory_is_where_this_rule_expects_it():
@@ -143,22 +255,16 @@ def test_every_stand_in_for_the_descriptor_module_is_built_by_the_factory():
     The fix for a failure here is NOT to add the missing name: it is to build the stand-in
     with ``avi_descriptor_stub(...)``, passing only the functions the test cares about.
     """
-    # The scan still sees the tree: files that install a stand-in at all, by any means.
-    # Without this a renamed module or a moved tree would make every rule below vacuous
-    installers = _matching(_INSTALLS)
+    # The scan still sees the tree. Without this a renamed module or a moved tree would make
+    # the rule below vacuous and pass in silence
+    installers = _installers()
     assert installers, 'no file installs a stand-in for this module any more, so this scan has stopped looking'
 
-    hand_built = [
-        str(path.relative_to(_REPO_ROOT)).replace('\\', '/')
-        for path in _matching(_BUILDS)
-        if _FACTORY not in io.open(path, encoding='utf-8', errors='replace').read()
-    ]
-
+    hand_built = _hand_built()
     assert not hand_built, (
         'these files build a stand-in for '
         + _MODULE
-        + ' by hand'
-        + ', which will die at import the next time a node asks for a name it lacks; build it '
-        + f'with {_FACTORY}() instead:\n  '
+        + ' by hand, which will die at import the next time a node asks for a name it lacks; '
+        + f'build it with {_FACTORY}() instead:\n  '
         + '\n  '.join(hand_built)
     )
