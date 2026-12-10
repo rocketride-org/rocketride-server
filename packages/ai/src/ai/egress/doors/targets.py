@@ -50,13 +50,14 @@ and is never logged.
 **Creating nothing** (``create=False``, the doors' probe). A
 door's open creates its database on first use: the OSS folder and file, or
 the provisioner's database (``resolve_db_dsn`` calls ``/provision``, which
-creates a database that does not exist yet; the provisioner has no call that
-only looks). Asked with ``create=False``, :meth:`TargetResolver.target_for`
-creates nothing: a missing OSS file, or a broker target whose DSN is not in
-the cache, raises :class:`TargetNotCreated`. On OSS the file's absence is
-known (``known``); with a broker it is not, since only the provisioner could
-say and asking it creates, so a database never created cannot be told from
-one this process has not cached.
+creates a database that does not exist yet). Asked with ``create=False``,
+:meth:`TargetResolver.target_for` creates nothing: a missing OSS file raises
+:class:`TargetNotCreated` (``known``); a broker target whose DSN is not in the
+cache is asked of the provisioner's look-only call
+(``AccountBase.lookup_db_dsn``, ``/lookup``), which answers its DSN, or that
+it does not exist (``known``), and creates nothing. A provisioner that cannot
+say (an older one has no such call; an unreachable one) raises it not
+``known``, as before.
 """
 
 from __future__ import annotations
@@ -136,9 +137,9 @@ class TargetNotCreated(Exception):
         target: The target the scope names; its ``url`` is '' for a broker
             target whose DSN is not cached.
         known: True when the target is known not to exist yet (the OSS file
-            is not there); False when that cannot be told without creating it
-            (a broker target whose DSN is not cached: the provisioner's one
-            call creates).
+            is not there, or the provisioner's look-only call says so); False
+            when that cannot be told (a broker target whose DSN is not cached
+            and the provisioner could not say).
     """
 
     def __init__(self, target: Target, *, known: bool) -> None:
@@ -452,9 +453,10 @@ class TargetResolver:
             kind: ``user``, ``team`` or ``org``.
             owner_id: The user, team or org id.
             org_id: The org.
-            create: False to answer a cached DSN only: ``resolve_db_dsn``
-                calls ``/provision``, which creates a database that does not
-                exist yet, and the provisioner has no call that only looks.
+            create: False to create nothing: a DSN not cached is asked of the
+                provisioner's look-only call (``lookup_db_dsn``), never of
+                ``resolve_db_dsn``, whose ``/provision`` creates a database that
+                does not exist yet.
 
         Returns:
             The target.
@@ -462,7 +464,9 @@ class TargetResolver:
         Raises:
             DoorRefusal: The target is retired (HTTP 409: :class:`TargetRetired`), or the provisioner refused its ids.
             RuntimeError: The provisioner failed otherwise.
-            TargetNotCreated: ``create`` is False and no fresh DSN is cached (``known`` False).
+            TargetNotCreated: ``create`` is False and the database is not there
+                (``known``), or no DSN is cached and the provisioner could not
+                say (an older one, an unreachable one: ``known`` False).
         """
         # Step 1: the provisioner's key and the call that names it (provisioner.py:214-224); the key by
         # the one rule a retirement names its target by too
@@ -476,8 +480,20 @@ class TargetResolver:
         if cached is not None and cached[0] > now:
             return Target(key, kind, owner_id, org_id, 'postgresql', cached[1])
         if not create:
-            # Asking the provisioner would create the database were it not there: whether it is cannot be told
-            raise TargetNotCreated(Target(key, kind, owner_id, org_id, 'postgresql', ''), known=False)
+            # The look-only call: the DSN of a database that exists, None when it does not; it creates nothing. A
+            # provisioner that cannot say (an older one has no such call; an unreachable one) leaves it not known
+            try:
+                dsn = await account.lookup_db_dsn(org_id, scope, owner)
+            except RuntimeError as error:
+                if 'HTTP 409' in str(error):
+                    self.retire(key)
+                    raise TargetRetired(key, kind) from None
+                dsn = ''
+            except (ValueError, NotImplementedError):
+                dsn = ''
+            if not dsn:
+                raise TargetNotCreated(Target(key, kind, owner_id, org_id, 'postgresql', ''), known=dsn is None)
+            return Target(key, kind, owner_id, org_id, 'postgresql', to_sqlalchemy_url(dsn))
 
         # Step 3: the provisioner, through the account; a 409 is a retired target,
         # and drops whatever was cached for it. A retirement the account records meanwhile (retire) is seen in step 4
