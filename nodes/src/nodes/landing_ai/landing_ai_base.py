@@ -26,10 +26,7 @@ Shared helpers for the Landing.ai ADE sub-nodes (parse, extract).
 
 Both nodes declare the one ``landing_ai`` credential and hold no key: the
 connection a level chose for the node holds the key and the region (US
-production or EU eu-west-1), and the ADE client is aimed at that connection's
-URL at the egress proxy with a placeholder key, sending through the httpx
-client the node's ``beginGlobal`` built (``ai.egress.sdk.sdk_http_client``).
-The proxy writes the connection's key into each request.
+production or EU eu-west-1). The node fetches its key when the pipeline starts.
 """
 
 import json
@@ -40,9 +37,14 @@ from typing import Any, Dict, Optional, Tuple
 import httpx
 
 from ai.common.utils import decode_data_url
-from ai.egress.client import PLACEHOLDER_KEY, Credential, proxy_refusal
 
 _MAX_SCHEMA_BYTES = 2 * 1024 * 1024
+
+#: ADE's API base in each region a ``landing_ai`` connection picks (its ``region`` field; the first is the default).
+REGIONS = {
+    'production': 'https://api.va.landing.ai',
+    'eu': 'https://api.va.eu-west-1.landing.ai',
+}
 
 #: Each request's timeout: landingai-ade 1.18.1's own default (_constants.py DEFAULT_TIMEOUT), eight minutes
 #: with five seconds to connect. Passed explicitly: with an injected httpx client the SDK would otherwise take
@@ -70,25 +72,44 @@ def ensure_dependencies() -> None:
     load_depends(__file__)
 
 
-def build_client(credential: Credential, http_client: httpx.Client) -> Any:
+def api_base(region: Any) -> str:
     """
-    Build a fresh ``LandingAIADE`` client on the node's connection (one per call, for concurrency safety).
+    ADE's API base for a connection's ``region`` field.
+
+    Args:
+        region: The connection's region id; empty for the default (production).
+
+    Returns:
+        The region's API base.
+
+    Raises:
+        ValueError: The region is not one ADE serves.
+    """
+    region = str(region or '').strip() or 'production'
+    if region not in REGIONS:
+        raise ValueError(f'Landing.ai has no region {region!r}: check the connection chosen for this node')
+    return REGIONS[region]
+
+
+def build_client(apikey: str, base_url: str, http_client: httpx.Client) -> Any:
+    """
+    Build a fresh ``LandingAIADE`` client from the connection's key (one per call, for concurrency safety).
 
     Every argument the client would otherwise take from the engine's
     environment is passed (landingai-ade 1.18.1, _client.py
-    ``LandingAIADE.__init__``): the placeholder key beats
-    ``VISION_AGENT_API_KEY``; the connection's URL as ``base_url`` beats
+    ``LandingAIADE.__init__``): the connection's key beats
+    ``VISION_AGENT_API_KEY``; the region's API base as ``base_url`` beats
     ``LANDINGAI_ADE_BASE_URL`` and the ``environment`` map; the same URL as
     ``v2_base_url`` beats ``LANDINGAI_ADE_V2_BASE_URL`` (the node makes no v2
     call); and ``environment=None`` skips ``LANDINGAI_ADE_ENVIRONMENT``, which
-    with a ``base_url`` given chooses nothing anyway. The region is the
-    connection's: the proxy sends to its host. (The package's import reads
+    with a ``base_url`` given chooses nothing anyway. (The package's import reads
     ``LANDINGAI_ADE_LOG`` and ``DEFER_PYDANTIC_BUILD``, which set its logging
     and model building, never where a request goes or what it carries.)
 
     Args:
-        credential: The node's connection at the proxy (``self.server.credential()``).
-        http_client: The control's httpx client carrying the proxy's hooks, shared by every call's client.
+        apikey: The key of the node's Landing.ai connection.
+        base_url: ADE's API base in the connection's region (:func:`api_base`).
+        http_client: The control's httpx client, shared by every call's client.
 
     Returns:
         The ``landingai_ade.LandingAIADE`` client.
@@ -96,10 +117,10 @@ def build_client(credential: Credential, http_client: httpx.Client) -> Any:
     from landingai_ade import LandingAIADE
 
     return LandingAIADE(
-        apikey=PLACEHOLDER_KEY,
+        apikey=apikey,
         environment=None,
-        base_url=credential.url,
-        v2_base_url=credential.url,
+        base_url=base_url,
+        v2_base_url=base_url,
         timeout=REQUEST_TIMEOUT,
         max_retries=MAX_RETRIES,
         http_client=http_client,
@@ -123,8 +144,7 @@ def _provider_words(error: BaseException) -> str:
     Returns:
         The sanitized message; empty when there is none.
     """
-    # Imported here: the egress chat module also loads ai.egress.sdk, which the validators (they import this
-    # module) never need
+    # Imported here: the validators (they import this module) never need the sanitizer
     from ai.common.egress_chat import sanitize_provider_message
 
     body = getattr(error, 'body', None)
@@ -174,17 +194,14 @@ def first_use_failure(title: str, error: BaseException) -> Optional[Tuple[str, s
     """
     Classify a failed ADE call: the fixed classification a log line names, and the sentence the person is shown.
 
-    Save time never calls ADE, so the first parse or extract is where the
-    egress proxy's refusal, a key ADE refuses, a Landing.ai it cannot reach, or
+    Save time never calls ADE, so the first parse or extract is where
+    a key ADE refuses, a Landing.ai it cannot reach, or
     any other answer of ADE's shows. The SDK's classes (landingai-ade 1.18.1,
     _exceptions.py: APIStatusError :55, APIConnectionError :67,
     APITimeoutError :72, AuthenticationError :81, PermissionDeniedError :85,
     RateLimitError :101, which is always a 429; the status of every other
     answer is the error's ``status_code``, _client.py:874-904) give, in order:
 
-    - the egress proxy's own refusal (``ai.egress.client.proxy_refusal``), in
-      the proxy's words: the connection's type and what was refused, never a
-      value;
     - 401: Landing.ai refused the key (its words are never shown: a body can
       echo the key); 403: the same, with Landing.ai's words, sanitized (a plan,
       a region or a suspended account is the reason a person needs);
@@ -222,10 +239,6 @@ def first_use_failure(title: str, error: BaseException) -> Optional[Tuple[str, s
     answered = isinstance(error, APIStatusError)
     status = getattr(error, 'status_code', None) if answered else None
 
-    # The proxy's own refusal (no connection grant, a rule) is not Landing.ai's: its sentence is safe to show
-    refused = proxy_refusal(getattr(error, 'response', None)) if answered else None
-    if refused:
-        return 'proxy refused', f'{title}: {refused}'
     # 401 (unknown key) and 403 (a key without the right to call) both mean the key. A 403 says why (a plan, a
     # region, a suspended account), so its words are shown, sanitized (masked keys included); a 401's never are
     if isinstance(error, AuthenticationError) or status == 401:

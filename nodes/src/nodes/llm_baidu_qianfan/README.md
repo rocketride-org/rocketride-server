@@ -10,7 +10,7 @@ workflows. Questions arriving on the `questions` lane are answered by the config
 ERNIE model and emitted on the `answers` lane.
 
 Uses **langchain-openai** (`ChatOpenAI`) over the **openai** Python SDK, pointed at
-Qianfan's OpenAI-compatible API through the egress proxy, on the node's Baidu Qianfan
+Qianfan's OpenAI-compatible API with the key of the node's Baidu Qianfan
 connection; the connection names the region (see Authentication). Temperature is fixed
 at `0` for deterministic output, and generation is capped at the selected model's
 output-token limit.
@@ -71,8 +71,7 @@ address, so the region alone says where requests go:
 
 The key and the region in one connection must belong to the same Qianfan environment.
 
-The node reaches Qianfan through the egress proxy, which writes the connection's key into
-each request; the node's client carries only a placeholder key. A pipeline started with no
+The node fetches its key when the pipeline starts. A pipeline started with no
 connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
 connection chosen"). A pipe saved before connections existed still opens: the `apikey` and
 `serverbase` it stored are dropped when it is converted, with a warning naming them and
@@ -86,33 +85,12 @@ use the OpenAI-compatible node with an OpenAI-compatible connection", and moves 
 
 ### Error handling
 
-A call that fails for a known reason is shown as one sentence that names the cause and
-where to fix it, never a host or a key. Every answer but a 401 carries Baidu Qianfan's own
-message on one line of at most 300 characters, with any URL or host replaced by `<url>` /
-`<host>` and anything shaped like a key, whole or masked (such as `sk-...abcd`), by
-`<redacted>`; the whole error stays in the log:
+A refused key is shown as "Baidu Qianfan API key is invalid or unauthorized.", a rate
+limit as "Baidu Qianfan rate limit exceeded. Please try again later.", an unreachable API
+as "Failed to connect to the Baidu Qianfan API." and any other API error as "An error
+occurred with the Baidu Qianfan API."
 
-- A refused key (HTTP 401): "Baidu Qianfan: Baidu Qianfan refused the key: check the
-  connection chosen for this node in Agent Connections". Baidu Qianfan's message is never
-  shown here: a 401 only says the key is wrong, and its body can echo the key.
-- A refusal of the key's access (HTTP 403): the same sentence, then Baidu Qianfan's message
-  in parentheses, which says whether the key, its plan, its region or the account was
-  refused.
-- A model the region does not serve (HTTP 404): "Baidu Qianfan: the model does not exist at
-  Baidu Qianfan: check the node's Model, and the region of the connection chosen for this
-  node in Agent Connections (<Baidu Qianfan's message>)".
-- A timeout, a refused TLS handshake or an unreachable host: "Baidu Qianfan: could not reach
-  Baidu Qianfan (timed out)", "(TLS refused)" or "(unreachable)", then "check the connection
-  chosen for this node in Agent Connections".
-- A request the egress proxy itself refused (no connection chosen, a rule): "Baidu Qianfan: "
-  and the proxy's own sentence, which names the connection's type and what was refused.
-- A rate limit: "Baidu Qianfan: Baidu Qianfan is limiting requests (rate limit): <Baidu
-  Qianfan's message>", or "try again later" when it gave none.
-- Any other API error, a 400 or a 5xx, names its HTTP status and Baidu Qianfan's message:
-  "Baidu Qianfan: Baidu Qianfan answered with an error (HTTP 400): <Baidu Qianfan's
-  message>", or "the run log holds its message" when it gave none.
-
-A rate limit and a connection error are retried first; the sentence is shown once the
+A rate limit and a connection error are retried first; the error is shown once the
 retries are spent.
 
 ### Model sync

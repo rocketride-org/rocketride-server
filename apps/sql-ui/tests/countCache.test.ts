@@ -65,13 +65,13 @@ describe('count cache', () => {
 describe('data browser page fetch', () => {
 	const ORDERS = { columns: [{ column: 'id', type: 'INT' }, { column: 'code', type: 'TEXT' }], primary_key: ['id'] };
 
-	/** A session over `size.rows` rows (change it to write elsewhere); `sent` logs each statement. */
+	/** A session over `size.rows` rows (change it to write elsewhere); `sent` logs each statement and its read flag. */
 	const tableSession = (size: { rows: number }) => {
-		const sent: { sql: string; params: unknown[] }[] = [];
+		const sent: { sql: string; params: unknown[]; idempotent?: boolean }[] = [];
 		const session = {
 			endpoint: { key: 'a' },
-			execute: async (sql: string, opts?: { params?: unknown[] }) => {
-				sent.push({ sql, params: opts?.params ?? [] });
+			execute: async (sql: string, opts?: { params?: unknown[]; idempotent?: boolean }) => {
+				sent.push({ sql, params: opts?.params ?? [], idempotent: opts?.idempotent });
 				if (sql.includes('COUNT(*)')) return { rows: [{ total: size.rows }], affected_rows: 0 };
 				const [, limit, offset] = /LIMIT (\d+) OFFSET (\d+)/.exec(sql)!.map(Number);
 				const n = Math.max(0, Math.min(limit!, size.rows - offset!));
@@ -90,6 +90,8 @@ describe('data browser page fetch', () => {
 		assert.equal((await fetch(session, req({ filters, page: 2, sort: [{ field: 'id', dir: 'desc' }] }))).total, 120);
 		assert.equal(countsSent(sent), 1);
 		for (const s of sent) {
+			// The real session drops cached counts after any statement not sent as a read.
+			assert.equal(s.idempotent, true, s.sql);
 			assert.ok(!s.sql.includes('DROP'), s.sql);
 			assert.deepEqual(s.params, ["%x'; DROP TABLE orders; --%"]);
 		}

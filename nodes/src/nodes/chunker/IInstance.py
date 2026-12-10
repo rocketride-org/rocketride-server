@@ -31,6 +31,7 @@ from rocketlib import IInstanceBase, Entry, debug
 from ai.common.schema import Doc, DocMetadata
 
 from .IGlobal import IGlobal
+from .IValidator import overlap_problem
 from .chunker_strategies import ChunkingStrategy, SentenceChunker, TokenChunker
 
 
@@ -56,8 +57,9 @@ class IInstance(IInstanceBase):
         chunk_size = settings.chunk_size
         chunk_overlap = settings.chunk_overlap
 
-        if chunk_overlap >= chunk_size:
-            raise ValueError(f'chunk_overlap ({chunk_overlap}) must be less than chunk_size ({chunk_size})')
+        # The node's own sizes were checked at start; a call can set its own
+        if problem := overlap_problem(settings):
+            raise ValueError(problem)
 
         if settings.strategy == 'token':
             self.strategy = TokenChunker(

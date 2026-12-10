@@ -26,8 +26,9 @@
 Stage order (per the design):
 
 1. **Parse** — openCypher ANTLR grammar (:mod:`.analysis`).
-2. **Firewall** — resource caps on both paths; semantic read-only rules on
-   the safe path only (:mod:`.firewall`).
+2. **Firewall** — resource caps and the reach rules (no CALL, only the
+   listed Cypher functions) on both paths; the read-only rule (no write
+   clauses) on the safe path only (:mod:`.firewall`).
 3. **Dialect** — capability table keyed by AGE version (:mod:`.capabilities`).
 4. **Emit** — ``cypher()`` envelope, synthesized column list, bind plan
    (:mod:`.emit`).
@@ -40,13 +41,13 @@ pure transform — no database access — so every stage unit-tests offline.
 from __future__ import annotations
 
 import enum
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .analysis import analyze
 from .capabilities import DEFAULT_AGE_VERSION, apply_capabilities
 from .decode import decode_agtype
 from .emit import TranslatedQuery, emit
-from .firewall import FirewallConfig, check_pre_parse, check_resource_caps, check_semantics_readonly
+from .firewall import FirewallConfig, check_pre_parse, check_reach, check_resource_caps, check_semantics_readonly
 
 
 class TranslateMode(enum.Enum):
@@ -55,7 +56,8 @@ class TranslateMode(enum.Enum):
     # The LLM/tool path: semantic read-only rules + resource caps; the node
     # runs the plan in a READ ONLY transaction.
     SAFE = 'safe'
-    # The gated EXECUTE path: resource caps still apply, semantics don't.
+    # The gated EXECUTE path: write clauses allowed; resource caps and the reach rules (no CALL, only the
+    # listed Cypher functions) still apply.
     RAW = 'raw'
 
 
@@ -84,8 +86,11 @@ def translate(
 
     facts = analyze(cypher)
 
-    # Firewall: resource caps guard BOTH paths; only semantics are mode-gated.
+    # Firewall: resource caps and the reach rules (CALL, the function list) guard BOTH paths; only the
+    # read-only rule (no write clauses) is mode-gated. A write is a write of graph data, never a licence to
+    # call Postgres.
     check_resource_caps(facts, config)
+    check_reach(facts)
     if mode is TranslateMode.SAFE:
         check_semantics_readonly(facts)
 
@@ -102,10 +107,12 @@ def translate(
     )
 
 
-def decode_row(plan: TranslatedQuery, raw_row: Sequence[Any], *, graph: bool = False) -> Dict[str, Any]:
-    """Decode one raw result row into a dict keyed by Cypher display names (``graph``: see decode_agtype)."""
+def decode_row(
+    plan: TranslatedQuery, raw_row: Sequence[Any], *, check: Optional[Callable[[], None]] = None
+) -> Dict[str, Any]:
+    """Decode one raw result row into a dict keyed by Cypher display names (``check``: see :func:`decode_agtype`)."""
     names: List[str] = plan.columns or []
     return {
-        (names[i] if i < len(names) else f'col{i}'): decode_agtype(value, graph=graph)
+        (names[i] if i < len(names) else f'col{i}'): decode_agtype(value, check=check)
         for i, value in enumerate(raw_row)
     }

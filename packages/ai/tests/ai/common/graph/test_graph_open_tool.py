@@ -62,9 +62,13 @@ def test_begin_instance_publishes_rocketride_graph_once_per_control(monkeypatch)
     ]
 
 
-def test_a_refusing_monitor_leaves_the_control_for_the_next_binding(monkeypatch):
+def test_a_control_without_an_id_or_a_refusing_monitor_leaves_it_for_the_next_binding(monkeypatch):
     sent = []
-    glb = _global('neo4j_1')
+    glb = _global('')
+    monkeypatch.setattr(graph_instance_base, 'monitorUser', lambda notes: sent.append(notes))
+    _instance(glb).beginInstance()
+    assert sent == [] and not getattr(glb, 'open_tool_announced', False)
+    glb.config.node.id = 'neo4j_1'
     monkeypatch.setattr(graph_instance_base, 'monitorUser', lambda notes: 1 / 0)
     _instance(glb).beginInstance()
     assert not getattr(glb, 'open_tool_announced', False)

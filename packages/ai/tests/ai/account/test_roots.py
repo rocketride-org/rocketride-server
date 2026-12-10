@@ -27,18 +27,23 @@ names ignore case while ids compare exactly, and every spelling of one
 location normalizes to one root. ``format_root`` is the inverse.
 """
 
+import unicodedata
+
 import pytest
 
 from ai.account.roots import (
     RESERVED_TEAM_NAMES,
     RetiredRootError,
     Root,
+    TEAM_NAME_MAX_LENGTH,
     RootError,
     check_id,
+    check_new_team_name,
     check_team_name,
     format_root,
     parse_root,
     team_name_key,
+    team_name_new_key,
 )
 
 #: A valid control id (32 lowercase hex digits).
@@ -215,6 +220,55 @@ class TestRefused:
 # ============================================================================
 # Writing
 # ============================================================================
+
+
+class TestNewTeamNames:
+    """A new team's name: at most 32 characters after NFC, compared ignoring case and encoding."""
+
+    def test_the_limit_is_32(self):
+        assert TEAM_NAME_MAX_LENGTH == 32
+
+    def test_32_characters_are_accepted_and_33_refused(self):
+        assert check_new_team_name('x' * 32) == 'x' * 32
+        with pytest.raises(RootError, match='^Team name must be at most 32 characters$'):
+            check_new_team_name('x' * 33)
+
+    def test_characters_are_counted_after_nfc_and_the_nfc_form_is_returned(self):
+        # 32 decomposed e-acute are 64 code points as typed and 32 after NFC
+        decomposed = 'é' * 32
+        assert len(decomposed) == 64
+        assert check_new_team_name(decomposed) == 'é' * 32
+        with pytest.raises(RootError, match='at most 32 characters'):
+            check_new_team_name('é' * 33)
+
+    def test_surrounding_whitespace_is_trimmed_before_counting(self):
+        assert check_new_team_name('   ' + 'x' * 32 + '	 ') == 'x' * 32
+
+    def test_every_rule_of_the_grammar_still_applies(self):
+        for name, message in (
+            ('', 'empty'),
+            ('Public', 'reserved'),
+            ('a/b', 'must not contain'),
+            ('@Dev', "start with '@'"),
+        ):
+            with pytest.raises(RootError, match=message):
+                check_new_team_name(name)
+
+    def test_the_new_key_ignores_case_and_encoding(self):
+        assert team_name_new_key('Café') == team_name_new_key('  CAFÉ ') == 'café'
+        assert team_name_new_key('Straße') == team_name_new_key('STRASSE')
+
+    def test_the_new_key_is_nfc_even_where_a_fold_decomposes(self):
+        # U+01F0 folds to j + a combining caron, which is not NFC: the key normalizes again
+        assert unicodedata.is_normalized('NFC', team_name_new_key('ǰ'))
+        assert team_name_new_key('ǰ') == team_name_new_key('ǰ') == 'ǰ'
+        for code_point in (0x1F0, 0x390, 0x3B0, 0x1E96):
+            assert unicodedata.is_normalized('NFC', team_name_new_key(chr(code_point)))
+
+    def test_existing_names_keep_their_rule_and_their_key(self):
+        # An existing team is never re-checked by the new rule, and its stored key is unchanged
+        assert check_team_name('x' * 40) == 'x' * 40
+        assert team_name_key('Café') != team_name_key('Café')
 
 
 class TestFormatRoot:

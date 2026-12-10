@@ -86,6 +86,7 @@ const PROJECT_ID = 'a1b2c3d4-seq-e2e-0000-000000000001';
 
 function getPostgresPipeline(projectId = PROJECT_ID) {
 	return {
+		schema: 2,
 		components: [
 			{
 				id: 'webhook_1',

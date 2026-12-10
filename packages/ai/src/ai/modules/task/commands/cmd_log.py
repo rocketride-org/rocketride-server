@@ -45,6 +45,7 @@ from ai.account.models import resolve_org_permissions, resolve_task_permissions
 from ai.account.roots import KIND_ORG, KIND_TEAM, KIND_USER
 from ai.common.dap import DAPConn, TransportBase
 from ai.modules.task.run_log import RunLogReader
+from ai.modules.task.run_log_view import reader_view, reader_view_segment
 
 from ..address import in_endpoint_scope
 
@@ -426,6 +427,10 @@ class LogCommands(DAPConn):
             )
         except FileNotFoundError:
             body = {'events': []}
+        # Each status record as this reader may be served it: another user's per-control figures removed (F74)
+        reader = str(self._account_info.userId or '')
+        if isinstance(body.get('events'), list):
+            body = {**body, 'events': [reader_view(event, reader) for event in body['events']]}
         return self.build_response(request, body=body)
 
     # ── segment ──────────────────────────────────────────────────────────────
@@ -448,10 +453,14 @@ class LogCommands(DAPConn):
             raise ValueError('segment is required')
 
         try:
+            # The chunk as this reader may be served it (F74): another user's figures removed from the status
+            # records, the stored offsets kept (the client follows nextOffset, never the length it received)
+            reader = str(self._account_info.userId or '')
             body = await self._reader_for(args).segment_raw(
                 int(segment),
                 offset=int(args.get('offset') or 0),
                 max_bytes=int(args.get('maxBytes') or 0),
+                view=lambda raw, start, end: reader_view_segment(raw, start, end, reader),
             )
         except FileNotFoundError:
             # A missing segment (evicted / never existed) is an empty final

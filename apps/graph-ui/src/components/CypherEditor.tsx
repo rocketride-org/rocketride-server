@@ -76,6 +76,38 @@ const OPTIONS: MonacoNS.editor.IStandaloneEditorConstructionOptions = {
 };
 
 /**
+ * Underlines a failure as an error marker and puts the caret where it says, or
+ * clears the marker when there is none (the caret then stays where it is).
+ *
+ * @param editor - The editor showing the query.
+ * @param monaco - The Monaco namespace the editor was made with.
+ * @param mark - The failure to mark, or null for none.
+ */
+export function showFailureMark(editor: MonacoNS.editor.ICodeEditor, monaco: Monaco, mark: CypherMark | null): void {
+	const model = editor.getModel();
+	if (!model) return;
+	if (!mark) {
+		monaco.editor.setModelMarkers(model, MARKER_OWNER, []);
+		return;
+	}
+	const [from, to, at] = markRange(mark, model.getValueLength());
+	const start = model.getPositionAt(from);
+	const end = model.getPositionAt(to);
+	monaco.editor.setModelMarkers(model, MARKER_OWNER, [{
+		severity: monaco.MarkerSeverity.Error,
+		message: mark.message,
+		startLineNumber: start.lineNumber,
+		startColumn: start.column,
+		endLineNumber: end.lineNumber,
+		endColumn: end.column,
+	}]);
+	const caret = model.getPositionAt(at);
+	editor.setPosition(caret);
+	editor.revealPositionInCenterIfOutsideViewport(caret);
+	editor.focus();
+}
+
+/**
  * The Cypher editor of a query frame.
  *
  * @param props - See {@link CypherEditorProps}.
@@ -94,28 +126,7 @@ export const CypherEditor: React.FC<CypherEditorProps> = ({ value, onChange, onR
 	const showMark = useCallback(() => {
 		const editor = editorRef.current;
 		const monaco = monacoRef.current;
-		const model = editor?.getModel();
-		if (!editor || !monaco || !model) return;
-		const current = markRef.current;
-		if (!current) {
-			monaco.editor.setModelMarkers(model, MARKER_OWNER, []);
-			return;
-		}
-		const [from, to, at] = markRange(current, model.getValueLength());
-		const start = model.getPositionAt(from);
-		const end = model.getPositionAt(to);
-		monaco.editor.setModelMarkers(model, MARKER_OWNER, [{
-			severity: monaco.MarkerSeverity.Error,
-			message: current.message,
-			startLineNumber: start.lineNumber,
-			startColumn: start.column,
-			endLineNumber: end.lineNumber,
-			endColumn: end.column,
-		}]);
-		const caret = model.getPositionAt(at);
-		editor.setPosition(caret);
-		editor.revealPositionInCenterIfOutsideViewport(caret);
-		editor.focus();
+		if (editor && monaco) showFailureMark(editor, monaco, markRef.current);
 	}, []);
 
 	useEffect(() => { showMark(); }, [mark, showMark]);

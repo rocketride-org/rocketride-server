@@ -11,9 +11,10 @@ grammar, the timeouts, a ``rediss://`` host), and a hosted engine without TLS
 is warned about. It never resolves DNS and never connects.
 
 ``redis_settings`` builds those settings for the three readers: ``IGlobal``
-builds the connection pool from the control's ``CONNECTION_KEYS``, and
-``IInstance`` builds each call's store from the call's settings, which add the
-``CALL_KEYS`` parameters.
+builds the connection pool from the control's ``CONNECTION_KEYS`` and reads
+the namespace and the write gate (``CONTROL_KEYS``) from the control's config,
+and ``IInstance`` builds each call's store from those and the call's settings,
+which add the ``CALL_KEYS`` parameters.
 """
 
 from __future__ import annotations
@@ -38,13 +39,18 @@ CONNECTION_KEYS = (
     'max_connections',
 )
 
+#: The namespace and the write gate: the control's configuration, never a call's, so a call cannot widen them.
+CONTROL_KEYS = ('key_prefix', 'allow_writes')
+
 #: The leaves each call reads: parameters of the call ("param": true) that an agent cannot set ("tool": false).
-CALL_KEYS = ('key_prefix', 'allow_writes', 'default_ttl_seconds', 'max_value_bytes')
+CALL_KEYS = ('default_ttl_seconds', 'max_value_bytes')
 
 HOSTED_TLS_REQUIRED = 'Hosted Redis requires TLS with certificate and hostname verification.'
 
 
-def redis_settings(view: Mapping[str, Any], keys: Sequence[str] = CONNECTION_KEYS + CALL_KEYS) -> Settings:
+def redis_settings(
+    view: Mapping[str, Any], keys: Sequence[str] = CONNECTION_KEYS + CONTROL_KEYS + CALL_KEYS
+) -> Settings:
     """
     Validated settings from the node's resolved values.
 

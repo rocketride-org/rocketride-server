@@ -29,6 +29,7 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
+import { PIPELINE_FORMAT_SCHEMA } from 'rocketride';
 import { getLogger } from './shared/util/output';
 import { icons } from './shared/util/icons';
 import { createCatalogueReporter } from 'shared/utils/catalogueDiagnostic';
@@ -518,6 +519,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					progress.report({ increment: 110, message: 'Showing welcome...' });
 					barStatus.setNeedsSetup();
 					FrameworkProvider.openPage('welcome');
+					// No first connect begins until the user confirms: the
+					// webviews may read "disconnected" as it is (R526)
+					busHost.settleFirstConnect();
 				} else {
 					// Normal flow: initialize CMs first so they validate credentials
 					// and set their connection mode. This must happen BEFORE reconcile
@@ -528,12 +532,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					progress.report({ increment: 110, message: 'Starting engines...' });
 					barStatus.setReady();
 					await connectionManager.initialize();
+					// No credentials: no first connect will begin, so the webviews
+					// may read "disconnected" as it is (R526)
+					if (!connectionManager.hasCredentials()) busHost.settleFirstConnect();
 					await deployManager.initialize();
 					// Reconcile kicks off engine downloads/starts. Engines emit 'ready'
 					// events which handleEngineStatus() picks up to connect the WebSocket.
-					engineRegistry.reconcile().catch((err) => {
-						getLogger().error(`[ROCKETRIDE] Initial engine reconcile failed: ${String(err)}`);
-					});
+					// Once it has finished, the first connect has begun (its status
+					// already ended the window) or will not begin from it (R526).
+					engineRegistry
+						.reconcile()
+						.catch((err) => {
+							getLogger().error(`[ROCKETRIDE] Initial engine reconcile failed: ${String(err)}`);
+						})
+						.finally(() => busHost.settleFirstConnect());
 				}
 
 				//-------------------------------------
@@ -603,7 +615,7 @@ async function createUntitledPipeline(): Promise<void> {
 	try {
 		// step: open a NAMELESS untitled document seeded with the empty-pipeline
 		// template (born dirty), then show it in the pipeline grid editor.
-		const doc = await vscode.workspace.openTextDocument({ language: 'json', content: JSON.stringify({ components: [] }, null, 2) });
+		const doc = await vscode.workspace.openTextDocument({ language: 'json', content: JSON.stringify({ components: [], schema: PIPELINE_FORMAT_SCHEMA }, null, 2) });
 		await vscode.commands.executeCommand('vscode.openWith', doc.uri, 'rocketride.page.project');
 	} catch (error) {
 		vscode.window.showErrorMessage(`Failed to create pipeline: ${error}`);

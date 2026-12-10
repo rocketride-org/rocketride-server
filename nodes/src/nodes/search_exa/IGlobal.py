@@ -35,14 +35,10 @@ from .exa_search import ExaSearch
 class IGlobal(IGlobalBase):
     """Shared Exa backend for the node.
 
-    The node holds no key: its service declares an ``exa`` credential, so the
-    server resolves the connection its caller's levels chose, and the backend
-    reaches Exa through the egress proxy, which writes the connection's key
-    into each request.
-
     Contract:
-        - ``beginGlobal()`` runs when the node is opened for execution and
-          creates the shared ``ExaSearch`` backend on the node's connection.
+        - ``beginGlobal()`` runs when the node is opened for execution, fetches
+          the node's ``exa`` connection and creates the shared ``ExaSearch``
+          backend from its key.
         - ``endGlobal()`` runs during teardown, closes the backend's HTTP
           client and releases the shared state.
     """
@@ -50,21 +46,18 @@ class IGlobal(IGlobalBase):
     search: ExaSearch | None = None
 
     def beginGlobal(self) -> None:
-        """
-        Install the dependencies and create the shared Exa backend on the node's connection.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Install the dependencies, fetch the node's Exa connection and create the shared backend from its key."""
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The node's connection: the key comes from its fields
+        creds = self.server.credentials('exa')
 
-        self.search = ExaSearch(self.config.node.provider, self.config, self.IEndpoint.endpoint.bag, credential)
+        self.search = ExaSearch(
+            self.config.node.provider, self.config, self.IEndpoint.endpoint.bag, creds.fields['apikey']
+        )
 
     def endGlobal(self) -> None:
         """Close this control's Exa backend and let it go."""

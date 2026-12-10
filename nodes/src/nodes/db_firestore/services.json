@@ -18,6 +18,14 @@
 	//		Firestore through a Firestore connection (see "credentials").
 	//
 	"propertyDefinitions": {
+		"firestore.serviceAccountKey": {
+			"type": "string",
+			"title": "Service account key",
+			"description": "The JSON key file of a Google Cloud service account with access to the Firestore databases the nodes using this connection name: its whole text, as Google downloads it. The node signs in with it when the pipeline starts.",
+			"format": "textarea",
+			"secret": true,
+			"required": true
+		},
 		"firestore.database": {
 			"type": "string",
 			"title": "Database ID",
@@ -47,15 +55,15 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Firestore with: a keyring connection
-	//		of the shared "firestore" type (core/services.credentials.json), a
-	//		service account's key. The egress proxy's gRPC listener trades it for
-	//		a short-lived token and writes the token into each call. The type has
-	//		no scopes: the proxy cannot read a project or a document's path inside
-	//		a gRPC message (R285), so the project and the database stay the node's
-	//		fields and the service account's IAM bounds what it reaches.
+	//     The fields of this node's own firestore connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('firestore')
 	//
-	"credentials": { "type": "firestore" },
+	"credentials": {
+		"type": "firestore",
+		"label": "Firestore",
+		"description": "Cloud Firestore (Native mode) over gRPC, with a Google Cloud service account's key, which the node signs in with. The connection reaches every project and database the service account can: grant the service account only the projects and databases it needs.",
+		"properties": ["firestore.serviceAccountKey"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
