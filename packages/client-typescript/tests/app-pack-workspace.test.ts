@@ -1005,3 +1005,40 @@ describe('a declared asset is one of the files the pack will carry', () => {
 		expect(check.note).toBe(`${key} "icon.png" exists`);
 	});
 });
+
+
+describe('a declared asset is stripped the way the server strips it', () => {
+	// The server normalizes with python's `str.strip()` (`_safe_asset_rel`), and JavaScript's
+	// `trim()` is not the same set of characters. Two code points decide it, and they disagree in
+	// opposite directions, so one test each way is the only honest pinning:
+	//   U+FEFF  is JS whitespace and is NOT python whitespace
+	//   U+001C  is python whitespace and is NOT JS whitespace
+	// `\s` in a regex is no fix: it carries U+FEFF too. The Python client already matches the
+	// server, so both cases are green there before and after -- the divergence is this SDK's.
+
+	it.each(['icon', 'readme'] as const)('refuses a %s carrying a byte-order mark, as the server does', (key) => {
+		// trim() removed the BOM, so verify looked up `icon.png`, found it and passed. The server
+		// keeps the BOM, fails its own character rule and skips the asset: the app publishes
+		// without the icon its manifest promises, which is the failure the character check is for.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: '\uFEFFicon.png' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('uses a character the server refuses');
+	});
+
+	it.each(['icon', 'readme'] as const)('accepts a %s carrying a file separator, as the server does', (key) => {
+		// The other direction: U+001C is whitespace to python, so the server strips it and reads
+		// `icon.png`. trim() leaves it in place, the character rule then refuses it, and verify
+		// refused an asset the server carries without complaint.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: '\u001Cicon.png' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(true);
+		expect(check.note).toBe(`${key} "\u001Cicon.png" exists`);
+	});
+});
