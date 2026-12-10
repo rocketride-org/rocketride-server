@@ -154,7 +154,7 @@ shell's `Banner`, which announces assertively.
   the batch: the rest are `skipped`, never rolled back;
 - every batch holds a ticket (`createRunTickets()`, on the latest gate in
   `apps/shared/src/utils/latestGate.ts`, one per runner). Once a newer batch
-  takes a ticket, or Stop waiting or an unmount makes the tickets stale,
+  takes a ticket, or Stop waiting, `dropRun` or an unmount makes the tickets stale,
   nothing more is sent, and a late answer or late failure is dropped: never
   shown, never recorded;
 - each finished statement reaches the `record` hook once.
@@ -168,12 +168,18 @@ ticket)` (throw for any failure, including one found in the answer),
 be running on the node) and the unsent ones `skipped`.
 
 `useStatementRunner(config)` binds a batch to React state. Beside the hooks
-it takes `canRun`, `onStart`, `onFinished` and `onStopped`, and returns
-`runs`, `running`, `inFlight`, `selectedRun`/`setSelectedRun` (the
+it takes `canRun`, `supersede`, `onStart`, `onFinished` and `onStopped`, and
+returns `runs`, `running`, `inFlight`, `selectedRun`/`setSelectedRun` (the
 statement whose result is shown), `failure`, `abandonNotice`,
-`runTargets(targets)` and `stopWaiting()`. A run started while a batch runs
-is ignored. Stop waiting is offered while a statement is in flight; it does
-not cancel the statement, and its answer is dropped. `attachRunnerLifetime`
+`runTargets(targets)`, `stopWaiting()` and `dropRun(notice)`. A run started
+while a batch runs is ignored, unless `supersede` is set: then the batch in
+progress is dropped (its statement in flight marked `abandoned`) and the
+new run starts. Set it only for statements that cannot write, since the
+replaced one may still finish on the node. Stop waiting is offered while a
+statement is in flight; it does not cancel the statement, and its answer is
+dropped. `dropRun(notice)` drops the batch the same way for a reason that is
+not the user's (Graph calls it when its session changes) and shows
+`notice` in place of the Stop waiting sentence. `attachRunnerLifetime`
 is the mount effect: it sets the mounted flag on every setup (StrictMode)
 and makes the tickets stale on unmount, and a closed document records
 nothing. Graph Explorer is the first caller; SQL Explorer keeps its own
@@ -204,7 +210,9 @@ marker.
 Codes: `TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_STOPPED`,
 `TASK_ENGINE_UNAVAILABLE` and `TASK_ENGINE_START_FAILED` are `unavailable`;
 `TASK_VERSION_MISMATCH` is `upgrade`; every other `TaskError` and
-`CommandException` code is `raised`. `TRANSACTION_NOT_COMMITTED` is
+`CommandException` code is `raised`. The engine's refusal of a tool the
+node does not have (`No handler found for tool "…"`, `data_conn.py`) has no
+code, so its message makes it `upgrade`. `TRANSACTION_NOT_COMMITTED` is
 `raised` with its own sentence, "Nothing was saved: the transaction was not
 committed."
 Any other thrown value without a code (an SDK exception, a `TypeError`, a

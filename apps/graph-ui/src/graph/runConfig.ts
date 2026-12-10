@@ -27,11 +27,13 @@
 // What Graph decides for the shared runner: a run is one read_query call,
 // and read_query reports a refusal or a Cypher error as a value (`valid:
 // false`), so `execute` throws it as an `invalid` failure; only a transport
-// failure throws on its own. An invalid failure shows the node's sentence;
-// any other kind shows its sentence from shared/explorer errors.
+// failure throws on its own. A reply that passes the `valid` check but lacks
+// the documented lists (`rows`, `nodes`, `relationships`) is `malformed`, so
+// it is never shown as zero rows. An invalid failure shows the node's
+// sentence; any other kind shows its sentence from shared/explorer errors.
 // =============================================================================
 
-import { checkValidFlag, describeError } from 'shared/explorer';
+import { ExplorerToolError, checkValidFlag, describeError } from 'shared/explorer';
 import type { ExplorerErrorKind, IBatchHooks, IFailureNotice, IStatementRunBase } from 'shared/explorer';
 import type { GraphSession, ReadQueryResult } from '../connect/types';
 
@@ -46,6 +48,20 @@ export interface IGraphRun extends IStatementRunBase {
 /** A failed run, with its kind so the view knows a refusal from a transport failure. */
 export interface IGraphFailureNotice extends IFailureNotice {
 	kind: ExplorerErrorKind;
+}
+
+/**
+ * The list check of a read_query reply the `valid` check passed: `rows` (of
+ * objects), `nodes` and `relationships` are arrays.
+ *
+ * @param reply - The reply.
+ * @returns The failure to throw, or null when the reply has its lists.
+ */
+export function checkReplyLists(reply: unknown): ExplorerToolError | null {
+	const record = reply as Partial<Record<'rows' | 'nodes' | 'relationships', unknown>>;
+	const missing = (['rows', 'nodes', 'relationships'] as const).find((key) => !Array.isArray(record[key]));
+	const what = missing ? `no ${missing} list` : (record.rows as unknown[]).some((row) => typeof row !== 'object' || row === null || Array.isArray(row)) ? 'a row that is not an object' : null;
+	return what ? new ExplorerToolError({ kind: 'malformed', tool: 'read_query', message: `read_query answered with ${what}.` }) : null;
 }
 
 /**
@@ -66,11 +82,11 @@ export function graphRunHooks(session: Pick<GraphSession, 'readQuery'> | null): 
 		execute: async (run) => {
 			if (!session) throw new Error('Not connected to a server.');
 			const reply = await session.readQuery(run.cypher);
-			const failure = checkValidFlag(reply, 'read_query');
+			const failure = checkValidFlag(reply, 'read_query') ?? checkReplyLists(reply);
 			if (failure) throw failure;
 			return reply;
 		},
-		settle: (_run, reply) => ({ outcome: 'rows', rowCount: Array.isArray(reply.rows) ? reply.rows.length : 0, reply }),
+		settle: (_run, reply) => ({ outcome: 'rows', rowCount: reply.rows.length, reply }),
 		describeFailure: (message, error) => {
 			const { kind, sentence } = describeError(error);
 			return { kind, headline: kind === 'invalid' ? message : sentence, verbatim: message };

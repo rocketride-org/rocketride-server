@@ -37,7 +37,7 @@ export { ensureMonacoEnvironment } from './environment';
 export { loadMonaco } from './loader';
 export type { Monaco } from './loader';
 export { detectLanguage } from './languages';
-export { THEME_NAME, defineRrTheme, useThemeVersion } from './theme';
+export { THEME_NAME, defineRrTheme, isDarkMode, useThemeVersion } from './theme';
 export { MonacoEditor } from './MonacoEditor';
 export type { IMonacoEditorProps } from './MonacoEditor';
 export { setupAppTypescript, emitModel } from './typescriptSetup';

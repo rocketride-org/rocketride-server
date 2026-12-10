@@ -23,6 +23,7 @@ describe('describeError', () => {
 		['a non-Error', 'socket closed', 'raised', /refused the call/],
 		['TASK_NOT_REGISTERED', coded('TASK_NOT_REGISTERED'), 'unavailable', /not running/],
 		['TASK_VERSION_MISMATCH', coded('TASK_VERSION_MISMATCH'), 'upgrade', /upgrade/],
+		['a tool the node lacks', new CommandException({ message: 'No handler found for tool "read_query" on node "neo4j_1"' }), 'upgrade', /upgrade/],
 		['TRANSACTION_NOT_COMMITTED', coded('TRANSACTION_NOT_COMMITTED'), 'raised', /^Nothing was saved/],
 		['an invalid answer', new ExplorerToolError({ kind: 'invalid', tool: 'read_query', message: 'Write clauses are refused' }), 'invalid', /refused the query/],
 		['a stale answer', new ExplorerToolError({ kind: 'stale', tool: 'read_query', message: 'superseded' }), 'stale', /newer request/],
