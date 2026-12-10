@@ -20,30 +20,29 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""A restart keeps its control, and the environment rules of a spec call.
+"""A restart keeps its control, and what a spec call does with an ``env`` it sends.
 
 A restart puts the new spec on the SAME control: its id, its registry entry
 and its monitors stay. Everything a start checks is checked first, on a copy
 of the control's identity, so a refusal touches nothing. Then the two keys
 decide: both unchanged, nothing restarts; the global key changed, the same
 engine runs on under the new key (the old key's IGlobals are released, the
-requests already open finish on theirs), other environment values on an
-engine of request sources included; the engine key changed (or the engine
-cannot serve the new values: other databases, or a source that drives itself
-on the values its engine started with), the control's next request starts or
-joins the engine of the new key, and the engine it left keeps the control's
-hold only while requests through it are still open there. Nothing is started
-by the restart, a ttl-0 control included.
+requests already open finish on theirs), another written value on an engine
+of request sources included; the engine key changed (or the engine cannot
+serve the new spec: a source that drives itself on the configs its engine
+wrote), the control's next request starts or joins the engine of the new
+key, and the engine it left keeps the control's hold only while requests
+through it are still open there. Nothing is started by the restart, a ttl-0
+control included.
 
-A spec call whose live control runs with other ``${ROCKETRIDE_*}`` values is
-never served with the old ones in silence: a submit applies them in place,
-``useExisting`` attaches and lists ``env`` in ``ignored``, anything else is
-``TASK_ENV_CHANGED`` naming the variables.
+No call applies an ``env``: no pipeline holds a ``${...}`` placeholder for
+one to fill. A start or a submit that sends one lists it in ``ignored``; a
+restart names every env name sent in ``droppedEnv``.
 
 A run that belongs to a person is restarted with a changed pipeline by that
 person only: a teammate, an org admin or sys.admin restarts it with the
-pipeline it runs, and their ``env`` values are dropped. A run with no person
-is restarted with changes by anyone its permission check admits.
+pipeline it runs. A run with no person is restarted with changes by anyone
+its permission check admits.
 """
 
 from __future__ import annotations
@@ -66,6 +65,7 @@ from ai.modules.task.commands import cmd_submit
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_monitor import MonitorCommands
 from ai.modules.task.commands.cmd_task import TaskCommands
+from ai.modules.task.pipeline import ENV_PLACEHOLDER_REFUSED
 from ai.modules.task.task_control import DeploymentRef
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState, TaskError
@@ -93,7 +93,7 @@ data_path = submit_tests.data_path
 # HELPERS
 # =============================================================================
 
-#: The one environment value the toned pipeline reads
+#: An env name an older client still sends: no call applies it
 TONE = 'ROCKETRIDE_TONE'
 
 
@@ -104,9 +104,14 @@ def _rewired(lane: str = 'text') -> Dict[str, Any]:
     return pipeline
 
 
-def _toned() -> Dict[str, Any]:
-    """The pipeline whose prompt instructions are one ``${ROCKETRIDE_TONE}`` placeholder."""
-    return _pipeline(instructions=['${' + TONE + '}'])
+def _instruction(tone: str) -> str:
+    """The prompt's written instruction for ``tone``."""
+    return f'Answer in a {tone} tone.'
+
+
+def _toned(tone: str = 'dry') -> Dict[str, Any]:
+    """The pipeline whose prompt instructions are one written instruction for ``tone``."""
+    return _pipeline(instructions=[_instruction(tone)])
 
 
 async def _restart(ts, control, pipeline, *, user='user-a', **arguments) -> Dict[str, Any]:
@@ -140,7 +145,6 @@ def _snapshot(control) -> tuple:
         copy.deepcopy(control.pipeline),
         control.config_hash,
         control.global_key,
-        dict(control.env),
         dict(control.parameters),
         control.roots,
         control.task,
@@ -599,27 +603,27 @@ async def test_the_cleanup_pass_lets_go_of_a_drained_engine_an_operator_stopped(
     assert ts._task_control[control.key] is control and control.task is new and new.holds == {control.key}
 
 
-def _tool_toned() -> Dict[str, Any]:
-    """The Pipeline Tool -> prompt pipeline whose prompt instructions are one ``${ROCKETRIDE_TONE}`` placeholder."""
-    return sharing._tool_pipeline(instructions=['${' + TONE + '}'])
+def _tool_toned(tone: str = 'dry') -> Dict[str, Any]:
+    """The Pipeline Tool -> prompt pipeline whose prompt instructions are one written instruction for ``tone``."""
+    return sharing._tool_pipeline(instructions=[_instruction(tone)])
 
 
 async def _start_toned(ts, *, source: str = 'webhook_1', tone: str = 'dry', base: Optional[Dict[str, Any]] = None):
     """
-    Start the toned pipeline on @spec as user-a with ``tone`` as the call's own value.
+    Start the toned pipeline on @spec as user-a.
 
     Args:
         ts: The server.
         source: The entry source: ``webhook_1`` is a request source (a door),
             ``prompt_1`` one that drives itself in the small catalog.
-        tone: The ``ROCKETRIDE_TONE`` override.
-        base: The toned pipeline to start; ``_toned()`` when None.
+        tone: The tone the prompt's instruction is written in.
+        base: The pipeline to start; ``_toned(tone)`` when None.
 
     Returns:
         The started control.
     """
     # The spec names its source, so a restart of it keeps the same one
-    pipeline = dict(base if base is not None else _toned(), source=source)
+    pipeline = dict(base if base is not None else _toned(tone), source=source)
     started = await ts.start_task(
         {'command': 'execute', 'arguments': {'pipeline': pipeline}},
         MagicMock(),
@@ -628,40 +632,39 @@ async def _start_toned(ts, *, source: str = 'webhook_1', tone: str = 'dry', base
         team_id='team-1',
         org_id='org-1',
         developer_id='acme',
-        caller_env={TONE: tone},
     )
     return ts._task_control[started['token']]
 
 
 @pytest.mark.asyncio
-async def test_a_restart_with_other_values_on_a_request_source_keeps_the_engine_and_its_hold(
+async def test_a_restart_with_another_written_value_on_a_request_source_keeps_the_engine_and_its_hold(
     catalog, engines, deployments, released
 ):
-    """A door's engine runs no work of its own: other values change the global key only, never the engine."""
+    """A door's engine runs no work of its own: another written value changes the global key only, never the engine."""
     ts = _server()
     control = await _start_toned(ts)
     engine, old_key = control.task, control.global_key
     assert not engine.shared and not engine.self_driven
 
-    result = await _restart(ts, control, _toned(), env={TONE: 'warm'})
+    result = await _restart(ts, control, _toned('warm'))
     await global_key_tests._drain(ts)
 
     # The same engine object keeps running under the same hold; nothing stopped or moved
     assert result['engineKey'] == engine.engine_key and control.task is engine and engine.is_live
     assert engine.holds == {control.key} and not control.moved and control.draining == [] and engines == []
     # Only the global key changed, and the old one's IGlobals are released there
-    assert control.env == {TONE: 'warm'} and control.global_key != old_key
+    assert control.global_key != old_key
     assert released == [(engine, control.key)]
 
 
 @pytest.mark.asyncio
-async def test_a_submit_with_other_values_on_a_request_source_keeps_the_running_engine(
+async def test_a_submit_that_sends_an_env_on_a_request_source_runs_on_the_same_control(
     catalog, engines, deployments, data_path, released
 ):
-    """The same engine object, the same hold: the second request opens there under the new global key."""
+    """The env is listed, never applied: the second request opens on the same control under the same global key."""
     ts = _server()
     conn = submit_tests._conn(ts, _caller())
-    first = await submit_tests._submit(conn, pipeline=_toned(), data=b'a', env={TONE: 'dry'})
+    first = await submit_tests._submit(conn, pipeline=_toned(), data=b'a')
     control = ts._task_control[first['token']]
     engine, old_key = control.task, control.global_key
 
@@ -671,82 +674,39 @@ async def test_a_submit_with_other_values_on_a_request_source_keeps_the_running_
     # Nothing restarted: the same control on the same engine object, holding it as before
     assert second['token'] == first['token'] and control.task is engine and engine.is_live
     assert engine.holds == {control.key} and not control.moved and control.draining == [] and engines == []
+    assert 'env' not in first['ignored'] and 'env' in second['ignored']
 
-    # Both opens went to that engine, each under its own global key; the old key is released
+    # Both opens went to that engine under the one global key, which nothing released
     opens = [(sent_to, arguments) for sent_to, sub, arguments in data_path if sub == 'open']
     assert [sent_to for sent_to, _ in opens] == [engine, engine]
-    assert [arguments['_caller']['globalKey'] for _, arguments in opens] == [old_key, control.global_key]
-    assert control.global_key != old_key and released == [(engine, control.key)]
+    assert [arguments['_caller']['globalKey'] for _, arguments in opens] == [old_key, old_key]
+    assert all('env' not in arguments['_caller'] for _, arguments in opens)
+    assert control.global_key == old_key and released == []
 
 
 @pytest.mark.asyncio
-async def test_a_restart_with_other_values_on_a_pipeline_tool_source_swaps_them_in_place(
+async def test_a_restart_with_another_written_value_on_a_pipeline_tool_source_swaps_it_in_place(
     catalog, engines, deployments, released
 ):
-    """The Pipeline Tool declares ``request``: other values change its global key on the same engine, nothing moves."""
+    """The Pipeline Tool declares ``request``: another written value changes its global key on the same engine."""
     # A @spec control whose entry source is the Pipeline Tool, on an engine that is not self-driven
     ts = _server()
     control = await _start_toned(ts, source='run', base=_tool_toned())
     engine, old_key = control.task, control.global_key
     assert not engine.self_driven
 
-    result = await _restart(ts, control, dict(_tool_toned(), source='run'), env={TONE: 'warm'})
+    result = await _restart(ts, control, dict(_tool_toned('warm'), source='run'))
     await global_key_tests._drain(ts)
 
     # The same engine object keeps running under the same hold; only the key the IGlobals share by changed
     assert result['engineKey'] == engine.engine_key and control.task is engine and engine.is_live
     assert engine.holds == {control.key} and not control.moved and engines == []
-    assert control.env == {TONE: 'warm'} and control.global_key != old_key
+    assert control.global_key != old_key
     assert released == [(engine, control.key)]
 
 
-@pytest.mark.asyncio
-async def test_a_self_driven_source_whose_values_changed_moves_to_a_new_engine(catalog, engines, deployments):
-    """A listener's engine runs work no caller sent, on the values it started with: new values are an engine change."""
-    ts = _server()
-    control = await _start_toned(ts, source='prompt_1')
-    old = control.task
-    assert old.self_driven and not old.shared
-
-    result = await _restart(ts, control, dict(_toned(), source='prompt_1'), env={TONE: 'warm'})
-
-    # The same key, but the engine it started on is let go: nothing was open there
-    assert result['engineKey'] == old.engine_key and control.moved and control.env == {TONE: 'warm'}
-    assert engines == [(old, 'restart')]
-
-    # The next request starts an engine of the same key for the new values
-    new = await ts.ensure_engine(control)
-    assert new is not old and new.engine_key == old.engine_key and new.holds == {control.key}
-    assert new.self_driven
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('started_on, moves', [('dry', False), ('stale', True)])
-async def test_a_self_driven_restart_is_held_to_the_values_its_engine_started_with(
-    catalog, engines, deployments, started_on, moves
-):
-    """A stored value changed before the engine's start sets its values apart from the control's: the engine's decide.
-
-    A restart asking for the values the control already has keeps an engine that runs on them, and moves the
-    control off one that started on others, as a join would refuse it.
-    """
-    # A listener's control with dry, on an engine that loaded ``started_on`` at its start
-    ts = _server()
-    control = await _start_toned(ts, source='prompt_1')
-    old = control.task
-    old.started_env = {TONE: started_on}
-    assert control.env == {TONE: 'dry'}
-
-    # A restart asking for the control's own value
-    await _restart(ts, control, dict(_toned(), source='prompt_1'), env={TONE: 'dry'})
-
-    # Kept where the engine runs on it; moved, the engine let go, where it runs on another
-    assert control.moved is moves and control.env == {TONE: 'dry'}
-    assert engines == ([(old, 'restart')] if moves else [])
-
-
 def _tokened(token: str) -> Dict[str, Any]:
-    """A listener's pipeline (entry ``prompt_1``) whose config holds a literal token: no value of the environment."""
+    """A listener's pipeline (entry ``prompt_1``) whose config holds a literal token."""
     return dict(_pipeline(instructions=[token]), source='prompt_1')
 
 
@@ -754,9 +714,52 @@ async def _listening(ts, token: str):
     """A listener's control on its engine, the engine's task file written as its start writes it."""
     control = await _start_toned(ts, source='prompt_1', base=_tokened(token))
     engine = control.task
-    engine._build_task(engine._pipeline, engine.started_env)
+    engine._build_task(engine._pipeline)
     assert engine.self_driven and engine.started_config is not None
     return control, engine
+
+
+@pytest.mark.asyncio
+async def test_a_self_driven_source_whose_written_value_changed_moves_to_a_new_engine(catalog, engines, deployments):
+    """A listener's engine runs work no caller sent, on the configs it wrote: another written value is an engine change."""
+    ts = _server()
+    control, old = await _listening(ts, _instruction('dry'))
+    assert not old.shared
+
+    result = await _restart(ts, control, _tokened(_instruction('warm')))
+
+    # The same key, but the engine it started on is let go: nothing was open there
+    assert result['engineKey'] == old.engine_key and control.moved
+    assert engines == [(old, 'restart')]
+
+    # The next request starts an engine of the same key for the new value
+    new = await ts.ensure_engine(control)
+    assert new is not old and new.engine_key == old.engine_key and new.holds == {control.key}
+    assert new.self_driven
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stale, moves', [(False, False), (True, True)])
+async def test_a_self_driven_restart_is_held_to_the_configs_its_engine_wrote(
+    catalog, engines, deployments, stale, moves
+):
+    """The engine's written configs decide, not the control's: a restart of the same spec moves off a stale engine.
+
+    A restart asking for the configs the control already has keeps an engine that wrote them, and moves the
+    control off one that wrote others, as a join would refuse it.
+    """
+    # A listener's control on an engine whose file holds its configs, or (stale) other ones
+    ts = _server()
+    control, old = await _listening(ts, _instruction('dry'))
+    if stale:
+        old.started_config = 'f' * 64
+
+    # A restart of the control's own spec, with an env sent beside it, which changes nothing
+    result = await _restart(ts, control, _tokened(_instruction('dry')), env={TONE: 'warm'})
+
+    # Kept where the engine runs on its configs; moved, the engine let go, where it runs on others
+    assert control.moved is moves and result['droppedEnv'] == [TONE]
+    assert engines == ([(old, 'restart')] if moves else [])
 
 
 @pytest.mark.asyncio
@@ -766,9 +769,9 @@ async def test_a_self_driven_restart_that_changes_only_a_literal_config_value_mo
 ):
     """R284: a listener's engine runs on the configs its task file was written with, so a literal change moves it.
 
-    The engine key is the shape and the control, and no value of the
-    environment changed: only the digest of the configs as written tells
-    the engine cannot serve the new spec. The same config keeps the engine.
+    The engine key is the shape and the control, which did not change: only
+    the digest of the configs as written tells the engine cannot serve the
+    new spec. The same config keeps the engine.
     """
     ts = _server()
     control, old = await _listening(ts, 'token-one')
@@ -785,7 +788,7 @@ async def test_a_self_driven_restart_that_changes_only_a_literal_config_value_mo
     # The next request starts an engine of the same key, whose file carries the new token
     new = await ts.ensure_engine(control)
     assert new is not old and new.engine_key == old.engine_key and new.holds == {control.key}
-    written = new._build_task(new._pipeline, new.started_env)['config']['pipeline']['components']
+    written = new._build_task(new._pipeline)['config']['pipeline']['components']
     assert {c['id']: c['config'] for c in written}['prompt_1'] == {'instructions': ['token-two']}
     assert new.started_config != old.started_config
 
@@ -859,7 +862,7 @@ def _unmarked() -> Dict[str, Any]:
     ],
 )
 async def test_a_restart_that_fails_a_check_leaves_the_control_as_it_was(catalog, engines, broken, refused, says):
-    """Each check refuses in its own words; the spec, the keys, the env, the engine, the hold: all as before."""
+    """Each check refuses in its own words; the spec, the keys, the engine, the hold: all as before."""
     ts = _server()
     control = await _start(ts, _pipeline())
     before = _snapshot(control)
@@ -873,18 +876,22 @@ async def test_a_restart_that_fails_a_check_leaves_the_control_as_it_was(catalog
 
 
 @pytest.mark.asyncio
-async def test_a_restart_whose_value_does_not_fit_its_typed_leaf_touches_nothing(catalog, engines, deployments):
-    """The typed-value check runs before anything moves: a string on an integer leaf is refused, naming the leaf."""
+async def test_a_restart_whose_pipeline_holds_a_placeholder_is_refused_and_touches_nothing(
+    catalog, engines, deployments
+):
+    """The placeholder refusal runs before anything moves, an env sent beside it or not: its sentence names the field."""
     ts = _server()
-    typed = _pipeline()
-    typed['components'][1]['config'] = {'maxTokens': '${ROCKETRIDE_LIMIT}'}
+    placeholder = _pipeline()
+    placeholder['components'][1]['config'] = {'maxTokens': '${ROCKETRIDE_LIMIT}'}
     control = await _start(ts, _pipeline())
     before = _snapshot(control)
 
     with pytest.raises(TaskError) as err:
-        await _restart(ts, control, typed, env={'ROCKETRIDE_LIMIT': 'lots'})
+        await _restart(ts, control, placeholder, env={'ROCKETRIDE_LIMIT': '5'})
 
-    assert (err.value.code, err.value.field) == (TaskError.INVALID_ARGUMENT, 'maxTokens')
+    sentence = ENV_PLACEHOLDER_REFUSED.format(where='prompt_1: config.maxTokens', name='ROCKETRIDE_LIMIT')
+    assert (err.value.code, err.value.field) == (TaskError.INVALID_ARGUMENT, 'pipeline')
+    assert str(err.value) == f'placeholders: {sentence}'
     assert _snapshot(control) == before and engines == []
 
 
@@ -1034,20 +1041,20 @@ async def test_a_moved_controls_status_says_it_awaits_its_next_request(catalog, 
 
 
 @pytest.mark.asyncio
-async def test_task_env_changed_carries_the_variable_names_on_the_wire(catalog, engines, deployments):
-    """The DAP error packet names the variables in a list beside its code, never their values."""
-    # A live control of the toned spec, running with one value
+async def test_a_use_that_sends_another_env_is_answered_on_the_wire_and_lists_it(catalog, engines, deployments):
+    """No refusal for an env: through the dispatch the live control answers, ``ignored`` naming it, never a value."""
+    # A live control of the toned spec, started with one env sent
     ts = _server()
     conn = submit_tests._conn(ts, _caller())
-    await _execute(conn, _toned(), env={TONE: 'dry'})
+    first = await _execute(conn, _toned(), env={TONE: 'dry'})
 
-    # Through the dispatch, as a client's request goes: the handler's exception becomes the packet
+    # Through the dispatch, as a client's request goes
     request = conn.build_request('execute', arguments={'pipeline': copy.deepcopy(_toned()), 'env': {TONE: 'warm'}})
     handled, packet = await conn._call_method(request, 'on_execute', None)
 
-    assert handled and packet['success'] is False
-    assert (packet['code'], packet['names']) == (TaskError.ENV_CHANGED, [TONE])
-    assert 'warm' not in str(packet) and 'dry' not in str(packet)
+    assert handled and packet['body']['token'] == first['token']
+    assert first['ignored'] == packet['body']['ignored'] == ['env']
+    assert 'warm' not in str(packet)
 
 
 @pytest.mark.asyncio
@@ -1219,91 +1226,21 @@ async def test_a_control_told_its_engine_stopped_lets_go_of_the_engine_it_draine
 
 
 # =============================================================================
-# THE ENVIRONMENT RULES OF A SPEC CALL
+# AN ENV SENT WITH A SPEC CALL
 # =============================================================================
 
 
 @pytest.mark.asyncio
-async def test_a_submit_with_other_values_puts_them_on_the_live_control_in_place(
-    catalog, engines, deployments, data_path
-):
-    """The same control id answers, and the request runs with the new values."""
+async def test_a_use_with_an_env_and_use_existing_attaches_and_lists_env(catalog, engines, deployments):
+    """The live control runs as written; the reply names the env, which was not applied."""
     ts = _server()
     conn = submit_tests._conn(ts, _caller())
-
-    first = await submit_tests._submit(conn, pipeline=_toned(), data=b'a', env={TONE: 'dry'})
-    second = await submit_tests._submit(conn, pipeline=_toned(), data=b'b', env={TONE: 'warm'})
-
-    control = ts._task_control[first['token']]
-    assert second['token'] == first['token'] and list(ts._task_control) == [control.key]
-    assert control.env == {TONE: 'warm'} and second['ignored'] == []
-    opens = [arguments for _engine, sub, arguments in data_path if sub == 'open']
-    prompt = control.index_map.to_index('prompt_1')
-    assert [o['_caller']['config'][prompt]['instructions'] for o in opens] == [['dry'], ['warm']]
-    assert [o['_caller']['env'] for o in opens] == [{TONE: 'dry'}, {TONE: 'warm'}]
-
-
-@pytest.mark.asyncio
-async def test_a_submit_whose_values_move_a_self_driven_control_tells_the_end_before_the_new_engine_starts(
-    catalog, engines, deployments, monkeypatch
-):
-    """A submit's values move a listener's control as a restart would, and are told as a restart tells them.
-
-    The task channel hears the moved run end before the submit's own request starts the engine of the new values.
-    """
-    # A listener's control running with dry, a task-channel listener, and what happened recorded in order
-    ts = _server()
-    control = await _start_toned(ts, source='prompt_1')
-    old = control.task
-    listener = _task_listener(ts)
-    order = []
-    announce = ts._announce_moved
-    started = TaskEngine.start_task
-
-    async def recorded_announcement(moved):
-        """The move's announcement, recorded once told."""
-        await announce(moved)
-        order.append('end told')
-
-    async def recorded_start(self):
-        """The engine start, recorded in the order of what happened."""
-        order.append('engine started')
-        await started(self)
-
-    ts._announce_moved = recorded_announcement
-    monkeypatch.setattr(TaskEngine, 'start_task', recorded_start)
-
-    # The same spec submitted with warm: put on the live control in place, which moves it
-    result = await ts.start_task(
-        {'command': 'execute', 'arguments': {'pipeline': dict(_toned(), source='prompt_1')}},
-        MagicMock(),
-        client_id='user-a',
-        user_id='user-a',
-        team_id='team-1',
-        org_id='org-1',
-        developer_id='acme',
-        caller_env={TONE: 'warm'},
-        apply_env=True,
-    )
-
-    # The same control, on a new engine of its values; its move was told first, and the barrier is down
-    assert result['token'] == control.control_id and control.env == {TONE: 'warm'}
-    assert control.task is not old and not control.moved and control.restarting is None
-    assert order == ['end told', 'engine started']
-    assert [(action, key) for action, key, _ in _task_events(listener)] == [('end', control.key)]
-
-
-@pytest.mark.asyncio
-async def test_a_use_with_other_values_and_use_existing_attaches_and_lists_env(catalog, engines, deployments):
-    """The live control keeps its values; the reply names what was not applied."""
-    ts = _server()
-    conn = submit_tests._conn(ts, _caller())
-    first = await _execute(conn, _toned(), env={TONE: 'dry'})
+    first = await _execute(conn, _toned())
 
     again = await _execute(conn, _toned(), env={TONE: 'warm'}, useExisting=True)
 
     control = ts._task_control[first['token']]
-    assert again['token'] == first['token'] and again['ignored'] == ['env'] and control.env == {TONE: 'dry'}
+    assert again['token'] == first['token'] and again['ignored'] == ['env'] and not hasattr(control, 'env')
     assert first['ignored'] == []
 
 
@@ -1320,50 +1257,8 @@ async def test_use_existing_on_another_spec_lists_pipeline(catalog, engines, dep
 
 
 @pytest.mark.asyncio
-async def test_a_use_with_other_values_is_refused_naming_the_variables_never_the_values(catalog, engines, deployments):
-    """TASK_ENV_CHANGED names which variables differ and both ways out; nothing changes."""
-    ts = _server()
-    conn = submit_tests._conn(ts, _caller())
-    first = await _execute(conn, _toned(), env={TONE: 'dry'})
-    control = ts._task_control[first['token']]
-
-    with pytest.raises(TaskError) as err:
-        await _execute(conn, _toned(), env={TONE: 'warm'})
-
-    message = str(err.value)
-    assert err.value.code == TaskError.ENV_CHANGED and err.value.names == [TONE] and TONE in message
-    assert 'dry' not in message and 'warm' not in message
-    assert 'restart' in message and 'useExisting' in message
-    assert list(ts._task_control) == [control.key] and control.env == {TONE: 'dry'}
-
-    # The same values reuse it as before
-    same = await _execute(conn, _toned(), env={TONE: 'dry'})
-    assert same['token'] == first['token'] and same['ignored'] == []
-
-
-@pytest.mark.asyncio
-async def test_a_changed_stored_setting_counts_as_other_values(catalog, engines, deployments, monkeypatch):
-    """No override at all: the team's saved value changed, so the newly resolved values differ."""
-    values = {'tone': 'dry'}
-
-    async def merged(user_id, org_id, team_id):
-        """The saved settings as they are now."""
-        return {TONE: values['tone']}
-
-    monkeypatch.setattr(deployments, 'get_merged_env', merged)
-    ts = _server()
-    conn = submit_tests._conn(ts, _caller())
-    await _execute(conn, _toned())
-
-    values['tone'] = 'warm'
-    with pytest.raises(TaskError) as err:
-        await _execute(conn, _toned())
-    assert err.value.code == TaskError.ENV_CHANGED and err.value.names == [TONE]
-
-
-@pytest.mark.asyncio
 async def test_a_name_call_ignores_an_env_and_says_so(catalog, engines, deployments, data_path):
-    """A published rung never takes a caller's values: they are listed in ``ignored``, the control's stay."""
+    """A published rung never takes a caller's env: it is listed in ``ignored``, and no frame carries it."""
     ts = _server()
     deployments.deploy('=team/team-1', pipeline=_toned())
     conn = submit_tests._conn(ts, _caller())
@@ -1371,11 +1266,12 @@ async def test_a_name_call_ignores_an_env_and_says_so(catalog, engines, deployme
     body = await submit_tests._submit(conn, name=ADDRESS, data=b'x', env={TONE: 'warm'})
 
     control = ts._task_control[body['token']]
-    assert body['ignored'] == ['env'] and control.env.get(TONE) != 'warm'
+    assert body['ignored'] == ['env'] and not hasattr(control, 'env')
+    assert all('env' not in arguments['_caller'] for _engine, _sub, arguments in data_path)
 
 
 # =============================================================================
-# TWO CALLS IN THE START GATE: THE VALUES DECIDE THERE TOO
+# TWO CALLS IN THE START GATE: AN ENV DECIDES NOTHING THERE EITHER
 # =============================================================================
 
 
@@ -1389,8 +1285,8 @@ async def _racing_toned(ts, monkeypatch, tones, **arguments):
     Args:
         ts: The server.
         monkeypatch: pytest's monkeypatch, for the held engine start.
-        tones: One ``ROCKETRIDE_TONE`` value per call.
-        **arguments: Further ``start_task`` keyword arguments for every call (``apply_env``).
+        tones: One ``ROCKETRIDE_TONE`` value per call, sent as the call's ``env``.
+        **arguments: Further ``start_task`` keyword arguments for every call.
 
     Returns:
         Each call's result or exception, in the order of ``tones``, after the holder's.
@@ -1427,20 +1323,19 @@ async def _racing_toned(ts, monkeypatch, tones, **arguments):
 
     # Step 2: the holder, then the calls, every one of them queued at the gate before it opens
     def start(pipeline, tone):
-        """One spec call of the toned pipeline with its own value."""
+        """One spec call of the toned pipeline, sending its own env."""
         return ts.start_task(
-            {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+            {'command': 'execute', 'arguments': {'pipeline': pipeline, 'env': {TONE: tone}}},
             MagicMock(),
             client_id='user-a',
             user_id='user-a',
             team_id='team-1',
             org_id='org-1',
             developer_id='acme',
-            caller_env={TONE: tone},
             **arguments,
         )
 
-    holder = asyncio.ensure_future(start(sharing._copy(instructions=['${' + TONE + '}']), tones[0]))
+    holder = asyncio.ensure_future(start(sharing._copy(instructions=[_instruction('dry')]), tones[0]))
     calls = [asyncio.ensure_future(start(_toned(), tone)) for tone in tones]
     tasks = [holder, *calls]
 
@@ -1471,32 +1366,22 @@ async def _racing_toned(ts, monkeypatch, tones, **arguments):
 
 
 @pytest.mark.asyncio
-async def test_two_uses_of_other_values_in_the_gate_are_one_control_and_one_refusal(catalog, deployments, monkeypatch):
-    """The second use finds the first registered in the gate: it is refused naming the variable, as it would be in sequence."""
+async def test_two_uses_with_other_envs_in_the_gate_are_one_control(catalog, deployments, monkeypatch, released):
+    """The second use finds the first registered in the gate and is answered by it, as it would be in sequence.
+
+    Neither env is applied, so neither refuses anything: both replies name it in ``ignored``, and the one
+    control's global key is the one its written config gives.
+    """
     ts = _server()
 
     _, first, second = await _racing_toned(ts, monkeypatch, ['dry', 'warm'])
-
-    # One control of the spec runs, with the first call's value; the second call is refused, naming the variable
-    assert isinstance(second, TaskError) and second.code == TaskError.ENV_CHANGED and second.names == [TONE]
-    controls = [c for c in ts._task_control.values() if c.project_id == 'docBrain']
-    assert len(controls) == 1 and controls[0].control_id == first['token'] and controls[0].env == {TONE: 'dry'}
-
-
-@pytest.mark.asyncio
-async def test_two_submits_of_other_values_in_the_gate_put_the_second_values_on_the_one_control(
-    catalog, deployments, monkeypatch, released
-):
-    """The second submit finds the first registered in the gate: its values go on that control in place."""
-    ts = _server()
-
-    _, first, second = await _racing_toned(ts, monkeypatch, ['dry', 'warm'], apply_env=True)
     await global_key_tests._drain(ts)
 
-    # One control, the same id answered to both, running with the second call's value
+    # One control of the spec, the same id answered to both, nothing released
     controls = [c for c in ts._task_control.values() if c.project_id == 'docBrain']
     assert len(controls) == 1 and first['token'] == second['token'] == controls[0].control_id
-    assert controls[0].env == {TONE: 'warm'}
+    assert (first['converged'], second['converged']) == ('started', 'none')
+    assert first['ignored'] == second['ignored'] == ['env'] and released == []
 
 
 # =============================================================================
@@ -1825,41 +1710,6 @@ async def test_a_release_racing_a_terminate_to_remove_the_control_is_no_failure(
 
 
 @pytest.mark.asyncio
-async def test_a_submit_waiting_to_apply_its_values_when_a_terminate_begins_is_refused(
-    catalog, engines, deployments, monkeypatch
-):
-    """A submit's values would move the control as a restart does: refused while the terminate ends it."""
-    # A control running the toned spec with dry, its barrier held as a request telling its begin would hold it
-    ts = _server()
-    control = await _start_toned(ts)
-    engine = control.task
-    held = _held_stop(monkeypatch)
-    gate, (waiting, _) = _barrier_held(control)
-
-    # A submit of the running spec with warm waits on the barrier; a terminate begins meanwhile
-    submit = asyncio.ensure_future(_submit_toned(ts, 'warm'))
-    stop = None
-    finished = None
-    try:
-        await asyncio.wait_for(waiting.wait(), 5)
-        stop = asyncio.ensure_future(ts.stop_task(control.key))
-        await asyncio.wait_for(held.entered.wait(), 5)
-    finally:
-        # The barrier lifts as its holder lifts it, the submit is joined, then the stop is released and joined
-        gate.set()
-        control.restarting = None
-        (refused,) = await asyncio.wait_for(asyncio.gather(submit, return_exceptions=True), 5)
-        held.gate.set()
-        if stop is not None:
-            finished = await asyncio.wait_for(stop, 5)
-
-    # Refused with none of the submitted values on the control; the stop ended the engine it stopped
-    assert isinstance(refused, TaskError) and refused.code == TaskError.STOPPED
-    assert control.env == {TONE: 'dry'} and not control.moved
-    assert finished is True and held.waited == [engine] and control.key not in ts._task_control
-
-
-@pytest.mark.asyncio
 async def test_the_moved_runs_end_reaches_listeners_before_the_new_engine_starts(catalog, engines, monkeypatch):
     """A request racing the restart waits for the announcement: the end is told before the new engine's begin."""
     # A running control with a task-channel listener; what happened is recorded in order
@@ -2004,7 +1854,7 @@ async def test_a_request_whose_spec_a_restart_replaced_in_the_gate_builds_nothin
     """A restart under the same key while the request waited in the start gate: its captured pair is refused, not built.
 
     The key alone cannot tell: the restart put a new spec and a new pending shape on the control under the same
-    engine key, and the request would build the new spec with the old shape's default values.
+    engine key, and the request would build the new spec with the old shape.
     """
     # A moved control, and the start gate of its new key held as another starter of that key would hold it
     ts = _server()
@@ -2110,25 +1960,27 @@ async def test_a_restarted_self_driven_control_never_shares_an_engine_with_anoth
 ):
     """One owner's two self-driven controls of one shape run two engines (R199); a restart moves only its own.
 
-    A self-driven source's engine serves exactly one control, so a listener restarted on other values
-    never finds another holder's engine running its old values: the keeper's engine runs on untouched,
-    and the restarted control's next request runs on the new values.
+    A self-driven source's engine serves exactly one control, so a listener restarted on another written
+    value never finds another holder's engine running its old one: the keeper's engine runs on untouched,
+    and the restarted control's next request runs on the new value.
     """
-    # Two controls of one owner, one self-driven shape, both started with dry: two engines
+    # Two controls of one owner, one self-driven shape, both written with dry: two engines
     ts = _server()
-    control = await _start_toned(ts, source='prompt_1')
-    keeper = await _start_toned(ts, source='prompt_1', base=sharing._copy(instructions=['${' + TONE + '}']))
-    old, kept = control.task, keeper.task
+    control, old = await _listening(ts, _instruction('dry'))
+    keeper = await _start_toned(ts, source='prompt_1', base=sharing._copy(instructions=[_instruction('dry')]))
+    kept = keeper.task
     assert old is not kept and old.self_driven and kept.self_driven
     assert old.holds == {control.key} and kept.holds == {keeper.key}
 
     # Restarted with warm: only the control moves; the keeper's engine runs on as it was
-    await _restart(ts, control, dict(_toned(), source='prompt_1'), env={TONE: 'warm'})
+    await _restart(ts, control, _tokened(_instruction('warm')))
     assert control.moved and kept.is_live and kept.holds == {keeper.key} and keeper.task is kept
 
-    # The control's next request runs on the new values, on an engine of its own
+    # The control's next request runs on the new value, on an engine of its own
     new = await ts.ensure_engine(control)
-    assert new is not kept and new.started_env == {TONE: 'warm'} and new.holds == {control.key}
+    assert new is not kept and new.holds == {control.key}
+    written = new._build_task(new._pipeline)['config']['pipeline']['components']
+    assert {c['id']: c['config'] for c in written}['prompt_1'] == {'instructions': [_instruction('warm')]}
 
 
 @pytest.mark.asyncio
@@ -2353,173 +2205,6 @@ async def test_a_start_cancelled_while_its_engine_starts_leaves_nothing_register
 
 
 @pytest.mark.asyncio
-async def test_a_submit_whose_control_a_restart_moved_while_it_waited_is_refused(catalog, engines, deployments):
-    """The submit chose the control for running its spec; a restart queued ahead of it put another spec on it first.
-
-    The submit is refused as a request is whose control was restarted while its engine started, never putting its
-    spec back over the restart's: the control keeps the restart's spec, and no second control is made.
-    """
-    # A control running the toned spec with dry, its barrier held as a request telling its begin would hold it
-    ts = _server()
-    control = await _start_toned(ts)
-    gate = asyncio.Event()
-    control.restarting = gate
-    first, second = asyncio.Event(), asyncio.Event()
-    waiters = []
-    wait = gate.wait
-
-    async def counted_wait():
-        """The barrier's wait, saying when the first and the second caller wait on it."""
-        # Each waiter is counted as it arrives, and says which one it is
-        waiters.append(True)
-        (first if len(waiters) == 1 else second).set()
-        return await wait()
-
-    gate.wait = counted_wait
-
-    # A restart onto another spec waits first; then a submit of the running spec with warm
-    calls = []
-    try:
-        calls.append(asyncio.ensure_future(_restart(ts, control, _rewired())))
-        await asyncio.wait_for(first.wait(), 5)
-        calls.append(
-            asyncio.ensure_future(
-                ts.start_task(
-                    {'command': 'execute', 'arguments': {'pipeline': _toned()}},
-                    MagicMock(),
-                    client_id='user-a',
-                    user_id='user-a',
-                    team_id='team-1',
-                    org_id='org-1',
-                    developer_id='acme',
-                    caller_env={TONE: 'warm'},
-                    apply_env=True,
-                )
-            )
-        )
-        await asyncio.wait_for(second.wait(), 5)
-    finally:
-        # The barrier lifts as its holder lifts it, and every call made is joined whatever was checked above
-        gate.set()
-        control.restarting = None
-        results = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 5)
-
-    # The restart went first and applied; the submit was refused, and the control keeps the restart's spec
-    restarted, refused = results
-    assert not isinstance(restarted, BaseException) and restarted['token'] == control.control_id
-    assert isinstance(refused, TaskError) and refused.code == TaskError.ENGINE_UNAVAILABLE
-    assert control.moved and control.spec_engine_key == restarted['engineKey'] and control.env.get(TONE) != 'warm'
-    assert list(ts._task_control) == [control.key]
-
-
-def _barrier_held(control) -> tuple:
-    """
-    Raise ``control``'s barrier as a request telling its begin would, saying when the first and second caller wait.
-
-    Args:
-        control: The control whose barrier the test holds.
-
-    Returns:
-        ``(gate, (first, second))``: the barrier, which the test lifts by setting it and clearing
-        ``control.restarting``, and the events set as the first and the second caller wait on it.
-    """
-    # Step 1: the barrier, up as its holder would raise it, and one event per waiter
-    gate = asyncio.Event()
-    control.restarting = gate
-    arrived = (asyncio.Event(), asyncio.Event())
-    waiters = []
-    wait = gate.wait
-
-    async def counted_wait():
-        """The barrier's wait, saying when the first and the second caller wait on it."""
-        # Each waiter is counted as it arrives, and says which one it is
-        waiters.append(True)
-        arrived[min(len(waiters), 2) - 1].set()
-        return await wait()
-
-    # Step 2: every wait on it goes through the count
-    gate.wait = counted_wait
-    return gate, arrived
-
-
-def _submit_toned(ts, tone: str):
-    """A submit of the toned pipeline as user-a with ``tone``, applying other values in place: the call, not awaited."""
-    # The same spec call _start_toned makes, as a submit (apply_env) with the caller's own value
-    return ts.start_task(
-        {'command': 'execute', 'arguments': {'pipeline': _toned()}},
-        MagicMock(),
-        client_id='user-a',
-        user_id='user-a',
-        team_id='team-1',
-        org_id='org-1',
-        developer_id='acme',
-        caller_env={TONE: tone},
-        apply_env=True,
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_submit_whose_parameters_map_a_restart_changed_while_it_waited_is_refused(
-    catalog, engines, deployments
-):
-    """A restart that keeps both keys still put another pipeline on the control: the submit never puts its own back.
-
-    The submitted spec still matches by its configuration, roots and engine; only the parameters map differs, and the
-    submit would have restored the one the restart replaced, with the parameter the restart exposed gone.
-    """
-    # A control running the toned spec with dry, its barrier held as a request telling its begin would hold it
-    ts = _server()
-    control = await _start_toned(ts)
-    gate, (first, second) = _barrier_held(control)
-    exposed = _pipeline(instructions=['${' + TONE + '}'], parameters={'tone': 'prompt_1.instructions'})
-
-    # A restart exposing a parameter, with the same values, waits first; then a submit of the running spec with warm
-    calls = []
-    try:
-        calls.append(asyncio.ensure_future(_restart(ts, control, exposed, env={TONE: 'dry'})))
-        await asyncio.wait_for(first.wait(), 5)
-        calls.append(asyncio.ensure_future(_submit_toned(ts, 'warm')))
-        await asyncio.wait_for(second.wait(), 5)
-    finally:
-        # The barrier lifts as its holder lifts it, and every call made is joined whatever was checked above
-        gate.set()
-        control.restarting = None
-        results = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 5)
-
-    # The restart applied in place; the submit was refused, and the control keeps the parameter and the values
-    restarted, refused = results
-    assert not isinstance(restarted, BaseException) and not control.moved
-    assert isinstance(refused, TaskError) and refused.code == TaskError.ENGINE_UNAVAILABLE
-    assert control.parameters == {'tone': 'prompt_1.instructions'} and control.env == {TONE: 'dry'}
-
-
-@pytest.mark.asyncio
-async def test_a_submit_whose_engine_an_operator_stopped_while_it_waited_is_refused(catalog, engines, deployments):
-    """The submit is refused once, as a restart is, never applied to a control the next lookup would drop."""
-    # A control running the toned spec with dry, its barrier held as a request telling its begin would hold it
-    ts = _server()
-    control = await _start_toned(ts)
-    engine = control.task
-    gate, (waiting, _) = _barrier_held(control)
-
-    # A submit of the running spec with warm waits on the barrier; an operator stops the engine meanwhile
-    submit = asyncio.ensure_future(_submit_toned(ts, 'warm'))
-    try:
-        await asyncio.wait_for(waiting.wait(), 5)
-        await ts.stop_engine(engine.engine_key)
-    finally:
-        # The barrier lifts as its holder lifts it, and the submit is joined whatever was checked above
-        gate.set()
-        control.restarting = None
-        (refused,) = await asyncio.wait_for(asyncio.gather(submit, return_exceptions=True), 5)
-
-    # Refused as the stop is told, the control dropped with none of the submitted values on it and nothing started
-    assert isinstance(refused, TaskError) and refused.code == TaskError.ENGINE_UNAVAILABLE
-    assert control.key not in ts._task_control and control.env == {TONE: 'dry'} and not control.moved
-    assert list(ts._engines) == []
-
-
-@pytest.mark.asyncio
 async def test_a_flow_event_from_the_drained_engine_names_components_as_its_request_opened_them(
     catalog, engines, engine_log
 ):
@@ -2717,112 +2402,18 @@ async def test_another_persons_accepted_restart_leaves_whose_run_it_is_unchanged
 
 
 @pytest.mark.asyncio
-async def test_another_person_restarting_unchanged_keeps_the_runs_environment_exactly(
-    catalog, engines, deployments, monkeypatch
-):
-    """sys.admin restarts user-a's @spec run unchanged with values of their own: the run's values stay as they were."""
-    chains = []
-
-    async def merged(user_id, org_id, team_id):
-        chains.append(user_id)
-        return {TONE: f'from {user_id}'}
-
-    monkeypatch.setattr(deployments, 'get_merged_env', merged)
+async def test_another_person_restarting_unchanged_with_an_env_keeps_the_run_exactly(catalog, engines, deployments):
+    """sys.admin restarts user-a's @spec run unchanged and sends an env: the run is as it was, the env dropped."""
     ts = _server()
     control = await _start_toned(ts)
-    before_env, before_key = dict(control.env), control.global_key
-    assert before_env == {TONE: 'dry'}
-    chains.clear()
+    before = _snapshot(control)
 
     result = await _restart_as(ts, control, _toned(), _person('user-z', sys_admin=True), env={TONE: 'loud'})
 
-    # Accepted, and the rebuilt run resolves the environment it had: not the
-    # restarter's request values, not a chain of the restarter's
+    # Accepted; the env is named, never applied, and the run's spec and keys are what they were
     assert result['token'] == control.control_id
-    assert control.env == before_env and control.global_key == before_key
-    assert 'user-z' not in chains and all(user == 'user-a' for user in chains)
-
-
-@pytest.mark.asyncio
-async def test_another_persons_restart_installs_the_runs_values_with_no_chain_read(
-    catalog, engines, deployments, monkeypatch
-):
-    """
-    The run's values go on as they are: a chain that fails now keeps them, and a name its start left unresolved stays so.
-
-    Resolved again through a chain, a failure would answer no values at all, and a value saved since would fill a name
-    the run ran without: either changes the run another person only restarted.
-    """
-    extra = 'ROCKETRIDE_EXTRA'
-    pipeline = _pipeline(instructions=['${' + TONE + '}', '${' + extra + '}'])
-
-    async def without_extra(user_id, org_id, team_id):
-        return {}
-
-    monkeypatch.setattr(deployments, 'get_merged_env', without_extra)
-    ts = _server()
-    control = await _start_toned(ts, base=pipeline)
-    before_env, before_key = dict(control.env), control.global_key
-    assert before_env == {TONE: 'dry'}
-
-    # A value saved since the start: another person's restart never picks it up
-    async def with_extra(user_id, org_id, team_id):
-        return {extra: 'saved since'}
-
-    monkeypatch.setattr(deployments, 'get_merged_env', with_extra)
-    await _restart_as(ts, control, pipeline, _person('user-z', sys_admin=True))
-    assert control.env == before_env and control.global_key == before_key
-
-    # The chain failing now: the run's values are still installed whole
-    async def broken(user_id, org_id, team_id):
-        raise ConnectionError('the account cannot answer')
-
-    monkeypatch.setattr(deployments, 'get_merged_env', broken)
-    await _restart_as(ts, control, pipeline, _person('user-z', sys_admin=True))
-    assert control.env == before_env and control.global_key == before_key
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'owner_type, self_driven, frozen',
-    [
-        # The run's own engine: a user-owned one, or a source that drives itself (one engine per control)
-        ('user', False, True),
-        ('user', True, True),
-        ('team', True, True),
-        ('org', True, True),
-        # An engine every caller of the publication shares: its default stays its owner's chain
-        ('team', False, False),
-        ('org', False, False),
-    ],
-)
-async def test_another_persons_restart_freezes_the_engine_default_only_where_the_engine_is_the_runs(
-    catalog, engines, deployments, monkeypatch, owner_type, self_driven, frozen
-):
-    """
-    With the run's values kept, the engine's default environment is that snapshot wherever the engine is the run's alone.
-
-    A chain read again would fill a name the run left unresolved with a value saved since, and a self-driven source
-    reads the engine's default, not the control's values.
-    """
-
-    async def saved_since(user_id, org_id, team_id):
-        return {'ROCKETRIDE_EXTRA': 'saved since'}
-
-    monkeypatch.setattr(deployments, 'get_merged_env', saved_since)
-    ts = _server()
-    control = await _team_run(ts, _pipeline())
-    monkeypatch.setattr(type(control), 'owner_type', property(lambda self: owner_type), raising=False)
-    kept = {TONE: 'dry'}
-
-    source = ts._engine_env_source(control, dict(kept), False, self_driven, kept)
-
-    # Not frozen: a team- or org-owned shared engine's default is its owner's chain alone (no person's values)
-    assert (await source()) == (kept if frozen else {'ROCKETRIDE_EXTRA': 'saved since'})
-    # No values kept (an own-person restart, a start): the owner's chain, read now
-    assert (await ts._engine_env_source(control, {}, False, self_driven, None)()) == {'ROCKETRIDE_EXTRA': 'saved since'}
-    # A shared engine has no default environment
-    assert ts._engine_env_source(control, {}, True, self_driven, kept) is None
+    assert result['droppedEnv'] == [TONE] and 'env' in result['ignored']
+    assert _snapshot(control) == before and not hasattr(control, 'env')
 
 
 @pytest.mark.asyncio
@@ -2864,8 +2455,8 @@ async def test_another_persons_restart_is_refused_when_the_runs_person_restarted
     entered, gate = asyncio.Event(), asyncio.Event()
 
     async def held(self, candidate, launch_args, **kwargs):
-        # Only another person's restart carries the run's values to keep: that one waits in its build
-        if kwargs.get('kept_env') is not None:
+        # Only another person's restart records no requirements: that one waits in its build
+        if kwargs.get('record') is False:
             entered.set()
             await gate.wait()
         return await build(self, candidate, launch_args, **kwargs)
@@ -3078,41 +2669,48 @@ def _dropped_lines(ts) -> list:
 
 @pytest.mark.asyncio
 async def test_a_restart_of_a_team_deployments_run_names_the_env_names_it_dropped(catalog, engines):
-    """A team deployment's run takes no caller values: its own person's restart drops every name sent, and says so."""
+    """A team deployment's run takes no env: its own person's restart drops every name sent, and says so."""
     ts = _server()
     control = await _team_run(ts, _pipeline())
-    before = dict(control.env)
 
     result = await _restart_as(ts, control, _pipeline(), _person('user-a'), env={TONE: 'loud', 'PLAIN_NAME': 'quiet'})
 
     assert result['droppedEnv'] == ['PLAIN_NAME', TONE] and 'ignored' not in result
-    assert control.env == before and TONE not in control.env
+    assert not hasattr(control, 'env')
     # The log names them, and quotes no value
     [line] = _dropped_lines(ts)
     assert TONE in line and 'PLAIN_NAME' in line and 'loud' not in line and 'quiet' not in line
 
 
 @pytest.mark.asyncio
-async def test_a_spec_restart_names_only_the_names_outside_the_namespace(catalog, engines):
-    """A spec run's own restart applies its ROCKETRIDE_* values; a name outside the namespace is dropped, named."""
+async def test_a_spec_restart_names_every_env_name_sent_inside_the_namespace_or_out(catalog, engines):
+    """A spec run's own restart applies no env: a ROCKETRIDE_* name and any other are both dropped, sorted, named."""
     ts = _server()
     control = await _start_toned(ts)
+    key = control.global_key
 
     result = await _restart(ts, control, _toned(), env={TONE: 'warm', 'PLAIN_NAME': 'quiet'})
 
-    assert control.env == {TONE: 'warm'}
-    assert result['droppedEnv'] == ['PLAIN_NAME']
-    assert 'quiet' not in str(result) and 'quiet' not in ' '.join(_dropped_lines(ts))
+    assert result['droppedEnv'] == ['PLAIN_NAME', TONE]
+    assert not hasattr(control, 'env') and control.global_key == key
+    assert 'warm' not in str(result) and 'quiet' not in str(result)
+    assert not any(value in ' '.join(_dropped_lines(ts)) for value in ('warm', 'quiet'))
 
 
 @pytest.mark.asyncio
-async def test_a_spec_restart_that_applies_every_name_names_none(catalog, engines):
+async def test_a_spec_restart_drops_a_lone_name_and_one_sending_none_names_none(catalog, engines):
+    """One ROCKETRIDE_* name sent is dropped and named; a restart that sends no env names nothing."""
     ts = _server()
     control = await _start_toned(ts)
 
     result = await _restart(ts, control, _toned(), env={TONE: 'warm'})
 
-    assert control.env == {TONE: 'warm'} and 'droppedEnv' not in result and _dropped_lines(ts) == []
+    assert result['droppedEnv'] == [TONE] and not hasattr(control, 'env')
+    assert len(_dropped_lines(ts)) == 1
+
+    plain = await _restart(ts, control, _toned())
+
+    assert 'droppedEnv' not in plain and len(_dropped_lines(ts)) == 1
 
 
 @pytest.mark.asyncio

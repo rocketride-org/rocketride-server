@@ -399,7 +399,7 @@ def test_a_switch_the_definition_does_not_declare_is_a_config_error():
 
 
 # ---------------------------------------------------------------------------
-# 6. A credential still written as an unfilled ${ROCKETRIDE_...}
+# 6. A credential written as a ${...} placeholder
 # ---------------------------------------------------------------------------
 
 
@@ -418,15 +418,15 @@ def _keyed(conn_config, cls=_KeyedGlobal):
     return _make(conn_config, logical_type='weaviate', cls=cls)
 
 
-def test_an_unfilled_key_stops_the_store_before_it_opens():
+def test_a_placeholder_key_stops_the_store_before_it_opens():
     g = _keyed(_cloud('${ROCKETRIDE_WEAVIATE_KEY}'))
 
-    with pytest.raises(UnresolvedCredentialError, match='no variable named ROCKETRIDE_WEAVIATE_KEY was found'):
+    with pytest.raises(UnresolvedCredentialError, match='a placeholder that is never filled'):
         g.beginGlobal()
     assert not g.opened, 'the driver opened a connection with the placeholder as its key'
 
 
-def test_a_filled_key_opens_the_store():
+def test_a_written_key_opens_the_store():
     g = _keyed(_cloud('a-real-key'))
 
     g.beginGlobal()

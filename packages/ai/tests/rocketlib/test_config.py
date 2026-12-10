@@ -500,7 +500,7 @@ class TestHardErrors:
 
 
 class TestConfigView:
-    """Schema-only, read-only, attribute and item access, param and env awareness."""
+    """Schema-only, read-only, attribute and item access, param awareness."""
 
     @pytest.fixture
     def view(self) -> ConfigView:
@@ -525,10 +525,11 @@ class TestConfigView:
         with pytest.raises(TypeError):
             del view.model
 
-    def test_knows_param_and_env_keys(self, view):
+    def test_knows_param_keys(self, view):
         assert view.param_keys == frozenset({'maxEdge'})
-        assert view.env_keys == frozenset({'apikey'})
         assert view.capabilities == CAP_GPU
+        # Nothing in a config is filled from an environment, so the view tracks no env-valued keys
+        assert not hasattr(view, 'env_keys')
 
     def test_restricted_refuses_param_always(self, view):
         restricted = view.restricted(refuse_params=True)
@@ -536,22 +537,13 @@ class TestConfigView:
             restricted.maxEdge
         with pytest.raises(ConfigError):
             restricted['maxEdge']
-        assert restricted.apikey == '${ROCKETRIDE_DEPTH_APIKEY}'
+        assert restricted.apikey == 'sk-depth-default'
         assert restricted.restricted(refuse_params=False).maxEdge == 640
 
-    def test_env_keys_are_a_fact_of_the_spec(self, view):
-        # Which keys the environment decides is a fact of the spec, not of the
-        # values in them: a view the server already expanded still knows them
-        expanded = resolveConfig(DEPTH_ESTIMATE, {'model': 'tiny', 'apikey': 'sk-123'})
-        assert expanded.apikey == 'sk-123'
-        assert expanded.env_keys == frozenset()
-        assert view.overlay({'maxEdge': 320}).env_keys == frozenset({'apikey'})
-        assert view.restricted(refuse_params=True).env_keys == frozenset({'apikey'})
-
-    def test_a_placeholder_value_is_not_validated(self):
-        view = resolveConfig(DEPTH_ESTIMATE, {'maxEdge': '${ROCKETRIDE_EDGE}'})
-        assert view.maxEdge == '${ROCKETRIDE_EDGE}'
-        assert view.env_keys == frozenset({'apikey', 'maxEdge'})
+    def test_a_placeholder_value_is_validated_as_written(self):
+        # A ${...} value has no exemption: in an integer field it is a string, refused like any other
+        with pytest.raises(ConfigError, match='"maxEdge" expects integer, got str'):
+            resolveConfig(DEPTH_ESTIMATE, {'maxEdge': '${ROCKETRIDE_EDGE}'})
 
     def test_overlay_params_by_path_or_name(self, view):
         assert view.overlay({'maxEdge': 1024}).maxEdge == 1024
@@ -936,10 +928,10 @@ class TestPattern:
         # Empty means absent, and absence is what `required` is about, not the form
         assert resolveConfig(PATTERNED, {'note': ''})['note'] == ''
 
-    def test_a_placeholder_is_checked_once_it_is_expanded_not_before(self):
-        # A ${...} value is typed only when expanded, so the form cannot be read here either
-        view = resolveConfig(PATTERNED, {'prefix': '${ROCKETRIDE_PREFIX}'})
-        assert view['prefix'] == '${ROCKETRIDE_PREFIX}'
+    def test_a_placeholder_is_held_to_the_form_as_written(self):
+        # Nothing fills a ${...} value, so it is checked as the text it is, and this one is not the form
+        with pytest.raises(ConfigError, match=r'"prefix" must have the form'):
+            resolveConfig(PATTERNED, {'prefix': '${ROCKETRIDE_PREFIX}'})
 
     def test_a_pattern_that_does_not_compile_refuses_nothing(self):
         # The schema's defect, not the value's. Refusing every save over it would be worse than

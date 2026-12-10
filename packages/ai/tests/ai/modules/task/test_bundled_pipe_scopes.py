@@ -30,8 +30,8 @@ resolves against its node's current schema with no member it does not know,
 and each component whose service declares a
 ``credentials`` block must resolve against its node's current schema and give
 its scopes from literals, the way a start, a restart and a validation read
-them. A scope field set from the environment would be refused at every one of
-them ("a scope field must be a literal").
+them. A scope field holding a ``${...}`` placeholder is refused at every one of
+them, as any placeholder is (no pipeline takes one).
 """
 
 import json
@@ -44,7 +44,7 @@ import pytest
 from rocketlib import ConfigError, IJson, resolveConfig
 
 from ai.common.node_config import node_schema
-from ai.modules.task.pipeline import format_marker_problem
+from ai.modules.task.pipeline import ENV_PLACEHOLDER_REFUSED, format_marker_problem, validate_placeholders
 from ai.modules.task.task_credentials import read_scopes, service_credential
 
 try:
@@ -174,7 +174,7 @@ def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
 
     Returns:
         One line per problem: a credentialed node whose config does not fit
-        its schema or whose scope field is not a literal.
+        its schema, or whose scopes cannot be read from it.
     """
     # Step 1: the credentialed nodes, by id
     components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
@@ -196,7 +196,7 @@ def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
 
 
 def test_every_credentialed_node_of_a_shipped_pipeline_reads_its_scopes_from_literals():
-    """Read as a start reads it, its config fits its node's schema and each field a scope reads holds a literal."""
+    """Read as a start reads it, its config fits its node's schema and its scopes read from the file as written."""
     problems = []
     for name, pipeline in _shipped():
         problems.extend(_scope_problems(name, pipeline))
@@ -207,8 +207,8 @@ def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
     """
     What the current format refuses in a pipeline: no format marker, or a component config its node's schema refuses.
 
-    A config holding a ``${...}`` reference is resolved with each reference taken as the text a run fills in, so
-    only its shape is judged.
+    A setting holding a ``${ROCKETRIDE_*}`` placeholder is judged for its shape only: the placeholder is refused on
+    its own (``validate_placeholders``), so the resolver's complaint about that setting's value is set aside.
 
     Args:
         name: What the problems are named by (the file, or the doc and its block).
@@ -234,8 +234,9 @@ def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
         try:
             resolveConfig(schema, IJson.toDict(config))
         except (ConfigError, ValueError) as error:
-            # A ${ROCKETRIDE_*} value is checked when a run fills it, so the complaint about that one setting is
-            # set aside; every other complaint (another setting's value, an unknown or misplaced key) is a problem
+            # A ${ROCKETRIDE_*} value is refused by the placeholder rule, not here, so the complaint about that one
+            # setting is set aside; every other complaint (another setting's value, an unknown or misplaced key) is a
+            # problem
             filled = _filled_later(config)
             for part in str(error).split('; '):
                 named = re.match(r'"([^"]+)"', part)
@@ -246,7 +247,7 @@ def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
 
 
 def _filled_later(config: Any, prefix: str = '') -> set:
-    """The settings of a config whose value holds a ``${ROCKETRIDE_*}`` reference, by dotted path and short name."""
+    """The settings of a config whose value holds a ``${ROCKETRIDE_*}`` placeholder, by dotted path and short name."""
     found = set()
     if isinstance(config, dict):
         for key, value in config.items():
@@ -384,17 +385,28 @@ def _postgres_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def test_a_scope_field_set_from_the_environment_is_refused():
-    """A scope field from the environment never passes: the guard names the node and the field."""
-    problems = _scope_problems('guard', _postgres_pipeline({'database': '${ROCKETRIDE_DATABASE}'}))
+def test_a_scope_field_holding_a_placeholder_is_refused():
+    """A scope field holding a placeholder never passes: the placeholder rule names the node and the field."""
+    errors = validate_placeholders(_postgres_pipeline({'database': '${ROCKETRIDE_DATABASE}'}))
 
-    assert len(problems) == 1 and problems[0].startswith('guard db_1: ')
-    assert 'database' in problems[0]
+    assert errors == [
+        {
+            'id': 'db_1',
+            'message': ENV_PLACEHOLDER_REFUSED.format(where='db_1: config.database', name='ROCKETRIDE_DATABASE'),
+        }
+    ]
 
 
-def test_a_per_call_collection_set_from_the_environment_passes_the_guard():
-    """Qdrant's collection is a per-call scope: its value takes no part in the grant, so it may come from anywhere."""
-    assert _scope_problems('guard', _qdrant_pipeline({'collection': '${ROCKETRIDE_COLLECTION}'})) == []
+def test_a_per_call_collection_holding_a_placeholder_is_refused_too():
+    """Qdrant's collection is a per-call scope, which takes no part in the grant; a placeholder in it is refused all the same."""
+    errors = validate_placeholders(_qdrant_pipeline({'collection': '${ROCKETRIDE_COLLECTION}'}))
+
+    assert errors == [
+        {
+            'id': 'store_1',
+            'message': ENV_PLACEHOLDER_REFUSED.format(where='store_1: config.collection', name='ROCKETRIDE_COLLECTION'),
+        }
+    ]
 
 
 @pytest.mark.parametrize('relpath', [path for path in _bundled() if path.endswith('.pipe')])

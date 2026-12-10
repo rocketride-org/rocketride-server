@@ -44,7 +44,7 @@ import json
 import re
 import threading
 from typing import Any, Dict, List
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 import rocketlib
@@ -55,6 +55,7 @@ from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.common.scopes import target_refusal
 from ai.modules.task import task_engine
 from ai.modules.task.launcher.base import LaunchLine
+from ai.modules.task.pipeline import ENV_PLACEHOLDER_REFUSED, validate_placeholders
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
     PER_CALL_SCOPE,
@@ -65,18 +66,15 @@ from ai.modules.task.task_credentials import (
     REASON_NONE,
     REASON_NOT_CHOSEN,
     KEYRING_SILENT,
-    LITERAL_RULE,
     MAX_PIPELINE_KEY,
     CredentialDecl,
     CredentialMissing,
     NodeCredential,
     NodeScopes,
     ScopeField,
-    ScopeFromEnvironment,
     ScopeMap,
     check_credentials,
     credential_decl,
-    env_scope_refusals,
     is_dev_key,
     ladder_account,
     needs_beyond,
@@ -592,9 +590,10 @@ def test_a_per_call_scope_that_breaks_a_rule_is_refused(changes, error):
         credential_decl(_breaking(**changes), PER_CALL_SCHEMA)
 
 
-def test_a_per_call_scope_reads_no_value_so_one_from_the_environment_is_no_refusal():
+@pytest.mark.parametrize('collection', ['any-bucket', ''], ids=['a value', 'empty'])
+def test_a_per_call_scope_reads_no_value_so_whatever_the_field_holds_is_no_target(collection):
     decl = credential_decl(_breaking(scopes=['read', {'field': 'collection', 'perCall': True}]), PER_CALL_SCHEMA)
-    scopes = node_scopes(decl, {'collection': '${ROCKETRIDE_BUCKET}'}, 'store_1', env_keys=['collection'])
+    scopes = node_scopes(decl, {'collection': collection}, 'store_1')
     assert scopes == NodeScopes(('read',), (), True)
 
 
@@ -982,8 +981,8 @@ def test_a_scope_the_config_cannot_give_is_refused_naming_the_node(values, error
 
 
 def test_a_mapped_value_with_no_scope_is_refused_naming_the_field_never_the_value():
-    """An env expansion may fill the field with a value the caller runs with but may not read."""
-    secret = 'team-env-value-7f3a'
+    """The refusal names the node and the field; the value the field holds is never echoed."""
+    secret = 'not-for-the-log-7f3a'
 
     with pytest.raises(TaskError) as refused:
         node_scopes(credential_decl(SERVICE, SCHEMA), {'collection': 'docs', 'access': secret}, 'store_1')
@@ -991,34 +990,8 @@ def test_a_mapped_value_with_no_scope_is_refused_naming_the_field_never_the_valu
     assert secret not in repr(_wire(refused.value))
 
 
-@pytest.mark.parametrize(
-    'values, env_keys, field',
-    [
-        ({'collection': '${ROCKETRIDE_COLLECTION}', 'access': 'readonly'}, {'collection'}, 'collection'),
-        ({'collection': ['docs', '${ROCKETRIDE_COLLECTION}'], 'access': 'readonly'}, {'collection'}, 'collection'),
-        ({'collection': 'team-env-value-${ROCKETRIDE_SUFFIX}', 'access': 'readonly'}, {'collection'}, 'collection'),
-        # A name outside ROCKETRIDE_*, which the resolver never fills and env_keys never counts
-        ({'collection': '${HOME}', 'access': 'readonly'}, set(), 'collection'),
-        # A mapped field, with a value its map lists: still the caller's, so still refused
-        ({'collection': 'docs', 'access': '${ROCKETRIDE_ACCESS}'}, {'access'}, 'access'),
-        # The resolver's record alone: what env_keys names was set from the environment, whatever it holds now
-        ({'collection': 'docs', 'access': 'write'}, {'access'}, 'access'),
-    ],
-    ids=['the whole value', 'one of a list', 'part of a value', 'another name', 'a mapped field', 'env_keys alone'],
-)
-def test_a_scope_field_set_from_the_environment_is_refused_naming_the_field_never_the_value(values, env_keys, field):
-    """Spec §2 rule 6: a scope is what the .pipe says, the same for every caller."""
-    with pytest.raises(TaskError) as refused:
-        node_scopes(credential_decl(SERVICE, SCHEMA), values, 'store_1', env_keys=env_keys)
-
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
-    assert 'a scope field must be a literal' in str(refused.value)
-    assert '"store_1"' in str(refused.value) and field in str(refused.value)
-    assert '${' not in str(refused.value) and 'team-env-value' not in str(refused.value)
-
-
-def test_a_nested_scope_field_set_from_the_environment_is_refused(monkeypatch):
-    """The resolver flattens vector.collection to its short name and lists it among the keys the environment sets."""
+def test_a_nested_scope_field_is_read_by_its_short_name(monkeypatch):
+    """The resolver flattens vector.collection to its short name, so the nested field is the node's scope."""
     nested = copy.deepcopy(SCHEMA)
     nested['properties'][0] = {
         'name': 'vector',
@@ -1029,25 +1002,7 @@ def test_a_nested_scope_field_set_from_the_environment_is_refused(monkeypatch):
     )
     decl = credential_decl(SERVICE, nested)
 
-    with pytest.raises(TaskError, match='a scope field must be a literal') as refused:
-        read_scopes(decl, STORE, {'vector': {'collection': '${ROCKETRIDE_X}'}}, 'store_1')
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
-    assert 'collection' in str(refused.value) and '${' not in str(refused.value)
-
-    # Written in, the nested field is the node's scope
     assert read_scopes(decl, STORE, {'vector': {'collection': 'stinky'}}, 'store_1').targets == ('stinky',)
-
-
-def test_a_literal_scope_field_beside_a_field_no_scope_reads_set_from_the_environment_is_read():
-    """Only a field a scope reads must be a literal: k is no scope, so the environment may set it."""
-    scopes = node_scopes(
-        credential_decl(SERVICE, SCHEMA),
-        {'collection': 'stinky', 'access': 'write', 'k': '${ROCKETRIDE_K}'},
-        'store_1',
-        env_keys={'k'},
-    )
-
-    assert scopes == NodeScopes(('read', 'points_read', 'points_write'), ('stinky',))
 
 
 def test_a_boolean_map_keyed_by_its_json_text_matches_a_literal_and_its_text():
@@ -1380,13 +1335,6 @@ def test_a_validated_pipelines_requirements_are_read_from_its_components_as_subm
     assert pipeline_requirements({'schema': 2, 'components': [None, {'id': 7}, {'id': 'x'}]}) == []
 
 
-def test_a_validated_scope_field_set_from_the_environment_never_reaches_the_requirement(stores):
-    """Rule 6: neither the reference nor a value a caller's environment holds is recorded; the fixed names are."""
-    pipeline = _stored(_node('store_1', collection='${ROCKETRIDE_COLLECTION}', access='write'))
-
-    assert pipeline_requirements(pipeline) == [{**_need(scopes=('read',)), 'pipeline': 'Doc brain'}]
-
-
 # =============================================================================
 # THE CONTROL'S CREDENTIALS (spec §5)
 # =============================================================================
@@ -1696,18 +1644,17 @@ def test_a_pin_is_filled_only_when_it_is_one_the_nodes_rule_makes(monkeypatch):
     )
 
 
-def test_a_pin_kept_from_a_variable_is_derived_from_the_value_the_run_resolves(monkeypatch):
+def test_a_pin_with_no_store_takes_the_store_its_key_makes_and_a_placeholder_key_fills_none(monkeypatch):
     """
-    A pin whose url was a ${ROCKETRIDE_*} variable is derived at the run, never given up (the parity ruling).
+    A pin with no ``store`` is held to the store the node's own rule makes from its key.
 
-    The run resolves the variable with the very substitution every node's config gets (resolve_pipeline_env, as
-    TaskControl.caller_config fills the stored config), and the key and store come from the node's own rule over that
-    value. The same value gives the key a written url pinned, byte for byte; a changed one gives a new key, held only
-    while the run's connection is for the new store; an unset one gives none.
+    Its key must still be exactly one the rule makes: the same url gives the key a pin with its store written gives,
+    byte for byte; another url gives its own key, held only while the run's connection is for that store; an empty
+    url gives the old node's default store. A key written as a ``${...}`` placeholder holds a brace, so it parses as
+    no key: nothing fills it.
     """
     from ai.egress.keyring import AccountRef
     from ai.modules.task import task_credentials
-    from ai.modules.task.pipeline import resolve_pipeline_env
     from ai.modules.task.task_credentials import fill_state_key
 
     monkeypatch.setattr(
@@ -1736,39 +1683,33 @@ def test_a_pin_kept_from_a_variable_is_derived_from_the_value_the_run_resolves(m
             scopes=(),
         )
 
-    def run(pin, env):
-        # What a run's config holds: the stored config through the run's own substitution
-        return resolve_pipeline_env({'config': {'stateKey': pin}}, env)['config']['stateKey']
-
     minio = connection('https://minio.lan')
     other = connection('https://other.lan')
     aws = connection('https://s3.us-east-1.amazonaws.com')
-    kept = {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}'}
+    storeless = {'key': 'https://minio.lan//{=accessKeyId}'}
     written = {'key': 'https://minio.lan//{=accessKeyId}', 'store': ['minio.lan']}
 
-    # The same value: the key a written url pinned
-    same = fill_state_key(run(kept, {'ROCKETRIDE_S3_URL': 'https://minio.lan/'}), minio, S3_STATE_RULE)
+    # The same url: the key a pin with its store written gives
+    same = fill_state_key(storeless, minio, S3_STATE_RULE)
     assert same == fill_state_key(written, minio, S3_STATE_RULE) == 'https://minio.lan//AKIAMINE'
-    # A changed value: a new key, and only for a connection to that store
-    changed = run(kept, {'ROCKETRIDE_S3_URL': 'https://other.lan/'})
+    # Another url: its own key, and only for a connection to that store
+    changed = {'key': 'https://other.lan//{=accessKeyId}'}
     assert fill_state_key(changed, minio, S3_STATE_RULE) is None
     assert fill_state_key(changed, other, S3_STATE_RULE) == 'https://other.lan//AKIAMINE'
-    # An empty value: the old node's default store, AWS
-    assert fill_state_key(run(kept, {'ROCKETRIDE_S3_URL': ''}), aws, S3_STATE_RULE) == '/AKIAMINE'
-    # Unset: no key
-    assert fill_state_key(run(kept, {}), minio, S3_STATE_RULE) is None
+    # An empty url: the old node's default store, AWS
+    assert fill_state_key({'key': '/{=accessKeyId}'}, aws, S3_STATE_RULE) == '/AKIAMINE'
 
-    # Forged: the variable form gives nothing the rule would not make for the resolved value
-    env = {'ROCKETRIDE_S3_URL': 'https://minio.lan/'}
+    # Forged, or written as a placeholder: nothing the rule would not make for some url
     for forged in (
         {'key': 'https://minio.lan//AKIAOTHER'},
-        {'key': '${ROCKETRIDE_S3_URL}/AKIAOTHER'},
-        {'key': '${ROCKETRIDE_S3_URL}/{=region}'},
-        {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}', 'store': ['.lan']},
-        {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}', 'store': 'minio.lan'},
+        {'key': 'https://minio.lan//{=region}'},
+        {'key': 'https://minio.lan//{=accessKeyId}', 'store': ['.lan']},
+        {'key': 'https://minio.lan//{=accessKeyId}', 'store': 'minio.lan'},
+        {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}'},
+        {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}', 'store': ['minio.lan']},
         {'key': '${OTHER_SECRET}/{=accessKeyId}'},
     ):
-        assert fill_state_key(run(forged, env), minio, S3_STATE_RULE) is None, forged
+        assert fill_state_key(forged, minio, S3_STATE_RULE) is None, forged
 
 
 @pytest.mark.asyncio
@@ -1792,7 +1733,7 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
     # The bytes the subprocess runtime writes to its 0600 task file
     egress = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7481}, 'token': 'launch-tok'}
     line = LaunchLine()
-    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), env={}, egress=egress, line=line)
+    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), egress=egress, line=line)
     task = json.loads(data)
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
 
@@ -2060,39 +2001,31 @@ async def test_nodes_without_a_row_and_nodes_needing_access_are_named_in_one_ref
 # =============================================================================
 
 
-def _caller_env(monkeypatch, env: Dict[str, str]) -> None:
-    """The caller's environment chain answers ``env``."""
-    import ai.account
-
-    monkeypatch.setattr(ai.account.account, 'get_merged_env', AsyncMock(return_value=env))
+def _placeholder_refusal(node_id: str, field: str, name: str) -> str:
+    """The start door's refusal of one field of a node's config holding ``${name}``."""
+    return 'placeholders: ' + ENV_PLACEHOLDER_REFUSED.format(where=f'{node_id}: config.{field}', name=name)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'env', [{}, {'ROCKETRIDE_COLLECTION': 'stinky', 'ROCKETRIDE_ACCESS': 'write'}], ids=['not set', 'set']
-)
-@pytest.mark.parametrize(
-    'config, field',
+    'config, field, name',
     [
-        ({'collection': '${ROCKETRIDE_COLLECTION}'}, 'collection'),
-        ({'access': '${ROCKETRIDE_ACCESS}'}, 'access'),
+        ({'collection': '${ROCKETRIDE_COLLECTION}'}, 'collection', 'ROCKETRIDE_COLLECTION'),
+        ({'access': '${ROCKETRIDE_ACCESS}'}, 'access', 'ROCKETRIDE_ACCESS'),
     ],
     ids=['a target', 'a mapped field'],
 )
-async def test_a_start_refuses_a_scope_field_set_from_the_environment_before_any_keyring_read(
-    catalog, engines, stores, keyring, monkeypatch, env, config, field
+async def test_a_start_refuses_a_scope_field_written_as_a_placeholder_before_any_keyring_read(
+    catalog, engines, stores, keyring, config, field, name
 ):
-    """Set or not, the caller's value never becomes a scope: the node and the field, never an access request."""
-    _caller_env(monkeypatch, env)
+    """The placeholder refusal, never an access request: the node and the field, as written."""
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
         await _start(ts, _stored(_node(**config)))
 
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
-    assert 'a scope field must be a literal' in str(refused.value)
-    assert '"store_1"' in str(refused.value) and field in str(refused.value)
-    assert 'stinky' not in str(refused.value) and '${' not in str(refused.value)
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'pipeline'
+    assert str(refused.value) == _placeholder_refusal('store_1', field, name)
     assert 'missing' not in _wire(refused.value)
     # Refused before anything is read or recorded: no requirement row, no choice asked for
     assert keyring.calls == []
@@ -2100,18 +2033,18 @@ async def test_a_start_refuses_a_scope_field_set_from_the_environment_before_any
 
 
 @pytest.mark.asyncio
-async def test_a_restart_refuses_a_scope_field_set_from_the_environment_and_keeps_the_control(
-    catalog, engines, stores, keyring, monkeypatch
+async def test_a_restart_refuses_a_scope_field_written_as_a_placeholder_and_keeps_the_control(
+    catalog, engines, stores, keyring
 ):
-    _caller_env(monkeypatch, {'ROCKETRIDE_COLLECTION': 'stinky'})
     ts = _proxied()
     control = await _start(ts, _stored(_node(collection='docs')))
     keyring.calls.clear()
 
-    with pytest.raises(TaskError, match='a scope field must be a literal') as refused:
+    with pytest.raises(TaskError) as refused:
         await _restart(ts, control, _stored(_node(collection='${ROCKETRIDE_COLLECTION}')))
 
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'pipeline'
+    assert str(refused.value) == _placeholder_refusal('store_1', 'collection', 'ROCKETRIDE_COLLECTION')
     assert keyring.calls == []
     # The control keeps running on what it had
     assert control.credentials['store_1'].scopes == NodeScopes(('read', 'points_read'), ('docs',))
@@ -2202,49 +2135,34 @@ async def test_a_validation_whose_first_lookup_fails_warns_and_finds_nothing(sto
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'nodes, env_node, bad_node',
+    'nodes, node_id, field, name',
     [
-        # A bad literal target before an env-set field of the same node
-        ([_node('store_1', collection='a/b', access='${ROCKETRIDE_ACCESS}')], 'store_1', None),
-        # A bad literal target on node 1, an env-set field on node 2
-        ([_node('store_1', collection='a/b'), _node('store_2', collection='${ROCKETRIDE_X}')], 'store_2', 'store_1'),
+        # A bad literal target beside a placeholder in the same node
+        ([_node('store_1', collection='a/b', access='${ROCKETRIDE_ACCESS}')], 'store_1', 'access', 'ROCKETRIDE_ACCESS'),
+        # A bad literal target on node 1, a placeholder on node 2
+        (
+            [_node('store_1', collection='a/b'), _node('store_2', collection='${ROCKETRIDE_X}')],
+            'store_2',
+            'collection',
+            'ROCKETRIDE_X',
+        ),
     ],
     ids=['one node', 'two nodes'],
 )
-async def test_a_scope_set_from_the_environment_wins_over_a_bad_literal_at_a_start_and_a_validation(
-    catalog, engines, stores, keyring, monkeypatch, nodes, env_node, bad_node
+async def test_a_placeholder_is_refused_ahead_of_a_bad_literal_target_and_validate_names_its_field_alone(
+    catalog, engines, stores, keyring, nodes, node_id, field, name
 ):
-    """Rule 6 is looked for in every node first: the pipeline is refused as that, and no keyring is read."""
-    _caller_env(monkeypatch, {'ROCKETRIDE_ACCESS': 'write', 'ROCKETRIDE_X': 'stinky'})
-
-    with pytest.raises(ScopeFromEnvironment) as refused:
+    """A start refuses the placeholder before any node's scopes are read, and no keyring is read."""
+    with pytest.raises(TaskError) as refused:
         await _start(_proxied(), _stored(*nodes))
-    check = await check_credentials(
-        nodes, org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, told=_caller('user-a')
-    )
 
-    assert refused.value.field == env_node and 'a scope field must be a literal' in str(refused.value)
-    assert check.from_env and check.errors[0] == {'id': env_node, 'message': str(refused.value)}
-    # The other node's bad target is still reported, after it; the env node is refused as rule 6 alone
-    assert [entry['id'] for entry in check.errors] == [env_node] + ([bad_node] if bad_node else [])
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'pipeline'
+    assert str(refused.value) == _placeholder_refusal(node_id, field, name)
     assert 'a/b' not in str(refused.value) and keyring.calls == []
-
-
-def test_the_env_scan_reads_a_scope_field_as_stored_when_the_config_does_not_fit_its_schema(stores, monkeypatch):
-    """An access the enum does not list fails the resolver: the collection is read as stored, and ${...} there still refuses."""
-    monkeypatch.setattr(
-        node_config, 'resolve_node_config', lambda provider, config: rocketlib.resolveConfig(SCHEMA, config)
-    )
-
-    refused = env_scope_refusals(
-        [
-            ('store_1', STORE, {'collection': '${ROCKETRIDE_X}', 'access': 'bogus'}),
-            ('store_2', STORE, {'collection': 'docs', 'access': 'bogus'}),
-        ]
-    )
-
-    assert list(refused) == ['store_1']
-    assert str(refused['store_1']) == 'Node "store_1": collection is set from the environment, and ' + LITERAL_RULE
+    # Validate names the one field holding it, once
+    assert validate_placeholders(_stored(*nodes)) == [
+        {'id': node_id, 'message': ENV_PLACEHOLDER_REFUSED.format(where=f'{node_id}: config.{field}', name=name)}
+    ]
 
 
 @pytest.mark.asyncio
@@ -2259,33 +2177,26 @@ async def test_a_bad_literal_target_alone_is_the_target_refusal_at_a_start_and_a
         [node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, told=_caller('user-a')
     )
 
-    assert not isinstance(refused.value, ScopeFromEnvironment)
     assert str(refused.value) == f'Node "store_1": {target_refusal("collection")}'
-    assert not check.from_env and check.errors == [{'id': 'store_1', 'message': str(refused.value)}]
+    assert check.errors == [{'id': 'store_1', 'message': str(refused.value)}]
 
 
 @pytest.mark.asyncio
-async def test_one_scope_field_set_from_the_environment_stops_every_keyring_read_at_a_start_and_a_validation(
-    catalog, engines, stores, keyring, monkeypatch
-):
-    """Rule 6 refuses the whole pipeline before any keyring read: the literal node beside it is not looked up either."""
-    _caller_env(monkeypatch, {'ROCKETRIDE_X': 'stinky'})
+async def test_one_placeholder_stops_every_keyring_read_at_a_start(catalog, engines, stores, keyring):
+    """The whole pipeline is refused before any keyring read: the written node beside it is not looked up either."""
     nodes = [_node('store_1', collection='docs'), _node('store_2', collection='${ROCKETRIDE_X}')]
 
-    with pytest.raises(TaskError, match='a scope field must be a literal'):
+    with pytest.raises(TaskError) as refused:
         await _start(_proxied(), _stored(*nodes))
-    check = await check_credentials(
-        nodes, org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, told=_caller('user-a')
-    )
 
+    assert str(refused.value) == _placeholder_refusal('store_2', 'collection', 'ROCKETRIDE_X')
     assert keyring.calls == []
-    assert check.from_env and [entry['id'] for entry in check.errors] == ['store_2']
 
-    # Every scope a literal: the validation reaches the person's connections again
-    literal = await check_credentials(
+    # Every field written: the validation reaches the person's connections
+    await check_credentials(
         nodes[:1], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, told=_caller('user-a')
     )
-    assert not literal.from_env and keyring.named('choice')
+    assert keyring.named('choice')
 
 
 @pytest.mark.asyncio
@@ -2562,18 +2473,12 @@ async def test_a_second_component_of_the_same_id_never_writes_its_lookup_into_th
 
 
 @pytest.mark.asyncio
-async def test_a_node_refused_for_its_own_settings_or_rule_6_is_not_looked_up(stores, keyring, monkeypatch):
+async def test_a_node_refused_for_its_own_settings_is_not_looked_up(stores, keyring):
     check = await _bindings([_node('store_1', collection='a/b'), _node('store_2')])
     assert [(entry['id'], entry['status'], entry.get('reason')) for entry in check.bindings] == [
         ('store_1', 'unchecked', 'node_error'),
         ('store_2', 'bound', None),
     ]
-
-    _caller_env(monkeypatch, {'ROCKETRIDE_X': 'stinky'})
-    from_env = await _bindings([_node('store_1', collection='${ROCKETRIDE_X}'), _node('store_2')])
-    assert {(entry['status'], entry['reason']) for entry in from_env.bindings} == {
-        ('unchecked', 'scope_from_environment')
-    }
 
 
 @pytest.mark.asyncio

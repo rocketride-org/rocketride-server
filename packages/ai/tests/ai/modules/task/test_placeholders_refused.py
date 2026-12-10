@@ -147,12 +147,11 @@ async def test_validate_names_every_field_holding_a_placeholder(monkeypatch):
     from ai.modules.task.commands import cmd_misc
 
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom=(): copy.deepcopy(payload))
-    conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_TONE': 'dry'})
+    conn = _validate_conn(monkeypatch)
 
     reply = await _reply(conn, _pipeline(instructions=['${ROCKETRIDE_TONE}']))
 
     assert {'id': 'prompt_1', 'message': TONE_IN_PROMPT} in reply['errors']
-    assert 'dry' not in str(reply['errors'])
 
 
 # =============================================================================
