@@ -23,8 +23,8 @@
 """The pipelines this repository ships read their credential scopes as a run reads them (spec §2 rule 6, §6).
 
 Every bundled pipeline (the examples, the nodes' ``example.pipe`` files, the
-apps' pipes, the server's test pipelines, the MCP package's pipeline, and the
-whole-pipeline examples in the docs) is read with the engine's own services,
+apps' pipes, the MCP package's pipeline, and the whole-pipeline examples in
+the docs) is read with the engine's own services,
 as a start reads it. Each carries its format marker, each component's config
 resolves against its node's current schema with no member it does not know,
 and each component whose service declares a
