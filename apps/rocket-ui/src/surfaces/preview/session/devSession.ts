@@ -40,7 +40,9 @@
  *    adopts those tabs' saves off the notification bus and re-renders.
  *  - The TS setup: compiler options + bundled React types + the fetched
  *    platform types (shell.d.ts, vendored SDK) + automatic type acquisition
- *    (ata.ts) for everything the source imports.
+ *    (ata.ts) for everything the source imports. Acquisition waits for approval: a
+ *    held session downloads nothing for what its files import until an
+ *    approval (acquireTypes).
  *  - The BUILD: per-changed-file TS-worker emit (content-cached) ->
  *    Fast-Refresh instrumentation -> blob-link -> registerLocalApp into
  *    the preview realm. Remount is the baseline; a component-only save
@@ -62,7 +64,8 @@ import type { editor as MonacoEditorNs } from 'monaco-editor';
 import { ConnectionManager } from 'shell';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
-import { AGENT_ORIGIN } from 'shared/modules/agent/toolkits/filesystem';
+import { StaleVersionError } from 'shared/modules/vfs/stagedFileSystem';
+import { AGENT_ORIGIN, markBuildWrite, onBootCard } from 'shared/modules/agent/toolkits/filesystem';
 import { getWorkspace, storePathToVirtual, type Workspace } from '../../workspace/vfs/workspace';
 import type { RocketRideClient, ShellNotification } from 'shell';
 import type { ConsoleRow, AppErrorRow, WatchStatus } from 'shared/tools/appdev';
@@ -74,8 +77,8 @@ import type { PackageJsonLike } from 'shared/tools/appdev';
 import { fetchPlatformTypeLibs } from './typesFeed';
 import { linkModules, revokeLink, ensureLexer } from './linker';
 import type { LinkModule, LinkResult } from './linker';
-import { prepareDependencies, relinkDependencies } from './deps';
-import type { DependencySet } from './deps';
+import { linkResolvedDependencies, lockFilePath, relinkDependencies, resolveDependencies } from './deps';
+import type { DependencyResolution, DependencySet } from './deps';
 import { createAtaEngine } from './ata';
 import type { AtaEngine } from './ata';
 import { loadRefreshTools, isComponentOnlyModule } from './hmr';
@@ -90,6 +93,12 @@ const FEED_BACKLOG = 500;
 
 /** The linked entry module — the MF expose root's source. */
 const ENTRY_PATH = 'src/AppDescriptor.ts';
+
+/**
+ * The longest a build resolves its dependencies right before a boot card (resolveEarly), in milliseconds:
+ * the registry requests are aborted then. The same as the card's own wait for it (approval.ts).
+ */
+const EARLY_RESOLVE_MS = 10_000;
 
 /** Marker owner for the session's diagnostics. */
 const MARKER_OWNER = 'rr-appdev';
@@ -248,8 +257,22 @@ interface ApprovedBuild {
 	readonly deps: DependencySet;
 	/** The package.json the build was approved with, for the registration meta of a session that relinks it. */
 	readonly pkg: PackageJsonLike;
+	/**
+	 * Each source model's text the build was approved with, by path: what a session that relinks it acquires
+	 * types for (acquireTypesOf). The emitted sources cannot stand in, since emit drops type-only imports.
+	 */
+	readonly typeSources: ReadonlyMap<string, string>;
 	/** The session the dependencies were settled for (their share shims carry its scope key). */
 	readonly scopeKey: string;
+}
+
+/** The dependencies a build resolved (resolveDeps), right before its boot card or after its approval, and what they were resolved from. */
+interface PendingDeps {
+	/** The package.json read. */
+	readonly pkg: PackageJsonLike;
+	readonly resolution: DependencyResolution;
+	/** package.json's and the lock file's versions, taken before either was read. */
+	readonly versions: { readonly manifest: number; readonly lock: number };
 }
 
 /** One app folder whose builder the agent opened. */
@@ -378,9 +401,7 @@ export class WebDevSession {
 		// step: contributes.configuration preferred, bare configuration
 		// tolerated — the same extraction shape the server deploy uses
 		const contributes = m.contributes;
-		const configuration = (contributes && typeof contributes === 'object' && !Array.isArray(contributes)
-			? (contributes as Record<string, unknown>).configuration
-			: m.configuration) as Record<string, unknown> | undefined;
+		const configuration = (contributes && typeof contributes === 'object' && !Array.isArray(contributes) ? (contributes as Record<string, unknown>).configuration : m.configuration) as Record<string, unknown> | undefined;
 		const meta: DevRegistrationMeta = {
 			name: typeof m.name === 'string' && m.name ? m.name : this.appName,
 			moduleId: this.moduleId,
@@ -607,7 +628,8 @@ export class WebDevSession {
 			// then bulk-load just the TEXT files into models
 			console.log('[appdev] session open: listing working tree...');
 			await this.vfs.refresh();
-			const paths = this.vfs.listEntries()
+			const paths = this.vfs
+				.listEntries()
 				.filter((e) => e.type === 'file' && isTextFile(e.path))
 				.map((e) => e.path);
 			console.log(`[appdev] session open: loading ${paths.length} files...`);
@@ -747,6 +769,8 @@ export class WebDevSession {
 		this.awaiting = false;
 		this.unbuilt = false;
 		this.setWatch({ state: 'idle' });
+		// step: the files are the user's to run now, so their imports' types are fetched too, from here on live
+		this.acquireTypesOf(this.openSourceTexts());
 	}
 
 	/** Whether the session adopts file changes on its own (false: held, it builds only through an approved catch-up). */
@@ -766,6 +790,9 @@ export class WebDevSession {
 	private holdForUser(): void {
 		this.heldForUser = true;
 		this.adoptsOnItsOwn = false;
+		// step: type acquisition queued before the hold may hold the agent's text (a write read in by open(), or one
+		// adopted live), so it is dropped; the approval queues every open model again (acquireTypesOf)
+		this.ata?.cancel();
 		this.showHeldForUser();
 	}
 
@@ -931,15 +958,54 @@ export class WebDevSession {
 		modelRefs.set(key, (modelRefs.get(key) ?? 0) + 1);
 		this.models.set(path, model);
 		const isSource = /\.(ts|tsx)$/.test(path);
-		if (isSource) this.ata?.enqueue(path, () => model.getValue());
+		if (isSource) this.acquireTypes(path, model);
 		this.modelListeners.set(
 			path,
 			model.onDidChangeContent(() => {
-				// step: acquisition follows the keystrokes (debounced in the engine)
-				if (isSource) this.ata?.enqueue(path, () => model.getValue());
+				// step: acquisition follows the keystrokes (debounced in the engine), on a session that is not held
+				if (isSource) this.acquireTypes(path, model);
 			})
 		);
 		return model;
+	}
+
+	/**
+	 * Queues type acquisition (ata.ts) for one source model, on a session that runs what its files hold
+	 * (adoptsOnItsOwn). A held session (an agent-opened builder, a user's builder holding the agent's
+	 * change, an agent's hidden preview) downloads nothing for what the files import until an approval
+	 * comes: the user's Reload preview (approveByUser) or an approved build from the files (a boot approval
+	 * or a catch-up), each of which queues every open model (acquireTypesOf), and a relink of an approved
+	 * build, which queues the text that build was approved with. The text is taken now, not when the
+	 * debounced pass fires, so a change that arrives held in between is never read by a pass queued before
+	 * it; and a session that turns held drops what it queued before (holdForUser), since that may hold the
+	 * agent's text.
+	 *
+	 * @param path - The project-relative file path.
+	 * @param model - The file's model.
+	 */
+	private acquireTypes(path: string, model: MonacoEditorNs.ITextModel): void {
+		if (!this.adoptsOnItsOwn) return;
+		const text = model.getValue();
+		this.ata?.enqueue(path, () => text);
+	}
+
+	/** The text of every source model open now, by path: what an approval lets run, and what type acquisition reads. */
+	private openSourceTexts(): Map<string, string> {
+		const texts = new Map<string, string>();
+		for (const [path, model] of this.models) {
+			if (/\.(ts|tsx)$/.test(path)) texts.set(path, model.getValue());
+		}
+		return texts;
+	}
+
+	/**
+	 * Queues type acquisition for each file's given text: what an approval (approveByUser, an approved build
+	 * from the files, a relink of one) let run, which a held session acquired nothing for.
+	 *
+	 * @param texts - Each source file's approved text, by project-relative path.
+	 */
+	private acquireTypesOf(texts: ReadonlyMap<string, string>): void {
+		for (const [path, text] of texts) this.ata?.enqueue(path, () => text);
 	}
 
 	/**
@@ -1047,15 +1113,21 @@ export class WebDevSession {
 		this.nextConfirm = confirm;
 	}
 
-	/** Each path the view lists under the folder, with its version in the workspace view: what a boot approval saw. */
+	/**
+	 * Each path the view lists under the folder, with its version in the workspace view: what a boot approval
+	 * saw. package.json and the lock file are always in it, listed or not, so the dependencies resolved before
+	 * the approval can be held against the state it approved (settleDeps).
+	 */
 	private folderVersions(): Map<string, number> {
 		const view = this.workspace.view;
-		return new Map(
+		const versions = new Map(
 			this.vfs.listEntries().map((entry) => {
 				const path = `apps/${this.folder}/${entry.path}`;
 				return [path, view.version(path)];
 			})
 		);
+		for (const path of [`apps/${this.folder}/package.json`, lockFilePath(this.folder)]) versions.set(path, view.version(path));
+		return versions;
 	}
 
 	/**
@@ -1074,6 +1146,90 @@ export class WebDevSession {
 	}
 
 	/**
+	 * Resolves the dependencies a build is to settle, right before its boot card or after its approval: reads package.json and the lock map
+	 * and asks the registry for the versions the lock map lacks. Nothing is written and no app code runs.
+	 *
+	 * @param signal - Aborts the registry requests (resolveDependencies).
+	 * @returns What was resolved, with package.json and the lock file's versions taken before either was read.
+	 */
+	private async resolveDeps(signal?: AbortSignal): Promise<PendingDeps> {
+		const view = this.workspace.view;
+		const manifest = `apps/${this.folder}/package.json`;
+		const lock = lockFilePath(this.folder);
+		const versions = { manifest: view.version(manifest), lock: view.version(lock) };
+		const pkg = await readAppPackage(this.folder, view).catch(() => ({}));
+		const resolution = await resolveDependencies(this.folder, pkg, view, signal);
+		return { pkg, resolution, versions };
+	}
+
+	/**
+	 * resolveDeps right before a boot card, within EARLY_RESOLVE_MS: past it the registry requests are
+	 * aborted and it answers null, as does a resolve that fails, and the build resolves after the approval
+	 * instead, as when no card shows. So neither the card nor the build waits on the registry without end.
+	 *
+	 * @returns What was resolved, or null when it was not done in time.
+	 */
+	private resolveEarly(): Promise<PendingDeps | null> {
+		const abort = new AbortController();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const bound = new Promise<null>((resolve) => {
+			timer = setTimeout(() => {
+				abort.abort(new Error(`the registry did not answer within ${EARLY_RESOLVE_MS / 1000} s`));
+				resolve(null);
+			}, EARLY_RESOLVE_MS);
+		});
+		const resolving = this.resolveDeps(abort.signal).then(
+			(pending) => (abort.signal.aborted ? null : pending),
+			() => null
+		);
+		return Promise.race([resolving, bound]).finally(() => clearTimeout(timer));
+	}
+
+	/**
+	 * Settles what resolveDeps resolved, once the build may go on: the approval (when one was asked) saw
+	 * package.json and the lock file as the resolve read them, and so does the view now. The new lock map is
+	 * written then, against the version the resolve read, and in the same synchronous block its version goes
+	 * into `confirmed` and is recorded as the approved build's own write (markBuildWrite), so that write
+	 * alone asks nothing again; any other change still does. Then the dependencies are linked, and kept
+	 * only while package.json is still the one resolved.
+	 *
+	 * @param confirmed - The folder's versions the approval saw (confirmFiles); null for a build that asks none.
+	 * @returns False when package.json or the lock file moved since the resolve: the caller builds again.
+	 */
+	private async settleDeps(pending: PendingDeps, confirmed: Map<string, number> | null, scope: Record<string, unknown>): Promise<boolean> {
+		const view = this.workspace.view;
+		const manifest = `apps/${this.folder}/package.json`;
+		const lock = lockFilePath(this.folder);
+		const moved = (path: string, version: number): boolean => view.version(path) !== version || (confirmed !== null && confirmed.get(path) !== version);
+		if (moved(manifest, pending.versions.manifest) || moved(lock, pending.versions.lock)) return false;
+		if (pending.resolution.lockText !== null) {
+			// step: the check above, the write's count and the record run in one synchronous block
+			// step: the write makes the file only when the resolve proved it absent (a not-found answer) and the view lists
+			// nothing there; a file read, or a read that failed for any other reason, is never taken as made, so the approval asks again
+			const created = pending.resolution.lockAbsent && view.entryType(lock) === null;
+			const writing = view.write(lock, pending.resolution.lockText, this.sessionId, pending.versions.lock);
+			const written = view.version(lock);
+			if (written !== pending.versions.lock && confirmed) {
+				confirmed.set(lock, written);
+				markBuildWrite(view, lock, { from: pending.versions.lock, to: written, created });
+			}
+			try {
+				await writing;
+			} catch (err) {
+				if (err instanceof StaleVersionError) return false;
+				this.pushError(`[deps] ${lock} could not be saved: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		}
+		const deps = await linkResolvedDependencies(pending.resolution, this.scopeKey, scope);
+		if (this.disposed || view.version(manifest) !== pending.versions.manifest) return false;
+		this.deps = deps;
+		this.depsPkg = pending.pkg;
+		for (const problem of deps.problems) this.pushError(`[deps] ${problem}`);
+		await this.refreshRegistrationMeta(pending.pkg as Record<string, unknown>);
+		return true;
+	}
+
+	/**
 	 * The gate before a build reads the files, on an agent-opened builder or after a catch-up with an
 	 * approval (a hidden preview's check): waits for the changes being read in, then asks the folder's boot
 	 * approval again (the catch-up's, else the latest show_view's). A change that lands while it asks asks again.
@@ -1082,8 +1238,10 @@ export class WebDevSession {
 	 *   null when the approval was refused or there is none to ask (the watch says why), and nothing is built.
 	 *   With none to ask (a held builder restored with no record, or whose agent hold ended) it says
 	 *   HELD_MESSAGE, and the preview area offers the user's own Reload preview (approveByUser).
+	 * @param beforeCard - Runs right before the approval shows a card for the folder (onBootCard); not at all
+	 *   when no card shows.
 	 */
-	private async confirmFiles(): Promise<ReadonlyMap<string, number> | null> {
+	private async confirmFiles(beforeCard?: () => Promise<void>): Promise<Map<string, number> | null> {
 		for (;;) {
 			while (this.adoptions.size > 0) await Promise.allSettled([...this.adoptions]);
 			const seen = this.folderVersions();
@@ -1094,6 +1252,7 @@ export class WebDevSession {
 				this.setWatch({ state: 'error', reason: HELD_MESSAGE });
 				return null;
 			}
+			const off = beforeCard ? onBootCard(this.workspace.view, `apps/${this.folder}`, beforeCard) : () => undefined;
 			try {
 				await confirm();
 			} catch (err) {
@@ -1104,6 +1263,8 @@ export class WebDevSession {
 				this.awaiting = !this.showsAnyLink();
 				this.setWatch({ state: 'error', reason });
 				return null;
+			} finally {
+				off();
 			}
 			if (this.disposed) return null;
 			if (this.adoptions.size === 0 && this.unchangedSince(seen)) return seen;
@@ -1295,7 +1456,11 @@ export class WebDevSession {
 		// binds the PREVIEW's React through the 'react' shim.
 		const scope: Record<string, unknown> = { ...rawScope };
 		const filled: string[] = [];
-		for (const [name, local] of [['react/jsx-runtime', LocalJsxRuntime], ['react/jsx-dev-runtime', LocalJsxDevRuntime], ['rocketride', LocalRocketride]] as Array<[string, unknown]>) {
+		for (const [name, local] of [
+			['react/jsx-runtime', LocalJsxRuntime],
+			['react/jsx-dev-runtime', LocalJsxDevRuntime],
+			['rocketride', LocalRocketride],
+		] as Array<[string, unknown]>) {
 			if (!scope[name]) {
 				scope[name] = local;
 				filled.push(name);
@@ -1322,7 +1487,13 @@ export class WebDevSession {
 		// step: an agent-opened builder reads the files only once the folder's boot approval let them run, the first
 		// build included; so does a build a catch-up with an approval started (a hidden preview's check)
 		const gated = !relink && (this.agentOpened || this.nextConfirm !== null);
-		const confirmed = gated ? await this.confirmFiles() : null;
+		// step: the dependencies to settle are resolved right before the approval shows its card, when it shows one:
+		// registry metadata only, nothing written to the folder and no app code run, so the one card covers the build
+		// and the versions it settles, written once it is given (settleDeps). With no card (the folder already
+		// approved, Auto or a grant), nobody to ask, or a held builder, nothing is resolved before the approval
+		const early: { deps?: Promise<PendingDeps | null> } = {};
+		const beforeCard = !relink && !this.deps ? (): Promise<void> => (early.deps ??= this.resolveEarly()).then(() => undefined) : undefined;
+		const confirmed = gated ? await this.confirmFiles(beforeCard) : null;
 		if (gated && !confirmed) return;
 		if (this.disposed) return;
 		this.awaiting = false;
@@ -1340,18 +1511,21 @@ export class WebDevSession {
 			if (relink && approved) {
 				sources = approved.sources;
 				deps = await this.approvedDeps(approved, scope);
+				// step: the relinked build was approved, so its text's imports are typed in the editor (a new session of
+				// the folder has acquired nothing yet; one that approved it already holds these packages, so nothing is fetched)
+				this.acquireTypesOf(approved.typeSources);
 			} else {
 				// step: settle dependencies once per package.json state — and
 				// refresh the registration meta from the SAME fresh read: in dev
 				// the workspace manifest is the truth for name/icon/settings too
-				if (!this.deps) {
-					const pkg = await readAppPackage(this.folder, this.workspace.view).catch(() => ({}));
-					this.deps = await prepareDependencies(this.folder, this.scopeKey, pkg, scope, this.workspace.view);
-					this.depsPkg = pkg;
-					for (const problem of this.deps.problems) this.pushError(`[deps] ${problem}`);
-					await this.refreshRegistrationMeta(pkg as Record<string, unknown>);
+				// step: resolved before the card, or now. A package.json change adopted since the resolve clears this.deps,
+				// and what was resolved from the old package.json must not be kept over it: the next pass resolves again
+				if (!this.deps && !(await this.settleDeps((early.deps && (await early.deps)) ?? (await this.resolveDeps()), confirmed, scope))) {
+					this.unbuilt = true;
+					this.buildQueued = true;
+					return;
 				}
-				deps = this.deps;
+				deps = this.deps as DependencySet;
 				sources = await this.readSources();
 				// step: the agent's change reached a user's builder while it read: what was read may hold it
 				if (this.heldForUser) {
@@ -1359,17 +1533,22 @@ export class WebDevSession {
 					return;
 				}
 				// step: a change that landed after the approval may be in what was read, so this is not the approved
-				// code: the next pass asks again and reads again (settling the dependencies above may write the lock
-				// file, which asks nothing, since the agent did not write it). The paths read count too: a module made
-				// and deleted again in between is at neither end of the comparison
+				// code: the next pass asks again and reads again. The lock file the settle above wrote is part of what
+				// was approved (settleDeps moved `confirmed` to it), so it alone asks nothing. The paths read count too:
+				// a module made and deleted again in between is at neither end of the comparison
 				if (confirmed && (this.adoptions.size > 0 || !this.unchangedSince(confirmed, sources.keys()))) {
 					this.unbuilt = true;
 					this.buildQueued = true;
 					return;
 				}
 				this.nextConfirm = null;
-				// step: on a session that does not re-render on its own this build is an approved one; a reload links it again
-				if (!this.adoptsOnItsOwn) this.setApproved({ sources, deps, pkg: this.depsPkg, scopeKey: this.scopeKey });
+				// step: on a session that does not re-render on its own this build is an approved one; a reload links it
+				// again. The models are what was approved, so their imports' types are fetched now (acquireTypesOf)
+				if (!this.adoptsOnItsOwn) {
+					const typeSources = this.openSourceTexts();
+					this.setApproved({ sources, deps, pkg: this.depsPkg, scopeKey: this.scopeKey, typeSources });
+					this.acquireTypesOf(typeSources);
+				}
 			}
 
 			// step: instrument every .tsx module for Fast Refresh in this realm; the rest link as read
@@ -1413,11 +1592,7 @@ export class WebDevSession {
 				this.loadedLink = Math.max(this.loadedLink, link);
 				this.poke();
 			};
-			api.registerLocalApp(
-				this.appId,
-				() => import(/* webpackIgnore: true */ entryUrl).then((m: { default?: unknown }) => m.default ?? m).finally(loaded),
-				this.registrationMeta ?? { name: this.appName, moduleId: this.moduleId },
-			);
+			api.registerLocalApp(this.appId, () => import(/* webpackIgnore: true */ entryUrl).then((m: { default?: unknown }) => m.default ?? m).finally(loaded), this.registrationMeta ?? { name: this.appName, moduleId: this.moduleId });
 			api.invalidateApp(this.appId);
 			this.revisions++;
 			this.mounted = true;
@@ -1578,7 +1753,6 @@ export class WebDevSession {
 		this.watchListeners.add(listener);
 		return () => this.watchListeners.delete(listener);
 	}
-
 }
 
 // =============================================================================

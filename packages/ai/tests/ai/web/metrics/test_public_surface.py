@@ -524,6 +524,36 @@ class TestSecondReview:
         assert len([name for name in counters if name.startswith('pages_')]) == 3
         assert counters['names_dropped'] == 7
 
+    def test_many_models_count_under_their_providers_overflow_and_drop_no_billable_figure(self, m):
+        """R520: the model is a per-call value, so the per-model LLM names a table holds are bounded.
+
+        A request names 200 models: the engine's counters and the tree's each
+        hold 64 per-model names, the rest counts under
+        ``llm.input:openai:other``, the totals are whole, the GPU figure of the
+        same tree is there, and the snapshot stays small.
+        """
+        from ai.llm_usage import CONST_LLM_MODEL_NAMES_MAX
+
+        m._set_current_trace(3)
+        for model in range(200):
+            m._count_engine(f'llm.input:openai:model-{model}', 10)
+        m._add_engine_time({'gpu_compute': 25.0})
+        m._set_current_trace(None)
+        m._close_trace(3)
+        snapshot = m._take_snapshot()
+
+        tree = snapshot['traces']['3']
+        for counters in (snapshot['counters'], tree['counters']):
+            per_model = [
+                name for name in counters if name.startswith('llm.input:openai:') and not name.endswith(':other')
+            ]
+            assert len(per_model) == CONST_LLM_MODEL_NAMES_MAX
+            assert counters['llm.input:openai:other'] == (200 - CONST_LLM_MODEL_NAMES_MAX) * 10
+            assert sum(v for name, v in counters.items() if name.startswith('llm.input:openai:')) == 2000
+        assert tree['timers'] == {'gpu_compute': 25.0}
+        assert 'names_dropped' not in snapshot['counters']
+        assert len(json.dumps(snapshot)) < 32 * 1024
+
     def test_a_snapshot_over_its_bytes_leaves_its_events_out_never_a_tree(self, m, monkeypatch):
         """Item 3: over CONST_SNAPSHOT_BYTES the events go (counted), and the closed tree stays in."""
         m._set_current_trace(3)
@@ -896,7 +926,7 @@ case('kept', lambda: (len(written), '3' in m._build_snapshot()['traces']))
             tmp_path,
             """
 from rocketlib import gateway
-gateway.setNodeGateway(None)  # the engine's one call: this engine has no proxy
+gateway.setNodeGateway(None)  # the engine's one call: this engine installs no gateway
 gateway._seal_test_gateway()  # what ai.node does first thing
 case('node', lambda: gateway.setNodeGateway(object()))
 case('none', lambda: gateway.setNodeGateway(None))
@@ -1097,13 +1127,13 @@ CONST_CLASS_ALLOWED = {
 
 #: The public names of ``rocketlib.gateway`` (R389)
 CONST_GATEWAY_MODULE_ALLOWED = {
-    # The error self.server raises when the engine has no egress proxy
+    # The error self.server raises when the engine has no gateway installed
     'GatewayError',
     # Its subclass for a node with no connection of its own (a mode the server and the node read apart)
     'NoConnectionError',
     # The gateway's interface type: its own bodies do nothing, and installing one is the engine's one call
     'NodeGatewayLike',
-    # self.server's type: builds clients through the gateway the engine installed (CONST_NODE_SERVER_ALLOWED)
+    # self.server's type: the node's own credential's value (CONST_NODE_SERVER_ALLOWED)
     'NodeServer',
     # The unbound self.server every node without a credential shares
     'node_server',
@@ -1111,20 +1141,15 @@ CONST_GATEWAY_MODULE_ALLOWED = {
     'setNodeGateway',
 }
 
-#: The public members of ``NodeServer`` (``self.server``), each a client aimed at the proxy the engine installed
+#: The public members of ``NodeServer``, the engine's server a node's ``self.server`` wraps. A node asks
+#: for its credential through the wrapper (``rocketlib.credentials.BindingServer.credentials``), not here
 CONST_NODE_SERVER_ALLOWED = {
     'account',  # reads the node's own credential's resolved value
-    'async_http',  # an httpx asyncio client aimed at the proxy
-    'credential',  # a credential's proxy URL and label
-    'db_connect',  # a driver connection on the proxy's login lane
-    'db_engine',  # a SQLAlchemy engine on the proxy's login lane
-    'db_url',  # a SQLAlchemy URL to the proxy's database listener
-    'http',  # an httpx client aimed at the proxy
 }
 
 #: The metering names of top-level ``rocketlib`` and of the engine's ``engLib`` bindings
 CONST_ROCKETLIB_METERING_ALLOWED = {
-    # The error self.server raises when the engine has no egress proxy
+    # The error self.server raises when the engine has no gateway installed
     'GatewayError',
     # Reads the engine's busy CPU; changes nothing
     'busyCpuMs',

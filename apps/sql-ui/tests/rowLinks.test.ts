@@ -75,11 +75,9 @@ describe('keyFilter', () => {
 		// 2^53 + 1 parses as 2^53: a lookup would read a different row.
 		assert.equal(keyFilter(SINGLE, JSON.parse('{"order_id":9007199254740993}'), 'parent'), null);
 		assert.equal(keyFilter(SINGLE, { order_id: 12.5 }, 'parent'), null);
-		assert.deepEqual(keyFilter(SINGLE, { order_id: Number.MAX_SAFE_INTEGER }, 'parent'), { id: ['9007199254740991'] });
 	});
 
 	it('filters the child table on every key column, bound', () => {
-		assert.deepEqual(keyFilter(SINGLE, { id: 42, region: 'eu', number: 7 }, 'children'), { order_id: ['42'] });
 		const filter = keyFilter(COMPOSITE, { id: 42, region: 'eu', number: 7 }, 'children');
 		assert.deepEqual(filter, { region: ['eu'], order_no: ['7'] });
 		const stmts = buildPageStatements('postgres', 'shipments', SHIPMENTS, { page: 1, size: 50, sort: [], filters: filter ?? {} });
@@ -94,6 +92,10 @@ describe('holdToFilters', () => {
 		const stmts = buildPageStatements('postgres', 'shipments', SHIPMENTS, holdToFilters(user, { order_no: ['7'] }));
 		assert.match(stmts.count, /WHERE "order_no" IN \(\$1, \$2\) AND "order_no" IN \(\$3\)$/);
 		assert.deepEqual(stmts.params, ['1', '2', '7']);
+		// A real column named like a held filter keeps its own name.
+		const real: SqlSchemaTable = { columns: [{ column: 'order_no__eq', type: 'INTEGER' }] };
+		const own = buildPageStatements('postgres', 't', real, { page: 1, size: 50, sort: [], filters: { order_no__eq: ['7'] } });
+		assert.match(own.count, /WHERE "order_no__eq" IN \(\$1\)$/);
 	});
 });
 

@@ -169,6 +169,7 @@ def _pipeline(project_id: str, *, label: str = 'doors', node_id: str = NODE_ID) 
         The pipeline, with every probe parameter exposed by public name.
     """
     return {
+        'schema': 2,
         'name': 'Doors probe',
         'project_id': project_id,
         'source': 'webhook_1',
@@ -176,7 +177,7 @@ def _pipeline(project_id: str, *, label: str = 'doors', node_id: str = NODE_ID) 
             {
                 'id': 'webhook_1',
                 'provider': 'webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'parameters': {}, 'type': 'webhook'},
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
             },
             {
                 'id': node_id,
@@ -493,7 +494,12 @@ async def rig(tmp_path_factory):
     from rocketride import RocketRideClient
 
     # Step 1: a server on this machine, and a store on its disk
-    uri = os.getenv('ROCKETRIDE_URI', 'http://127.0.0.1:5565')
+    # Opt-in on an explicit server: the rung test deploys probes, publishes to @public and writes databases there
+    uri = os.getenv('ROCKETRIDE_URI', '')
+    if not uri or os.getenv('RR_TEST_LIVE_SERVER') != '1':
+        pytest.skip(
+            'set ROCKETRIDE_URI to a test server and RR_TEST_LIVE_SERVER=1 to run (the nodes:test bracket sets both)'
+        )
     if urlparse(uri).hostname not in LOCAL_HOSTS:
         pytest.skip(f'{uri} is not on this machine; the rung test deploys to @public')
     store = _store_root()
@@ -546,12 +552,13 @@ async def test_each_rung_answers_with_its_own_caller_and_identity(rig, rung):
     assert (caller['userId'], caller['teamId'], caller['orgId']) == (rig.user, rig.team, rig.org)
     assert caller['correlationId'] and caller['controlId']
 
-    # config.node names this component; it names no control, because the
-    # IGlobal it describes is shared by every control whose opens carry the
-    # same configuration (the control is the caller's: caller['controlId'])
+    # config.node names this component and the control its IGlobal belongs to: every caller of a control has
+    # its own IGlobal (keyed by the caller's control, org, user and configuration), so that control is the
+    # caller's own, on every rung, in the call's view and in the view beginGlobal read
     assert node['id'] == NODE_ID
     assert node['provider'] == 'test_doors'
-    assert node['controlId'] == ''
+    assert node['controlId'] == caller['controlId']
+    assert report['global']['node']['controlId'] == caller['controlId']
 
 
 async def test_every_rung_is_its_own_control_and_every_call_its_own_binding(rig):
@@ -698,8 +705,9 @@ async def test_every_rung_reaches_the_callers_one_node_storage_and_one_state_poo
 
 @pytest.mark.parametrize('rung', RUNGS)
 async def test_each_scope_word_reaches_its_scope_through_the_caller(rig, rung):
-    """Unscoped and @me are the caller's own, @team and a member's team name the default team, @org the org."""
+    """Unscoped and @me are the caller's own, @team and a member's team by name or id the default team, @org the org."""
     folder, key, named = f'{rig.folder}/scopes-{rung}', rig.key(f'scope-{rung}'), f'@{rig.team_name}'
+    by_id = f'=team/{rig.team}'
     report = await rig.call(
         rung,
         [
@@ -709,34 +717,41 @@ async def test_each_scope_word_reaches_its_scope_through_the_caller(rig, rung):
             {'op': 'files.write', 'path': f'{folder}/team.txt', 'text': 'team', 'scope': '@team'},
             {'op': 'files.write', 'path': f'@org/{folder}/org.txt', 'text': 'org'},
             {'op': 'files.write', 'path': f'{folder}/named.txt', 'text': 'named', 'scope': named},
+            {'op': 'files.write', 'path': f'{folder}/by-id.txt', 'text': 'by id', 'scope': by_id},
             # One value per scope under one key: three pools
             {'op': 'state.put', 'key': key, 'value': 'own'},
             {'op': 'state.put', 'key': key, 'value': 'team', 'scope': '@team'},
             {'op': 'state.put', 'key': key, 'value': 'org', 'scope': '@org'},
             {'op': 'state.get', 'key': key, 'scope': '@me'},
             {'op': 'state.get', 'key': key, 'scope': named},
+            {'op': 'state.get', 'key': key, 'scope': by_id},
             {'op': 'state.get', 'key': key},
         ],
     )
-    for index in range(8):
+    for index in range(9):
         report.value(index)
 
-    # @me is the caller's own, a member's team by name is the default team's
-    assert [report.value(index) for index in (8, 9, 10)] == ['own', 'team', 'own']
+    # @me is the caller's own, a member's team by name and by id is the default team's
+    assert [report.value(index) for index in (9, 10, 11, 12)] == ['own', 'team', 'team', 'own']
 
     # The caller's own, the default team's and the org's .node-storage on disk
     user, team, org = (rig.node_storage(kind) / folder for kind in ('user', 'team', 'org'))
     assert sorted(p.name for p in user.iterdir() if not p.name.startswith('.')) == ['me.txt', 'own.txt']
-    assert sorted(p.name for p in team.iterdir() if not p.name.startswith('.')) == ['named.txt', 'team.txt']
+    assert sorted(p.name for p in team.iterdir() if not p.name.startswith('.')) == [
+        'by-id.txt',
+        'named.txt',
+        'team.txt',
+    ]
     assert sorted(p.name for p in org.iterdir() if not p.name.startswith('.')) == ['org.txt']
 
 
 @pytest.mark.parametrize('rung', RUNGS)
 async def test_a_team_the_caller_is_no_member_of_and_a_word_that_is_no_scope_are_refused(rig, rung):
     """A team of nobody and every word that is no scope are refused on both doors, writing nothing."""
-    # A team of nobody, the two rungs that are no storage, an identity, a bare word, a path: each on both doors
+    # A team of nobody by name and by id, the two rungs that are no storage, an identity (a person's: a team by id,
+    # =team/<tid>, is a scope word, a member's only), a bare word, a path: each on both doors
     stranger = f'@not-a-team-{rig.nonce}'
-    words = (stranger, '@spec', '@public', f'=team/{rig.team}', 'team', '@team/x')
+    words = (stranger, f'=team/not-a-team-{rig.nonce}', '@spec', '@public', f'=user/{rig.user}', 'team', '@team/x')
     ops = [{'op': 'state.put', 'key': rig.key('refused'), 'value': 1, 'scope': word} for word in words]
     ops += [
         {'op': 'files.write', 'path': f'{rig.folder}/refused-{index}.txt', 'text': 'x', 'scope': word}
@@ -1192,10 +1207,13 @@ async def test_a_sub_pipe_serves_the_same_call(rig, rung):
 
 
 @pytest.mark.parametrize('rung', RUNGS)
-async def test_a_forged_sub_pipe_caller_only_mislabels(rig, rung):
-    """A forged sub-pipe caller fools the node only: the server writes for the real caller."""
-    # The server-set identity rewritten on the sub-pipe; its binding left as it was. The
-    # forged ids are this run's own, so a tree an earlier run or another test left in the
+async def test_a_forged_sub_pipe_caller_is_refused(rig, rung):
+    """A sub-pipe's caller cannot be rewritten at all: the attempt is refused and it keeps the binding's."""
+    # This used to assert that a forged caller fooled the NODE while the server
+    # wrote for the real caller - a node could lie to itself. The engine's API
+    # no longer has a caller setter, so the write raises and the sub-pipe
+    # carries the caller the engine copied from this binding. The forged ids are
+    # still this run's own, so a tree an earlier run or another test left in the
     # store can never stand in for one this call created
     forged = {
         'userId': f'mallory-{rig.nonce}',
@@ -1208,6 +1226,9 @@ async def test_a_forged_sub_pipe_caller_only_mislabels(rig, rung):
     report = await rig.call(
         rung,
         [
+            # The real caller, to compare the nested one against rather than
+            # hard-coding whatever this rung's identity happens to be
+            {'op': 'report'},
             {
                 'op': 'subpipe',
                 'caller': forged,
@@ -1222,14 +1243,20 @@ async def test_a_forged_sub_pipe_caller_only_mislabels(rig, rung):
             {'op': 'state.delete', 'key': key},
         ],
     )
-    nested = _nested(report, 0)
+    real = report.value(0)['caller']
+    nested = _nested(report, 1)
     assert all(result['ok'] for result in nested), nested
 
-    # The nested node believes the forgery: a node can lie to itself
-    assert nested[0]['value']['caller']['userId'] == forged['userId']
+    # The forge was refused, so the nested node cannot even mislabel ITSELF: it
+    # reports this binding's caller, which the engine carried onto the sub-pipe.
+    # The probe node asserts the refusal on its side (its write raises), so a
+    # write that started succeeding again would fail there, not quietly here
+    assert nested[0]['value']['caller']['userId'] == real['userId']
+    assert nested[0]['value']['caller']['userId'] != forged['userId']
 
-    # The server does not: the writes landed with the REAL caller and their real team, nothing with the forged ones
-    assert report.value(1) == 'forged'
+    # And the writes land with the real caller and their real team, as before:
+    # nothing of the forged identity exists anywhere
+    assert report.value(2) == 'forged'
     assert (rig.node_storage('user') / path).read_text(encoding='utf-8') == 'forged'
     assert (rig.node_storage('team') / path).read_text(encoding='utf-8') == 'forged'
     for kind, ident in (('users', forged['userId']), ('teams', forged['teamId']), ('orgs', forged['orgId'])):
@@ -1238,9 +1265,14 @@ async def test_a_forged_sub_pipe_caller_only_mislabels(rig, rung):
 
 
 @pytest.mark.parametrize('rung', RUNGS)
-async def test_a_forged_sub_pipe_binding_reaches_nothing(rig, rung):
-    """A sub-pipe whose binding is forged reaches no state and no file."""
-    # A sub-pipe whose binding is forged tries both doors; the outer call then reads what is there
+async def test_a_sub_pipes_binding_cannot_be_forged(rig, rung):
+    """A sub-pipe's binding cannot be rewritten, so it acts as the real one rather than reaching nothing."""
+    # This used to assert that a sub-pipe carrying a forged correlationId
+    # reached no state and no file: every door failed with a DoorError, because
+    # the server did not know that binding. There is no way to forge one now -
+    # the caller write is refused - so the sub-pipe keeps this binding and its
+    # doors WORK. The thing the test exists for is stronger than before: a
+    # forged binding is not refused, it is unreachable
     path, key = f'{rig.folder}/{rung}/bound.txt', rig.key(f'bound-{rung}')
     report = await rig.call(
         rung,
@@ -1259,24 +1291,41 @@ async def test_a_forged_sub_pipe_binding_reaches_nothing(rig, rung):
     )
     nested = _nested(report, 0)
     for result in nested:
-        assert not result['ok'] and 'DoorError' in result['error'], nested
-    assert report.value(1) is None
-    assert not (rig.node_storage('user') / path).exists()
+        assert result['ok'], nested
+
+    # Written as the REAL binding: the outer call reads what the sub-pipe wrote,
+    # and it is on the real caller's storage. Nothing is keyed to the forged id
+    assert nested[2]['value'] == 'forged'
+    assert report.value(1) == 'forged'
+    assert (rig.node_storage('user') / path).read_text(encoding='utf-8') == 'forged'
+    assert not (rig.store / 'users' / 'forged-binding').exists()
+    assert rig.strays() == []
 
 
-async def test_forged_sub_pipe_params_reach_only_the_calls_own_parameters(rig):
+async def test_a_sub_pipe_cannot_be_given_parameters_through_its_caller(rig):
+    """Neither a parameter of the node's own nor the control's can be set on a sub-pipe any more.
+
+    Before, the first of these worked: a node could choose a parameter for its
+    own sub-call by writing a caller onto the sub-pipe, and only the control's
+    own values were refused. The caller is not writable now, so the sub-pipe
+    inherits this binding's settings and NEITHER can be set. The second case is
+    unchanged in effect - the control's value was already unreachable - and the
+    first is a capability a node no longer has.
+    """
     report = await rig.call(
         'me',
         [
-            # A parameter the node chooses for its own sub-call: its call, its choice
+            # The binding's own settings, to compare against
+            {'op': 'report'},
+            # What used to be the node's own choice for its sub-call
             {'op': 'subpipe', 'caller': {'params': {NODE_ID: {'greeting': 'chosen'}}}, 'ops': [{'op': 'report'}]},
-            # The control's own value: no call may set it, a forged one included
+            # The control's own value: never settable, forged or not
             {'op': 'subpipe', 'caller': {'params': {NODE_ID: {'label': 'forged'}}}, 'ops': [{'op': 'report'}]},
         ],
     )
-    assert _nested(report, 0)[0]['value']['settings']['greeting'] == 'chosen'
-    refused = _nested(report, 1)[0]
-    assert not refused['ok'] and 'ConfigError' in refused['error'] and 'not a parameter' in refused['error']
+    inherited = report.value(0)['settings']['greeting']
+    assert _nested(report, 1)[0]['value']['settings']['greeting'] == inherited
+    assert _nested(report, 2)[0]['value']['settings']['greeting'] == inherited
 
 
 @pytest.mark.parametrize('rung', ('spec', 'team'))

@@ -21,7 +21,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""``@tool_function(console_only=True)`` marks the descriptor; the node still lists and runs the tool.
+"""``@tool_function(console_only=True)`` marks the descriptor; the node still lists the tool.
 
 The flag only adds ``console_only: True`` to the ``tool.query`` descriptor. The
 agent host reads it and hides the tool from agents; the node's own
@@ -60,11 +60,3 @@ def test_tool_query_lists_the_console_only_tool_with_the_flag():
 
 def test_a_tool_without_the_flag_has_an_unchanged_descriptor():
     assert _query()['ask'] == {'name': 'ask', 'description': 'Agent tool.', 'inputSchema': {'type': 'object'}}
-
-
-def test_tool_invoke_still_runs_the_console_only_tool():
-    param = {'tool_name': 'browse', 'input': {}}
-
-    _Node()._dispatch_tool(param, 'tool.invoke')
-
-    assert param['output'] == {'tool': 'browse'}

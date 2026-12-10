@@ -24,10 +24,8 @@
 """
 Mistral AI vision binding for the ChatLLM.
 
-The node reaches Mistral AI through the egress proxy, on the connection its
-caller's levels chose (its service declares a ``mistral`` credential): the
-client is aimed at the connection's proxy URL with a placeholder key, and the
-proxy writes the connection's own key into each request.
+The node's IGlobal fetches its ``mistral`` connection when the pipeline starts
+and hands the key to this chat, which talks to Mistral AI with the Mistral SDK.
 """
 
 import os
@@ -36,18 +34,23 @@ from depends import depends  # type: ignore
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
-from ai.common.egress_chat import EgressChat
-from ai.egress.client import PLACEHOLDER_KEY, Credential
+from rocketlib import warning
+from ai.common.egress_chat import sanitize_provider_message
+from ai.common.utils import close_async_client, no_cookies
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+import httpx2
 from mistralai.client import Mistral
+
+#: The Mistral API, named by the node as the other nodes name their provider's API
+MISTRAL_API = 'https://api.mistral.ai'
 from mistral_common.tokens.tokenizers.mistral import MistralTokenizer
 
 
-class Chat(EgressChat, ChatBase):
+class Chat(ChatBase):
     """
     Mistral Vision AI chat bot.
 
@@ -59,7 +62,7 @@ class Chat(EgressChat, ChatBase):
 
     _client: Mistral
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Initialize the Mistral Vision chat instance.
 
@@ -67,29 +70,67 @@ class Chat(EgressChat, ChatBase):
             provider: The node's logical type.
             connConfig: The control's resolved configuration.
             bag: The endpoint bag.
-            credential: The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal).
+            apikey: The key of the node's Mistral connection, fetched by the IGlobal.
         """
         super().__init__(provider, connConfig, bag)
 
-        # The client sends to the proxy's URL for the connection; the type has
-        # no clientBase, so the URL is the origin's root and the SDK's own
-        # paths (/v1/chat/completions) follow it. The SDK requires a key, so
-        # it gets a placeholder, which the proxy replaces with the
-        # connection's own. mistralai 3 is built on httpx2. No timeout is set
-        # on the clients: the SDK sends its own with each request (300 s
-        # unless a call names one), which also overrode the 120 s of the
-        # client this node built before
-        self._egress_begin(credential, http2=True)
+        # The chat's own HTTP clients, sync and async, which read no proxy, CA or .netrc from the
+        # environment (the SDK's own would, and it builds its async one even when given a sync one);
+        # the SDK leaves a client it was given open, so close() closes both.
+        # mistralai 3 is built on httpx2: its clients are httpx2 ones
+        # deferred: an engine-path import (a test may stand in for ai while the node loads)
+        from ai.common.utils.outbound import httpx_kwargs
+
+        self._http_client = httpx2.Client(
+            follow_redirects=True, **httpx_kwargs(system_default=True, proxy_type=httpx2.Proxy), cookies=no_cookies()
+        )
+        self._http_async_client = httpx2.AsyncClient(
+            follow_redirects=True, **httpx_kwargs(system_default=True, proxy_type=httpx2.Proxy), cookies=no_cookies()
+        )
+
+        # The SDK sends its own timeout with each request (300 s unless a call names one)
         try:
             self._client = Mistral(
-                api_key=PLACEHOLDER_KEY,
-                server_url=credential.url,
+                api_key=apikey,
+                server_url=MISTRAL_API,
                 client=self._http_client,
                 async_client=self._http_async_client,
             )
+            # Telemetry is the node's to decide, not the environment's: left alone, the SDK reads MISTRAL_SDK_TELEMETRY on
+            # the first request and can send the key to the host MISTRAL_OTLP_TRACES_ENDPOINT names. False here is
+            # read by mistralai/extra/observability/telemetry.py (getattr(sdk_config, "telemetry")) before the environment
+            self._client.sdk_configuration.telemetry = False
         except Exception as e:
-            raise ValueError(f'Failed to initialize Mistral AI client: {str(e)}')
+            self._close_http_clients()
+            # The SDK's text, sanitized: it is shown to the caller and logged. Not chained,
+            # so no traceback shows the SDK's raw error
+            raise ValueError(
+                f'Failed to initialize Mistral AI client ({type(e).__name__}): {sanitize_provider_message(str(e))}'
+            ) from None
+
+    def close(self) -> None:
+        """Close the Mistral client the chat opened, and the HTTP clients it sends through; never raises."""
+        # A client close that fails is logged by its type alone and the HTTP clients are still closed, as in
+        # the other chats: the error that ended a failed start is the one that goes up
+        try:
+            client = getattr(self, '_client', None)
+            if client is not None:
+                client.__exit__(None, None, None)
+        except Exception as e:
+            warning(f'Closing the Mistral client failed: {type(e).__name__}')
+        finally:
+            self._close_http_clients()
+
+    def _close_http_clients(self) -> None:
+        """Close the chat's own sync and async HTTP clients; never raises."""
+        # A sync close that fails is logged by its type alone and the async client is still
+        # closed: the error that ended a failed start is the one that goes up
+        try:
+            self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
 
     def _tokenizer(self) -> MistralTokenizer:
         """Return the tokenizer of the call's model, built once per model."""
@@ -176,7 +217,8 @@ class Chat(EgressChat, ChatBase):
             return f'Vision request timed out. The {self.call.model} model may need more time - please try again.'
         if any(phrase in error_lower for phrase in ['connection', 'network', 'unreachable']):
             return 'Network connection issue. Please check your internet connection.'
-        return f'Mistral Vision API error: {error_msg}'
+        # Any other answer: the provider's own text, as the shared sanitizer leaves it (no host, address or key)
+        return f'Mistral Vision API error: {sanitize_provider_message(error_msg)}'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""

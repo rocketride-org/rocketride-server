@@ -24,6 +24,11 @@
 
 // jest.config.js
 
+// A CommonJS file Jest loads with Node: module and require are Node's
+/* global module, require */
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { MAX_TEST_WORKERS } = require('../../scripts/lib/test-workers');
+
 module.exports = {
 	preset: 'ts-jest',
 	testEnvironment: 'node', // Use node environment for Node.js WebSocket testing
@@ -49,6 +54,9 @@ module.exports = {
 	coverageReporters: ['text', 'lcov', 'html'],
 	testTimeout: 120000, // 120 seconds for integration tests (CI runners can be slow)
 	verbose: true,
+
+	// At most MAX_TEST_WORKERS (scripts/lib/test-workers.js) worker processes, whatever the machine's core count
+	maxWorkers: MAX_TEST_WORKERS,
 
 	// Force Jest to exit after all tests complete even if there are still
 	// open handles (e.g. WebSocket connections that failed to close).

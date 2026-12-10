@@ -65,8 +65,13 @@ class IValidator(IValidatorBase):
             )
             return
 
-        # The options are params, which self.config refuses: their stored values are in the full view
-        for read, view in ((node_config.read_auth, config), (node_config.read_options, self._resolved())):
+        # The call's options are params, which self.config refuses: their stored values are in the full view
+        readers = (
+            (node_config.read_auth, config),
+            (node_config.read_control_options, config),
+            (node_config.read_options, self._resolved()),
+        )
+        for read, view in readers:
             try:
                 read(view)
             except Exception as e:

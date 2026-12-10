@@ -267,12 +267,21 @@ def _engine_work() -> Iterator[None]:
     its own request's work in it would move that CPU onto the other callers
     of a shared engine.
     """
-    previous = _meter.detach()
+    # ONE meter for both halves (R579). The module global can be rebound
+    # while this block is open - ai.web.metrics registers the real meter when
+    # it first loads, and what runs in here is beginGlobal, which is where a
+    # node does its first imports and asks for its credential. Reading the
+    # global twice would then hand the NEW meter the OLD one's detach value:
+    # starting under the no-op meter and finishing under the real one gives
+    # restore a None to unpack, and the TypeError comes out of this finally,
+    # masking whatever the block was doing
+    meter = _meter
+    previous = meter.detach()
     started = time.thread_time()
     try:
         yield
     finally:
-        _meter.restore(previous, (time.thread_time() - started) * 1000.0)
+        meter.restore(previous, (time.thread_time() - started) * 1000.0)
 
 
 # ============================================================================

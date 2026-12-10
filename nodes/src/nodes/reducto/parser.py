@@ -26,18 +26,19 @@ from typing import Any, Dict, Mapping, Optional, List
 import httpx
 from rocketlib import debug
 
-from ai.egress.client import PLACEHOLDER_KEY, proxy_refusal
-
 #: Each request's timeout: reductoai 0.27's own default (DEFAULT_TIMEOUT), one hour with five seconds to connect.
 REQUEST_TIMEOUT = httpx.Timeout(timeout=3600, connect=5.0)
+
+#: Reducto's public API base, used when the connection names no custom endpoint.
+REDUCTO_API_BASE = 'https://platform.reducto.ai'
 
 
 def failure_reason(error: BaseException) -> str:
     """
-    Why a parse failed, in words a person reads: the egress proxy's own reason, Reducto's status, or the failure's kind.
+    Why a parse failed, in words a person reads: Reducto's status, or the failure's kind.
 
     Never the error's own text: an SDK error can quote the request it was
-    sent with (the proxy's address among it), and a person can act on none of that.
+    sent with, and a person can act on none of that.
 
     Args:
         error: What the SDK (or the upload) raised. The SDK's errors carry
@@ -48,9 +49,6 @@ def failure_reason(error: BaseException) -> str:
         A short phrase.
     """
     response = getattr(error, 'response', None)
-    refused = proxy_refusal(response)
-    if refused:
-        return f'the egress proxy refused it: {refused}'
     status = getattr(error, 'status_code', None) or getattr(response, 'status_code', None)
     if isinstance(status, int):
         return f'Reducto answered HTTP {status}'
@@ -71,8 +69,8 @@ class Parser:
     - Table detection and parsing
     """
 
-    def __init__(self, provider: str, bag: Dict[str, Any], credential: Any, http_client: Any):
-        """Initialize the Reducto parser on the control's connection at the egress proxy.
+    def __init__(self, provider: str, bag: Dict[str, Any], apikey: str, base_url: str, http_client: Any):
+        """Initialize the Reducto parser from the control's connection.
 
         The mode and its options are each call's: ``parse`` takes the call's
         settings, so one parser (one connection) serves every call.
@@ -80,21 +78,21 @@ class Parser:
         Args:
             provider: The provider identifier
             bag: Shared resource bag from the endpoint
-            credential: The node's connection at the proxy (``self.server.credential()``)
-            http_client: The control's httpx client carrying the proxy's hooks
-                (``ai.egress.sdk.sdk_http_client``), shared by every parse's client
+            apikey: The key of the node's Reducto connection, fetched by the IGlobal
+            base_url: Reducto's API base: the connection's custom endpoint, or ``REDUCTO_API_BASE``
+            http_client: The control's httpx client, shared by every parse's client
         """
         # Store the bag explicitly
         self.bag = bag
 
-        # The connection's URL at the proxy and the client the SDK sends through; no key is in either
-        self._credential = credential
+        self._apikey = apikey
+        self._base_url = base_url
         self._http_client = http_client
 
         debug('Reducto Parser initialized on its connection')
 
     def _client(self) -> Any:
-        """A Reducto client on the connection: its proxy URL, a placeholder key, the proxy's httpx client.
+        """A Reducto client from the connection's key, on the control's httpx client.
 
         The explicit base URL beats REDUCTO_BASE_URL in the engine's environment
         (reducto/_client.py), and the explicit key beats REDUCTO_API_KEY and the
@@ -106,8 +104,8 @@ class Parser:
         from reducto import Reducto
 
         return Reducto(
-            api_key=PLACEHOLDER_KEY,
-            base_url=self._credential.url,
+            api_key=self._apikey,
+            base_url=self._base_url,
             timeout=REQUEST_TIMEOUT,
             http_client=self._http_client,
         )
@@ -318,13 +316,13 @@ class Parser:
                         import re
 
                         combined = re.sub(r'\n{3,}', '\n\n', combined)
-                        debug(f'Combined text: {combined}')
                     else:
                         combined = ''
                         debug('No text content found')
 
+                    # Sizes only: the text and the tables are a caller's document, never the engine log's
                     for i, table in enumerate(tables, 1):
-                        debug(f'\n--- Table {i} ---\n{table}')
+                        debug(f'Reducto Parser: table {i}: {len(table)} chars')
 
                     debug(f'Reducto Parser: Extracted {len(combined)} chars of text, {len(tables)} table(s)')
                     return combined, tables

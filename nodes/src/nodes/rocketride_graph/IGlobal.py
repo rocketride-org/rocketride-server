@@ -21,87 +21,57 @@
 # SOFTWARE.
 # =============================================================================
 
-"""RocketRide cloud graph global state.
+"""RocketRide cloud graph global state: configuration only.
 
-Mirrors ``graph_neo4j`` on :class:`GraphGlobalBase`, with two differences:
+The node is served by the graph door (plan R7 §7.6). The server's gateway runs
+every query: it holds the tenant database's connection, its Apache AGE
+version and the Cypher-to-AGE translation (``ai.common.graph.age``), and it
+caches the reflected schema. So this IGlobal holds no connection, no DSN, no
+AGE version and no schema cache. It holds what its configuration says: the
+scope word its instances open the door with, and whether raw Cypher may run.
 
-1. **Connection** — no host/user/password config; the DSN is the one the
-   task engine delivered for the node's scope / target
-   (``ai.common.rocketride_db``), same seam as ``rocketride_sql`` /
-   ``rocketride_vector``. The tenant database is Postgres + Apache AGE.
-2. **Query paths** — Apache AGE cannot run bare Cypher, so ``_run_query``
-   (safe), ``_run_query_raw`` (EXECUTE) and ``_validate_query`` all route
-   through the Cypher->AGE translation layer (``ai.common.graph.age``).
+The query hooks of ``GraphGlobalBase`` run on the session the calling
+instance hands them: that instance's ``self.graph`` for the configured scope
+(``IInstance._graph_session``), which belongs to that binding alone. Each
+hook maps onto one door call:
 
-Session discipline: the cloud endpoint is a transaction-mode pooler, so every
-query runs inside one transaction whose settings are ``SET LOCAL`` only (the
-translated plan carries them). The safe path additionally makes its
-transaction ``READ ONLY`` — server-side write protection, with the base's
-``check_read_cypher`` and the layer's semantic firewall as defence-in-depth.
-One transaction per call: every path commits or rolls back before it returns.
-Every binding of the control shares the one connection, and a commit ends
-whatever transaction is open on it, so each transaction holds the
-connection lock from its first statement to its commit or rollback: a
-schema lookup can never commit an EXECUTE that is still checking its row cap.
+====================  ==================================================
+hook                  door call
+====================  ==================================================
+``_run_query``        ``query(..., read_only=True)``: the gateway's safe
+                      translation, in a READ ONLY transaction
+``_read_rows``        the same call, for the ``read_query`` tool
+``_run_query_raw``    ``query(..., read_only=False)``: the EXECUTE path
+``_validate_query``   ``explain``
+``schema_for``        ``schema`` (``edges`` read as ``relationships``);
+                      ``graphs`` only when it fails, to name a missing
+                      graph
+====================  ==================================================
 
-What the control keeps: the tenant connection (``scope`` / ``target``, the
-expensive thing) and the AGE version. The graph name, the row cap, the timeout
-and the gates are per-call parameters read from the calling instance's
-``settings``; the reflected schema is a bounded cache keyed by graph name,
-filled on a graph's first use.
+Every door call is one transaction of its own in the gateway (C9): the graph
+door has no begin, commit or rollback, as the node had none before. The graph
+name, the row caps and the timeout are per-call parameters read from the
+calling instance's ``settings``. The scope is configuration only (C3): a
+caller cannot switch the database a call reaches. The execute gate is
+configuration too: a caller cannot turn raw Cypher on.
+
+A refusal (the scope, an authorization, a limit, or the graph door on a
+server without a database broker) is raised by the door as ``DoorRefused``
+and passes through every hook unchanged, so the instance can show it as a
+refusal (``IInstance._refusal``). A ``DoorMemoryError`` (the server's memory
+for door results held the call back) is temporary and never a verdict on a
+query: ``_validate_query`` raises it rather than hand it to the repair loop.
 """
 
-import os
-import re
-import threading
-from collections import OrderedDict
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from depends import depends
+from rocketlib import DoorMemoryError, DoorQueryError, warning
 
-# psycopg2 is imported at module scope, so the requirements are installed before
-# that happens. This module is only imported on the run path (config mode
-# imports the validator alone), so the install never runs while a user is merely
-# opening the node's settings panel.
-depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
+from ai.common.door_scope_words import scope_problem
+from ai.common.graph import GraphGlobalBase, GraphNode, GraphPath, GraphRelationship, max_execute_rows
 
-import psycopg2
-from psycopg2 import sql
-
-from rocketlib import warning
-from ai.common.graph import GraphGlobalBase, max_execute_rows
-from ai.common.graph.age import (
-    CAPABILITY_TABLES,
-    DEFAULT_AGE_VERSION,
-    AgeTranslationError,
-    FirewallConfig,
-    TranslateMode,
-    TranslatedQuery,
-    decode_agtype,
-    decode_row,
-    translate,
-)
-from ai.common.rocketride_db import db_target, resolve_rocketride_dsn
-
-from .IValidator import probe_connection
-
+#: The graph the provisioner creates in every RocketRide database.
 DEFAULT_GRAPH_NAME = 'rocketride'
-DEFAULT_MAX_ROWS = 1000
-DEFAULT_QUERY_TIMEOUT_MS = 30000
-
-# Reflection fan-out bounds (mirrors graph_falkordb's sampling posture).
-SCHEMA_LABEL_LIMIT = 200
-SCHEMA_REL_LIMIT = 100
-
-# Same identifier rule the translation layer applies to graph names — labels
-# interpolated into Cypher text must conform (see _sample_edge_endpoints).
-VALID_LABEL = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,62}$')
-
-
-#: The most graph schemas one control keeps. A tenant database holds a handful
-#: of graphs; past this the least recently used entry is reflected again on its
-#: next use (a cache: losing an entry costs time, never an answer).
-SCHEMA_CACHE_LIMIT = 16
 
 
 # =============================================================================
@@ -110,468 +80,499 @@ SCHEMA_CACHE_LIMIT = 16
 
 
 def graph_name(settings: Mapping) -> str:
-    """Return the AGE graph this call addresses."""
+    """Return the AGE graph this call addresses.
+
+    Args:
+        settings: The call's settings (``IInstance.settings``).
+
+    Returns:
+        str: The graph name, trimmed.
+    """
     return str(settings['graph']).strip()
 
 
 def max_rows(settings: Mapping) -> int:
-    """Return this call's row ceiling for the safe read path (the schema bounds it)."""
+    """Return this call's row ceiling for the safe read path (the schema bounds it).
+
+    Args:
+        settings: The call's settings (``IInstance.settings``).
+
+    Returns:
+        int: Between 1 and 25,000.
+    """
     return int(settings['max_rows'])
 
 
-def query_timeout_ms(settings: Mapping) -> int:
-    """Return this call's statement timeout in milliseconds (the schema bounds it)."""
-    return int(settings['query_timeout_ms'])
+def query_timeout(settings: Mapping) -> float:
+    """Return this call's statement timeout in seconds, as the door takes it.
+
+    The setting is in milliseconds, as it was when the node ran the statement
+    itself; the door's ``timeout`` is in seconds.
+
+    Args:
+        settings: The call's settings (``IInstance.settings``).
+
+    Returns:
+        float: The timeout in seconds.
+    """
+    return int(settings['query_timeout_ms']) / 1000.0
+
+
+# =============================================================================
+# The door's replies, in the shapes the graph base works with
+# =============================================================================
+
+
+def rows_of(result: Mapping) -> List[Dict[str, Any]]:
+    """Return a door ``query`` reply's rows as column -> value dicts.
+
+    Args:
+        result: The reply, ``{columns, rows}``; a row is an object keyed by
+            column, or a list in column order.
+
+    Returns:
+        List[Dict[str, Any]]: One dict per row.
+
+    Raises:
+        ValueError: A row is neither an object nor a list.
+    """
+    columns = list(result.get('columns') or [])
+    rows: List[Dict[str, Any]] = []
+    for row in result.get('rows') or []:
+        if isinstance(row, Mapping):
+            rows.append(dict(row))
+        elif isinstance(row, (list, tuple)):
+            rows.append(dict(zip(columns, row)))
+        else:
+            raise ValueError(f'the graph door returned a row of type {type(row).__name__}, not an object or a list')
+    return rows
+
+
+def schema_of(result: Mapping) -> Dict[str, Any]:
+    """Return a door ``schema`` reply in the shape the LLM prompt reads.
+
+    Args:
+        result: The reply, ``{nodes: {label: [[property, type], ...]},
+            edges: [{type, start, end}, ...]}``.
+
+    Returns:
+        Dict[str, Any]: ``{'nodes': {label: [(property, type), ...]},
+        'relationships': [{'type', 'start', 'end'}, ...]}``.
+
+    Raises:
+        ValueError: A property is not a ``[property, type]`` pair.
+    """
+    nodes: Dict[str, List[Tuple[str, str]]] = {}
+    for label, properties in (result.get('nodes') or {}).items():
+        pairs: List[Tuple[str, str]] = []
+        for entry in properties or []:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                raise ValueError(f'the graph door described a property of {label!r} as {entry!r}, not [name, type]')
+            pairs.append((str(entry[0]), str(entry[1])))
+        nodes[str(label)] = pairs
+    relationships = [
+        {'type': str(edge.get('type') or ''), 'start': str(edge.get('start') or ''), 'end': str(edge.get('end') or '')}
+        for edge in result.get('edges') or []
+        if isinstance(edge, Mapping) and edge.get('type')
+    ]
+    return {'nodes': nodes, 'relationships': relationships}
+
+
+_VERTEX_KEYS = frozenset({'id', 'label', 'properties'})
+_EDGE_KEYS = frozenset({'id', 'label', 'start_id', 'end_id', 'properties'})
+
+
+def _is_entity(value: Any, keys: frozenset) -> bool:
+    """Return True when ``value`` has the door's shape of a vertex or an edge (``keys``): AGE's integer id."""
+    return (
+        isinstance(value, Mapping)
+        and set(value) == keys
+        and isinstance(value['id'], int)
+        and not isinstance(value['id'], bool)
+        and isinstance(value['label'], str)
+        and isinstance(value['properties'], Mapping)
+    )
+
+
+def _is_vertex(value: Any) -> bool:
+    return _is_entity(value, _VERTEX_KEYS)
+
+
+def _is_edge(value: Any) -> bool:
+    return _is_entity(value, _EDGE_KEYS)
+
+
+def _door_graph_value(value: Any) -> Any:
+    """Read a door value's vertex, edge and path shapes back as the ``graph_result`` types.
+
+    The door decodes AGE's ``::vertex``, ``::edge`` and ``::path`` to plain
+    values (``ai.common.graph.age.decode``): a vertex is a map of exactly
+    ``id``, ``label`` and ``properties``, an edge one of exactly ``id``,
+    ``label``, ``start_id``, ``end_id`` and ``properties``, and a path the
+    list of them, vertex and edge in turn, in traversal order. Those shapes
+    are what is read back; a map the query builds with exactly those keys
+    reads as an entity too, since the door's reply does not tell them apart.
+
+    Args:
+        value: One cell of a door ``query`` reply, or a value inside one.
+
+    Returns:
+        Any: ``value`` with each entity shape as ``GraphNode``,
+        ``GraphRelationship`` or ``GraphPath``.
+    """
+    if _is_vertex(value):
+        return GraphNode(value['id'], [value['label']] if value['label'] else [], value['properties'])
+    if _is_edge(value):
+        return GraphRelationship(value['id'], value['label'], value['start_id'], value['end_id'], value['properties'])
+    if isinstance(value, (list, tuple)):
+        if (
+            len(value) >= 3
+            and len(value) % 2 == 1
+            and all(_is_vertex(v) for v in value[0::2])
+            and all(_is_edge(e) for e in value[1::2])
+        ):
+            # A path alternates vertex, edge, vertex, ... in traversal order
+            entities = [_door_graph_value(v) for v in value]
+            return GraphPath(entities[0::2], entities[1::2])
+        return [_door_graph_value(v) for v in value]
+    if isinstance(value, Mapping):
+        return {key: _door_graph_value(item) for key, item in value.items()}
+    return value
 
 
 class IGlobal(GraphGlobalBase):
-    """Postgres + Apache AGE global for the RocketRide cloud graph node."""
+    """The RocketRide cloud graph's control: its scope word and its execute gate, nothing else."""
 
-    client = None
-    age_version: str = ''
     supports_execute_params = True
-    # The graph is a per-call parameter: nothing to reflect before a call names one.
+    # The graph is a per-call parameter and the IGlobal has no connection:
+    # nothing is reflected before a call names a graph
     reflect_at_start = False
 
-    # Bounded cache: graph name -> reflected schema, least recently used last
-    # out. Built in _open_driver, dropped in _close_driver.
-    _schemas: Optional[OrderedDict] = None
-    _schema_lock: Optional[threading.Lock] = None
+    #: The scope word every instance opens its door with: ``@me``, ``@team``,
+    #: ``@org`` or ``@<team name>`` (an old pipe's empty scope is rewritten to
+    #: ``@org`` by the pipe conversion). Configuration, never a parameter, so
+    #: a caller cannot switch it (C3).
+    scope: str = ''
 
-    # Held for the whole of each transaction on the shared connection (its
-    # first statement to its commit or rollback). Taken after _schema_lock,
-    # never before it, and never nested.
-    _conn_lock: Optional[threading.Lock] = None
+    #: Whether the execute tool may run raw Cypher. Configuration, never a
+    #: parameter, so a caller cannot turn it on.
+    allow_execute: bool = False
 
     # ------------------------------------------------------------------
-    # Driver lifecycle
+    # Lifecycle: configuration only
     # ------------------------------------------------------------------
 
-    def _open_driver(self, config: Mapping) -> None:
-        """Read the delivered DSN, connect, and fail fast on a database without AGE.
+    def beginGlobal(self) -> None:
+        """Read the scope word and the execute gate from the control's config, refusing a scope the door would not take.
 
-        Only ``scope`` and ``target`` are read: a different value is a
-        different tenant database, hence a different control. Whether a graph
-        exists is checked when a call first names it (``schema_for``).
+        No database is reached here: the door opens on an instance's first
+        call, for that instance's binding, and the gateway decides the scope
+        then. A value that is no scope word (an old ``org``/``team``/``user``
+        the pipe conversion could not rewrite, ``@public``, ``=user/...``) is
+        refused here, before any call, as the IValidator refuses it at save.
+
+        Raises:
+            ValueError: The configured scope is not a scope word.
         """
-        self._schemas = OrderedDict()
-        self._schema_lock = threading.Lock()
-        self._conn_lock = threading.Lock()
+        problem = scope_problem(self.config['scope'])
+        if problem is not None:
+            raise ValueError(problem)
+        self.scope = str(self.config['scope'] or '')
 
-        # The one RocketRide difference: the delivered DSN, no connection config.
-        dsn = resolve_rocketride_dsn(*db_target(config))
-
-        # Bounded connect so an unreachable pooler fails fast (matches the
-        # probe's 3s timeout) instead of waiting out the OS TCP timeout.
-        self.client = psycopg2.connect(dsn, connect_timeout=3)
-
-        # Fail-fast round-trip: AGE present.
-        with self.client.cursor() as cur:
-            cur.execute("SELECT extversion FROM pg_extension WHERE extname = 'age'")
-            row = cur.fetchone()
-            if row is None:
-                raise RuntimeError('The tenant database does not have the Apache AGE extension installed')
-            self.age_version = row[0]
-            if self.age_version not in CAPABILITY_TABLES:
-                warning(
-                    f'rocketride_graph: no Cypher rules for Apache AGE {self.age_version}; '
-                    f'using the strict AGE {DEFAULT_AGE_VERSION} rules'
-                )
-        self.client.commit()
-
-    def _close_driver(self) -> None:
-        self._schemas = None
-        if self.client is not None:
-            self.client.close()
-            self.client = None
-
-    def _probe_connection(self, config: Mapping) -> None:
-        """Save-time probe; the one copy lives beside the validator."""
-        probe_connection(config)
+        # Fail safe: only an explicit true turns raw Cypher on; an absent or None value
+        # (a config the schema's default did not fill) keeps it off
+        self.allow_execute = self.config.get('allow_execute') is True
 
     # ------------------------------------------------------------------
-    # The schema cache: one entry per graph a call has named
+    # The schema of the graph a call names
     # ------------------------------------------------------------------
 
-    def schema_for(self, settings: Mapping) -> Dict[str, Any]:
-        """Return the schema of the graph this call addresses, reflecting it on first use.
+    def schema_for(self, settings: Mapping, *, session: Any) -> Dict[str, Any]:
+        """Return the schema of the graph this call addresses.
 
-        The first use of a name checks that the graph exists and reflects it
-        (up to 1 + SCHEMA_LABEL_LIMIT + SCHEMA_REL_LIMIT single-row queries);
-        every later call of any binding reads the cached entry. A missing graph
-        is not cached: it may be created before the next call.
+        The gateway caches the reflection (60 s), so nothing is cached here,
+        and the catalog of graphs is read only when the reflection fails.
 
         Args:
             settings: The calling instance's ``self.settings``.
+            session: The instance's graph door for the configured scope.
+
+        Returns:
+            Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``;
+            empty when the database refused the reflection.
+
+        Raises:
+            RuntimeError: The graph does not exist in the scope's database.
+            DoorRefused: The door refused the call.
+        """
+        name = graph_name(settings)
+
+        # Step 1: the reflection, usually from the gateway's cache; a refusal or a
+        # transport failure is no reflection failure, so it passes
+        try:
+            return self._reflect_schema(name, session=session)
+        except DoorQueryError as e:
+            failure = e
+
+        # Step 2: the node never creates a graph, so a missing one is an error naming
+        # it, never an empty schema; the catalog is read only when the reflection failed
+        self._require_graph(name, session)
+
+        # Step 3: reflection is a convenience for the LLM prompt, never a prerequisite
+        warning(f'rocketride_graph: schema reflection failed, continuing without it: {failure}')
+        return {'nodes': {}, 'relationships': []}
+
+    def refresh_schema(self, settings: Mapping, *, session: Any) -> Dict[str, Any]:
+        """Re-reflect the graph this call addresses, past the gateway's cache, and return it.
+
+        The gateway holds the only cache, so the refresh asks it to reflect
+        again; the next ``schema_for`` reads that reflection. The gateway drops
+        its entry first and reflects best-effort: a failed label listing comes
+        back as an empty schema (not cached), a failed label sample as a label
+        with no properties and a failed edge sample as an edge with empty
+        endpoints (both cached). A missing graph, a failed existence check, or a
+        reflection past its time or cancelled raises, and the old entry is not
+        kept.
+
+        Args:
+            settings: The calling instance's ``self.settings``.
+            session: The instance's graph door for the configured scope.
 
         Returns:
             Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
 
         Raises:
-            RuntimeError: The graph does not exist in the tenant database.
+            RuntimeError: The graph does not exist in the scope's database.
+            DoorRefused: The door refused the call.
         """
         name = graph_name(settings)
-        with self._schema_lock:
-            # Step 1: a graph already reflected is served from the cache
-            cached = self._schemas.get(name)
-            if cached is not None:
-                self._schemas.move_to_end(name)
-                return cached
+        try:
+            return self._reflect_schema(name, session=session, strict=True)
+        except DoorQueryError:
+            self._require_graph(name, session)
+            raise
 
-            # Step 2: the node never creates a graph, so a missing one is an error
-            self._require_graph(name)
-
-            # Step 3: reflection is a convenience for the LLM prompt, never a prerequisite
-            try:
-                schema = self._reflect_schema(name)
-            except Exception as e:
-                warning(f'rocketride_graph: schema reflection failed, continuing without it: {e}')
-                schema = {'nodes': {}, 'relationships': []}
-
-            # Step 4: keep it, dropping the least recently used entry past the bound
-            self._cache_schema(name, schema)
-            return schema
-
-    def refresh_schema(self, settings: Mapping) -> Dict[str, Any]:
-        """Re-reflect the graph this call addresses and replace its cache entry only.
-
-        A missing graph, or a failed label listing or sample, raises, and the
-        cache is left as it was.
-
-        Args:
-            settings: The calling instance's ``self.settings``.
-
-        Returns:
-            Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
-
-        Raises:
-            RuntimeError: The graph does not exist in the tenant database.
-        """
-        name = graph_name(settings)
-        with self._schema_lock:
-            self._require_graph(name)
-            schema = self._reflect_schema(name, strict=True)
-            self._cache_schema(name, schema)
-        return schema
-
-    def _cache_schema(self, name: str, schema: Dict[str, Any]) -> None:
-        """Store ``schema`` as the most recent entry, dropping the least recent past the bound; hold _schema_lock."""
-        self._schemas[name] = schema
-        self._schemas.move_to_end(name)
-        while len(self._schemas) > SCHEMA_CACHE_LIMIT:
-            self._schemas.popitem(last=False)
-
-    def _require_graph(self, name: str) -> None:
-        """Raise when the tenant database has no AGE graph called ``name``."""
-        with self._conn_lock:
-            try:
-                with self.client.cursor() as cur:
-                    cur.execute('SELECT 1 FROM ag_catalog.ag_graph WHERE name = %s', (name,))
-                    graph_exists = cur.fetchone() is not None
-                self.client.commit()
-            except Exception:
-                self.client.rollback()
-                raise
-        if not graph_exists:
-            # The provisioner creates the default graph in every tenant
-            # database. Any other name must already exist: the node never
-            # creates a graph itself.
+    def _require_graph(self, name: str, session: Any) -> None:
+        """Raise when the scope's database has no AGE graph called ``name``."""
+        if name not in session.graphs():
             raise RuntimeError(
-                f'AGE graph {name!r} does not exist in the tenant database. '
+                f'AGE graph {name!r} does not exist in this RocketRide database. '
                 f'Every RocketRide database comes with the {DEFAULT_GRAPH_NAME!r} graph; use it, '
                 f"or create this one first (SELECT create_graph('{name}'))."
             )
 
+    def _reflect_schema(self, graph: Optional[str] = None, *, session: Any, strict: bool = False) -> Dict[str, Any]:
+        """Reflect ``graph`` through the door: labels, sampled property types, relationship endpoints.
+
+        Args:
+            graph: The AGE graph; None reflects the default graph.
+            session: The instance's graph door for the configured scope.
+            strict: Reflect again past the gateway's cache (``refresh_schema``);
+                the gateway's reflection stays best-effort either way.
+
+        Returns:
+            Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
+        """
+        return schema_of(session.schema(graph or DEFAULT_GRAPH_NAME, refresh=strict))
+
     # ------------------------------------------------------------------
-    # Query paths — everything routes through the translation layer
+    # Query paths: each is one door call, one transaction in the gateway
     # ------------------------------------------------------------------
 
     def read_row_cap(self, settings: Mapping) -> int:
-        """Row ceiling of this call's safe read path (its ``max_rows``)."""
-        return max_rows(settings)
-
-    def _translate(
-        self,
-        query: str,
-        params: Optional[Dict[str, Any]] = None,
-        limit: Optional[int] = None,
-        mode: TranslateMode = TranslateMode.SAFE,
-        *,
-        graph: str,
-        timeout_ms: int,
-    ) -> TranslatedQuery:
-        """Translate Cypher for ``graph``, with ``timeout_ms`` as the plan's statement timeout."""
-        return translate(
-            query,
-            params=params,
-            limit=limit,
-            mode=mode,
-            graph_name=graph,
-            age_version=self.age_version or DEFAULT_AGE_VERSION,
-            firewall=FirewallConfig(statement_timeout_ms=timeout_ms),
-        )
-
-    def _require_transactional_client(self) -> None:
-        """Shared precondition for every transaction-opening path.
-
-        Both server-side controls (``SET TRANSACTION READ ONLY`` and the
-        plan's ``SET LOCAL statement_timeout``) are silent no-ops outside a
-        transaction. They hold because psycopg2 opens one implicitly on the
-        first execute — which requires autocommit off. Assert the
-        precondition so a future change fails loudly instead of quietly
-        dropping the write protection and the timeout cap.
-        """
-        if self.client is None:
-            raise RuntimeError('Database connection is not initialized')
-        if self.client.autocommit:
-            raise RuntimeError(
-                'rocketride_graph requires autocommit=False: READ ONLY and SET LOCAL '
-                'statement_timeout only apply inside a transaction'
-            )
-
-    def _execute_plan(
-        self, plan: TranslatedQuery, fetch_cap: Optional[int] = None, max_rows: Optional[int] = None
-    ) -> List[Tuple]:
-        """Run one translated plan in its own transaction; return raw rows.
-
-        The plan's READ ONLY flag is applied with ``SET TRANSACTION READ
-        ONLY`` as the first in-transaction statement (psycopg2 has already
-        opened the transaction), giving server-side write protection on the
-        safe path.
+        """Row ceiling of this call's safe read path (its ``max_rows``).
 
         Args:
-            plan (TranslatedQuery): The statements to run, in order.
-            fetch_cap (Optional[int]): Most rows to fetch from the result statement.
-            max_rows (Optional[int]): Row ceiling checked BEFORE commit, so a
-                write whose result exceeds it is rolled back, not half-reported.
+            settings: The calling instance's ``self.settings``.
 
         Returns:
-            List[Tuple]: Raw rows of the statement at ``plan.result_index``.
-
-        Raises:
-            ValueError: More than ``max_rows`` rows came back (nothing is committed).
+            int: The ceiling.
         """
-        self._require_transactional_client()
-        rows: List[Tuple] = []
-        # The whole transaction under the connection lock: no other binding
-        # may commit or roll it back before the row cap below is checked.
-        with self._conn_lock:
-            try:
-                with self.client.cursor() as cur:
-                    if plan.read_only:
-                        cur.execute('SET TRANSACTION READ ONLY')
-                    for i, (stmt, binds) in enumerate(zip(plan.statements, plan.binds)):
-                        if i == plan.result_index and plan.prepared_name:
-                            self._execute_prepared(cur, plan.prepared_name, stmt, binds)
-                        else:
-                            cur.execute(stmt, binds or None)
-                        if i == plan.result_index and cur.description is not None:
-                            rows = cur.fetchmany(fetch_cap) if fetch_cap else cur.fetchall()
-                # Checked after the plan's DEALLOCATE has run, but before commit.
-                if max_rows is not None and len(rows) > max_rows:
-                    raise ValueError(f'EXECUTE query exceeded max_execute_rows={max_rows}')
-                self.client.commit()
-            except Exception:
-                self.client.rollback()
-                raise
-        return rows
+        return max_rows(settings)
 
-    @staticmethod
-    def _execute_prepared(cur, name: str, stmt: str, binds: Tuple) -> None:
-        """Run a plan's EXECUTE, freeing its prepared statement if it fails.
+    def _run_query(
+        self,
+        query: str,
+        params: Optional[Dict] = None,
+        limit: Optional[int] = None,
+        *,
+        session: Any,
+        settings: Mapping,
+    ) -> List[Dict]:
+        """Read-only path: the gateway's safe translation, in a READ ONLY transaction.
 
-        A prepared statement is a session object that survives ROLLBACK, and
-        the plan's own DEALLOCATE never runs after a failed EXECUTE. It is
-        freed here, inside the same transaction: under a transaction pooler
-        the next transaction may run on another backend.
+        The door is asked for exactly the rows the caller keeps: ``limit``
+        (``get_data``, which clamps it to ``max_rows`` first) or, with no
+        limit (the lane path), the call's ``max_rows``. No probe row is asked
+        for: the door serves at most 25,000 rows, so a probe past a limit of
+        25,000 could not be asked, and a full page of exactly 25,000 read as
+        complete. The door's reply says whether it cut the
+        result (``more``) instead.
+
+        The graph base tells a cut page by ``len(rows) > limit`` (this hook's
+        contract: at most ``limit + 1`` rows), so a cut page under a limit
+        carries one empty row past it; ``get_data`` slices it off before any
+        row is returned. The lane path has no limit and reports no cut, as
+        before: its result is cut at ``max_rows`` by design.
 
         Args:
-            cur: Open psycopg2 cursor inside the plan's transaction.
-            name (str): The prepared statement name (generated by the emitter).
-            stmt (str): The ``EXECUTE`` statement.
-            binds (Tuple): Its bind values.
+            query: The Cypher statement.
+            params: Values for its ``$name`` placeholders.
+            limit: The row limit the caller slices against.
+            session: The instance's graph door for the configured scope.
+            settings: The calling instance's ``self.settings``.
+
+        Returns:
+            List[Dict]: The rows, at most the cap, and with a limit one empty
+            row past it when the door cut the result.
+
+        Raises:
+            DoorRefused: The door refused the call.
+            DoorQueryError: The translation or the database refused the statement.
         """
-        cur.execute('SAVEPOINT rr_age_execute')
-        try:
-            cur.execute(stmt, binds or None)
-        except Exception:
-            cur.execute('ROLLBACK TO SAVEPOINT rr_age_execute')
-            cur.execute(f'DEALLOCATE {name}')
-            raise
+        row_cap = max_rows(settings)
+        # max_rows is at most 25,000 (the schema bounds it), so the ask never
+        # passes the door's ceiling
+        cap = row_cap if limit is None else min(int(limit), row_cap)
+        result = session.query(
+            query,
+            params or None,
+            graph=graph_name(settings),
+            read_only=True,
+            max_rows=cap,
+            timeout=query_timeout(settings),
+        )
+        rows = rows_of(result)[:cap]
+        if limit is not None and result.get('more'):
+            # The base reads a cut page as one row past the limit; this empty row is
+            # that signal, and get_data slices it off with rows[:limit]
+            rows.append({})
+        return rows
 
     def _read_rows(
-        self, query: str, params: Optional[Dict], cap: int, *, settings: Mapping, graph: bool = False
+        self,
+        query: str,
+        params: Optional[Dict],
+        cap: int,
+        *,
+        session: Any,
+        settings: Mapping,
+        graph: bool = False,
     ) -> List[Dict]:
-        """Read-only path: translate (safe mode) and run in a READ ONLY txn."""
-        plan = self._translate(
+        """The ``read_query`` tool's read: the same door call as ``_run_query``, at most ``cap`` rows.
+
+        ``_run_query`` keeps its own door call (it reports a cut by the door's
+        ``more``), so only ``read_query`` reads through here, with ``cap`` one
+        row past its limit. The door serves at most ``max_rows`` rows, so
+        ``cap`` is asked for up to that; when the door cut the result below
+        ``cap``, one empty row past the rows is the cut's signal, as in
+        ``_run_query``, and ``read_query`` never returns it.
+
+        The door returns rows decoded to plain values: a vertex as ``{id,
+        label, properties}``, an edge as ``{id, label, start_id, end_id,
+        properties}``, a path as the list of those in traversal order. With
+        ``graph`` those shapes are read back as ``GraphNode``,
+        ``GraphRelationship`` and ``GraphPath`` (:func:`_door_graph_value`).
+
+        Args:
+            query: The Cypher statement, already through ``check_read_cypher``.
+            params: Values for its ``$name`` placeholders.
+            cap: The most rows to return.
+            session: The instance's graph door for the configured scope.
+            settings: The calling instance's ``self.settings``.
+            graph: Return graph entities as the ``graph_result`` types.
+
+        Returns:
+            List[Dict]: At most ``cap`` rows.
+
+        Raises:
+            DoorRefused: The door refused the call.
+            DoorQueryError: The translation or the database refused the statement.
+        """
+        # max_rows is at most 25,000 (the schema bounds it), the door's ceiling
+        ask = min(int(cap), max_rows(settings))
+        result = session.query(
             query,
-            params=params,
-            limit=cap,
-            mode=TranslateMode.SAFE,
+            params or None,
             graph=graph_name(settings),
-            timeout_ms=query_timeout_ms(settings),
+            read_only=True,
+            max_rows=ask,
+            timeout=query_timeout(settings),
         )
-        raw_rows = self._execute_plan(plan, fetch_cap=cap)
-        return [decode_row(plan, row, graph=graph) for row in raw_rows]
+        rows = rows_of(result)[:ask]
+        if graph:
+            rows = [{key: _door_graph_value(value) for key, value in row.items()} for row in rows]
+        if result.get('more') and len(rows) < cap:
+            rows.append({})
+        return rows
 
     def _run_query_raw(
-        self, query: str, params: Optional[Dict[str, Any]] = None, *, settings: Mapping
+        self, query: str, params: Optional[Dict[str, Any]] = None, *, session: Any, settings: Mapping
     ) -> Dict[str, Any]:
-        """EXECUTE path: translation still applies (AGE can't run bare Cypher);
-        only the semantic firewall is skipped, never the resource caps.
+        """EXECUTE path: no read-only gate or semantic firewall, the resource caps still apply.
 
-        ``params`` binds ``$name`` values through the plan's prepared
-        statement, so they skip the parser and the query-length cap (they
-        have their own size cap, ``max_params_bytes``). ``settings`` is the
-        calling instance's ``self.settings``.
+        ``params`` binds ``$name`` values, so they skip the query text and its
+        length cap. A result over ``max_execute_rows`` fails in the gateway
+        before commit (``DoorQueryError`` kind ``overflow``), so nothing of an
+        over-cap write is saved.
+
+        Args:
+            query: The raw Cypher statement.
+            params: Values for its ``$name`` placeholders.
+            session: The instance's graph door for the configured scope.
+            settings: The calling instance's ``self.settings``.
+
+        Returns:
+            Dict[str, Any]: ``{'rows': [...], 'affected_rows': int}``.
+
+        Raises:
+            ValueError: The node's config does not allow execute; the door is not called.
+            DoorRefused: The door refused the call.
+            DoorQueryError: The translation or the database refused the statement, or its result is over the cap.
         """
-        plan = self._translate(
+        # The gate is the control's (beginGlobal), never the call's: whatever a call's settings say
+        if not self.allow_execute:
+            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+
+        result = session.query(
             query,
-            params=params,
-            mode=TranslateMode.RAW,
+            params or None,
             graph=graph_name(settings),
-            timeout_ms=query_timeout_ms(settings),
+            read_only=False,
+            max_rows=max_execute_rows(settings),
+            timeout=query_timeout(settings),
         )
-        row_cap = max_execute_rows(settings)
-        raw_rows = self._execute_plan(plan, fetch_cap=row_cap + 1, max_rows=row_cap)
-        rows = [decode_row(plan, row) for row in raw_rows]
+        rows = rows_of(result)
         # AGE exposes no write counters (unlike Bolt); affected_rows reports
-        # the result-row count — 0 for writes without a RETURN clause.
+        # the result-row count, 0 for a write without a RETURN clause
         return {'rows': rows, 'affected_rows': len(rows)}
 
-    def _validate_query(self, query: str, *, settings: Mapping) -> Tuple[bool, str]:
+    def _validate_query(self, query: str, *, session: Any, settings: Mapping) -> Tuple[bool, str]:
         """EXPLAIN the translated statement without executing it.
 
-        Translation errors (syntax, firewall, capability) surface here too, so
-        the LLM repair loop receives the layer's actionable messages.
+        Translation errors (syntax, firewall, capability) come back as the
+        verdict's error, so the LLM repair loop gets the layer's own messages.
+
+        Args:
+            query: The generated Cypher statement.
+            session: The instance's graph door for the configured scope.
+            settings: The calling instance's ``self.settings``.
+
+        Returns:
+            Tuple[bool, str]: ``(True, '')``, or ``(False, error)``.
+
+        Raises:
+            DoorRefused: The door refused the call: no repair can fix it.
+            DoorMemoryError: The server's memory for door results held the explain back: temporary, and no verdict
+                on the query, so it never feeds the repair loop.
         """
         try:
-            plan = self._translate(
-                query,
-                mode=TranslateMode.SAFE,
-                graph=graph_name(settings),
-                timeout_ms=query_timeout_ms(settings),
-            )
-        except AgeTranslationError as e:
+            verdict = session.explain(query, graph=graph_name(settings))
+        except DoorMemoryError:
+            # Not the Cypher's fault: a repair cannot fix it, and the model would be told a valid query is invalid
+            raise
+        except DoorQueryError as e:
             return False, str(e)
-
-        # Same precondition as _execute_plan (this method opens an identical
-        # READ ONLY + SET LOCAL transaction), folded into this method's
-        # return-a-message contract.
-        try:
-            self._require_transactional_client()
-        except RuntimeError as e:
-            return False, str(e)
-        with self._conn_lock:
-            try:
-                with self.client.cursor() as cur:
-                    cur.execute('SET TRANSACTION READ ONLY')
-                    for i, (stmt, binds) in enumerate(zip(plan.statements, plan.binds)):
-                        if i == plan.result_index:
-                            cur.execute('EXPLAIN ' + stmt, binds or None)
-                            break
-                        cur.execute(stmt, binds or None)
-                self.client.rollback()
-                return True, ''
-            except Exception as e:
-                self.client.rollback()
-                return False, str(e)
-
-    # ------------------------------------------------------------------
-    # Schema reflection — AGE catalog + bounded sampling
-    # ------------------------------------------------------------------
-
-    def _reflect_schema(self, graph: Optional[str] = None, *, strict: bool = False) -> Dict[str, Any]:
-        """Labels of ``graph`` from ``ag_catalog.ag_label``; property types by sampling.
-
-        Best-effort by contract: any failure warns and degrades to a partial
-        (or empty) schema rather than blocking startup. With ``strict``, a
-        failed label listing or sample raises.
-        """
-        schema: Dict[str, Any] = {'nodes': {}, 'relationships': []}
-        if self.client is None:
-            return schema
-
-        try:
-            with self._conn_lock:
-                try:
-                    with self.client.cursor() as cur:
-                        cur.execute(
-                            'SELECT l.name, l.kind FROM ag_catalog.ag_label l '
-                            'JOIN ag_catalog.ag_graph g ON l.graph = g.graphid '
-                            "WHERE g.name = %s AND l.name NOT LIKE '\\_ag\\_%%'",
-                            (graph,),
-                        )
-                        labels = cur.fetchall()
-                    self.client.commit()
-                except Exception:
-                    self.client.rollback()
-                    raise
-        except Exception as e:
-            if strict:
-                raise
-            warning(f'rocketride_graph: unable to list graph labels: {e}')
-            return schema
-
-        vertex_labels = [name for name, kind in labels if kind == 'v'][:SCHEMA_LABEL_LIMIT]
-        edge_labels = [name for name, kind in labels if kind == 'e'][:SCHEMA_REL_LIMIT]
-
-        for label in vertex_labels:
-            schema['nodes'][label] = self._sample_properties(graph, label, strict)
-
-        for etype in edge_labels:
-            start, end = self._sample_edge_endpoints(graph, etype, strict)
-            schema['relationships'].append({'type': etype, 'start': start, 'end': end})
-
-        return schema
-
-    def _sample_properties(self, graph: str, label: str, strict: bool = False) -> List[Tuple[str, str]]:
-        """One-row property sample from the label's backing table in ``graph``; ``strict`` raises."""
-        try:
-            with self._conn_lock:
-                try:
-                    with self.client.cursor() as cur:
-                        cur.execute(sql.SQL('SELECT properties FROM {} LIMIT 1').format(sql.Identifier(graph, label)))
-                        row = cur.fetchone()
-                    self.client.commit()
-                except Exception:
-                    self.client.rollback()
-                    raise
-        except Exception as e:
-            if strict:
-                raise
-            warning(f'rocketride_graph: unable to sample label {label!r}: {e}')
-            return []
-        if row is None:
-            return []
-        properties = decode_agtype(row[0]) or {}
-        return [(key, type(value).__name__) for key, value in properties.items()]
-
-    def _sample_edge_endpoints(self, graph: str, etype: str, strict: bool = False) -> Tuple[str, str]:
-        """Start/end labels for one sampled edge of the given type in ``graph``; ``strict`` raises on a failed sample."""
-        # The one Cypher string the node assembles itself, so hold the label
-        # to the same identifier rule the layer applies to graph names: AGE
-        # allows backtick-quoted labels with arbitrary characters, and those
-        # must not be spliced into query text.
-        if not VALID_LABEL.fullmatch(etype or ''):
-            warning(f'rocketride_graph: skipping relationship sample for non-identifier label {etype!r}')
-            return '', ''
-        try:
-            plan = self._translate(
-                f'MATCH (a)-[r:{etype}]->(b) RETURN label(a) AS s, label(b) AS e',
-                limit=1,
-                mode=TranslateMode.SAFE,
-                graph=graph,
-                # Reflection is the node's own query: the default timeout, not a caller's
-                timeout_ms=DEFAULT_QUERY_TIMEOUT_MS,
-            )
-            raw = self._execute_plan(plan, fetch_cap=1)
-        except Exception as e:
-            if strict:
-                raise
-            warning(f'rocketride_graph: unable to sample relationship {etype!r}: {e}')
-            return '', ''
-        if not raw:
-            return '', ''
-        row = decode_row(plan, raw[0])
-        return str(row.get('s') or ''), str(row.get('e') or '')
+        if verdict.get('valid'):
+            return True, ''
+        return False, str(verdict.get('error') or 'the graph door rejected the query')

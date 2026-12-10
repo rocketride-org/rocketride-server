@@ -66,20 +66,27 @@ def _stub_sdks(monkeypatch):
     """The AWS client and the dependency loader never run."""
     langchain_aws = types.ModuleType('langchain_aws')
     langchain_aws.ChatBedrock = MagicMock()
+    langchain_aws.ChatBedrockConverse = MagicMock()
+    utils = types.ModuleType('langchain_aws.utils')
+    utils.create_aws_client = MagicMock()
+    langchain_aws.utils = utils
     depends = types.ModuleType('depends')
     depends.depends = lambda *args, **kwargs: None
     monkeypatch.setitem(sys.modules, 'langchain_aws', langchain_aws)
+    monkeypatch.setitem(sys.modules, 'langchain_aws.utils', utils)
     monkeypatch.setitem(sys.modules, 'depends', depends)
     return langchain_aws
 
 
 @pytest.mark.parametrize('field', ['accessKey', 'secretKey'])
-def test_the_chat_does_not_start_with_an_unfilled_aws_key(monkeypatch, field):
+def test_the_chat_does_not_start_with_an_unfilled_aws_key(monkeypatch, field, _stub_sdks):
     module = _load('_llm_bedrock_unfilled_key_chat', 'bedrock.py')
     monkeypatch.setattr(module, '_ChatBedrock', MagicMock())
     with pytest.raises(UnresolvedCredentialError, match=MISSING):
         module.Chat(_LOGICAL_TYPE, _view(field), {})
     module._ChatBedrock.assert_not_called()
+    _stub_sdks.ChatBedrockConverse.assert_not_called()
+    _stub_sdks.utils.create_aws_client.assert_not_called()
 
 
 @pytest.mark.parametrize('field', ['accessKey', 'secretKey'])

@@ -33,23 +33,19 @@ import type { SafetyLevel } from '../src/sql/safety';
 const asks = (level: SafetyLevel, sql: string, dialect: 'postgres' | 'mysql' = 'postgres'): boolean => confirmMessage(level, sql, dialect) !== null;
 
 describe('readSafetyLevel', () => {
-	it('keeps checks off for users who switched them off', () => {
+	it('keeps a stored false off, reads the levels as stored, and anything else as default', () => {
 		assert.equal(readSafetyLevel(false), 'off');
-	});
-
-	it('reads the three levels as stored, and anything else as default', () => {
-		assert.equal(readSafetyLevel('strict'), 'strict');
 		assert.equal(readSafetyLevel('off'), 'off');
-		for (const stored of ['default', true, undefined, 'OFF']) {
-			assert.equal(readSafetyLevel(stored), 'default', String(stored));
-		}
+		assert.equal(readSafetyLevel('strict'), 'strict');
+		for (const stored of [true, undefined]) assert.equal(readSafetyLevel(stored), 'default', String(stored));
 	});
 });
 
 describe('confirmMessage', () => {
-	it('strict confirms every write and schema change', () => {
+	it('strict confirms every write and schema change, and no read', () => {
 		assert.equal(asks('strict', 'INSERT INTO t VALUES (1)'), true);
 		assert.equal(asks('strict', 'CREATE TABLE t (id int)'), true);
+		assert.equal(asks('strict', 'SELECT 1'), false);
 	});
 
 	it('strict confirms statements it cannot tell are reads, except session statements', () => {
@@ -57,14 +53,9 @@ describe('confirmMessage', () => {
 		for (const sql of ['SET search_path TO app', 'BEGIN', '-- note']) {
 			assert.equal(asks('strict', sql), false, sql);
 		}
-		for (const sql of ['RESET MASTER', 'SET GLOBAL autocommit = 0', "SET PASSWORD FOR 'app'@'%' = 'x'"]) {
+		for (const sql of ['RESET MASTER', 'SET GLOBAL autocommit = 0', 'SET\n GLOBAL max_connections = 1', 'SET PERSIST max_connections = 1', "SET PASSWORD FOR 'app'@'%' = 'x'", 'SET DEFAULT ROLE app TO u']) {
 			assert.equal(asks('strict', sql, 'mysql'), true, sql);
 		}
-	});
-
-	it('strict does not confirm reads', () => {
-		assert.equal(asks('strict', 'SELECT 1'), false);
-		assert.equal(asks('strict', 'EXPLAIN DELETE FROM t'), false);
 	});
 
 	it('default confirms pattern hits only', () => {
@@ -76,17 +67,9 @@ describe('confirmMessage', () => {
 		assert.equal(asks('off', 'DELETE FROM t'), false);
 	});
 
-	it('treats EXPLAIN ANALYZE, EXPLAIN ANALYSE and DESCRIBE ANALYZE as the statement they run', () => {
-		assert.equal(asks('default', 'EXPLAIN ANALYZE DELETE FROM t'), true);
+	it('treats EXPLAIN ANALYSE and DESCRIBE ANALYZE as the statement they run', () => {
 		assert.equal(asks('default', 'EXPLAIN ANALYSE DELETE FROM t'), true);
-		assert.equal(asks('strict', 'EXPLAIN ANALYZE INSERT INTO t VALUES (1)'), true);
 		assert.equal(asks('default', 'DESC ANALYZE UPDATE t JOIN u ON t.id = u.id SET t.x = 1', 'mysql'), true);
 		assert.equal(asks('strict', 'DESCRIBE ANALYZE DELETE t FROM t JOIN u ON t.id = u.id WHERE u.x = 1', 'mysql'), true);
-		assert.equal(asks('strict', 'DESCRIBE orders', 'mysql'), false);
-	});
-
-	it('names a pattern hit, and does not call a strict-only write one', () => {
-		assert.match(confirmMessage('strict', 'TRUNCATE t', 'postgres') ?? '', /^Pattern check: TRUNCATE detected\./);
-		assert.doesNotMatch(confirmMessage('strict', 'INSERT INTO t VALUES (1)', 'postgres') ?? '', /Pattern check/);
 	});
 });

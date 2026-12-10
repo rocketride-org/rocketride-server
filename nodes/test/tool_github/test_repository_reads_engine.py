@@ -24,6 +24,7 @@ import requests
 
 pytest.importorskip('engLib', reason='Run with engine -m pytest for native tool dispatch')
 from rocketlib import APERR, Ec
+from ._fake_github import install
 
 _PACKAGE = '_github_reads_engine_test'
 
@@ -57,8 +58,10 @@ def instance(monkeypatch):
             get_token=lambda repo=None, owner=None: 'test-token',
             auth_type_for=lambda repo=None, owner=None: 'pat',
             secrets=lambda: ('test-token',),
+            redactor=github_client.Redactor(),
+            session=github_client.no_cookie_session(),
         )
-        # The options are the call's settings
+        # The options the call gathers: its own settings and its control's gates
         inst._call_options = SimpleNamespace(
             default_repo='owner/repo',
             read_only=True,
@@ -68,7 +71,7 @@ def instance(monkeypatch):
             retry_policy=github_client.RetryPolicy(sleep=Mock()),
         )
         request = Mock()
-        monkeypatch.setattr(requests, 'request', request)
+        install(monkeypatch, request)
         yield inst, request
     finally:
         for key in list(sys.modules):

@@ -12,10 +12,39 @@ from __future__ import annotations
 import sys
 import threading
 import types
+
+import pytest
 from pathlib import Path
 
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'audio_player'
 _AI_SRC = Path(__file__).resolve().parent.parent.parent.parent / 'packages' / 'ai' / 'src'
+
+
+def _stood_in_here(name: str) -> bool:
+    """A name this file stands in: sounddevice, and the audio_player package alias with the node modules under it."""
+    return name in ('sounddevice', 'audio_player') or name.startswith('audio_player.')
+
+
+@pytest.fixture(autouse=True)
+def _modules_as_found():
+    """
+    Each test leaves the names it stands in as it found them.
+
+    The sounddevice stand-in, the audio_player package alias and the node
+    modules imported under it are this test's own, never the next test's (or
+    another file's). A real module the node imported for the first time
+    (rocketlib, the ai modules) stays cached, as any import leaves it.
+    """
+    saved = {name: module for name, module in sys.modules.items() if _stood_in_here(name)}
+    yield
+    for name in [name for name in sys.modules if _stood_in_here(name) and name not in saved]:
+        # A real sounddevice imported for the first time is not this file's stand-in
+        if name == 'sounddevice' and getattr(sys.modules[name], '__file__', None):
+            continue
+        del sys.modules[name]
+    for name, module in saved.items():
+        if sys.modules.get(name) is not module:
+            sys.modules[name] = module
 
 
 def _install_stubs():
@@ -157,9 +186,10 @@ def test_failed_begin_does_not_wedge_the_other_lane():
     """
     import pytest
     from rocketlib import AVI_ACTION
-    from audio_player.IInstance import LaneConflictError
 
+    # The package alias is installed by _fresh_instance(): import from it after
     inst = _fresh_instance()
+    from audio_player.IInstance import LaneConflictError
 
     def _boom(action, mimeType, buffer):
         raise RuntimeError('simulated start failure')

@@ -83,8 +83,14 @@ export type LeafKind = 'constant' | 'oauth2' | 'upload' | 'array' | 'object' | '
 /** Root keys the editor owns that are not node configuration (rocketlib EDITOR_OWNED_KEYS). */
 export const EDITOR_OWNED_KEYS: ReadonlySet<string> = new Set(['name']);
 
-/** Root keys the engine writes (the encrypted-secret section; rocketlib ENGINE_OWNED_KEYS). */
-export const ENGINE_OWNED_KEYS: ReadonlySet<string> = new Set(['secureParameters']);
+/**
+ * Root keys a config written before the engine's encrypted-secret section was
+ * retired may still carry. Nothing reads what they hold: the node form drops
+ * them from the config it edits and saves (see {@link withoutRetiredKeys}),
+ * and validation passes over them, so an old pipe neither blocks a save nor
+ * shows a node as invalid for one.
+ */
+export const RETIRED_ROOT_KEYS: ReadonlySet<string> = new Set(['secureParameters']);
 
 /** Matches a `${ROCKETRIDE_*}` environment placeholder anywhere in a string. */
 export const ENV_PLACEHOLDER = /\$\{(ROCKETRIDE_[A-Za-z0-9_]*)\}/;
@@ -495,42 +501,43 @@ export function hasPlaceholder(value: unknown): boolean {
 }
 
 /**
- * Whether a secret leaf's value lives in the engine's encrypted section
- * (`secureParameters.secure` lists the paths it holds) rather than in plain
- * text in the config.
+ * The config without the root keys an old pipe may still carry
+ * ({@link RETIRED_ROOT_KEYS}), so the form never edits, shows or saves them.
  *
- * @param config - The config tree.
- * @param path - The leaf path.
- * @returns True when the value is stored encrypted.
+ * @param config - The node's config.
+ * @returns The config without them (the same object when it holds none).
  */
-export function isStoredSecurely(config: IConfigTree | undefined, path: string): boolean {
-	const section = config?.secureParameters;
-	if (section === null || typeof section !== 'object') return false;
-	const names = (section as Record<string, unknown>).secure;
-	return Array.isArray(names) && names.includes(path);
+export function withoutRetiredKeys(config: IConfigTree): IConfigTree {
+	if (!Object.keys(config).some((key) => RETIRED_ROOT_KEYS.has(key))) return config;
+	return Object.fromEntries(Object.entries(config).filter(([key]) => !RETIRED_ROOT_KEYS.has(key)));
 }
 
 /**
- * Removes a value the engine holds in the encrypted section. The engine
- * restores a token value at its path whenever the path has no plaintext, so a
- * bare delete would bring the credential back on the next load: the path is
- * written EMPTY (the engine then keeps the empty value) and dropped from the
- * `secure` list; once no secured name remains the whole section goes, and
- * with it the need for the empty marker.
+ * Whether a secret leaf's value is saved securely: held elsewhere (an Agent
+ * Connection's sealed secrets) rather than in plain text in the config. Only
+ * the host's list says so; the config itself is never read for it.
+ *
+ * @param held - The paths whose values are held securely (the form's `heldSecrets`, less any cleared).
+ * @param path - The leaf path.
+ * @returns True when the value is held securely.
+ */
+export function isStoredSecurely(held: readonly string[] | undefined, path: string): boolean {
+	return held !== undefined && held.includes(path);
+}
+
+/**
+ * Clears a leaf, including a value held securely: the path is deleted from
+ * the config and, when it was held, dropped from the held list, so the field
+ * reads as empty and asks for a new value.
  *
  * @param config - The node's config.
+ * @param held - The paths held securely now.
  * @param path - The leaf path.
  * @param dotted - Declared dotted names (see {@link dottedNames}).
- * @returns The new config.
+ * @returns The new config, and the held list without the path.
  */
-export function clearSecure(config: IConfigTree | undefined, path: string, dotted?: ReadonlySet<string>): IConfigTree {
-	if (!isStoredSecurely(config, path)) return deleteAtPath(config, path, dotted);
-	const section = (config as IConfigTree).secureParameters as Record<string, unknown>;
-	const secure = (section.secure as unknown[]).filter((name) => name !== path);
-	const readonlyNames = Array.isArray(section.readonly) ? section.readonly : [];
-	if (secure.length === 0 && readonlyNames.length === 0) {
-		const { secureParameters: _dropped, ...rest } = config as IConfigTree;
-		return deleteAtPath(rest, path, dotted);
-	}
-	return { ...setAtPath(config, path, '', dotted), secureParameters: { ...section, secure } };
+export function clearSecure(config: IConfigTree | undefined, held: readonly string[] | undefined, path: string, dotted?: ReadonlySet<string>): { config: IConfigTree; held: readonly string[] } {
+	const next = deleteAtPath(config, path, dotted);
+	if (!held || !isStoredSecurely(held, path)) return { config: next, held: held ?? [] };
+	return { config: next, held: held.filter((name) => name !== path) };
 }

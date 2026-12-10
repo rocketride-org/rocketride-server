@@ -9,15 +9,14 @@ Covers the REST client's retry policy, the lock-guarded ephemeral-database
 lifecycle, and the get_schema / execute tool surface. Every dependency on the
 engine runtime or the network is stubbed into sys.modules before import and
 popped afterwards, so nothing leaks into other nodes' tests under a full
-`builder nodes:test-full` run. The egress proxy's client helpers
-(``ai.egress``) are the real ones, and so is httpx: the node's two httpx
-clients are stood in for by recorders that replay a queued list of outcomes.
+`builder nodes:test-full` run. httpx is the real one: the REST client's two
+httpx clients are stood in for by recorders that replay a queued list of
+outcomes, and the IGlobal's connection comes from the test stand-in server.
 """
 
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import importlib.util
 import json
 import sys
@@ -29,10 +28,10 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-import ai.egress
-import ai.egress.client
-import ai.egress.label
+from ._operator_ca import built_contexts, certifi_names, common_names, no_operator_ca, operator_ca
+from ._operator_ca import private_ca as _operator_private_ca
 
 # ---------------------------------------------------------------------------
 # Stubs
@@ -197,6 +196,9 @@ def _build_import_stubs() -> dict:
     ai_schema = types.ModuleType('ai.common.schema')
     ai_schema.Question = _StubQuestion
     ai_schema.Answer = _StubAnswer
+    # The real sanitizer, not a stand-in: the client's error text is asserted as it sanitizes it.
+    # Imported before the stub packages go in, so it comes from the real ``ai.common``.
+    ai_egress_chat = importlib.import_module('ai.common.egress_chat')
 
     return {
         'rocketlib': rocketlib,
@@ -206,10 +208,7 @@ def _build_import_stubs() -> dict:
         'ai.common.utils': ai_utils,
         'ai.common.config': ai_config,
         'ai.common.schema': ai_schema,
-        # The real egress helpers (proxy_refusal, http_client, parse_label), under the stub package
-        'ai.egress': ai.egress,
-        'ai.egress.client': ai.egress.client,
-        'ai.egress.label': ai.egress.label,
+        'ai.common.egress_chat': ai_egress_chat,
     }
 
 
@@ -355,21 +354,24 @@ _CALL_DEFAULTS = {
     'db_description': '',
     'max_attempts': 3,
     'max_execute_rows': 25000,
-    'allow_execute': True,
-    'allow_destructive_load': False,
     'job_timeout_secs': 30,
     'async_after_ms': 5000,
 }
 
 
 def _global(**overrides):
-    """An IGlobal as beginGlobal leaves it, plus the test's call settings and one caller's state beside it."""
+    """An IGlobal as beginGlobal leaves it, plus the test's call settings and one caller's state beside it.
+
+    The two gates are the control's (IGlobal state): execute on and destructive loads off unless a test says otherwise.
+    """
     g = iglobal_mod.IGlobal()
     g.client = SimpleNamespace()
     g.database_id = ''
     g.attached = False
     g.ttl = '24h'
     g.area = 'area-1'
+    g.allow_execute = True
+    g.allow_destructive_load = False
     # Test input carried beside the global, NOT global state: the settings the
     # next call carries and the state store the server keeps for the caller
     g.call = dict(_CALL_DEFAULTS)
@@ -414,7 +416,7 @@ def _instance(glb, state=None):
 
 
 def test_request_goes_to_the_connections_path_with_no_key_or_workspace_and_its_timeout():
-    """The key and the workspace are the connection's: the proxy writes both, so the node sends neither."""
+    """The key and the workspace ride on the API client (see beginGlobal's test): a call adds neither."""
     c, rec = _client([_Resp(200, {'ok': True})])
     c.get_query_run('run-1')
     call = rec.calls[0]
@@ -569,71 +571,23 @@ def test_error_code_reads_both_body_shapes():
     'failure', [httpx.ConnectTimeout('never left'), httpx.ConnectError('refused'), httpx.PoolTimeout('no slot')]
 )
 def test_pre_response_connection_error_is_retried_on_post(failure):
-    """A request that never reached the proxy was never sent: any method is replayed."""
+    """A request that never left was never sent: any method is replayed."""
     c, rec = _client([failure, _Resp(200, {'id': 'db-1'})])
     assert c.create_database('n', '24h') == {'id': 'db-1'}
     assert len(rec.calls) == 2
 
 
-def test_an_unreachable_proxy_is_named_by_kind_never_by_address():
-    c, _ = _client([httpx.ConnectError('[Errno 111] Connection refused to 127.0.0.1:7480')])
+def test_an_unreachable_hotdata_is_named_by_kind_never_by_address():
+    c, _ = _client([httpx.ConnectError('[Errno 111] Connection refused to api.hotdata.dev:443')])
     # No budget: the first failure is the last
     c.retry_budget_s = 0.0
     with pytest.raises(client_mod.HotdataError) as raised:
         c.create_database('n', '24h')
-    assert str(raised.value) == 'hotdata: POST /v1/databases: the egress proxy could not be reached (ConnectError)'
-
-
-def _proxy_failure(status, code, sentence='hotdata could not be reached: a refused connection', body=True):
-    """The egress proxy's own 5xx: its mark, its code and sentence in the header, and in the JSON body unless ``body`` is False."""
-    return _Resp(
-        status,
-        {'error': code, 'message': sentence} if body else None,
-        headers={'x-rr-proxy': 'refused', 'x-rr-proxy-error': f'{code}: {sentence}'},
-        text=json.dumps({'error': code, 'message': sentence}) if body else '',
-    )
-
-
-@pytest.mark.parametrize('status, code', [(502, 'upstream_unreachable'), (504, 'upstream_timeout')])
-@pytest.mark.parametrize('body', [True, False])
-def test_a_post_of_which_nothing_reached_hotdata_is_retried_and_succeeds(monkeypatch, status, code, body):
-    """Item 4: the proxy says nothing reached Hotdata, as a refused connection did before: any method is replayed."""
-    slept = []
-    monkeypatch.setattr(client_mod.time, 'sleep', lambda d: slept.append(d))
-    c, rec = _client([_proxy_failure(status, code, body=body), _Resp(200, {'id': 'db-1'})])
-    assert c.create_database('n', '24h') == {'id': 'db-1'}
-    assert len(rec.calls) == 2 and [call['method'] for call in rec.calls] == ['POST', 'POST']
-    # The same backoff the old connection-failure branch took: one capped, jittered delay
-    assert len(slept) == 1 and client_mod.BASE_BACKOFF_S <= slept[0] <= client_mod.MAX_BACKOFF_S
-
-
-def test_a_post_of_which_nothing_reached_hotdata_stops_at_the_budget_and_says_why():
-    c, rec = _client([_proxy_failure(502, 'upstream_unreachable')])
-    c.retry_budget_s = 0.0
-    with pytest.raises(client_mod.HotdataError) as raised:
-        c.create_database('n', '24h')
-    assert len(rec.calls) == 1 and raised.value.status_code == 502
-    assert str(raised.value) == (
-        'hotdata: POST /v1/databases failed with HTTP 502: '
-        'the egress proxy refused it: hotdata could not be reached: a refused connection'
-    )
-
-
-@pytest.mark.parametrize('status, code', [(502, 'upstream_broken'), (504, 'upstream_slow')])
-def test_a_post_that_began_going_out_is_not_retried(status, code):
-    """The request may have reached Hotdata: a POST is raised, never replayed; a GET still is."""
-    c, rec = _client([_proxy_failure(status, code, 'hotdata broke off'), _Resp(200, {'id': 'db-1'})])
-    with pytest.raises(client_mod.HotdataError) as raised:
-        c.create_database('n', '24h')
-    assert len(rec.calls) == 1 and raised.value.status_code == status
-
-    c, rec = _client([_proxy_failure(status, code, 'hotdata broke off'), _Resp(200, {'status': 'succeeded'})])
-    assert c.get_query_run('run-1') == {'status': 'succeeded'}
-    assert len(rec.calls) == 2
+    assert str(raised.value) == 'hotdata: POST /v1/databases: Hotdata could not be reached (ConnectError)'
 
 
 def test_hotdatas_own_502_keeps_todays_behaviour():
-    """No proxy mark: Hotdata answered, so its 502 is replayed for GET and DELETE only, whatever its body says."""
+    """Hotdata answered, so its 502 is replayed for GET and DELETE only, whatever its body says."""
     own = _Resp(502, {'error': 'upstream_unreachable'}, text='bad gateway')
     c, rec = _client([own, _Resp(200, {'id': 'db-1'})])
     with pytest.raises(client_mod.HotdataError, match='HTTP 502: bad gateway'):
@@ -643,25 +597,6 @@ def test_hotdatas_own_502_keeps_todays_behaviour():
     c, rec = _client([own, _Resp(200, {'status': 'succeeded'})])
     assert c.get_query_run('run-1') == {'status': 'succeeded'}
     assert len(rec.calls) == 2
-
-
-def test_a_refusal_by_the_proxy_is_said_in_its_words_and_never_as_hotdatas():
-    refused = _Resp(
-        403,
-        {'error': 'request_not_allowed', 'message': 'The hotdata credential does not allow this request'},
-        headers={'x-rr-proxy': 'refused'},
-        text='{"error": "request_not_allowed"}',
-    )
-    c, rec = _client([refused, _Resp(200, {})])
-    with pytest.raises(client_mod.HotdataError) as raised:
-        c.get_job('job-1')
-    assert len(rec.calls) == 1
-    assert str(raised.value) == (
-        'hotdata: GET /v1/jobs/job-1 failed with HTTP 403: '
-        'the egress proxy refused it: The hotdata credential does not allow this request'
-    )
-    # Not a statement failure: no run id, so the SQL is never regenerated for it
-    assert raised.value.query_run_id == '' and raised.value.error_code == ''
 
 
 @pytest.mark.parametrize('status', [301, 302, 307])
@@ -689,6 +624,42 @@ def test_4xx_raises_runtime_error_with_body_snippet():
     c, _ = _client([_Resp(400, text='bad sql')])
     with pytest.raises(client_mod.HotdataError, match='bad sql'):
         c.get_query_run('run-1')
+
+
+def test_an_api_error_body_reaches_the_error_sanitized():
+    """The body can echo what the request carried: its key and URLs leave, and it is one line."""
+    body = (
+        'invalid request\n'
+        'Authorization: Bearer hd-live-0123456789abcdefghijklmnop\n'
+        'see https://api.hotdata.dev/v1/databases/db-1?token=abc'
+    )
+    c, _ = _client([_Resp(400, text=body)])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.get_query_run('run-1')
+
+    message = str(raised.value)
+    assert message.startswith('hotdata: GET /v1/query-runs/run-1 failed with HTTP 400: invalid request')
+    assert 'hd-live-0123456789' not in message and 'api.hotdata.dev' not in message
+    assert '\n' not in message
+
+
+def test_a_storage_error_body_reaches_the_error_sanitized():
+    """A storage host's error echoes the signing request: its access key id and signature leave."""
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>SignatureDoesNotMatch</Code>'
+        '<AWSAccessKeyId>AKIAIOSFODNN7EXAMPLE</AWSAccessKeyId>'
+        '<SignatureProvided>9f2b6c1d4e8a7b3c5d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e</SignatureProvided>'
+        '</Error>'
+    )
+    c, _ = _client([_slot(), _Resp(403, text=body)])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.upload_bytes(b'{"a":1}\n', 't.ndjson')
+
+    message = str(raised.value)
+    assert message.startswith('hotdata: upload PUT to bucket.storage.example failed with HTTP 403: ')
+    assert 'SignatureDoesNotMatch' in message
+    assert 'AKIAIOSFODNN7EXAMPLE' not in message and '9f2b6c1d4e8a7b3c' not in message
+    assert '\n' not in message
 
 
 # ---------------------------------------------------------------------------
@@ -991,17 +962,11 @@ def test_a_load_into_a_schema_the_caller_named_never_replaces_the_database():
     assert created == [] and g.node_state.get(_database_key(g)) == {'id': 'db-old', 'default_schema': 'main'}
 
 
-def test_the_clients_404_carries_hotdatas_message_and_never_the_proxys():
+def test_the_clients_404_carries_hotdatas_message():
     c, _ = _client([_Resp(404, {'error': {'code': 'NOT_FOUND', 'message': 'Database not found'}})])
     with pytest.raises(client_mod.HotdataError) as raised:
         c.query('SELECT 1', 'db-1')
     assert (raised.value.status_code, raised.value.error_message) == (404, 'Database not found')
-
-    refused = _Resp(404, {'error': 'x', 'message': 'database refused'}, headers={'x-rr-proxy': 'refused'})
-    c, _ = _client([refused])
-    with pytest.raises(client_mod.HotdataError) as raised:
-        c.query('SELECT 1', 'db-1')
-    assert raised.value.error_message == ''
 
 
 class _RefusingState(_FakeState):
@@ -1069,73 +1034,158 @@ def test_end_global_deletes_no_callers_database_and_drops_the_client():
     assert g.node_state.get(_database_key(g)) == {'id': 'db-1'}
 
 
-#: The control and node the begun IGlobals' connection names: its label, not a secret.
-_CONTROL = '0123456789abcdef0123456789abcdef'
+#: The key of the begun IGlobals' connection, as the stand-in server serves it
+_KEY = 'hd-test-connection-key'  # gitleaks:allow
 
-#: The begun IGlobals' connection, by the stable id the server names it with (R377): 32 hex digits, no secret.
-_CONNECTION = 'c0ffee00c0ffee00c0ffee00c0ffee00'
-_OTHER_CONNECTION = 'beef0000beef0000beef0000beef0000'
+#: The workspace of the begun IGlobals' connection
+_WORKSPACE = 'ws-test-1'
 
-
-class _Server:
-    """``self.server`` for a node with a Hotdata connection: its credential, and the open-egress clients asked for."""
-
-    def __init__(self, connection=_CONNECTION):
-        self.opened = []
-        self.closed = []
-        self.connection = connection
-
-    def credential(self):
-        """The connection at the proxy, as the gateway builds it: the proxy's URL, the label, the engine's token and the connection's id."""
-        label = ai.egress.label.Label(_CONTROL, 'db_hotdata_1')
-        return ai.egress.client.Credential(
-            url='http://127.0.0.1:7480/h/hotdata',
-            key=str(label),
-            verify=ai.egress.client.shared_ssl_context(),
-            token='engine-token-for-tests',
-            connection=self.connection,
-        )
-
-    def http(self, account=None, scopes=(), **kwargs):
-        """An open-egress client (no account): records what it was asked for."""
-        self.opened.append((account, kwargs))
-        return SimpleNamespace(close=lambda: self.closed.append('uploads'))
+#: Another workspace: another connection
+_OTHER_WORKSPACE = 'ws-test-2'
 
 
-def _begun(connection=_CONNECTION, **cfg):
-    """An IGlobal after beginGlobal over ``cfg``, on a Hotdata connection (by its id) at a stand-in proxy."""
+def _server(connection=_WORKSPACE, **fields):
+    """``self.server`` for a node with a Hotdata connection (by its workspace): the test stand-in."""
+    return StandInServer({'hotdata': {'apikey': _KEY, 'workspace': connection, **fields}})
+
+
+def _begun(connection=_WORKSPACE, server=None, **cfg):
+    """An IGlobal after beginGlobal over ``cfg``, on a Hotdata connection (by its workspace) the stand-in serves."""
     g = type('_Global', (iglobal_mod.IGlobal,), {'config': None, 'server': None})()
     g.config = SimpleNamespace(**{'database_id': '', 'ttl': '24h', **cfg})
-    g.server = _Server(connection)
+    g.server = server or _server(connection)
     g.beginGlobal()
     return g
 
 
-def test_begin_global_builds_the_api_client_at_the_connections_url_and_a_labelled_upload_client():
+def test_begin_global_fetches_the_connection_once_and_builds_the_api_client_from_its_key():
     g = _begun()
     try:
+        assert g.server.fetches == [('hotdata', ())], 'one fetch, in beginGlobal'
         api = g.client.http
-        # The Hotdata API at the proxy, with the hook that adds the label and the engine's token
-        assert str(api.base_url) == 'http://127.0.0.1:7480/h/hotdata/'
-        assert isinstance(api.auth, ai.egress.client.EgressAuth)
-        # The uploads go out by open egress under the control's label, so the org's policy applies
-        ((account, kwargs),) = g.server.opened
-        assert account is None
-        assert kwargs == {'label': ai.egress.label.Label(_CONTROL, 'db_hotdata_1')}
-        assert g.client.uploads is not api
+        # Hotdata's API, with the connection's key and workspace on every request
+        assert str(api.base_url) == 'https://api.hotdata.dev'
+        assert api.headers['authorization'] == f'Bearer {_KEY}'
+        assert api.headers['x-workspace-id'] == _WORKSPACE
+        # The uploads go to the presigned storage URL on a client of their own, with no key
+        uploads = g.client.uploads
+        assert isinstance(uploads, httpx.Client) and uploads is not api
+        assert 'authorization' not in uploads.headers and 'x-workspace-id' not in uploads.headers
     finally:
         g.endGlobal()
 
 
+def test_begin_global_aims_the_api_client_at_the_connections_custom_endpoint():
+    g = _begun(server=_server(customEndpoint='https://staging.hotdata.example/'))
+    try:
+        assert str(g.client.http.base_url) == 'https://staging.hotdata.example'
+    finally:
+        g.endGlobal()
+
+
+def _private_ca() -> str:
+    """A self-signed CA certificate, PEM, that no usual trusted root list holds."""
+    import datetime
+
+    x509 = pytest.importorskip('cryptography.x509')
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Hotdata test private CA')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return certificate.public_bytes(serialization.Encoding.PEM).decode('ascii')
+
+
+def test_a_connections_ca_is_trusted_beside_the_usual_roots_never_instead_of_them(monkeypatch):
+    # The usual roots, the server's outbound CA and the connection's own for the API client; the uploads client,
+    # which reaches the storage URL an upload names, the usual roots and the server's CA
+    operator_ca(monkeypatch, 'Hotdata test operator CA')
+    built = built_contexts(monkeypatch)
+
+    g = _begun(server=_server(customEndpoint='https://hd.internal.example/', caCertificate=_private_ca()))
+    try:
+        api, uploads = built
+        assert common_names(api) == [*certifi_names(), 'Hotdata test operator CA', 'Hotdata test private CA']
+        assert common_names(uploads) == [*certifi_names(), 'Hotdata test operator CA']
+    finally:
+        g.endGlobal()
+
+
+def test_no_ca_keeps_the_clients_default_trust(monkeypatch):
+    # With no CA on the connection and none on the server, no context is needed: both clients keep httpx's default
+    no_operator_ca(monkeypatch)
+    built = built_contexts(monkeypatch)
+    g = _begun()
+    try:
+        assert built == []
+    finally:
+        g.endGlobal()
+
+
+def test_both_clients_go_through_the_servers_outbound_proxy_trusting_its_ca(monkeypatch):
+    """With the server's outbound setting, the API client and the uploads client send through its proxy and trust its CA."""
+    from ._real_utils import real_utils
+
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    ca = _operator_private_ca('Hotdata test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(proxy='http://proxy.corp.example:3128', ca_pem=ca))
+
+    # The keywords each client is built with (the node's two, which both keep no cookies)
+    built = []
+    real = httpx.Client
+
+    def recording(**kwargs):
+        if 'cookies' in kwargs:
+            built.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, 'Client', recording)
+    g = _begun()
+    try:
+        assert len(built) == 2, 'the API client and the uploads client'
+        for kwargs in built:
+            assert kwargs['trust_env'] is False and kwargs['proxy'] == 'http://proxy.corp.example:3128'
+            assert 'Hotdata test operator CA' in common_names(kwargs['verify'])
+    finally:
+        g.endGlobal()
+
+
+def test_a_refused_fetch_fails_the_start_with_its_code():
+    server = _server()
+    server.refuse('hotdata', 'not_chosen', 'No connection is chosen for this node')
+    with pytest.raises(CredentialRefused) as refused:
+        _begun(server=server)
+    assert refused.value.code == 'not_chosen'
+
+
+def test_the_node_imports_nothing_of_the_egress_proxy():
+    for name in ('IGlobal.py', 'IInstance.py', 'hotdata_client.py'):
+        assert 'ai.egress' not in (_NODE_DIR / name).read_text(encoding='utf-8'), name
+
+
 def test_end_global_closes_both_clients():
     g = _begun()
-    api = g.client.http
+    api, uploads = g.client.http, g.client.uploads
     g.endGlobal()
-    assert g.client is None and api.is_closed and g.server.closed == ['uploads']
+    assert g.client is None and api.is_closed and uploads.is_closed
 
 
 def test_different_lifetimes_keep_different_databases():
-    """A caller's database is named by its connection and lifetime, so different lifetimes never share one."""
+    """A caller's database is named by its connection's key and workspace and the lifetime, so different lifetimes never share one."""
     day, again, hour, attached = _begun(), _begun(), _begun(ttl='1h'), _begun(database_id='db-x')
     try:
         assert day.area == again.area and day.area != hour.area
@@ -1165,10 +1215,10 @@ def _on_connection(connection, state, created, queried, database):
 
 
 def test_two_connections_give_one_caller_two_databases_and_using_them_in_turn_replaces_neither():
-    """R377: as the old key-and-workspace digest kept them, two connections never share a scratch database."""
+    """Two connections (two workspaces) never share a scratch database."""
     state, created, queried = _FakeState(), [], []
-    first = _on_connection(_CONNECTION, state, created, queried, 'db-a')
-    second = _on_connection(_OTHER_CONNECTION, state, created, queried, 'db-b')
+    first = _on_connection(_WORKSPACE, state, created, queried, 'db-a')
+    second = _on_connection(_OTHER_WORKSPACE, state, created, queried, 'db-b')
     assert first.area != second.area
 
     for g in (first, second, first, second):
@@ -1180,38 +1230,19 @@ def test_two_connections_give_one_caller_two_databases_and_using_them_in_turn_re
     assert not any('no longer exists' in message for message in _WARNING_CALLS)
 
 
-def test_a_connections_key_rotation_keeps_its_database():
-    """The id is the same across the connection's edits and key rotations: the caller's database is found again."""
-    state, created, queried = _FakeState(), [], []
-    before = _on_connection(_CONNECTION, state, created, queried, 'db-a')
-    _instance(before)._run_sql('SELECT 1', 10)
-    # The rotated key is the proxy's to write; the node sees the same connection id
-    after = _on_connection(_CONNECTION, state, created, queried, 'db-a')
-    _instance(after)._run_sql('SELECT 2', 10)
-
-    assert before.area == after.area
-    assert created == ['db-a'] and queried == ['db-a', 'db-a']
-
-
-def test_a_server_that_names_no_connection_keeps_the_lifetime_only_key():
-    """With no id the area is exactly the lifetime-only one, and a gone database is replaced on use as before."""
-    g = _begun('')
+def test_a_rotated_key_names_a_new_database():
+    """The key is part of the name, as it was before the proxy: a rotated key starts a new scratch database."""
+    old = _begun()
+    new = _begun(server=_server(apikey='hd-rotated-key'))  # gitleaks:allow
     try:
-        expected = hashlib.sha256(json.dumps(['hotdata', '24h']).encode('utf-8')).hexdigest()[:16]
-        assert g.area == expected and g.area != _begun_area(_CONNECTION)
+        assert old.area != new.area
     finally:
-        g.endGlobal()
-
-
-def _begun_area(connection):
-    """The area a begun IGlobal on ``connection`` keeps a caller's scratch database under."""
-    g = _begun(connection)
-    g.endGlobal()
-    return g.area
+        old.endGlobal()
+        new.endGlobal()
 
 
 def test_the_node_holds_no_key_and_no_workspace():
-    """Neither the IGlobal nor the client keeps a key, a workspace or an endpoint: they are the connection's."""
+    """Neither the IGlobal nor the REST client keeps a key, a workspace or an endpoint: the API client sends the connection's."""
     g = _begun()
     try:
         for owner in (g, g.client):
@@ -1229,7 +1260,7 @@ def test_the_node_passes_its_lints():
     assert [str(finding) for finding in lint.lint_node(_NODE_DIR)] == []
 
 
-def test_the_labels_and_the_engines_token_never_reach_the_logs():
+def test_the_connections_key_never_reaches_the_logs():
     g = _begun()
     # The connection's own clients are not needed here: closed, and a fake creates the database
     g.endGlobal()
@@ -1238,8 +1269,7 @@ def test_the_labels_and_the_engines_token_never_reach_the_logs():
     _instance(g)._database()
     g.endGlobal()
     joined = ' '.join(_WARNING_CALLS + _DEBUG_CALLS)
-    assert _CONTROL not in joined
-    assert 'engine-token-for-tests' not in joined
+    assert _KEY not in joined
 
 
 # ---------------------------------------------------------------------------
@@ -1560,7 +1590,7 @@ def test_upload_bytes_single_mode_puts_without_bearer_and_finalizes():
     put = rec.calls[1]
     assert put['method'] == 'PUT'
     assert put['url'] == 'https://storage.example/put'
-    # By open egress, never through the API client: no key could be written into it
+    # On the upload client, never the API client, which sends the key
     assert put['via'] == 'uploads'
     assert 'Authorization' not in put['headers'], 'presigned PUT must not carry our bearer token'
     assert put['content'] == b'[{"a":1}]'
@@ -1574,19 +1604,6 @@ def test_upload_bytes_single_mode_puts_without_bearer_and_finalizes():
 def _slot(url='https://bucket.storage.example/obj?X-Amz-Signature=sig-secret'):
     """An upload slot answer: one presigned URL, whose query is its signature."""
     return _Resp(201, {'upload_id': 'up-1', 'finalize_token': 'tok-1', 'mode': 'single', 'url': url, 'headers': {}})
-
-
-def test_an_upload_the_open_egress_policy_refuses_names_the_storage_host_and_is_not_retried():
-    """Policy off, or allowlist without the storage host: the CONNECT is refused, and a replay changes nothing."""
-    c, rec = _client([_slot(), httpx.ProxyError('403 Forbidden'), _Resp(200)])
-    with pytest.raises(client_mod.HotdataError) as raised:
-        c.upload_bytes(b'{"a":1}\n', 't.ndjson')
-    assert len(rec.calls) == 2, 'refused once, never retried and never finalized'
-    text = str(raised.value)
-    assert text.startswith('hotdata: upload PUT to bucket.storage.example refused by the egress proxy (403 Forbidden)')
-    assert 'open-egress policy must allow that storage host' in text
-    # The URL's query is its signature: never in an error
-    assert 'sig-secret' not in text and 'X-Amz-Signature' not in text
 
 
 @pytest.mark.parametrize('failure', [httpx.ConnectTimeout('slow'), httpx.ReadError('reset')])
@@ -2093,13 +2110,29 @@ def test_answers_lane_keeps_a_multi_key_object_as_one_row():
     assert rows == [{'room': 'room-1', 'notes': ['C4', 'G4']}]
 
 
-def test_answers_lane_rejects_prose_with_the_text_quoted():
-    """Silently skipping would leave an empty table with nothing to explain it."""
+def test_answers_lane_rejects_prose_without_quoting_it(monkeypatch):
+    """Silently skipping would leave an empty table with nothing to explain it.
+
+    The error says what was wrong and how to fix it, and names the text by its
+    length and its first character's kind only: the text is the caller's, and
+    the error is logged.
+    """
+    logged = []
+    monkeypatch.setattr(iinstance_mod, 'error', lambda message, *_a, **_k: logged.append(str(message)))
     g = _loaded_global()
     g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
     inst = _instance(g)
-    with pytest.raises(ValueError, match='I looked at the data'):
-        inst.writeAnswers(_StubAnswer('I looked at the data and found nothing of note.'))
+    prose = 'I looked at the data: SENTINEL-QX7 is the patient and nothing else is of note.'
+    with pytest.raises(ValueError) as raised:
+        inst.writeAnswers(_StubAnswer(prose))
+
+    message = str(raised.value)
+    assert 'SENTINEL' not in message and 'looked at' not in message
+    assert f'{len(prose)} characters of text that is not JSON, starting with a letter' in message
+    assert 'Instruct the upstream node to reply with only the row(s) as JSON' in message
+    # The lane logs the error before it raises it again: the log carries no more of the text
+    assert logged
+    assert not any('SENTINEL' in line for line in logged + _WARNING_CALLS + _DEBUG_CALLS)
 
 
 def test_answers_lane_rejects_a_list_of_scalars():
@@ -2119,6 +2152,20 @@ def test_answers_lane_rejects_a_partly_malformed_batch():
         inst.writeAnswers(_StubAnswer('[{"id": 1}, "unavailable", {"id": 2}]'))
 
 
+def test_a_rows_envelope_of_scalars_is_refused_naming_the_reserved_key_not_the_callers():
+    """The error names ``rows`` itself: the payload's own key, in whatever casing, is not quoted."""
+    with pytest.raises(ValueError) as raised:
+        iinstance_mod._rows_from_payload({'ROWS': [1, 2]})
+    assert str(raised.value) == 'db_hotdata: "rows" must hold objects, not scalars or lists'
+
+
+@pytest.mark.parametrize('key', ['k' * 500, 'rows\n\x1b[31mQX7'])
+def test_a_key_that_is_not_the_envelope_is_one_row_and_no_error(key):
+    """Only a casing of ``rows`` is the envelope: a long key, or one with control characters, reaches no error."""
+    payload = {key: [1, 2]}
+    assert iinstance_mod._rows_from_payload(payload) == [payload]
+
+
 def test_answers_lane_finds_the_row_after_an_unrelated_json_value():
     """The first decodable value in the prose is often not the row. Taking it and
     giving up would discard an answer that is right there.
@@ -2131,6 +2178,21 @@ def test_answers_lane_treats_an_empty_object_as_no_rows():
     g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
     inst = _instance(g)
     inst.writeAnswers(_StubAnswer('{}'))
+
+
+def test_answers_lane_treats_an_empty_rows_envelope_as_no_rows():
+    g = _loaded_global()
+    g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
+    inst = _instance(g)
+    inst.writeAnswers(_StubAnswer('{"rows": []}'))
+
+
+def test_answers_lane_rejects_a_bare_scalar():
+    g = _loaded_global()
+    g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
+    inst = _instance(g)
+    with pytest.raises(ValueError, match='got int'):
+        inst.writeAnswers(_StubAnswer('5'))
 
 
 def test_answers_lane_ignores_blank_text():
@@ -2867,21 +2929,85 @@ def test_a_registry_full_of_pending_loads_refuses_a_new_reservation():
     assert 'fp-0' not in g.node_state.get('db_hotdata.loads')
 
 
-def test_two_calls_on_one_global_carry_their_own_gates_and_tables():
-    """One control: the destructive-load gate and the target table are each call's own."""
+def test_two_calls_on_one_global_share_its_gate_and_carry_their_own_tables():
+    """One control: the destructive-load gate is the control's, the target table each call's own."""
     uploads = []
-    g = _load_global(uploads)
+    g = _load_global(uploads, destructive=True)
     tables = []
     g.client.load_table = lambda **kw: tables.append(kw['table']) or {'row_count': 1}
     first = _instance(g)
-    first._settings = dict(g.call, allow_destructive_load=True)
     second = _instance(g)
 
     first.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': 'replace'})
-    with pytest.raises(Exception, match='allow_destructive_load|destructive'):
-        second.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': 'replace'})
-    assert tables == ['orders']
+    second.load_data({'table': 'customers', 'rows': [{'a': 1}], 'mode': 'replace'})
+    assert tables == ['orders', 'customers']
     assert first.IGlobal is second.IGlobal
+
+
+@pytest.mark.parametrize('mode', ['replace', 'update', 'delete'])
+def test_a_call_cannot_turn_destructive_loads_on(mode):
+    """The control's config says no: a call's settings that say allow_destructive_load=true load nothing."""
+    uploads = []
+    g = _load_global(uploads, destructive=False)
+    tables = []
+    g.client.load_table = lambda **kw: tables.append(kw['table']) or {'row_count': 1}
+    inst = _instance(g)
+    # A call's settings that say otherwise
+    inst._settings = dict(g.call, allow_destructive_load=True)
+
+    with pytest.raises(ValueError, match='allow_destructive_load'):
+        inst.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': mode, 'key': ['a']})
+    assert tables == [] and uploads == []
+
+
+def test_a_call_cannot_turn_execute_on():
+    """The control's config says no: a call's settings that say allow_execute=true run no SQL."""
+    inst = _instance(_global(allow_execute=False))
+    ran = []
+    inst._run_sql = lambda sql, limit: ran.append(sql) or {'rows': []}
+    # A call's settings that say otherwise
+    inst._settings = dict(inst.IGlobal.call, allow_execute=True)
+
+    with pytest.raises(RuntimeError, match='allow_execute'):
+        inst.execute({'sql': 'SELECT * FROM big_table'})
+    assert ran == []
+
+
+def test_the_gates_are_the_controls_config():
+    """The control's config holds both gates (no longer params it refuses), and a call cannot send them."""
+    from rocketlib.config import ConfigError
+
+    from .framework.controls import control_config, resolved_config
+
+    config = control_config('db_hotdata', {'allow_execute': True, 'allow_destructive_load': True})
+    assert (config.allow_execute, config.allow_destructive_load) == (True, True)
+    for key in ('allow_execute', 'allow_destructive_load'):
+        with pytest.raises(ConfigError):
+            resolved_config('db_hotdata').overlay({key: True})
+
+    g = _begun(allow_execute=True, allow_destructive_load=True)
+    try:
+        assert (g.allow_execute, g.allow_destructive_load) == (True, True)
+    finally:
+        g.endGlobal()
+
+
+@pytest.mark.parametrize(
+    'cfg',
+    [
+        {},
+        {'allow_execute': None, 'allow_destructive_load': None},
+        {'allow_execute': False, 'allow_destructive_load': False},
+        {'allow_execute': 'true', 'allow_destructive_load': 1},
+    ],
+)
+def test_the_gates_are_off_unless_the_config_turns_them_on(cfg):
+    """Only an explicit true turns a gate on: a missing key, None or anything else keeps it off."""
+    g = _begun(**cfg)
+    try:
+        assert (g.allow_execute, g.allow_destructive_load) == (False, False)
+    finally:
+        g.endGlobal()
 
 
 def test_pending_envelope_is_matched_case_insensitively():
