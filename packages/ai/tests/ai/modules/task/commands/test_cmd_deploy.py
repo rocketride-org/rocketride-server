@@ -2609,6 +2609,22 @@ class TestFailures:
         assert not [a for a in asked if (a.get('filters') or {}).get('action') == 'engine_failed']
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'paging, expected',
+        [({'page': 2, 'page_size': 25}, (2, 25)), ({}, (1, 50))],
+        ids=['asked', 'defaults'],
+    )
+    async def test_an_empty_failures_page_is_paged_like_any_list(self, account_stub, paging, expected):
+        # Failing first: the empty answer was written by hand, page 1 always and a size of 0 when none was asked
+        _trail_with_failures(account_stub)
+        conn = _caller({'team-1': []})
+
+        result = await conn._deploy_failures({}, {'projectId': 'proj-1', **paging})
+
+        assert (result['body']['page'], result['body']['pageSize']) == expected
+        assert (result['body']['rows'], result['body']['total']) == ([], 0)
+
+    @pytest.mark.asyncio
     async def test_the_generic_trail_shows_a_failure_row_without_its_record(self, account_stub):
         account_stub.deployments_history = AsyncMock(
             return_value={'rows': [FAILURE, {'action': 'deploy', 'teamId': '', 'data': None}], 'total': 2}
