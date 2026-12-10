@@ -66,6 +66,7 @@ describe('keyboard model', () => {
 		assert.deepEqual(keyAction(at('s'), { key: 'PageDown' }), { type: 'focus', id: 'lone' });
 		assert.deepEqual(keyAction(at('lone'), { key: 'PageDown' }), { type: 'focus', id: 'c' });
 		assert.deepEqual(keyAction(at('c'), { key: 'PageUp' }), { type: 'focus', id: 'lone' });
+		assert.deepEqual(keyAction(at('gone'), { key: 'PageDown' }), { type: 'focus', id: 'c' }, 'with no live focus, the first node');
 		assert.deepEqual(keyAction(at('gone'), { key: 'PageUp' }), { type: 'focus', id: 'lone' }, 'with no live focus, the last node');
 	});
 
