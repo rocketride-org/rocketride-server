@@ -250,7 +250,7 @@ pipeline = {
         {
             'id': 'llm_1',
             'provider': 'llm_anthropic',
-            'config': {'profile': 'claude-haiku-4-5', 'claude-haiku-4-5': {}},
+            'config': {'model': 'claude-haiku-4-5'},
             'control': [{'classType': 'llm', 'from': 'agent_1'}],
         },
         {
