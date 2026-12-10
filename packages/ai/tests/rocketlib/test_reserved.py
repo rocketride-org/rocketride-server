@@ -93,3 +93,26 @@ def test_a_declaration_without_values_or_a_sentence_holds_nothing():
     }
 
     assert reserved_problems(resolveConfig(schema, {'key': 'x', 'other': 'x'})) == []
+
+
+class _TupleLanes:
+    """A resolved view whose array value is a tuple: the same descriptors, ``lanes`` given as a tuple of items."""
+
+    def __init__(self, lanes):
+        self._view = resolveConfig(RESULTS, {})
+        self._lanes = lanes
+
+    def to_dict(self):
+        return {**self._view.to_dict(), 'lanes': self._lanes}
+
+    def descriptor_of(self, key):
+        return self._view.descriptor_of(key)
+
+
+def test_an_array_given_as_a_tuple_has_its_items_checked():
+    # Failing first: the array guard took a list only, so the items of a tuple array were never read
+    view = _TupleLanes(({'laneId': 'text', 'laneName': 'metadata'},))
+
+    assert reserved_problems(view) == [
+        "Result key 'metadata' is reserved: the result already holds metadata, status, tokens. Choose another key."
+    ]

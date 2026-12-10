@@ -563,7 +563,7 @@ def _collect_reserved(
     rule = _reserved_rule(descriptor)
     if rule is not None and isinstance(value, str) and value in rule[1]:
         found.setdefault(rule, []).append(value)
-    if not isinstance(value, list):
+    if not isinstance(value, (list, tuple)):
         return
     item = descriptor.get('item') or descriptor.get('items')
     if not isinstance(item, dict):
