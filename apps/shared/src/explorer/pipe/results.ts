@@ -4,7 +4,7 @@
 // =============================================================================
 
 /**
- * Reading a pipeline's close body the way the Playground draws it. The
+ * Reading a pipeline's close body the way an app draws it. The
  * response node records each field it writes in `result_types` (key → lane
  * type) and every field is an array of items; these helpers turn that into
  * ordered lanes, tell a record-shaped answer from text, and give a media

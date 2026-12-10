@@ -35,9 +35,9 @@ import { ConversationPane } from './components/ConversationPane';
 import { loadAgent } from './core/agentInfo';
 import { movedKey, placeholderRemovable, rowWanted } from './core/connectionRules';
 import type { AgentSessionMeta } from './core/history';
-import type { AgentInfo } from './core/model';
+import type { AgentInfo } from 'shared/explorer/pipe/model';
 import { useSelection, useViewChoice } from './core/selection';
-import { connectionKey, wayName } from './core/sources';
+import { connectionKey, wayName } from 'shared/explorer/pipe/sources';
 import { useConnections } from './core/useConnections';
 import type { ConnectionLabel } from './core/useConnections';
 

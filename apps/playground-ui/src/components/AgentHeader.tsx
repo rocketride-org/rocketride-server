@@ -14,8 +14,8 @@
 import React, { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { AnchoredPopup, BxCheck, BxChevronDown, Button, MarkdownRenderer, Modal, PopupRow, commonStyles } from 'shell';
 import { AgentTile } from './AgentTile';
-import type { AgentInfo, AgentSource } from '../core/model';
-import { wayHint, waysIn } from '../core/sources';
+import type { AgentInfo, AgentSource } from 'shared/explorer/pipe/model';
+import { wayHint, waysIn } from 'shared/explorer/pipe/sources';
 
 // =============================================================================
 // STYLES

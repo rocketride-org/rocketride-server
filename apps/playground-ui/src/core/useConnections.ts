@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { commitConversation, deleteConversation as deleteStored, loadTree, removeConnection, removeEmptyConnection, saveConnection } from './history';
 import type { AgentSessionMeta, ConnectionNode } from './history';
-import { failureOf } from './send';
+import { failureOf } from 'shared/explorer/pipe/send';
 
 // =============================================================================
 // TYPES

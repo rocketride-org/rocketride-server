@@ -17,9 +17,9 @@ import { Button, formatBytes } from 'shell';
 import type { ChatMessage, ChatMessageBodyRenderer } from 'shell';
 import { JsonTree } from 'shared/components/json-tree/JsonTree';
 import { elapsedWords } from '../core/friendly';
-import { BODY_ANSWER, BODY_REFUSAL, BODY_UPLOAD } from '../core/model';
-import type { AnswerBodyData, RefusalBodyData, UploadBodyData, UploadFile } from '../core/model';
-import { plainTextOf } from '../core/results';
+import { BODY_ANSWER, BODY_REFUSAL, BODY_UPLOAD } from 'shared/explorer/pipe/model';
+import type { AnswerBodyData, RefusalBodyData, UploadBodyData, UploadFile } from 'shared/explorer/pipe/model';
+import { plainTextOf } from 'shared/explorer/pipe/results';
 import { ResultView } from './results/ResultView';
 
 // =============================================================================

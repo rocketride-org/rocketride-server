@@ -11,9 +11,9 @@
  */
 
 import type { RocketRideClient } from 'shell';
-import type { AgentInfo, AgentListing, AgentParameter } from './model';
+import type { AgentInfo, AgentListing, AgentParameter } from 'shared/explorer/pipe/model';
 import { nameFromAddress } from './friendly';
-import { describeSources, pickSource } from './sources';
+import { describeSources, pickSource } from 'shared/explorer/pipe/sources';
 
 // =============================================================================
 // TYPES
