@@ -5522,8 +5522,9 @@ async def test_an_engine_running_a_published_node_passes_exact_names_only(monkey
     t.nodes = {'acme.echo': {'sha256': 'sha-1', 'module': 'acme__echo'}}
     published = await _build_env(t)
 
-    # Self-hosted, the opt-in prefixes pass them; a published node's engine passes exact names only
-    assert {'HF_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'ROCKETRIDE_X'} <= set(shared)
+    # Self-hosted, the opt-in prefixes pass them (ROCKETRIDE_* never passes); a published node's engine
+    # passes exact names only
+    assert {'HF_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'AWS_SECRET_ACCESS_KEY'} <= set(shared)
     assert not {'HF_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'ROCKETRIDE_X'} & set(published)
     assert published['PATH'] == '/usr/bin'
 

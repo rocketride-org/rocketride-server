@@ -903,11 +903,15 @@ def test_a_run_solves_its_requirements_before_the_engine_loads_its_nodes(monkeyp
     monkeypatch.setattr(node, '_stop_event_loop', lambda: None)
     monkeypatch.setattr(node, '_setup_shared_web_server', lambda: (None, None))
     monkeypatch.setattr(node, '_teardown_shared_web_server', lambda server, future: None)
-    monkeypatch.setattr(node, '_announce_channel', lambda server: order.append('announce'))
+    monkeypatch.setattr(node, '_announce_channel', lambda server, future: order.append('announce'))
     monkeypatch.setattr(node, '_solve_published_requirements', lambda: order.append('solve'))
     monkeypatch.setattr(ai, 'install_node_baseline', lambda: order.append('baseline'), raising=False)
     monkeypatch.setattr(rocketlib, 'monitorStatus', lambda message: None, raising=False)
     monkeypatch.setattr(rocketlib, 'processArguments', lambda argv: order.append('load'), raising=False)
+    # run() closes the tests' way into the egress gateway for good; later tests still need it
+    import rocketlib.gateway
+
+    monkeypatch.setattr(rocketlib.gateway, '_seal_test_gateway', lambda: None)
 
     node.run()
 

@@ -1759,8 +1759,8 @@ class TestRunConstraints:
                 if '==' in line and not line.startswith('#')
             ]
 
-        def fake_compile(constraints_path, combined_path=None, pinned=None):
-            combined = combined_path or depends._get_combined_path()
+        def fake_compile(constraints_path, combined_path, overrides_path=None, pinned=None):
+            combined = combined_path
             seen.append(open(combined, encoding='utf-8').read())
             solved, held = pins(combined), pins(pinned) if pinned else []
             if len({pin.split('==')[0] for pin in solved + held}) != len(set(solved + held)):
@@ -1772,7 +1772,8 @@ class TestRunConstraints:
         monkeypatch.setattr(depends, 'bootstrap', lambda: None)
         monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
         monkeypatch.setattr(depends, '_run_state', None)
-        _write(exe_dir / 'requirements.txt', 'base==1\n')
+        # The server's solve is refused without ai's requirements among its files
+        _write(exe_dir / 'ai' / 'requirements.txt', 'base==1\n')
         return seen
 
     def _node(self, exe_dir, name, text):
@@ -1896,7 +1897,9 @@ def test_a_run_solve_holds_the_servers_pins_on_the_uv_command_line(exe_dir, monk
     )
     baseline = _write(exe_dir / 'cache' / 'constraints.txt', 'base==1\n')
 
-    depends._compile_constraints(str(exe_dir / 'run.txt'), str(exe_dir / 'combined.txt'), pinned=str(baseline))
+    depends._compile_constraints(
+        str(exe_dir / 'run.txt'), str(exe_dir / 'combined.txt'), str(exe_dir / 'overrides.txt'), pinned=str(baseline)
+    )
 
     (args,) = calls
     assert args[args.index('-c') + 1] == os.path.join('cache', 'constraints.txt')

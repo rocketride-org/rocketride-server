@@ -24,6 +24,7 @@ from ai.account import account
 from ai.account import node_deploy
 from ai.account.models import resolve_team_permissions
 from ai.account.store import Store
+from ai.constants import CONST_NODES_CONTRACT
 from ai.modules.task.commands.cmd_deploy import DeployCommands
 
 # HTML parsing turns the instruction into a comment and lets the img out of the svg
@@ -69,7 +70,7 @@ def _package(module='acme__echo', services=None, files=None, marker=None, symlin
     node_id = module.replace('__', '.', 1)
     definition = {'protocol': f'{node_id}://', 'node': 'python', 'path': f'nodes.{module}', 'icon': 'echo.svg'}
     contents = {
-        '.rrnode': json.dumps(marker if marker is not None else {'name': module, 'contract': 1}),
+        '.rrnode': json.dumps(marker if marker is not None else {'name': module, 'contract': CONST_NODES_CONTRACT}),
         'services.json': json.dumps({**definition, **(services or {})}),
         'echo.svg': '<svg/>',
         'IGlobal.py': '',
@@ -161,6 +162,36 @@ async def test_deploy_to_points_the_rung_at_the_new_node_version(rail):
     assert (row['kind'], row['version']) == ('node', 1)
 
 
+@pytest.mark.asyncio
+async def test_a_session_replaced_while_the_package_is_stored_is_refused_the_deploy_and_the_reply(rail, monkeypatch):
+    """R314 on the node door: the package is stored for the deploying session; no one-step deploy and no reply."""
+    from ai.modules.task.types import SessionChanged
+
+    conn = _conn()
+    conn._session_epoch = 0
+    conn.build_response = MagicMock()
+    writers = []
+    write_package = node_deploy.write_package
+
+    async def written_then_replaced(org_id, user_id, entry, data):
+        writers.append((org_id, user_id))
+        await write_package(org_id, user_id, entry, data)
+        # What TaskConn._end_session and on_auth do to the connection
+        conn._session_epoch += 1
+        conn._account_info = SimpleNamespace(**{**vars(conn._account_info), 'userId': 'u2'})
+
+    monkeypatch.setattr(node_deploy, 'write_package', written_then_replaced)
+
+    with pytest.raises(SessionChanged, match='so it was not deployed'):
+        await _add(conn, _package(), deployTo='@me')
+
+    assert writers == [('org-1', 'u1')]
+    (entry,) = await _versions()
+    assert entry['state'] == 'private'
+    assert not await account.publish_of_app('org-1', 'node', 'acme.echo')
+    conn.build_response.assert_not_called()
+
+
 def _caller(user_id, teams):
     """Another member of org-1, as the rung resolver reads them."""
     return SimpleNamespace(
@@ -246,8 +277,9 @@ async def test_a_package_over_the_size_limit_is_refused(rail, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_package_for_another_node_contract_is_refused(rail):
-    with pytest.raises(node_deploy.NodePackageInvalid, match='node contract 2'):
-        await _add(_conn(), _package(marker={'name': 'acme__echo', 'contract': 2}))
+    other = CONST_NODES_CONTRACT + 1
+    with pytest.raises(node_deploy.NodePackageInvalid, match=f'node contract {other}'):
+        await _add(_conn(), _package(marker={'name': 'acme__echo', 'contract': other}))
 
 
 @pytest.mark.parametrize(
@@ -310,7 +342,7 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         (lambda: _package(marker=['not', 'an', 'object']), 'is not a JSON object'),
         (
             lambda: _package(files={'echo.svg': None, 'C:evil.svg': '<svg/>'}, services={'icon': 'C:evil.svg'}),
-            'path with',
+            "may not contain ':'",
         ),
         (lambda: _package(module='acme__Echo'), 'in lowercase'),
         (lambda: _package(files={'acme__echo/./services.json': '{"node": "cpp"}'}), r'empty, "\." or "\.\." segment'),
@@ -606,9 +638,8 @@ async def test_validate_sees_the_node_published_to_its_caller(engine, monkeypatc
     await _add(_conn(), _package(), deployTo='@me')
     seen = []
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: seen.append(custom) or {})
-    monkeypatch.setattr(cmd_misc, 'convert_pipeline', lambda pipeline: SimpleNamespace(touched=False, errors=[]))
     monkeypatch.setattr(account, 'get_merged_env', AsyncMock(return_value={}))
-    pipeline = {'components': [{'id': 'e', 'provider': 'acme.echo'}], 'source': 'e'}
+    pipeline = {'schema': 2, 'components': [{'id': 'e', 'provider': 'acme.echo'}], 'source': 'e'}
 
     await MiscCommands.on_rrext_validate(_misc(_caller('u1', [])), {'arguments': {'pipeline': pipeline}})
     # The node config panel's form: one component
@@ -661,16 +692,18 @@ async def test_an_engine_never_replaces_the_files_of_a_version_another_engine_ru
     first = await engine.resolve(_caller('u1', []), PIPELINE)
     await _add(_conn(), _package(services={'title': 'v2'}), deployTo='@me')
     second = await engine.resolve(_caller('u1', []), PIPELINE)
-    monkeypatch.setattr(engine, 'place', lambda resolved: [])
+    monkeypatch.setattr(engine, 'place', lambda resolved, isolated=False: [])
 
     def task(nodes, state, pool):
         built = TaskEngine.__new__(TaskEngine)
         built.nodes, built.state, built._server = nodes, state, SimpleNamespace(engines=pool)
+        built._launcher = SimpleNamespace(isolated=False)
         return built
 
     pool = {}
     running = pool['a'] = task(first, EngineState.RUNNING, pool)
-    await running._place_nodes({})
+    # The published node's folder is among those an isolated run copies into its container
+    assert await running._place_nodes({}) == ['acme__echo']
     starting = pool['b'] = task(second, EngineState.NEW, pool)
 
     # Both read the one nodes/: the version the running engine loads stays on disk
