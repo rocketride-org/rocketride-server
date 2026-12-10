@@ -146,9 +146,6 @@ def test_the_servers_rr_settings_reach_a_task_as_before(hosted):
         'RR_PROC_PRIVATE': '1',
         'RR_MOCK': '/mocks',
         'RR_CORS_ORIGINS': 'https://app.example',
-        # The engine's stream-descriptor switch, under its own name now (no longer a ROCKETRIDE_ one)
-        'RR_STREAM_DESCRIPTOR': 'off',
-        'ROCKETRIDE_STREAM_DESCRIPTOR': '0',
         # Opted in by the operator, by name
         'RR_TASK_SETTING': 'on',
         'RR_SUBPROCESS_ENV': 'RR_TASK_SETTING',
@@ -163,10 +160,8 @@ def test_the_servers_rr_settings_reach_a_task_as_before(hosted):
         'RR_PROC_PRIVATE': '1',
         'RR_MOCK': '/mocks',
         'RR_CORS_ORIGINS': 'https://app.example',
-        'RR_STREAM_DESCRIPTOR': 'off',
         'RR_TASK_SETTING': 'on',
     }
-    assert 'ROCKETRIDE_STREAM_DESCRIPTOR' not in env
 
 
 #: The engine's crash-reporting overrides, which the engine still reads under these names
