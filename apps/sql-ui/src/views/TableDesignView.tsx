@@ -520,7 +520,12 @@ export const TableDesignView: React.FC<TableDesignViewProps> = ({ endpoint, tabl
 		const session = env.getSession(endpoint);
 		fetchForeignKeyNames(session, snapshot.dialect, table)
 			.then((names) => { if (!cancelled) setFkNames(names); })
-			.catch((err) => { if (!cancelled) setFkError(err instanceof Error ? err.message : String(err)); });
+			.catch((err) => {
+				// The lookup runs on `execute` too, so its refusal also turns Apply off.
+				const message = err instanceof Error ? err.message : String(err);
+				learnExecuteOff(endpoint.key, message);
+				if (!cancelled) setFkError(message);
+			});
 		return () => { cancelled = true; };
 	}, [createMode, activePage, fkNames, env, snapshot.status, snapshot.dialect, endpoint, table]);
 
