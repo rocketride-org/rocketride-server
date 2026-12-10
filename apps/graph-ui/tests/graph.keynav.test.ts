@@ -30,7 +30,7 @@ import type { IKeyContext } from '../src/graph/keynav';
 import { EMPTY_MODEL, modelFromResult } from '../src/graph/model';
 import { entitiesOf, node, rel } from './support/generate';
 
-// c is in the middle; e lies right, n up, w left, s down; lone has no relationship.
+// c is in the middle; e lies right, n up (and nearer, inside the right cone), w left, s down; lone has no relationship.
 const model = modelFromResult(
 	entitiesOf(
 		[node('c'), node('e'), node('n'), node('w'), node('s'), node('lone')],
@@ -40,7 +40,7 @@ const model = modelFromResult(
 const positions = new Map([
 	['c', { x: 0, y: 0 }],
 	['e', { x: 100, y: 10 }],
-	['n', { x: 5, y: -100 }],
+	['n', { x: 30, y: -50 }],
 	['w', { x: -100, y: 0 }],
 	['s', { x: 0, y: 100 }],
 	['lone', { x: 70, y: 70 }],
@@ -66,7 +66,7 @@ describe('keyboard model', () => {
 		assert.deepEqual(keyAction(at('s'), { key: 'PageDown' }), { type: 'focus', id: 'lone' });
 		assert.deepEqual(keyAction(at('lone'), { key: 'PageDown' }), { type: 'focus', id: 'c' });
 		assert.deepEqual(keyAction(at('c'), { key: 'PageUp' }), { type: 'focus', id: 'lone' });
-		assert.deepEqual(keyAction(at('gone'), { key: 'PageDown' }), { type: 'focus', id: 'c' }, 'with no live focus, the first node');
+		assert.deepEqual(keyAction(at('gone'), { key: 'PageUp' }), { type: 'focus', id: 'lone' }, 'with no live focus, the last node');
 	});
 
 	it('inspects the focused node on Enter, closes on Escape and lists the keys on ?', () => {
