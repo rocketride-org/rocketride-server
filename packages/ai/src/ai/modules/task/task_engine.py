@@ -277,6 +277,9 @@ class AdmittedBinding(NamedTuple):
 # it (the account set_env command, a request's env). A pipeline's
 # ${ROCKETRIDE_*} values reach its nodes through their config, filled in by the
 # server before the engine reads it, never through the engine's environment.
+# The one exception is the engine's two crash-reporting overrides, which the
+# engine still reads under ROCKETRIDE_* names: they pass by exact name
+# (CONST_SUBPROCESS_ENV_NAMES).
 #
 # RR_SUBPROCESS_ENV is a comma- or space-separated list of extra names; a
 # trailing '*' passes a prefix ('SLACK_BOT_TOKEN,GH_*'). A bare '*' hands the
@@ -382,6 +385,14 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         # ('0', 'false' or 'off' turns it off; on when unset): the task's own
         # engine reads it as its store binder starts. Not a secret
         'RR_STREAM_DESCRIPTOR',
+        # The engine's crash-reporting overrides on Linux: the crash handler's
+        # path (relocated installs, containers) and the crash database folder.
+        # The task's own engine reads them under these names, so they are the
+        # only ROCKETRIDE_* names a task gets, by exact name only, never by a
+        # prefix or an opt-in (_passing_subprocess_env). They leave this list
+        # when the engine reads them under RR_* names. Not secrets
+        'ROCKETRIDE_CRASHPAD_HANDLER',
+        'ROCKETRIDE_CRASHDB_DIR',
         # The test-mock module directory (test servers only): node.py puts it
         # first on sys.path; a pipeline's avoidMocks removes it below
         'RR_MOCK',
@@ -758,7 +769,9 @@ def filter_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host: 
     POSIX proxy variables are conventionally lowercase. Original spelling is
     kept in the result. Names in CONST_SUBPROCESS_ENV_NEVER are never passed,
     on any engine, and nor is any ``ROCKETRIDE_*`` name, the clients'
-    namespace (CONST_SUBPROCESS_ENV_CLIENT_PREFIX), whatever the opt-in names.
+    namespace (CONST_SUBPROCESS_ENV_CLIENT_PREFIX), whatever the opt-in names,
+    but the engine's two crash-reporting overrides, which CONST_SUBPROCESS_ENV_NAMES
+    names exactly.
     No ``AWS_*`` name passes by default, and the Hugging Face
     tokens (CONST_SUBPROCESS_ENV_HF_TOKENS) pass only by the operator's opt-in,
     never through the default prefixes.
@@ -827,8 +840,11 @@ def _passing_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host
     allowed: Dict[str, str] = {}
     for name, value in environ.items():
         key = name.upper()
-        # The clients' namespace, on every engine, whatever the opt-in names (a bare '*' included)
-        if key in never or key.startswith(CONST_SUBPROCESS_ENV_CLIENT_PREFIX):
+        # The clients' namespace, on every engine, whatever the opt-in names (a bare '*' included); only a name the
+        # list above holds exactly (the engine's two crash-reporting overrides) passes
+        if key in never or (
+            key.startswith(CONST_SUBPROCESS_ENV_CLIENT_PREFIX) and key not in CONST_SUBPROCESS_ENV_NAMES
+        ):
             continue
         if hosted_or_shared_host and key.startswith(CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES):
             continue
@@ -2502,7 +2518,8 @@ class TaskEngine(DAPBase):
         pipeline code, so it only inherits the allowlist in
         :func:`filter_subprocess_env` (runtime baseline + the services the
         child reaches itself + operator opt-ins), and no ``ROCKETRIDE_*`` name,
-        the clients' namespace: a pipeline's ``${ROCKETRIDE_*}`` values reach
+        the clients' namespace, but the engine's two crash-reporting overrides
+        it names exactly: a pipeline's ``${ROCKETRIDE_*}`` values reach
         its nodes in their config, filled in by the server. Anything the
         engine process was started with that the allowlist does not name —
         identity provider, platform database, encryption keys, the object

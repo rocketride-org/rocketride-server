@@ -349,7 +349,6 @@ def _spec(**overrides):
             'UV_CACHE_DIR': '/host/uv',
             'XDG_CACHE_HOME': '/home/eas/.cache',
             'LANG': 'C.UTF-8',
-            'ROCKETRIDE_DB_DSNS': json.dumps({'tenant': 'postgresql://u:p%40ss@127.0.0.1:5432/tenant'}),
             'OPENAI_API_KEY': 'sk-secret',
             'MULTI': 'line one\nline two',
         },
@@ -840,7 +839,7 @@ async def test_manifest_holds_no_environment_value_and_no_task_file():
     text = cli.call('create').stdin.decode()
     assert 'env' not in cli.container() and 'envFrom' not in cli.container()
     assert 'volumes' not in cli.manifest()['spec']['template']['spec']
-    for secret in ('sk-secret', 's3cr3t', 'p%40ss', 'line one'):
+    for secret in ('sk-secret', 's3cr3t', 'line one'):
         assert secret not in text
 
 
@@ -2109,69 +2108,31 @@ async def test_loopback_addresses_move_to_the_host_alias():
     cli = FakeKubectl()
     await _launcher(cli, host_alias='host.docker.internal').start(_spec())
     assert '--modelserver=host.docker.internal:5590' in cli.container()['args']
-    assert json.loads(cli.task_environment()['ROCKETRIDE_DB_DSNS']) == {
-        'tenant': 'postgresql://u:p%40ss@host.docker.internal:5432/tenant'
-    }
 
 
 @pytest.mark.parametrize(
-    'overrides, named',
+    'overrides',
     [
-        ({'modelserver': 'localhost:5590'}, '--modelserver'),
-        ({'modelserver': 'ws://127.0.0.1:5590/models'}, '--modelserver'),
-        ({'modelserver': '127.0.0.2:5590'}, '--modelserver'),
-        ({'modelserver': None}, 'ROCKETRIDE_DB_DSNS'),
+        {'modelserver': 'localhost:5590'},
+        {'modelserver': 'ws://127.0.0.1:5590/models'},
+        {'modelserver': '127.0.0.2:5590'},
     ],
 )
-async def test_a_loopback_address_without_an_alias_is_refused_before_anything_is_created(overrides, named):
+async def test_a_loopback_address_without_an_alias_is_refused_before_anything_is_created(overrides):
     cli = FakeKubectl()
     with pytest.raises(K8sError, match='RR_K8S_HOST_ALIAS') as refused:
         await _launcher(cli, host_alias='').start(_spec(**overrides))
-    assert named in str(refused.value)
-    # A DSN carries a password: the address itself is never repeated
-    assert 'p%40ss' not in str(refused.value) and '127.0.0.1' not in str(refused.value)
+    assert '--modelserver' in str(refused.value)
+    # The setting is named; the address itself is never repeated
+    assert '127.0.0.1' not in str(refused.value)
     assert 'create' not in cli.commands()
 
 
-@pytest.mark.parametrize(
-    'modelserver, dsn',
-    [
-        ('model.rocketride.dev:443', 'postgresql://u:p@10.0.0.4:5432/db'),
-        ('WSS://model.rocketride.dev:443', 'postgresql://u:p@10.0.0.4:5432/db'),
-        ('model.rocketride.dev:443', 'PostgreSQL://u:p@db.internal:5432/t?sslmode=require'),
-        ('model.rocketride.dev:443', 'postgresql:///db?host=10.0.0.4'),
-    ],
-)
-async def test_addresses_of_other_hosts_need_no_alias(modelserver, dsn):
+@pytest.mark.parametrize('modelserver', ['model.rocketride.dev:443', 'WSS://model.rocketride.dev:443'])
+async def test_addresses_of_other_hosts_need_no_alias(modelserver):
     cli = FakeKubectl()
-    spec = _spec(modelserver=modelserver)
-    spec.env['ROCKETRIDE_DB_DSNS'] = json.dumps({'tenant': dsn})
-    await _launcher(cli, host_alias='').start(spec)
+    await _launcher(cli, host_alias='').start(_spec(modelserver=modelserver))
     assert f'--modelserver={modelserver}' in cli.container()['args']
-    assert json.loads(cli.task_environment()['ROCKETRIDE_DB_DSNS']) == {'tenant': dsn}
-
-
-async def test_only_the_loopback_dsns_of_the_map_move_to_the_host_alias():
-    cli = FakeKubectl()
-    spec = _spec()
-    spec.env['ROCKETRIDE_DB_DSNS'] = json.dumps(
-        {'tenant': 'postgresql://u:p@localhost:5432/t', 'shared': 'postgresql://u:p@db.internal:5432/s'}
-    )
-    await _launcher(cli, host_alias='host.docker.internal').start(spec)
-    assert json.loads(cli.task_environment()['ROCKETRIDE_DB_DSNS']) == {
-        'tenant': 'postgresql://u:p@host.docker.internal:5432/t',
-        'shared': 'postgresql://u:p@db.internal:5432/s',
-    }
-
-
-@pytest.mark.parametrize('value', ['not json', '["postgresql://u:p@127.0.0.1:5432/db"]', '{"tenant": 5}'])
-async def test_a_dsns_value_that_is_no_map_of_strings_passes_as_it_is(value):
-    """What the docker runtime does too: the node that reads it says what is wrong."""
-    cli = FakeKubectl()
-    spec = _spec(modelserver='model.rocketride.dev:443')
-    spec.env['ROCKETRIDE_DB_DSNS'] = value
-    await _launcher(cli, host_alias='').start(spec)
-    assert cli.task_environment()['ROCKETRIDE_DB_DSNS'] == value
 
 
 # ---------------------------------------------------------------------------
