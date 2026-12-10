@@ -390,6 +390,25 @@ private:
     void countOut() noexcept {
         if (!m_pipe) return;
         if (m_pipe->inflight.fetch_sub(1) != 1) return;
+
+        // TEMPORARY, B73: prove that the give-back of a kept-back pipe always
+        // runs under the GIL, which is what lets the endpoint's onPipeFreed
+        // report reach Python from givePipeBack. It is read here rather than
+        // in givePipeBack because this is the only path the PRODUCT takes to
+        // it: a C++ test drives givePipeBack directly and holds whatever GIL
+        // state it happens to hold, and aborting on that would say nothing.
+        // NOT an ASSERTD: the engine builds Release, where one compiles out
+        // and would answer "never tripped" without having looked. Comes out
+        // before the change is committed.
+        //
+        // Py_IsInitialized() first, as endPipeCalls does: a standalone engine
+        // with no interpreter holds no GIL and asks for none
+        if (Py_IsInitialized() && !PyGILState_Check()) {
+            LOG(Always,
+                "B73: a pipe's count-out was reached without the GIL");
+            std::abort();
+        }
+
         if (m_endpoint)
             m_endpoint->givePipeBack(m_pipe);
         else
@@ -407,6 +426,53 @@ private:
 /// binding before it reaches the filter instance
 struct BoundInstance {
     std::shared_ptr<BoundState> state;
+};
+
+//-----------------------------------------------------------------------------
+/// @details
+///		A Python callable held in C++ state, released under the GIL.
+///
+///		The endpoint holds its give-back report as a plain std::function
+///		(B73), so the engine header needs no pybind; the callable inside it
+///		is a Python object, and the std::function may be destroyed on a
+///		thread holding no GIL - when the endpoint dies, or when another
+///		callable replaces this one. A py::object's decref there is the
+///		access violation freeBeginPayload was written for (#4193): the
+///		descriptor bytes were built under a brief lock and freed without
+///		one. So the release is wrapped, once, here.
+///
+///		LockPython is py::gil_scoped_acquire, which counts its acquires per
+///		thread, so taking it while this thread already holds the GIL (the
+///		registration's own call) is safe
+//-----------------------------------------------------------------------------
+class GilHeldCallable {
+public:
+    explicit GilHeldCallable(py::object fn) noexcept : m_fn(_mv(fn)) {}
+
+    ~GilHeldCallable() {
+        if (!m_fn) return;
+        engine::python::LockPython lock;
+        m_fn = py::object();
+    }
+
+    GilHeldCallable(const GilHeldCallable &) = delete;
+    GilHeldCallable &operator=(const GilHeldCallable &) = delete;
+
+    /// Call it, swallowing anything it raises: a holder's bookkeeping must
+    /// never break a pipe's give-back. A Python error is discarded as
+    /// unraisable (printed by the interpreter's hook) rather than left in
+    /// the indicator for the next call out of C++ to trip over
+    void operator()(uint64_t pipeId, uint64_t generation) const noexcept {
+        try {
+            m_fn(pipeId, generation);
+        } catch (py::error_already_set &e) {
+            e.discard_as_unraisable("onPipeFreed");
+        } catch (...) {
+        }
+    }
+
+private:
+    py::object m_fn;
 };
 
 //-----------------------------------------------------------------------------
@@ -1921,9 +1987,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             py::arg("traceLevel") = py::none(), py::arg("parent") = py::none(),
             py::arg("caller") = py::none())
 
+        // Answers whether the PIPE IS FREE: False when the put kept it back
+        // (quarantined), its binding's teardown unfinished, which the holder
+        // has to know before it writes anything that promises the teardown's
+        // text is all out (B73). A real failure still raises
         .PYBIND_FUNCTION(
             putPipe,
-            [](IServiceEndpoint &self, py::object pipeObject) -> void {
+            [](IServiceEndpoint &self, py::object pipeObject) -> bool {
                 // The pipe to give back: a handle getPipe() returned, while
                 // its binding lasts (given back once, its slot may already
                 // serve another caller, whose binding this would end), or a
@@ -2035,11 +2105,37 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // Return the pipe to the endpoint for reuse, letting others
                 // run meanwhile; a binding's teardown failure (an endInstance
                 // that raised) is this call's error, like getPipe's
+                bool freed = false;
                 auto ccode = [&] {
                     engine::python::UnlockPython unlock;
-                    return self.putPipe(pipe);
+                    return self.putPipe(pipe, &freed);
                 }();
                 if (ccode) throw ccode;
+                return freed;
+            })
+
+        // The report of a kept-back pipe's give-back: `fn(pipeId, generation)`,
+        // or None to carry none. Called on the thread that gives the pipe
+        // back, holding the GIL, after the deferred ends have run and printed
+        // and before the pipe is free (givePipeBack). One per endpoint: a
+        // second registration replaces the first, and the callable it held is
+        // released under the GIL this call holds (GilHeldCallable)
+        .PYBIND_FUNCTION(
+            onPipeFreed,
+            [](IServiceEndpoint &self, py::object fn) -> void {
+                if (fn.is_none()) {
+                    self.onPipeFreed = nullptr;
+                    return;
+                }
+                if (!py::hasattr(fn, "__call__"))
+                    throw py::type_error(
+                        "onPipeFreed: expected a callable taking (pipeId, "
+                        "generation), or None");
+                auto held = std::make_shared<GilHeldCallable>(_mv(fn));
+                self.onPipeFreed = [held](uint64_t pipeId,
+                                          uint64_t generation) noexcept {
+                    (*held)(pipeId, generation);
+                };
             })
 
         .PYBIND(insertFilter, &IServiceEndpoint::insertFilter)

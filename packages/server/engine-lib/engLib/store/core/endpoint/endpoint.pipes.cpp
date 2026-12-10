@@ -620,7 +620,12 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe() noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
+Error IServiceEndpoint::putPipe(ServicePipe &pipe, bool *freed) noexcept {
+    // Not free until this call has freed it: every refusal below, and the
+    // quarantined return, leave it as it is. Set once, at the one place the
+    // pipe is actually released (B73)
+    if (freed) *freed = false;
+
     // This endpoint's own mode: the pipe's endpoint member is reset by the
     // teardown (endFilterInstance), and a put racing it read it null
     if (config.openMode == OPEN_MODE::NONE)
@@ -780,6 +785,9 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     // left, and the slot's next binding ends it on its first touch
     if (auto rc = pipe->endUnended(); rc && !ccode) ccode = rc;
     releasePipe(pipe);
+
+    // This call freed it, teardown and all: the holder needs no report
+    if (freed) *freed = true;
     return ccode;
 }
 
@@ -820,8 +828,21 @@ void IServiceEndpoint::releasePipe(const ServicePipe &pipe) noexcept {
 void IServiceEndpoint::givePipeBack(const ServicePipe &pipe) noexcept {
     m_pipeOps.fetch_add(1);
     util::Guard pipeOp{[] {}, [&] { m_pipeOps.fetch_sub(1); }};
+
+    // The generation this gives back, read before the quarantine is taken:
+    // taking it clears the mark, and the report names the binding whose
+    // teardown is ending, not whatever the pipe serves next (R351 item 8)
+    const uint64_t given = pipe->quarantinedGeneration.load();
     if (!pipe->takeQuarantine()) return;
     pipe->endUnended();
+
+    // The holder was told this pipe was not free. Now it is, and everything
+    // the teardown had left to run has run and printed (endUnended, above):
+    // reported BEFORE releasePipe, so this pipe cannot be serving another
+    // binding by the time the holder reads it, and while m_pipeOps still
+    // counts this call, so the endpoint's teardown cannot end a stack
+    // underneath it (B73)
+    if (onPipeFreed) onPipeFreed(uint64_t(pipe->pipeId), given);
     releasePipe(pipe);
 }
 

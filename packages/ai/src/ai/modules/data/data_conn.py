@@ -342,12 +342,39 @@ class _ControlPipes:
     pipe, beside the billing count (``_REQUEST_PIPES``). A pipe node code
     takes itself (``getPipe`` naming a caller) is not counted; it normally
     ends inside the request that is.
+
+    A PIPE IS BACK WHEN THE ENGINE SAYS IT IS, which is not always when
+    ``putPipe`` returns. A put that cannot finish the binding's teardown -
+    an instance still being built on another thread, or a call still inside
+    the chain - keeps the pipe back and returns early; the deferred
+    ``endInstance``, and any ``endGlobal`` with it, run later on the thread
+    of the pipe's last call out, and they can print. So each control holds
+    two things: the pipes that are OUT, and the pipes the engine KEPT BACK.
+    It is clear only when both are empty, and a mark waits for that. The
+    engine reports a kept-back pipe's give-back through ``onPipeFreed``
+    (B73), after the deferred ends have run and before the pipe can serve
+    another binding - which is what makes the pipe's id enough to match on,
+    with no generation: a pipe stays busy from the moment the put keeps it
+    back until the report, so one id is outstanding at a time.
+
+    WITH NO REPORT INSTALLED - an engine built without it - a kept-back pipe
+    is never cleared and its control's marks never go, so that control's
+    values keep masking until the engine's output ends. That is exactly what
+    happens with ``CONST_RELEASE_MARKS`` off, and it is the safe direction:
+    a mark that never comes costs masking, a mark that comes too early costs
+    a credential in the text.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._out: Dict[str, int] = {}
         self._waiting: Dict[str, List[str]] = {}
+        #: control -> the ids of its pipes the engine kept back
+        self._kept: Dict[str, set] = {}
+        #: pipe id -> the control waiting on it, so the report needs no caller
+        self._kept_control: Dict[int, str] = {}
+        #: the endpoint the report is installed on, to install it once
+        self._watching: Any = None
 
     @staticmethod
     def _control(caller: Any) -> str:
@@ -362,12 +389,34 @@ class _ControlPipes:
             with self._lock:
                 self._out[control] = self._out.get(control, 0) + 1
 
-    def returned(self, caller: Any) -> None:
+    def watch(self, target: Any) -> None:
         """
-        The pipe is back (called after its ``putPipe``), or its ``getPipe`` failed: the last one writes the marks.
+        Install the give-back report on the endpoint, once per endpoint.
+
+        Args:
+            target: The engine endpoint this connection takes its pipes from.
+        """
+        with self._lock:
+            if self._watching is target or target is None:
+                return
+            self._watching = target
+        try:
+            target.onPipeFreed(self._pipe_freed)
+        except Exception:  # noqa: BLE001 - an engine without the report: see the class docstring
+            with self._lock:
+                self._watching = None
+
+    def returned(self, caller: Any, *, pipe_id: Optional[int] = None, freed: bool = True) -> None:
+        """
+        A pipe is no longer out: the last one of a clear control writes its marks.
 
         Args:
             caller: The caller context the pipe was taken with.
+            pipe_id: The pipe's id, needed only when it was kept back.
+            freed: What ``putPipe`` answered - False when the engine kept the
+                pipe back, its teardown unfinished. A kept-back pipe leaves
+                the count but keeps its control un-clear until the engine
+                reports its give-back (``_pipe_freed``).
         """
         control = self._control(caller)
         if not control:
@@ -376,11 +425,60 @@ class _ControlPipes:
             left = self._out.get(control, 0) - 1
             if left > 0:
                 self._out[control] = left
-                return
-            self._out.pop(control, None)
-            marks = self._waiting.pop(control, [])
+            else:
+                self._out.pop(control, None)
+            if not freed and pipe_id is not None:
+                self._kept.setdefault(control, set()).add(pipe_id)
+                self._kept_control[pipe_id] = control
+            marks = self._clear_locked(control)
         for token in marks:
             _write_release_mark(token)
+
+    def _pipe_freed(self, pipe_id: int, generation: int) -> None:
+        """
+        The engine's report that a kept-back pipe's teardown is over (``onPipeFreed``).
+
+        Called on the thread that gave the pipe back, holding the GIL, after
+        the deferred ends have run and printed. A report for a pipe no control
+        waits on is nothing to do - a pipe kept back for a request with no
+        control, or one already accounted for.
+
+        Args:
+            pipe_id: The pipe the engine freed.
+            generation: The binding generation whose teardown ended; carried
+                for the debug line only, since the id alone cannot be
+                ambiguous (see the class docstring).
+        """
+        try:
+            with self._lock:
+                control = self._kept_control.pop(pipe_id, None)
+                if control is None:
+                    return
+                kept = self._kept.get(control)
+                if kept is not None:
+                    kept.discard(pipe_id)
+                    if not kept:
+                        self._kept.pop(control, None)
+                marks = self._clear_locked(control)
+            for token in marks:
+                _write_release_mark(token)
+        except Exception:  # noqa: BLE001 - never raise into the engine's give-back
+            pass
+
+    def _clear_locked(self, control: str) -> List[str]:
+        """
+        The marks of a control that is now clear, taken off the waiting list. Call holding the lock.
+
+        Args:
+            control: The control to judge.
+
+        Returns:
+            The tokens to write, or an empty list while the control still has
+            a pipe out or a pipe kept back.
+        """
+        if self._out.get(control, 0) > 0 or self._kept.get(control):
+            return []
+        return self._waiting.pop(control, [])
 
     def mark(self, control_id: str, token: str) -> None:
         """
@@ -391,7 +489,7 @@ class _ControlPipes:
             token: The release's token, already checked.
         """
         with self._lock:
-            if self._out.get(control_id, 0) > 0:
+            if self._out.get(control_id, 0) > 0 or self._kept.get(control_id):
                 self._waiting.setdefault(control_id, []).append(token)
                 return
         _write_release_mark(token)
@@ -417,13 +515,24 @@ class _ControlHold:
         self._held = True
         _CONTROL_PIPES.taking(caller)
 
-    def give_back(self) -> None:
-        """Count the request out of its control's pipes (the last one out writes the waiting marks); once only."""
+    def give_back(self, *, pipe_id: Optional[int] = None, freed: bool = True) -> None:
+        """
+        Count the request out of its control's pipes (the last one out writes the waiting marks); once only.
+
+        Args:
+            pipe_id: The pipe this request had taken, when one was put back on
+                this path and the engine kept it back.
+            freed: What that ``putPipe`` answered. False leaves the control
+                un-clear until the engine reports the pipe's give-back, so a
+                mark cannot be written while a deferred ``endInstance`` has
+                still to print (B73). The default is the paths where no pipe
+                was taken at all, or where its put-back is counted elsewhere.
+        """
         with self._lock:
             if not self._held:
                 return
             self._held = False
-        _CONTROL_PIPES.returned(self._caller)
+        _CONTROL_PIPES.returned(self._caller, pipe_id=pipe_id, freed=freed)
 
 
 def _traceComponent(label: str) -> str:
@@ -839,6 +948,10 @@ class DataConn(DAPConn):
                 'data-bearing operations are not supported. Process-scope DAP '
                 'commands such as rrext_cprofile_* are unaffected.'
             )
+        # Once per endpoint: the report that says a kept-back pipe's teardown is
+        # over, which a release mark waits for (B73). Installed here because
+        # this is the one funnel every pipe of a request goes through
+        _CONTROL_PIPES.watch(self._target)
         return self._target
 
     async def disconnect(self):
@@ -1405,7 +1518,7 @@ class DataConn(DAPConn):
         conn_pipe.has_failed = True
 
     @staticmethod
-    def _put_back(target: 'IServiceEndpoint', pipe: Any, trace_id: Optional[int]) -> None:
+    def _put_back(target: 'IServiceEndpoint', pipe: Any, trace_id: Optional[int]) -> bool:
         """
         Return a pipe to the endpoint, booking the work putPipe runs to the request the pipe served.
 
@@ -1424,11 +1537,16 @@ class DataConn(DAPConn):
             trace_id: The engine's bare traceId of the tree the pipe served,
                 read before the pipe goes back (the slot may be re-stamped at
                 once), or None.
+
+        Returns:
+            Whether the PIPE IS FREE. False when the engine kept it back: the
+            binding's teardown is unfinished, a deferred endInstance (and
+            any endGlobal with it) has still to run and print, and the
+            engine reports the give-back later (B73, _ControlPipes).
         """
         if trace_id is None:
-            target.putPipe(pipe)
-            return
-        DataConn._exec_request(trace_id, lambda: target.putPipe(pipe))
+            return bool(target.putPipe(pipe))
+        return bool(DataConn._exec_request(trace_id, lambda: target.putPipe(pipe)))
 
     def _cleanup_pipe(self, conn_pipe: DataConnPipe) -> None:
         """
@@ -1470,14 +1588,24 @@ class DataConn(DAPConn):
                     # the hold is still booked, the request's held-pipe count
                     # released and its tree closed below
                     target = self._require_target()
-                    self._put_back(target, conn_pipe.pipe, conn_pipe.trace_id)
-                    self.debug_message(f'Returned pipe {conn_pipe.pipe_id} to endpoint')
+                    freed = self._put_back(target, conn_pipe.pipe, conn_pipe.trace_id)
+                    self.debug_message(
+                        f'Returned pipe {conn_pipe.pipe_id} to endpoint'
+                        if freed
+                        else f'Returned pipe {conn_pipe.pipe_id}; the engine kept it back until its teardown ends'
+                    )
                 finally:
                     try:
                         self._record_hold(conn_pipe.hold_started, conn_pipe.written, conn_pipe.trace_id)
                     finally:
-                        # Its putPipe ran the binding's endInstance: the control's release marks may go
-                        _CONTROL_PIPES.returned(getattr(conn_pipe, 'caller', None))
+                        # Its putPipe ran the binding's endInstance, unless the engine kept the pipe
+                        # back: then the deferred end has still to run and print, and the control's
+                        # marks wait for the engine's report (B73)
+                        _CONTROL_PIPES.returned(
+                            getattr(conn_pipe, 'caller', None),
+                            pipe_id=conn_pipe.pipe_id,
+                            freed=freed,
+                        )
 
             # Release the entry
             if conn_pipe.entry:
@@ -1799,9 +1927,27 @@ class DataConn(DAPConn):
                             failed_trace_id = pipe_instance.traceId
                         except Exception:
                             failed_trace_id = None
+                        # Read here, beside the trace id, and not from a variable set
+                        # after getPipe: anything raising in between would leave that
+                        # variable undefined and turn this failure into a NameError
                         try:
-                            self._require_target().putPipe(pipe_instance)
-                            self.debug_message(f'Returned pipe {pipe_instance.pipeId} due to error')
+                            put_pipe_id = int(pipe_instance.pipeId)
+                        except Exception:
+                            put_pipe_id = None
+                        # A put that raises frees nothing and reports nothing, so the
+                        # control keeps waiting rather than clearing on a guess (B73)
+                        put_freed = False
+                        try:
+                            # Kept back as on the normal path: the open failed, but the
+                            # binding's teardown can still be deferred, and its deferred
+                            # end prints like any other (B73)
+                            put_freed = bool(self._require_target().putPipe(pipe_instance))
+                            self.debug_message(
+                                f'Returned pipe {pipe_instance.pipeId} due to error'
+                                if put_freed
+                                else f'Returned pipe {pipe_instance.pipeId} due to error; '
+                                'the engine kept it back until its teardown ends'
+                            )
                         except Exception as cleanup_error:
                             self.debug_message(f'Error returning pipe during cleanup: {cleanup_error}')
                         # The step's CPU goes to the tree before the hold closes it
@@ -1811,7 +1957,7 @@ class DataConn(DAPConn):
                         try:
                             self._record_hold(hold_started, 0, failed_trace_id)
                         finally:
-                            hold.give_back()
+                            hold.give_back(pipe_id=put_pipe_id, freed=put_freed)
                     # A failure before a pipe was taken (the entry, say) gives the control's count back too: once,
                     # whichever of these got there first
                     hold.give_back()
