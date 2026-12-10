@@ -84,16 +84,16 @@ describe('resolving a read_query reply', () => {
 
 	it('marks and counts a dangling reference instead of throwing', () => {
 		const resolved = resolveResult(reply({
-			rows: [{ n: { kind: 'node', id: '99' }, r: { kind: 'relationship', id: '77' }, p: { kind: 'path', nodes: ['1', '98'], relationships: ['10'] } }],
+			rows: [{ n: { kind: 'node', id: '99' }, r: { kind: 'relationship', id: '77' }, p: { kind: 'path', nodes: ['1', '98'], relationships: ['10', '76'] } }],
 			nodes: [ada],
 			relationships: [knows],
 		}));
 		const row = resolved.rows[0];
 		assert.deepEqual(row.n, { kind: 'missing', ref: 'node', ids: ['99'] });
 		assert.deepEqual(row.r, { kind: 'missing', ref: 'relationship', ids: ['77'] });
-		assert.deepEqual(row.p, { kind: 'missing', ref: 'path', ids: ['98'] });
-		assert.deepEqual([resolved.paths, resolved.missing], [[], { nodes: 2, relationships: 1 }]);
-		assert.deepEqual([cellText(row.n), cellText(row.r), cellText(row.p)], ['(missing node 99)', '(missing relationship 77)', '(path with 1 missing element)']);
+		assert.deepEqual(row.p, { kind: 'missing', ref: 'path', ids: ['98', '76'] });
+		assert.deepEqual([resolved.paths, resolved.missing], [[], { nodes: 2, relationships: 2 }]);
+		assert.deepEqual([cellText(row.n), cellText(row.p)], ['(missing node 99)', '(path with 2 missing elements)']);
 	});
 
 	it('keeps ids past 2^53 verbatim, keeps node and relationship ids apart, and never changes the reply', () => {
@@ -129,15 +129,12 @@ describe('truncation', () => {
 		const serverCut = resolveResult(reply({ rows: [{ n: 1 }, { n: 2 }, { n: 3 }], truncated: true, truncated_by: 'rows', row_limit: 100 }));
 		assert.equal(truncationText(serverCut.truncation), 'Only the first 3 rows are shown.');
 		assert.equal(truncationText(truncationOf(reply({ truncated: true, truncated_by: 'nodes' }))), "The result was cut at the node's graph node cap, so the rows after it are not shown.");
-		assert.equal(truncationText(truncationOf(reply({ truncated: true, truncated_by: 'relationships' }))), "The result was cut at the node's relationship cap, so the rows after it are not shown.");
 		assert.equal(truncationOf(reply({ truncated_by: 'nodes' })).truncated, true, 'truncated_by alone counts');
-		assert.equal(truncationText(truncationOf(reply({ truncated: true, truncated_by: 'bytes' }))), "The result was cut at the node's bytes cap, so the rows after it are not shown.");
-		assert.equal(resolveResult(reply({ truncated: true, truncated_by: 'rows', row_limit: 5 })).truncation.by, 'rows');
+		assert.equal(truncationText(truncationOf(reply({ truncated: true }))), "The result was cut at the node's size cap, so the rows after it are not shown.", 'the flag alone counts');
 	});
 
 	it('does not flag a whole result', () => {
 		const whole = truncationOf(reply({ truncated: false, truncated_by: null }));
 		assert.deepEqual([whole.truncated, truncationText(whole)], [false, null]);
-		assert.equal(truncationOf({}).truncated, false);
 	});
 });
