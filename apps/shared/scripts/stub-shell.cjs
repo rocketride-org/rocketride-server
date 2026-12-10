@@ -29,8 +29,11 @@
  * serves and no copy can drift) and its README image rule the same way,
  * serves the tool-channel plumbing the explorer bridge drives
  * (`typedToolChannel` as the shell's identity cast, the op client and server
- * from the shell's pure toolOps source, and `ConnectionManager` as a realm
- * with no connected client),
+ * from the shell's pure toolOps source, `PrefsProvider` and `usePrefs` from
+ * the shell's own PrefsContext source (so a provider a test mounts is the one
+ * its components read), `realmPrefsHub` and `appPartition` from their own
+ * sources, and `ConnectionManager` as a realm with no connected client whose
+ * prefs bus is the one a test installs on `globalThis.__shellTestPrefsBus`),
  * stands in getShellApi as a connection that is never up, serves the shell's REAL node-config form
  * the same way (the form, its OAuth environment, the model, the validator
  * and the rest of its barrel members this package imports,
@@ -66,6 +69,14 @@ const FORMAT_CATEGORY_SOURCE = path.join(
 /** The shell's op client and server source: pure, so the stub serves the real one. */
 const TOOL_OPS_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/workspace/toolOps.ts');
 
+/** The shell's prefs context source: pure, so the stub serves the real one. */
+const PREFS_CONTEXT_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/contexts/PrefsContext.tsx');
+
+/** The shell's mirrored prefs store source: pure, so the stub serves the real one. */
+const PREFS_STORE_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/workspace/prefsStore.ts');
+
+/** The shell's workspace store source, for its partition-name rule. */
+const WORKSPACE_STORE_SOURCE = path.join(__dirname, '../../../packages/shell/src/workspace/workspaceStore.ts');
 /** The shell's artifact-URL rules (the README image rule): pure, so the stub serves the real one. */
 const ARTIFACT_URL_SOURCE = path.join(__dirname, '../../../packages/shell/src/util/artifactUrl.ts');
 /** The shell's node-config form sources: the stub serves the real form. */
@@ -144,13 +155,17 @@ const stub = {
 	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
 	getClient: () => globalThis.__shellTestClient,
 	// The bus: a test's emits (file-change notices and the like) go nowhere, and
-	// the realm has no connected client (the explorer bridge reads that).
+	// the realm has no connected client (the explorer bridge reads that). Prefs
+	// topics and ops go to the bus a test installs on
+	// globalThis.__shellTestPrefsBus, none by default.
 	ConnectionManager: {
 		getInstance: () => ({
 			emit: () => {},
 			on: () => () => {},
 			getClient: () => null,
 			isConnected: () => false,
+			subscribe: (topic, cb) => globalThis.__shellTestPrefsBus?.subscribe(topic, cb) ?? (() => {}),
+			emitOp: (op, params) => globalThis.__shellTestPrefsBus?.emitOp(op, params),
 		}),
 	},
 	// registerBuiltinTool contributes settings for builtins that declare a
@@ -238,6 +253,38 @@ const stub = {
 	 */
 	get createToolOpClient() {
 		return require(TOOL_OPS_SOURCE).createToolOpClient;
+	},
+	/**
+	 * The shell's prefs provider, read from its source on first use.
+	 *
+	 * @returns The real PrefsProvider.
+	 */
+	get PrefsProvider() {
+		return require(PREFS_CONTEXT_SOURCE).PrefsProvider;
+	},
+	/**
+	 * The shell's prefs hook, read from its source on first use.
+	 *
+	 * @returns The real usePrefs.
+	 */
+	get usePrefs() {
+		return require(PREFS_CONTEXT_SOURCE).usePrefs;
+	},
+	/**
+	 * The realm's prefs hub, read from its source on first use.
+	 *
+	 * @returns The real realmPrefsHub.
+	 */
+	get realmPrefsHub() {
+		return require(PREFS_STORE_SOURCE).realmPrefsHub;
+	},
+	/**
+	 * The shell's partition-name rule, read from its source on first use.
+	 *
+	 * @returns The real appPartition.
+	 */
+	get appPartition() {
+		return require(WORKSPACE_STORE_SOURCE).appPartition;
 	},
 	/**
 	 * The shell's README image rule, read from its source on first use (pure),

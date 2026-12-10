@@ -33,6 +33,7 @@
 		"src/providers/views/**/*.ts",
 		"src/providers/views/**/*.tsx",
 		"src/shared/**/*.ts",
-		"src/assets/**/*.d.ts"
+		"src/assets/**/*.d.ts",
+		"src/test/devToolPrefs.test.ts"
 	]
 }
