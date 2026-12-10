@@ -3116,18 +3116,77 @@ class FileLint:
                     if alias.name == OUTBOUND_MODULE:
                         outbound_helpers.update(f'{alias.asname or alias.name}.{helper}' for helper in HTTPX_HELPERS)
 
+        # Every node's parent, so a helper's name is resolved where it is called
+        parents: Dict[int, ast.AST] = {
+            id(child): node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)
+        }
+
+        def binding_in(scope: ast.AST, name: str) -> Optional[str]:
+            """
+            What ``scope`` (a function or lambda) makes ``name``: ``'helper'`` (it imports the outbound helper, or
+            declares the name the module's), ``'other'`` (a parameter, an assignment, a definition or another import
+            of that spelling), or None (it does not bind it, so the scope around it decides).
+            """
+            nodes = list(own_nodes(scope))
+            if any(isinstance(sub, ast.Global) and name in sub.names for sub in nodes):
+                return 'helper'
+            params = scope.args
+            declared = [*params.posonlyargs, *params.args, *params.kwonlyargs, params.vararg, params.kwarg]
+            if name in {a.arg for a in declared if a}:
+                return 'other'
+            in_comprehension = comprehension_targets(scope)
+            for sub in nodes:
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id == name:
+                    if id(sub) not in in_comprehension:
+                        return 'other'
+                elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub.name == name:
+                    return 'other'
+                elif isinstance(sub, ast.ImportFrom) and node_imports(sub, name):
+                    return 'helper' if sub.level == 0 and sub.module == OUTBOUND_MODULE else 'other'
+                elif isinstance(sub, ast.Import) and any((a.asname or a.name.split('.')[0]) == name for a in sub.names):
+                    return 'helper' if any(a.name == OUTBOUND_MODULE for a in sub.names) else 'other'
+            return None
+
+        def node_imports(sub: ast.ImportFrom, name: str) -> bool:
+            """Whether a from-import binds ``name``."""
+            return any((alias.asname or alias.name) == name for alias in sub.names)
+
+        def is_the_helper(name: str, node: ast.AST) -> bool:
+            """
+            Whether ``name`` read at ``node`` is the module's import: no comprehension, function or lambda around it
+            binds that spelling to something else (a parameter defaulting to a stand-in, say).
+            """
+            child, parent = node, parents.get(id(node))
+            while parent is not None:
+                if isinstance(parent, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                    # The first iterable runs in the enclosing scope; anywhere else the comprehension's targets bind
+                    in_first = any(sub is node for sub in ast.walk(parent.generators[0].iter))
+                    if not in_first and any(name in _bound_names(gen.target) for gen in parent.generators):
+                        return False
+                elif isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    # A default or decorator runs in the enclosing scope, so only the body is read with the function's
+                    in_header = child is parent.args or child in getattr(parent, 'decorator_list', [])
+                    found = None if in_header else binding_in(parent, name)
+                    if found is not None:
+                        return found == 'helper'
+                child, parent = parent, parents.get(id(parent))
+            return True
+
         def takes_outbound(call: ast.Call) -> bool:
             """
             Whether the call is given ``**httpx_kwargs(...)`` (ai.common.utils.outbound).
 
             That helper always answers ``trust_env=False``, with the operator's
             proxy and roots when set, so a client built with it reads nothing
-            from the environment.
+            from the environment. A call whose helper name is bound to
+            something else where it is called (a parameter, a local) is not given it.
             """
-            return any(
-                k.arg is None and isinstance(k.value, ast.Call) and dotted_name(k.value.func) in outbound_helpers
-                for k in call.keywords
-            )
+            for k in call.keywords:
+                if k.arg is None and isinstance(k.value, ast.Call):
+                    name = dotted_name(k.value.func)
+                    if name in outbound_helpers and is_the_helper(name.split('.')[0], k.value):
+                        return True
+            return False
 
         def mentions(expr, names) -> bool:
             """Whether the expression names one of ``names`` anywhere inside it."""

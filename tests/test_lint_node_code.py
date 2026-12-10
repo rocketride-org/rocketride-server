@@ -5576,6 +5576,48 @@ def test_an_httpx_client_given_the_connection_helpers_kwargs_reads_no_environmen
     assert rules(node) == []
 
 
+def test_a_parameter_spelled_as_the_connection_helper_is_not_the_helper(tmp_path):
+    # Failing first: with the helper imported, a parameter of its spelling was taken for it, so a client built
+    # from the parameter's answer was let through without trust_env=False
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+                from ai.common.utils.outbound import connection_httpx_kwargs
+
+
+                def open_client(connection_httpx_kwargs=lambda: {}):
+                    return httpx.Client(**connection_httpx_kwargs(), cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_the_connection_helper_imported_inside_a_function_is_the_helper(tmp_path):
+    # A local import of the helper binds the helper itself, so the client built with it reads no environment
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+
+                def open_client(ca):
+                    from ai.common.utils.outbound import connection_httpx_kwargs
+
+                    return httpx.Client(**connection_httpx_kwargs(ca), cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == []
+
+
 @pytest.mark.parametrize(
     'rebound, found',
     [('self._outbound = {}', [10]), ('self._outbound = connection_aiohttp_kwargs(self.ca)', [])],
