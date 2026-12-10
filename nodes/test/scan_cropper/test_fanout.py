@@ -55,13 +55,29 @@ def _crop(region_index, data=b'jpeg-bytes'):
     return {'data': data, 'width': 400, 'height': 520, 'region': region_index}
 
 
+class _Obj:
+    """The current object, whose `path` is what a derived name's stem comes from.
+
+    The engine used to put this path into every stream descriptor as `parent`, and the
+    name helpers read it there; a producer describes only its stream now, so the stem
+    comes from the object the node is reading - which is this.
+    """
+
+    def __init__(self, path='/inbox/1.jpg'):
+        self.objectId = 'o1'
+        self.path = path
+        self.permissionId = 0
+        self.componentId = 'sig'
+
+
 class _Capture:
     """Stand-in for the engine binding (``self.instance``): records what the node emitted."""
 
-    def __init__(self, listeners=('image', 'text')):
+    def __init__(self, listeners=('image', 'text'), path='/inbox/1.jpg'):
         self.calls = []
         self.texts = []
         self._listeners = set(listeners)
+        self.currentObject = _Obj(path)
 
     def hasListener(self, lane):  # noqa: N802 (engine method name)
         return lane in self._listeners
@@ -171,7 +187,8 @@ class TestFanOut:
 
         names = []
         for begin, _write, _end in _triplets(inst.instance):
-            payload = json.loads(begin[2].decode('utf-8'))
+            # each crop's BEGIN carries the whole descriptor this node built
+            payload = json.loads(begin[2].decode('utf-8'))['metadata']
             names.append(payload['name'])
             assert payload['width'] == 400
             assert payload['height'] == 520
@@ -206,7 +223,7 @@ class TestFanOut:
         _send_stream(inst, _descriptor_payload('/inbox/1.jpg'))
         _send_stream(inst, _descriptor_payload('/inbox/1.jpg'))
 
-        names = [json.loads(b[2].decode('utf-8'))['name'] for b, _w, _e in _triplets(inst.instance)]
+        names = [json.loads(b[2].decode('utf-8'))['metadata']['name'] for b, _w, _e in _triplets(inst.instance)]
         assert names == ['1.crop0.jpg', '1.crop1.jpg', '1.crop2.jpg', '1.crop3.jpg']
         assert len(set(names)) == len(names)
 
@@ -216,9 +233,10 @@ class TestFanOut:
 
         _send_stream(inst, _descriptor_payload('/inbox/1.jpg'))
         inst.open(None)
+        inst.instance.currentObject.path = '/inbox/2.jpg'  # the next object, which names its crops
         _send_stream(inst, _descriptor_payload('/inbox/2.jpg'))
 
-        names = [json.loads(b[2].decode('utf-8'))['name'] for b, _w, _e in _triplets(inst.instance)]
+        names = [json.loads(b[2].decode('utf-8'))['metadata']['name'] for b, _w, _e in _triplets(inst.instance)]
         assert names == ['1.crop0.jpg', '2.crop0.jpg']
 
 

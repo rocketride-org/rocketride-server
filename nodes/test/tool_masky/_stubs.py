@@ -187,6 +187,31 @@ def make_depends() -> types.ModuleType:
     return dep
 
 
+def _next_stream_index(owner, lane):
+    """Stand in for ``descriptor.next_stream_index``: the stream's number on its lane, from 0.
+
+    The real one keeps the count on the caller and starts it again when the caller's
+    current object changes. These cases drive one call on one instance and have no engine
+    object at all, so the per-object reset has nothing to key on and is left out: what the
+    node needs from this is a number per lane that advances, and what a case can read is
+    the number the forwarder was handed.
+
+    Args:
+        owner: The node instance to keep the count on.
+        lane (str): ``'image'``, ``'audio'`` or ``'video'``.
+
+    Returns:
+        int: The stream's number, 0 for the first on that lane.
+    """
+    counts = getattr(owner, '_stream_counts', None)
+    if counts is None:
+        counts = {}
+        setattr(owner, '_stream_counts', counts)
+    index = counts.get(lane, 0)
+    counts[lane] = index + 1
+    return index
+
+
 def _forwarder(kind):
     def forward(instance, descriptor, mime, data, **kwargs):
         FORWARDS.append((kind, instance, descriptor, mime, data, kwargs))
@@ -278,6 +303,9 @@ def install_stubs(*, real_tools_base: bool = False, stub_network: bool = True) -
     desc.forward_enriched_audio = _forwarder('Audio')
     desc.forward_enriched_video = _forwarder('Video')
     desc.forward_enriched_image = _forwarder('Image')
+    # The node asks for its stream's number beside the forwarder (every media producer
+    # does now, since the engine stopped numbering), so the stub answers that too
+    desc.next_stream_index = _next_stream_index
     sys.modules['ai.common.avi.descriptor'] = desc
 
     if stub_network:

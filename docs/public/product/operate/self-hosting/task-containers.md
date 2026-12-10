@@ -107,8 +107,8 @@ certificate paths, Python's own paths (`PYTHONPATH`, `PYTHONUSERBASE`,
 `PYTHONSTARTUP` and their kin), uv's and pip's folders, logs, config and
 certificate files (`UV_CACHE_DIR`, `UV_TOOL_DIR`, `UV_PYTHON_INSTALL_DIR`,
 `UV_CONFIG_FILE`, `PIP_CACHE_DIR`, `PIP_TARGET`, `PIP_CERT` and their kin), the
-engine's crash-reporting overrides (`ROCKETRIDE_CRASHPAD_HANDLER`,
-`ROCKETRIDE_CRASHDB_DIR`), the model and data caches (`HF_HOME`,
+engine's crash-reporting overrides (`RR_CRASHPAD_HANDLER`,
+`RR_CRASHDB_DIR`), the model and data caches (`HF_HOME`,
 `HF_HUB_CACHE`, `TRANSFORMERS_CACHE`, `TORCH_HOME`, `NLTK_DATA`,
 `EASYOCR_MODULE_PATH` and EasyOCR's fallback `MODULE_PATH`, `DOCTR_CACHE_DIR`
 and their kin), torch's debug and log output (`TORCH_COMPILE_DEBUG_DIR`,

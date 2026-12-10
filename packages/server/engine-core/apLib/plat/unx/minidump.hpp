@@ -98,7 +98,7 @@ inline bool ensurePrivateDir(const std::filesystem::path &dir) noexcept {
 inline std::filesystem::path computeCrashDbDir() noexcept {
     std::filesystem::path dir;
 
-    if (auto env = plat::env("ROCKETRIDE_CRASHDB_DIR")) {
+    if (auto env = plat::env("RR_CRASHDB_DIR")) {
         dir = std::filesystem::path{_ts(_cast<file::Path>(env)).c_str()};
     } else {
         std::error_code ec;
@@ -476,7 +476,7 @@ public:
         // Handler ships next to the engine binary in dist/server; an env var
         // overrides for relocated installs / CI.
         file::Path handlerPath;
-        if (auto env = plat::env("ROCKETRIDE_CRASHPAD_HANDLER"))
+        if (auto env = plat::env("RR_CRASHPAD_HANDLER"))
             handlerPath = _cast<file::Path>(env);
         else
             handlerPath = application::execDir() / "crashpad_handler";

@@ -55,6 +55,9 @@ class _Obj:
 
     objectId = 'v1'
     parent = '/inbox/clip.mp4'
+    # the real currentObject's own attribute, and what names a derived frame now that
+    # no descriptor carries the object's path
+    path = '/inbox/clip.mp4'
     permissionId = 0
     componentId = 'comp-test'
     hasName = False
@@ -124,7 +127,8 @@ def _begin_names(inst):
     names = []
     for action, _mime, buffer in inst.instance.images:
         if action == AVI_ACTION.BEGIN and buffer:
-            names.append(json.loads(bytes(buffer).decode('utf-8')).get('name'))
+            # the name sits in the descriptor's metadata, which the producer now sends whole
+            names.append(json.loads(bytes(buffer).decode('utf-8'))['metadata'].get('name'))
     return names
 
 

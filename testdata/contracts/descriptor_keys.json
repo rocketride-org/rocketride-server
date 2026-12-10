@@ -1,11 +1,11 @@
 {
-	"_comment": "Canonical key list for the audio/video stream-descriptor wire contract. The C++ engine (buildStreamDescriptor at Binder::writeX) is the authoritative builder; the Python parser (ai.common.avi.descriptor) must accept every key here. model_dump(exclude_none=True) means optional keys are OMITTED (never null) when unset, so the per-stream key set varies. A conformance test on each side references this file, so adding/renaming a key without updating both sides fails CI.",
+	"_comment": "Canonical key list for the audio/video stream-descriptor wire contract. The PRODUCER of a stream builds the descriptor: ai.common.avi.descriptor for a node, and EmbeddedContentExtractor.wrapInDescriptor for media the parse node extracts from a document. The engine forwards the BEGIN buffer and builds nothing - it used to build the descriptor itself, which is why no key of the object identity it injected (objectId, parent, permissionId, signature, nodeId) is required here any more: a receiver reads identity off the current object. Optional keys are OMITTED (never null) when unset, and a producer that cannot know its stream size omits that too, so the per-stream key set varies and every reader takes these defensively. A conformance test on each side references this file, so adding or renaming a key without updating both sides fails.",
 	"doc": {
 		"required": ["type"],
 		"type_values": ["VideoStream", "AudioStream", "ImageStream"]
 	},
 	"metadata": {
-		"required": ["objectId", "parent", "permissionId", "signature", "nodeId", "source_mime", "size", "stream_index"],
+		"required": ["source_mime", "size", "stream_index"],
 		"optional_common": ["start_offset", "duration", "container_mime", "resource_name"],
 		"optional_video": ["fps", "width", "height"],
 		"optional_audio": ["sample_rate", "channels", "format"],

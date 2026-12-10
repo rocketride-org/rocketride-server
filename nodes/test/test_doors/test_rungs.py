@@ -136,14 +136,12 @@ ENV_UNREFERENCED = 'ROCKETRIDE_BUILD_ROOT'
 
 #: The only RR_* names an engine process may hold: the non-secret settings the
 #: server hands it on purpose (``CONST_SUBPROCESS_ENV_NAMES`` in task_engine.py;
-#: ``RR_MOCK`` is the test-mock directory the node-test launcher sets), and
+#: ``RR_MOCK`` is the test-mock directory the node-test launcher sets, and the
+#: two crash-reporting overrides pass when the server has them), and
 #: ``RR_BASE_URL``, which the engine's own web server sets to its own address.
-ENGINE_RR_NAMES = frozenset({'RR_CORS_ORIGINS', 'RR_PROC_PRIVATE', 'RR_MOCK', 'RR_BASE_URL'})
-
-#: The only ROCKETRIDE_* names an engine process may hold: the engine's crash-reporting overrides, which the
-#: engine reads under these names and the server hands it by exact name when it has them
-#: (``CONST_SUBPROCESS_ENV_NAMES`` in task_engine.py)
-ENGINE_CLIENT_NAMESPACE_NAMES = frozenset({'ROCKETRIDE_CRASHPAD_HANDLER', 'ROCKETRIDE_CRASHDB_DIR'})
+ENGINE_RR_NAMES = frozenset(
+    {'RR_CORS_ORIGINS', 'RR_PROC_PRIVATE', 'RR_MOCK', 'RR_BASE_URL', 'RR_CRASHPAD_HANDLER', 'RR_CRASHDB_DIR'}
+)
 
 #: The database plumbing the server removes from an engine's environment by name.
 STRIPPED_DB_NAMES = frozenset(
@@ -1484,7 +1482,5 @@ async def test_the_engine_process_holds_no_server_setting(rig, rung):
     # on purpose, and none of the database plumbing it strips by hand
     assert sorted(name for name in names if name.startswith('RR_') and name not in ENGINE_RR_NAMES) == []
     assert names.isdisjoint(STRIPPED_DB_NAMES)
-    # Nor any name of the clients' namespace, but the engine's crash-reporting overrides when the server has them:
-    # the launcher's ROCKETRIDE_* values reach a config, never the process
-    client_names = [name for name in names if name.startswith('ROCKETRIDE_')]
-    assert sorted(name for name in client_names if name not in ENGINE_CLIENT_NAMESPACE_NAMES) == []
+    # Nor any name of the clients' namespace: the launcher's ROCKETRIDE_* values reach a config, never the process
+    assert sorted(name for name in names if name.startswith('ROCKETRIDE_')) == []
