@@ -35,11 +35,12 @@ from .test_run_log import (
     OWNER,
     PROJECT,
     SOURCE,
+    STORE_PREFIX,
     istore,  # noqa: F401 - the fixture
     make_file_store,
     make_stamp,
     open_writer,
-    read_spool_lines,
+    read_stream_lines,
     spool_root,  # noqa: F401 - the fixture
 )
 
@@ -70,6 +71,16 @@ def _sealed_event(writer, org_id: str, text: str, stamp) -> dict:
     return stored
 
 
+async def _stored_segment(store) -> bytes:
+    """The one segment the run's end uploaded, as the store holds it."""
+    listing = await store.list_files(f'{STORE_PREFIX}.logs/{PROJECT}')
+    [path] = [
+        path for path in (listing or []) if f'{SOURCE}.{KIND}.' in path.rsplit('/', 1)[-1] and path.endswith('.jsonl')
+    ]
+    raw = await store.read_file(path)
+    return bytes(raw) if isinstance(raw, (bytes, bytearray)) else str(raw).encode('utf-8')
+
+
 @pytest.mark.asyncio
 async def test_every_record_the_writer_stores_is_stamped_and_an_unsealed_ones_strings_escaped(istore, spool_root):  # noqa: F811
     writer = await open_writer(istore, spool_root)
@@ -78,7 +89,8 @@ async def test_every_record_the_writer_stores_is_stamped_and_an_unsealed_ones_st
     stamp(event)
     writer.append(event)
     await writer.end_run('ok', '')
-    raw = read_spool_lines(spool_root, decode=False, keep_keyframes=True)
+    # The run's end seals and uploads the segment: what is stored is read from the store
+    raw = await read_stream_lines(istore, spool_root, decode=False, keep_keyframes=True)
     assert raw and all(line.get('seal') == 1 for line in raw), raw
     stored = [line for line in raw if line.get('event') == 'output'][0]
     assert stored['body']['output'] == 'node wrote  and '
@@ -95,12 +107,11 @@ async def test_a_sealed_record_is_served_masked_on_both_read_paths_with_no_key(i
     seal.KEYS.forget()
     set_keyring_backend(None)  # a client read needs no key at all
 
-    [record] = [line for line in read_spool_lines(spool_root) if line.get('event') == 'apaevt_sse']
+    [record] = [line for line in await read_stream_lines(istore, spool_root) if line.get('event') == 'apaevt_sse']
     assert SECRET not in json.dumps(record)
     assert reader_view(record, CLIENT)['body']['data']['message'] == 'the key is ***'
 
-    [path] = [os.path.join(spool_root, name) for name in os.listdir(spool_root) if name.endswith('.jsonl')]
-    data = Path(path).read_bytes()
+    data = await _stored_segment(istore)
     served = reader_view_segment(data, 0, len(data), CLIENT)
     assert SECRET not in served and seal.TOKEN_START not in served and '\\ue000' not in served
     sse = [json.loads(line) for line in served.splitlines() if '"apaevt_sse"' in line]
