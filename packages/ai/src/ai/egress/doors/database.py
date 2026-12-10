@@ -7565,7 +7565,9 @@ class DatabaseBackend:
         operation's budget (``Gate.reserve``), or, from a gate that ended,
         at once (:meth:`~.charge.Charge.grow`). Past that, the reply is
         refused in the words of the limit that held it, never handed over
-        short.
+        short. Beside a cursor's pending rows a top-up that fails refuses the
+        reply before anything moves: what the gate holds is theirs too, and
+        a hand-over from it would leave them counted short.
 
         Args:
             dbapi: The DB-API connection whose gate counted the rows.
@@ -7598,6 +7600,13 @@ class DatabaseBackend:
                 reserved = False
             if not reserved:
                 self._memory_limit = gate_limit(gate)
+                if self._pending_held > 0:
+                    # A cursor's pending rows stay on the gate: handing the reply what the gate holds would leave
+                    # them counted short of what they hold until the cursor's next fetch, so the reply is refused
+                    # here, before a byte of the gate's moves
+                    if refuse:
+                        raise _memory_failure(refusal, self._memory_limit)
+                    return False
         # Step 2: moved to the reply's charge; from a gate that ended (it can take no more), the rest at once
         try:
             charge = gate.hand_over(size)
