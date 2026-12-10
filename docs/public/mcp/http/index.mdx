@@ -26,19 +26,32 @@ Self-hosted engines serve the same endpoint automatically at
 `http://<host>:5565/mcp` as soon as the engine is up (see
 [Self-hosting](/connect/mcp/http/self-hosting)).
 
-> **Using a coding agent?** The
-> [coding-agents start page](/quickstart/coding-agents) has the full local
-> setup, from starting the engine to connecting the agent to this server.
-
 ## Authentication
 
 Claude, ChatGPT, Cursor and VS Code sign in with OAuth. The first connection
 opens a browser sign-in, and users without a RocketRide account can sign up from
 the same screen. Scripts, CI jobs and clients that cannot open a browser send a
-RocketRide API key instead: `Authorization: Bearer rr_...`.
+RocketRide API key (`rr_...`) as a bearer token instead:
+
+```text
+Authorization: Bearer rr_...
+```
 
 Task-scoped keys (`tk_`/`pk_`) are never accepted on this endpoint. Setup steps
 for each client are on [Connect a client](/connect/mcp/http/connect).
+
+## Connect from a coding agent
+
+The commands for Claude Code, Cursor and Codex, with the API key from your
+shell, are on the [coding-agents start page](/quickstart/coding-agents#connect-to-the-hosted-mcp-server),
+which also covers a local engine, the CLI and the SDKs. Ask the agent "Which
+RocketRide components can I use?" to check: it should call `list_components`.
+
+Then ask it to build an agent, for example: "Build a RocketRide pipeline with an agent
+that answers support tickets with Claude, then validate it and run it." The agent
+writes the `.pipe` file, checks it with `validate_pipeline` and runs it with
+`run_pipeline`. Running it needs an Anthropic API key for the model node; the agent
+can call `list_integrations` to check whether the key is set up and get the setup steps.
 
 ## What you can do
 

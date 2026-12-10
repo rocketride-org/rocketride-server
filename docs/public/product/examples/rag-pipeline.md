@@ -118,6 +118,25 @@ Save this as `rag.pipe`:
 | `llm_1` | `llm_openai` | Receives the question + retrieved context and generates an answer using GPT-4o. |
 | `target_1` | `response_answers` | Returns the answer to the caller. |
 
+To answer with Claude, replace `llm_1` with an `llm_anthropic` node and also
+export `ROCKETRIDE_ANTHROPIC_KEY` (your Anthropic key) in the next step. The
+embedding node stays `embedding_openai`, so `ROCKETRIDE_OPENAI_API_KEY` is
+still needed for the vectors:
+
+```json
+{
+  "id": "llm_1",
+  "provider": "llm_anthropic",
+  "config": {
+    "profile": "claude-sonnet-4-6",
+    "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
+  },
+  "input": [
+    { "lane": "questions", "from": "store_1" }
+  ]
+}
+```
+
 ## Start the pipeline
 
 ```bash
@@ -170,7 +189,7 @@ curl -X POST http://localhost:5565/webhook/rag-example/source_1 \
   -d '{"type":"question","questions":[{"text":"What does the document say about refund policy?"}]}'
 ```
 
-The pipeline retrieves the relevant chunks from Qdrant and asks GPT-4o. The
+The pipeline retrieves the relevant chunks from Qdrant and asks the model in `llm_1` (GPT-4o, or Claude if you swapped it in). The
 answer comes back in the `answers` array of the JSON reply, as shown on the
 [webhook pipeline](/examples/webhook-pipeline) page.
 
