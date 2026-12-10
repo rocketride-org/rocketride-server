@@ -726,6 +726,17 @@ def test_a_control_that_holds_nothing_costs_less_than_reading_the_line(control):
     assert masked_time < 2 * parse_time, (parse_time, masked_time)
 
 
+def test_a_held_value_used_as_a_key_is_masked_in_an_answer_and_an_event_member(control):
+    """Failing first: mappings' keys were left as they were, so a held value used as a key reached the client."""
+    credential_scrub.register_values(control, ['sk-held-key-0123456789'])
+
+    served = credential_scrub.mask_answer({'sk-held-key-0123456789': 'ok', 'plain': 'kept'}, [control])
+    member = credential_scrub.mask_strings({'nested': {'sk-held-key-0123456789': 1}}, [control])
+
+    assert served == {'***': 'ok', 'plain': 'kept'}
+    assert member == {'nested': {'***': 1}}
+
+
 def test_a_json_text_answer_after_leading_whitespace_is_masked_as_json(control):
     """Failing first: JSON text after a leading space was masked as plain text, leaving an escape json cannot read."""
     credential_scrub.register_values(control, ['n12345678'])

@@ -57,6 +57,14 @@ def test_one_scan_makes_the_clients_masked_copy_and_the_stored_sealed_copy_that_
     assert seal._walk(stored, seal.client_text) == client
 
 
+def test_a_held_value_used_as_a_key_is_masked_in_both_copies():
+    # Failing first: keys were left as they were, so the client's copy and the stored copy both held the value
+    key, aad = os.urandom(32), seal.associated_data(ORG, 'stream-a')
+    client, stored = seal.seal_copies({SECRET: 'ok', 'plain': SECRET}, FORMS, _sealer(key, aad))
+    assert SECRET not in json.dumps(client) and SECRET not in json.dumps(stored)
+    assert client == {'***': 'ok', 'plain': '***'} and list(stored) == ['***', 'plain']
+
+
 @pytest.mark.parametrize('other', [('org-2', 'stream-a'), (ORG, 'stream-b')], ids=['another org', 'another stream'])
 def test_a_token_opens_only_in_its_own_org_and_stream(other):
     key = os.urandom(32)

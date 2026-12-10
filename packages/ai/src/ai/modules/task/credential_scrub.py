@@ -731,11 +731,11 @@ MIN_TAIL = 4
 
 
 def _walk(value: Any, forms: Sequence[str]) -> Any:
-    """``value`` with every text value inside it masked: mappings' values and lists walked, keys untouched."""
+    """``value`` with every text inside it masked: mappings' keys and values, and lists, walked."""
     if isinstance(value, str):
         return _mask_with(value, forms) if value else value
     if isinstance(value, Mapping):
-        return {name: _walk(item, forms) for name, item in value.items()}
+        return {_walk(name, forms): _walk(item, forms) for name, item in value.items()}
     if isinstance(value, list):
         return [_walk(item, forms) for item in value]
     return value
@@ -766,7 +766,7 @@ def mask(text: Any, control_keys: Iterable[str]) -> Any:
 
 def mask_strings(value: Any, control_keys: Iterable[str]) -> Any:
     """
-    ``value`` with every text value inside it masked: mappings' values and lists walked, keys untouched.
+    ``value`` with every text value inside it masked: mappings' keys and values, and lists, walked.
 
     The held forms are taken once for the whole value (one lock and one merge, :func:`_snapshot`), never per string.
 
@@ -867,7 +867,7 @@ def mask_answer(body: Any, control_keys: Iterable[str]) -> Any:
     A data request's whole answer as the client is served it: every held value of the frame's control ``***``.
 
     The answer is pipeline output and is never stored; masking it here is the server-to-client boundary for it.
-    Mappings' values and lists are walked, keys untouched, numbers and flags as they are. A string member that held
+    Mappings' keys and values, and lists, are walked, numbers and flags as they are. A string member that held
     JSON text before masking holds JSON after (:func:`_mask_json_text`).
 
     Args:
@@ -897,7 +897,8 @@ def mask_answer(body: Any, control_keys: Iterable[str]) -> Any:
                 return _mask_json_text(value, forms)
             return _mask_with(value, forms)
         if isinstance(value, Mapping):
-            return {name: walk(item) for name, item in value.items()}
+            # A key is masked as text: a held value used as a key reaches nobody either
+            return {_walk(name, forms): walk(item) for name, item in value.items()}
         if isinstance(value, list):
             return [walk(item) for item in value]
         return value

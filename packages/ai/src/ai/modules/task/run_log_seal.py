@@ -302,8 +302,8 @@ def seal_copies(value: Any, forms: Sequence[str], seal: Callable[[str], str]) ->
     ``(the client's copy, the stored copy)`` of one event value: one scan per string.
 
     In the client's copy each held span reads ``***``; in the stored copy each string is escaped (:func:`escape`)
-    and each held span is ``seal(its text)``. Mappings' values and lists are walked, keys untouched; numbers, flags
-    and None as they are.
+    and each held span is ``seal(its text)``. Mappings' keys and values, and lists, are walked (a key's held span
+    reads ``***`` in both copies); numbers, flags and None as they are.
 
     Args:
         value: The value (an event's body, a member).
@@ -322,7 +322,10 @@ def seal_copies(value: Any, forms: Sequence[str], seal: Callable[[str], str]) ->
         client: Dict[Any, Any] = {}
         stored: Dict[Any, Any] = {}
         for name, item in value.items():
-            client[name], stored[name] = seal_copies(item, forms, seal)
+            # A key holding a held value is masked in both copies: readers never unseal a key
+            spans = held_spans(name, forms) if forms and isinstance(name, str) and name else []
+            key = replace_spans(name, spans, lambda _held: MASK) if spans else name
+            client[key], stored[key] = seal_copies(item, forms, seal)
         return client, stored
     if isinstance(value, list):
         pairs = [seal_copies(item, forms, seal) for item in value]
