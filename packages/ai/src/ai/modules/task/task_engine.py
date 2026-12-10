@@ -4282,7 +4282,7 @@ class TaskEngine(DAPBase):
                 await asyncio.wait_for(self._record_failure(stop_reason, start_failed), CONST_FAILURE_RECORD_TIMEOUT)
             except asyncio.TimeoutError:
                 warning(
-                    f'The failure of project {self.project_id} was not recorded in its deployment history: the '
+                    f'The failure of shared engine {self.engine_key} was not recorded in its deployment history: the '
                     f'history did not answer within {CONST_FAILURE_RECORD_TIMEOUT:g} s'
                 )
         if self._run_logs:
