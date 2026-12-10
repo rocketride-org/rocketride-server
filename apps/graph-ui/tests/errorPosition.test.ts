@@ -112,6 +112,7 @@ describe('locateFailure', () => {
 		const at = locateFailure(sent, "Cypher syntax error: line 1:16 mismatched input '<EOF>'", 'age');
 		assert.ok(at);
 		assert.deepEqual([sent.slice(at.start, at.end), at.caret, at.column], ['RETURN', 16, 17]);
+		assert.equal(failureMark(at, sent, sent, '')?.caret, 16);
 	});
 
 	it('gives null when the text names no position or the query is blank', () => {

@@ -35,10 +35,10 @@ describe('showFailureMark', () => {
 		const editor = { getModel: () => model, setPosition: (p: unknown) => calls.push(['caret', p]), revealPositionInCenterIfOutsideViewport: () => {}, focus: () => {} };
 		const monaco = { MarkerSeverity: { Error: 8 }, editor: { setModelMarkers: (_m: unknown, _o: string, markers: unknown[]) => calls.push(['markers', markers]) } };
 		const show = showFailureMark as (e: unknown, m: unknown, mark: unknown) => void;
-		show(editor, monaco, { start: 10, end: 16, caret: 10, message: 'bad' });
+		show(editor, monaco, { start: 10, end: 16, caret: 16, message: 'bad' });
 		assert.deepEqual(calls, [
 			['markers', [{ severity: 8, message: 'bad', startLineNumber: 1, startColumn: 11, endLineNumber: 1, endColumn: 17 }]],
-			['caret', { lineNumber: 1, column: 11 }],
+			['caret', { lineNumber: 1, column: 17 }],
 		]);
 		calls.length = 0;
 		show(editor, monaco, null);
