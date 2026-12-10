@@ -201,6 +201,7 @@ _WRITE = "'MATCH (n) DETACH DELETE n', {}"
         f'MATCH (n) call apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
         'MATCH (n) CALL { WITH n\u180eUSE other MATCH (m) RETURN m } RETURN m',
         rf'MATCH (n) \u0043ALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
+        rf'MATCH (n) \uu0043ALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
         r"""RETURN 'x\u0027 AS a CALL apoc.cypher.runWrite("RETURN 1", {}) YIELD value RETURN \u0027y'""",
         r"""RETURN '\u0027' CALL apoc.cypher.runWrite("RETURN 1", {}) YIELD value RETURN '\u0027'""",
         r"""WITH 'x\u0027 AS `b\\u0060 q` CALL apoc.cypher.runWrite("RETURN 1", {}) YIELD value RETURN \u0027y' // `""",

@@ -180,9 +180,12 @@ CYPHER_SYNTAX_REFUSALS = frozenset({_NOT_CLOSED, _NOT_BALANCED})
 
 # Neo4j decodes ``\uXXXX`` escapes anywhere in the text before it parses, so an
 # escaped quote can close a string and an escaped letter can spell a keyword.
-# As in Neo4j, a ``\`` escaped by the ``\`` before it starts no escape: a
-# ``\\`` pair is matched first and kept, so ``\\u0060`` stays as written.
-_UNICODE_ESCAPE = re.compile(r'\\(?:\\|u([0-9a-fA-F]{4}))')
+# Its JavaCC parser (Neo4j 4.4, and 5.x unless the ANTLR parser is on) also
+# reads ``\uuXXXX`` with any number of u's; the ANTLR parser refuses that form,
+# so decoding it only adds refusals there. A ``\`` escaped by the ``\`` before
+# it starts no escape: a ``\\`` pair is matched first and kept, so ``\\u0060``
+# stays as written.
+_UNICODE_ESCAPE = re.compile(r'\\(?:\\|u+([0-9a-fA-F]{4}))')
 
 
 def _tokens(cypher: str) -> Optional[List[_Token]]:
@@ -337,8 +340,8 @@ def check_read_cypher(cypher: str, engine: str, extra_procedures: Iterable[str] 
     branch or CALL subquery that does not open with MATCH, OPTIONAL MATCH, WITH,
     UNWIND, RETURN or CALL, which refuses admin commands and USE; and any CALL of
     a procedure on neither ``READ_PROCEDURES[engine]`` nor ``extra_procedures``.
-    The text is checked as written and with its ``\\uXXXX`` escapes decoded as
-    Neo4j decodes them.
+    The text is checked as written and with its ``\\uXXXX`` (and ``\\uuXXXX``)
+    escapes decoded as Neo4j decodes them.
 
     Args:
         cypher (str): The statement to inspect.
