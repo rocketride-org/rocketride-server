@@ -171,6 +171,7 @@ from .pg_gate import (
     FLAG_OVER_CAP,
     Gate,
     GateRefusal,
+    gate_largest,
     libpq_timeout,
     memory_words,
     open_gate,
@@ -1661,10 +1662,11 @@ class GraphBackend:
                 self._release_gate()
                 cancelled = self._op.end()
                 # A cancelled operation's connection is never used again (Backend.cancel). Nor is one that received
-                # a row past DROP_CONNECTION_AFTER_ROW_BYTES, answered or refused: libpq's input buffer kept that
-                # row's size, uncounted, until the connection closes; the graph door has no
-                # transaction across calls, so the next operation reconnects as a first one does
-                if cancelled or self._largest >= DROP_CONNECTION_AFTER_ROW_BYTES:
+                # a message past DROP_CONNECTION_AFTER_ROW_BYTES, answered, refused or never read: libpq's input
+                # buffer kept that size, uncounted, until the connection closes; the graph door has no
+                # transaction across calls, so the next operation reconnects as a first one does. The gate's exact
+                # count decides (rows past a cut, a flagged batch's, a sample's), the door's own note beside it
+                if cancelled or self._received_largest() >= DROP_CONNECTION_AFTER_ROW_BYTES:
                     self._drop_connection()
 
     def cancel(self) -> None:
@@ -1695,6 +1697,17 @@ class GraphBackend:
         """Note a row's wire size as it arrives: the largest decides whether the connection is kept."""
         if size > self._largest:
             self._largest = size
+
+    def _received_largest(self) -> int:
+        """
+        The largest message the connection's libpq received: the gate's exact count, or the door's note when larger.
+
+        The gate counts every message libpq read through it, read or not by
+        the door (:func:`~.pg_gate.gate_largest`); the door's own note
+        (:meth:`_note_received`) stays a lower bound beside it, and is all
+        there is on a connection with no gate.
+        """
+        return max(self._largest, gate_largest(self._gate))
 
     def _drop_connection(self) -> None:
         """Close and forget the connection and its gate (after a cancel: its transaction is rolled back with it)."""

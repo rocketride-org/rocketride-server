@@ -2901,6 +2901,64 @@ def test_the_drop_threshold_is_a_mebibyte_and_a_buffer_below_it_stays_at_most_tw
     assert wire_length(['ab', 'é', None, b'xyz']) == 2 + 4 + 16 + 3
 
 
+#: A message past DROP_CONNECTION_AFTER_ROW_BYTES, as the gate counts it (wire bytes)
+_LARGE_MESSAGE = 2 * 1024 * 1024 + 7
+
+
+def _counted(monkeypatch, largest):
+    """Every gate opened from now on says libpq received a message of ``largest[0]`` wire bytes through it."""
+    opened = graph._open_gate
+
+    def counted(dsn, **kwargs):
+        gate = opened(dsn, **kwargs)
+        gate.largest_message = lambda: largest[0]
+        return gate
+
+    monkeypatch.setattr(graph, '_open_gate', counted)
+
+
+@pytest.mark.parametrize('params', [False, True], ids=['named cursor', 'execute'])
+def test_a_row_past_the_cut_that_the_door_never_read_drops_the_connection_by_the_gates_count(
+    connect, monkeypatch, params
+):
+    # Failing first: the row past maxRows returned before it was noted, and on the EXECUTE path libpq held the
+    # rows after the cut that nobody looked at; the door's own note stayed small and the connection was kept with
+    # its grown buffer. The gate counts what libpq received (Gate.largest_message, pinned in test_pg_gate.py)
+    big = '"' + 'b' * 2_000_000 + '"'
+    made = connect(('EXECUTE ' if params else 'cypher(', [('"a"',), (big,)]))
+    largest = [_LARGE_MESSAGE]
+    _counted(monkeypatch, largest)
+    backend = GraphBackend(TARGET)
+    args = {'cypher': 'MATCH (n {v: $x}) RETURN n.name AS name', 'params': {'x': 1}} if params else dict(_READ)
+    body, _ = backend.call('query', {**args, 'maxRows': 1}, None)
+    assert body['more'] is True and len(body['rows']) == 1
+    assert made[0].closed and backend._conn is None
+    # The mutation pair: a gate that counted nothing past the size keeps the connection
+    largest[0] = 1000
+    backend.call('query', {**args, 'maxRows': 1}, None)
+    assert len(made) == 2 and not made[1].closed and backend._conn is made[1]
+
+
+def test_a_flagged_batch_whose_forwarded_row_the_door_never_noted_drops_the_connection_by_the_gates_count(
+    connect, monkeypatch
+):
+    # Failing first: _fetch refused the flagged batch before _collect_rows noted its rows, though the gate had
+    # forwarded one whole to libpq before its flag
+    made = connect(('cypher(', [('"a"',)]))
+    largest = [0]
+    _counted(monkeypatch, largest)
+    backend = GraphBackend(TARGET)
+    backend.call('info', {}, None)
+    assert backend._conn is made[0]
+    # The next batch: one row forwarded whole (past the drop size) before the gate flagged the cycle for memory
+    gate = backend._gate
+    gate.flag, gate.rows = FLAG_MEMORY, 1
+    largest[0] = _LARGE_MESSAGE
+    with pytest.raises(graph.PoolWaitFailure):
+        backend.call('query', dict(_READ), None)
+    assert made[0].closed and backend._conn is None
+
+
 def _rows_of(body):
     """A query reply's rows as plain values and whether it was cut, read first, then its charge given back."""
     rows, more = [json.loads(bytes(row)) for row in body['rows']], body.get('more')
