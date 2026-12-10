@@ -86,10 +86,11 @@ from ai.account.pipe_bundle import (
     write_pipe_content,
 )
 from ai.common.dap import DAPConn, TransportBase
-from ai.common.list_rows import paginate_rows
+from ai.common.list_rows import paginate_rows, split_range_suffix
 
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
+from ..deployment_failures import FAILURE_ACTION
 from ..types import SessionChanged, require_standing, session_standing, standing_holds
 
 #: The history actions that set an audience's pointer (``deployments_deploy``): the only rows that say who
@@ -122,7 +123,7 @@ _DEPLOY_MAY_HAVE_CHANGED = (
 
 #: The subcommands, on either door, that only read: a refusal of one may say that nothing changed and to send it
 #: again. Every other subcommand may write, and an unknown one is treated as one that does
-_READ_SUBCOMMANDS = frozenset({'versions', 'artifact', 'history', 'list', 'get', 'preview', 'interfaces'})
+_READ_SUBCOMMANDS = frozenset({'versions', 'artifact', 'history', 'failures', 'list', 'get', 'preview', 'interfaces'})
 
 if TYPE_CHECKING:
     from ..task_scheduler import TaskScheduler
@@ -684,6 +685,7 @@ class DeployCommands(_DeployBase):
             'versions': self._deploy_versions,
             'artifact': self._deploy_artifact,
             'history': self._deploy_history,
+            'failures': self._deploy_failures,
         }
 
     # =========================================================================
@@ -1148,12 +1150,135 @@ class DeployCommands(_DeployBase):
 
         # Paging happens in the BACKEND (SQL on saas): the trail is
         # append-only and unbounded, so it is never fully materialized here.
-        body = await account.deployments_history(self._org_id(), project_id, team_id, args)
+        # A failure row's record is not this read's, so nothing of it may decide the answer: a filter or a sort on
+        # `data` is left out before the backend matches (_without_data_matching)
+        body = await account.deployments_history(self._org_id(), project_id, team_id, _without_data_matching(args))
 
         # A pointer row names its audience: it carries the reader's rung and
         # handle like a deployment row; an org-wide row ('' teamId) none. A
         # publish row's own audience pair gets this reader's handle too
         if isinstance(body, dict) and isinstance(body.get('rows'), list):
             rows = [self._describe(r) if r.get('teamId') else r for r in body['rows']]
+            # A failure row says here that the version failed and when, never why: its record is read through
+            # `failures`, under the rule that guards the version's artifact, and the trail needs org membership only
+            rows = [_without_unknown_user(_without_failure_data(r)) for r in rows]
             body = {**body, 'rows': [self._with_audience_handle(r) for r in rows]}
         return self.build_response(request, body=body)
+
+    async def _deploy_failures(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        A deployment's failure record (deployment_failures): why its shared engine ended, or its schedule was refused.
+
+        Each row is readable by whoever may read that version's artifact (``_may_read_artifact``: an org admin, the
+        version's publisher, a member with task.monitor on a team its pointer serves): the record can carry the
+        engine's own text. With a ``version``, a caller who may not read it is answered as for a version that does not
+        exist; without one, the rows are those of every version the caller may read. Paged like ``history``.
+        """
+        project_id = self._registry_id(args.get('projectId'))
+        version = args.get('version')
+        if version is not None and not isinstance(version, int):
+            raise ValueError('version must be an integer')
+        org_id = self._org_id()
+        standing, _actor = self._session_snapshot()
+
+        # Step 1: the versions the caller may read
+        if version is not None:
+            if not await self._may_read_artifact(org_id, project_id, version):
+                raise StorageError(f'{project_id} v{version}: not in the registry')
+            readable = [version]
+        else:
+            readable = []
+            for entry in await account.deployments_versions(org_id, project_id):
+                number = entry.get('version')
+                if isinstance(number, int) and await self._may_read_artifact(org_id, project_id, number):
+                    readable.append(number)
+
+        # A version filter the caller sent narrows the readable versions; it never widens them, and the readable
+        # list never replaces it
+        asked = (args.get('filters') or {}).get('version')
+        if asked is not None and readable:
+            # Matched by the list convention itself (paginate_rows' filter), so it reads the filter as every list
+            # does: an empty value ([] or '') is the filter off, and "3" or "3.0" is version 3
+            matched = paginate_rows(
+                [{'version': number} for number in readable],
+                {'filters': {'version': asked}, 'page': 1, 'page_size': len(readable)},
+                default_sort=('version', 'asc'),
+                tiebreak_key='version',
+                max_size=len(readable),
+            )
+            readable = [row['version'] for row in matched['rows']]
+
+        # Step 2: those versions' failure rows, paged in the backend. A caller who may read none gets an empty page
+        filters = {**(args.get('filters') or {}), 'action': FAILURE_ACTION, 'version': readable}
+        if readable:
+            body = await account.deployments_history(org_id, project_id, None, {**args, 'filters': filters})
+        else:
+            # The same envelope as any list, paging included (the page and size asked for, or the defaults)
+            body = paginate_rows([], args)
+        if isinstance(body, dict) and isinstance(body.get('rows'), list):
+            body = {**body, 'rows': [_without_unknown_user(r) for r in body['rows']]}
+        # The gate's answer is the session it read: a principal that took the connection meanwhile gets nothing
+        if not standing_holds(self, standing):
+            raise SessionChanged(_DEPLOY_READ_SESSION_CHANGED)
+        return self.build_response(request, body=body)
+
+
+def _without_data_matching(args: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The generic trail's list arguments with every filter and sort on ``data`` left out.
+
+    The trail needs org membership only, and a failure row's record (its ``data``) is read through ``failures``
+    under the version's own rule. The rows are stripped of it after the backend answers, but the backend matches
+    first: a filter or a sort on ``data`` would let the rows, the total or the order say whether a record the caller
+    may not read holds what the caller sent. So neither reaches the backend, whatever its suffix (``data__gte``).
+    Search reads ``action`` and ``teamId`` only, on both backends, and the hosted backend matches five columns, none
+    of them ``data``, so this changes nothing there.
+
+    Args:
+        args: The request's list arguments.
+
+    Returns:
+        The same arguments without a ``data`` filter or sort.
+    """
+    filters = args.get('filters')
+    sort = args.get('sort')
+    kept_filters = (
+        {key: value for key, value in filters.items() if split_range_suffix(key)[0] != 'data'}
+        if isinstance(filters, dict)
+        else filters
+    )
+    kept_sort = (
+        [s for s in sort if not (isinstance(s, dict) and s.get('field') == 'data')] if isinstance(sort, list) else sort
+    )
+    if kept_filters == filters and kept_sort == sort:
+        # Nothing on `data`: the arguments travel to the backend untouched, the same object
+        return args
+    out = dict(args)
+    if isinstance(filters, dict):
+        out['filters'] = kept_filters
+    if isinstance(sort, list):
+        out['sort'] = kept_sort
+    return out
+
+
+def _without_unknown_user(row: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    A failure row as the reads answer it: its actor with no ``userId`` key when it has none.
+
+    The engine writes a failure row as its own actor, which has no user (``deployment_failures.SYSTEM_ACTOR``), and
+    a hosted row may hold NULL there. The clients' type reads the actor's ``userId`` as a string when present, so the
+    key is left out rather than answered as null. The stored row is unchanged.
+    """
+    if not isinstance(row, dict) or row.get('action') != FAILURE_ACTION:
+        return row
+    actor = row.get('actor')
+    if isinstance(actor, dict) and 'userId' in actor and actor['userId'] is None:
+        return {**row, 'actor': {key: value for key, value in actor.items() if key != 'userId'}}
+    return row
+
+
+def _without_failure_data(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A history row as the generic trail shows it: a failure row without its record (``data``)."""
+    if isinstance(row, dict) and row.get('action') == FAILURE_ACTION and 'data' in row:
+        return {key: value for key, value in row.items() if key != 'data'}
+    return row

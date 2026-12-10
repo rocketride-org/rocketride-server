@@ -91,6 +91,33 @@ void MsNode::updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept {
 ///		Error
 //------------------------------------------------------------------
 Error MsNode::requestToken() noexcept {
+    // THE CONNECTION IS ASKED FOR AGAIN FIRST, in connection mode, and
+    // deliberately before the token lock below: the fetch blocks on the
+    // server and takes the GIL, and holding this node's lock across it would
+    // make the engine's own Python work wait on a network round trip. Asking
+    // again is what picks up a secret rotated between two sign-ins, and the
+    // fetch re-checks the tenant, so a connection edited to another tenant
+    // between a start and a refresh is refused rather than signed in with.
+    //
+    // It costs a round trip only when the token has expired, because that is
+    // the only time this function signs in at all
+    if (m_msConfig->m_fromConnection
+        && m_msConfig->m_expires_at <= std::time(0)) {
+        // THE HOOK IS COPIED OUT UNDER THE CONFIG'S LOCK and called from the
+        // copy. endEndpoint clears it under that lock, so reading it here
+        // unguarded could call a std::function while it is being destroyed -
+        // the same race the two Texts beside it had. A copy taken under the
+        // lock either predates the clear, and keeps its target alive for the
+        // call, or is empty, and nothing is asked
+        std::function<Error()> refresh;
+        _block() {
+            std::lock_guard guard{m_msConfig->m_credentialLock};
+            refresh = m_msConfig->m_refresh;
+        }
+        if (refresh)
+            if (auto ccode = refresh()) return ccode;
+    }
+
     // The sign-in and Graph endpoints, both before any secret is sent: a test
     // stand-in that is not loopback refuses the client (msEndpoint)
     auto signIn = msEndpoint("RR_TEST_MS_LOGIN_URL", GRAPH_API_OAUTH_ENDPOINT);
@@ -108,11 +135,24 @@ Error MsNode::requestToken() noexcept {
         if (m_msConfig->m_expires_at <= std::time(0)) {
             setupSslOptions();
             http_client login(U_STRING_T(url));
-            if (!m_msConfig->isValid())
-                return APERR(Ec::Empty, "Credentials not found!");
+            // THE APP REGISTRATION IS COPIED OUT UNDER THE CONFIG'S OWN
+            // LOCK. One MsConfig is shared by every client of an endpoint
+            // (createClient) and each client has its own token lock, so in
+            // connection mode the endpoint's fetch can be writing these two
+            // Texts while this sign-in reads them. The copy is taken under
+            // the lock and the request is built from the copy
+            Text clientId;
+            Text clientSecret;
+            _block() {
+                std::lock_guard guard{m_msConfig->m_credentialLock};
+                if (!m_msConfig->isValid())
+                    return APERR(Ec::Empty, "Credentials not found!");
+                clientId = m_msConfig->m_clientId;
+                clientSecret = m_msConfig->m_clientSecret;
+            }
 
-            Text body{"client_id=" + m_msConfig->m_clientId +
-                      "&client_secret=" + m_msConfig->m_clientSecret};
+            Text body{"client_id=" + clientId + "&client_secret=" +
+                      clientSecret};
             body.append("&grant_type=client_credentials&scope=.default"_t);
 
             http_headers headers;
@@ -149,7 +189,19 @@ Error MsNode::requestToken() noexcept {
 
                 response = ccode.value();
                 if (!(response.status_code() == status_codes::OK)) {
-                    if (++retries > MS_MAX_TOKEN_RETRIES)
+                    // A REFUSAL IS NOT A FAILED ATTEMPT, here as in
+                    // requestWithCallBack: the login endpoint read these
+                    // credentials and said no - a 400 for a secret it will
+                    // not take, a 401, a 403 - and asking four more times a
+                    // quarter of a minute apart gets the same answer, with
+                    // the task waiting a minute for it. The two 4xx that mean
+                    // "ask again" keep every retry (isDefinitiveRefusal says
+                    // why), which is what the throttle branch below needs.
+                    // The answer is mapped exactly as it is after the last
+                    // retry, by the same expression, so a refusal reports
+                    // what a refusal reported before
+                    if (isDefinitiveRefusal(response.status_code()) ||
+                        ++retries > MS_MAX_TOKEN_RETRIES)
                         // The same mapping the object store and azure nodes
                         // use for a refused request: the sign-in's own answer
                         // decides. A tenant that refuses these credentials
@@ -411,6 +463,17 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
         // this loop finally returns, which it did not before
         if (ccode.hasCcode()) {
             const auto failed = ccode.ccode();
+
+            // A FAILURE THE NEXT ATTEMPT CANNOT CHANGE fails the request
+            // here, with its own cause: a connection the sign-in refused
+            // is refused the same way ten more times, and the waits only
+            // decide how long the object takes to fail (isTerminalFailure
+            // says which codes those are). The cause is what rides out,
+            // because it names what a person has to change
+            if (isTerminalFailure(failed))
+                return MONERR(warning, failed.code(),
+                              "request not retried:", failed.message());
+
             if (++retries > max_retries)
                 return MONERR(warning, Ec::Warning,
                               "request failed after:", retries,
@@ -421,6 +484,19 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
 
         response = ccode.value();
         if (hasStatusCode(codes, response.status_code())) return response;
+
+        // A REFUSAL IS NOT A FAILED ATTEMPT. Graph read this request and
+        // said no, and it will say the same thing ten more times, so the
+        // waits only decide how long the object takes to fail: eleven
+        // attempts and ten 15-second waits, about 2.5 minutes, for a
+        // permission the app does not have or an item that is not there.
+        // It fails on the first answer now. 408 and 429 are not refusals
+        // and keep their retries (isDefinitiveRefusal says why), and an
+        // answer this caller ACCEPTS has already returned, above
+        if (isDefinitiveRefusal(response.status_code()))
+            return MONERR(warning, Ec::Warning, "request refused:",
+                          response.status_code(), "- not retried");
+
         if (++retries > max_retries)
             return MONERR(warning, Ec::Warning, "request failed",
                           response.status_code(), "after:", retries,

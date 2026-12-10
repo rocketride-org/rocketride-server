@@ -5,7 +5,6 @@
 
 """A title tag that is not UTF-8 never fails a levels or probe request (#3869)."""
 
-import os
 import subprocess
 from types import SimpleNamespace
 
@@ -21,7 +20,11 @@ PROCESS = SimpleNamespace(run=subprocess.run)
 @pytest.fixture(scope='module')
 def tagged(tmp_path_factory):
     """A 1 s MKV with a tone, a picture and a title whose bytes are not UTF-8."""
-    path = tmp_path_factory.mktemp('tags') / 'clip.mkv'
+    folder = tmp_path_factory.mktemp('tags')
+    path = folder / 'clip.mkv'
+    # The title goes through an ffmetadata file: a Windows command line cannot carry non-UTF-8 bytes
+    meta = folder / 'meta.txt'
+    meta.write_bytes(b';FFMETADATA1\ntitle=clip \xff\xfe end\n')
     args = [
         ffmpeg_exe(),
         '-hide_banner',
@@ -35,11 +38,19 @@ def tagged(tmp_path_factory):
         'lavfi',
         '-i',
         'testsrc=size=64x64:rate=10:duration=1',
-        '-metadata',
-        b'title=clip \xff\xfe end',
+        '-f',
+        'ffmetadata',
+        '-i',
+        str(meta),
+        '-map',
+        '0',
+        '-map',
+        '1',
+        '-map_metadata',
+        '2',
         str(path),
     ]
-    subprocess.run([os.fsencode(a) for a in args], check=True, capture_output=True)
+    subprocess.run(args, check=True, capture_output=True)
     return path
 
 
