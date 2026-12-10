@@ -345,6 +345,8 @@ def _schema_bytes(schema: Dict[str, Any]) -> int:
         size += sys.getsizeof(edge) + sum(sys.getsizeof(part) for part in edge.values())
     counts = schema.get('propertyCounts') or {}
     size += sys.getsizeof(counts) + sum(sys.getsizeof(label) + 32 for label in counts)
+    label_counts = schema.get('labelCounts') or {}
+    size += sys.getsizeof(label_counts) + sum(sys.getsizeof(kind) + 32 for kind in label_counts)
     return size
 
 
@@ -2480,9 +2482,14 @@ class GraphBackend:
         A label whose pairs were cut (:data:`SCHEMA_PROPERTY_LIMIT`,
         :data:`SCHEMA_PAIR_LIMIT`, :data:`SCHEMA_KEY_CHARS`) is told as a
         query's cut rows are: ``more`` is true, and ``propertyCounts`` maps
-        each such label to the number of properties its sample had, so a
-        caller never takes a partial schema for the whole. Neither key is
-        there when nothing was cut.
+        each such label to the number of properties its sample had. Labels
+        left out by :data:`SCHEMA_LABEL_LIMIT` (vertex labels) or
+        :data:`SCHEMA_REL_LIMIT` (edge labels) are told the same way:
+        ``more`` is true, and ``labelCounts`` holds the graph's full number
+        of vertex labels (``nodes``) and of edge labels (``edges``), each
+        only when that kind was cut. So a caller never takes a partial
+        schema for the whole. None of these keys is there when nothing was
+        cut.
         """
         graph = _graph_arg(args)
         key = (self._target.key, graph)
@@ -2554,10 +2561,18 @@ class GraphBackend:
             self._raise_when_over(e)
             _log.warning('graph door: cannot list the labels of graph %r: %s', graph, _failure(e))
             return {'nodes': {}, 'edges': [], _UNREFLECTED: True}
-        vertex_labels = [str(name) for name, kind in labels if kind == 'v'][:SCHEMA_LABEL_LIMIT]
-        edge_labels = [str(name) for name, kind in labels if kind == 'e'][:SCHEMA_REL_LIMIT]
+        all_vertex_labels = [str(name) for name, kind in labels if kind == 'v']
+        all_edge_labels = [str(name) for name, kind in labels if kind == 'e']
+        vertex_labels = all_vertex_labels[:SCHEMA_LABEL_LIMIT]
+        edge_labels = all_edge_labels[:SCHEMA_REL_LIMIT]
 
         schema: Dict[str, Any] = {'nodes': {}, 'edges': []}
+        # Labels the caps left out keep their full count here, as a cut label's properties do
+        label_counts: Dict[str, int] = {}
+        if len(all_vertex_labels) > len(vertex_labels):
+            label_counts['nodes'] = len(all_vertex_labels)
+        if len(all_edge_labels) > len(edge_labels):
+            label_counts['edges'] = len(all_edge_labels)
         # A label whose pairs were cut keeps its full count here: the reply says it is cut, as a query's does
         counts: Dict[str, int] = {}
         room = SCHEMA_PAIR_LIMIT
@@ -2570,9 +2585,12 @@ class GraphBackend:
         for etype in edge_labels:
             start, end = self._sample_edge_endpoints(graph, etype)
             schema['edges'].append({'type': etype, 'start': start, 'end': end})
-        if counts:
+        if counts or label_counts:
             schema['more'] = True
+        if counts:
             schema['propertyCounts'] = counts
+        if label_counts:
+            schema['labelCounts'] = label_counts
         return schema
 
     def _sample_properties(self, graph: str, label: str, room: int) -> Tuple[List[List[str]], int]:
