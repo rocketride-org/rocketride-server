@@ -21,18 +21,11 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Tests for execute()'s error reporting and the refresh_schema tool.
+"""Tests for execute()'s error reporting, the refresh_schema tool and the insert lane.
 
-Both cover ``DatabaseInstanceBase`` behaviour that only shows up against a
-real engine, so every test here runs on the in-memory SQLite engine the
-fixtures build. Deliberately a separate module from ``test_db_base.py``: that
-file is being appended to by more than one open pull request.
-
-Covered:
-
-- ``execute`` surfaces the driver's own message instead of a generic string.
-- ``refresh_schema`` re-reflects the database, so DDL run after task start
-  becomes visible (``get_schema`` keeps serving the start-up snapshot).
+Every test runs on a real SQLite engine the fixtures build: ``execute``
+surfaces the driver's own message, and ``refresh_schema`` re-reflects the
+database so DDL run after task start becomes visible.
 """
 
 from __future__ import annotations
@@ -86,14 +79,7 @@ class _TestableInstance(DatabaseInstanceBase):
 
 
 def _make_instance(engine):
-    """Build an instance over the given engine, as beginGlobal would leave it.
-
-    The global is a genuine DatabaseGlobalBase subclass, so ``_format_db_error``
-    and ``_getDatabaseSchema`` are the production implementations; only the
-    fields ``beginGlobal`` sets are filled in by hand. ``db_schema`` starts
-    empty, which is exactly what task start leaves behind for a database that
-    was empty at the time.
-    """
+    """Build an instance over the given engine, with the fields beginGlobal sets filled in by hand."""
     iglobal = _TestableGlobal.__new__(_TestableGlobal)
     iglobal.engine = engine
     iglobal.schema = {}
@@ -111,38 +97,21 @@ def _make_instance(engine):
 
 
 def _second_pipe(inst):
-    """Return another pipe's instance on the same IGlobal: a second caller of one configuration.
-
-    Each instance owns its pipe's connection, so two of them on one IGlobal
-    contend only for what the IGlobal really shares: the reflection lock and
-    the column map.
-    """
+    """Return another pipe's instance on the same IGlobal: its own connection, the shared lock and map."""
     other = _TestableInstance.__new__(_TestableInstance)
     other.IGlobal = inst.IGlobal
     return other
 
 
 def _table_schema(iglobal, table):
-    """Reflect ``table`` the way the node does, through a connection opened for it and closed after.
-
-    Args:
-        iglobal: The global whose ``_getTableSchema`` runs (it publishes ``iglobal.schema`` as it always did).
-        table: The table name.
-
-    Returns:
-        What ``_getTableSchema`` returns: ``(name, type)`` pairs, or None.
-    """
+    """Reflect ``table`` the way the node does: ``(name, type)`` pairs, or None."""
     with iglobal.engine.connect() as conn:
         return iglobal._getTableSchema(conn, table)
 
 
 @pytest.fixture
 def instance():
-    """Single-threaded instance on an in-memory SQLite database.
-
-    The default pool reuses one connection per thread, so DDL run through
-    execute() is visible to the inspector afterwards.
-    """
+    """Single-threaded instance on an in-memory SQLite database."""
     inst = _make_instance(create_engine('sqlite:///:memory:'))
     yield inst
     inst.IGlobal.engine.dispose()
@@ -150,13 +119,7 @@ def instance():
 
 @pytest.fixture
 def file_instance(tmp_path):
-    """Instance on a file-backed SQLite database, one connection per thread.
-
-    The concurrency tests need two threads to write, and StaticPool hands every
-    thread the SAME connection, which would merge their transactions. A file
-    database with the default pool gives each thread its own connection while
-    still letting all of them see one set of tables.
-    """
+    """Instance on a file-backed SQLite database: one connection per thread, one set of tables."""
     engine = create_engine(f'sqlite:///{tmp_path / "test.db"}', connect_args={'check_same_thread': False})
     inst = _make_instance(engine)
     yield inst
@@ -165,12 +128,7 @@ def file_instance(tmp_path):
 
 @pytest.fixture
 def shared_instance():
-    """Instance whose in-memory database is shared across threads.
-
-    ``sqlite:///:memory:`` normally hands every thread its own empty database,
-    which would make a concurrency test assert nothing. StaticPool plus
-    ``check_same_thread`` pins all threads to one connection.
-    """
+    """Instance whose in-memory database is shared across threads (StaticPool, one connection)."""
     engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
     inst = _make_instance(engine)
     yield inst
@@ -249,13 +207,7 @@ def test_execute_still_refuses_when_the_gate_is_off(instance):
 
 
 def test_refresh_schema_sees_a_table_created_after_startup(instance):
-    """refresh_schema must re-reflect, not re-serve the task-start snapshot.
-
-    db_schema is assigned exactly once, in beginGlobal. Without a refresh tool
-    a table created through execute stays invisible to get_schema for the whole
-    life of the task, so a designer that applies DDL and re-reads the schema
-    repaints the pre-DDL shape.
-    """
+    """refresh_schema re-reflects; get_schema keeps serving the task-start snapshot until then."""
     # The task-start snapshot: empty, as beginGlobal would have left it.
     assert instance.get_schema({}) == {'database': 'main', 'tables': {}}
 
@@ -282,12 +234,7 @@ def test_refresh_schema_reports_a_utc_timestamp(instance):
 
 
 def test_refresh_schema_matches_get_schema_shape(instance):
-    """Apart from refreshed_at, the two tools return the same payload.
-
-    The table carries a primary key AND a foreign key so the two optional
-    entries are exercised in both payloads: an equality check over a table
-    that has neither passes even if one side stops emitting them.
-    """
+    """Apart from refreshed_at, the two tools return the same payload, optional keys included."""
     instance.execute({'sql': 'CREATE TABLE makers (id INTEGER PRIMARY KEY, name TEXT)'})
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, maker_id INTEGER REFERENCES makers (id))'})
     refreshed = instance.refresh_schema({})
@@ -302,37 +249,28 @@ def test_refresh_schema_matches_get_schema_shape(instance):
     ]
 
 
-def test_format_table_keeps_the_optional_keys_optional():
-    """The one formatter both schema tools use, exercised directly.
-
-    ``get_schema`` and ``refresh_schema`` promise callers the same per-table
-    shape, and an LLM picks between the two tools on the strength of that
-    sentence. Comparing the two tool payloads to each other cannot catch a key
-    added to one side only, so the shape itself is pinned here.
-    """
-    full = _format_table(
+_FK = [{'columns': ['maker_id'], 'referred_table': 'makers', 'referred_columns': ['id']}]
+_LABEL = {'columns': [{'column': 'label', 'type': 'TEXT'}]}
+# id: (reflected table, formatted table)
+_FORMAT_CASES = {
+    'full': (
+        {'columns': [('id', 'INTEGER'), ('maker_id', 'INTEGER')], 'primary_key': ['id'], 'foreign_keys': _FK},
         {
-            'columns': [('id', 'INTEGER'), ('maker_id', 'INTEGER')],
+            'columns': [{'column': 'id', 'type': 'INTEGER'}, {'column': 'maker_id', 'type': 'INTEGER'}],
             'primary_key': ['id'],
-            'foreign_keys': [{'columns': ['maker_id'], 'referred_table': 'makers', 'referred_columns': ['id']}],
-        }
-    )
-    assert full == {
-        'columns': [{'column': 'id', 'type': 'INTEGER'}, {'column': 'maker_id', 'type': 'INTEGER'}],
-        'primary_key': ['id'],
-        'foreign_keys': [{'columns': ['maker_id'], 'referred_table': 'makers', 'referred_columns': ['id']}],
-    }
+            'foreign_keys': _FK,
+        },
+    ),
+    'empty-keys-omitted': ({'columns': [('label', 'TEXT')], 'primary_key': [], 'foreign_keys': []}, _LABEL),
+    'missing-keys-omitted': ({'columns': [('label', 'TEXT')]}, _LABEL),
+    'no-columns': ({'columns': []}, {'columns': []}),
+}
 
-    # An empty primary key / foreign key list is omitted, not emitted empty.
-    assert _format_table({'columns': [('label', 'TEXT')], 'primary_key': [], 'foreign_keys': []}) == {
-        'columns': [{'column': 'label', 'type': 'TEXT'}]
-    }
 
-    # ... and so is a key the reflection never produced.
-    assert _format_table({'columns': [('label', 'TEXT')]}) == {'columns': [{'column': 'label', 'type': 'TEXT'}]}
-
-    # A table with no columns still yields the required key.
-    assert _format_table({'columns': []}) == {'columns': []}
+@pytest.mark.parametrize('table_info, expected', list(_FORMAT_CASES.values()), ids=list(_FORMAT_CASES))
+def test_format_table(table_info, expected):
+    """The per-table shape both schema tools share: empty or missing optional keys are omitted."""
+    assert _format_table(table_info) == expected
 
 
 def test_refresh_schema_ignores_its_input(instance):
@@ -378,13 +316,15 @@ class _FakeReflectionError(Exception):
     """Stand-in for the DBAPI error a driver raises while reflecting a table."""
 
 
-def _reflection_that_fails_on(monkeypatch, table_name):
-    """Make ``inspect().get_columns(table_name)`` raise a wrapped driver error.
+def _permission_denied(name):
+    orig = _FakeReflectionError(f'permission denied for table {name}')
+    return DBAPIError.instance(f'PRAGMA table_info("{name}")', {}, orig, dbapi_base_err=Exception)
 
-    Patches the ``inspect`` symbol ``_getDatabaseSchema`` resolves, so the walk
-    fails exactly where a real permission or lock error would: part-way through,
-    after ``get_table_names`` has already succeeded. No PostgreSQL is available
-    here to revoke a grant on, so the failure is injected rather than provoked.
+
+def _reflection_that_fails_on(monkeypatch, table_name, error=_permission_denied, extra_table=False):
+    """Make ``inspect().get_columns(table_name)`` raise ``error(table_name)`` part-way through the walk.
+
+    ``extra_table`` also lists ``table_name`` in ``get_table_names``, as a table dropped mid-walk would be.
     """
     real_inspect = db_global_base_module.inspect
 
@@ -395,24 +335,19 @@ def _reflection_that_fails_on(monkeypatch, table_name):
         def __getattr__(self, name):
             return getattr(self._inner, name)
 
+        def get_table_names(self, *args, **kwargs):
+            return [*self._inner.get_table_names(*args, **kwargs), *([table_name] if extra_table else [])]
+
         def get_columns(self, name, *args, **kwargs):
             if name == table_name:
-                orig = _FakeReflectionError(f'permission denied for table {name}')
-                raise DBAPIError.instance(f'PRAGMA table_info("{name}")', {}, orig, dbapi_base_err=Exception)
+                raise error(name)
             return self._inner.get_columns(name, *args, **kwargs)
 
     monkeypatch.setattr(db_global_base_module, 'inspect', lambda engine: _FailingInspector(real_inspect(engine)))
 
 
 def test_refresh_schema_reports_a_failed_reflection_with_the_driver_message(instance, monkeypatch):
-    """A reflection failure must not reach the agent as the SQLAlchemy repr.
-
-    ``_getDatabaseSchema`` has no per-table guard, so one failing
-    ``get_columns`` propagates out of the whole walk. Unguarded, that exception
-    left refresh_schema as the one tool in this file whose error text still
-    carried ``[SQL: …]`` — and reached a caller with no allow_execute gate in
-    front of them.
-    """
+    """A reflection failure reaches the caller as the driver's sentence, without the ``[SQL: …]`` echo."""
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
     _reflection_that_fails_on(monkeypatch, 'widgets')
 
@@ -427,38 +362,11 @@ def test_refresh_schema_reports_a_failed_reflection_with_the_driver_message(inst
 
 
 def test_refresh_schema_names_a_table_dropped_mid_walk(instance, monkeypatch):
-    """The one reflection failure with no driver sentence must still read as one.
-
-    A table dropped between ``get_table_names`` and its ``get_columns`` makes
-    SQLAlchemy raise ``NoSuchTableError``, which carries the table name and
-    nothing else — no ``.orig``, no server text — so the generic formatter
-    would answer "Schema refresh failed: ghost". Constructed here (the drop is
-    injected rather than raced against a live server), but the exception is the
-    one SQLite, PostgreSQL and MySQL all raise from ``Inspector.get_columns``
-    for a table that is not there.
-    """
+    """A table dropped mid-walk (``NoSuchTableError``, no driver sentence) is named in a sentence."""
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
     instance.refresh_schema({})
     db_schema_before = dict(instance.IGlobal.db_schema)
-
-    real_inspect = db_global_base_module.inspect
-
-    class _GhostInspector:
-        def __init__(self, inner):
-            self._inner = inner
-
-        def __getattr__(self, name):
-            return getattr(self._inner, name)
-
-        def get_table_names(self, *args, **kwargs):
-            return [*self._inner.get_table_names(*args, **kwargs), 'ghost']
-
-        def get_columns(self, name, *args, **kwargs):
-            if name == 'ghost':
-                raise NoSuchTableError('ghost')
-            return self._inner.get_columns(name, *args, **kwargs)
-
-    monkeypatch.setattr(db_global_base_module, 'inspect', lambda engine: _GhostInspector(real_inspect(engine)))
+    _reflection_that_fails_on(monkeypatch, 'ghost', error=NoSuchTableError, extra_table=True)
 
     with pytest.raises(RuntimeError) as excinfo:
         instance.refresh_schema({})
@@ -469,13 +377,7 @@ def test_refresh_schema_names_a_table_dropped_mid_walk(instance, monkeypatch):
 
 
 def test_a_failed_refresh_leaves_both_caches_exactly_as_they_were(instance, monkeypatch):
-    """Publish all or nothing: a half-walked database must not become the cache.
-
-    The two caches move together or not at all. Clearing ``IGlobal.schema``
-    while ``db_schema`` kept its old value would leave the node claiming a
-    refresh it did not perform, and re-arming the insert lane's lazy rebuild
-    against a database that just refused to be reflected.
-    """
+    """Publish all or nothing: a half-walked database becomes neither cache."""
     iglobal = instance.IGlobal
     iglobal.table = 'widgets'
 
@@ -497,13 +399,7 @@ def test_a_failed_refresh_leaves_both_caches_exactly_as_they_were(instance, monk
 
 
 def test_refresh_schema_releases_the_lock_when_the_reflection_fails(instance, monkeypatch):
-    """A failure inside the locked block must not strand later callers.
-
-    The ``with`` statement already guarantees this; the test is here because a
-    refresh that raises is new behaviour and a stranded ``reflect_lock`` would
-    wedge this node's answers lane and every later refresh for the life of the
-    task, with no error to say why.
-    """
+    """A failure inside the locked block does not strand later callers on ``reflect_lock``."""
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY)'})
     _reflection_that_fails_on(monkeypatch, 'widgets')
 
@@ -518,16 +414,7 @@ def test_refresh_schema_releases_the_lock_when_the_reflection_fails(instance, mo
 
 
 def test_a_global_that_never_ran_begin_global_names_the_missing_lock(instance):
-    """The ``reflect_lock = None`` default must fail with a sentence, not a TypeError.
-
-    The class attribute is ``None`` on purpose, so a global built without
-    ``beginGlobal`` cannot silently share one lock across every node in the
-    process. ``with None:`` on its own raises "'NoneType' object does not
-    support the context manager protocol", which names neither the attribute
-    nor the call that creates it — and on the answers lane ``writeAnswers``
-    reduces any exception to one log line, so that is all an operator would
-    ever see.
-    """
+    """The ``reflect_lock = None`` default fails with a sentence naming beginGlobal, not a TypeError."""
     iglobal = instance.IGlobal
     iglobal.table = 'widgets'
     instance.execute({'sql': 'CREATE TABLE widgets (label TEXT, size INTEGER)'})
@@ -546,19 +433,7 @@ def test_a_global_that_never_ran_begin_global_names_the_missing_lock(instance):
 
 
 def test_refresh_schema_rebuilds_the_insert_lane_column_map(instance):
-    """The answers lane must be as current as the tool's own return value.
-
-    ``refresh_schema`` replaces ``IGlobal.db_schema`` (what the LLM path
-    describes) but ``_insertData`` builds every INSERT from ``IGlobal.schema``,
-    a separate start-up snapshot of the configured table. Leaving that behind
-    made the node current on one path and stale on the other: a column added
-    by the very DDL that prompted the refresh would still be dropped.
-
-    It used to be emptied, which re-armed the lazy rebuild and cost the next
-    insert a second reflection of a table the walk had just read
-    (dylan-savage, review 5215826786 nit 4). It is rebuilt from the walk's own
-    result instead, in the shape ``_getTableSchema`` publishes.
-    """
+    """refresh_schema rebuilds the insert lane's column map (``IGlobal.schema``) from its own walk."""
     iglobal = instance.IGlobal
     iglobal.table = 'widgets'
 
@@ -581,12 +456,7 @@ def test_refresh_schema_rebuilds_the_insert_lane_column_map(instance):
 
 
 def test_an_insert_after_a_refresh_does_not_reflect_the_table_again(instance, monkeypatch):
-    """The point of rebuilding instead of emptying: no second round trip.
-
-    ``refresh_schema``'s walk has already read the configured table's columns.
-    Emptying ``IGlobal.schema`` made the next ``_insertData`` call
-    ``_getTableSchema`` to read them a second time.
-    """
+    """The rebuilt map spares the next insert a second reflection of the table."""
     iglobal = instance.IGlobal
     iglobal.table = 'widgets'
 
@@ -643,13 +513,7 @@ def test_refresh_schema_empties_the_column_map_when_the_table_is_gone(instance):
 
 
 class _PausingInspector:
-    """Inspector proxy that suspends one ``get_columns`` walk mid-flight.
-
-    ``_getTableSchema`` iterates the column list it gets back, so returning an
-    iterable that stops partway leaves the rebuild genuinely in progress --
-    which is the state a concurrent reader used to be able to observe. Every
-    other inspector call is delegated untouched.
-    """
+    """Inspector proxy that suspends one ``get_columns`` walk partway through its column list."""
 
     def __init__(self, inner, *, entered, release, armed, fail_after=None):
         self._inner = inner
@@ -693,25 +557,7 @@ def _install_pausing_inspector(monkeypatch, *, entered, release, armed, fail_aft
 
 
 def test_a_concurrent_insert_waits_for_the_schema_rebuild(file_instance, monkeypatch):
-    """A second insert must never build its row from a half-rebuilt column map.
-
-    An empty ``IGlobal.schema`` -- task start, or a ``refresh_schema`` whose
-    walk did not find the configured table -- makes the next ``_insertData``
-    refill it through ``_getTableSchema``, which used to publish the map and
-    then grow it column by column. A second insert arriving inside that window
-    found a truthy but incomplete map, skipped the rebuild, and silently
-    dropped every column not yet added -- the row landed with NULLs in columns
-    the caller had supplied.
-
-    The rebuild is held open inside the column walk, so the window is real and
-    not simulated. Once the lock covers check + rebuild + snapshot, the second
-    insert provably cannot proceed until the first has published, so the
-    assertions below do not depend on how long the window is held open.
-
-    The second insert is another caller's pipe on the same IGlobal: each pipe
-    has its own connection, so what it waits on is the shared reflection lock,
-    not the first pipe's connection.
-    """
+    """A second pipe's insert waits on the reflection lock, never building its row from a half-rebuilt map."""
     inst = file_instance
     other = _second_pipe(inst)
     iglobal = inst.IGlobal
@@ -804,20 +650,7 @@ def test_refresh_schema_overlapping_a_rebuild_is_safe(file_instance, monkeypatch
 
 
 def test_a_refresh_does_not_block_another_nodes_insert(tmp_path, monkeypatch):
-    """One node's reflection must not stall a DIFFERENT node's answers lane.
-
-    The lock that serialises reflection used to be module-level, so a
-    ``refresh_schema`` walking a wide database held it across every
-    ``get_columns`` round trip while every other DB node in the same engine
-    process queued behind it on the unconditional acquire at the top of
-    ``_insertData``. That is cross-node blocking the pre-PR code never had: the
-    two nodes share no cache, so there is nothing for them to race on.
-
-    Two globals, two engines, two databases -- the only thing they shared was
-    the lock. The refresh is paused inside the column walk, so the second
-    node's insert is asserted to finish while the first is provably still
-    holding whatever lock it took.
-    """
+    """One node's paused refresh does not stall a DIFFERENT node's insert: the lock is per node."""
     engine_a = create_engine(f'sqlite:///{tmp_path / "a.db"}', connect_args={'check_same_thread': False})
     engine_b = create_engine(f'sqlite:///{tmp_path / "b.db"}', connect_args={'check_same_thread': False})
     inst_a = _make_instance(engine_a)
@@ -873,12 +706,7 @@ def test_a_refresh_does_not_block_another_nodes_insert(tmp_path, monkeypatch):
 
 
 def test_a_failed_rebuild_leaves_no_partial_column_map(file_instance, monkeypatch):
-    """A rebuild that dies midway must leave the cache untouched, not half built.
-
-    ``_getTableSchema`` published ``self.schema = {}`` before reading a single
-    column, so a reflection that failed partway left a map holding whichever
-    columns it had reached. The next insert would have believed it.
-    """
+    """A rebuild that dies midway leaves the column map untouched, not half built."""
     inst = file_instance
     iglobal = inst.IGlobal
     iglobal.table = 'widgets'
@@ -901,21 +729,7 @@ def test_a_failed_rebuild_leaves_no_partial_column_map(file_instance, monkeypatc
 
 
 def test_a_concurrent_insert_waits_for_the_auto_created_column_map(file_instance, monkeypatch):
-    """The auto-create path is the second writer of the map, and it publishes too.
-
-    ``_createTableFromData`` created the table and then filled ``self.schema``
-    column by column, outside ``reflect_lock`` — the same publish-then-fill
-    shape ``_getTableSchema`` was fixed for. A second first-batch arriving
-    after the CREATE found a truthy one-column map, snapshotted it under the
-    lock, and silently dropped every other column the row carried. Now the
-    map is built whole, returned, and published by ``_insertData`` once the
-    unit that created the table has committed, so nothing partial is ever on
-    the shared IGlobal.
-
-    The fill loop is paused through the type object it stringifies, so the real
-    loop runs; the lock is NOT widened over table creation. The second batch is
-    another caller's pipe on the same IGlobal.
-    """
+    """The auto-create path publishes its column map whole, so a second pipe's batch drops no column."""
     inst = file_instance
     other = _second_pipe(inst)
     iglobal = inst.IGlobal
@@ -971,12 +785,7 @@ def test_a_concurrent_insert_waits_for_the_auto_created_column_map(file_instance
 
 
 def test_a_failed_reflection_leaves_the_previous_column_map_in_place(file_instance, monkeypatch):
-    """Publishing once means the OLD map survives a failure, not that it is reset.
-
-    The concurrency test above starts from an empty map, so it cannot tell
-    "left untouched" from "reset to {}". This one seeds a stale map and calls
-    ``_getTableSchema`` directly.
-    """
+    """A failed reflection leaves the OLD map in place rather than resetting it."""
     inst = file_instance
     iglobal = inst.IGlobal
     inst.execute({'sql': 'CREATE TABLE widgets (label TEXT, size INTEGER)'})
@@ -1022,13 +831,7 @@ def test_insert_follows_a_column_added_and_then_dropped(instance):
 
 
 def _captured_inserts(instance, items):
-    """Run an _insertData batch and return every INSERT that reached the driver.
-
-    Each entry is ``(statement, parameters)``. A batch is no longer one
-    statement: rows that share a key set go out together as an executemany,
-    and a row with nothing to bind gets its own default-values statement, so a
-    test that looked only at the first statement would miss what the rest did.
-    """
+    """Run an _insertData batch and return every ``(statement, parameters)`` INSERT that reached the driver."""
     captured: list[tuple[str, object]] = []
     engine = instance.IGlobal.engine
 
@@ -1053,26 +856,14 @@ def _statement_columns(statement):
 
 
 def _compiled_insert_columns(instance, items):
-    """Return the column names an _insertData batch binds in its first statement.
-
-    Capturing the compiled statement is the only way to assert on the column
-    list rather than on whatever the database happened to tolerate.
-    """
+    """Return the column names an _insertData batch binds in its first statement."""
     captured = _captured_inserts(instance, items)
     assert captured, 'no INSERT reached the driver'
     return _statement_columns(captured[0][0])
 
 
 def test_insert_after_refresh_does_not_bind_the_generated_primary_key(instance):
-    """refresh_schema must not change what an auto-created table inserts.
-
-    ``_createTableFromData`` prepends an auto-increment ``id`` and then caches
-    the DATA columns only, because the database generates the key. Refreshing
-    replaces that curated map with a plain reflection that includes ``id``;
-    without the guard in ``_insertData`` every later row would bind ``id=None``
-    -- harmless on SQLite's rowid alias, a not-null violation against the
-    ``id SERIAL NOT NULL`` Postgres renders for the same column.
-    """
+    """After a refresh an auto-created table's INSERT still leaves the generated ``id`` to the database."""
     iglobal = instance.IGlobal
     iglobal.table = 'answers'
 
@@ -1096,25 +887,9 @@ def test_insert_after_refresh_does_not_bind_the_generated_primary_key(instance):
 
 
 def test_a_supplied_id_is_dropped_before_a_refresh_and_bound_after(instance):
-    """Pin the one INSERT that refresh_schema does change, on an auto-created table.
+    """On an auto-created table a supplied ``id`` is dropped before refresh_schema and bound after it.
 
-    ``_createTableFromData`` prepends an ``id`` primary key and then curates it
-    OUT of ``IGlobal.schema``, so a row that carries its own ``id`` has it
-    silently dropped and the database generates a different one.
-    ``refresh_schema`` replaces that curated map with a plain reflection, which
-    has ``id`` in it, so the same row now binds the caller's value. Every other
-    column behaves identically across the refresh; this is the flip, and the
-    comment in ``refresh_schema`` that concedes it had nothing holding it.
-
-    The consequence is invisible in this file and real in production. SQLite
-    picks the next rowid from the current maximum, so a row that jumps the
-    counter simply moves it. PostgreSQL renders the same column as ``id
-    SERIAL``, whose sequence is advanced only by rows that take the DEFAULT: a
-    bound ``id`` of 501 leaves the sequence at 3, and the next row that omits
-    ``id`` collides on the primary key. ``writeAnswers`` logs that failure and
-    drops the batch. Curating ``id`` into the auto-create map, so both maps
-    agree, is the fix for that and is a product decision, not this PR's; the
-    test exists so the deferral is visible rather than only commented.
+    A bound ``id`` does not advance a PostgreSQL SERIAL sequence, so a later generated key can collide.
     """
     iglobal = instance.IGlobal
     iglobal.table = 'answers'
@@ -1240,14 +1015,7 @@ def test_insert_column_selection(instance, ddl, rows, statements, stored):
 
 
 def test_default_values_insert_compiles_for_postgres_mysql_and_sqlite(instance):
-    """Compile-only: the dialect-correct form of a values-less INSERT.
-
-    There is no live PostgreSQL or MySQL in this suite, so the cross-dialect
-    claim is proven by compilation rather than execution. SQLAlchemy renders
-    ``DEFAULT VALUES`` for PostgreSQL and SQLite and ``() VALUES ()`` for
-    MySQL, which is the whole reason this path hands the statement no values
-    instead of binding NULL itself.
-    """
+    """Compile-only: a values-less INSERT renders the dialect's own default-values form."""
     instance.execute({'sql': 'CREATE TABLE ids (id INTEGER PRIMARY KEY)'})
     table = SQLTable('ids', MetaData(), autoload_with=instance.IGlobal.engine)
     statement = insert(table)
@@ -1260,16 +1028,7 @@ def test_default_values_insert_compiles_for_postgres_mysql_and_sqlite(instance):
 
 
 def test_insert_leaves_a_new_not_null_default_column_to_the_database(instance):
-    """A column added by DDL and picked up by refresh_schema must not bind NULL.
-
-    The sequence the refresh tool invites: the answers table is auto-created as
-    (id, q, a) with the curated map {q, a}; an agent runs ALTER TABLE ... ADD
-    COLUMN created_at ... NOT NULL DEFAULT ...; the tool description tells it
-    to call refresh_schema, so the next batch rebuilds the map by reflection
-    and now holds created_at as well. Binding an explicit NULL there overrides
-    the server default and violates NOT NULL -- and writeAnswers only logs, so
-    the batch that worked before the DDL now vanishes with one log line.
-    """
+    """A NOT NULL DEFAULT column added by DDL and picked up by refresh_schema is not bound as NULL."""
     iglobal = instance.IGlobal
     iglobal.table = 'answers'
 
@@ -1287,25 +1046,14 @@ def test_insert_leaves_a_new_not_null_default_column_to_the_database(instance):
 
 
 def test_insert_surfaces_the_drivers_refusal_of_an_ungenerated_primary_key(instance):
-    """When the database does refuse the row, its own message is what comes back.
-
-    This is the other half of removing the pre-flight rejection: the node no
-    longer guesses, so a key nothing fills in has to fail at the database. The
-    failure is formatted like every other insert failure -- the driver's own
-    sentence, with SQLAlchemy's ``[SQL: ...]`` / ``[parameters: ...]`` echo cut
-    -- and the transaction that wraps every run of the batch rolls back, so no
-    row of the batch survives.
-    """
+    """A key nothing fills in fails at the database: its sentence, no echo, and the whole batch rolled back."""
     iglobal = instance.IGlobal
     iglobal.table = 'codes'
 
     instance.execute({'sql': 'CREATE TABLE codes (code TEXT NOT NULL PRIMARY KEY, label TEXT)'})
     iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'codes')}
 
-    # SQLAlchemy announces the same condition before the database refuses it: a
-    # primary key column with no default and no value. That announcement is
-    # part of what this case provokes, so it is expected here, not left to
-    # surface in the run's warnings.
+    # SQLAlchemy warns about the same condition before the database refuses it.
     with pytest.warns(SAWarning, match="marked as a member of the primary key for table 'codes'"):
         with pytest.raises(RuntimeError) as excinfo:
             instance._insertData([{'code': 'kept', 'label': 'first'}, {'label': 'second'}])
@@ -1320,12 +1068,7 @@ def test_insert_surfaces_the_drivers_refusal_of_an_ungenerated_primary_key(insta
 
 
 def test_a_failing_run_rolls_back_the_rows_of_every_other_run(instance):
-    """Splitting a batch into runs must not split its transaction.
-
-    All the runs share one unit of work on the pipe's connection, so a
-    constraint violation in the second discards the first as well -- the
-    all-or-nothing semantics a single executemany used to give for free.
-    """
+    """Splitting a batch into runs does not split its transaction: one failing run discards them all."""
     iglobal = instance.IGlobal
     iglobal.table = 'widgets'
 
@@ -1347,13 +1090,7 @@ def test_a_failing_run_rolls_back_the_rows_of_every_other_run(instance):
 
 
 def test_execute_raw_query_returns_a_dict_for_ddl_and_select(instance):
-    """The only caller (``execute``) never has to test the result for None.
-
-    ``_executeRawQuery`` was annotated ``dict | None`` while its body either
-    returned the shaped dict or raised, so ``execute`` carried a dead None
-    guard whose message ('check server logs for details') was the opaque
-    string this work replaced.
-    """
+    """``_executeRawQuery`` returns the shaped dict or raises; it never returns None."""
     ddl = instance._executeRawQuery('CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)')
     assert isinstance(ddl, dict)
     assert set(ddl) == {'rows', 'affected_rows'}
@@ -1383,13 +1120,7 @@ def _always_generates(query):
 
 
 def test_validate_query_reports_the_driver_message_without_the_statement_echo(instance):
-    """EXPLAIN's failure is formatted, not ``str(e)``.
-
-    ``str()`` of a SQLAlchemy StatementError appends ``[SQL: …]`` and
-    ``[parameters: …]``, so the raw string carried the whole EXPLAIN statement
-    -- bind values included -- out of a helper whose callers have no
-    allow_execute gate in front of them.
-    """
+    """EXPLAIN's failure is formatted, not ``str(e)``: no statement or bind value reaches an ungated caller."""
     with instance.IGlobal.engine.connect() as conn:
         ok, message = instance.IGlobal._validateQuery(conn, "SELECT secret FROM no_such_table WHERE token = 'hunter2'")
 
@@ -1434,32 +1165,28 @@ def test_rejection_carries_no_statement_echo(instance, monkeypatch, lane):
 # ---------------------------------------------------------------------------
 
 
-def test_is_db_failure_answers_for_every_shape_the_except_arms_used_to_test():
-    """One predicate replaces the copy-pasted SQLAlchemyError / `.orig` duck-test.
+def _with_orig(message):
+    """clickhouse-sqlalchemy's shape: a plain Exception carrying ``.orig``."""
+    exc = Exception(message)
+    exc.orig = Exception(message)
+    return exc
 
-    The sites (`_executeRawQuery`, commit and rollback, `_explain`,
-    `_executeSQLQuery`, `_insertData`) each have ONE `except Exception` arm
-    that asks this. The cases below are exactly what the
-    old arms distinguished, and the RuntimeError one is the load-bearing half:
-    the `max_execute_rows` overflow must stay a re-raise, because its wording
-    and its rollback are pinned by other tests.
-    """
-    # A SQLAlchemy error, with or without a driver original behind it.
-    assert _isDbFailure(NoSuchTableError('widgets')) is True
-    dbapi_error = DBAPIError.instance(
-        'INSERT INTO t (v) VALUES (%(b1)s)', {'b1': 'x'}, Exception('boom'), dbapi_base_err=Exception
-    )
-    assert _isDbFailure(dbapi_error) is True
 
-    # clickhouse-sqlalchemy's shape: a plain Exception carrying `.orig`.
-    class _DatabaseException(Exception):
-        pass
+_DBAPI = DBAPIError.instance(
+    'INSERT INTO t (v) VALUES (%(b1)s)', {'b1': 'x'}, Exception('boom'), dbapi_base_err=Exception
+)
+# id: (exception, is it a database failure); the max_execute_rows overflow must stay a re-raise.
+_FAILURE_CASES = {
+    'sqlalchemy-error': (NoSuchTableError('widgets'), True),
+    'dbapi-error': (_DBAPI, True),
+    'plain-exception-with-orig': (_with_orig('Code: 47.'), True),
+    'max-execute-rows-overflow': (RuntimeError('EXECUTE query exceeded max_execute_rows=1000'), False),
+    'key-error': (KeyError('table'), False),
+    'value-error': (ValueError('bad params'), False),
+}
 
-    unwrapped = _DatabaseException('Code: 47.')
-    unwrapped.orig = Exception('Code: 47.')
-    assert _isDbFailure(unwrapped) is True
 
-    # Everything else, the max_execute_rows overflow above all.
-    assert _isDbFailure(RuntimeError('EXECUTE query exceeded max_execute_rows=1000')) is False
-    assert _isDbFailure(KeyError('table')) is False
-    assert _isDbFailure(ValueError('bad params')) is False
+@pytest.mark.parametrize('exc, expected', list(_FAILURE_CASES.values()), ids=list(_FAILURE_CASES))
+def test_is_db_failure(exc, expected):
+    """The one predicate every ``except Exception`` arm asks: a database failure, or a re-raise."""
+    assert _isDbFailure(exc) is expected
