@@ -128,13 +128,16 @@ describe('truncation', () => {
 		// The server's own reply cap (FalkorDB RESULTSET_SIZE) stopped below the requested limit.
 		const serverCut = resolveResult(reply({ rows: [{ n: 1 }, { n: 2 }, { n: 3 }], truncated: true, truncated_by: 'rows', row_limit: 100 }));
 		assert.equal(truncationText(serverCut.truncation), 'Only the first 3 rows are shown.');
-		assert.equal(truncationText(truncationOf(reply({ truncated: true, truncated_by: 'nodes' }))), "The result was cut at the node's graph node cap, so the rows after it are not shown.");
+		assert.deepEqual(
+			['nodes', 'relationships', 'bytes'].map((by) => truncationText(truncationOf(reply({ truncated: true, truncated_by: by })))),
+			['graph node', 'relationship', 'bytes'].map((noun) => `The result was cut at the node's ${noun} cap, so the rows after it are not shown.`)
+		);
 		assert.equal(truncationOf(reply({ truncated_by: 'nodes' })).truncated, true, 'truncated_by alone counts');
 		assert.equal(truncationText(truncationOf(reply({ truncated: true }))), "The result was cut at the node's size cap, so the rows after it are not shown.", 'the flag alone counts');
 	});
 
 	it('does not flag a whole result', () => {
 		const whole = truncationOf(reply({ truncated: false, truncated_by: null }));
-		assert.deepEqual([whole.truncated, truncationText(whole)], [false, null]);
+		assert.deepEqual([whole.truncated, truncationText(whole), truncationOf({}).truncated], [false, null, false]);
 	});
 });
