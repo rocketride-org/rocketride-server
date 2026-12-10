@@ -67,7 +67,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from rocketlib import DoorMemoryError, DoorQueryError, warning
 
-from ai.common.door_scope_words import scope_problem
+from ai.common.door_scope_words import door_scope_word, scope_problem
 from ai.common.graph import GraphGlobalBase, GraphNode, GraphPath, GraphRelationship, max_execute_rows
 
 #: The graph the provisioner creates in every RocketRide database.
@@ -249,9 +249,8 @@ class IGlobal(GraphGlobalBase):
     reflect_at_start = False
 
     #: The scope word every instance opens its door with: ``@me``, ``@team``,
-    #: ``@org`` or ``@<team name>`` (an old pipe's empty scope is rewritten to
-    #: ``@org`` by the pipe conversion). Configuration, never a parameter, so
-    #: a caller cannot switch it (C3).
+    #: ``@org`` or ``@<team name>`` (an empty scope is read as ``@org``).
+    #: Configuration, never a parameter, so a caller cannot switch it (C3).
     scope: str = ''
 
     #: Whether the execute tool may run raw Cypher. Configuration, never a
@@ -267,9 +266,9 @@ class IGlobal(GraphGlobalBase):
 
         No database is reached here: the door opens on an instance's first
         call, for that instance's binding, and the gateway decides the scope
-        then. A value that is no scope word (an old ``org``/``team``/``user``
-        the pipe conversion could not rewrite, ``@public``, ``=user/...``) is
-        refused here, before any call, as the IValidator refuses it at save.
+        then. A value that is no scope word (an old ``org``/``team``/``user``,
+        ``@public``, ``=user/...``) is refused here, before any call, as the
+        IValidator refuses it at save.
 
         Raises:
             ValueError: The configured scope is not a scope word.
@@ -277,7 +276,8 @@ class IGlobal(GraphGlobalBase):
         problem = scope_problem(self.config['scope'])
         if problem is not None:
             raise ValueError(problem)
-        self.scope = str(self.config['scope'] or '')
+        # An empty scope is read as @org (door_scope_word), as the setting says: never the caller's own database
+        self.scope = door_scope_word(self.config['scope'])
 
         # Fail safe: only an explicit true turns raw Cypher on; an absent or None value
         # (a config the schema's default did not fill) keeps it off

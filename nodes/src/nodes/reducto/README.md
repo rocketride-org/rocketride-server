@@ -69,8 +69,7 @@ endpoint of the node's Reducto connection. While the variable is set in the engi
 environment, a pipe holding the node is refused before it starts, rather than risk
 sending the documents to another platform. A pipeline started with no connection
 chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
-chosen"). A pipe saved before connections existed still opens: the `api_key` it stored is
-dropped when it is converted. Configuration validation checks the option dictionaries
+chosen"). Configuration validation checks the option dictionaries
 only; it sends nothing to Reducto.
 
 The node pins `reductoai` 0.27.0. Each request keeps the SDK's own timeout: one hour,

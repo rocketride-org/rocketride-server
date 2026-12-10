@@ -195,12 +195,7 @@ on. `@org` reaches the organization's database, as the default always did.
 
 An empty scope is read as `@org`, the organization's database, as older
 pipelines meant it. Other identities (`=user/<id>`, `=org/<id>`), paths,
-`@spec`, `@public` and `@user` are not database scopes. A pipeline saved with
-the old values (`org`, `team`, `user`, empty, or a target id) is converted when
-it is loaded: `org` becomes `@org`, `team` becomes `@team`, `user` becomes
-`@me`, empty becomes `@org`, a team's target becomes `=team/<its id>`, and a
-person's target, which no pipeline may reach, is refused with a message that
-says so.
+`@spec`, `@public` and `@user` are not database scopes.
 
 Through the server's vector door a read returns at most 25,000 rows (a larger
 one is refused, never cut), an operation runs 600 seconds at most whatever
