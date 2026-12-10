@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: aa8fa0d9bb88cc611e86eb00b6000159ab909111
+// Source commit: f79bea9af6a6b09ac10ee96912cc3bed7a8d24b5
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -2502,11 +2502,12 @@ export interface DeployFailureData {
     kind?: "failed_to_start" | "stopped_unexpectedly" | "exited_with_error" | "schedule_refused";
     /** The fixed sentence for the kind. */
     sentence?: string;
-    /** The real text of the failure (at most 2 KB). Present only when the run
-        that failed was the publishing side's own; otherwise `startedBy` is. */
+    /** At most 2 KB: the engine's own text of a failed start the publishing
+        side started, or the server's own refusal of a scheduled run. Absent
+        on a crash and an error exit. */
     text?: string;
-    /** Who started the engine, in place of `text`, when a caller outside the
-        publishing team started it. */
+    /** On a failed start, in place of `text`, when a caller outside the
+        publishing team started the engine. Absent on every other kind. */
     startedBy?: string;
     /** The audience the run resolved through. */
     audience?: string;
@@ -6636,15 +6637,18 @@ declare class DeployApi {
      * or exited with an error, or why its schedule was refused.
      *
      * Each row is a history row (action `engine_failed`) with its record in
-     * `data`: `kind`, `sentence`, and when known `text` (the real text, only
-     * when the run that failed was the publishing side's own), `startedBy`
-     * (in place of `text` when a caller outside the publishing team started
-     * the engine), `audience`, `source` and `repeated`. `history` shows the
-     * same rows without `data`.
+     * `data`: `kind`, `sentence`, `text` (the engine's own text of a failed
+     * start the publishing side started, or the server's own refusal of a
+     * scheduled run) or `startedBy` (in its place, on a failed start a caller
+     * outside the publishing team started), `audience`, `source` and
+     * `repeated`. A crash or an error exit carries neither `text` nor
+     * `startedBy`. `history` shows the same rows without `data`.
      *
-     * A version's rows are readable by an org admin, the version's
-     * publisher, or a member with `task.monitor` on a team the deployment is
-     * published to. With `version`, a caller who may not read it is answered
+     * A version's rows are readable by an org admin. Any other caller needs
+     * `task.monitor` on at least one team, and then reads a version it
+     * published itself, or every version of a deployment that someone else
+     * pointed (a deploy or a rollback) at a team it monitors; a pointer the
+     * caller set does not count. With `version`, a caller who may not read it is answered
      * as for a version that does not exist; without it, the rows are those
      * of every version the caller may read.
      *
