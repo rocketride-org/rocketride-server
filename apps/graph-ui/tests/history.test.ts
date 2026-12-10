@@ -63,7 +63,13 @@ describe('query history', () => {
 
 		realm(file).emitRun(KEY, entry('second', 'MATCH (m:Movie) RETURN m'));
 		settle();
-		assert.deepEqual(stored(file).map((e) => [e.id, e.cypher]), [['second', 'MATCH (m:Movie) RETURN m'], ['first', 'MATCH (n) RETURN n']]);
+		assert.deepEqual(
+			stored(file).map((e) => [e.id, e.cypher]),
+			[
+				['second', 'MATCH (m:Movie) RETURN m'],
+				['first', 'MATCH (n) RETURN n'],
+			]
+		);
 	});
 
 	it('records each run the hooks send, under `graph.history`; a switch-off under `graph.historyRecording`', async () => {
@@ -74,7 +80,10 @@ describe('query history', () => {
 		await runStatementBatch([{ text: 'RETURN 1' }], recordedRunHooks(session, KEY, history.emitRun), sink, createRunTickets().next());
 		history.store.setRecording('other', false);
 		settle();
-		assert.deepEqual(stored(file).map((e) => [e.cypher, e.outcome, e.rows]), [['RETURN 1', 'rows', 1]]);
+		assert.deepEqual(
+			stored(file).map((e) => [e.cypher, e.outcome, e.rows]),
+			[['RETURN 1', 'rows', 1]]
+		);
 		assert.deepEqual(file.realm().getPref('graph.historyRecording'), { other: false });
 	});
 

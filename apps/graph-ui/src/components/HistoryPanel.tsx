@@ -91,20 +91,32 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({ endpoint, open, onCl
 				</div>
 
 				<Section label={`Runs (${entries.length})`}>
-					{entries.length === 0 && (recording
-						? <EmptyState title="No history yet" description="Queries you run on this connection appear here." />
-						: <EmptyState title="Recording is off for this connection" description="Turn recording on to keep the queries you run." />)}
+					{entries.length === 0 && (recording ? <EmptyState title="No history yet" description="Queries you run on this connection appear here." /> : <EmptyState title="Recording is off for this connection" description="Turn recording on to keep the queries you run." />)}
 					{entries.map((entry) => {
 						const cut = historyCutText(entry);
 						const when = new Date(entry.at).toLocaleString();
 						return (
 							<div key={entry.id} style={styles.row}>
-								<span style={styles.meta}>{when} · {entrySummary(entry)}</span>
+								<span style={styles.meta}>
+									{when} · {entrySummary(entry)}
+								</span>
 								<pre style={styles.cypher}>{entry.cypher.trim().split('\n').slice(0, PREVIEW_LINES).join('\n')}</pre>
 								{cut && <span style={styles.meta}>{cut}</span>}
 								<div style={styles.actions}>
-									<Button variant="secondary" small disabled={cut !== null} disabledReason={cut ?? undefined} ariaLabel={`Open the query run at ${when} in the editor`} onClick={() => onOpen(entry.cypher)}>Open in editor</Button>
-									<Button variant="ghost" small ariaLabel={`Delete the query run at ${when}`} onClick={() => { removeEntry(endpoint.key, entry.id); announce('History entry deleted'); }}>Delete</Button>
+									<Button variant="secondary" small disabled={cut !== null} disabledReason={cut ?? undefined} ariaLabel={`Open the query run at ${when} in the editor`} onClick={() => onOpen(entry.cypher)}>
+										Open in editor
+									</Button>
+									<Button
+										variant="ghost"
+										small
+										ariaLabel={`Delete the query run at ${when}`}
+										onClick={() => {
+											removeEntry(endpoint.key, entry.id);
+											announce('History entry deleted');
+										}}
+									>
+										Delete
+									</Button>
 								</div>
 							</div>
 						);
