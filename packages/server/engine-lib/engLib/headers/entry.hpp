@@ -729,8 +729,19 @@ public:
         if (caps & Url::PROTOCOL_CAPS::SYNC) {
             if (auto value = val.getKey("operation"))
                 entry.operation(value->asString());
-            if (auto value = val.getKey("syncScanType"))
-                entry.syncScanType(_fs<Entry::SyncScanType>(value->asString()));
+            if (auto value = val.getKey("syncScanType")) {
+                // THE CHECKED FORM, for the same reason as the scan's own
+                // read: this path is `Entry.fromDict` (bindings.cpp) and an
+                // entry read from a pipe, so the value is a node's or a
+                // file's, and `_fs` would have aborted the process on one it
+                // could not parse
+                const auto given = value->asString();
+                auto parsed = _fsc<Entry::SyncScanType>(given);
+                if (parsed.hasCcode())
+                    return APERR(Ec::InvalidParam, "syncScanType", given,
+                                 "is not a scan type");
+                entry.syncScanType(*parsed);
+            }
             if (auto value = val.getKey("changeKey"))
                 entry.changeKey(value->asString());
             if (auto value = val.getKey("uniqueName"))
