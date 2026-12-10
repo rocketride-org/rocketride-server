@@ -915,6 +915,21 @@ def test_a_pinned_client_still_sends_through_the_operators_proxy(ca):
     assert kwargs['transport']._pool._proxy_url.host == b'proxy.corp.example'
 
 
+def test_a_pinned_transport_takes_the_callers_pool_limits_and_httpxs_default_without_them(ca):
+    import sys
+
+    # A client given a transport ignores its own limits, so the pinned transport's pool must carry the caller's
+    _, _, own = ca
+    unlimited = httpx.Limits(max_connections=None, max_keepalive_connections=None)
+    pool = connection_httpx_kwargs(own, base='certifi', pinned=True, limits=unlimited)['transport']._pool
+    assert pool._max_connections == sys.maxsize and pool._max_keepalive_connections == sys.maxsize
+    # No limits given: httpx's default pool, as before (100 connections, 20 kept alive)
+    pool = connection_httpx_kwargs(own, base='certifi', pinned=True)['transport']._pool
+    assert (pool._max_connections, pool._max_keepalive_connections) == (100, 20)
+    # Unpinned, no transport is built and the keywords carry no limits: the client's own apply
+    assert 'limits' not in connection_httpx_kwargs(own, base='certifi', limits=unlimited)
+
+
 # ==== A connection's CA field: at most 64 KB, PEM that loads ==================
 
 _OVER_LIMIT = (
