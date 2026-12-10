@@ -62,6 +62,7 @@ from ai.modules.task.address import build_address
 from ai.account.models import home_team, resolve_run_permissions, run_view
 from ai.constants import CONST_TEARDOWN_WAIT_TIMEOUT
 from ..address import in_endpoint_scope, validate_app_id
+from .cmd_monitor import MonitorCommands
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
 from ..engine_key import key_owner
 from ..task_control import RESOLVE_ATTACH
@@ -458,8 +459,10 @@ class TaskCommands(DAPConn):
             Exception: If task retrieval fails or status cannot be obtained
         """
         try:
-            # Resolve the caller's control
+            # Resolve the caller's control; the credential keeps to its own scope, its owner's own run included
             control = self.get_control(request, 'task.monitor')
+            if not MonitorCommands._credential_admits(self, run_view(self._account_info, control)):
+                raise PermissionError("Permission 'task.monitor' denied for this task")
 
             # The engine's status projected to THIS control (plan 7.5): the
             # engine's availability always, and on a shared engine the
@@ -755,7 +758,9 @@ class TaskCommands(DAPConn):
             # with an endpoints scope lists only the runs inside it.
             endpoints = getattr(self._account_info, 'endpoints', None)
             for control in self._server._task_control.values():
-                if run_view(self._account_info, control) is None:
+                view = run_view(self._account_info, control)
+                # The credential keeps to its own scope (_credential_admits), its owner's own run included
+                if view is None or not MonitorCommands._credential_admits(self, view):
                     continue
                 if not in_endpoint_scope(endpoints, control.address):
                     continue

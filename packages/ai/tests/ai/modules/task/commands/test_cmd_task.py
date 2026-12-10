@@ -927,6 +927,33 @@ async def test_the_caller_of_an_org_run_sees_it_and_never_reads_its_pipeline():
 
 
 @pytest.mark.asyncio
+async def test_a_key_holding_neither_monitor_nor_data_gets_no_status_or_row_of_its_owners_run():
+    """A key's own scope binds it on its owner's own run: without task.monitor or task.data, no status and no row."""
+    # Failing first: run_view answered 'own' for the run's caller, and neither read asked the credential
+    control = _published_control(None)
+    control.owner_kind, control.owner_id, control.owner = 'team', 'team-1', '=team/team-1'
+    control.caller_id = 'user-1'
+    server = MagicMock()
+    server._task_control = {'own': control}
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG), server=server)
+    conn.get_control = MagicMock(return_value=control)
+
+    def store_only(perm):
+        if perm != 'task.store':
+            raise PermissionError(f'Permission {perm!r} denied')
+
+    conn.verify_permission = MagicMock(side_effect=store_only)
+    with pytest.raises(PermissionError):
+        await TaskCommands.on_rrext_get_task_status(conn, {'arguments': {'token': CONTROL_ID}})
+    assert (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks'] == []
+
+    # The same caller's key holding task.data reads both
+    conn.verify_permission = MagicMock()
+    await TaskCommands.on_rrext_get_task_status(conn, {'arguments': {'token': CONTROL_ID}})
+    assert len((await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks']) == 1
+
+
+@pytest.mark.asyncio
 async def test_the_task_list_withholds_the_source_of_another_orgs_published_pipeline():
     """The row of a run of another org's agent lists the run, with no pipeline; the caller's own rows keep theirs."""
     server = MagicMock()
