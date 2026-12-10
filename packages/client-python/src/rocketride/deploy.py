@@ -663,9 +663,10 @@ class DeployApi:
         needs ``task.monitor`` on at least one team, and then reads a
         version it published itself, or every version of a deployment that
         someone else pointed (a deploy or a rollback) at a team it monitors;
-        a pointer the caller set does not count. With ``version``, a caller who may not
-        read it is answered as for a version that does not exist; without
-        it, the rows are those of every version the caller may read.
+        a pointer the caller set does not count. With ``version``, a caller
+        who may not read it is answered as for a version that does not
+        exist; without it, the rows are those of every version the caller
+        may read.
 
         Args:
             project_id: The project whose failures to read.
