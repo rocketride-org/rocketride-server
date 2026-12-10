@@ -69,9 +69,12 @@ describe('label styles', () => {
 
 	it('counts toward the per-connection cap only labels the drawer can show', () => {
 		const unreadable = Object.fromEntries(Array.from({ length: MAX_STYLED_LABELS }, (_, i) => [`U${i}`, { slot: 7 }]));
-		const prefs = prefsFile({ [STYLES_PREF]: { [KEY]: { labels: unreadable } } }).realm();
+		const prefs = prefsFile({ [STYLES_PREF]: { [KEY]: { labels: unreadable, future: 1 } } }).realm();
 		assert.equal(editStyles(prefs, KEY, { action: 'set', label: 'Person', patch: { slot: 1 } }), null);
 		assert.deepEqual({ ...stylesFor(prefs.getPref(STYLES_PREF), KEY) }, { Person: { slot: 1 } });
+		// An edit keeps what a newer build wrote: other labels, a label's unknown fields, fields beside labels.
+		assert.equal(editStyles(prefs, KEY, { action: 'set', label: 'U1', patch: { size: 'S' } }), null);
+		assert.deepEqual((prefs.getPref(STYLES_PREF) as Record<string, unknown>)[KEY], { labels: { ...unreadable, Person: { slot: 1 }, U1: { slot: 7, size: 'S' } }, future: 1 });
 
 		const many = Object.fromEntries(Array.from({ length: MAX_STYLED_LABELS + 2 }, (_, i) => [`L${i}`, { size: 'S' }]));
 		const full = prefsFile({ 'graph.styles': { [KEY]: { labels: many } } }).realm();

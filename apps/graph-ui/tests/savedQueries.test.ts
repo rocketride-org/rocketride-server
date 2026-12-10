@@ -86,11 +86,14 @@ describe('saved queries', () => {
 		assert.deepEqual(savedQueriesFor({ [KEY]: { id: 'x' } }, KEY), []);
 
 		const unknown = { id: 'n1', title: 'from a newer build' };
-		const prefs = prefsFile({ 'graph.savedQueries': { [KEY]: [unknown, 42] } }).realm();
+		const known = { id: 'k', name: 'K', cypher: 'RETURN 1', at: 0, tags: ['newer'] };
+		const prefs = prefsFile({ 'graph.savedQueries': { [KEY]: [unknown, 42, known] } }).realm();
 		editSavedQueries(prefs, KEY, { action: 'add', query: newSavedQuery('A', 'RETURN 1', 1) });
+		// A rename keeps the fields a newer build added to the entry.
+		assert.equal(editSavedQueries(prefs, KEY, { action: 'rename', id: 'k', name: 'K2' }), null);
 		const stored = prefs.getPref(SAVED_QUERIES_PREF) as Record<string, unknown[]>;
-		assert.deepEqual(stored[KEY].slice(1), [unknown, 42]);
-		assert.equal(savedQueriesFor(stored, KEY).length, 1);
+		assert.deepEqual(stored[KEY].slice(1), [unknown, 42, { ...known, name: 'K2' }]);
+		assert.equal(savedQueriesFor(stored, KEY).length, 2);
 	});
 
 	it('reads a stored list within the caps: count, plain names, and no oversized Cypher', () => {
