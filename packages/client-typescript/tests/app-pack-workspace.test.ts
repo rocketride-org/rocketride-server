@@ -52,6 +52,41 @@ afterEach(() => {
 /** Reads a workspace-relative file as text. */
 const read = (rel: string): string => fs.readFileSync(path.join(ws, rel), 'utf8');
 
+/**
+ * Fails when `call(large)` approaches quadratic CPU growth against `call(small)`.
+ *
+ * `large` is four times the size of `small`: linear code costs about 4x, quadratic
+ * code 16x, and the bound is 8x. The process's CPU time (user + system) leaves out the
+ * time a busy machine keeps the process waiting. Calls are batched to span several
+ * Windows CPU-clock ticks (15.6 ms), with the same count for both sizes; the sizes
+ * alternate so a machine that changes speed meets both, and the median of three
+ * samples drops one outlier. Jest's test timeout remains the watchdog for code that
+ * never returns. Twin of the Python `assert_linear_time`.
+ */
+function expectLinearTime<T>(call: (arg: T) => unknown, small: T, large: T): void {
+	const cpuSeconds = (): number => {
+		const { user, system } = process.cpuUsage();
+		return (user + system) / 1e6;
+	};
+	const measure = (arg: T, repetitions: number): number => {
+		const started = cpuSeconds();
+		for (let i = 0; i < repetitions; i++) call(arg);
+		return cpuSeconds() - started;
+	};
+	const median = (samples: number[]): number => [...samples].sort((a, b) => a - b)[1];
+
+	for (const arg of [small, large]) measure(arg, 1);
+	let repetitions = 1;
+	while (measure(small, repetitions) < 0.125) repetitions *= 2;
+	const smallSamples: number[] = [];
+	const largeSamples: number[] = [];
+	for (let i = 0; i < 3; i++) {
+		smallSamples.push(measure(small, repetitions));
+		largeSamples.push(measure(large, repetitions));
+	}
+	expect(median(largeSamples)).toBeLessThan(8 * median(smallSamples));
+}
+
 /** The re-includes of the three secret-free templates every appender writes last. */
 const TEMPLATE_REINCLUDES = ['!.env.example', '!.env.sample', '!.env.template'];
 
@@ -391,10 +426,11 @@ describe('packAppSource .npmrc content check', () => {
 	});
 
 	it('npmrcHoldsToken reads a 4 MB line of comment markers in linear time', () => {
-		const started = Date.now();
-		expect(npmrcHoldsToken(new TextEncoder().encode(';'.repeat(4_000_000)))).toBe(false);
-		expect(npmrcHoldsToken(new TextEncoder().encode('x;'.repeat(2_000_000) + '_authToken=npm_old'))).toBe(true);
-		expect(Date.now() - started).toBeLessThan(2000);
+		const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
+		const markers = (items: number): Uint8Array => encode('x;'.repeat(items) + '_authToken=npm_old');
+		expect(npmrcHoldsToken(encode(';'.repeat(4_000_000)))).toBe(false);
+		expect(npmrcHoldsToken(markers(2_000_000))).toBe(true);
+		expectLinearTime(npmrcHoldsToken, markers(25_000), markers(100_000));
 	});
 
 	it.each<[string, boolean]>([
