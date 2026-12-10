@@ -90,11 +90,11 @@ describe('merging an expansion', () => {
 	});
 
 	it('keeps stored direction, self loops and parallel relationships', () => {
-		const answer = entitiesOf([node('c'), node('x')], [rel('loop', 'T', 'c', 'c'), rel('p1', 'T', 'c', 'x'), rel('p2', 'T', 'c', 'x'), rel('in', 'T', 'x', 'c')]);
-		const { model, addedNodes } = expandNode(modelFromResult(entitiesOf([node('c')], [])), 'c', answer);
-		assert.deepEqual(addedNodes, ['x']);
+		const answer = entitiesOf([node('c'), node('x'), node('y')], [rel('loop', 'T', 'c', 'c'), rel('p1', 'T', 'c', 'x'), rel('p2', 'T', 'c', 'x'), rel('in', 'T', 'y', 'c')]);
+		const { model, addedNodes, alreadyShown } = expandNode(modelFromResult(entitiesOf([node('c')], [])), 'c', answer);
+		assert.deepEqual([addedNodes, alreadyShown], [['x', 'y'], 0], 'an incoming-only neighbour is added; the loop and the parallel are not counted as shown');
 		const drawn = [...model.relationships.values()].map((r) => `${r.id}:${r.start}>${r.end}`);
-		assert.deepEqual(drawn, ['loop:c>c', 'p1:c>x', 'p2:c>x', 'in:x>c']);
+		assert.deepEqual(drawn, ['loop:c>c', 'p1:c>x', 'p2:c>x', 'in:y>c']);
 	});
 
 	it('stops at the node and relationship budgets', () => {
