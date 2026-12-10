@@ -513,6 +513,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'deploy.versions': FREE,
 	'deploy.artifact': FREE,
 	'deploy.history': FREE,
+	'deploy.failures': FREE,
 	'deploy.preview': FREE,
 	'deploy.deploy': ask(publishVersionCard),
 	'deploy.delete': ask(async ([projectId, version], n) => ({ title: `Delete v${text(version)} of ${await n.deployment(projectId, undefined)}`, detail: 'The version is gone from the server for good.' })),
