@@ -153,7 +153,7 @@ from .graph import (
     shut_socket,
 )
 from .memory import LIMIT_POOL, WaitBudget, gate_limit, gate_wait_limit, gate_waited, waits_took_timeout
-from .pg_gate import Gate, GateRefusal, libpq_timeout, memory_words, open_gate, waited_words
+from .pg_gate import Gate, GateRefusal, gate_largest, libpq_timeout, memory_words, open_gate, waited_words
 
 #: How a vector connection opens its PostgreSQL gate: by a module name, so a test can stand one in.
 _open_gate = open_gate
@@ -1509,9 +1509,19 @@ class _Store:
         if size > self._largest:
             self._largest = size
 
+    def received_largest(self) -> int:
+        """
+        The largest message the connection's libpq received: the door's own note here (a subclass's: its gate's too).
+
+        The note (:meth:`note_received`) is a lower bound from the rows the
+        door read; a connection through the PostgreSQL gate has the gate's
+        exact count beside it.
+        """
+        return self._largest
+
     def received_large(self) -> bool:
         """Whether the connection holds a buffer grown past DROP_CONNECTION_AFTER_ROW_BYTES (this operation or the transaction's)."""
-        return self._largest >= DROP_CONNECTION_AFTER_ROW_BYTES or self._retained is not None
+        return self.received_largest() >= DROP_CONNECTION_AFTER_ROW_BYTES or self._retained is not None
 
     def keep_retained(self) -> None:
         """
@@ -2271,6 +2281,19 @@ class _PgStore(_Store):
         if self._gate is not None:
             self._gate.settle(self._kept)
 
+    def received_largest(self) -> int:
+        """
+        The largest message the connection's libpq received: the gate's exact count, or the door's note when larger.
+
+        The gate counts every message libpq read through it since the
+        connection opened (:func:`~.pg_gate.gate_largest`): a plain cursor's
+        rows (``setup``, ``control``), a flagged batch's forwarded rows, and a
+        value of any type (jsonb, numeric, an array) at its wire size, none of
+        which the door's note sees whole. libpq's buffer never shrinks, so the
+        connection's whole life is what counts.
+        """
+        return max(self._largest, gate_largest(self._gate))
+
     def end_op(self) -> None:
         """The operation's rows are in its reply or refused: its reservation goes back, the default is the cap again."""
         if self._gate is not None:
@@ -2324,7 +2347,7 @@ class _PgStore(_Store):
         Raises:
             PoolWaitFailure: ``timeout``: the pool could not count it within the operation's time.
         """
-        need = retained_buffer(self._largest)
+        need = retained_buffer(self.received_largest())
         have = self._retained.size if self._retained is not None else 0
         gate = self._gate
         hand_over = getattr(gate, 'hand_over', None)
