@@ -188,7 +188,7 @@ On the `image` lane, for each crop it cuts, and for the untouched scan it re-sen
 - `size` — the stream's byte length; always known: the crop is cut before it is sent
 - `origin` — how the stream came about; always `extracted`
 - `stream_index` — which stream of this object, on this lane, counting from 0; this lane's count, not a crop ordinal, so the crops and the scan are numbered by the one count the object sees
-- `width` — pixel width; measured when cutting a crop. For the untouched scan it is read from the bytes, best-effort: an image this node could not decode is still sent, and then both dimensions are absent
+- `width` — pixel width; measured when cutting a crop. For the untouched scan it is read from the bytes, best-effort, and the two reads are not the same one: this node cuts with cv2, while the dimensions come from a Pillow header read, so a scan cv2 could not decode is still sent AND can still carry its dimensions. Both are absent only when the header read fails too
 - `height` — pixel height; the same
 - `name` — a name for this output; `<stem>.crop<N>.jpg` for a crop, and for the untouched scan the name it arrived with or one derived from the object; absent when nothing names either
 

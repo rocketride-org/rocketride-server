@@ -112,7 +112,7 @@ For the multimedia lanes (`image`, `audio`, `video`) each array element is a med
 
 The `metadata` object is **what the producing node said about the stream, as it said it** — its own description, parsed from the media `BEGIN` and handed over unchanged. There is no projection and no sanitizing: a description has no fixed shape, so there is nothing to project it into, and whichever keys that producer chose is what a caller sees. Expect the media detail it knows (mime, size, dimensions, duration, codec), `origin`, `stream_index`, and the nested `source` chain, which chains back through each transform hop to the original media, nested to any depth. Expect them only from a producer that sends them: a node's own README states what it sends, and this node adds nothing of its own. `metadata` is omitted entirely when the stream arrives with no description at all.
 
-The object's identity does not come through here, because no producer puts it in a stream's description: `objectId`, `chunkId`, `parent`, `permissionId`, `signature` and `nodeId` are facts about the object, which a caller already has. They are not filtered out either — a filter would be a fixed key list, and it would eat a producer's own `parent`.
+This node filters nothing, so **a caller must not rely on any key being absent**. Identity fields - `objectId`, `chunkId`, `parent`, `permissionId`, `signature`, `nodeId` - reach a caller if a producer sends them. No producer in this repository does, and the end-to-end case asserts that on what reaches the wire, but that is a fact about today's producers rather than a guarantee of this node's: the description contract allows any key, and a filter here would be the fixed key list the contract does without.
 
 ---
 

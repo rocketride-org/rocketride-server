@@ -74,7 +74,7 @@ On the `image` lane, for each thumbnail:
 - `stream_index` — which stream of this object, on this lane, counting from 0; the lane's count
 - `width` — pixel width
 - `height` — pixel height
-- `name` — a name for this output; the input's name where it had one, else a `.png` name derived from this object's path. Absent when neither names it
+- `name` — a name for this output; the input's name where it had one. Failing that, a `.png` name built from the source's `resource_name` if the description carried one - so an input named nothing but carrying `resource_name: IMG_1234.heic` gives `IMG_1234.png`, whatever this object's path is - and only then from the object's path. Absent when none of the three is there
 
 A description this node received is nested under `source`, exactly as its producer sent
 it: nothing is filtered out of it. The chain goes as deep as the pipeline is long, and
