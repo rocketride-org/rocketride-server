@@ -41,7 +41,8 @@
 // (recordedRunHooks) into History (userData/history.ts), which opens a past
 // run the same way. Ask sends a question to `get_query` and loads the Cypher
 // it returns the same way (askForDraft), under a banner, without running it:
-// only Run sends it, as read_query.
+// only Run sends it, as read_query. When it would replace unrun text, the
+// prompt shows the Cypher, so it is seen even if the user keeps their text.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -292,7 +293,13 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			{pendingLoad !== null && (
 				<ConfirmDialog
 					title="Replace editor text?"
-					message="The editor holds text that has not been run. Loading this query replaces it."
+					message={pendingLoad.asked === null ? 'The editor holds text that has not been run. Loading this query replaces it.' : (
+						// Ask's Cypher is shown here too, so cancelling does not drop it unseen.
+						<>
+							The editor holds text that has not been run. Loading the Cypher Ask wrote replaces it. Nothing runs either way.
+							<pre style={styles.verbatim}>{pendingLoad.cypher}</pre>
+						</>
+					)}
 					confirmLabel="Replace"
 					onConfirm={() => {
 						load(pendingLoad.cypher, pendingLoad.asked);

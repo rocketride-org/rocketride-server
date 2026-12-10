@@ -204,7 +204,9 @@ tool. The node's LLM writes Cypher from the question and the node's schema
 description if set; no rows), and the node checks it with EXPLAIN without
 running it. Cypher the node accepts goes into the query box under a
 "Draft from Ask, not run." banner, which clears on the next edit, run or
-load; only Run sends it, as `read_query`, like anything typed. Cypher the
+load; only Run sends it, as `read_query`, like anything typed. When the
+query box holds text that has not been run, the replace prompt shows the
+Cypher first, so it is seen even if you keep your text. Cypher the
 node refused, a prose answer, or a failed call (no LLM connected) is shown as
 the node's text and never loaded.
 
