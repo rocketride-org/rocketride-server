@@ -4352,7 +4352,8 @@ async def test_a_failure_record_the_history_never_answers_is_given_up_and_the_te
         await asyncio.Event().wait()
 
     monkeypatch.setattr(deployment_failures, 'record_engine_end', never_answers)
-    monkeypatch.setattr(engine, 'CONST_FAILURE_RECORD_TIMEOUT', 0.05)
+    # raising=False: on an engine without the bound the case still runs, and fails on the hang it pins
+    monkeypatch.setattr(engine, 'CONST_FAILURE_RECORD_TIMEOUT', 0.05, raising=False)
     warned = []
     monkeypatch.setattr(engine, 'warning', warned.append)
     t = _ending_task(1)
