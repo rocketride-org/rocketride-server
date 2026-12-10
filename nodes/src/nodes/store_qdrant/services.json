@@ -149,8 +149,9 @@
 		"qdrant.caCertificate": {
 			"type": "string",
 			"title": "CA certificate (optional)",
-			"description": "The PEM certificate of the CA that issued your Qdrant's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
-			"format": "textarea"
+			"description": "The PEM certificate of the CA that issued your Qdrant's own certificate, for a server behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
 		},
 		"qdrant.serverName": {
 			"type": "string",
@@ -178,29 +179,5 @@
 		"description": "A Qdrant cluster: its URL with the port it answers REST on (Qdrant Cloud answers on 443 or 6333; your own server on 6333 unless you changed it; a URL with no port is reached on 6333, as the Qdrant node always did, so a Qdrant behind 443 needs :443 in its URL), its API key if it takes one, and the collections the connection may reach.",
 		"properties": ["qdrant.url", "qdrant.apikey", "qdrant.scopes", "qdrant.caCertificate"],
 		"scopes": [{ "field": "collection", "perCall": true }]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "cloud",
-		"profiles": {
-			"local": {
-				"mode": "local",
-				"title": "Your own Qdrant server",
-				"host": "localhost",
-				"port": 6333,
-				"collection": "ROCKETRIDE",
-				"serverName": "qdrant"
-			},
-			"cloud": {
-				"mode": "cloud",
-				"title": "Qdrant cloud server",
-				"host": "",
-				"port": 6333,
-				"apikey": "",
-				"collection": "ROCKETRIDE",
-				"serverName": "qdrant"
-			}
-		},
-		"dropped": ["mode", "provider", "host", "port", "apikey"]
 	}
 }

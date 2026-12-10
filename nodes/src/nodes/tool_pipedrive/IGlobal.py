@@ -96,7 +96,6 @@ class IGlobal(IGlobalBase):
         # The session may serve several callers: it keeps no cookie, so nothing of one call reaches
         # the next, and nothing a redirect sets reaches the host it redirects to
         self.session = no_cookie_session()
-        self.session.trust_env = False
 
     @staticmethod
     def _call_switches(config) -> tuple:

@@ -44,6 +44,16 @@
 	//		client secret is a secret the account variable supplies.
 	//
 	"propertyDefinitions": {
+		"ms.authMode": {
+			"type": "string",
+			"title": "Credentials",
+			"description": "Where this node's app registration comes from. \"In this node's settings\" keeps the client id and secret below, as before. \"From a connection\" reads them from a SharePoint connection chosen for this node (Settings > Agent Connections), and the two settings below are then ignored; the tenant stays this node's in both, and a connection for another tenant is refused when the pipeline starts.",
+			"default": "settings",
+			"enum": [
+				["settings", "In this node's settings"],
+				["connection", "From a SharePoint connection"]
+			]
+		},
 		"ms.tenant": {
 			"type": "string",
 			"title": "Tenant",
@@ -52,16 +62,44 @@
 		"ms.clientId": {
 			"type": "string",
 			"title": "Client id",
-			"description": "Application (client) id.",
-			"required": true
+			"description": "Application (client) id. Required unless the credentials come from a connection."
 		},
 		"ms.clientSecret": {
 			"type": "string",
 			"title": "Client secret",
-			"description": "Application client secret.",
-			"secret": true,
-			"env": "ROCKETRIDE_SHAREPOINT_CLIENT_SECRET",
-			"required": true
+			"description": "Application client secret. Required unless the credentials come from a connection.",
+			"secret": true
+		},
+		//
+		//	THE CONNECTION'S OWN THREE FIELDS, which are NOT the node's
+		//	settings above. A field of a connection form must never also be a
+		//	setting of the node that declares it: the node's settings are
+		//	saved in the pipeline, so a form sharing them would put a
+		//	connection's client secret into a pipe. The engine shortens a
+		//	field's name to the last part of its key (services.cpp
+		//	getShortName), so these resolve to the same tenant / clientId /
+		//	clientSecret the connection type has always had - a connection
+		//	already saved still serves, and the C++ that reads the served
+		//	record is unchanged.
+		//
+		//	No "env" on the secret: a connection's field takes its value from
+		//	the connection, never from the engine's environment.
+		//
+		"sharepoint.tenant": {
+			"type": "string",
+			"title": "Tenant",
+			"description": "Directory (tenant) id of the Entra app registration."
+		},
+		"sharepoint.clientId": {
+			"type": "string",
+			"title": "Client id",
+			"description": "Application (client) id of the Entra app registration."
+		},
+		"sharepoint.clientSecret": {
+			"type": "string",
+			"title": "Client secret",
+			"description": "Application client secret of the Entra app registration.",
+			"secret": true
 		}
 	},
 	//
@@ -71,6 +109,7 @@
 	"properties": [
 		"type",
 		"source.mode",
+		"ms.authMode",
 		{
 			"name": "parameters",
 			"properties": [
@@ -91,5 +130,26 @@
 			"description": "Example path: sitename/drivename/folder/*",
 			"item": "Pipe.exclude.path"
 		}
-	]
+	],
+	//
+	// Optional:
+	//		The fields of this node's SharePoint connection: the app
+	//		registration. They are this node's own fields, defined above, and
+	//		the endpoint reads them with the engine's credential call where it
+	//		builds its client - never at validate, which signs in to nothing.
+	//		"when": only a node whose authMode is "connection" asks for one; a
+	//		node left in its settings mode reaches Graph with its own client
+	//		id and secret and asks for none.
+	//
+	//		The three fields are the CONNECTION'S, defined under their own
+	//		names: a form field is never also one of the node's settings,
+	//		which are what a pipeline saves.
+	//
+	"credentials": {
+		"type": "sharepoint",
+		"label": "SharePoint (app)",
+		"description": "The Microsoft Graph API for SharePoint, with an Entra app registration: its directory (tenant) id, application (client) id and client secret. The connection reaches every site the app's own permissions allow, so grant the app only the sites and permissions the pipeline needs.",
+		"properties": ["sharepoint.tenant", "sharepoint.clientId", "sharepoint.clientSecret"],
+		"when": { "authMode": ["connection"] }
+	}
 }

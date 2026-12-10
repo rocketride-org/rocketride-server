@@ -54,15 +54,5 @@
 		"label": "TwelveLabs",
 		"description": "The TwelveLabs API, with an API key.",
 		"properties": ["twelvelabs.apikey", "twelvelabs.customEndpoint"]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"instructions": []
-			}
-		},
-		"dropped": ["apikey"]
 	}
 }

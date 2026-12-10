@@ -164,6 +164,8 @@ def _load_client():
         """
         session = fake.Session()
         session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        # The helper also turns the environment off itself, so the node no longer does
+        session.trust_env = False
         return session
 
     utils = types.ModuleType('ai.common.utils')
@@ -396,8 +398,10 @@ def test_event_list_unwraps_the_common_envelopes():
 
 def test_call_requires_both_halves_of_the_key():
     for kid, secret in (('', 's'), ('k', ''), ('', '')):
-        with pytest.raises(ValueError, match='API key is required'):
+        with pytest.raises(ValueError, match="API key is required. Set the node's API Key ID and API Key Secret") as e:
             gc.call(_http(kid, secret), 'https://app.guild.ai', 'GET', '/api/sessions/x')
+        # The node's fields, never a variable: no ROCKETRIDE_* name reaches a task
+        assert 'ROCKETRIDE_' not in str(e.value)
 
 
 def test_call_uses_http_basic_with_the_key_pair():
@@ -608,6 +612,8 @@ def _build_engine_stubs():
         """
         session = req.Session()
         session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        # The helper also turns the environment off itself, so the node no longer does
+        session.trust_env = False
         return session
 
     u.no_cookie_session = _no_cookie_session
@@ -1317,19 +1323,19 @@ def test_a_call_cannot_change_tls_verification(monkeypatch):
 
     class _VerifyClient(_StubClient):
         def start_session(self, *a, **k):
-            verify.append(('start_session', k.get('verify')))
+            verify.append(('start_session', k.get('verify_tls')))
             return super().start_session(*a, **k)
 
         def wait_for_session(self, *a, **k):
-            verify.append(('wait_for_session', k.get('verify')))
+            verify.append(('wait_for_session', k.get('verify_tls')))
             return super().wait_for_session(*a, **k)
 
         def get_session_events(self, *a, **k):
-            verify.append(('get_session_events', k.get('verify')))
+            verify.append(('get_session_events', k.get('verify_tls')))
             return super().get_session_events(*a, **k)
 
         def get_session(self, *a, **k):
-            verify.append(('get_session', k.get('verify')))
+            verify.append(('get_session', k.get('verify_tls')))
             return {'status': 'completed'}
 
         def session_status(self, s):

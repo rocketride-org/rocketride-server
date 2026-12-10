@@ -86,24 +86,6 @@ are spent.
 
 ## Notes
 
-### Pipes saved before connections
-
-A pipe saved before connections existed still opens when it used the Z.ai API: the
-`apikey` and `serverbase` it stored are dropped when it is converted, with a warning
-naming them, and a stored `serverbase` is named in a second warning so the connection
-chosen for the node is one of its region (`api.z.ai` is International,
-`open.bigmodel.cn` China mainland, and an `/api/coding/` path that host's GLM Coding
-Plan region). Z.ai's API counts however its URL was written: `api.z.ai` or
-`open.bigmodel.cn`, bare, with `/api/paas/v4` or with the GLM Coding Plan's
-`/api/coding/paas/v4`, over https with or without `:443`, or over http with no port
-(`http://...:443` is not a form Z.ai's API is reached by, so it is refused like any
-other server URL); case and a trailing slash do not matter. A server URL other
-than Z.ai's API (a self-hosted vLLM or SGLang server, any other path on Z.ai's hosts,
-or a `${...}` reference) is refused with
-"this node now reaches only Z.ai's API: remove the serverbase to use Z.ai's API, or for
-your own server use the OpenAI-compatible node with an OpenAI-compatible connection":
-move that component to `llm_openai_api`.
-
 ### Save-time validation
 
 Saving the node checks its configuration against the schema and no longer test-calls

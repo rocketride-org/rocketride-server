@@ -29,9 +29,10 @@ The store, its region and its access key are not the node's. They belong to an
 - the region requests are signed for;
 - the access key ID and secret, and a session token for temporary credentials;
 - the buckets the connection may reach;
-- for a store behind a private CA, that CA's certificate (PEM), trusted beside
-  the usual roots; and, only for a self-signed store whose CA cannot be given,
-  **Verify the store's certificate** turned off.
+- for a store behind a private CA, or a self-signed one, that CA's certificate
+  (PEM; a self-signed certificate is its own CA), trusted beside the usual
+  roots. The store's certificate is always verified: there is no switch to
+  turn the check off.
 
 Choose a connection for the node at any level (you, a team, the workspace). The
 node asks the server for the connection when it opens an endpoint, builds its
@@ -86,35 +87,15 @@ connection is not refused for naming one, because a connection shared with
 Linux engines may name a CA the Windows store already trusts.
 
 A store that could not be reached, or that answered nothing, says so and names
-the two fields that settle the commonest cause: **CA certificate (optional)**
-and **Verify the store's certificate**. A refusal whose answer carries no body
+the field that settles the commonest cause: **CA certificate (optional)**,
+where the store's own authority belongs (on Windows, the Windows certificate
+store), and ends "Certificate verification can no longer be turned off". A CA
+field holding no certificate that can be read fails the start, naming the
+field. A refusal whose answer carries no body
 to explain it - a HEAD's does not - says what its status means and what to
 check, rather than handing on a bare number.
 
-### Saved pipes
-
-A pipe saved with the old fields converts when it is opened, validated,
-started or published:
-
-- `url`, `accessKey`, `secretKey`, `region` and `useSSL` (the `parameters`
-  group) are dropped;
-- the store (`objstore`'s URL) or the region (`aws`) the pipe used is named, so
-  a connection can be chosen for it;
-- the store's URL is named once more with a warning that the old node never
-  checked its TLS certificate, so a private-CA or self-signed store worked
-  unchecked. The node checks it now; the warning names the connection's
-  **CA certificate (optional)** field and **Verify the store's certificate**.
-  A store that fails the check says so when the node runs ("The S3 store could
-  not be reached", with the cause and the same two fields);
-- `buckets` is filled from the include paths' first segments, with a warning
-  naming them.
-
-A bucket written as a pattern (an include path such as `logs-*/archive/*`, or
-one naming a variable) names no single bucket, so no connection could grant
-it: the conversion refuses the pipe and leaves it as it was saved. Replace the
-pattern with an include path per bucket (`logs-2024/archive/*`,
-`logs-2025/archive/*`), then list those buckets in `buckets` and in the node's
-S3 connection. A pattern after the bucket, in the key, stays as it is.
+### Targets and scan state
 
 A target writes into the bucket its store path names, and `buckets` must list
 it: the node's connection is asked for the buckets its saved `buckets` names, so
@@ -122,21 +103,13 @@ a store path outside them is refused when the node starts, before anything is
 sent - and refused again at each operation, where the bucket is read out of the
 path.
 
-A new node's key store and endpoint URL are keyed by its buckets. A converted
-node keeps the key the old node made, its old URL and access key, so it neither
-scans everything again nor gives its objects new URLs. The conversion writes the
-old URL into the node's hidden `stateKey`, and at each run the server completes
-it with the access key ID of the node's S3 connection, a plain field of the
-connection. It holds while that connection is for the store the pipe used and
-holds the access key ID the pipe used. When the pipe set no URL, the store is any
-endpoint under `amazonaws.com` or `amazonaws.com.cn` on port 443 or 80, either
-of which counts as default whatever the scheme. An endpoint on another port, or in another AWS partition (such
-as an ISO region's `s3.us-iso-west-1.c2s.ic.gov`), keys the node by its buckets.
-A connection for another store keys the node by its buckets instead, and it
-scans in full once, as changing the URL did before. A connection with another
-access key ID (a rotated key) completes the key with that one: the node scans in
-full once and its objects get new URLs, as rotating the key in the pipe did
-before.
+The node's key store and endpoint URL are keyed by its buckets. A node that
+already holds an endpoint key in its hidden `stateKey` keeps it, with its scan
+state and its objects' URLs, while its S3 connection is for the store that key
+belongs to: the key is completed at each run with the connection's access key
+ID. A connection for another store keys the node by its buckets, and a
+connection with another access key ID (a rotated key) completes the key with
+that one; either way the node scans in full once and its objects get new URLs.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->
