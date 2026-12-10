@@ -555,7 +555,7 @@ async def resolve(account_info: Any, pipeline: Optional[Dict[str, Any]] = None) 
     every one they serve with no pipeline; each with its definition as the engine parsed it and its schema.
 
     The definitions go through the engine's parser here, as an index node's do at ``start``: one it refuses
-    refuses the run. Empty with the rail off.
+    refuses the run, and the catalogue (no pipeline) leaves it out. Empty with the rail off.
     """
     from ai.account.node_deploy import resolve_nodes
 
@@ -565,7 +565,19 @@ async def resolve(account_info: Any, pipeline: Optional[Dict[str, Any]] = None) 
     nodes = await resolve_nodes(account_info, providers)
     if nodes:
         definitions = published_definitions(nodes)
-        listed = getServiceDefinitions(list(definitions.values()), True)
+        try:
+            listed = getServiceDefinitions(list(definitions.values()), True)
+        except Exception:
+            if pipeline is not None:
+                raise
+            # The catalogue leaves out each node the engine refuses alone, as _listed does for index nodes
+            for provider in list(nodes):
+                try:
+                    getServiceDefinitions([definitions[provider]], True)
+                except Exception as e:  # noqa: BLE001 - the engine's sentence goes to the warning
+                    warning(f'NODE_REFUSED: {provider} is not served: {e}')
+                    del nodes[provider], definitions[provider]
+            listed = getServiceDefinitions(list(definitions.values()), True) if definitions else None
         schemas = _schemas_of(listed, definitions)
         services = _services_of(listed)
         for provider, node in nodes.items():

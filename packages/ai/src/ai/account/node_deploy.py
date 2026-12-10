@@ -240,8 +240,8 @@ def _is_services(name: str) -> bool:
 def _check_icon(what: str, svg: str) -> None:
     """An icon is a plain drawing: listed elements, links inside itself, no handler, no script or outside URL."""
     body = re.sub(r'^\s*<\?xml[^>]*\?>', '', svg)
-    # What the canvas's HTML parsing could turn into markup: a processing instruction, a DTD, CDATA
-    if re.search(r'<\?|<!DOCTYPE|<!ENTITY|<!\[CDATA\[', body, re.IGNORECASE):
+    # What the canvas's HTML parsing could turn into markup: a processing instruction, a DTD, CDATA, a comment
+    if re.search(r'<\?|<!DOCTYPE|<!ENTITY|<!\[CDATA\[|<!--', body, re.IGNORECASE):
         raise NodePackageInvalid(f'{what} holds markup other than SVG elements')
     try:
         root = ElementTree.fromstring(body)
@@ -326,8 +326,11 @@ async def _published_to(account_info: Any) -> List[str]:
         return []
     user_id = str(getattr(account_info, 'userId', '') or '')
     slots = [user_audience(user_id)] if user_id else []
-    slots += [team_audience(team) for team in teams_to_probe(account_info)] + [org_audience(org_id), PUBLIC_AUDIENCE]
+    slots += [team_audience(team) for team in teams_to_probe(account_info)] + [org_audience(org_id)]
     rows = await account.publish_list(org_id, 'node', [audience_fields(slot) for slot in slots])
+    # The public rung of a SaaS server is listed under '' (every org), as the app store reads it
+    public_org = '' if 'saas' in getattr(account, 'capabilities', ()) else org_id
+    rows += await account.publish_list(public_org, 'node', [audience_fields(PUBLIC_AUDIENCE)])
     return sorted({str(row.get('projectId') or '').lower() for row in rows if row.get('projectId')})
 
 
@@ -377,6 +380,8 @@ async def resolve_nodes(account_info: Any, providers: Optional[Iterable[str]] = 
         entry = next((e for e in entries if int(e.get('version', 0)) == pin.version), {})
         node = (entry.get('metadata') or {}).get('node')
         if not node:
+            if listing:
+                continue
             raise PermissionError(f'Node {provider} v{pin.version} has no package on the rail')
         nodes[provider] = {**node, 'version': pin.version, 'orgId': ref.org_id, 'artifactPath': entry['artifactPath']}
     return nodes

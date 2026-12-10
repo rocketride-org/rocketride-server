@@ -309,6 +309,12 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         (lambda: _package(files={'echo.svg': '<svg><style>body{display:none}</style></svg>'}), 'holds <style>'),
         (lambda: _package(files={'echo.svg': '<svg><rect fill="url(https://evil.example/x)"/></svg>'}), 'sets fill'),
         (lambda: _package(files={'echo.svg': '<!DOCTYPE svg [<!ENTITY a "a">]><svg/>'}), 'other than SVG elements'),
+        (
+            lambda: _package(
+                files={'echo.svg': '<svg xmlns="http://www.w3.org/2000/svg"><!--><b>x</b>--><path d="M0 0"/></svg>'}
+            ),
+            'other than SVG elements',
+        ),
         (lambda: _package(files={'echo.svg': '<svg><image href="https://evil.example/x.png"/></svg>'}), 'sets href'),
         (lambda: _package(files={'echo.svg': 'not svg'}), 'is not SVG'),
         (
@@ -386,6 +392,7 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'icon-style',
         'icon-outside-url',
         'icon-doctype',
+        'icon-comment',
         'icon-outside-image',
         'icon-not-xml',
         'requirement-index',
@@ -768,6 +775,31 @@ async def test_the_catalogue_leaves_out_a_node_no_rung_serves_the_caller(engine,
 
 
 @pytest.mark.asyncio
+async def test_a_node_the_engine_refuses_is_left_out_of_the_catalogue_and_refuses_a_run(engine, monkeypatch):
+    from ai.modules.task import node_store
+
+    await _add(_conn(), _package(), deployTo='@me')
+    await _add(_conn(), _package('acme__bad'), deployTo='@me')
+    parse = node_store.getServiceDefinitions
+
+    def refusing(definitions, *args):
+        if any(d.get('protocol') == 'acme.bad://' for d in definitions):
+            raise ValueError('acme.bad: invalid definition')
+        return parse(definitions, *args)
+
+    monkeypatch.setattr(node_store, 'getServiceDefinitions', refusing)
+    warned = []
+    monkeypatch.setattr(node_store, 'warning', warned.append)
+
+    # The catalogue still lists the other node
+    assert list(await engine.resolve(_caller('u1', []))) == ['acme.echo']
+    assert warned == ['NODE_REFUSED: acme.bad is not served: acme.bad: invalid definition']
+    # A run that names it is refused
+    with pytest.raises(ValueError, match='invalid definition'):
+        await engine.resolve(_caller('u1', []), {'schema': 2, 'components': [{'id': 'b', 'provider': 'acme.bad'}]})
+
+
+@pytest.mark.asyncio
 async def test_an_approved_node_on_the_store_serves_callers_of_every_org(engine, monkeypatch):
     from ai.account.app_deploy import handle_deploy_app
     from ai.modules.task.commands.cmd_pipe import DeployPipeCommands
@@ -796,3 +828,13 @@ async def test_an_approved_node_on_the_store_serves_callers_of_every_org(engine,
     )
     nodes = await engine.resolve(stranger, PIPELINE)
     assert (nodes['acme.echo']['version'], nodes['acme.echo']['orgId']) == (1, 'org-1')
+
+    # The catalogue lists it too: a SaaS store lists the public rung of every org under ''
+    listed = account.publish_list
+
+    async def publish_list(org_id, kind, audiences):
+        return await listed('org-1' if org_id == '' else org_id, kind, audiences)
+
+    monkeypatch.setattr(account, 'publish_list', publish_list)
+    monkeypatch.setattr(account, 'capabilities', ('saas',), raising=False)
+    assert list(await engine.resolve(stranger)) == ['acme.echo']
