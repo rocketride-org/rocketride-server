@@ -174,7 +174,7 @@ function scopesField(fields: Record<string, unknown>): string[] | undefined {
 }
 
 /**
- * The scopes after a form's save, as the server applies them (R254): what is
+ * The scopes after a form's save, as the server applies them: what is
  * held now, less what the form removed, then what it added, each once.
  *
  * @param held - What the connection allows now.
@@ -459,7 +459,7 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 				const fields = copy(changes.fields);
 				const scopes = scopesField(fields);
 				if (scopes !== undefined && changes.scopesLoaded !== undefined) {
-					// As the server does (R254): only this save's removals and additions, applied to what is held now
+					// As the server does: only this save's removals and additions, applied to what is held now
 					row.connection.grants = editedScopes(row.connection.grants ?? [], changes.scopesLoaded, scopes);
 					fields[SCOPES_FIELD] = [...row.connection.grants];
 				} else if (scopes !== undefined) row.connection.grants = scopes;

@@ -23,7 +23,7 @@
  */
 
 /**
- * Types of the doors' on-demand Test (`rrext_doors_probe`, R7 B17).
+ * Types of the doors' on-demand Test (`rrext_doors_probe`).
  */
 
 /** The door a probe tests: the database, vector or graph door of the RocketRide cloud database nodes. */
