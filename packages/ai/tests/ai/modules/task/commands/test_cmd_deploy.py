@@ -2625,6 +2625,25 @@ class TestFailures:
         assert (result['body']['rows'], result['body']['total']) == ([], 0)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'asked_version, sent, rows',
+        [(2, [2], []), ([3, 9], [3], [FAILURE]), ([9], None, [])],
+        ids=['one-readable', 'list-narrowed', 'none-readable'],
+    )
+    async def test_a_version_filter_narrows_the_readable_versions(self, account_stub, asked_version, sent, rows):
+        # Failing first: the readable versions replaced the caller's own version filter, so asking for version 2 got
+        # version 3's rows too. Now the filter is intersected with what the caller may read; nothing left is an empty
+        # page, with no failures query at all
+        asked = _trail_with_failures(account_stub, versions=(2, 3))
+        conn = _caller({'team-1': ['task.monitor']})
+
+        result = await conn._deploy_failures({}, {'projectId': 'proj-1', 'filters': {'version': asked_version}})
+
+        failure_queries = [a for a in asked if (a.get('filters') or {}).get('action') == 'engine_failed']
+        assert [a['filters']['version'] for a in failure_queries] == ([sent] if sent is not None else [])
+        assert result['body']['rows'] == rows
+
+    @pytest.mark.asyncio
     async def test_the_generic_trail_shows_a_failure_row_without_its_record(self, account_stub):
         account_stub.deployments_history = AsyncMock(
             return_value={'rows': [FAILURE, {'action': 'deploy', 'teamId': '', 'data': None}], 'total': 2}
