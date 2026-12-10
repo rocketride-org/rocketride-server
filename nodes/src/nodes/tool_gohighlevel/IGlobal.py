@@ -97,10 +97,10 @@ class IGlobal(IGlobalBase):
         # a redirect chain as well as across its calls
         from ai.common.utils import no_cookie_session
 
+        # The session reads nothing from the environment (no_cookie_session): a .netrc entry would replace the
+        # connection's token, and the address the key goes to and the roots it trusts are the node's, its
+        # connection's and the operator's outbound setting alone
         self.session = no_cookie_session()
-        # The session reads nothing from the environment: a .netrc entry would replace the connection's token, and
-        # the address the key goes to and the roots it trusts are the node's and its connection's alone
-        self.session.trust_env = False
         self.session.headers['Authorization'] = f'Bearer {creds.fields["apikey"]}'
 
     @staticmethod

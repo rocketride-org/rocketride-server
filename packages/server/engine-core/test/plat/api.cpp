@@ -38,6 +38,85 @@ TEST_CASE("plat::env") {
     }
 }
 
+//-----------------------------------------------------------------------------
+// A VALUE IS READ AT WHATEVER LENGTH IT IS.
+//
+// The Windows read used a fixed `char buffer[1024]` and took the value only
+// when it fit. GetEnvironmentVariableA answers with the size it NEEDS when it
+// does not, so the guard was false and the function returned nothing: a value
+// of 1,024 characters or more read as UNSET. PATH is 1,451 characters on an
+// ordinary Windows developer machine, so `$ENV[PATH]` in a pipeline was left
+// unexpanded and reported as a variable with no value set.
+//
+// The lengths below straddle that old boundary on purpose: 1,023 passed
+// before, 1,024 did not, and several thousand is the ordinary case for a
+// search path. The non-ASCII section is the other half of the same change -
+// the narrow call returned its value in the ANSI code page, which this
+// engine's Text is not.
+//-----------------------------------------------------------------------------
+TEST_CASE("plat::envValue reads a value of any length") {
+    const Text key = _ts("APLIB_ENV_LEN_", Uuid::create());
+
+    SECTION("the lengths around the old 1024-byte buffer") {
+        for (const size_t length : {size_t(1), size_t(1023), size_t(1024),
+                                    size_t(1025), size_t(8192)}) {
+            INFO("length " << length);
+            const Text written(length, 'x');
+            plat::setEnv(key, written);
+
+            Text read;
+            REQUIRE(plat::envValue(key, read) == plat::EnvRead::Set);
+            REQUIRE(read.size() == length);
+            REQUIRE(read == written);
+
+            // And the plain reader, which every other caller uses, agrees
+            REQUIRE(plat::env(key) == written);
+        }
+    }
+
+    SECTION("a non-ASCII value survives the round trip") {
+        // Through the wide calls on Windows: the narrow pair stored and
+        // returned this in the ANSI code page, so it came back mangled
+        // even at a length that fit
+        const Text written = "caf\xc3\xa9 \xe6\x97\xa5\xe6\x9c\xac";
+        plat::setEnv(key, written);
+
+        Text read;
+        REQUIRE(plat::envValue(key, read) == plat::EnvRead::Set);
+        REQUIRE(read == written);
+    }
+
+    SECTION("a variable set to NOTHING is Set with an empty value") {
+        // THE TWO PLATFORMS HAVE TO AGREE ABOUT THIS, and they did not.
+        // A variable set to "" exists, so the read says Set; what a
+        // CALLER does with an empty value is the caller's rule.
+        //
+        // On Windows the sizing call answers 1 for such a variable - the
+        // terminator alone - and the read then writes 0 characters and
+        // answers 0. Reading that 0 as a failure made it NotSet here
+        // while POSIX called it Set, so the same environment gave two
+        // answers depending on the machine. The last error code is what
+        // tells an empty value from a missing one
+        plat::setEnv(key, "");
+
+        Text read = "untouched";
+        REQUIRE(plat::envValue(key, read) == plat::EnvRead::Set);
+        REQUIRE(read.empty());
+
+        // And the plain reader cannot tell it from unset, which is why
+        // the one caller that must tell them apart asks envValue
+        REQUIRE_FALSE(plat::env(key));
+    }
+
+    SECTION("a name nothing has set is NotSet, and leaves the value alone") {
+        Text read = "untouched";
+        REQUIRE(plat::envValue(_ts("APLIB_ENV_NONE_", Uuid::create()), read)
+                == plat::EnvRead::NotSet);
+        REQUIRE(read == "untouched");
+        REQUIRE_FALSE(plat::env(_ts("APLIB_ENV_NONE_", Uuid::create())));
+    }
+}
+
 TEST_CASE("plat::accountFromUsername") {
     REQUIRE(plat::accountFromUsername("domain\\user") == "user"_tv);
     REQUIRE(plat::accountFromUsername("user@domain.local") ==

@@ -134,33 +134,9 @@ def test_the_test_runs_self_managed_only():
     assert 'connection' not in test
 
 
-def test_the_cloud_host_port_and_key_are_dropped_by_qualified_name_and_named():
-    legacy = _service()['legacy']
-    dropped = set(legacy['dropped'])
-
-    qualified = {f'{profile}.{key}' for profile in CONNECTION_PROFILES for key in ('host', 'port', 'apikey')}
-    assert qualified <= dropped
-    # Bare names would drop a self-managed cluster's host and port too
-    assert not {'host', 'port', 'apikey'} & dropped
-    assert {'index_label', 'provider', 'store_enabled', 'type', 'vstore_label'} <= dropped
-    assert 'refuse' not in legacy
-    assert set(legacy['profiles']) == {'self-managed', 'cloud-hosted', 'cloud-serverless'}
-
-    rules = legacy['warn']
-    assert [rule['key'] for rule in rules] == [
-        'cloud-hosted.host',
-        'cloud-hosted.port',
-        'cloud-serverless.host',
-        'cloud-serverless.port',
-        'apikey',
-        'cloud-hosted.host',
-        'cloud-serverless.host',
-    ]
-    # The key's rule is a secret's: a fixed message that names nothing of it
-    (secret,) = [rule for rule in rules if rule.get('secret')]
-    assert secret['key'] == 'apikey' and '{value}' not in secret['message']
-    # No rule reads the self-managed branch, so a self-managed pipe is never named
-    assert not [rule for rule in rules if rule['key'].startswith('self-managed')]
+def test_the_services_file_has_no_legacy_section():
+    """The old-format section is gone: no pipeline is converted any more."""
+    assert 'legacy' not in _service()
 
 
 # =============================================================================

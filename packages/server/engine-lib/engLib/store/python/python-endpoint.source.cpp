@@ -81,9 +81,24 @@ Error IPythonEndpointBase::scanObjects(Path &path,
             if (isSyncEndpoint()) {
                 if (dict.isMember("operation"))
                     entry.operation(dict.asText("operation"));
-                if (dict.isMember("syncScanType"))
-                    entry.syncScanType(
-                        _fs<Entry::SyncScanType>(dict.asText("syncScanType")));
+                if (dict.isMember("syncScanType")) {
+                    // THE CHECKED FORM, because this value is a NODE's. `_fs`
+                    // is fromString with Format::NOFAIL and a .value() on the
+                    // end (string/fromString.h), so its ASSERTD fires in
+                    // release builds too: a sync source answering
+                    // `syncScanType: "oops"` aborted the engine and every
+                    // task in it. It fails the scan now, naming the field and
+                    // what it carried
+                    const auto given = dict.asText("syncScanType");
+                    auto parsed = _fsc<Entry::SyncScanType>(given);
+                    if (parsed.hasCcode()) {
+                        pendingError =
+                            APERR(Ec::InvalidParam, "syncScanType", given,
+                                  "is not a scan type");
+                        return -1;
+                    }
+                    entry.syncScanType(*parsed);
+                }
                 if (dict.isMember("changeKey"))
                     entry.changeKey(dict.asText("changeKey"));
                 if (dict.isMember("uniqueName"))
@@ -91,6 +106,14 @@ Error IPythonEndpointBase::scanObjects(Path &path,
                 if (dict.isMember("parentUniqueName"))
                     entry.parentUniqueName(dict.asText("parentUniqueName"));
             }
+
+            // A REJECTED ENTRY IS FINAL, and nothing later may write
+            // over the refusal. -1 asks the source to stop, but a custom
+            // SYNC source is free to ignore it and emit another object:
+            // the assignment below would then take a SUCCESS from the
+            // callback, and the scan would answer that it worked while an
+            // entry of its own had been refused
+            if (pendingError) return -1;
 
             // unlock the GIL
             engine::python::UnlockPython unlock;

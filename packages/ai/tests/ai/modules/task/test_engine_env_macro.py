@@ -4,19 +4,21 @@
 # =============================================================================
 
 """
-A hosted engine refuses a pipeline holding the engine's ``$ENV[...]`` macro (R468 (b)).
+Every engine refuses a pipeline holding the engine's ``$ENV[...]`` macro.
 
 The engine expands every string of a task's JSON with its macro table
 (engLib/task/core/execute.cpp executeTask: value.expandTree), and a string that
 starts with ``$ENV[NAME]`` becomes the task process's value of NAME
 (engine-core apLib/util/Vars.hpp expandEnvInplace). On a hosted engine that is
-whatever the platform left in a task's environment, so the server refuses such
-a pipeline at every start and at validate, naming the component and the field,
-never the value. The check is wider than the engine's trigger so it is never
+whatever the platform left in a task's environment, on a self-hosted one the
+operator's, and a pipeline reads neither: the server refuses such a pipeline at
+every start and at validate, on every engine, naming the component and the
+field, never the value. The check is wider than the engine's trigger so it is never
 narrower: any case, anywhere in a key or a value, at any depth, with each of
 the engine's ``%name%`` macros able to stand for any text (it is substituted
 first: an empty one, or ``%trace%`` holding the --trace value a pipeline
-chose, could complete ``$ENV[``). A self-hosted engine is unchanged.
+chose, could complete ``$ENV[``). The engine's own refusal of a task file that
+reaches it without the server (below) is still the hosted engine's only.
 """
 
 from __future__ import annotations
@@ -142,7 +144,7 @@ def test_a_long_run_of_macros_is_read_in_linear_time():
 
 
 @pytest.mark.parametrize('saas', [True, False])
-def test_a_hosted_engine_refuses_the_macro_at_start_and_a_self_hosted_one_does_not(monkeypatch, saas):
+def test_every_engine_refuses_the_macro_at_start(monkeypatch, saas):
     import rocketlib
 
     import ai.modules.task.task_engine as engine
@@ -153,10 +155,41 @@ def test_a_hosted_engine_refuses_the_macro_at_start_and_a_self_hosted_one_does_n
 
     refusal = engine.hosted_refusal(_pipeline({'apikey': _MACRO}), environ={})
 
-    if saas:
-        assert refusal == ENGINE_ENV_MACRO_REFUSED.format(where='llm_1: config.apikey')
-    else:
-        assert refusal is None
+    # The same sentence, hosted or self-hosted, naming the place and never the value
+    assert refusal == ENGINE_ENV_MACRO_REFUSED.format(where='llm_1: config.apikey')
+    assert 'no engine takes one' in refusal and 'hosted' not in refusal
+
+
+@pytest.mark.parametrize('saas', [True, False])
+def test_a_pipeline_without_the_macro_passes_on_every_engine(monkeypatch, saas):
+    import rocketlib
+
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: {'path': f'nodes.{provider}'})
+    monkeypatch.setattr(engine, 'saas_pipeline_violation', lambda *args, **kwargs: None)
+
+    assert engine.hosted_refusal(_pipeline({'apikey': 'sk-plain'}), environ={}) is None
+
+
+@pytest.mark.parametrize('saas', [True, False])
+@pytest.mark.parametrize('arg', ['--trace=$ENV[HOME]', '--foo=$env[X]', '$ENV[PATH]'])
+def test_every_engine_refuses_a_pipeline_argument_holding_the_macro(arg, saas):
+    from ai.modules.task.task_engine import hosted_pipeline_args_refusal, pipeline_args_macro_refusal
+
+    check = hosted_pipeline_args_refusal if saas else pipeline_args_macro_refusal
+    refusal = check(['--trace=debugOut', arg])
+
+    assert refusal is not None and 'holds $ENV[...]' in refusal and 'no engine takes one' in refusal
+    assert 'HOME' not in refusal and 'PATH' not in refusal
+
+
+def test_a_self_hosted_engine_takes_any_other_pipeline_argument():
+    """Only the macro part of the arguments policy reaches a self-hosted engine: its other options pass as before."""
+    from ai.modules.task.task_engine import pipeline_args_macro_refusal
+
+    assert pipeline_args_macro_refusal(['--trace=anything', '--paths.data=/x', 'other.task']) is None
 
 
 # =============================================================================

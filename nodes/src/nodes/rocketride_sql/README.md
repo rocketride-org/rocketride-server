@@ -242,8 +242,7 @@ with a 60-second statement timeout.
 
 Max execute rows caps what one execute call returns: 25,000 rows by default,
 and at most 25,000. A result with more rows fails rather than being cut. Lower
-it to keep a trusted caller's raw queries small. A pipeline saved with a larger
-value is converted to 25,000, with a warning naming the old value.
+it to keep a trusted caller's raw queries small.
 
 ### Database scope
 
@@ -288,13 +287,6 @@ database per scope backs all three managed database nodes: this node sees every
 table in it, including the tables rocketride_vector keeps its collections in,
 and rocketride_graph's graphs are Apache AGE graphs in the same database.
 
-A pipeline saved before this setting took scope words is rewritten when it is
-next validated, started or published, with a warning: org becomes @org, team
-becomes @team, user becomes @me and an empty scope becomes @org. A pipeline that
-named a team's database by id (the old hidden target) becomes =team/<that id>.
-One that named another person's database by id, which no pipeline may reach, is
-refused instead, with a sentence naming the fix: a scope of your own.
-
 The server checks access when the node first reaches the database in a run, not
 when the run starts: a scope that resolves to nothing (no default team, a team
 name that does not exist, a team you are not in) fails that call with a
@@ -336,7 +328,7 @@ one call may do. These differ from the node before the doors:
   from any pipe, by its session id, until it had been idle 300 seconds by
   default, and the undeclared `tx_idle_timeout` and `tx_max_sessions` keys
   changed that and the number of sessions; a pipeline that still sets them
-  loads with a warning naming each, and they are removed.
+  is refused at validate, start and publish, naming each: remove them.
 - **Statements the door refuses**, in words that name the rule: transaction
   control inside a call (`COMMIT`, `ROLLBACK`, `BEGIN` ...; use the begin,
   commit and rollback tools), `SET` or `RESET` of a setting that bounds the

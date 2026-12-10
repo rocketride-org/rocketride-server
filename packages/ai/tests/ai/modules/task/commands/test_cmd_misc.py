@@ -320,7 +320,8 @@ async def test_on_rrext_validate_warns_when_no_source_resolves(monkeypatch):
     body = await _validate_body(monkeypatch, {'pipeline': pipeline})
 
     assert [w['message'] for w in body['warnings']] == [
-        'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when starting; without one it will not start.'
+        'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when starting; without one it will not start. '
+        'Node rules (a reserved value, say) are checked from a source: pass one to check them.'
     ]
     assert body['errors'] == []
 
@@ -695,6 +696,34 @@ def _fake_validator(payload, custom=()):
 async def _reply(conn, pipeline):
     """The body the handler sends back for ``pipeline``."""
     return (await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}}))['body']
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_refuses_a_setting_without_the_form_its_node_declares(monkeypatch):
+    """An old scope value on a database node: validate names it, in the leaf's own words, as publish refuses it."""
+    from ai.common.node_config import node_schema
+
+    if node_schema('rocketride_vector') is None:
+        pytest.skip('rocketride_vector service definition is not loaded')
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    pipeline = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'source': 'hook',
+        'components': [
+            {'id': 'hook', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}},
+            {'id': 'vec_1', 'provider': 'rocketride_vector', 'config': {'scope': 'org'}},
+        ],
+    }
+
+    body = await _reply(conn, pipeline)
+
+    messages = [str(entry.get('message')) for entry in body.get('errors') or [] if entry.get('id') == 'vec_1']
+    assert any(
+        '"scope" must be @org (the default), @team, @me, @<team name> or =team/<team id>; an empty scope is read as @org'
+        in message
+        for message in messages
+    ), body.get('errors')
 
 
 def _has_expanded_value(value):
@@ -2055,6 +2084,7 @@ async def test_on_rrext_validate_refuses_a_whole_pipeline_without_its_format_mar
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom=(): seen.append(payload) or {})
 
     conn = _make_conn()
+    # old shape on purpose: a whole pipeline without its marker, which validate refuses
     pipeline = {'source': 'q1', 'components': [{'id': 'q1', 'provider': 'store_qdrant', 'config': {'mode': 'local'}}]}
     with pytest.raises(TaskError) as refused:
         await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
@@ -3171,3 +3201,90 @@ async def test_on_rrext_validate_echoed_config_resolves_for_the_whole_catalogue(
         f'{len(covered)} of {len(listed)} services covered ({catalogue}); validate '
         f'echoed no pipeline for, or the engine resolved no schema for: {unresolvable}'
     )
+
+
+# ============================================================================
+# Node rules from the source (the engine's own walk and response's declaration)
+# ============================================================================
+
+
+def _response_branches():
+    """Two webhook sources, each feeding its own response_text node; only r2's result key is reserved."""
+    hook = {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}
+    return {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'components': [
+            {'id': 'hook1', 'provider': 'webhook', 'config': dict(hook)},
+            {'id': 'hook2', 'provider': 'webhook', 'config': dict(hook)},
+            {
+                'id': 'r1',
+                'provider': 'response_text',
+                'config': {'laneName': 'my_text'},
+                'input': [{'lane': 'text', 'from': 'hook1'}],
+            },
+            {
+                'id': 'r2',
+                'provider': 'response_text',
+                'config': {'laneName': 'metadata'},
+                'input': [{'lane': 'text', 'from': 'hook2'}],
+            },
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_applies_a_nodes_reserved_values_only_from_the_source_that_reaches_it(monkeypatch):
+    """A node no source reaches is never called: with hook1 it passes; with hook2, which reaches it, it is refused."""
+    from ai.common.node_config import node_schema
+    from ai.modules.task.engine_key import pipeline_stack
+
+    if node_schema('response_text') is None or pipeline_stack({'components': []}, '') is None:
+        pytest.skip('the engine (its schemas and its walk) is not loaded')
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+
+    def reserved(body):
+        return [str(e.get('message')) for e in body.get('errors') or [] if e.get('id') == 'r2']
+
+    from_hook1 = await _reply(conn, {**_response_branches(), 'source': 'hook1'})
+    from_hook2 = await _reply(conn, {**_response_branches(), 'source': 'hook2'})
+
+    assert reserved(from_hook1) == []
+    assert any("Result key 'metadata' is reserved" in message for message in reserved(from_hook2)), from_hook2
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_with_no_source_checks_no_node_rule_and_says_so(monkeypatch):
+    """No source at all: no node rule is applied, and a warning says to pass one."""
+    from ai.common.node_config import node_schema
+
+    if node_schema('response_text') is None:
+        pytest.skip('the engine (its schemas and its walk) is not loaded')
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    pipeline = _response_branches()
+    # No component is a Source and none is named: validate has no source to walk from
+    for component in pipeline['components'][:2]:
+        component['config'] = {'hideForm': True}
+
+    body = await _reply(conn, pipeline)
+
+    assert not [e for e in body.get('errors') or [] if 'is reserved' in str(e.get('message'))]
+    assert any('checked from a source' in str(w.get('message')) for w in body.get('warnings') or [])
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_keeps_its_ordinary_problems_when_the_walk_cannot_resolve(monkeypatch):
+    """A pipeline the walk cannot resolve (a node no service serves) still gets its ordinary problems, no exception."""
+    from ai.common.node_config import node_schema
+
+    if node_schema('response_text') is None:
+        pytest.skip('the engine (its schemas and its walk) is not loaded')
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    pipeline = _response_branches()
+    pipeline['components'].append(
+        {'id': 'x1', 'provider': 'no_such_node', 'config': {}, 'input': [{'lane': 'text', 'from': 'hook2'}]}
+    )
+
+    body = await _reply(conn, {**pipeline, 'source': 'hook2'})
+
+    assert any('no_such_node' in str(e.get('message')) for e in body.get('errors') or []), body
