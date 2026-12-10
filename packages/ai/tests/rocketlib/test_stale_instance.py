@@ -517,7 +517,11 @@ loader.endLoad()
     assert 'reports=0' in put, f'reported before the call ended: {put}'
 
     # And the give-back was reported once, for this pipe, when that call ended
-    pipe_id = put.rsplit('pipe=', 1)[1].strip()
+    # The PUT line carries more after the id (`pipe=0 reports=0`), so take the
+    # one token: rsplit alone took "0 reports=0" and looked for that in the
+    # report list, which is why this read as a failure while the engine's
+    # answer was right
+    pipe_id = put.rsplit('pipe=', 1)[1].split()[0]
     assert after.count('(') == 1, f'expected one report: {after}'
     assert f'({pipe_id},' in after, f'{after} does not name pipe {pipe_id}'
 
