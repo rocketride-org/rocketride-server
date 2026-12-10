@@ -141,7 +141,7 @@ export function normaliseType(type: string): string {
  *
  * @param schema - The connection's schema snapshot.
  * @param dialect - The engine dialect; it decides what a missing primary key
- *                  means (see R1).
+ *                  means.
  * @returns Every finding, ordered.
  */
 export function runSchemaChecks(

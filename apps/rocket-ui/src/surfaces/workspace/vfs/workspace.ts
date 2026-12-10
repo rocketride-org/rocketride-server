@@ -86,7 +86,7 @@ const DIR_MARKER = '.dirmarker';
  */
 const DEFAULT_WRITE_ORIGIN = 'workspace';
 
-/** The longest a scope switch waits to learn whether a kept workspace's staged state is still current (R450). */
+/** The longest a scope switch waits to learn whether a kept workspace's staged state is still current. */
 export const STAGING_CHECK_TIMEOUT_MS = 10_000;
 
 // =============================================================================
@@ -704,7 +704,7 @@ async function reopenWorkspace(kept: Workspace, autoCommit: boolean, walkLimitMs
 		view.invalidate();
 		await view.refresh().catch(failed);
 	} else {
-		// step: the server was not answering (R450): the switch waits for the re-walk only up to the
+		// step: the server was not answering: the switch waits for the re-walk only up to the
 		// limit. Until a fresh listing lands, the tree is the one this workspace had (refresh swaps it
 		// in whole) and cached contents are kept, not cleared. When the walk completes it adopts the
 		// fresh tree and the kept contents are cleared, so the next read of each file takes the
@@ -771,7 +771,7 @@ export function createWorkspace(options: { hostAppId: string; autoCommit: boolea
 		// meanwhile (proven); the kept layers would erase it. When it cannot
 		// be told in time (the server not answering), the kept workspace is
 		// reopened with all its layers, its store unverified, so its next
-		// save writes only over the manifest it last saw (R450): a rebuild
+		// save writes only over the manifest it last saw: a rebuild
 		// would need the same unanswered server
 		const kept = builtByScope.get(scopeKey);
 		if (kept) {
