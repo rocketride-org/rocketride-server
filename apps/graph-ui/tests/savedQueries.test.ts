@@ -26,7 +26,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { replacesUnrunText } from '../src/views/QueryView';
-import { MAX_SAVED_CONNECTION_CHARS, MAX_SAVED_CYPHER_CHARS, MAX_SAVED_NAME_CHARS, MAX_SAVED_QUERIES, SAVED_QUERIES_PREF, editSavedQueries, newSavedQuery, savedQueriesFor } from '../src/userData/savedQueries';
+import { MAX_SAVED_CONNECTION_CHARS, MAX_SAVED_CYPHER_CHARS, MAX_SAVED_NAME_CHARS, MAX_SAVED_QUERIES, SAVED_QUERIES_PREF, editSavedQueries, newSavedQuery, savedQueriesFor, suggestQueryName } from '../src/userData/savedQueries';
 import { prefsFile } from './prefsFile';
 
 const KEY = 'acme.movies:neo4j_1';
@@ -105,13 +105,13 @@ describe('saved queries', () => {
 	it('counts toward the per-connection cap only what the drawer shows', () => {
 		const entry = (i: number, cypher = 'RETURN 1') => ({ id: `q${i}`, name: `Q${i}`, cypher, at: i });
 		const over = Array.from({ length: 5 }, (_, i) => entry(100 + i, 'x'.repeat(MAX_SAVED_CYPHER_CHARS + 1)));
-		const prefs = prefsFile({ [SAVED_QUERIES_PREF]: { [KEY]: [...over, ...Array.from({ length: 45 }, (_, i) => entry(i))], c2: Array.from({ length: 52 }, (_, i) => entry(i)) } }).realm();
+		const prefs = prefsFile({ [SAVED_QUERIES_PREF]: { [KEY]: [...over, ...Array.from({ length: 45 }, (_, i) => entry(i))], c2: Array.from({ length: 51 }, (_, i) => entry(i)) } }).realm();
 		assert.equal(editSavedQueries(prefs, KEY, { action: 'add', query: newSavedQuery('New', 'RETURN 2') }), null);
 		assert.equal(savedQueriesFor(prefs.getPref(SAVED_QUERIES_PREF), KEY).length, 46);
 
 		// Past the cap, the refusal says how many deletes free a place.
 		const add = () => editSavedQueries(prefs, 'c2', { action: 'add', query: newSavedQuery('New', 'RETURN 2') });
-		assert.equal(add(), 'Not saved: this connection keeps 52 saved queries, past the 50 shown. Delete 3 to save another.');
+		assert.equal(add(), 'Not saved: this connection keeps 51 saved queries, past the 50 shown. Delete 2 to save another.');
 	});
 
 	it('caps the size of what this drawer shows, so a delete there always frees space', () => {
@@ -136,5 +136,10 @@ describe('saved queries', () => {
 		assert.equal(replacesUnrunText('MATCH (n) RETURN n', 'MATCH (n) RETURN n'), false);
 		assert.equal(replacesUnrunText('  ', 'RETURN 1'), false);
 		assert.equal(replacesUnrunText('MATCH (p:Person) RETURN p', 'MATCH (n) RETURN n'), true);
+	});
+
+	it('suggests a name from the first line, the text of a // comment when it is one', () => {
+		assert.equal(suggestQueryName('\n  // Top actors\nMATCH (p) RETURN p'), 'Top actors');
+		assert.equal(suggestQueryName('   '), 'Untitled query');
 	});
 });
