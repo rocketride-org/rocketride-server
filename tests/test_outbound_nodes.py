@@ -118,19 +118,17 @@ def test_a_node_takes_it_directly_through_a_helper_or_through_a_shared_module(tm
     assert NODES.outbound_nodes(root) == ['direct', 'helper', 'module', 'shared', 'twice']
 
 
-def test_the_http_request_tool_is_not_listed_though_it_imports_the_helpers(tmp_path):
-    # Failing first: its import of the helpers (for a connection's CA) listed it, though its DNS-pinned session takes
-    # no proxy, and the page promises both settings for a listed node
+def test_a_node_whose_clients_take_neither_setting_is_not_listed_though_it_imports_the_helpers(tmp_path):
+    # The Git tool imports the helpers for a check before libgit2, which takes neither setting; a node that takes
+    # the CA only (the HTTP Request tool's DNS-pinned session) is listed, and the page names it as CA-only
     root = _tree(
         tmp_path,
         {
-            'nodes/src/nodes/tool_http_request/IGlobal.py': (
-                'from ai.common.utils.outbound import connection_roots_pem\n'
-            ),
-            'nodes/src/nodes/direct/client.py': 'from ai.common.utils.outbound import httpx_kwargs\n',
+            'nodes/src/nodes/tool_git/IGlobal.py': 'from ai.common.utils import outbound\n',
+            'nodes/src/nodes/tool_http_request/IGlobal.py': 'from ai.common.utils.outbound import roots_pem\n',
         },
     )
-    assert NODES.outbound_nodes(root) == ['direct']
+    assert NODES.outbound_nodes(root) == ['tool_http_request']
 
 
 def test_the_page_names_each_node_left_out_and_why():
