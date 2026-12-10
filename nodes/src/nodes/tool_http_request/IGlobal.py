@@ -332,15 +332,30 @@ class IGlobal(IGlobalBase):
 
         The file holds that CA and the operator's certificates only (``connection_roots_pem(ca, pinned=True)``),
         not the public roots: a connection that gives its server's CA trusts nothing else. Written once for this
-        control and removed in endGlobal. No CA: nothing is held, and calls verify as before.
+        control and removed in endGlobal. No CA: nothing is held, and calls verify as before. A file whose write or
+        close fails is removed here, since nothing else names it.
+
+        Raises:
+            OSError: The file could not be written or closed (it is gone by then).
         """
         if not ca_pem.strip():
             return
         # Deferred: an engine-path import (the unit suite stands in for ai.common.utils while the node loads)
         from ai.common.utils.outbound import connection_roots_pem
 
-        with tempfile.NamedTemporaryFile('w', suffix='.pem', delete=False, encoding='ascii') as out:
-            out.write(connection_roots_pem(ca_pem, pinned=True))
+        # Built before the file exists, so a CA the helper refuses leaves nothing on disk
+        roots = connection_roots_pem(ca_pem, pinned=True)
+        out = tempfile.NamedTemporaryFile('w', suffix='.pem', delete=False, encoding='ascii')
+        try:
+            with out:
+                out.write(roots)
+        except BaseException:
+            # ca_bundle is not set yet, so endGlobal cannot remove the file, and a failed start gets no endGlobal
+            try:
+                os.remove(out.name)
+            except FileNotFoundError:
+                pass
+            raise
         self.ca_pem = ca_pem
         self.ca_bundle = out.name
 
