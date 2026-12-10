@@ -5492,7 +5492,8 @@ def test_a_comprehension_target_of_a_module_names_spelling_is_not_the_methods_lo
 @pytest.mark.parametrize(
     'body',
     [
-        'session = aiohttp.ClientSession(**connection_aiohttp_kwargs(ca, base="system", pinned=True))',
+        # The helper's answer carries ssl and proxy, which aiohttp takes per request: spread on each call
+        'session = aiohttp.ClientSession()\n    return session.get(url, **connection_aiohttp_kwargs(ca, base="system", pinned=True))',
         'session = aiohttp.ClientSession()\n    return session.get(url, **outbound.connection_aiohttp_kwargs(ca))',
     ],
 )
@@ -5508,6 +5509,22 @@ def open_session(url, ca):
     {body}
 """
     assert outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source})) == []
+
+
+def test_an_aiohttp_session_built_with_the_connection_helpers_kwargs_is_refused(tmp_path):
+    # ClientSession takes no ssl keyword, so a session built with the connection helper's answer raises once a CA is
+    # named, as one built with aiohttp_kwargs() does
+    source = """
+import aiohttp
+
+from ai.common.utils.outbound import connection_aiohttp_kwargs
+
+
+def open_session(ca):
+    return aiohttp.ClientSession(**connection_aiohttp_kwargs(ca, base="system", pinned=True))
+"""
+    messages = outbound_messages(named_node(tmp_path, 'fixture_node', {'client.py': source}))
+    assert any('takes no ssl keyword' in message for message in messages)
 
 
 def test_an_httpx_client_given_the_connection_helpers_kwargs_reads_no_environment(tmp_path):
