@@ -6,13 +6,15 @@
 """
 Mem0 node - global (per-pipe) state.
 
-Reads the Mem0 API key and endpoint from the resolved node config and opens
-the HTTP session every request goes through. The two instance tools reuse this state; the default memory scope and the store/recall
+Reads the Mem0 API key and endpoint from the resolved node config (or, with no
+key of the node's own, from its Mem0 connection) and opens the HTTP session every
+request goes through. The two instance tools reuse this state; the default memory scope and the store/recall
 options are each call's settings (``IInstance._call_options``).
 """
 
 from __future__ import annotations
 
+import urllib.parse
 from typing import Any
 
 import requests
@@ -20,6 +22,29 @@ from requests.adapters import HTTPAdapter
 from rocketlib import IGlobalBase
 
 from ai.common.utils import no_cookie_session, refuse_key_in_clear
+
+#: The credential type a node with no API key of its own asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'mem0'
+
+#: The hosted Mem0 Platform: the node's default base URL, and a connection's when it names none
+MEM0_BASE_URL = 'https://api.mem0.ai'
+
+
+def _endpoint_of(base_url: str) -> tuple:
+    """
+    The API a base URL names, for comparing two spellings: scheme and host in any case, the default port as none,
+    the path without its trailing slash; empty is the hosted Mem0 Platform.
+    """
+    url = base_url.strip() or MEM0_BASE_URL
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return (url,)
+    scheme = parts.scheme.lower()
+    if port == {'https': 443, 'http': 80}.get(scheme):
+        port = None
+    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
 
 
 class _SystemTrustAdapter(HTTPAdapter):
@@ -74,22 +99,36 @@ class IGlobal(IGlobalBase):
     def beginGlobal(self) -> None:
         """Load the Mem0 connection config (once per pipe)."""
         # The resolved config: defaults applied, bounds validated, the key a
-        # required secret written in the node's API Key setting (no
-        # process-env fallback)
+        # secret written in the node's API Key setting, or its Mem0
+        # connection's (no process-env fallback)
         cfg = self.config
+        raw_key = str(cfg.api_key or '')
+        base_url = str(cfg.base_url or '')
+        # Decided on the key as stored, as the services.json "when" decides it: absent or empty is the connection
+        # mode; a whitespace-only key is no connection's case and fails below, as it always did
+        on_connection = not raw_key
+        if on_connection:
+            # No key of the node's own: the key and base URL of its Mem0 connection, held by this instance until
+            # endGlobal
+            raw_key, base_url = self._fetch_connection(base_url)
 
-        # Required by the schema, but a whitespace-only value passes `required` and
-        # would only fail later on the first remember/recall call: refuse it here.
-        self.api_key = str(cfg.api_key or '').strip()
+        # A whitespace-only value passes the form and would only fail later on the first remember/recall call:
+        # refuse it here.
+        self.api_key = raw_key.strip()
         if not self.api_key:
-            raise ValueError("tool_mem0: api_key is required - write the key in the node's API Key setting")
+            raise ValueError(
+                "tool_mem0: api_key is required - write the key in the node's API Key setting, or leave it empty and "
+                'choose a Mem0 connection for this node (Settings > Agent Connections)'
+            )
         # Optional override for self-hosted / enterprise deployments; the
-        # default is the hosted endpoint (https://api.mem0.ai).
-        self.base_url = cfg.base_url.strip().rstrip('/')
+        # default is the hosted endpoint (https://api.mem0.ai). On a connection it is the connection's.
+        self.base_url = base_url.strip().rstrip('/')
 
         # Every request carries the key as a Token header, readable in transit on plain http://: refused before the
-        # session that sends it is opened, a Mem0 server on this machine excepted
-        refuse_key_in_clear(self.base_url, sender='The Mem0 node', secret='its API key', field='base URL')
+        # session that sends it is opened, a Mem0 server on this machine excepted. A connection's base URL is
+        # checked as the node's own is
+        sender = 'This Mem0 connection' if on_connection else 'The Mem0 node'
+        refuse_key_in_clear(self.base_url, sender=sender, secret='its API key', field='base URL')
 
         # The one HTTP session every request of this configuration goes through;
         # the engine's environment never decides where the key is sent
@@ -99,6 +138,41 @@ class IGlobal(IGlobalBase):
         self.session = no_cookie_session()
         # A self-hosted Mem0's certificate is checked against the system's trust store
         self.session.mount('https://', _SystemTrustAdapter())
+
+    def _fetch_connection(self, node_base_url: str) -> tuple[str, str]:
+        """
+        The Mem0 connection's API key and base URL, fetched from the server for this control.
+
+        The key goes only to the connection's base URL (the hosted Mem0 Platform when it names none). A base URL set
+        on the node beside a connection is refused rather than either one silently deciding where the key goes; the
+        node's default (the hosted Mem0 Platform, in any spelling) is no setting of its own.
+
+        Args:
+            node_base_url: The node's base URL as resolved (its default when unset).
+
+        Returns:
+            ``(api_key, base_url)``, each stripped.
+
+        Raises:
+            ValueError: A base URL of the node's own beside the connection, no connection to be had (the server's
+                words, and what to do), or a connection whose key is empty. Never quotes the key.
+        """
+        if _endpoint_of(node_base_url) != _endpoint_of(MEM0_BASE_URL):
+            raise ValueError(
+                "tool_mem0 runs on a Mem0 connection, so its base URL is the connection's; clear the node's base URL "
+                '(or set it back to https://api.mem0.ai), and set it on the connection instead'
+            )
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'tool_mem0 has no API key of its own, and no Mem0 connection could be had ({e}); set its API key, '
+                'or choose a connection for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        api_key = str(fields.get('api_key') or '').strip()
+        if not api_key:
+            raise ValueError("tool_mem0: the Mem0 connection's API key is empty")
+        return api_key, str(fields.get('base_url') or '').strip() or MEM0_BASE_URL
 
     def endGlobal(self) -> None:
         """Close the HTTP session and clear the cached API key when the pipe tears down."""

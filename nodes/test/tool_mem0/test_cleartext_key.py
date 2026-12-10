@@ -8,8 +8,9 @@ Mem0's API key goes over plain http:// only to a Mem0 server on this machine.
 
 Every request carries the key as a ``Token`` Authorization header. A Base URL on http:// to another machine is
 refused when the control starts, before the HTTP session that sends the key is opened. A Mem0 server on this machine
-and https:// start as before. The key is required, so there is no keyless start to compare: a node without one is
-refused for the missing key, as it always was.
+and https:// start as before. A key is always sent, so there is no keyless start to compare: a blank key is refused
+for the missing key, as it always was, and an empty one runs on a Mem0 connection, whose base URL takes the same rule
+(test_connection.py).
 
 Pure-Python, on the stand-ins test_tools imports the node under; the clear-text check is the real one, which
 test_tools binds from its own file.
@@ -92,7 +93,7 @@ def test_the_key_on_an_http_base_url_on_this_machine_is_sent(sessions, base_url)
     glb.endGlobal()
 
 
-# ==== (c) the key is required: a node without one is refused for that, not for clear text ===
+# ==== (c) a blank key is refused for that, not for clear text ================================
 
 
 def test_no_key_on_an_http_base_url_on_another_machine_is_refused_for_the_missing_key(sessions):
