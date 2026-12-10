@@ -86,11 +86,8 @@ engine's container.
 ## Services on the host
 
 Inside a container, `127.0.0.1` is the container itself. A loopback address in
-`--modelserver` or in a RocketRide database DSN is therefore rewritten to
-`host.docker.internal`, which every task container can resolve. A DSN is
-rewritten in its single-host URL form only
-(`postgresql://user@127.0.0.1:5432/db`): a loopback host in a host list
-(`h1:5432,h2:5432`), a `?host=` parameter or a `host=` keyword stays as it is.
+`--modelserver` is therefore rewritten to `host.docker.internal`, which every
+task container can resolve.
 
 - On Docker Desktop that name reaches services listening on the host's
   loopback.
@@ -329,11 +326,10 @@ pods an IPv4 address.
   the pod exists, as far as the node's log rotation keeps it: the oldest output
   can be gone sooner. There is no setting that turns this off. Reading it takes
   `get` on `pods/log`, which the engine itself does not need.
-- **Services on the host.** A loopback address in `--modelserver` or in a
-  RocketRide database DSN is rewritten to `RR_K8S_HOST_ALIAS`, a DSN in its
-  single-host URL form only, as under docker: a host list stays as it is. A
-  cluster has no name of its own for the engine's host, so without the alias a
-  task that needs such an address is refused before it starts. On Docker
+- **Services on the host.** A loopback address in `--modelserver` is rewritten
+  to `RR_K8S_HOST_ALIAS`, as under docker. A cluster has no name of its own for
+  the engine's host, so without the alias a task that needs such an address is
+  refused before it starts. On Docker
   Desktop's cluster the alias is `host.docker.internal`.
 - **Environment.** The values are not in the pod's spec. They travel with the
   task file on the stream the engine attaches to the pod, so reading the Job
