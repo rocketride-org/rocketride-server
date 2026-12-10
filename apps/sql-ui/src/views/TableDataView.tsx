@@ -27,7 +27,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { GridCellComponent } from 'shell';
-import { Banner, Card, ContentHeader, DataGrid, EmptyState, monoEl, mutedEl } from 'shell';
+import { Banner, Button, Card, ContentHeader, DataGrid, EmptyState, monoEl, mutedEl } from 'shell';
 import type { GridColumnDefinition, IDataGridPage, IDataGridPageRequest } from 'shell';
 import { commonStyles } from 'shell';
 import type { SqlEndpoint } from '../connect';
@@ -35,6 +35,11 @@ import { useSchema } from '../schema/schemaStore';
 import { useSqlEnv } from '../sqlEnv';
 import { fetchPageWithTotal } from '../sql/countCache';
 import { buildEstimateStatement, readEstimate } from '../sql/estimate';
+import { buildRowLookup, holdToFilters } from '../sql/paging';
+import { buildRelationGraph } from '../schema/relations';
+import type { KeyFilter, RelationEdge } from '../schema/relations';
+import RowRecordDrawer from '../components/RowRecordDrawer';
+import { announce } from '../a11y/announce';
 import { DatabaseIcon } from '../icons';
 
 // =============================================================================
@@ -47,7 +52,28 @@ export interface TableDataViewProps {
 	endpoint: SqlEndpoint;
 	/** The table to browse. */
 	table: string;
+	/** Exact-match filters every page is held to (the referencing rows of one row). */
+	fixedFilters?: KeyFilter;
+	/** Opens another table's data page; absent hides the referencing-rows links. */
+	onOpenTable?: (table: string, filters?: KeyFilter) => void;
 }
+
+/** One open row drawer. */
+interface DrawerEntry {
+	/** Stable id (React key, and the target of a late lookup). */
+	id: number;
+	/** The row's table. */
+	table: string;
+	/** The row. */
+	row: Record<string, unknown>;
+	/** Where the row came from. */
+	subtitle: string;
+	/** A note on the last link followed from this drawer. */
+	notice: string | null;
+}
+
+/** Most row drawers stacked at once; following a key past it drops the outermost. */
+const MAX_DRAWERS = 8;
 
 // =============================================================================
 // STYLES
@@ -78,6 +104,13 @@ const styles = {
 	banner: {
 		marginBottom: 8,
 	} as CSSProperties,
+
+	filterRow: {
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'space-between',
+		gap: 8,
+	} as CSSProperties,
 };
 
 // =============================================================================
@@ -97,6 +130,93 @@ function dataCellEl(value: unknown): HTMLElement {
 }
 
 // =============================================================================
+// ROW DRAWERS
+// =============================================================================
+
+/**
+ * The data view's row drawers, outermost first: a row click opens one, and
+ * following a foreign key pushes the parent row on top (the shell's back
+ * arrow returns).
+ *
+ * @param endpoint - The connection the rows come from.
+ * @param table - The table the view browses.
+ * @returns The drawers, the key graph, and the actions on them.
+ */
+function useRowDrawers(endpoint: SqlEndpoint, table: string) {
+	const env = useSqlEnv();
+	const snapshot = useSchema(endpoint.key);
+	const dialect = snapshot.dialect;
+	const [drawers, setDrawers] = useState<DrawerEntry[]>([]);
+	const drawerIdRef = useRef(0);
+	const graph = useMemo(() => buildRelationGraph(snapshot.schema), [snapshot.schema]);
+
+	/**
+	 * Open one row of this table, replacing any open drawers.
+	 *
+	 * @param row - The row.
+	 */
+	const openRow = useCallback((row: Record<string, unknown>): void => {
+		setDrawers([{ id: ++drawerIdRef.current, table, row, subtitle: `selected in ${table}`, notice: null }]);
+	}, [table]);
+
+	/**
+	 * Close a drawer and every drawer stacked on it.
+	 *
+	 * @param depth - The drawer's index, outermost first.
+	 */
+	const closeFrom = useCallback((depth: number): void => {
+		setDrawers((cur) => cur.slice(0, depth));
+	}, []);
+
+	/**
+	 * Read the parent row along one key, by bound values, and stack it on
+	 * the drawer it was opened from. A missing or failed read becomes that
+	 * drawer's notice.
+	 *
+	 * @param from - The drawer the link was followed from.
+	 * @param edge - The foreign key.
+	 * @param filter - The parent's key values.
+	 */
+	const openParent = useCallback(async (from: DrawerEntry, edge: RelationEdge, filter: KeyFilter): Promise<void> => {
+		const def = snapshot.schema?.tables?.[edge.refTable];
+		if (!env.ready || !def) return;
+		const note = (notice: string | null): void => {
+			setDrawers((cur) => cur.map((d) => (d.id === from.id ? { ...d, notice } : d)));
+		};
+		note(null);
+		const lookup = buildRowLookup(dialect, edge.refTable, def, filter);
+		let rows: Record<string, unknown>[];
+		try {
+			rows = (await env.getSession(endpoint).execute(lookup.sql, { params: lookup.params, idempotent: true })).rows;
+		} catch (err) {
+			note(`Could not read the parent row: ${err instanceof Error ? err.message : String(err)}`);
+			return;
+		}
+		const parent = rows[0];
+		if (!parent) {
+			note(`No row in ${edge.refTable} has this key; it may have been deleted.`);
+			announce(`No parent row in ${edge.refTable}`);
+			return;
+		}
+		const next: DrawerEntry = {
+			id: ++drawerIdRef.current,
+			table: edge.refTable,
+			row: parent,
+			subtitle: `parent of ${from.table} via ${edge.columns.join(', ')}`,
+			notice: rows.length > 1 ? `More than one row in ${edge.refTable} has this key; showing the first.` : null,
+		};
+		// The drawer may have closed while the read ran.
+		setDrawers((cur) => {
+			const at = cur.findIndex((d) => d.id === from.id);
+			return at < 0 ? cur : [...cur.slice(0, at + 1), next].slice(-MAX_DRAWERS);
+		});
+		announce(`Opened the parent row in ${edge.refTable}`);
+	}, [env, endpoint, dialect, snapshot.schema]);
+
+	return { drawers, graph, tables: snapshot.schema?.tables ?? {}, openRow, closeFrom, openParent };
+}
+
+// =============================================================================
 // COMPONENT
 // =============================================================================
 
@@ -104,9 +224,10 @@ function dataCellEl(value: unknown): HTMLElement {
  * Server-paged browser for one table: a REMOTE-mode DataGrid whose fetchPage
  * turns each page request into SELECT + COUNT statements (LIMIT/OFFSET,
  * ORDER BY from the grid's sorters, WHERE from search + column filters) and
- * executes them through the connection's session.
+ * executes them through the connection's session. A row click opens the row
+ * in a drawer with its foreign-key links.
  */
-export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table }) => {
+export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table, fixedFilters, onOpenTable }) => {
 	const env = useSqlEnv();
 	const snapshot = useSchema(endpoint.key);
 
@@ -198,7 +319,8 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 			// Both statements are SELECTs: safe to re-run, so they opt in to the
 			// session's one retry with a re-resolved token (the task may have
 			// restarted since this view last paged).
-			return fetchPageWithTotal(session, dialect, table, tableDef, req, fresh);
+			const request = fixedFilters ? holdToFilters(req, fixedFilters) : req;
+			return fetchPageWithTotal(session, dialect, table, tableDef, request, fresh);
 		})();
 
 		// `newest` is assigned BEFORE any await settles, so a superseded
@@ -219,7 +341,9 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 		);
 		newestRef.current = chain;
 		return chain;
-	}, [env, endpoint, table, tableDef, dialect]);
+	}, [env, endpoint, table, tableDef, dialect, fixedFilters]);
+
+	const rowDrawers = useRowDrawers(endpoint, table);
 
 	/**
 	 * Surface a page-load failure (the grid itself only shows a transient
@@ -262,6 +386,7 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 	// calls — rows can repeat or vanish across pages. Say so rather than let
 	// the pager look authoritative.
 	const unordered = (tableDef.primary_key ?? []).length === 0 && !gridSorted;
+	const fixed = Object.entries(fixedFilters ?? {});
 
 	return (
 		<div style={styles.root}>
@@ -277,6 +402,18 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 						<Banner variant="error">Could not load this page: {loadError}</Banner>
 					</div>
 				)}
+				{fixed.length > 0 && (
+					<div style={styles.banner}>
+						<Banner variant="info">
+							<div style={styles.filterRow}>
+								<span>Rows where {fixed.map(([column, values]) => `${column} = ${values.join(', ')}`).join(' and ')}</span>
+								{onOpenTable && (
+									<Button variant="ghost" small onClick={() => onOpenTable(table)}>Show all rows</Button>
+								)}
+							</div>
+						</Banner>
+					</div>
+				)}
 				{unordered && (
 					<div style={styles.note}>No primary key: page order is not guaranteed by the database</div>
 				)}
@@ -290,6 +427,8 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 						fetchPage={env.ready ? fetchPage : undefined}
 						remoteSort
 						onLoadError={handleLoadError}
+						onRowClick={rowDrawers.openRow}
+						onRowActivate={rowDrawers.openRow}
 						tableId={`sql-data-${endpoint.provider ?? 'database'}`}
 						height="100%"
 						emptyTitle="No rows"
@@ -297,6 +436,21 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 					/>
 				</Card>
 			</div>
+
+			{rowDrawers.drawers.map((entry, depth) => (
+				<RowRecordDrawer
+					key={entry.id}
+					table={entry.table}
+					row={entry.row}
+					subtitle={entry.subtitle}
+					notice={entry.notice}
+					graph={rowDrawers.graph}
+					tables={rowDrawers.tables}
+					onClose={() => rowDrawers.closeFrom(depth)}
+					onOpenParent={(edge, filter) => void rowDrawers.openParent(entry, edge, filter)}
+					onOpenReferencing={onOpenTable ? (edge, filter) => onOpenTable(edge.table, filter) : undefined}
+				/>
+			))}
 		</div>
 	);
 };

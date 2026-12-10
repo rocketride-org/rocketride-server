@@ -35,7 +35,7 @@
 //     empty graph too. That is an honest "unknown", not a bug.
 // =============================================================================
 
-import type { SqlSchemaResponse, SqlDialect } from '../connect';
+import type { SqlSchemaResponse, SqlSchemaTable, SqlDialect } from '../connect';
 
 // =============================================================================
 // TYPES
@@ -184,6 +184,97 @@ export function inboundReferences(graph: RelationGraph, table: string): Relation
  */
 export function outboundReferences(graph: RelationGraph, table: string): RelationEdge[] {
 	return graph.edges.filter((edge) => edge.table === table);
+}
+
+/**
+ * Exact-match filters for one row's key, in the data browser's filter model:
+ * one single-value IN per column, ANDed, so a composite key matches as a
+ * whole tuple.
+ */
+export type KeyFilter = Record<string, string[]>;
+
+/**
+ * The filter that follows one foreign key from a row: toward `'parent'` it
+ * reads the row's referencing columns and matches the parent's referenced
+ * columns; toward `'children'` it reads the parent row's referenced columns
+ * and matches the child's referencing columns.
+ *
+ * A NULL, missing or non-scalar value in any key column means no link: SQL
+ * does not enforce a key with a NULL part, and `IN (NULL)` matches nothing.
+ * So does a number that is not a safe integer: JSON may have rounded it (a
+ * BIGINT above 2^53, a DECIMAL read as a float), and the filter would match
+ * a different row.
+ *
+ * @param edge - The declared foreign key.
+ * @param row - The row the link starts from.
+ * @param toward - Which side of the key to filter.
+ * @returns The filter, or null when the row has no link along this key.
+ */
+export function keyFilter(edge: RelationEdge, row: Record<string, unknown>, toward: 'parent' | 'children'): KeyFilter | null {
+	const from = toward === 'parent' ? edge.columns : edge.refColumns;
+	const to = toward === 'parent' ? edge.refColumns : edge.columns;
+	const filter: KeyFilter = {};
+	for (let i = 0; i < from.length; i++) {
+		const value = row[from[i] as string];
+		if (value === null || value === undefined || typeof value === 'object') return null;
+		if (typeof value === 'number' && !Number.isSafeInteger(value)) return null;
+		filter[to[i] as string] = [String(value)];
+	}
+	return filter;
+}
+
+/** One foreign-key link a row offers, and the filter that follows it. */
+export interface RowLink {
+	/** The declared foreign key. */
+	edge: RelationEdge;
+	/** The filter on the far side of the key. */
+	filter: KeyFilter;
+}
+
+/** Reflected types whose values reach the UI as lossy text (decoded bytes, `<memory at ...>`). */
+const BINARY_TYPE = /binary|blob|bytea/i;
+
+/**
+ * True when any column of the key, on either side, is a binary type: its
+ * value cannot be bound back to match the stored bytes.
+ *
+ * @param edge - The declared foreign key.
+ * @param tables - The snapshot's tables.
+ * @returns Whether the key is binary.
+ */
+function isBinaryKey(edge: RelationEdge, tables: Record<string, SqlSchemaTable>): boolean {
+	const typeOf = (table: string, column: string): string => tables[table]?.columns.find((c) => c.column === column)?.type ?? '';
+	return (
+		edge.columns.some((c) => BINARY_TYPE.test(typeOf(edge.table, c))) ||
+		edge.refColumns.some((c) => BINARY_TYPE.test(typeOf(edge.refTable, c)))
+	);
+}
+
+/**
+ * The foreign-key links one row offers: toward `'parent'` its outbound keys,
+ * toward `'children'` the keys that point at its table. A link needs the far
+ * table in the snapshot, a non-binary key, and a {@link keyFilter}.
+ *
+ * @param graph - The relation graph.
+ * @param tables - The snapshot's tables.
+ * @param table - The row's table.
+ * @param row - The row.
+ * @param toward - Which side of the keys to link.
+ * @returns The links, in graph order.
+ */
+export function rowLinks(
+	graph: RelationGraph,
+	tables: Record<string, SqlSchemaTable>,
+	table: string,
+	row: Record<string, unknown>,
+	toward: 'parent' | 'children',
+): RowLink[] {
+	const edges = toward === 'parent' ? outboundReferences(graph, table) : inboundReferences(graph, table);
+	return edges.flatMap((edge) => {
+		if (!tables[toward === 'parent' ? edge.refTable : edge.table] || isBinaryKey(edge, tables)) return [];
+		const filter = keyFilter(edge, row, toward);
+		return filter ? [{ edge, filter }] : [];
+	});
 }
 
 /**
