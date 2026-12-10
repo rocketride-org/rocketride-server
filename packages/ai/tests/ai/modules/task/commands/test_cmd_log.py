@@ -646,9 +646,16 @@ class TestReaderVisibility:
                 await _make_conn(info)._log_read({}, args)
 
     @pytest.mark.asyncio
-    async def test_a_members_personal_tree_is_theirs_alone_an_org_admin_included(self, stored):
+    async def test_a_members_personal_tree_is_theirs_alone_an_org_admin_included(self, stored, monkeypatch):
         # Failing first: an org admin read a member's personal tree in full, though that tree holds the person's
-        # runs from every org they ran in; a personal run log is its owner's
+        # runs from every org they ran in; a personal run log is its owner's. user-2 is a member of the admin's
+        # org, so membership is not what refuses the read
+        from ai.account import account
+
+        async def person_teams(org_id, user_id):
+            return [{'id': TEAM}] if (org_id, user_id) == ('org-1', 'user-2') else []
+
+        monkeypatch.setattr(account, 'person_teams', person_teams)
         stored['events'] = [_line('user-2', 'personal')]
         args = _args(teamId=None, owner='=user/user-2', runKind='deploy', fromSeq=1)
 
