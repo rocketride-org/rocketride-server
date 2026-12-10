@@ -30,7 +30,6 @@ pointer change is recorded immutably in the audit history.
 
 Types:
     DeployActor:        Denormalized who-did-it identity on audit records.
-    DeployFailureActor: The actor of a failure row (the engine: userId None).
     DeployArtifact:     One immutable registry version (publish result).
     DeploymentSchedule: Per-source cron schedule on a team deployment.
     Deployment:         One team's deployment of a project (registry-joined).
@@ -55,21 +54,13 @@ here, in the public types module, so callers can annotate a
 """
 
 from dataclasses import dataclass, field
-from typing import Literal, Optional, TypedDict
+from typing import Literal, TypedDict
 
 
 class DeployActor(TypedDict, total=False):
     """Denormalized audit identity — survives account deletion."""
 
     userId: str
-    display: str
-    email: str
-
-
-class DeployFailureActor(TypedDict, total=False):
-    """The actor of a failure row: the engine itself, which has no user, so ``userId`` is None there."""
-
-    userId: Optional[str]
     display: str
     email: str
 
@@ -251,8 +242,8 @@ class DeployFailure(TypedDict, total=False):
     teamId: str
     # The version that failed.
     version: int
-    # The engine itself: a failure row has no human actor (its ``userId`` is None).
-    actor: DeployFailureActor
+    # The engine itself: a failure row has no human actor.
+    actor: DeployActor
     data: DeployFailureData
 
 
