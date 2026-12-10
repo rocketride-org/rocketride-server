@@ -92,16 +92,14 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 	"components": [],
 	"project_id": "<unique-uuid>",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
-	"schema": 2,
-	"version": 1
+	"schema": 2
 }
 ```
 
 - `components`: array of component objects. **Must be the first field.**
 - `project_id`: unique GUID per pipeline file. Must be a literal UUID, not a variable. Goes at the bottom.
 - `viewport`: editor pan/zoom state. Goes at the bottom. Use `{ "x": 0, "y": 0, "zoom": 1 }` as default.
-- `schema`: the pipeline format marker. Always `2`. Goes at the bottom.
-- `version`: pipeline format version. Always `1`. Goes at the bottom.
+- `schema`: the pipeline format marker. Always `2`. Goes at the bottom. A pipeline without it is refused.
 - `source`: optional. ID of the entry-point component. Managed automatically by the VS Code extension.
 
 ### Component Structure
@@ -370,7 +368,7 @@ Replace `"chat"` with the actual provider name (`"webhook"`, `"dropper"`, etc.).
 
 ### LLM Nodes
 
-The `model` field selects the model. A node whose schema has a `credentials` block (`llm_openai`, `llm_anthropic` and the other converted providers) holds no key: its key is the connection chosen for the node in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps), and with none chosen the run is refused. A pipeline that still writes an `apikey` for such a node has it dropped on conversion, with a warning. Read the schema file for available models.
+The `model` field selects the model. A node whose schema has a `credentials` block (`llm_openai`, `llm_anthropic` and the other converted providers) holds no key: its key is the connection chosen for the node in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps), and with none chosen the run is refused. Validate refuses an `apikey` written for such a node. Read the schema file for available models.
 
 ```json
 "config": { "model": "gpt-4o" }

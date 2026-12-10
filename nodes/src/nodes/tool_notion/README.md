@@ -45,9 +45,7 @@ Notion type: create an internal integration at <https://www.notion.so/my-integra
 add a Notion connection in Settings → Agent Connections with its secret, then choose it
 for the node (for yourself, your team or the workspace). The node fetches its key when
 the pipeline starts; `ROCKETRIDE_NOTION_APIKEY` and `NOTION_API_KEY` are not read. A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
-connections existed still opens: the `apikey` it stored is dropped, with a warning, when
-it is converted.
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 
 The connection allows exactly the calls the eight tools make: `POST /v1/search`, `GET`
 of a database, a data source or a page, `POST` of a data source query, `POST /v1/pages`,

@@ -61,9 +61,7 @@ fetches its URL and key when the pipeline starts; a connection with no key sends
 private CA or with a self-signed certificate takes that CA's certificate on the
 connection. `ROCKETRIDE_COGNEE_APIKEY` is not read. A pipeline started with no connection chosen
 for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
-chosen"). A pipe saved before connections existed still opens: the `api_key` it stored
-is dropped when it is converted, and the server URL it stored (`base_url`) is named in a
-warning so the connection chosen is one for that server.
+chosen").
 
 ## Notes
 

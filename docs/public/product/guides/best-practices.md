@@ -21,8 +21,7 @@ connection for the node. The pipeline itself names no key:
 {
   "provider": "llm_openai",
   "config": {
-    "profile": "openai-4o",
-    "openai-4o": {}
+    "model": "gpt-4o"
   }
 }
 ```

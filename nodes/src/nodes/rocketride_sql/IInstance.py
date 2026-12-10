@@ -41,9 +41,8 @@ class IInstance(DatabaseInstanceBase):
     Every tool (``get_data``, ``get_schema``, ``get_sql``, ``execute``, ``begin``, ``commit``, ``rollback``,
     ``dialect``, ``refresh_schema``) and every lane (questions, table, answers, with auto-created tables) is
     ``DatabaseInstanceBase``'s. The one difference is where the statements run: this pipe's session is the database
-    door scoped as the node's ``scope`` setting says (``@me``, ``@team``, ``@org`` or ``@<team name>``; an old
-    pipe's empty scope is rewritten to ``@org`` by the pipe conversion), one per instance, and the server decides
-    which database that scope is for the run.
+    door scoped as the node's ``scope`` setting says (``@me``, ``@team``, ``@org`` or ``@<team name>``; an empty
+    scope is read as ``@org``), one per instance, and the server decides which database that scope is for the run.
     """
 
     IGlobal: IGlobal
