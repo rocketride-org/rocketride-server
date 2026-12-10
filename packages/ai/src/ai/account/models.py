@@ -411,6 +411,9 @@ _FULL_TEAM_PERMISSIONS = [
     'task.store',
 ]
 
+# What the caller a control runs for holds on it, whatever their role: they use it and watch it, and no more
+_CALLER_VIEW = ['task.data', 'task.monitor']
+
 
 def resolve_task_permissions(account_info: AccountInfo, task_team_id: str) -> list[str]:
     """
@@ -472,11 +475,17 @@ def resolve_run_permissions(account_info: AccountInfo, control: Any) -> list[str
       everyone else none — the run's billing ``teamId`` NEVER grants
       visibility into a personal run.
     - TEAM-owned runs resolve through team membership: members with
-      ``task.monitor`` on the team watch every caller's control of it.
+      ``task.monitor`` on the team watch every caller's control of it; a
+      member without it receives no event of another caller's control by
+      subscription, its SSE included (``_deliver_task_event``).
     - ORG-owned runs (@org, an unattended @public run) are watched by the
-      org's admins (full permissions); the caller a control runs for holds
-      ``task.data`` on it and nothing more, so a member calls an org
-      publication without watching anyone else's run of it.
+      org's admins (full permissions), so a member calls an org publication
+      without watching anyone else's run of it.
+    - The caller a team or org control runs for holds ``task.data`` and
+      ``task.monitor`` on it (``_CALLER_VIEW``): they watch their own run in
+      full, and do not stop, restart or debug it unless their role allows.
+      Their credential still bounds it: a key without ``task.monitor``
+      receives no flow or trace (``verify_permission`` at delivery).
 
     sys.admin and internal (pod service) credentials keep full access to
     every kind (resolved here for user- and org-owned runs, inside
@@ -492,7 +501,7 @@ def resolve_run_permissions(account_info: AccountInfo, control: Any) -> list[str
         account_info: The authenticated caller's session.
         control: The run's TaskControl (or any object carrying
             ``owner_kind``/``owner_id``/``run_kind``/``teamId``, and
-            ``caller_id`` for an org-owned run).
+            ``caller_id`` for a team- or org-owned run).
 
     Returns:
         Effective permission list, or empty list if the caller may not
@@ -501,12 +510,16 @@ def resolve_run_permissions(account_info: AccountInfo, control: Any) -> list[str
     # Every control carries its owner (plan 1): the kind decides the rule
     owner_kind = control.owner_kind
     owner_id = control.owner_id
+    user_id = getattr(account_info, 'userId', None)
+    caller_id = getattr(control, 'caller_id', '')
+    own = bool(caller_id) and caller_id == user_id
     if owner_kind not in ('user', 'org'):
-        return resolve_task_permissions(account_info, getattr(control, 'teamId', ''))
+        perms = resolve_task_permissions(account_info, getattr(control, 'teamId', ''))
+        # A member watches their own control, whatever their role on the team
+        return perms + [p for p in _CALLER_VIEW if p not in perms] if own and perms else perms
     sys_perms = getattr(account_info, 'sysPermissions', []) or []
     if 'sys.admin' in sys_perms or 'internal' in sys_perms:
         return list(_FULL_TEAM_PERMISSIONS)
-    user_id = getattr(account_info, 'userId', None)
     if owner_kind == 'user':
         return list(_FULL_TEAM_PERMISSIONS) if owner_id == user_id else []
 
@@ -516,8 +529,7 @@ def resolve_run_permissions(account_info: AccountInfo, control: Any) -> list[str
         return []
     if 'org.admin' in (org.get('permissions') or []):
         return list(_FULL_TEAM_PERMISSIONS)
-    caller_id = getattr(control, 'caller_id', '')
-    return ['task.data'] if caller_id and caller_id == user_id else []
+    return list(_CALLER_VIEW) if own else []
 
 
 def resolve_org_permissions(account_info: AccountInfo) -> list[str]:

@@ -1550,25 +1550,29 @@ async def test_list_tasks_scopes_to_caller_permissions(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_leaves_an_org_run_to_the_org_admins(monkeypatch):
-    """The caller of an @org run holds task.data on it, never task.monitor: only an org admin lists it (plan 8.3)."""
+async def test_list_tasks_shows_an_org_run_to_its_caller_and_the_org_admins(monkeypatch):
+    """An @org run is listed to the caller it runs for and to an org admin, never to another member (plan 8.3)."""
     monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
 
-    org_run = _list_control('task-9')
-    org_run.run_kind = 'deploy'
-    org_run.owner_kind = 'org'
-    org_run.owner_id = 'org-1'
-    org_run.caller_id = 'user-1'
-    server = _make_server([org_run])
+    def org_run(task_id, caller_id):
+        control = _list_control(task_id)
+        control.run_kind = 'deploy'
+        control.owner_kind = 'org'
+        control.owner_id = 'org-1'
+        control.caller_id = caller_id
+        return control
+
+    server = _make_server([org_run('task-8', 'user-1'), org_run('task-9', 'user-2')])
 
     member = _make_conn(account_info=_caller_account(), server=server)
-    assert (await MiscCommands.on_rrext_list_tasks(member, {'arguments': {}}))['body']['total'] == 0
+    body = (await MiscCommands.on_rrext_list_tasks(member, {'arguments': {}}))['body']
+    assert [row['id'] for row in body['rows']] == ['acme.task-8.reader']
 
     admin_account = _caller_account()
     admin_account.organization['permissions'] = ['org.admin']
     admin_account.sysPermissions = []
     admin = _make_conn(account_info=admin_account, server=server)
-    assert (await MiscCommands.on_rrext_list_tasks(admin, {'arguments': {}}))['body']['total'] == 1
+    assert (await MiscCommands.on_rrext_list_tasks(admin, {'arguments': {}}))['body']['total'] == 2
 
 
 @pytest.mark.asyncio

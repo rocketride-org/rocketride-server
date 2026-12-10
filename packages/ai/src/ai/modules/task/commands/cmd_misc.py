@@ -1183,8 +1183,8 @@ class MiscCommands(DAPConn):
 
         # Snapshot tasks the caller may monitor (run-scoped: user-owned runs
         # are owner-only; team-owned runs need task.monitor on the run's team;
-        # org-owned runs are their admins', the caller of one holding
-        # task.data alone; a key with an endpoints scope sees only the runs
+        # org-owned runs are their admins'; a team or org run is also its
+        # caller's; a key with an endpoints scope sees only the runs
         # inside it)
         endpoints = getattr(self._account_info, 'endpoints', None)
         task_controls = [

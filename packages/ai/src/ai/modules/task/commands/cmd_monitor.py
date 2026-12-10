@@ -340,12 +340,13 @@ class MonitorCommands(DAPConn):
         # holds a scoped key to its own permissions; the run check follows the
         # run's owner (plan 8.3): a user-owned run delivers only to its owner,
         # a team-owned run to the members holding the permission on that team,
-        # an org-owned run's monitor events to the org admins, while the
-        # caller it runs for holds task.data on it and receives its SSE only.
-        # A key with an endpoints scope receives only the runs inside it.
+        # an org-owned run to the org admins, and any team or org run to the
+        # caller it runs for. A key with an endpoints scope receives only the
+        # runs inside it.
         required = 'task.data' if event_type == EVENT_TYPE.SSE else 'task.monitor'
         self.verify_permission(required)
-        if required not in resolve_run_permissions(self._account_info, control):
+        perms = resolve_run_permissions(self._account_info, control)
+        if required not in perms:
             return
         if not in_endpoint_scope(getattr(self._account_info, 'endpoints', None), control.address):
             return
@@ -353,6 +354,11 @@ class MonitorCommands(DAPConn):
         # The opener needs no subscription: the binding is its own request
         if direct:
             await _send_event(event_type)
+            return
+
+        # By subscription a run's events, its SSE included, reach only those who watch it: its caller and the
+        # holders of task.monitor on it. A teammate with task.data alone hears no other caller's run
+        if 'task.monitor' not in perms:
             return
 
         # Build the base owner-scoped key: events land on the key of the
@@ -409,8 +415,8 @@ class MonitorCommands(DAPConn):
         Catch-up events carry the same payloads as the live SUMMARY and TASK
         events, so they are held to the rule ``send_task_event`` applies to
         those types: the credential holds ``task.monitor``, and so does the
-        caller on the run (``resolve_run_permissions``; the caller of an org
-        run holds ``task.data`` on it and nothing more). A credential without
+        caller on the run (``resolve_run_permissions``; the caller a team or
+        org run serves holds it on that run). A credential without
         it is skipped quietly, the way ``broadcast_task_event`` skips it for
         live events: the subscription still stands (a machine key scoped to
         ``task.data`` subscribes for its data pipe's SSE and nothing else).

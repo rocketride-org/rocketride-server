@@ -330,15 +330,22 @@ def _org_admin():
 
 
 @pytest.mark.asyncio
-async def test_an_org_runs_caller_receives_its_sse_and_never_its_monitor_events():
-    """The caller of an @org run holds task.data on it: task.monitor on a team of theirs never opens its status."""
+async def test_an_org_runs_caller_watches_it_and_another_member_hears_nothing():
+    """The caller of an @org run receives its flow and its SSE; a member it does not run for receives neither."""
+    # Failing first: the caller held task.data alone, so its own run's flow and trace never reached it
     server = MagicMock()
     server.control_by_key = MagicMock(return_value=_org_control())
-    conn = _make_conn(account_info=_account_info(), server=server, monitors={'*': EVENT_TYPE.SUMMARY | EVENT_TYPE.SSE})
-    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, KEY, {'event': 'status', 'body': {}})
-    conn.send_event.assert_not_called()
+    conn = _make_conn(account_info=_account_info(), server=server, monitors={'*': EVENT_TYPE.FLOW | EVENT_TYPE.SSE})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.FLOW, KEY, {'event': 'flow', 'body': {}})
     await MonitorCommands.send_task_event(conn, EVENT_TYPE.SSE, KEY, {'event': 'sse', 'body': {}})
-    conn.send_event.assert_awaited_once()
+    assert [call.args[0] for call in conn.send_event.await_args_list] == ['flow', 'sse']
+
+    other = MagicMock()
+    other.control_by_key = MagicMock(return_value=_org_control(caller_id='user-2'))
+    member = _make_conn(account_info=_account_info(), server=other, monitors={'*': EVENT_TYPE.FLOW | EVENT_TYPE.SSE})
+    await MonitorCommands.send_task_event(member, EVENT_TYPE.FLOW, KEY, {'event': 'flow', 'body': {}})
+    await MonitorCommands.send_task_event(member, EVENT_TYPE.SSE, KEY, {'event': 'sse', 'body': {}})
+    member.send_event.assert_not_called()
 
     # An org admin watches it (plan 8.3)
     admin = _make_conn(account_info=_org_admin(), server=server, monitors={'*': EVENT_TYPE.SUMMARY})
@@ -346,12 +353,47 @@ async def test_an_org_runs_caller_receives_its_sse_and_never_its_monitor_events(
     admin.send_event.assert_awaited_once()
 
 
+def _data_only_member():
+    """A member of team-1 whose role there is task.data alone: they call the team's publications, they do not watch."""
+    account = _account_info()
+    account.organization['teams'][0]['permissions'] = ['task.data']
+    return account
+
+
 @pytest.mark.asyncio
-async def test_the_catch_up_leaves_out_an_org_run_its_caller_may_not_monitor():
-    """The TASK list and the SUMMARY snapshot hold an org run's caller to the live rule."""
+async def test_a_team_member_without_the_teams_view_hears_no_other_callers_run():
+    """A task.data member subscribed to a team publication receives nothing of a teammate's control of it."""
+    # Failing first: an SSE needed task.data alone, so every caller's node messages reached the member
+    server = MagicMock()
+    server.control_by_key = MagicMock(return_value=_control(user_id='user-2', run_kind='deploy'))
+    conn = _make_conn(account_info=_data_only_member(), server=server, monitors={'*': EVENT_TYPE.SSE})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SSE, KEY, {'event': 'sse', 'body': {}})
+    conn.send_event.assert_not_called()
+
+    # A holder of task.monitor on the team watches it, as before
+    watcher = _make_conn(account_info=_account_info(user_id='user-3'), server=server, monitors={'*': EVENT_TYPE.SSE})
+    await MonitorCommands.send_task_event(watcher, EVENT_TYPE.SSE, KEY, {'event': 'sse', 'body': {}})
+    watcher.send_event.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_team_member_without_the_teams_view_watches_their_own_run():
+    """The same member receives the flow of their own control of the publication."""
+    # Failing first: the member's role on the team has no task.monitor, so their own run's flow never reached them
+    server = MagicMock()
+    server.control_by_key = MagicMock(return_value=_control(user_id='user-1', run_kind='deploy'))
+    conn = _make_conn(account_info=_data_only_member(), server=server, monitors={'*': EVENT_TYPE.FLOW | EVENT_TYPE.SSE})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.FLOW, KEY, {'event': 'flow', 'body': {}})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SSE, KEY, {'event': 'sse', 'body': {}})
+    assert [call.args[0] for call in conn.send_event.await_args_list] == ['flow', 'sse']
+
+
+@pytest.mark.asyncio
+async def test_the_catch_up_leaves_out_an_org_run_a_member_may_not_monitor():
+    """The TASK list and the SUMMARY snapshot hold a member to the live rule: another member's org run is left out."""
     status_dict = {'state': TASK_STATE.RUNNING.value, 'name': 'Org run'}
     status = SimpleNamespace(**status_dict, model_dump=lambda: dict(status_dict))
-    control = _org_control()
+    control = _org_control(caller_id='user-2')
     control.task = MagicMock()
     control.task.get_status = MagicMock(return_value=status)
     control.task.shared = False

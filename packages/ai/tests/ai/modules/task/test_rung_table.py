@@ -212,12 +212,13 @@ async def test_the_org_rung_is_the_orgs_paid_by_it_with_no_ledger_team(catalog, 
     assert control.rung == 'org' and control.index_key == f'org.org-1.user-a.{ADDRESS}'
     assert _row(control) == ('org', 'org-1', 'org-1', 'user-a', '', 'development')
     assert control.owner == '=org/org-1' and env_asked == [('user-a', 'org-1', 'development')]
-    # The watchers are the org's admins; the caller uses their own control and nothing more
+    # The watchers are the org's admins and the caller, who uses and watches their own control and no more
     assert 'task.monitor' in resolve_run_permissions(_member('user-z', org_admin=True), control)
-    assert resolve_run_permissions(member, control) == ['task.data']
+    assert resolve_run_permissions(member, control) == ['task.data', 'task.monitor']
     assert not resolve_run_permissions(_member('user-b'), control)
+    assert await _resolve(ts, ADDRESS, member, 'task.monitor') is control
     with pytest.raises(PermissionError):
-        await _resolve(ts, ADDRESS, member, 'task.monitor')
+        await _resolve(ts, ADDRESS, member, 'task.control')
 
 
 @pytest.mark.asyncio
