@@ -187,6 +187,93 @@ def operator_roots(environ: Optional[Mapping[str, str]] = None) -> OperatorRoots
     return OperatorRoots((str(environ.get(CA_FILE_VARIABLE, '')).strip(),), (), pem=_unique(setting.ca_pem))
 
 
+#: The CA variables whose certificates the database doors added to their trust before ``RR_OUTBOUND_CA_FILE`` became
+#: their only one. None is read by the doors now.
+RETIRED_CA_VARIABLES: Tuple[str, ...] = (
+    'RR_EGRESS_CA_BUNDLE',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+    'REQUESTS_CA_BUNDLE',
+    'CURL_CA_BUNDLE',
+    'AWS_CA_BUNDLE',
+    'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
+)
+
+
+def _same_path(first: str, second: str) -> bool:
+    """Whether two paths name the same place once links are followed (case-blind where the platform is)."""
+    return os.path.normcase(os.path.realpath(first)) == os.path.normcase(os.path.realpath(second))
+
+
+def _names_the_openssl_default(name: str, value: str) -> bool:
+    """
+    Whether ``SSL_CERT_FILE`` or ``SSL_CERT_DIR`` names OpenSSL's own default file or directory.
+
+    A container commonly sets them so, and the setting carries no private CA,
+    so it is not warned of. Every directory ``SSL_CERT_DIR`` lists must be the
+    default for it to count.
+    """
+    defaults = ssl.get_default_verify_paths()
+    if name == 'SSL_CERT_FILE':
+        return bool(defaults.openssl_cafile) and _same_path(value, defaults.openssl_cafile)
+    if name == 'SSL_CERT_DIR':
+        entries = [entry.strip() for entry in value.split(os.pathsep) if entry.strip()]
+        return (
+            bool(entries)
+            and bool(defaults.openssl_capath)
+            and all(_same_path(entry, defaults.openssl_capath) for entry in entries)
+        )
+    return False
+
+
+def warn_retired_ca_variables(environ: Optional[Mapping[str, str]] = None) -> Tuple[str, ...]:
+    """
+    Warn once at the start, in one line, naming every CA variable the environment sets that the doors no longer add.
+
+    A private CA that reached a database through one of these used to be
+    trusted; now the server starts normally and the connection fails on its
+    certificate. This names each such variable at the start, whether or not
+    ``RR_OUTBOUND_CA_FILE`` is set too (an operator may expect the old
+    variable to add to it). ``SSL_CERT_FILE`` and ``SSL_CERT_DIR`` naming
+    OpenSSL's own default are left out. The line says what changed and that
+    the variables still serve the clients that read them: an install whose
+    other clients need one (a server's own HTTPS calls, say) keeps it set. It
+    names the variables only, never a value or what one points at, and the
+    start goes on.
+
+    Args:
+        environ: The environment to read; the process's when None.
+
+    Returns:
+        The variables warned of, in :data:`RETIRED_CA_VARIABLES`' order.
+    """
+    # Deferred, as in operator_roots: the outbound module is the server's
+    from ai.common.utils.outbound import CA_FILE_VARIABLE
+
+    environ = os.environ if environ is None else environ
+    named = []
+    for name in RETIRED_CA_VARIABLES:
+        value = str(environ.get(name, '')).strip()
+        if value and not _names_the_openssl_default(name, value):
+            named.append(name)
+    if named:
+        one = len(named) == 1
+        listed = named[0] if one else f'{", ".join(named[:-1])} and {named[-1]}'
+        _log.warning(
+            '%s %s set; the database doors no longer add %s certificates to their trust.'
+            ' A database whose certificate is checked against a private CA needs that CA in the file %s names.'
+            ' %s still %s the clients that read %s.',
+            listed,
+            'is' if one else 'are',
+            'its' if one else 'their',
+            CA_FILE_VARIABLE,
+            listed,
+            'serves' if one else 'serve',
+            'it' if one else 'them',
+        )
+    return tuple(named)
+
+
 def system_roots(context: ssl.SSLContext) -> None:
     """
     Load the system's trusted roots where the system installs them, whatever the environment says.

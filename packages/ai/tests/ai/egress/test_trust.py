@@ -34,6 +34,8 @@ GRPC_DEFAULT_SSL_ROOTS_FILE_PATH) add nothing.
 import asyncio
 import datetime
 import hashlib
+import logging
+import os
 import ssl
 from pathlib import Path
 
@@ -291,3 +293,83 @@ def test_the_environment_never_replaces_the_system_roots(pki, monkeypatch):
     assert _ders(verified_context(OperatorRoots())) == before
     # nor is it read as the operator's: the gate's own roots are unchanged by it
     assert _ders(verified_context(operator_roots({'SSL_CERT_FILE': str(ca)}))) == before
+
+
+# ==== A CA variable the doors no longer read is named at the start ===================
+
+
+def _start_warnings(monkeypatch, caplog, environ):
+    """The egress service's start with ``environ`` its only CA and proxy setting: the warnings of an unread variable."""
+    from ai.common.utils.outbound import PROXY_VARIABLE
+    from ai.egress.doors import pg_gate
+    from ai.egress.service import EgressService
+
+    monkeypatch.setattr(pg_gate, '_ROOTS', None)
+    for name in (*RETIRED, CA_FILE_VARIABLE, PROXY_VARIABLE):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    caplog.clear()
+    service = EgressService(workers=1)
+    try:
+        with caplog.at_level(logging.WARNING):
+            service.start()
+    finally:
+        service.stop()
+    return [record.getMessage() for record in caplog.records if 'no longer add' in record.getMessage()]
+
+
+@pytest.mark.parametrize('beside_the_ca_file', [False, True], ids=['alone', 'beside-RR_OUTBOUND_CA_FILE'])
+@pytest.mark.parametrize('name', RETIRED)
+def test_a_ca_variable_the_doors_no_longer_read_is_named_once_at_the_start(
+    pki, monkeypatch, caplog, name, beside_the_ca_file
+):
+    # Failing first: the doors stopped adding these variables' certificates without a word, so a private CA that
+    # reached a database through one gave a normal start and then a certificate failure at connect. Named whether or
+    # not RR_OUTBOUND_CA_FILE is set, since the operator may expect the old variable to add to it. SSL_CERT_FILE and
+    # SSL_CERT_DIR here name the private CA, not OpenSSL's default, so they are warned of too
+    ca, _ = pki
+    environ = {name: str(ca)}
+    if beside_the_ca_file:
+        environ[CA_FILE_VARIABLE] = str(ca)
+    warned = _start_warnings(monkeypatch, caplog, environ)
+    assert len(warned) == 1
+    assert warned[0].startswith(f'{name} is set; the database doors no longer add its certificates to their trust.')
+    assert f'needs that CA in the file {CA_FILE_VARIABLE} names' in warned[0]
+    # It says the variable still counts for the clients that read it, so an install whose other clients need it keeps it
+    assert warned[0].endswith(f'{name} still serves the clients that read it.')
+    # The variable is named, never what it points at
+    assert str(ca) not in warned[0]
+
+
+def test_every_such_variable_set_is_named_in_one_line(pki, monkeypatch, caplog):
+    # One line per start, however many are set, in RETIRED's order
+    ca, _ = pki
+    environ = {'AWS_CA_BUNDLE': str(ca), 'SSL_CERT_FILE': str(ca), 'REQUESTS_CA_BUNDLE': str(ca)}
+    warned = _start_warnings(monkeypatch, caplog, environ)
+    assert len(warned) == 1
+    listed = 'SSL_CERT_FILE, REQUESTS_CA_BUNDLE and AWS_CA_BUNDLE'
+    assert warned[0].startswith(
+        f'{listed} are set; the database doors no longer add their certificates to their trust.'
+    )
+    assert warned[0].endswith(f'{listed} still serve the clients that read them.')
+    assert str(ca) not in warned[0]
+
+
+@pytest.mark.parametrize(
+    'name, default', [('SSL_CERT_FILE', 'openssl_cafile'), ('SSL_CERT_DIR', 'openssl_capath')], ids=['file', 'dir']
+)
+def test_ssl_cert_file_or_dir_naming_the_openssl_default_is_warned_of_by_nothing(monkeypatch, caplog, name, default):
+    # A container's common setting: OpenSSL's own default carries no private CA
+    path = getattr(ssl.get_default_verify_paths(), default)
+    assert _start_warnings(monkeypatch, caplog, {name: path}) == []
+
+
+def test_ssl_cert_file_linked_to_the_openssl_default_is_warned_of_by_nothing(monkeypatch, caplog, tmp_path):
+    # The default is compared once links are followed, so a link to it counts as it
+    link = tmp_path / 'cert.pem'
+    try:
+        os.symlink(ssl.get_default_verify_paths().openssl_cafile, link)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f'this platform cannot make the link: {error}')
+    assert _start_warnings(monkeypatch, caplog, {'SSL_CERT_FILE': str(link)}) == []
