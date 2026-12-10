@@ -69,7 +69,39 @@ Opening a connection first asks the node for its `dialect`:
   node without the `dialect` tool whose `get_schema` then fails (its
   database is down) shows the `get_schema` error the same way.
 
+## Saved queries and label styles
+
+**Saved** next to Run opens a drawer that saves the query box's Cypher under
+a name, and opens, renames and deletes saved queries; opening one over text
+in the query box that has not been run asks first. **Styles** opens a
+drawer that lists the node's labels from `get_schema` and keeps a colour,
+size and caption (one of the label's properties) for each; **Reset styles**
+clears them all for the connection. The table view does not draw styles: they
+are kept for the graph canvas.
+
+Both are kept per connection in your workspace prefs on the server, under
+`graph.savedQueries` and `graph.styles`, so they are there after a reload,
+in the shell and in the VS Code panel alike. Cypher is stored as typed, never
+its results. Each connection is keyed by `${address}:${nodeId}`, so a pipe
+published again under a new address leaves them with the old connection.
+
+A change past a bound is refused with a sentence and nothing is written:
+
+- Saved queries: 50 per connection, 16,384 characters of Cypher and 120 of
+  name each, 256 KB per connection.
+- Label styles: 100 labels per connection, 256 characters of caption,
+  64 KB per connection.
+
+When a connection is already over its size (written by another build), a
+change that does not grow it, such as a rename to a shorter name or a cleared
+style, is still written. The drawers show stored values within the same
+bounds, and leave out a saved query whose Cypher is over the cap. Only what
+a connection's drawer can show counts toward its limits, so a delete or a
+cleared style there always frees space; stored data no drawer shows, such as
+a connection left behind by a new address, never blocks a save. When more is
+stored than a drawer shows, the refusal says how many to delete or clear.
+
 ## Not here yet
 
-A graph canvas, Cypher completion, query history, saved
-queries and styles, tabs, export and a write console are later work.
+A graph canvas, Cypher completion, query history, tabs, export and a
+write console are later work.
