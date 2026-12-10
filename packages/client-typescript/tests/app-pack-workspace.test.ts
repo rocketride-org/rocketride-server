@@ -810,7 +810,12 @@ describe('a declared icon or readme is a file inside the app folder', () => {
 		const check = assetCheck(key, '../outside.png');
 
 		expect(check.ok).toBe(false);
-		expect(check.note).toBe(`${key} "../outside.png" is not inside the app folder, so the pack would not carry it`);
+		// Refused one step earlier than it used to be, and so with a sharper reason: the `..` is
+		// refused as the SERVER refuses it, before the path is resolved, rather than by the
+		// containment check afterwards. The refusal itself is what this case is for, and is unchanged
+		expect(check.note).toBe(
+			`${key} "../outside.png" has a ".." segment, which the server refuses, so the asset would be dropped`
+		);
 	});
 
 	it.each(['icon', 'readme'] as const)('refuses an absolute %s path', (key) => {
@@ -822,7 +827,9 @@ describe('a declared icon or readme is a file inside the app folder', () => {
 		const check = assetCheck(key, elsewhere);
 
 		expect(check.ok).toBe(false);
-		expect(check.note).toContain('is not inside the app folder');
+		// Also refused before resolution now: the server refuses an absolute declaration wherever
+		// it points, so pointing outside the folder is no longer the part that matters
+		expect(check.note).toContain('is an absolute path');
 	});
 
 	it.each(['icon', 'readme'] as const)('refuses a folder as the %s', (key) => {
@@ -853,5 +860,59 @@ describe('a declared icon or readme is a file inside the app folder', () => {
 
 		expect(check.ok).toBe(false);
 		expect(check.note).toBe('icon "icon.png" does not exist in the app folder');
+	});
+});
+
+
+describe('a declaration the server will not carry', () => {
+	// The pack carries the declaration as the manifest wrote it, and the server validates it again
+	// (`_safe_asset_rel`), skipping an asset it refuses without a word. Resolving before asking hid
+	// two shapes: a traversal that collapses onto a real file, and an absolute path pointing inside
+	// the app folder, which resolves to itself.
+
+	it.each(['icon', 'readme'] as const)('refuses a %s whose traversal collapses onto a real file', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'missing/../icon.png' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toBe(
+			`${key} "missing/../icon.png" has a ".." segment, which the server refuses, so the asset would be dropped`
+		);
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses an absolute %s path pointing inside the app folder', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock' });
+		const asset = path.join(folder, 'icon.png');
+		fs.writeFileSync(asset, 'x');
+		// Written after the folder exists, so the declaration is the app's own real file
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: asset });
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('is an absolute path');
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses a %s whose name the server cannot spell', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'icon#1.png' });
+		fs.writeFileSync(path.join(folder, 'icon#1.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('uses a character the server refuses');
+	});
+
+	it.each(['icon.png', './icon.png', 'assets/icon.png'])('still passes the ordinary path %s', (declared) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', icon: declared });
+		const target = path.join(folder, ...declared.replace(/^\.\//, '').split('/'));
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(target, 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'icon')!;
+
+		expect(check.ok).toBe(true);
 	});
 });

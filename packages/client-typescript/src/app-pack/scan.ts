@@ -268,12 +268,44 @@ export async function findApp(workspaceRoot: string, ref?: string, cwd: string =
  * @param declared - The path as the manifest wrote it, with or without a leading `./`.
  * @returns The absolute path, or the reason as a fragment that follows the asset name.
  */
+/**
+ * The characters the SERVER allows in a manifest asset path, mirrored from `_safe_asset_rel`
+ * (ai/account/app_build.py). A path using anything else is refused there and the asset is
+ * skipped, so it is refused here instead, where the developer can still fix it.
+ */
+const SERVER_ASSET_CHARS = /^[A-Za-z0-9_\-./ ]+$/;
+
 export function appAssetFile(appFolder: string, declared: string): { path?: string; why?: string } {
+	// What the SERVER will carry, asked BEFORE anything is resolved. The pack carries the
+	// declaration as the manifest wrote it, and the server validates it again on the other side
+	// (`_safe_asset_rel`); an asset it refuses is SKIPPED there without a word, so the app
+	// publishes without the icon its manifest promises -- the one failure a verify is for.
+	// Resolving first hid two of these: `path.resolve` collapses `missing/../icon.png` into a file
+	// that does exist, and an absolute path pointing INSIDE the folder resolves to itself.
+	const spelled = declared.replace(/\\/g, '/').trim();
+	const segments = spelled.split('/').filter((part) => part !== '' && part !== '.');
+	if (spelled.startsWith('/') || spelled.includes(':')) {
+		return { why: 'is an absolute path, and the server carries only a path inside the app folder' };
+	}
+	if (segments.includes('..')) {
+		return { why: 'has a ".." segment, which the server refuses, so the asset would be dropped' };
+	}
+	if (spelled !== '' && !SERVER_ASSET_CHARS.test(spelled)) {
+		return {
+			why:
+				'uses a character the server refuses in an asset path, which carries letters, digits, ' +
+				'"_", "-", ".", "/" and spaces',
+		};
+	}
+
 	const root = path.resolve(appFolder);
 	const resolved = path.resolve(root, declared.replace(/^\.\//, ''));
 	const rel = path.relative(root, resolved);
 	if (rel === '') return { why: 'is the app folder itself, not a file' };
 	// `..foo` is a name, not a step up: only `..` and `..<sep>` leave the folder
+	// Unreachable while the rules above hold: a declaration with no `..` segment and no absolute
+	// root cannot resolve outside the folder, and the resolve is lexical. Kept as the one check
+	// that does not depend on those rules being right.
 	if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
 		return { why: 'is not inside the app folder, so the pack would not carry it' };
 	}
