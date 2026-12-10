@@ -569,6 +569,23 @@ def test_a_proxy_refusing_the_connect_says_so_without_the_login(tmp_path, status
     assert _PROXY_LOGIN not in said and _PROXY_LOGIN_B64 not in said
 
 
+@pytest.mark.parametrize('status', [200, 403])
+def test_the_test_proxy_stops_both_accept_loops_when_it_closes(tmp_path, status):
+    # The fixture's teardown leaves no thread behind, after a served request and after a refused one. Red first on
+    # Linux only: there closing a listener does not wake a blocked accept, so both loops outlived close(); on Windows
+    # closing it wakes them
+    proxy, target_port, proxy_pem, target_pem, stop = tls_test_server.serve_tunnel(tmp_path, status=status)
+    try:
+        _through(types.SimpleNamespace(proxy=proxy), ca_pem=proxy_pem + target_pem)
+        try:
+            urllib_opener().open(f'https://127.0.0.1:{target_port}/', timeout=10).close()
+        except urllib.error.URLError:
+            assert status != 200
+    finally:
+        stop()
+    assert [thread.is_alive() for thread in proxy._threads] == [False, False]
+
+
 def test_an_http_proxy_and_no_proxy_keep_the_plain_https_handler():
     set_current(Outbound(proxy='http://proxy.corp.example:3128'))
     handlers = urllib_opener().handlers

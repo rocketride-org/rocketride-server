@@ -258,6 +258,11 @@ class TunnelProxy:
         self._context = context
         self._proxy = socket.create_server(('127.0.0.1', 0))
         self._relay = socket.create_server(('127.0.0.1', 0))
+        # Bounded, so each accept loop sees ``_stop`` without a wake-up connection (closing a socket does not wake
+        # ``accept`` on Linux), as SlowHandshakeServer's does
+        for listener in (self._proxy, self._relay):
+            listener.settimeout(0.1)
+        self._stop = threading.Event()
         self.port = self._relay.getsockname()[1]
         self._threads = [
             threading.Thread(target=self._accept, args=(self._proxy, self._serve), daemon=True),
@@ -266,13 +271,16 @@ class TunnelProxy:
         for thread in self._threads:
             thread.start()
 
-    @staticmethod
-    def _accept(listener: socket.socket, serve) -> None:
-        while True:
+    def _accept(self, listener: socket.socket, serve) -> None:
+        while not self._stop.is_set():
             try:
                 conn, _ = listener.accept()
+            except socket.timeout:
+                continue
             except OSError:
                 return
+            # A connection taken from a listener with a timeout keeps none of its own: it blocks as a plain socket
+            conn.setblocking(True)
             threading.Thread(target=serve, args=(conn,), daemon=True).start()
 
     def _forward(self, client: socket.socket) -> None:
@@ -324,7 +332,10 @@ class TunnelProxy:
             conn.close()
 
     def close(self) -> None:
-        """Stop both listeners."""
+        """Stop both accept loops, join them (bounded), and close both listeners."""
+        self._stop.set()
+        for thread in self._threads:
+            thread.join(5)
         for listener in (self._relay, self._proxy):
             listener.close()
 
