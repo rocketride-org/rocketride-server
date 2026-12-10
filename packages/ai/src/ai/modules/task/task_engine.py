@@ -90,6 +90,7 @@ from ai.constants import (
     CONST_MAX_READY_TIME,
     CONST_READY_POLL_INTERVAL,
     CONST_STATUS_UPDATE_CANCEL_TIMEOUT,
+    CONST_FAILURE_RECORD_TIMEOUT,
     CONST_STATUS_HISTORY_LIMIT,
     CONST_ANALYTICS_SLOWEST_DOCS,
     CONST_TASK_DATA_PATH,
@@ -4267,8 +4268,16 @@ class TaskEngine(DAPBase):
                 'apaevt_engine_end',
                 {'outcome': outcome, 'exitMessage': self._status.exitMessage or '', 'reason': stop_reason},
             )
-            # The publishing team reads why its shared engine failed in its deployment's history
-            await self._record_failure(stop_reason, start_failed)
+            # The publishing team reads why its shared engine failed in its deployment's history. The write is
+            # bounded: a failed start waits for this teardown while it holds its key's start lock, so a history
+            # store that does not answer must not hold the start path; past the bound the record is given up
+            try:
+                await asyncio.wait_for(self._record_failure(stop_reason, start_failed), CONST_FAILURE_RECORD_TIMEOUT)
+            except asyncio.TimeoutError:
+                warning(
+                    f'The failure of project {self.project_id} was not recorded in its deployment history: the '
+                    f'history did not answer within {CONST_FAILURE_RECORD_TIMEOUT:g} s'
+                )
         if self._run_logs:
             # Every holding control's continuum completes with the engine's
             # outcome, once: controls of one continuum share one writer
