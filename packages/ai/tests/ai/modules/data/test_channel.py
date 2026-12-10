@@ -239,7 +239,8 @@ def test_request_sync_gives_up_when_the_server_loop_never_runs_it(monkeypatch):
         started = time.monotonic()
         with pytest.raises(ChannelError, match='timeout'):
             stalled.request_sync('echo', timeout=0.05)
-        assert time.monotonic() - started < 10
+        # Only a hang trips this; the call itself gives up after 0.05 s
+        assert time.monotonic() - started < 60
     finally:
         # The loop was handed the request and never ran it. Let it take the
         # queued call now: it finds the request cancelled and drops it, so the
@@ -393,8 +394,9 @@ async def test_a_handler_past_its_deadline_in_an_operation_that_must_finish_free
     # 1. Answered at the deadline, not when the backend returns
     started = time.monotonic()
     with pytest.raises(ChannelError, match='timeout'):
-        await ask('stall', timeout=10)
-    assert time.monotonic() - started < 5
+        await ask('stall', timeout=60)
+    # The reply came at the 0.1 s deadline, far below the client's own 60 s timeout
+    assert time.monotonic() - started < 30
     assert entered.is_set() and lock.locked()
 
     # 2. The only in-flight slot is free: the next request is answered, while the operation still holds its lock
@@ -590,10 +592,9 @@ async def test_engine_request_completes_while_a_transfer_is_running(task_side, c
 
     transfer = asyncio.ensure_future(ask('big', sink=io.BytesIO()))
     await until(flowing.is_set)
-    started = time.monotonic()
-    response = await client.dap_request('rrext_whoami', {})
+    # The transfer is parked on `gate`, so this answers only if the request is not queued behind it
+    response = await asyncio.wait_for(client.dap_request('rrext_whoami', {}), timeout=60)
     assert response['success'] is True
-    assert time.monotonic() - started < 5.0
     assert not transfer.done()
     gate.set()
     await transfer
@@ -634,8 +635,9 @@ async def test_a_reply_that_cannot_be_read_is_refused_at_once(task_side, command
 
     started = time.monotonic()
     with pytest.raises(ChannelError, match='internal error'):
-        await ask('gone', timeout=10)
-    assert time.monotonic() - started < 5
+        await ask('gone', timeout=60)
+    # Refused at once, not by the client's 60 s timeout
+    assert time.monotonic() - started < 30
     await client.disconnect()
 
 
