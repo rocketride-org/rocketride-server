@@ -259,10 +259,11 @@ interface IStoredBase {
  * Takes the switches another realm flipped since `base` into this realm's.
  *
  * A switch is taken unless this realm flipped it too (it is in `unsaved`); a
- * switch absent from the stored map is kept, never reset to on. A switch-off
- * taken this way also drops the runs this realm recorded on that connection
- * since `base`: it took them while it still read the switch as on, and
- * writing their text now would be the loss the file header forbids.
+ * switch absent from the stored map is kept, never reset to on. A stored
+ * switch-off also drops the runs this realm recorded on that connection since
+ * `base`, unless this realm has since switched it back on: it took them while
+ * it still read the switch as on, and writing their text now would be the
+ * loss the file header forbids. That holds when this realm switched off too.
  *
  * @param mine - This realm's bag and switches.
  * @param stored - The switches as stored now.
@@ -279,9 +280,10 @@ function takeStoredFlags<E extends HistoryEntryBase>(
 	const recording = { ...mine.recording };
 	let bag = mine.bag;
 	for (const [key, on] of Object.entries(stored)) {
-		if (on === base.flags[key] || key in unsaved) continue;
-		recording[key] = on;
-		if (!on && bag[key]) {
+		if (on === base.flags[key]) continue;
+		if (!(key in unsaved)) recording[key] = on;
+		// This realm switching off too does not keep the runs; switching back on does.
+		if (!on && unsaved[key] !== true && bag[key]) {
 			const seen = base.ids[key] ?? new Set<string>();
 			bag = { ...bag, [key]: bag[key].filter((entry) => seen.has(entry.id)) };
 		}

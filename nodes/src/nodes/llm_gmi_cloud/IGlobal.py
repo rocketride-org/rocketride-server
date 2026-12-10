@@ -22,32 +22,30 @@
 # =============================================================================
 
 
+import re
 import os
 from typing import Optional
 from rocketlib import IGlobalBase
 from ai.common.chat import ChatBase
+
+#: The endpoint host a GMI Cloud connection may name: one to three DNS labels, before .gmi-serving.com
+_DEPLOYMENT = re.compile(
+    r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){0,2}', re.IGNORECASE
+)
 
 
 class IGlobal(IGlobalBase):
     """
     The control's GMI Cloud chat.
 
-    The node holds no key and no endpoint: its service declares a ``gmi``
-    credential, so the server resolves the connection its caller's levels
-    chose (which names the endpoint host under gmi-serving.com), and the chat
-    reaches GMI Cloud through the egress proxy, which writes the connection's
-    key into each request.
+    The node fetches its ``gmi`` connection (the key and the endpoint host
+    under gmi-serving.com) when the pipeline starts and builds the chat from it.
     """
 
     _chat: Optional[ChatBase] = None
 
     def beginGlobal(self):
-        """
-        Build the control's chat on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Fetch the node's GMI Cloud connection and build the chat from its key and endpoint host."""
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -57,10 +55,17 @@ class IGlobal(IGlobalBase):
 
         bag = self.IEndpoint.endpoint.bag
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The node's GMI Cloud connection; an empty or blank endpoint host is the serverless API
+        creds = self.server.credentials('gmi')
+        deployment = (creds.fields.get('deployment') or '').strip() or 'api'
+        # The key goes only to <deployment>.gmi-serving.com: one to three DNS labels, nothing that moves the host
+        if not _DEPLOYMENT.fullmatch(deployment):
+            raise ValueError(
+                f"The GMI Cloud connection's endpoint host {deployment!r} is not one to three labels of a "
+                '<host>.gmi-serving.com address; a URL of any other shape is refused'
+            )
 
-        self._chat = Chat(self.config.node.provider, self.config, bag, credential)
+        self._chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'], deployment)
 
     def endGlobal(self):
         """Close the chat's clients and let it go."""

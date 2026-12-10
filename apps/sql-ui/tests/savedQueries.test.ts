@@ -56,7 +56,7 @@ describe('saved queries', () => {
 		assert.equal(editSavedQueries(prefs, KEY, { action: 'add', query }), null);
 		assert.deepEqual(reloaded(file), [query]);
 
-		assert.equal(editSavedQueries(prefs, KEY, { action: 'rename', id: query.id, name: '  Still\nopen ' }), null);
+		assert.equal(editSavedQueries(prefs, KEY, { action: 'rename', id: query.id, name: `  Still\nopen${String.fromCodePoint(0x202e)} ` }), null);
 		assert.equal(reloaded(file)[0].name, 'Still open');
 
 		assert.equal(editSavedQueries(prefs, KEY, { action: 'remove', id: query.id }), null);
@@ -96,6 +96,7 @@ describe('saved queries', () => {
 		assert.match(editSavedQueries(prefs, KEY, { action: 'add', query: newSavedQuery('One more', 'SELECT 1') }) ?? '', /already keeps 50/);
 		assert.equal(savedQueriesFor(prefs.getPref(SAVED_QUERIES_PREF), KEY).length, MAX_SAVED_QUERIES);
 		assert.match(editSavedQueries(prefs, KEY, { action: 'add', query: newSavedQuery('   ', 'SELECT 1') }) ?? '', /give the query a name/);
+		assert.match(editSavedQueries(prefs, KEY, { action: 'add', query: newSavedQuery('n'.repeat(121), 'SELECT 1') }) ?? '', /at most 120 characters/);
 
 		// The whole key is capped too, across connections.
 		const near = 'x'.repeat(MAX_SAVED_SQL_CHARS);

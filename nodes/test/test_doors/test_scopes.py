@@ -281,11 +281,12 @@ def test_a_named_team_is_reached_by_its_members_only(probe):
 
 
 @pytest.mark.parametrize(
-    'word', ['@spec', '@public', '@user', '=team/dev', '=user/dave', 'team', '@team/x', '@', '@me/../x']
+    'word', ['@spec', '@public', '@user', '=team/ops', '=user/dave', 'team', '@team/x', '@', '@me/../x']
 )
 def test_a_scope_that_is_no_scope_word_reaches_nothing(probe, word):
-    """A word that is no scope word is refused on both doors, storing and writing nothing."""
-    # One write through each door with the word; both refused, nothing stored or written
+    """A word that is no scope word, or a team Carol is no member of, is refused on both doors, storing nothing."""
+    # One write through each door with the word; both refused, nothing stored or written (=team/ops is a scope
+    # word the server refuses: Carol is in dev only)
     server, play = probe
     reports = play(
         [
@@ -356,7 +357,7 @@ def test_a_run_with_no_caller_reaches_the_rung_it_was_started_from(probe, kind):
     """A callerless run reaches its rung's scopes, is refused the ones the rung has not, and names no team."""
     # One callerless run of the rung: a file through each scope word, then a team name
     server, play = probe
-    rung = Owner(orgId='org-a', userId='alice', teamId='dev', owner_kind=kind)
+    rung = Owner(orgId='org-a', userId='alice', teamId='dev', owner_kind=kind, source_kind='scan')
     words = CALLERLESS[kind]
     ops = [
         {'op': 'files.write', 'path': f'probe/{index}.txt', 'text': word, 'scope': word}
@@ -458,7 +459,7 @@ ESCAPES = (
     '//double.txt',
     './dot.txt',
     '=user/carol/escape.txt',
-    '=team/dev/escape.txt',
+    '=team/ops/escape.txt',
     '=org/org-a/escape.txt',
     '=control/x/escape.txt',
     '@public/escape.txt',

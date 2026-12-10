@@ -139,7 +139,7 @@ async def start_server_task_as_team(
     if not attribution.owner_id:
         raise ValueError(f'A {attribution.owner_kind}-owned run requires its owner id')
 
-    conn = _InProcessConn(server)
+    conn = _InProcessConn(server, deploy_dispatch=True)
 
     # Server-constructed identity: the ledger user (none for a run with no
     # caller but an unattended @me) and full task permissions on the ledger
@@ -214,8 +214,18 @@ async def start_server_task_as_team(
 class _InProcessConn(TaskConn):
     """TaskConn wired to an _InProcessTransport instead of a real socket."""
 
-    def __init__(self, server: 'TaskServer'):
+    def __init__(self, server: 'TaskServer', *, deploy_dispatch: bool = False):
+        """
+        Build an in-process connection to ``server``.
+
+        Args:
+            server: The server the requests go to.
+            deploy_dispatch: True for the trusted deploy dispatch's connection
+                (``start_server_task_as_team``), which holds no credential; a
+                connection that authenticates a token is not the dispatch.
+        """
         super().__init__(server._next_connection_id(), server, _InProcessTransport())
+        self.deploy_dispatch = deploy_dispatch
         # The exception behind the last error response, so the in-process
         # caller gets it itself: a TaskError keeps its code and fields
         # (engine_start_failed, not_found ...) instead of a flattened message

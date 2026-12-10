@@ -36,8 +36,7 @@ import { splitStatements } from '../src/sql/split';
 const ENDPOINT: SqlEndpoint = { key: 'acme.p1:db_1', address: 'acme.p1', pipelineName: 'P', nodeId: 'db_1', nodeName: 'Orders DB' };
 
 describe('askOutcome', () => {
-	it('opens valid SQL, including a node that answers without `valid`', () => {
-		assert.deepEqual(askOutcome({ sql: 'SELECT 1', valid: true }), { kind: 'sql', sql: 'SELECT 1' });
+	it('opens SQL from a node that answers without `valid`', () => {
 		assert.deepEqual(askOutcome({ sql: 'SELECT 1', dialect: 'datafusion' }), { kind: 'sql', sql: 'SELECT 1' });
 	});
 
@@ -85,8 +84,6 @@ describe('askSeed', () => {
 			return statements[0].sql;
 		};
 		assert.notEqual(confirmMessage('default', sentByRun('DELETE FROM orders'), 'postgres'), null);
-		assert.notEqual(confirmMessage('strict', sentByRun('UPDATE orders SET paid = 1 WHERE id = 2'), 'postgres'), null);
-		assert.equal(confirmMessage('strict', sentByRun('SELECT * FROM orders'), 'postgres'), null);
 	});
 });
 

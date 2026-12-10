@@ -922,6 +922,120 @@ TEST_CASE(
     }
 }
 
+TEST_CASE(
+    "sharepoint: a next link naming the FIRST page ends the listing without "
+    "handing that page out twice") {
+    // The case below covers a link naming a page that was FOLLOWED (page two
+    // naming page two): such a link is in the followed set, so it was always
+    // caught. This one is the first page, which nothing followed and which
+    // therefore was never in the set.
+    // The followed-links set was built EMPTY, so the FIRST page's own URL was
+    // not in it: a next link naming that same URL passed the duplicate check,
+    // was fetched, and page one's files were handed out a second time before
+    // the link's second appearance ended the listing. The first page's URL is
+    // now seeded, so the cycle is refused at the first link naming it
+    using namespace msservices_test;
+    std::atomic<int> deltaAsks{0};
+
+    // The proxy's own threads read this while the case writes it, so it goes
+    // through the Shared<Text> helper the other cases in this file use. The
+    // URL is only knowable after the proxy is up, and a plain Text written
+    // here and read there is a data race whatever the socket ordering
+    // suggests
+    auto base = std::make_shared<Shared<Text>>();
+
+    // The delta answers one page of A and B whose next link is the very URL
+    // it was just asked for, query included - a link naming the page just
+    // read, which is what Graph does when a skiptoken does not advance
+    test::StandInProxy graph{[&deltaAsks, base](
+                                 const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (request.method == "GET" && request.path == "/v1.0/sites/")
+            return reply(200, R"({"value": [{"id": "site-2",
+                "displayName": "Archive"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives")
+            return reply(200, R"({"value": [{"id": "drive-1",
+                "name": "Documents"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
+            return reply(200, R"({"id": "root-1"})");
+        if (request.path ==
+            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
+            ++deltaAsks;
+            const auto self =
+                _ts(base->get(), request.path,
+                    request.query.empty() ? Text{} : _ts("?", request.query));
+            return reply(200, _ts(R"({"value": [)", driveFile("A"), ",",
+                                  driveFile("B"), R"(], "@odata.nextLink": ")",
+                                  self, R"("})"));
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    base->set(graph.url());
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    auto scanned = scanDrive(*endpoint, files);
+
+    // The listing stops rather than looping, and it is an error: a listing
+    // that cannot finish is not a success with part of a drive.
+    // REQUIRE and not REQUIRE_NO_ERROR, deliberately: an Error is TRUTHY
+    // when one is set, so this line asserts that the scan FAILED
+    REQUIRE(scanned);
+    // Each file ONCE. Two of each is the defect: page one handed out again
+    REQUIRE(files.size() == 2);
+    REQUIRE(files[0] == "A.txt");
+    REQUIRE(files[1] == "B.txt");
+    // And the page was fetched once: the cycle was refused before a second
+    // request, which is what the seed buys over catching it on the rebound
+    REQUIRE(deltaAsks.load() == 1);
+}
+
+TEST_CASE(
+    "msservices: a request is tried in ONE place, ten times, and a "
+    "Retry-After is waited as Graph sent it") {
+    // Each request overload retried MS_MAX_RETRIES times itself AND the call
+    // above it retried MS_MAX_RETRIES times, so a lasting failure cost ten
+    // tries of ten - about 25 minutes with no answer, about 90 throttled, as
+    // the node's README stated. The tries are counted once now, at the call
+    // that knows which status codes the caller accepts
+    using namespace msservices_test;
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy graph{pagedDriveHandler(drive)};
+    REQUIRE(graph);
+    drive->base = graph.url();
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    // Throttled for ever, with a Retry-After of 0 s: the wait Graph asked for
+    drive->answer({throttled()});
+    std::vector<Text> files;
+    const auto started = std::chrono::steady_clock::now();
+    auto scanned = scanDrive(*endpoint, files);
+    const auto took = std::chrono::duration_cast<std::chrono::seconds>(
+                          std::chrono::steady_clock::now() - started)
+                          .count();
+
+    // A failure, asserted by the Error's own truthiness: every attempt was
+    // spent and nothing was listed
+    REQUIRE(scanned);
+    REQUIRE(files.empty());
+
+    // ONE attempt plus MS_MAX_RETRIES retries, counted in one place. The
+    // defect was this page being asked for up to a hundred times; if
+    // MS_MAX_RETRIES changes, this number changes with it
+    REQUIRE(drive->timesAsked(1) == 11);
+
+    // And the throttle waited what Graph SENT (0 s), not the fixed 15 s: a
+    // flat wait would make those eleven tries cost about 150 s, so this bound
+    // holds with a wide margin on a loaded machine while still failing a
+    // build that ignores Retry-After
+    REQUIRE(took < 40);
+}
+
 namespace msservices_test {
 /// Renders an entry from the endpoint to the null target
 void renderToNull(ServiceEndpoint &endpoint, Entry &entry) {
@@ -1525,3 +1639,199 @@ TEST_CASE(
     REQUIRE(files == std::vector<Text>{"Z.txt"});
 }
 
+
+//-----------------------------------------------------------------------------
+// EACH OF THESE PINS A CLAIM THAT WAS UNPINNED, and that is why they exist.
+//
+// A window ran green on twenty-one cases while the drive-list fix below did
+// NOTHING: the 404 it was written for could not reach the branch that reads
+// it, and no case failed to say so. These four fail without their fixes.
+//
+// None of them sleeps for real: where a wait has to be observed, Graph's own
+// Retry-After asks for one second and the case measures that, so the
+// difference between honouring the header and ignoring it is a second rather
+// than the fixed fifteen.
+//-----------------------------------------------------------------------------
+TEST_CASE("sharepoint: a site whose drive list is absent is answered at once, not retried") {
+    // getAllDrives reads a 404 as "this site has no drive list". It never saw
+    // one: requestValues accepted 200 and 410 only, so the 404 was retried to
+    // exhaustion and arrived as a plain failure with the status gone. The
+    // ATTEMPT COUNT is what proves it, not the outcome: eleven asks and about
+    // 150 s before, one ask now
+    using namespace msservices_test;
+    std::atomic<int> drivesAsked{0};
+    test::StandInProxy graph{[&drivesAsked](
+                                 const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (request.method == "GET" && request.path == "/v1.0/sites/")
+            return reply(200, R"({"value": [{"id": "site-2",
+                "displayName": "Archive"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives") {
+            ++drivesAsked;
+            return reply(404, R"({"error": {"code": "itemNotFound"}})");
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    const auto started = std::chrono::steady_clock::now();
+    auto scanned = scanDrive(*endpoint, files);
+    const auto took = std::chrono::duration_cast<std::chrono::seconds>(
+                          std::chrono::steady_clock::now() - started)
+                          .count();
+
+    // IT SUCCEEDS, and hands out nothing. REQUIRE_NO_ERROR, not REQUIRE: an
+    // Error is TRUTHY when an error is set, so REQUIRE(scanned) asserted the
+    // opposite of this case's name and accepted the very failure the fix
+    // exists to remove
+    REQUIRE_NO_ERROR(scanned);
+    REQUIRE(files.empty());
+
+    // ASKED ONCE. The status is an answer, so there is nothing to retry
+    REQUIRE(drivesAsked.load() == 1);
+
+    // And it did not wait. Ten waits of 15 s is about 150 s, so this bound
+    // holds with a wide margin on a loaded machine and still fails a build
+    // that retries the 404
+    REQUIRE(took < 30);
+}
+
+TEST_CASE("sharepoint: the site list is still a failure on a 404") {
+    // The parameter that lets getAllDrives accept a 404 has a DEFAULT, and
+    // this is the assertion that the default did not change: getAllSites
+    // passes nothing, so its 404 is a failure as it always was, not an
+    // absence that would make a whole tenant read as empty
+    using namespace msservices_test;
+    test::StandInProxy graph{[](const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    REQUIRE(scanDrive(*endpoint, files));
+    REQUIRE(files.empty());
+}
+
+TEST_CASE("msservices: a throttled sign-in waits what Graph asked and then signs in") {
+    // The sign-in counts its own tries, so moving the throttle rule into
+    // requestWithCallBack left it waiting a flat 15 s and giving up inside
+    // the window a throttled tenant asked for: a tenant under throttling
+    // could not sign in at all. Retry-After decides the wait here too
+    using namespace msservices_test;
+    std::atomic<int> signIns{0};
+    test::StandInProxy graph{[&signIns](const test::StandInRequest &request) {
+        if (isSignIn(request)) {
+            if (++signIns == 1)
+                return test::StandInReply{
+                    429,
+                    {{"Content-Type", "application/json"},
+                     {"Retry-After", "1"}},
+                    R"({"error": {"code": "TooManyRequests"}})"};
+            return token();
+        }
+        if (request.method == "GET" && request.path == "/v1.0/sites/")
+            return reply(200, R"({"value": [{"id": "site-2",
+                "displayName": "Archive"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives")
+            return reply(200, R"({"value": [{"id": "drive-1",
+                "name": "Documents"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
+            return reply(200, R"({"id": "root-1"})");
+        if (request.path ==
+            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta")
+            return reply(200, _ts(R"({"value": [)", driveFile("A"), R"(]})"));
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+
+    // THE CLOCK STARTS BEFORE THE ENDPOINT IS OPENED, which is where the
+    // sign-in happens: getSourceEndpoint signs in as it opens, so both asks
+    // and the wait between them are over before any scan call is made. Timing
+    // the scan alone measures a window the retry has already left - it reads
+    // a few milliseconds whether the wait happened or not, which is what the
+    // first version of this case did
+    const auto started = std::chrono::steady_clock::now();
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    auto scanned = scanDrive(*endpoint, files);
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - started)
+                          .count();
+
+    // It signed in on the second ask and the scan went on
+    REQUIRE_NO_ERROR(scanned);
+    REQUIRE(files == std::vector<Text>{"A.txt"});
+    REQUIRE(signIns.load() == 2);
+
+    // IT WAITED WHAT GRAPH ASKED: at least the second it named, and nothing
+    // like the flat 15 s a build that ignores the header would spend. The
+    // bound covers the open and the scan together, because the wait is on the
+    // path between them: the scan cannot start until the sign-in it needs has
+    // finished waiting
+    REQUIRE(took >= 900);
+    REQUIRE(took < 10000);
+}
+
+TEST_CASE("sharepoint: a throttled download part waits before its next try") {
+    // The download loop counts its own tries too, and it counted a try and
+    // looped STRAIGHT BACK with no wait at all - survivable only while the
+    // overload retried and waited underneath it. With the overload making
+    // one attempt, ten throttled answers burned the whole budget in the time
+    // of ten round trips, so a throttled Graph refused every part of every
+    // file rather than slowing down
+    using namespace msservices_test;
+    auto base = std::make_shared<Shared<Text>>();
+    std::atomic<int> parts{0};
+    test::StandInProxy graph{[base, &parts](
+                                 const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (isItemLookup(request))
+            return reply(200, _ts(R"({"id": "item-1",
+                "@microsoft.graph.downloadUrl": ")",
+                                  base->get(), R"(/dl"})"));
+        if (request.path == "/dl") {
+            if (++parts == 1)
+                return test::StandInReply{
+                    429,
+                    {{"Content-Type", "application/json"},
+                     {"Retry-After", "1"}},
+                    R"({"error": {"code": "TooManyRequests"}})"};
+            return test::StandInReply{
+                200, {{"Content-Type", "application/octet-stream"}}, "12345"};
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    base->set(graph.url());
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    auto entry = sharepointFile("Archive/Documents/a.txt");
+    const auto started = std::chrono::steady_clock::now();
+    renderToNull(*endpoint, entry);
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - started)
+                          .count();
+
+    // The part was asked again and the object came through
+    REQUIRE(parts.load() == 2);
+    REQUIRE_FALSE(entry.objectFailed());
+
+    // AND IT WAITED what Graph asked before asking again. Without the wait
+    // the second ask follows the first immediately, so this bound is the
+    // whole difference between the two builds
+    REQUIRE(took >= 900);
+    REQUIRE(took < 10000);
+}

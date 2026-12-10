@@ -23,7 +23,8 @@ appModule.actions.push({
 		description: 'Testing rocket-ui',
 		run: async (ctx, task) => {
 			const testFiles = (await readdir(path.join(APP_ROOT, 'src'), { recursive: true }))
-				.filter((f) => f.endsWith('.test.ts'))
+				// Both extensions: pure-logic suites are .test.ts, component suites .test.tsx (as shared:test)
+				.filter((f) => f.endsWith('.test.ts') || f.endsWith('.test.tsx'))
 				.map((f) => path.join('src', f));
 			// stub-css: the shell barrel imports stylesheets, which node cannot load
 			const preload = ['--require', '../shared/scripts/stub-css.cjs'];
