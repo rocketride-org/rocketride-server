@@ -820,8 +820,11 @@ standalone catalog nodes.
    clean lint run means no node writes its own trust or environment. It does
    not mean every client takes the operator's proxy. One such omission it
    does check: an `aiohttp.ClientSession` whose requests do not spread
-   `**aiohttp_kwargs()` (or a name the file binds from it) is refused, unless
-   it was built with them. A session bound to a variable is judged by every
+   `**aiohttp_kwargs()` (or a name the file binds from it) is refused. The
+   helper's settings go on each request, spread directly or through a saved
+   mapping, never on the session: a session built with them is refused too,
+   since `ClientSession` takes no `ssl` keyword and would raise once the
+   operator names a CA. A session bound to a variable is judged by every
    request the file makes on it. A session built in one file and used in
    another is not followed, so keep a session and its requests together.
 
