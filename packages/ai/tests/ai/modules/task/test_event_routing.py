@@ -782,7 +782,10 @@ async def test_a_run_log_key_that_cannot_be_read_masks_the_event_and_loses_nothi
     for log in logs:
         log.seal_scope = ('org-1', 'stream')
 
+    asked = []
+
     def unreadable(org_id):
+        asked.append(org_id)
         raise RuntimeError('the keyring cannot be read')
 
     monkeypatch.setattr(run_log_seal.KEYS, 'for_sealing', unreadable)
@@ -800,6 +803,8 @@ async def test_a_run_log_key_that_cannot_be_read_masks_the_event_and_loses_nothi
         assert form not in delivered and form not in stored, form
     assert 'using key ***' in delivered
     assert 'using key ***' in stored
+    # The key read was asked, and failed: the case proves the forward survives it, not that it was skipped
+    assert asked and set(asked) == {'org-1'}
 
 
 @pytest.mark.asyncio
