@@ -3796,6 +3796,24 @@ def test_a_nodes_cursor_left_inside_a_row_is_closed_and_named(monkeypatch):
     assert body['rows'] == [{'a': 'r0'}, {'a': 'big1' + 'x' * 20}]
 
 
+def test_a_nodes_cursor_whose_whole_row_is_refused_for_memory_is_closed_and_named(monkeypatch):
+    # A chunked row read whole whose text past ASCII the pool cannot hold: the FETCH moved past it, so where the
+    # cursor stands is not the door's count; it is closed, never read again a row off
+    monkeypatch.setattr(database, '_CHUNK_BYTES', 5)
+
+    def refused(self, position, column):
+        raise database._memory_failure('busy')
+
+    monkeypatch.setattr(database._Rows, '_row_widened', refused)
+    conn = _PgNodeCursorConn(rows=[('r0',), ('é' * 20,), ('r2',)])
+    backend = _declare(conn)
+    backend.call('execute', {'sql': 'FETCH 1 FROM c'}, None)
+    with pytest.raises(DoorQueryFailure) as caught:
+        backend.call('execute', {'sql': 'FETCH 1 FROM c'}, None)
+    assert '"c"' in str(caught.value)
+    assert conn.sent[-1] == 'CLOSE "c"' and 'c' not in backend._node_cursors
+
+
 def test_a_door_cursor_left_inside_a_row_is_closed(monkeypatch):
     monkeypatch.setattr(database, '_CHUNK_BYTES', 5)
     conn = _PgCursorConn([('r0',), ('big1' + 'x' * 20,)])

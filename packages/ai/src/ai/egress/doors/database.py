@@ -7007,7 +7007,15 @@ class DatabaseBackend:
                     )
                     if not own:
                         columns = reader.keys()
-                    fetched = reader.fetchall()
+                    try:
+                        fetched = reader.fetchall()
+                    except DoorQueryFailure as failure:
+                        if own and not parts.open:
+                            # A whole row refused as it was made (its text's reservation): the FETCH moved past
+                            # rows the door did not count, so the cursor is closed and named
+                            closed = True
+                            self._close_unplaced(conn, plan.cursor, failure)
+                        raise
                     emitted = reader.emitted if own else len(fetched)
                 finally:
                     _close_result(result)
