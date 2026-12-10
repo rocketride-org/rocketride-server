@@ -106,9 +106,30 @@ class _FakeInstance:
         self.delivered.setdefault('text', []).append(text)
 
 
-def _forward_enriched_image(instance, descriptor, mime_type, data):
-    """Record a write on the image lane, standing in for ai.common.avi.descriptor."""
-    instance.delivered.setdefault('image', []).append(mime_type)
+def _forward_enriched_image(instance, descriptor, mime_type, data, **written):
+    """Record a write on the image lane, standing in for ai.common.avi.descriptor.
+
+    Takes the keywords the real helper takes - ``**written`` rather than a list of them,
+    because a stand-in with a fixed signature refuses the call the day the product passes
+    one more, and refuses it as a RuntimeError from inside the node, which reads as the
+    node failing to process its frame. That is what happened when these nodes began
+    passing ``stream_index``.
+
+    The stream's number is recorded beside the mime, because that is what the success case
+    below asserts.
+    """
+    instance.delivered.setdefault('image', []).append((mime_type, written.get('stream_index')))
+
+
+def _inbound_descriptor(data):
+    """The descriptor a node reads off the inbound BEGIN, shaped as the real parser returns it.
+
+    It names a stream NUMBER, because these six nodes number what they emit after the
+    stream the engine forwards on (they suppress the default forwarding on END only, so the
+    inbound stream goes out too). An object with no metadata would exercise only the
+    fallback and say nothing about that.
+    """
+    return types.SimpleNamespace(metadata=types.SimpleNamespace(stream_index=0, size=len(data or b'')))
 
 
 def _decode(data):
@@ -182,7 +203,7 @@ def _stubs(package):
         # when it does every case in this file dies at import on a name, which says
         # nothing about the node under test (36 cases did, on index_after_forwarded)
         'ai.common.avi.descriptor': avi_descriptor_stub(
-            descriptor_from_payload=lambda data: {}, forward_enriched_image=_forward_enriched_image
+            descriptor_from_payload=_inbound_descriptor, forward_enriched_image=_forward_enriched_image
         ),
         'ai.common.models.vision.pose': types.SimpleNamespace(COCO_17_EDGES=[]),
         'ai.common.models.vision.detection': types.SimpleNamespace(
@@ -347,3 +368,20 @@ def test_successful_frame_writes_each_output_once(handler, node):
     assert len(instance.instance.delivered['text']) == 1
     assert len(instance.instance.delivered['image']) == 1
     assert instance._image_data is None
+
+    # AND THE NODE PASSES A STREAM NUMBER AT ALL, which is the shape of what went wrong:
+    # these nodes suppress the engine's default forwarding on END only, so the inbound
+    # BEGIN and its WRITEs are passed through and TWO streams leave on this lane. The
+    # engine used to number both; now the producer must, and a node that passes nothing
+    # leaves a receiver with two streams claiming to be the same one.
+    #
+    # The VALUE is the stand-in's, not the product's arithmetic. The real
+    # `index_after_forwarded` cannot be imported in this file's environment - which is why
+    # the module is stood in for at all - and a case that re-implemented the arithmetic in
+    # order to assert it would be asserting itself. The after-the-forwarded-stream rule is
+    # pinned where the real function runs, in
+    # packages/ai/tests/ai/common/avi/test_descriptor.py. What this case holds is that each
+    # of the six nodes asks for a number and hands it to the lane.
+    mime, stream_index = instance.instance.delivered['image'][0]
+    assert mime.startswith('image/'), mime
+    assert stream_index is not None, f'{node} emitted its stream with no number at all'
