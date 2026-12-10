@@ -771,6 +771,35 @@ async def test_a_log_trace_or_error_from_the_engine_is_masked_before_anything_ke
 
 
 @pytest.mark.asyncio
+async def test_a_run_log_key_that_cannot_be_read_masks_the_event_and_loses_nothing(catalog, engines, monkeypatch):
+    """Failing first: a failed read of the org's run-log key raised out of the forward, so the event was lost."""
+    from ai.modules.task import credential_scrub, run_log_seal
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, server_events = _capture(ts)
+    logs = _logged(control.task)
+    for log in logs:
+        log.seal_scope = ('org-1', 'stream')
+
+    def unreadable(org_id):
+        raise RuntimeError('the keyring cannot be read')
+
+    monkeypatch.setattr(run_log_seal.KEYS, 'for_sealing', unreadable)
+    monkeypatch.setattr(run_log_seal.KEYS, 'cached', lambda org_id: None)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    try:
+        await control.task.on_event({'event': 'apaevt_status_message', 'body': {'message': f'using key {HANDED_OUT}'}})
+    finally:
+        credential_scrub.release_control(control.key)
+
+    sent = _everything_sent(task_events, server_events, *logs)
+    for form in _forms(HANDED_OUT):
+        assert form not in sent, form
+    assert '***' in sent
+
+
+@pytest.mark.asyncio
 async def test_a_trace_over_its_cap_is_capped_before_it_is_masked(catalog, engines, monkeypatch):
     """The scan never walks more than a reader can be shown: a 3 MB trace reaches the mask already capped."""
     import json

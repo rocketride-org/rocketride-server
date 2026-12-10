@@ -4726,7 +4726,10 @@ class TaskEngine(DAPBase):
             if writer is not None and credential_scrub.held_forms([key]):
                 org_id = writer.seal_scope[0]
                 if org_id and run_log_seal.KEYS.cached(org_id) is None:
-                    await asyncio.to_thread(run_log_seal.KEYS.for_sealing, org_id)
+                    try:
+                        await asyncio.to_thread(run_log_seal.KEYS.for_sealing, org_id)
+                    except Exception as e:  # noqa: BLE001 - no key: the copies below are masked, not sealed
+                        self.debug_message(f'The run-log key of org {org_id} could not be read: {type(e).__name__}')
 
         # Step 4: the continuum stamps, numbered above everything the receiving
         # continua recorded (another engine may append to a shared one while
