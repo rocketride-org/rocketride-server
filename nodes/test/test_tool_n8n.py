@@ -1029,7 +1029,10 @@ def test_emit_binary_to_image_lane():
     inst._emit_binary('image/png', b'XYZ')
     kinds = [c[0] for c in inst.instance.calls]
     assert kinds == ['image', 'image', 'image']  # BEGIN, WRITE, END
-    write_call = [c for c in inst.instance.calls if len(c) == 4][0]
+    # Selected by ACTION, not by length: this read "the first call with four elements",
+    # which meant the WRITE only while the BEGIN carried three. The BEGIN carries a
+    # descriptor now, so length picked the BEGIN and compared its JSON against the bytes
+    write_call = [c for c in inst.instance.calls if c[1] == A.WRITE][0]
     assert write_call[3] == b'XYZ'
 
 
