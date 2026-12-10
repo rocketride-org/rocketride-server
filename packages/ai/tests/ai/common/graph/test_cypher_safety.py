@@ -197,7 +197,7 @@ _WRITE = "'MATCH (n) DETACH DELETE n', {}"
         'ALTER DATABASE neo4j SET ACCESS READ WRITE',
         'PROFILE MATCH (n) RETURN n',
         'MATCH (n) CALL { WITH n USE other MATCH (m) RETURN m } RETURN m',
-        f'UNWIND [1] AS call CALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
+        f'UNWIND [1] AS call WITH call, 1 AS x CALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
         f'MATCH (n) call apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
         'MATCH (n) CALL { WITH n\u180eUSE other MATCH (m) RETURN m } RETURN m',
         rf'MATCH (n) \u0043ALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
