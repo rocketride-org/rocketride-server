@@ -843,6 +843,22 @@ CONST_DOTENV_DISABLED_ENV = 'PYTHON_DOTENV_DISABLED'
 # only a file the host left in HF_HOME.
 CONST_HF_IMPLICIT_TOKEN_ENV = 'HF_HUB_DISABLE_IMPLICIT_TOKEN'
 
+# Whether a full release of a control that let go of an engine asks the engine
+# for a release mark, so that control's values stop masking the engine's text
+# as soon as its teardown is over (release_globals, _settle_release_mark).
+# OFF: no release asks for one, no mark is written, and a control that let go
+# keeps masking the engine's text until the engine's output ends (_end_output).
+# The cost is only that: that control's values stay masked in that engine's
+# later output. Why off: the engine's putPipe() can keep a pipe back
+# (quarantined) after it returns, while a call is still in flight or an
+# instance's end is deferred, and run that endInstance, and the slot's
+# endGlobal, later. Python is told nothing of it, so a mark could be written
+# before that teardown prints. The mark waits for the engine to report it:
+# putPipe() saying a pipe was kept back, and the pipe's true give-back being
+# reported. Turning this on then is this line and that wiring; the mark logic
+# and its cases run with it on in the tests until then.
+CONST_RELEASE_MARKS = False
+
 
 def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
     """
@@ -3255,7 +3271,7 @@ class TaskEngine(DAPBase):
         arguments: Dict[str, Any] = {'subcommand': 'release', 'controlId': control_id}
         if global_key:
             arguments['globalKey'] = global_key
-        elif control_id in self._lingering_controls():
+        elif CONST_RELEASE_MARKS and control_id in self._lingering_controls():
             # A full release of a control that let go of this engine: the engine marks the end of the teardown it
             # causes in its output, and the control's values stop masking there (_take_release_mark). A token is
             # kept even when the send fails, as the frame may have gone: a mark that never comes leaves the values
