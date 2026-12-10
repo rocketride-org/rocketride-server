@@ -590,7 +590,7 @@ def _claimed(ts, control, trace_id):
 
     from ai.modules.task.commands.cmd_data import DataCommands
 
-    DataCommands._claim(SimpleNamespace(_server=ts, _connection_id=1), control, trace_id)
+    DataCommands._claim(SimpleNamespace(_server=ts, _connection_id=1), control, trace_id, control.publication())
     return ts.trace_owners.owner(trace_id)
 
 

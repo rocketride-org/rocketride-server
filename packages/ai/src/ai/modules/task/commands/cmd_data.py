@@ -256,7 +256,10 @@ class DataCommands(DAPConn):
                 frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
 
             # Step 3: forward with the caller stamped, as activity of this
-            # control; a close retires its record whatever the engine answered
+            # control; a close retires its record whatever the engine answered.
+            # The publication the frame went out on is read now: a repoint
+            # while the engine answers moves the control, not this request
+            publication = control.publication()
             succeeded = False
             body = None
             kept = False
@@ -278,12 +281,12 @@ class DataCommands(DAPConn):
                 # address learns the id its later frames name. A standalone tool
                 # call was a binding that opened and closed
                 if subcommand == 'open':
-                    kept = self._record_open(control, frame, body, caller)
+                    kept = self._record_open(control, frame, body, caller, publication)
                     if kept:
                         body['controlId'] = control.control_id
                         body['address'] = control.address
                 elif subcommand == 'tool' and pipe_id is None:
-                    self._note_borrowed(control, frame, body)
+                    self._note_borrowed(control, frame, body, publication)
             finally:
                 # A new binding that is not open now (a standalone tool call, a
                 # failed open) has ended: its nodes reach no state or files after it
@@ -571,7 +574,14 @@ class DataCommands(DAPConn):
             frame.engine.note_activity(control.last_activity)
         return response.get('body')
 
-    def _record_open(self, control: 'TaskControl', frame: '_Frame', body: Any, opener: Tuple[str, str, str]) -> bool:
+    def _record_open(
+        self,
+        control: 'TaskControl',
+        frame: '_Frame',
+        body: Any,
+        opener: Tuple[str, str, str],
+        publication: Tuple[str, Optional[int]],
+    ) -> bool:
         """
         Record a successful open on the control: the slot, its engine, its request tree and who opened it.
 
@@ -591,6 +601,7 @@ class DataCommands(DAPConn):
             frame: The binding the open started.
             body: The engine's open response (``pipe_id``, wire ``traceId``).
             opener: Who opened it (``caller_stamp.caller_identity`` of the open's account).
+            publication: The control's publication when the open went out (``TaskControl.publication``).
 
         Returns:
             True when the binding is open on the control now.
@@ -617,12 +628,12 @@ class DataCommands(DAPConn):
             )
         )
         control.stats.totalCount += 1
-        self._claim(control, trace_id)
+        self._claim(control, trace_id, publication)
         # The tree is the binding's on the engine: it is final when the binding ends (R327)
         frame.engine.bind_tree(frame.correlation_id, trace_id)
         return True
 
-    def _claim(self, control: 'TaskControl', trace_id: str) -> None:
+    def _claim(self, control: 'TaskControl', trace_id: str, publication: Tuple[str, Optional[int]]) -> None:
         """
         Claim a request tree for the control, paid by the control's attribution (plan 7.5, 8.3).
 
@@ -633,8 +644,9 @@ class DataCommands(DAPConn):
         Args:
             control: The caller's control.
             trace_id: The wire traceId the engine answered with.
+            publication: The publication the request went out on (``TaskControl.publication`` then).
         """
-        team, version = control.publication()
+        team, version = publication
         self._server.trace_owners.claim(
             trace_id,
             control.key,
@@ -726,7 +738,9 @@ class DataCommands(DAPConn):
         self._server.trace_owners.release(record.trace_id)
         record.engine.end_binding(record.correlation_id)
 
-    def _note_borrowed(self, control: 'TaskControl', frame: '_Frame', body: Any) -> None:
+    def _note_borrowed(
+        self, control: 'TaskControl', frame: '_Frame', body: Any, publication: Tuple[str, Optional[int]]
+    ) -> None:
         """
         A standalone tool call opened and closed a binding in one frame: claim and release its tree.
 
@@ -738,13 +752,14 @@ class DataCommands(DAPConn):
             control: The caller's control.
             frame: The binding the tool call ran as.
             body: The tool response (``traceId`` of the borrowed pipe).
+            publication: The control's publication when the call went out (``TaskControl.publication``).
         """
         trace_id = str((body or {}).get('traceId') or '') if isinstance(body, dict) else ''
         if not trace_id:
             return
         control.stats.totalCount += 1
         control.stats.completedCount += 1
-        self._claim(control, trace_id)
+        self._claim(control, trace_id, publication)
         self._server.trace_owners.release(trace_id)
         frame.engine.bind_tree(frame.correlation_id, trace_id)
 

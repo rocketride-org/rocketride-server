@@ -1068,6 +1068,29 @@ def _signing_in_during(monkeypatch, conn, info, subcommand, error=None):
 
 
 @pytest.mark.asyncio
+async def test_an_open_answered_after_its_run_moved_version_keeps_the_version_it_went_out_on(
+    catalog, engines, engine_log, monkeypatch
+):
+    """A repoint while the engine answers an open moves the control; the open's usage stays on its own version."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    control.version = 1
+    conn = _data_conn(ts, control)
+    record = TaskEngine._send_data
+
+    async def repointed_while_answering(self, request):
+        answer = await record(self, request)
+        if request['arguments'].get('subcommand') == 'open':
+            control.version = 2
+        return answer
+
+    monkeypatch.setattr(TaskEngine, '_send_data', repointed_while_answering)
+    await _opened(ts, conn)
+
+    assert ts.trace_owners.owner('1.1.7').version == 1
+
+
+@pytest.mark.asyncio
 async def test_an_open_answered_after_another_person_signed_in_is_closed_and_its_pipe_id_never_sent(
     catalog, engines, engine_log, monkeypatch
 ):
