@@ -605,17 +605,6 @@ class TestReaderVisibility:
         monkeypatch.setattr(cmd_mod, 'RunLogReader', Recording)
         return seen
 
-    @pytest.fixture
-    def members_of_org_1(self, monkeypatch):
-        """The account's live membership answer: user-2 is a member of org-1, nobody else is."""
-
-        async def person_teams(org_id, user_id):
-            return [{'id': TEAM}] if (org_id, user_id) == ('org-1', 'user-2') else []
-
-        answer = AsyncMock(side_effect=person_teams)
-        monkeypatch.setattr(cmd_mod, 'account', SimpleNamespace(person_teams=answer))
-        return answer
-
     @pytest.mark.asyncio
     async def test_a_member_without_the_team_view_reads_only_their_lines_of_a_team_stream(self, stored):
         stored['events'] = [_line('user-1', 'mine'), _line('user-2', 'theirs'), _line('', 'old')]
@@ -657,34 +646,24 @@ class TestReaderVisibility:
                 await _make_conn(info)._log_read({}, args)
 
     @pytest.mark.asyncio
-    async def test_a_team_admin_cannot_read_a_members_personal_tree_and_an_org_admin_can(
-        self, stored, members_of_org_1
-    ):
+    async def test_a_members_personal_tree_is_theirs_alone_an_org_admin_included(self, stored):
+        # Failing first: an org admin read a member's personal tree in full, though that tree holds the person's
+        # runs from every org they ran in; a personal run log is its owner's
         stored['events'] = [_line('user-2', 'personal')]
         args = _args(teamId=None, owner='=user/user-2', runKind='deploy', fromSeq=1)
 
         with pytest.raises(PermissionError):
             await _make_conn(_member(team_perms=('team.admin', 'task.monitor')))._log_read({}, args)
-
-        admin = _make_conn(_member(team_perms=(), org_admin=True))
-        assert _outputs((await admin._log_read({}, args))['body']) == ['personal']
-        members_of_org_1.assert_awaited_with('org-1', 'user-2')
-
-        # Not a member of the admin's org, or a membership the account cannot answer: refused
         with pytest.raises(PermissionError):
-            await admin._log_read({}, _args(teamId=None, owner='=user/user-3', fromSeq=1))
-        members_of_org_1.side_effect = RuntimeError('no account check')
-        with pytest.raises(PermissionError):
-            await admin._log_read({}, args)
+            await _make_conn(_member(team_perms=(), org_admin=True))._log_read({}, args)
 
     @pytest.mark.asyncio
-    async def test_the_owner_reads_their_own_tree_and_a_member_without_a_view_nothing(self, stored, members_of_org_1):
+    async def test_the_owner_reads_their_own_tree_and_a_member_without_a_view_nothing(self, stored):
         stored['events'] = [_line('user-1', 'mine')]
         own = _make_conn(_member())
         assert _outputs((await own._log_read({}, _args(teamId=None, fromSeq=1)))['body']) == ['mine']
         with pytest.raises(PermissionError):
             await _make_conn(_member('user-9'))._log_read({}, _args(teamId=None, owner='=user/user-1', fromSeq=1))
-        members_of_org_1.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_an_own_lines_reader_sees_a_streams_chapters_only_when_it_holds_a_line_of_theirs(self, stored):

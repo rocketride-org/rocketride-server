@@ -40,7 +40,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from ai.account import Store, account
+from ai.account import Store
 from ai.account.audience import compose_owner, deploy_scope_of, parse_audience, parse_owner
 from ai.account.models import resolve_org_permissions, resolve_task_permissions, run_view
 from ai.account.roots import KIND_ORG, KIND_TEAM, KIND_USER
@@ -183,27 +183,6 @@ class LogCommands(DAPConn):
             raise PermissionError('Not authenticated')
         return compose_owner(KIND_USER, caller), run_kind
 
-    async def _org_member(self, org_id: str, user_id: str) -> bool:
-        """
-        Whether ``user_id`` is an active member of ``org_id``, read live from the account.
-
-        The person's teams in the org (``AccountBase.person_teams``): a member
-        has at least one, anyone else none. An edition that cannot answer, or
-        a failed read, reads as no member: the tree is not opened on a guess.
-
-        Args:
-            org_id: The reader's active org.
-            user_id: The owner of the personal tree.
-
-        Returns:
-            True when the person is a member of the org.
-        """
-        try:
-            return bool(await account.person_teams(org_id, user_id))
-        except Exception as error:  # noqa: BLE001 - NoAccountCheck among them; nothing opens on a guess
-            self.debug_message(f"run log: an owner's org membership could not be read ({type(error).__name__})")
-            return False
-
     async def _tree_view(self, owner: str) -> Optional[str]:
         """
         This reader's view of one owner's tree: every line, only their own, or nothing.
@@ -212,9 +191,10 @@ class LogCommands(DAPConn):
         ``run_view`` of a run with no caller that the tree's owner owns (THE
         one rule, the same every other surface asks):
 
-        - ``=user/<uid>/``: its owner (``own``) and the admins of the org the
-          person belongs to (``org``) read every line; a team admin reads
-          nothing of it (a personal run is the person's).
+        - ``=user/<uid>/``: its owner (``own``) reads every line; nobody else reads
+          any of it, an org or team admin included (a personal run is the
+          person's, and the tree holds the person's runs in every org they
+          ran in).
         - ``=team/<tid>/``: the team view (``team.admin`` or ``task.monitor``
           on the team) and the org's admins read every line; any other
           member of the team only the lines stamped with their own user id.
@@ -234,14 +214,10 @@ class LogCommands(DAPConn):
         org_id = str(org.get('id') or '')
         teams = [str(team.get('id') or '') for team in org.get('teams') or []]
 
-        # Step 1: the tree's run with no caller, as run_view is asked it (a personal tree is the org's
-        # only once the person is known to be its member; only an org admin's read asks the account)
+        # Step 1: the tree's run with no caller, as run_view is asked it. A personal tree is no org's: it holds
+        # the person's runs from every org they ran in, so only its owner reads it
         run_org = ''
-        if decoded.kind == KIND_USER:
-            mine = decoded.id == str(info.userId or '')
-            if not mine and org_id and 'org.admin' in (org.get('permissions') or []):
-                run_org = org_id if await self._org_member(org_id, decoded.id) else ''
-        elif decoded.kind == KIND_TEAM:
+        if decoded.kind == KIND_TEAM:
             run_org = org_id if decoded.id in teams else ''
         else:
             run_org = decoded.id
