@@ -437,6 +437,9 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # Step 4: the row's fields as stored, read now; the hosted server's TLS rule for a login applied
     from .task_engine import _is_saas_engine
 
+    # Recorded before the read: a disable or delete that lands while the row is read finds this control and ends
+    # the node built on it. A read that is then refused leaves a record whose release does nothing
+    task.note_served_row(account.row_id, control.key)
     read = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
     if read is None:
         raise _refused('unavailable', 'the connection is gone, inactive or of another type now')
@@ -457,7 +460,6 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # Step 5: a record of what was served to whom, at the level the failure line uses: ids and the type only,
     # never a field's value nor the row's scopes
     who = 'control' if own else str(getattr(caller, 'userId', '') or '?')
-    task.note_served_row(account.row_id, control.key)
     debug(
         f'Task {getattr(task, "id", "?")}: {COMMAND} served: control {getattr(control, "control_id", "?")}, '
         f'node {node_id}, caller {who}, row {account.row_id}, type {type_name}'

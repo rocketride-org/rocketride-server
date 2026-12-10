@@ -858,14 +858,19 @@ async def test_a_served_fetch_records_its_row_against_its_control_on_the_engine(
 
 
 @pytest.mark.asyncio
-async def test_a_refused_fetch_records_nothing(keyring):
-    """A row that is not served (here, disabled) is not recorded: nothing was built on it."""
+async def test_a_fetch_records_its_row_before_reading_it(keyring, monkeypatch):
+    """A disable or delete that lands while the row is read finds the control: it is recorded before the read."""
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
-    ref, owner, sealed = keyring.rows['row-a']
-    keyring.rows['row-a'] = (SimpleNamespace(provider='qdrant', fields=ref.fields, status='disabled'), owner, sealed)
-    engine = _bound(_control('row-a'))
+    control = _control('row-a')
+    engine = _bound(control)
+    seen = []
+    read = node_credentials._read_row
 
-    with pytest.raises(RuntimeError):
-        await _fetch(engine, 'cid-1')
+    def reading(*args, **kwargs):
+        seen.append(engine.controls_served_row('row-a'))
+        return read(*args, **kwargs)
 
-    assert engine.controls_served_row('row-a') == []
+    monkeypatch.setattr(node_credentials, '_read_row', reading)
+    await _fetch(engine, 'cid-1')
+
+    assert seen == [[control.key]]
