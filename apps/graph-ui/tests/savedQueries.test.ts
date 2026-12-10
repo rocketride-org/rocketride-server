@@ -81,8 +81,8 @@ describe('saved queries', () => {
 		assert.equal(savedQueriesFor(prefs.getPref(SAVED_QUERIES_PREF), KEY).length, MAX_SAVED_QUERIES);
 	});
 
-	it('reads a malformed pref as empty and keeps entries this build cannot read', () => {
-		assert.deepEqual(savedQueriesFor('not a map', KEY), []);
+	it('reads a missing or malformed pref as empty and keeps entries this build cannot read', () => {
+		assert.deepEqual(savedQueriesFor(undefined, KEY), []);
 		assert.deepEqual(savedQueriesFor({ [KEY]: { id: 'x' } }, KEY), []);
 
 		const unknown = { id: 'n1', title: 'from a newer build' };
@@ -105,12 +105,14 @@ describe('saved queries', () => {
 	it('counts toward the per-connection cap only what the drawer shows', () => {
 		const entry = (i: number, cypher = 'RETURN 1') => ({ id: `q${i}`, name: `Q${i}`, cypher, at: i });
 		const over = Array.from({ length: 5 }, (_, i) => entry(100 + i, 'x'.repeat(MAX_SAVED_CYPHER_CHARS + 1)));
-		const prefs = prefsFile({ [SAVED_QUERIES_PREF]: { [KEY]: [...over, ...Array.from({ length: 45 }, (_, i) => entry(i))], c2: Array.from({ length: 51 }, (_, i) => entry(i)) } }).realm();
+		const prefs = prefsFile({ [SAVED_QUERIES_PREF]: { [KEY]: [...over, ...Array.from({ length: 45 }, (_, i) => entry(i))], c2: Array.from({ length: 52 }, (_, i) => entry(i)) } }).realm();
 		assert.equal(editSavedQueries(prefs, KEY, { action: 'add', query: newSavedQuery('New', 'RETURN 2') }), null);
 		assert.equal(savedQueriesFor(prefs.getPref(SAVED_QUERIES_PREF), KEY).length, 46);
 
 		// Past the cap, the refusal says how many deletes free a place.
 		const add = () => editSavedQueries(prefs, 'c2', { action: 'add', query: newSavedQuery('New', 'RETURN 2') });
+		assert.equal(add(), 'Not saved: this connection keeps 52 saved queries, past the 50 shown. Delete 3 to save another.');
+		editSavedQueries(prefs, 'c2', { action: 'remove', id: 'q0' });
 		assert.equal(add(), 'Not saved: this connection keeps 51 saved queries, past the 50 shown. Delete 2 to save another.');
 	});
 

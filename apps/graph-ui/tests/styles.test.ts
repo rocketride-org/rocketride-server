@@ -93,8 +93,8 @@ describe('label styles', () => {
 		assert.equal(editStyles(prefs, 'c2', { action: 'set', label: second, patch: { slot: 1 } }), null);
 	});
 
-	it('reads a malformed pref safely, and a label named like a prototype key as a label', () => {
-		assert.deepEqual({ ...stylesFor('garbage', KEY) }, {});
+	it('reads a missing or malformed pref safely, and a label named like a prototype key as a label', () => {
+		assert.deepEqual({ ...stylesFor(undefined, KEY) }, {});
 		assert.deepEqual({ ...stylesFor({ [KEY]: { labels: { A: { slot: 'red', size: 'XL', caption: 7 }, B: { slot: 1, extra: true } } } }, KEY) }, { B: { slot: 1 } });
 		const many = Object.fromEntries(Array.from({ length: MAX_STYLED_LABELS + 50 }, (_, i) => [`L${i}`, { slot: 1 }]));
 		assert.equal(Object.keys(stylesFor({ [KEY]: { labels: many } }, KEY)).length, MAX_STYLED_LABELS);
