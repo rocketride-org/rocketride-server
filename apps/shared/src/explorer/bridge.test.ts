@@ -69,7 +69,8 @@ function fakeChannel() {
 		call: async (op: string, params?: unknown) => {
 			const [handler] = listeners.get(`op:${op}`) ?? [];
 			if (!handler) throw new Error(`no handler for ${op}`);
-			return handler(params);
+			// Like the real reply envelope, a thrown error crosses as its message only
+			try { return await handler(params); } catch (err) { throw new Error((err as Error).message); }
 		},
 	} as unknown as ToolChannel;
 	return {
@@ -127,8 +128,9 @@ describe('controller side', () => {
 		const local = bridge.createLocalSidebarBridge({ open: (conn) => ops.resolveEndpoint(conn.id), openEditor: () => undefined });
 		const failure = new Promise((resolve) => local.subscribeError(resolve));
 		local.openConnection(A);
-		assert.deepEqual(await failure, { message: 'no connection', connId: 'a', chooseConnections: true });
+		const got = await failure;
 		controller.dispose();
+		assert.deepEqual(got, { message: 'no connection', connId: 'a', chooseConnections: true });
 	});
 
 	it('removes every listener on dispose()', () => {
@@ -152,6 +154,11 @@ describe('document side', () => {
 		document.dispatchEvent(new Event('visibilitychange'));
 		assert.deepEqual(store.list(), [A]);
 		assert.deepEqual(fake.sent, [['active', null], ['active', 'acme.p1:db_1'], ['active', 'acme.p1:db_1']]);
+		// A panel being hidden must not claim the active key
+		Object.assign(document, { visibilityState: 'hidden' });
+		document.dispatchEvent(new Event('visibilitychange'));
+		assert.equal(fake.sent.length, 3);
+		Object.assign(document, { visibilityState: 'visible' });
 		first();
 		assert.equal(fake.live(), 1);
 		second();
