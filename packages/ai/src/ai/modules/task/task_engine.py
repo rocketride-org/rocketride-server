@@ -3346,10 +3346,12 @@ class TaskEngine(DAPBase):
         # of the body: the pipeline's output is never stored, so this is its server-to-client boundary, and every
         # held value of the frame's control reads ``***`` (credential_scrub.mask_answer, JSON text kept JSON). An
         # answer that cannot be masked is refused with its code, never sent as it was. A control holding values
-        # is masked off the loop, so a large answer never stalls it; one holding none pays one lookup
-        if isinstance(response.get('body'), (dict, list)) and credential_scrub.held_forms(keys):
+        # is masked off the loop, so a large answer never stalls it; one holding none pays one lookup. The forms are
+        # read once, here, and masked with: a release while the answer waits for the thread cannot empty them
+        forms = credential_scrub.held_forms(keys) if isinstance(response.get('body'), (dict, list)) else []
+        if forms:
             try:
-                response['body'] = await asyncio.to_thread(credential_scrub.mask_answer, response['body'], keys)
+                response['body'] = await asyncio.to_thread(credential_scrub.mask_answer, response['body'], forms)
             except credential_scrub.MaskingFailed:
                 raise TaskError(
                     credential_scrub.MASKING_FAILED, 'The answer could not be masked and was not sent'

@@ -868,7 +868,7 @@ def _mask_json_text(text: str, forms: Sequence[str]) -> str:
         return masked
 
 
-def mask_answer(body: Any, control_keys: Iterable[str]) -> Any:
+def mask_answer(body: Any, forms: Sequence[str]) -> Any:
     """
     A data request's whole answer as the client is served it: every held value of the frame's control ``***``.
 
@@ -878,15 +878,15 @@ def mask_answer(body: Any, control_keys: Iterable[str]) -> Any:
 
     Args:
         body: The engine's answer body.
-        control_keys: The frame's own control (as :func:`mask_errors`).
+        forms: The frame's own control's held forms (:func:`held_forms`), read once by the caller: the same forms
+            decide whether to mask and what to mask, so a release between the two never leaves the answer bare.
 
     Returns:
-        The masked copy (the body itself when the control holds nothing).
+        The masked copy (the body itself when there are no forms).
 
     Raises:
         MaskingFailed: Any member could not be masked: the answer must not go out as it was.
     """
-    forms = held_forms(control_keys)
     if not forms:
         return body
 

@@ -730,7 +730,8 @@ def test_a_held_value_used_as_a_key_is_masked_in_an_answer_and_an_event_member(c
     """Failing first: mappings' keys were left as they were, so a held value used as a key reached the client."""
     credential_scrub.register_values(control, ['sk-held-key-0123456789'])
 
-    served = credential_scrub.mask_answer({'sk-held-key-0123456789': 'ok', 'plain': 'kept'}, [control])
+    forms = credential_scrub.held_forms([control])
+    served = credential_scrub.mask_answer({'sk-held-key-0123456789': 'ok', 'plain': 'kept'}, forms)
     member = credential_scrub.mask_strings({'nested': {'sk-held-key-0123456789': 1}}, [control])
 
     assert served == {'***': 'ok', 'plain': 'kept'}
@@ -743,7 +744,7 @@ def test_a_json_text_answer_after_leading_whitespace_is_masked_as_json(control):
     # JSON text holding the escape \n just before the held value's spelling, opened after a space
     answer = {'x': ' {"x":"\\n12345678"}', 'k': ' {"k":"n12345678"}'}
 
-    served = credential_scrub.mask_answer(answer, [control])
+    served = credential_scrub.mask_answer(answer, credential_scrub.held_forms([control]))
 
     # Still JSON once masked: plain-text masking would leave the escape \*** behind, which json cannot read
     assert isinstance(json.loads(served['x']), dict)
@@ -759,6 +760,20 @@ def test_a_held_value_that_is_itself_json_is_never_written_back(control):
     held = '{"v": "tok-0123456789abcdef"}'
     credential_scrub.register_values(control, [held])
 
-    served = credential_scrub.mask_answer({'whole': held, 'nested': '{"cred": ' + held + '}'}, [control])
+    forms = credential_scrub.held_forms([control])
+    served = credential_scrub.mask_answer({'whole': held, 'nested': '{"cred": ' + held + '}'}, forms)
 
     assert 'tok-0123456789abcdef' not in json.dumps(served)
+
+
+def test_an_answer_is_masked_with_the_forms_read_when_it_was_checked(control):
+    """
+    Failing first: the answer was masked with the control's forms read a second time, off the loop; a release in
+    between (the control ending) left that read empty, and the answer went out as it was.
+    """
+    credential_scrub.register_values(control, ['sk-held-key-0123456789'])
+    forms = credential_scrub.held_forms([control])
+    # The control ends before the masking thread runs: nothing pins it, so its values go
+    credential_scrub.release_control(control)
+
+    assert credential_scrub.mask_answer({'x': 'sk-held-key-0123456789'}, forms) == {'x': '***'}
