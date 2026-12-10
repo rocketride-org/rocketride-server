@@ -90,6 +90,9 @@ the handle's opening with the C26 sentence.
 The reflected schema of a graph is cached per (target, graph) for
 :data:`SCHEMA_TTL` seconds in one module-level cache, which every handle of
 the server process shares; ``refresh`` and a write query drop the entry.
+One schema has a fixed largest size (:data:`SCHEMA_PROPERTY_LIMIT` and its
+neighbours, a cut told in the reply), and the cache holds at most
+:data:`SCHEMA_CACHE_BYTES` of them.
 
 Nothing here logs a DSN, a password, a statement or its bound values, and
 no reply carries a DSN, a password or the statement: a database error is
@@ -229,9 +232,26 @@ SCHEMA_TTL = 60.0
 #: Entries the schema cache holds at most; past it the least recently used goes first.
 SCHEMA_CACHE_LIMIT = 1024
 
+#: Bytes the schema cache holds at most, counted as its schemas' Python objects (:func:`_schema_bytes`); past it
+#: the least recently used entry goes first. The cache is shared by every handle of the process and has no
+#: operation to be charged to, so it sits beside the byte pool with a fixed size of its own. A usual schema (tens
+#: of labels of tens of properties) holds some tens of KB, so 16 MiB keeps hundreds of them, and at least three at
+#: the per-schema caps' worst (about 5 MiB: 4,096 pairs whose names are 256 four-byte characters), while staying
+#: under 1% of the default 2 GiB pool.
+SCHEMA_CACHE_BYTES = 16 * 1024 * 1024
+
 #: Vertex labels and edge labels reflected at most per graph (``rocketride_graph``'s bounds).
 SCHEMA_LABEL_LIMIT = 200
 SCHEMA_REL_LIMIT = 100
+
+#: ``[property, type]`` pairs listed at most for one vertex label, for one schema in all, and the longest property
+#: name listed, in characters. A sample is one vertex's properties map, which a tenant may make as wide as a row
+#: holds; these keep one schema far below a 65 MiB frame (about 1 MiB of ASCII JSON, a few MiB of wide characters)
+#: and a cached one small (:data:`SCHEMA_CACHE_BYTES`). A label cut by them is told in the reply, never answered as
+#: whole (:meth:`GraphBackend._reflect_schema`).
+SCHEMA_PROPERTY_LIMIT = 256
+SCHEMA_PAIR_LIMIT = 4096
+SCHEMA_KEY_CHARS = 256
 
 #: Seconds a connect may take, so an unreachable pooler fails fast (``rocketride_graph``'s value).
 CONNECT_TIMEOUT = 3
@@ -296,9 +316,46 @@ _PG_DUPLICATE_SCHEMA = '42P06'
 # ==== The schema cache =======================================================
 
 
+def _schema_bytes(schema: Dict[str, Any]) -> int:
+    """
+    What one reflected schema holds as Python objects, from its strings' and lists' own sizes (no copy is made).
+
+    Each label's name, list and pairs (a two-slot list, its slot in the
+    label's list, and its two strs), and each edge's dict and three strs. The
+    type names are shared strs and are counted anyway, which errs high.
+
+    Args:
+        schema: ``{nodes: {label: [[property, type]]}, edges: [{type, start, end}]}``, and the cut's keys if any.
+
+    Returns:
+        Bytes.
+    """
+    size = sys.getsizeof(schema)
+    nodes = schema.get('nodes') or {}
+    size += sys.getsizeof(nodes)
+    for label, pairs in nodes.items():
+        size += sys.getsizeof(label) + sys.getsizeof(pairs)
+        for pair in pairs:
+            size += sys.getsizeof(pair) + sum(sys.getsizeof(part) for part in pair)
+    edges = schema.get('edges') or []
+    size += sys.getsizeof(edges)
+    for edge in edges:
+        size += sys.getsizeof(edge) + sum(sys.getsizeof(part) for part in edge.values())
+    counts = schema.get('propertyCounts') or {}
+    size += sys.getsizeof(counts) + sum(sys.getsizeof(label) + 32 for label in counts)
+    return size
+
+
 class _SchemaCache:
     """
     Reflected schemas keyed by (target key, graph), each served for a bounded time.
+
+    Bounded twice: by entries (``limit``) and by what they hold in bytes
+    (``max_bytes``, :func:`_schema_bytes`), the least recently used going
+    first past either; an expired entry is swept as a new one is kept, and a
+    schema larger than the whole cap is answered and never kept. A key the
+    cache let go is reflected again on its next read, so a lookup past the
+    cap still answers the schema as it is.
 
     Thread-safe: every handle's worker reads and writes it. A miss reflects
     outside the lock, so one slow reflection holds up no other target; two
@@ -306,7 +363,13 @@ class _SchemaCache:
     is kept.
     """
 
-    def __init__(self, ttl: float, limit: int, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        ttl: float,
+        limit: int,
+        clock: Callable[[], float] = time.monotonic,
+        max_bytes: int = SCHEMA_CACHE_BYTES,
+    ) -> None:
         """
         Build an empty cache.
 
@@ -314,12 +377,31 @@ class _SchemaCache:
             ttl: Seconds an entry is served.
             limit: Entries kept at most.
             clock: The monotonic clock the ages are read from.
+            max_bytes: Bytes the entries hold at most (:func:`_schema_bytes`).
         """
         self.ttl = ttl
         self.limit = limit
         self.clock = clock
-        self._entries: 'OrderedDict[Tuple[str, str], Tuple[float, Dict[str, Any]]]' = OrderedDict()
+        self.max_bytes = max_bytes
+        # Each entry: when it was stored, the schema, and what it holds
+        self._entries: 'OrderedDict[Tuple[str, str], Tuple[float, Dict[str, Any], int]]' = OrderedDict()
+        self._bytes = 0
         self._lock = threading.Lock()
+
+    @property
+    def bytes(self) -> int:
+        """What the entries hold now, in bytes (:func:`_schema_bytes`)."""
+        return self._bytes
+
+    def __len__(self) -> int:
+        """Entries held now."""
+        return len(self._entries)
+
+    def _forget(self, key: Tuple[str, str]) -> None:
+        """Drop ``key``'s entry and its bytes; the caller holds the lock."""
+        entry = self._entries.pop(key, None)
+        if entry is not None:
+            self._bytes -= entry[2]
 
     def get(self, key: Tuple[str, str]) -> Optional[Dict[str, Any]]:
         """Return the live entry for ``key``, or None (an expired entry is dropped)."""
@@ -327,30 +409,40 @@ class _SchemaCache:
             entry = self._entries.get(key)
             if entry is None:
                 return None
-            stored, schema = entry
+            stored, schema, _ = entry
             if self.clock() - stored >= self.ttl:
-                del self._entries[key]
+                self._forget(key)
                 return None
             self._entries.move_to_end(key)
             return schema
 
     def put(self, key: Tuple[str, str], schema: Dict[str, Any]) -> None:
-        """Keep ``schema`` for ``key``, dropping the least recently used entry past the limit."""
+        """Keep ``schema`` for ``key``: expired entries swept, the least recently used dropped past either bound."""
+        size = _schema_bytes(schema)
         with self._lock:
-            self._entries[key] = (self.clock(), schema)
-            self._entries.move_to_end(key)
-            while len(self._entries) > self.limit:
-                self._entries.popitem(last=False)
+            self._forget(key)
+            now = self.clock()
+            for old in [old for old, (stored, _, _) in self._entries.items() if now - stored >= self.ttl]:
+                self._forget(old)
+            if size > self.max_bytes:
+                # Answered, never kept: it would push out every other target's schema and still not fit
+                return
+            self._entries[key] = (now, schema, size)
+            self._bytes += size
+            while len(self._entries) > self.limit or self._bytes > self.max_bytes:
+                _, (_, _, dropped) = self._entries.popitem(last=False)
+                self._bytes -= dropped
 
     def drop(self, key: Tuple[str, str]) -> None:
         """Forget ``key``; nothing happens when it is not held."""
         with self._lock:
-            self._entries.pop(key, None)
+            self._forget(key)
 
     def clear(self) -> None:
         """Forget every entry."""
         with self._lock:
             self._entries.clear()
+            self._bytes = 0
 
 
 #: The one schema cache of the server process.
@@ -1762,6 +1854,23 @@ class GraphBackend:
         if held is not None:
             gate.settle(max(0, int(held) - bound + cost))
 
+    def _shaped(self, bound: int) -> None:
+        """
+        Give back the whole of a shaping bound :meth:`_shape_row` reserved, for a value nothing of which is kept.
+
+        A schema sample's pairs go to the schema (and its cache, bounded by
+        :data:`SCHEMA_CACHE_BYTES`), not to a reply's rows. Nothing without a
+        gate.
+
+        Args:
+            bound: What was reserved before the value was decoded.
+        """
+        gate = self._gate
+        held = getattr(gate, 'held', None)
+        if getattr(gate, 'reserve', None) is None or held is None or bound <= 0:
+            return
+        gate.settle(max(0, int(held) - bound))
+
     def _shape_row_now(self, bound: int, kept: int) -> bool:
         """
         Hold a text writer's step past the old path's bound only when the pool grants it at once; never waits.
@@ -2348,6 +2457,13 @@ class GraphBackend:
         edge label: ``_reflect_schema``'s ``relationships`` under the
         interface's name. A missing graph is a failure and is not cached: it
         may be created before the next call.
+
+        A label whose pairs were cut (:data:`SCHEMA_PROPERTY_LIMIT`,
+        :data:`SCHEMA_PAIR_LIMIT`, :data:`SCHEMA_KEY_CHARS`) is told as a
+        query's cut rows are: ``more`` is true, and ``propertyCounts`` maps
+        each such label to the number of properties its sample had, so a
+        caller never takes a partial schema for the whole. Neither key is
+        there when nothing was cut.
         """
         graph = _graph_arg(args)
         key = (self._target.key, graph)
@@ -2423,28 +2539,80 @@ class GraphBackend:
         edge_labels = [str(name) for name, kind in labels if kind == 'e'][:SCHEMA_REL_LIMIT]
 
         schema: Dict[str, Any] = {'nodes': {}, 'edges': []}
+        # A label whose pairs were cut keeps its full count here: the reply says it is cut, as a query's does
+        counts: Dict[str, int] = {}
+        room = SCHEMA_PAIR_LIMIT
         for label in vertex_labels:
-            schema['nodes'][label] = self._sample_properties(graph, label)
+            pairs, total = self._sample_properties(graph, label, room)
+            schema['nodes'][label] = pairs
+            room -= len(pairs)
+            if total > len(pairs):
+                counts[label] = total
         for etype in edge_labels:
             start, end = self._sample_edge_endpoints(graph, etype)
             schema['edges'].append({'type': etype, 'start': start, 'end': end})
+        if counts:
+            schema['more'] = True
+            schema['propertyCounts'] = counts
         return schema
 
-    def _sample_properties(self, graph: str, label: str) -> List[List[str]]:
-        """One-row property sample from the label's backing table, as ``[property, type]`` pairs."""
+    def _sample_properties(self, graph: str, label: str, room: int) -> Tuple[List[List[str]], int]:
+        """
+        One-row property sample from the label's backing table, as ``[property, type]`` pairs, and how many it had.
+
+        The sample is one vertex's properties map, which a tenant may make as
+        large as a row holds. Before its text is decoded, the most its
+        decoding holds (:func:`_shaping_bound`) is reserved through the
+        operation's gate, so a sample the operation could never hold is
+        refused in memory words before a byte of it is decoded; the decode is
+        held to the operation's time, and what was reserved goes back once
+        the pairs are built. At most :data:`SCHEMA_PROPERTY_LIMIT` pairs are
+        listed, and ``room`` of the schema's :data:`SCHEMA_PAIR_LIMIT` left; a
+        property whose name is over :data:`SCHEMA_KEY_CHARS` characters is not
+        listed. The count returned is every property the sample had.
+
+        Args:
+            graph: The graph.
+            label: The vertex label.
+            room: Pairs the schema may still list.
+
+        Returns:
+            The pairs listed, and the sample's number of properties (more than the pairs when it was cut).
+
+        Raises:
+            DoorMemoryFailure: The sample's decoding cannot be held (``overflow``, or a pool wait's ``busy``/``timeout``).
+        """
         from psycopg2 import sql
 
         try:
             rows = self._catalog(sql.SQL('SELECT properties FROM {} LIMIT 1').format(sql.Identifier(graph, label)))
-            properties = decode_agtype(rows[0][0]) if rows else None
+            text = rows[0][0] if rows else None
+            del rows
+            bound = _shaping_bound([text])
+            self._shape_row(bound, self._kept, 0)
+            try:
+                properties = decode_agtype(text, check=self._op.check)
+                del text
+                if not isinstance(properties, dict):
+                    return [], 0
+                limit = max(0, min(SCHEMA_PROPERTY_LIMIT, room))
+                pairs: List[List[str]] = []
+                for key, value in properties.items():
+                    if len(pairs) >= limit:
+                        break
+                    if len(key) <= SCHEMA_KEY_CHARS:
+                        pairs.append([key, type(value).__name__])
+                return pairs, len(properties)
+            finally:
+                self._shaped(bound)
+        except DoorMemoryFailure:
+            # Not a sample that failed but one the operation cannot hold: refused, never answered as an empty entry
+            raise
         except Exception as e:
             forget_frames(e)
             self._raise_when_over(e)
             _log.warning('graph door: cannot sample label %r of graph %r: %s', label, graph, _failure(e))
-            return []
-        if not isinstance(properties, dict):
-            return []
-        return [[key, type(value).__name__] for key, value in properties.items()]
+            return [], 0
 
     def _sample_edge_endpoints(self, graph: str, etype: str) -> Tuple[str, str]:
         """Start and end labels of one sampled edge of type ``etype`` in ``graph``."""
@@ -2501,8 +2669,12 @@ __all__ = [
     'GRAPH_NEEDS_AGE',
     'NO_AGE_EXTENSION',
     'SCHEMAS',
+    'SCHEMA_CACHE_BYTES',
     'SCHEMA_CACHE_LIMIT',
+    'SCHEMA_KEY_CHARS',
     'SCHEMA_LABEL_LIMIT',
+    'SCHEMA_PAIR_LIMIT',
+    'SCHEMA_PROPERTY_LIMIT',
     'SCHEMA_REL_LIMIT',
     'SCHEMA_TTL',
     'SET_TIME_LEFT',
