@@ -189,11 +189,11 @@ export interface DeployFailureData {
 	kind?: 'failed_to_start' | 'stopped_unexpectedly' | 'exited_with_error' | 'schedule_refused';
 	/** The fixed sentence for the kind. */
 	sentence?: string;
-	/** The real text of the failure (at most 2 KB). Present only when the run
-	    that failed was the publishing side's own; otherwise `startedBy` is. */
+	/** The engine's own text of a failed start (at most 2 KB), when the
+	    publishing side started the engine. Absent on every other kind. */
 	text?: string;
-	/** Who started the engine, in place of `text`, when a caller outside the
-	    publishing team started it. */
+	/** On a failed start, in place of `text`, when a caller outside the
+	    publishing team started the engine. Absent on every other kind. */
 	startedBy?: string;
 	/** The audience the run resolved through. */
 	audience?: string;
