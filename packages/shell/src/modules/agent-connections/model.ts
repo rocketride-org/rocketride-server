@@ -1023,6 +1023,23 @@ function reachableSecrets(fields: ServiceProperty[], config: IConfigTree): Array
 }
 
 /**
+ * The held secret fields the form may offer Remove for: the optional ones on
+ * the chosen branches that the server says the connection holds. A required
+ * one can only be replaced; one not known to be held offers nothing.
+ *
+ * @param fields - The type's fields, or null when unknown.
+ * @param config - The values now (which branches are chosen).
+ * @param held - The paths the server says it holds (`secretFieldsHeld`), or undefined when not known.
+ * @returns The paths, in the fields' order.
+ */
+export function removableSecretPaths(fields: ServiceProperty[] | null, config: IConfigTree, held: readonly string[] | undefined): string[] {
+	if (!fields || !held) return [];
+	return reachableSecrets(fields, config)
+		.filter((secret) => !secret.required && held.includes(secret.path))
+		.map((secret) => secret.path);
+}
+
+/**
  * The inline notes on the secret fields while an edit moves where the key
  * goes: each secret field on the chosen branches says the key is needed again.
  *
@@ -1105,10 +1122,12 @@ export function keyAgainRefusal(error: unknown): IKeyAgainRefusal | null {
  * @param fields - The type's fields, or null when unknown (then only the name can change).
  * @param config - The values now.
  * @param sending - The type's sending fields (`IConnectionType.sendingFields`), with any a refusal named; none by default.
+ * @param removed - The held optional secret fields the person removed (Remove); one typed again in this save is sent as
+ *   typed, not removed. None by default.
  * @returns The changes, or null when nothing changed.
  * @throws Error - With {@link keyAgainNote}'s words, when a sending field changes and a required key is not typed.
  */
-export function buildConnectionUpdate(connection: IConnection, name: string, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[] = []): IUpdateConnectionInput | null {
+export function buildConnectionUpdate(connection: IConnection, name: string, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[] = [], removed: readonly string[] = []): IUpdateConnectionInput | null {
 	const changes: IUpdateConnectionInput = {};
 	// Step 1: the name, trimmed as the keyring keeps it
 	if (name.trim() !== connection.name) changes.name = name.trim();
@@ -1124,6 +1143,9 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 		// Only a secret typed this time is in the config as text: the kept ones are not
 		const replaced = Object.fromEntries(Object.entries(input.secretFields).filter(([path]) => typeof getAtPath(config, path, dottedNames(fields)) === 'string'));
 		if (Object.keys(replaced).length > 0) changes.secretFields = replaced;
+		// Removed and not typed again: sent by name, so the server drops it and keeps the others
+		const cleared = [...new Set(removed)].filter((path) => !(path in replaced)).sort();
+		if (cleared.length > 0) changes.clearSecretFields = cleared;
 
 		// Step 3: a move of where the key goes needs a required key typed; what is typed already goes (Step 2), and an
 		// optional one left blank sends none, never an empty set that would clear a key the connection holds

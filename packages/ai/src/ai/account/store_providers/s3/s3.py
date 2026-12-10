@@ -3,9 +3,20 @@
 import asyncio
 from fnmatch import fnmatch
 import json
+import logging
 from typing import Optional
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
-from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, STORE_MAX_RETRY_ATTEMPTS
+from ...store import (
+    PROBE_TIMEOUT_SECONDS,
+    call_within,
+    STORE_MAX_RETRY_ATTEMPTS,
+    IStore,
+    StorageError,
+    StorageNotFoundError,
+    StoreUnavailable,
+    VersionMismatchError,
+    store_display_name,
+)
 
 # botocore raises its OWN exception types for transport failures, and none of
 # them inherit from the builtin `ConnectionError` or `TimeoutError`:
@@ -49,6 +60,8 @@ except ImportError:  # pragma: no cover - boto3 not installed; S3 is unusable an
 # One tuple, used by every retry decorator and every pass-through `except` in
 # this file, so the two can never disagree about what counts as transient.
 TRANSIENT_ERRORS: tuple = (ConnectionError, TimeoutError) + _BOTO_TRANSIENT
+
+_log = logging.getLogger(__name__)
 
 
 class _Attempts:
@@ -115,6 +128,69 @@ class S3Store(IStore):
     # =========================================================================
     # Public Methods (IStore Interface Implementation)
     # =========================================================================
+
+    async def probe(self) -> None:
+        """
+        Ask S3 whether the bucket exists and this server may reach it: one listing of the store's own prefix.
+
+        The request is ``ListObjectsV2`` on the store's prefix with ``MaxKeys=1``, the call the store's own
+        listings make, so an identity whose listing is limited to that prefix (an ``s3:prefix`` condition), which
+        ``HeadBucket`` would refuse, is asked only what the store will ask. It goes on a client of its own with
+        5 s to connect, 5 s to read and one attempt, on a thread of its own, and the whole probe is held to
+        ``PROBE_TIMEOUT_SECONDS`` (``call_within``: a call still blocked then does not hold the start).
+
+        The answer is classed by S3's error code:
+        - ``NoSuchBucket`` (or a 404): the bucket is missing; refused.
+        - ``AccessDenied``: the bucket answered, so it exists; this identity may not list it, which an identity
+          with object permissions only cannot. Not refused: one warning names the store.
+        - anything else (a key S3 does not know, a signature it refuses, an expired token, no credentials, a
+          transport failure, no answer in time): unreachable, refused with S3's own reason.
+
+        Raises:
+            StoreUnavailable: The bucket does not exist, or could not be reached.
+        """
+        what = f'The store bucket {store_display_name(self._bucket)}'
+
+        def listing() -> None:
+            from botocore.config import Config
+
+            config = Config(connect_timeout=5, read_timeout=5, retries={'mode': 'standard', 'total_max_attempts': 1})
+            arguments = {'Bucket': self._bucket, 'MaxKeys': 1}
+            if self._prefix:
+                arguments['Prefix'] = self._prefix
+            self._new_client(config).list_objects_v2(**arguments)
+
+        try:
+            await call_within(listing, PROBE_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise StoreUnavailable(
+                what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
+            ) from None
+        except Exception as e:  # noqa: BLE001 - every failure is classed below
+            response = getattr(e, 'response', None)
+            error = response.get('Error', {}) if isinstance(response, dict) else {}
+            code = str(error.get('Code') or '')
+            if code in ('404', 'NoSuchBucket', 'NotFound'):
+                raise StoreUnavailable(what, missing=True) from None
+            if code == 'AccessDenied':
+                # The bucket answered: it exists. Only listing is refused to this identity, so the server starts.
+                _log.warning(
+                    '%s answered, but this server may not list it (AccessDenied); the server starts, and reads and '
+                    'writes the store with the permissions it has',
+                    what,
+                )
+                return
+            if code:
+                message = str(error.get('Message') or '').strip()
+                reason = f'{code}: {message}' if message else code
+            else:
+                reason = f'{type(e).__name__}: {e}'
+            # The SDK can quote the bucket value whole (a ParamValidationError for a name it refuses); a URL that
+            # carries credentials before the bucket name would put them in the sentence, so the bucket is written
+            # there as the sentence names it
+            if self._bucket:
+                reason = reason.replace(self._bucket, store_display_name(self._bucket))
+            raise StoreUnavailable(what, missing=False, reason=reason) from None
 
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
@@ -969,30 +1045,40 @@ class S3Store(IStore):
     def _get_client(self):
         """Get or create S3 client."""
         if self._s3_client is None:
-            try:
-                import boto3
-
-                if self._access_key_id and self._secret_access_key:
-                    self._s3_client = boto3.client(
-                        's3',
-                        aws_access_key_id=self._access_key_id,
-                        aws_secret_access_key=self._secret_access_key,
-                        region_name=self._region,
-                        endpoint_url=self._endpoint,
-                    )
-                else:
-                    self._s3_client = boto3.client(
-                        's3',
-                        region_name=self._region,
-                        endpoint_url=self._endpoint,
-                    )
-
-            except ImportError:
-                raise StorageError('boto3 library not installed. Install with: pip install boto3')
-            except Exception as e:
-                raise StorageError(f'Failed to create S3 client: {e}') from e
-
+            self._s3_client = self._new_client()
         return self._s3_client
+
+    def _new_client(self, config=None):
+        """
+        A new S3 client with this store's credentials, region and endpoint.
+
+        Args:
+            config: A botocore ``Config`` for this client (the probe's short timeouts), or None for the defaults.
+
+        Returns:
+            The client.
+
+        Raises:
+            StorageError: boto3 is not installed, or the client could not be made.
+        """
+        try:
+            import boto3
+
+            extra = {'config': config} if config is not None else {}
+            if self._access_key_id and self._secret_access_key:
+                return boto3.client(
+                    's3',
+                    aws_access_key_id=self._access_key_id,
+                    aws_secret_access_key=self._secret_access_key,
+                    region_name=self._region,
+                    endpoint_url=self._endpoint,
+                    **extra,
+                )
+            return boto3.client('s3', region_name=self._region, endpoint_url=self._endpoint, **extra)
+        except ImportError:
+            raise StorageError('boto3 library not installed. Install with: pip install boto3')
+        except Exception as e:
+            raise StorageError(f'Failed to create S3 client: {e}') from e
 
     def _get_key(self, path: str) -> str:
         """Convert relative path to S3 key."""

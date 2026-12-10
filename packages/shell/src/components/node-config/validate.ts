@@ -196,7 +196,7 @@ function typeMismatch(kind: string, value: unknown): string | null {
  * @param config - The node's stored config.
  * @returns The problems, empty when the config is valid.
  */
-export function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined): IConfigProblem[] {
+export function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined, provider?: string): IConfigProblem[] {
 	const declared = schema?.properties;
 	if (!schema || !Array.isArray(declared)) return [];
 
@@ -211,7 +211,7 @@ export function validateConfig(schema: Partial<INodeSchema> | undefined, config:
 	const { prefixes, names } = collectPrefixes(properties, leaves, dotted);
 
 	// Step 1: unknown keys
-	walkStored(config ?? {}, '', byPath, prefixes, names, problems);
+	walkStored(config ?? {}, '', byPath, prefixes, names, problems, provider);
 
 	// Step 2: stale selector values
 	const stale = new Set<string>();
@@ -328,7 +328,7 @@ function collectPrefixes(properties: ServiceProperty[], leaves: ILeafEntry[], do
 }
 
 /** Reports stored keys the schema has no place for (rocketlib `_flatten_conn_config`). */
-function walkStored(node: unknown, prefix: string, byPath: Map<string, ILeafEntry>, prefixes: Set<string>, names: Set<string>, problems: IConfigProblem[]): void {
+function walkStored(node: unknown, prefix: string, byPath: Map<string, ILeafEntry>, prefixes: Set<string>, names: Set<string>, problems: IConfigProblem[], provider?: string): void {
 	if (node === null || typeof node !== 'object' || Array.isArray(node)) {
 		if (node !== null && node !== undefined) problems.push({ path: prefix.replace(/\.$/, ''), message: 'must be a group of settings' });
 		return;
@@ -348,10 +348,20 @@ function walkStored(node: unknown, prefix: string, byPath: Map<string, ILeafEntr
 		}
 		if (byPath.has(path)) continue;
 		if (prefixes.has(path)) {
-			if (value !== null && value !== undefined) walkStored(value, `${path}.`, byPath, prefixes, names, problems);
+			if (value !== null && value !== undefined) walkStored(value, `${path}.`, byPath, prefixes, names, problems, provider);
 			continue;
 		}
 		if (!prefix && (EDITOR_OWNED_KEYS.has(key) || RETIRED_ROOT_KEYS.has(key))) continue;
+		// A root `type` that only echoes the component's own provider, or is null, is what the
+		// server's resolver skips rather than refuses: many saved pipelines carry that echo, and
+		// refusing it here marked a node misconfigured for a pipeline the server runs. The echo
+		// is left out of the resolve and the stored config is not changed, so this editor does
+		// not add it and does not drop it either. A node that DECLARES `type` -- every source,
+		// and search_exa with its search mode -- never reaches this line, because a declared
+		// name is in `byPath` or `prefixes` above and is read and checked as its own setting.
+		// Any other value is still an unknown key, in the same words the resolver uses, and
+		// with no provider known only null is skipped.
+		if (!prefix && key === 'type' && (value === null || (!!provider && value === provider))) continue;
 		problems.push({ path, message: `unknown config key "${path}"`, unknownKey: true });
 	}
 }
