@@ -4338,6 +4338,41 @@ async def test_a_private_engines_end_records_nothing(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_failure_record_the_history_never_answers_is_given_up_and_the_teardown_ends(monkeypatch):
+    """
+    Failing first: the teardown awaited the failure record with no bound, so a deployment history whose append
+    never returned held the teardown (and a failed start, which waits for it under its key's start lock) for as
+    long as the store took. The record is now given up after CONST_FAILURE_RECORD_TIMEOUT with one warning that
+    names the project, and the teardown carries on to its end.
+    """
+    import ai.modules.task.task_engine as engine
+    from ai.modules.task import deployment_failures
+
+    async def never_answers(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(deployment_failures, 'record_engine_end', never_answers)
+    monkeypatch.setattr(engine, 'CONST_FAILURE_RECORD_TIMEOUT', 0.05)
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1)
+    t.shared = True
+    t.project_id = 'proj-1'
+    t._stop_reason = None
+    t._server.broadcast_server_event = AsyncMock()
+    t._server.control_by_key = {'starter-key': SimpleNamespace(name='starter')}.__getitem__
+    t._holds = {'starter-key': False}
+    t._first_holder = 'starter-key'
+    t._run_logs = {}
+
+    await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await asyncio.wait_for(TaskEngine._terminated(t), 5)
+
+    assert len(warned) == 1
+    assert 'proj-1' in warned[0] and 'was not recorded' in warned[0]
+
+
+@pytest.mark.asyncio
 async def test_a_request_waiting_on_a_stopped_private_engine_reads_its_engines_exit_text():
     """A private engine's end is its owner's own: a waiting request's STOPPED error carries the engine's text."""
     from ai.modules.task.types import TaskError
