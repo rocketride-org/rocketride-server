@@ -48,11 +48,12 @@ from ai import node as ai_node
 # A MODEL REPOSITORY'S OWN CODE
 # =============================================================================
 
-#: The operator's setting naming the models whose own repository code the Hugging Face loaders may run
-#: (``trust_remote_code``): a comma-separated list of exact model ids, no wildcard and no prefix. Unset, none. A model
-#: needs it when its config's ``auto_map`` names classes of its own; none of the models the shipped nodes load
-#: does. A hosted or shared-host engine refuses the setting (task_engine ``subprocess_env_refusals``): its tasks
-#: run no model's repository code.
+#: The operator's setting naming the models whose own repository code the sentence-transformers and transformers
+#: loaders (the embedding and named-entity nodes) may run (``trust_remote_code``): a comma-separated list of exact
+#: model ids, no wildcard and no prefix. Unset, none. A model needs it when its config's ``auto_map`` names classes of
+#: its own; none of the models those nodes ship with does. A hosted or shared-host engine refuses the setting
+#: (task_engine ``subprocess_env_refusals``). The vision loaders (caption, background removal) do not read it: they
+#: run their pinned model's repository code on every engine.
 CONST_TRUSTED_MODEL_CODE = 'RR_TRUSTED_MODEL_CODE'
 
 

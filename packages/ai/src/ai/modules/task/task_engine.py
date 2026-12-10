@@ -760,7 +760,8 @@ def subprocess_env_refusals(environ: Mapping[str, str]) -> List[str]:
 
 def _trusted_model_code_refusal(environ: Mapping[str, str]) -> List[str]:
     """
-    A hosted or shared-host engine's refusal of ``RR_TRUSTED_MODEL_CODE``: its tasks run no model's repository code.
+    A hosted or shared-host engine's refusal of ``RR_TRUSTED_MODEL_CODE``: no embedding or named-entity model runs
+    its repository code there.
 
     The setting lets a self-hosted operator's models run code from their own repositories
     (``ai.common.models.base``). Where tasks share a host, that code would run beside every other tenant's.
@@ -775,7 +776,7 @@ def _trusted_model_code_refusal(environ: Mapping[str, str]) -> List[str]:
         return []
     return [
         'RR_TRUSTED_MODEL_CODE names models whose own repository code a task would run; a hosted or shared-host '
-        "engine runs no model's repository code: unset it."
+        'engine lets no embedding or named-entity model run its repository code: unset it.'
     ]
 
 
