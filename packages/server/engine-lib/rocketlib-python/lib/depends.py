@@ -1808,7 +1808,13 @@ def _constraints_for_uncovered(lock: ConstraintsLock, requirements: str, uncover
     exe_dir = _get_executable_dir()
     # The key names the lock text the cached body is built from, not the file as it is now
     lock_digest = hashlib.md5(lock.text.encode('utf-8')).hexdigest()
-    parts = [lock_digest, _file_digest(_get_overrides_path()), *uncovered]
+    # THE LINES AS THEY WILL BE READ, with each line's ``${VAR}`` put in: two
+    # values of one variable leave the raw lines byte-identical, so a key over
+    # those alone served both values the same cached resolve and the install
+    # was built against whichever one resolved first. uv still receives the
+    # RAW lines in the file written below - it does its own expansion, and
+    # that is the text it must see - so this expansion is for the key only.
+    parts = [lock_digest, _file_digest(_get_overrides_path()), *(_expand_env(line) for line in uncovered)]
     digest = hashlib.md5('\0'.join(parts).encode('utf-8')).hexdigest()[:16]
     result_path = os.path.join(cache_dir, f'constraints-{digest}.txt')
     if os.path.exists(result_path):
@@ -2257,6 +2263,22 @@ def _verdict_key(requirements_path: str, constraints_path: str) -> Optional[str]
 
     parts = [_VERDICT_SCHEMA, sys.executable, sys.version]
     parts.extend(_file_digest(path) for path in closure)
+
+    # WHAT THE LINES MEAN, not only what they say. pip and uv expand ``${VAR}``
+    # in a requirements line, so two runs with different values for one
+    # variable ask for different packages out of byte-identical files -
+    # ``demo @ ${WHEEL_URL}`` is one wheel today and another tomorrow. The
+    # digests above cannot see that, and a verdict keyed on them alone stayed
+    # "satisfied" across such a change and left the old install in place.
+    #
+    # So the expanded text of every line this file asks for goes in too,
+    # includes resolved (``_file_lines``) and each line's variables put in.
+    # Hashed, never stored or logged: a value here can be a URL carrying
+    # credentials, and only the digest of it reaches the key.
+    parts.append(
+        hashlib.md5('\0'.join(_expand_env(line) for line in _file_lines(requirements_path)).encode('utf-8')).hexdigest()
+    )
+
     parts.extend(
         [
             _file_digest(constraints_path),
