@@ -216,7 +216,7 @@ from .address import (
 from rocketlib import debug, error, warning
 
 if TYPE_CHECKING:
-    from ai.egress.keyring import KeyringBackend
+    from ai.egress.keyring import AccountRef, KeyringBackend
     from ai.egress.service import EgressService
 
 
@@ -4400,6 +4400,109 @@ class TaskServer(DAPBase):
                 f'(their next request is refused): ' + '; '.join(failures)
             )
         return released
+
+    def connection_changed(
+        self,
+        row_id: str,
+        account: Optional['AccountRef'],
+        *,
+        revoked: bool,
+        may_see: Callable[[TaskControl], bool],
+    ) -> Dict[str, Any]:
+        """
+        Make a connection's write reach every live control whose resolved credentials name its row.
+
+        Each such control's credential value is marked again, with the row's new revision (an edit, a rotation, a
+        scope change, an enable) or :data:`REVOKED_REVISION` (a disable or a delete), so its global key changes,
+        and the IGlobals built on the old value are retired as a configuration change retires them
+        (:meth:`global_key_changed`): a slot no binding holds ends now, and the control's next request builds a
+        fresh one, whose credential fetch gets the row as it is now (refused in words once it is revoked).
+
+        A slot a binding holds ends at that binding's release, so the control keeps the old secret while that work
+        runs: a request or a streamed pipe until it ends, and a self-driven source (a listener, a scan) for its whole
+        life, since its own work runs on the engine's default slot, which no release ends. Such a control is counted
+        in ``stillHeld``. On a disable or a delete, whose point is that the key stops being used, each one is ended by
+        the ordinary stop (:meth:`stop_task`), in the background so the reply is not held: its callers read the
+        stopped engine's sentence, as for any stop.
+
+        Only this server's controls are reached: a control another server process runs learns of the write at its
+        next start, through the revision in its resolved value (a keyring that keeps none gives it no revision, and
+        such a control then keeps the old value until it restarts).
+
+        Args:
+            row_id: The keyring row that was written.
+            account: The row as it is now (``KeyringBackend.get``), or None when it is no longer active.
+            revoked: True for a disable or a delete.
+            may_see: Whether the caller may see a control (its id is named in the reply only then).
+
+        Returns:
+            ``released`` (controls whose old IGlobals were retired), ``stillHeld`` (those of them still holding the
+            old global for work under way), ``ended`` (those a revocation stopped) and ``controls``: the ids of the
+            controls counted that the caller may see. Never a value, a field or a secret.
+        """
+        from .task_credentials import REVOKED_REVISION, with_connection
+
+        released, still_held, ended = 0, 0, 0
+        named: List[str] = []
+        for control in list(self._task_control.values()):
+            nodes = [node for node, cred in (control.credentials or {}).items() if cred.account.row_id == row_id]
+            if not nodes:
+                continue
+
+            # Step 1: the value marked again, so the key the control's IGlobals are shared by changes
+            credentials = dict(control.credentials)
+            marked = 0
+            for node in nodes:
+                cred = credentials[node]
+                connection = cred.value.get('connection')
+                if not connection:
+                    # A keyring that gives no connection ids gives no revision either: nothing to mark, and the
+                    # control is not counted as released (its key would not change)
+                    continue
+                marked += 1
+                value = with_connection(
+                    cred.value,
+                    connection,
+                    account if account is not None else cred.account,
+                    REVOKED_REVISION if revoked else '',
+                )
+                credentials[node] = replace(cred, account=account if account is not None else cred.account, value=value)
+            if not marked:
+                continue
+            old_key, old_callers = control.global_key, control.caller_fingerprints()
+            control.credentials = credentials
+            control.refresh_global_key()
+
+            # Step 2: the slots built on the old value retired, every caller's (config_changed: the config is not)
+            self.global_key_changed(control, old_key, old_callers, True)
+            released += 1
+
+            # Step 3: work under way keeps the old global until it ends; a revocation ends it
+            if self._holds_old_global(control):
+                still_held += 1
+                if revoked:
+                    ended += 1
+                    self._in_background(
+                        self.stop_task(control.key, reason='connection revoked'), f'stop of {control.key}'
+                    )
+            if may_see(control):
+                named.append(control.id)
+        if released:
+            self.debug_message(
+                f'Connection row {row_id} changed: {released} control(s) released, {still_held} still held'
+                + (f', {ended} ended' if ended else '')
+            )
+        return {'released': released, 'stillHeld': still_held, 'ended': ended, 'controls': named}
+
+    @staticmethod
+    def _holds_old_global(control: TaskControl) -> bool:
+        """Whether work under way keeps the control's old IGlobal: a self-driven source, or an open binding or pipe."""
+        engine = control.task
+        if engine is None:
+            return False
+        if getattr(engine, 'self_driven', False):
+            return True
+        return bool(control.inflight) or any(control.open_pipes.values()) or engine.bindings_of(control.key) > 0
 
     async def release_team_holds(self, org_id: str, team_id: str) -> int:
         """

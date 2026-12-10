@@ -4274,6 +4274,22 @@ async def test_the_file_keyring_lists_changes_and_deletes_through_the_command(fi
 
 
 @pytest.mark.asyncio
+async def test_the_file_keyrings_revision_is_never_in_an_answer(file_keyring):
+    # The revision is for a node's resolved value alone: what a person sees of a connection is unchanged by it
+    conn = _conn()
+    created = await _call(conn, 'create', **_create_args())
+    updated = await _call(conn, 'update', credentialId=created['id'], name='renamed')
+    allowed = await _call(conn, 'allow', credentialId=created['id'], scopes=['docs'])
+    listed = await _call(conn, 'list')
+    got = await _call(conn, 'get', credentialId=created['id'])
+
+    # The row on disk has moved twice
+    assert file_keyring.get(created['id']).revision == '2'
+    for answer in (created, updated, allowed, got, *listed['credentials']):
+        assert 'revision' not in answer
+
+
+@pytest.mark.asyncio
 async def test_the_file_keyring_never_keeps_a_field_both_secret_and_not_through_an_update(file_keyring):
     conn = _conn()
     created = await _call(conn, 'create', **_create_args())
@@ -4525,6 +4541,136 @@ async def test_a_server_with_no_egress_proxy_still_deletes_and_updates(keyring, 
     assert (await _call(conn, 'update', credentialId='own', status='disabled'))['status'] == 'disabled'
     assert await _call(conn, 'delete', credentialId='own') == {'id': 'own'}
     assert 'own' not in keyring.rows
+
+
+# =============================================================================
+# A WRITE REACHES THE LIVE CONTROLS ON THE CONNECTION
+# =============================================================================
+
+#: What the stand-in server answers for every change: the counts, and the one control the caller may see.
+REACHED = {'released': 2, 'stillHeld': 1, 'ended': 1, 'controls': ['=control/' + 'a' * 32]}
+
+
+class _LiveServer:
+    """A server stand-in recording each connection change it is told of, and what the keyring held by then."""
+
+    def __init__(self, ring: _AdminKeyring, *, fail: bool = False) -> None:
+        self.ring = ring
+        self.fail = fail
+        self.changes: List[Dict[str, Any]] = []
+
+    def connection_changed(self, row_id, account, *, revoked, may_see):
+        self.changes.append(
+            {
+                'row_id': row_id,
+                'account': account,
+                'revoked': revoked,
+                'may_see': may_see,
+                # (updated, added, deleted): the write had landed before the server heard of it
+                'written': (len(self.ring.updated), len(self.ring.added), len(self.ring.deleted)),
+            }
+        )
+        if self.fail:
+            raise RuntimeError(f'the control registry is busy holding {APIKEY}')
+        return dict(REACHED)
+
+
+@pytest.mark.asyncio
+async def test_an_update_reaches_the_live_controls_on_the_connection_and_says_how_many(keyring):
+    server = _LiveServer(keyring)
+
+    body = await _call(_egress_conn(server), 'update', credentialId='own', name='renamed')
+
+    # The reply is the connection as listed, and the reach beside it
+    assert body['name'] == 'renamed' and {key: body[key] for key in REACHED} == REACHED
+    [change] = server.changes
+    # The row as it is after the write, still active: an edit, not a revocation
+    assert (change['row_id'], change['revoked'], change['written']) == ('own', False, (1, 0, 0))
+    assert change['account'] == keyring.rows['own'].ref() and change['account'].name == 'renamed'
+    _no_secret(body)
+
+
+@pytest.mark.asyncio
+async def test_disabling_a_connection_reaches_its_controls_as_a_revocation_and_enabling_it_as_an_edit(keyring):
+    server = _LiveServer(keyring)
+    conn = _egress_conn(server)
+
+    disabled = await _call(conn, 'update', credentialId='own', status='disabled')
+    enabled = await _call(conn, 'update', credentialId='own', status='active')
+
+    assert disabled['status'] == 'disabled' and {key: disabled[key] for key in REACHED} == REACHED
+    assert enabled['status'] == 'active' and {key: enabled[key] for key in REACHED} == REACHED
+    # A disabled row is not answered by the keyring: the server is told it is revoked, with no row
+    assert [(c['row_id'], c['account'], c['revoked']) for c in server.changes] == [
+        ('own', None, True),
+        ('own', keyring.rows['own'].ref(), False),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_allow_reaches_the_live_controls_on_the_connection(keyring):
+    server = _LiveServer(keyring)
+
+    body = await _call(_egress_conn(server), 'allow', credentialId='own', scopes=['docs'])
+
+    assert body['scopes'] == ['docs'] and {key: body[key] for key in REACHED} == REACHED
+    [change] = server.changes
+    assert (change['row_id'], change['revoked'], change['written']) == ('own', False, (0, 1, 0))
+    assert change['account'].scopes == ('docs',)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_reaches_the_live_controls_on_the_connection_as_a_revocation(keyring):
+    server = _LiveServer(keyring)
+
+    body = await _call(_egress_conn(server), 'delete', credentialId='own')
+
+    assert body == {'id': 'own', **REACHED}
+    [change] = server.changes
+    assert (change['row_id'], change['account'], change['revoked'], change['written']) == ('own', None, True, (0, 0, 1))
+
+
+@pytest.mark.asyncio
+async def test_the_callers_view_of_a_control_it_cannot_read_shows_nothing(keyring):
+    # The reply names a control only where the caller may see it; a control the check cannot read is not one
+    server = _LiveServer(keyring)
+
+    await _call(_egress_conn(server), 'update', credentialId='own', name='renamed')
+
+    assert server.changes[0]['may_see'](object()) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('server', [None, SimpleNamespace()], ids=['no-server', 'no-control-registry'])
+async def test_with_no_server_to_reach_a_reply_carries_no_reach(keyring, server):
+    conn = _egress_conn(server)
+
+    replies = [
+        await _call(conn, 'update', credentialId='own', name='renamed'),
+        await _call(conn, 'allow', credentialId='own', scopes=['docs']),
+        await _call(conn, 'delete', credentialId='own'),
+    ]
+
+    assert all(key not in reply for reply in replies for key in REACHED)
+    assert replies[-1] == {'id': 'own'}
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_cannot_reach_its_controls_never_fails_the_write(keyring, monkeypatch):
+    # The write has committed by then: it stands, and the failure is logged by its type alone, never its text
+    said: List[str] = []
+    monkeypatch.setattr(cmd_credentials, 'warning', said.append)
+    conn = _egress_conn(_LiveServer(keyring, fail=True))
+
+    updated = await _call(conn, 'update', credentialId='own', name='renamed')
+    allowed = await _call(conn, 'allow', credentialId='own', scopes=['docs'])
+    deleted = await _call(conn, 'delete', credentialId='own')
+
+    assert updated['name'] == 'renamed' and allowed['scopes'] == ['docs'] and deleted == {'id': 'own'}
+    assert all(key not in reply for reply in (updated, allowed) for key in REACHED)
+    assert 'own' not in keyring.rows
+    assert said == ['The connection change could not reach its live controls (RuntimeError)'] * 3
+    _no_secret(said)
 
 
 # =============================================================================

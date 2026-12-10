@@ -101,6 +101,7 @@ where a call's custom services are in scope.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple, Union
@@ -2599,6 +2600,55 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     return None if missing else key
 
 
+#: The value a node's resolved credential carries in place of a revision once its connection is disabled or deleted:
+#: never a real revision's mark, so the key the node's IGlobal is shared by changes and the slot built on the old
+#: secret is retired (``TaskServer.connection_changed``)
+REVOKED_REVISION = 'revoked'
+
+
+def revision_mark(connection: str, revision: str) -> str:
+    """
+    The opaque mark of one write of a connection: what a node's resolved credential value carries as ``revision``.
+
+    A hash of the connection's id (itself a keyed hash of the row id, ``connection_id_of``) and the row's revision,
+    never of a secret: it tells a node only that the row changed, and it changes on every write of the row (a
+    rotation, a field edit, a scope edit, a status change). The value is part of what the global key hashes
+    (``TaskControl.resolved_caller_config``), so a changed connection changes the key a node's IGlobal is shared by.
+
+    Args:
+        connection: The connection's id.
+        revision: The row's revision as its keyring gives it (``AccountRef.revision``), or :data:`REVOKED_REVISION`.
+
+    Returns:
+        32 hex digits.
+    """
+    return hashlib.sha256(f'{connection}:{revision}'.encode('utf-8')).hexdigest()[:32]
+
+
+def with_connection(
+    value: Mapping[str, Any], connection: str, account: AccountRef, revision: str = ''
+) -> Dict[str, Any]:
+    """
+    A node's resolved credential value with its connection's id and, when the keyring keeps one, its revision mark.
+
+    Args:
+        value: The value as resolved (``node``, ``control``, ``type``, ``scopes``).
+        connection: The connection's id.
+        account: The row; its ``revision`` is read when ``revision`` is not given.
+        revision: The revision to mark instead of the row's (:data:`REVOKED_REVISION` for a revoked connection).
+
+    Returns:
+        A new dict. A backend that keeps no revision (``AccountRef.revision`` empty) adds none, and the value is the
+        one it was before revisions existed: the connection's edits then reach its nodes through the release on edit
+        alone (``TaskServer.connection_changed``).
+    """
+    marked = {**value, 'connection': connection}
+    revision = revision or getattr(account, 'revision', '') or ''
+    if revision:
+        marked['revision'] = revision_mark(connection, revision)
+    return marked
+
+
 async def connection_id_of(row_id: str) -> Optional[str]:
     """
     The id of the connection a node runs on, as its resolved value carries it (R377); None with no keyring able to say.
@@ -2847,7 +2897,7 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
     for node_id, resolved in list(credentials.items()):
         connection = await connection_id_of(resolved.account.row_id)
         if connection is not None:
-            value = {**resolved.value, 'connection': connection}
+            value = with_connection(resolved.value, connection, resolved.account)
             credentials[node_id] = NodeCredential(resolved.account, resolved.scopes, value)
 
     # Step 8: every node's record at once, as a new dict. Each node's scopes
