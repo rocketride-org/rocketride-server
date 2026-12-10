@@ -70,6 +70,8 @@ def test_the_service_declares_an_aparavi_connection_for_a_node_with_no_url_and_n
     definitions = services['propertyDefinitions']
     assert definitions['aparavi_connection.url']['required'] is True
     assert definitions['aparavi_connection.password']['secret'] is True
+    # Saved exactly as typed, as the node's own password is: a password's spaces are its own
+    assert definitions['aparavi_connection.password']['trim'] is False
     # The node keeps its own fields; its URL is optional now, so it can be left empty for the connection
     assert definitions['aparavi.url'].get('optional') is True and 'required' not in definitions['aparavi.url']
     assert definitions['aparavi.password']['secret'] is True
