@@ -431,7 +431,10 @@ export const CompletionsChart: React.FC<CompletionsChartProps> = ({ dataPoints, 
 		const cpuPercentData = filtered.map((p) => p.cpuPercent || 0);
 		const cpuMemoryData = filtered.map((p) => (p.cpuMemoryMb || 0) / 1000);
 		const gpuMemoryData = filtered.map((p) => (p.gpuMemoryMb || 0) / 1000);
+		const gpuPercentData = filtered.map((p) => p.gpuPercent ?? 0);
 		const showFailures = hasFailures(filtered);
+		// Absent on every point means there is no GPU reading to draw, so the series stays off
+		const showGpuPercent = filtered.some((p) => typeof p.gpuPercent === 'number');
 
 		const datasets: ChartDataset<'line', number[]>[] = [
 			{
@@ -511,6 +514,24 @@ export const CompletionsChart: React.FC<CompletionsChartProps> = ({ dataPoints, 
 				pointHoverBorderColor: colors.white,
 				pointHoverBorderWidth: 2,
 				yAxisID: 'y',
+			});
+		}
+
+		if (showGpuPercent) {
+			datasets.push({
+				label: 'GPU %',
+				data: gpuPercentData,
+				backgroundColor: colors.purpleFill,
+				borderColor: colors.purple,
+				borderWidth: 2,
+				fill: false,
+				tension: 0.4,
+				pointRadius: 0,
+				pointHoverRadius: 4,
+				pointHoverBackgroundColor: colors.purple,
+				pointHoverBorderColor: colors.white,
+				pointHoverBorderWidth: 2,
+				yAxisID: 'y1',
 			});
 		}
 
