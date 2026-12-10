@@ -633,8 +633,16 @@ def pinned_refusal(error: BaseException, ca_pem: str) -> Optional[str]:
     return PINNED_REFUSAL if ca_pem.strip() and chain_untrusted(error) else None
 
 
-def _pinned_transport(context: ssl.SSLContext, proxy: Any) -> Any:
-    """An httpx transport on a pinned context that says :data:`PINNED_REFUSAL` for a chain it does not trust."""
+def _pinned_transport(context: ssl.SSLContext, proxy: Any, *, limits: Any = None) -> Any:
+    """
+    An httpx transport on a pinned context that says :data:`PINNED_REFUSAL` for a chain it does not trust.
+
+    Args:
+        context: The pinned context the transport verifies against.
+        proxy: The operator's proxy, or None.
+        limits: The ``httpx.Limits`` of the transport's pool; None is httpx's default. A client given a transport
+            ignores its own ``limits``, so a caller that needs other limits gives them here.
+    """
     import httpx
 
     # Through an https:// proxy two TLS sessions open: the proxy's own, then the target's inside the tunnel
@@ -671,7 +679,8 @@ def _pinned_transport(context: ssl.SSLContext, proxy: Any) -> Any:
                     raise httpx.ConnectError(PINNED_REFUSAL, request=request) from error
                 raise
 
-    return _PinnedTransport(verify=context, proxy=proxy, trust_env=False)
+    pool = {} if limits is None else {'limits': limits}
+    return _PinnedTransport(verify=context, proxy=proxy, trust_env=False, **pool)
 
 
 def connection_httpx_kwargs(
@@ -682,6 +691,7 @@ def connection_httpx_kwargs(
     verify: Optional[bool] = None,
     proxy_type: Any = None,
     field: str = 'caCertificate',
+    limits: Any = None,
 ) -> Dict[str, Any]:
     """
     :func:`httpx_kwargs` for a connection's server, its trust built as :func:`connection_context` builds it.
@@ -694,6 +704,9 @@ def connection_httpx_kwargs(
             that always passed it.
         proxy_type: As :func:`httpx_kwargs`.
         field: As :func:`connection_context`.
+        limits: The ``httpx.Limits`` of the pinned transport's pool (None is httpx's default). Used only when the
+            keywords carry a pinned transport, which the client's own ``limits`` would not reach; otherwise the
+            caller's ``limits`` on the client applies as before.
 
     Returns:
         ``trust_env``, and ``proxy`` and ``verify`` when they are set.
@@ -704,10 +717,12 @@ def connection_httpx_kwargs(
     _within_limit(ca_pem, field)
     kwargs = httpx_kwargs(system_store=base == 'system', extra_pem=ca_pem, verify=verify, proxy_type=proxy_type)
     if pinned and ca_pem.strip() and kwargs.get('verify') is not False:
-        # One transport carries the pinned context and the operator's proxy (a client given a transport takes
-        # neither from its own keywords), and says PINNED_REFUSAL for a server its CA does not sign
+        # One transport carries the pinned context, the operator's proxy and the caller's pool limits (a client
+        # given a transport takes none of them from its own keywords), and says PINNED_REFUSAL for a server its CA
+        # does not sign
         context = connection_context(ca_pem, base=base, pinned=True, field=field)
-        return {'trust_env': False, 'transport': _pinned_transport(context, kwargs.get('proxy'))}
+        transport = _pinned_transport(context, kwargs.get('proxy'), limits=limits)
+        return {'trust_env': False, 'transport': transport}
     return kwargs
 
 

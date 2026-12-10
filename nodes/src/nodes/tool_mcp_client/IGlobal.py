@@ -194,15 +194,21 @@ def _open_http(
             for name in private:
                 request.headers.pop(name, None)
 
+    # No connection limit: a legacy SSE session holds one GET open for its life and posts beside it, so with a capped
+    # pool full of open streams the next request would wait until a session ends
+    limits = httpx.Limits(max_connections=None, max_keepalive_connections=20)
     return httpx.Client(
         # The system's store with the operator's outbound CA and proxy when the install names them; on a connection
         # that gives its own CA, that CA and the operator's only. With no CA (every mode but such a connection) this
-        # is exactly httpx_kwargs(system_store=True), as before
-        **connection_httpx_kwargs(connection_ca if connection_origin is not None else '', base='system', pinned=True),
+        # is exactly httpx_kwargs(system_store=True), as before. Such a connection's keywords carry a transport, and
+        # a client given one ignores its own limits, so the same limits go to that transport's pool too
+        **connection_httpx_kwargs(
+            connection_ca if connection_origin is not None else '', base='system', pinned=True, limits=limits
+        ),
         follow_redirects=True,
         headers={'Accept-Encoding': 'identity'},
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
-        limits=httpx.Limits(max_connections=None, max_keepalive_connections=20),
+        limits=limits,
         event_hooks={
             'request': ([_refuse_off_origin(connection_origin)] if connection_origin is not None else [])
             + [keep_private_headers_home]

@@ -209,6 +209,36 @@ def test_a_connection_with_its_own_ca_trusts_it_and_the_operators_only(monkeypat
     assert asked == [('', 'system', True)]
 
 
+def test_a_connection_with_its_own_ca_keeps_the_unlimited_pool_on_its_pinned_transport(tmp_path):
+    # httpx ignores a client's limits once it is given a transport, so the pinned transport's own pool must carry
+    # them: at httpx's default of 100 connections, the 101st legacy SSE session (one GET held open each) would wait
+    import importlib.util
+    import sys
+
+    from ai.common.utils import ConnectionOrigin
+
+    helper = Path(__file__).resolve().parents[3] / 'packages' / 'ai' / 'tests' / 'ai' / 'common' / 'utils'
+    spec = importlib.util.spec_from_file_location('mcp_test_tls_server', helper / 'tls_test_server.py')
+    tls_test_server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tls_test_server)
+    cert, _key = tls_test_server.make_cert(tmp_path)
+    pem = Path(cert).read_text(encoding='ascii')
+
+    http = _modules()._open_http(
+        'https://mcp.example.com/v1/mcp',
+        None,
+        connection_origin=ConnectionOrigin.of('https://mcp.example.com/v1'),
+        connection_ca=pem,
+    )
+    try:
+        transport = http._transport
+        assert type(transport).__name__ == '_PinnedTransport'
+        assert transport._pool._max_connections == sys.maxsize
+        assert transport._pool._max_keepalive_connections == 20
+    finally:
+        http.close()
+
+
 def test_the_settings_mode_trusts_the_store_and_no_connections_ca(monkeypatch):
     """The settings mode asks the trust helper with no CA, which is the plain store: no pinned transport."""
     from ai.common.utils import outbound
