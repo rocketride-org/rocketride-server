@@ -50,10 +50,10 @@ newest first, and takes the same paging and filter params. Each row is a
 `source` and `repeated` (how many more of the same kind were held back since the
 last row).
 
-`text` and `startedBy` belong to a failed start only: `text` is the engine's
-own text when the publishing side started the engine, and `startedBy` stands in
-its place when a caller outside the publishing team did. Rows of the other kinds
-carry neither.
+`text` is the engine's own text of a failed start the publishing side
+started, or the server's own refusal of a scheduled run. `startedBy` stands in
+place of `text` on a failed start that a caller outside the publishing team
+started. A crash or an error exit carries neither.
 
 A version's rows are readable by an org admin. Any other caller needs
 `task.monitor` on at least one team, and then reads a version it published

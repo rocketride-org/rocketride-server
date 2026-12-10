@@ -493,11 +493,12 @@ export class DeployApi {
 	 * or exited with an error, or why its schedule was refused.
 	 *
 	 * Each row is a history row (action `engine_failed`) with its record in
-	 * `data`: `kind`, `sentence`, and on a failed start only `text` (the
-	 * engine's own text, when the publishing side started the engine) or
-	 * `startedBy` (in its place, when a caller outside the publishing team
-	 * did), `audience`, `source` and `repeated`. `history` shows the same
-	 * rows without `data`.
+	 * `data`: `kind`, `sentence`, `text` (the engine's own text of a failed
+	 * start the publishing side started, or the server's own refusal of a
+	 * scheduled run) or `startedBy` (in its place, on a failed start a caller
+	 * outside the publishing team started), `audience`, `source` and
+	 * `repeated`. A crash or an error exit carries neither `text` nor
+	 * `startedBy`. `history` shows the same rows without `data`.
 	 *
 	 * A version's rows are readable by an org admin. Any other caller needs
 	 * `task.monitor` on at least one team, and then reads a version it
