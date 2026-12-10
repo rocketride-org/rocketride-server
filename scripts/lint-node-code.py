@@ -3917,8 +3917,11 @@ class FileLint:
             # An explicit stack, never one frame per level: a method holding an expression nested past the
             # recursion limit (a long chained sum) is read like any other. Each entry says whether its node is
             # judged by the scope rule: a definition header's part is yielded as it stands and only its children
-            # are judged, as for the method itself
-            todo = [(child, True) for child in ast.iter_child_nodes(node)]
+            # are judged, as for the method itself. A function's own scope starts at its body: its header
+            # (decorators, default values) runs in the scope it is written in, which yields it as a header part
+            body = getattr(node, 'body', None)
+            start = body if isinstance(body, list) else [body] if isinstance(body, ast.AST) else []
+            todo = [(child, True) for child in start]
             while todo:
                 child, judged = todo.pop()
                 yield child
@@ -3939,7 +3942,11 @@ class FileLint:
             declared = {name for sub in nodes if isinstance(sub, ast.Global) for name in sub.names}
             # A nonlocal name is the enclosing function's, so it is looked up there, never bound here
             outer = {name for sub in nodes if isinstance(sub, ast.Nonlocal) for name in sub.names}
-            local = {a.arg for a in ast.walk(scope.args) if isinstance(a, ast.arg)}
+            # Its declared parameters only: a lambda written in one of its default values has parameters of its own
+            params = scope.args
+            local = {
+                a.arg for a in [*params.posonlyargs, *params.args, *params.kwonlyargs, params.vararg, params.kwarg] if a
+            }
             for sub in nodes:
                 if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id not in declared | outer:
                     local.add(sub.id)
@@ -3962,13 +3969,16 @@ class FileLint:
         scopes: Dict[int, Tuple[Set[str], Set[str], Optional[ast.AST]]] = {}
         owner: Dict[int, ast.AST] = {}
         todo: List[Tuple[ast.AST, Optional[ast.AST]]] = [(method, None)]
+        # Each scope is processed once: a definition listed by more than one walk is not read again
+        queued: Set[int] = {id(method)}
         while todo:
             scope, enclosing = todo.pop()
             nodes, names_declared, names_local = (mine, declared, local) if scope is method else bindings(scope)
             scopes[id(scope)] = (names_declared, names_local, enclosing)
             for sub in nodes:
                 owner.setdefault(id(sub), scope)
-                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and id(sub) not in queued:
+                    queued.add(id(sub))
                     todo.append((sub, scope))
 
         def declared_at(node: ast.AST) -> Set[str]:
