@@ -23,7 +23,13 @@ import unicodedata
 import pytest
 
 from ai.common import door_scope_words
-from ai.common.door_scope_words import SCOPE_NAME_MAX_LENGTH, SCOPE_PATTERN, SCOPE_WORD, scope_problem
+from ai.common.door_scope_words import (
+    SCOPE_NAME_MAX_LENGTH,
+    SCOPE_PATTERN,
+    SCOPE_WORD,
+    door_scope_word,
+    scope_problem,
+)
 
 #: The name branch as it was written before this change: optional whitespace, a first character that
 #: is neither whitespace nor a separator, then anything but a separator, then a second whitespace
@@ -255,3 +261,29 @@ def test_the_count_trims_by_the_same_characters_the_server_looks_a_name_up_by():
 
     assert not strip_only, f'trimmed by str.strip but not whitespace to the pattern: {strip_only}'
     assert not class_only, f'whitespace to the pattern but not trimmed by str.strip: {class_only}'
+
+
+# ---- the word a managed database node hands its door ------------------------
+
+
+@pytest.mark.parametrize('empty', ['', None])
+def test_an_empty_scope_is_handed_to_the_door_as_org(empty):
+    """An explicit empty scope is @org, as the setting says, never the empty word the door reads as the caller's own."""
+    assert door_scope_word(empty) == '@org'
+
+
+def test_a_missing_scope_is_unchanged_it_resolves_to_the_schema_default_org():
+    """A missing scope resolves to the schema's default, @org, before the node reads it, and is handed over as it is."""
+    from ai.common.node_config import node_schema
+
+    for provider in ('rocketride_sql', 'rocketride_vector', 'rocketride_graph'):
+        schema = node_schema(provider)
+        if schema is None:
+            pytest.skip(f'{provider} service definition is not loaded')
+        default = next(field.get('default') for field in schema['properties'] if field.get('name') == 'scope')
+        assert default == '@org' and door_scope_word(default) == '@org'
+
+
+@pytest.mark.parametrize('word', ['@org', '@team', '@me', '@Development', '=team/t-1'])
+def test_every_other_scope_word_is_handed_to_the_door_as_written(word):
+    assert door_scope_word(word) == word

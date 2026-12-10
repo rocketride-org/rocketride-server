@@ -119,6 +119,7 @@ def _install_stubs() -> None:
     utils = types.ModuleType('ai.common.utils')
     utils.parse_bool = config_utils.parse_bool
     utils.config_int = config_utils.config_int
+    utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
 
     falkordb = types.ModuleType('falkordb')
     falkordb.FalkorDB = object

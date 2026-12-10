@@ -22,8 +22,7 @@ more than one provider. The pipeline names no key:
   "id": "llm_1",
   "provider": "llm_openai",
   "config": {
-    "profile": "openai-4o",
-    "openai-4o": {}
+    "model": "gpt-4o"
   }
 }
 ```
@@ -45,26 +44,34 @@ inherit the engine's full environment, only an allowlist:
   except the Hugging Face tokens (`HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`,
   `HUGGINGFACE_HUB_TOKEN`, `HF_API_TOKEN`), which pass only when you opt them
   in with `RR_SUBPROCESS_ENV`
-- every `ROCKETRIDE_` variable (on a hosted engine, every one whose name does
-  not look like a secret; below) except three the engine removes:
-  `ROCKETRIDE_DB_DSNS`, `ROCKETRIDE_DB_DSN`, and `ROCKETRIDE_DB_RESOLVE_ERROR`.
-  The server gives a task no credential or DSN for its managed databases: the
-  three RocketRide database nodes reach their database through the server's
-  doors, and the server runs every statement. A `ROCKETRIDE_` variable you set
-  on the engine yourself still passes as this list says, whatever it holds.
-  Any other `ROCKETRIDE_DB_*` name passes through like the rest, except the
-  data-core broker's retired `ROCKETRIDE_DB_BROKER_URL` and
-  `ROCKETRIDE_DB_BROKER_TOKEN` spellings (below).
-  `ROCKETRIDE_` is the pipelines' and the clients' namespace; the engine's own
-  settings are `RR_` names, which a task does not get unless listed below.
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
-  `RR_PROC_PRIVATE`, `RR_DUMPABLE` and `RR_MOCK` (test servers only). A bare
+  `RR_PROC_PRIVATE`, `RR_DUMPABLE`, `RR_STREAM_DESCRIPTOR` and `RR_MOCK`
+  (test servers only), and
+  the engine's crash-reporting overrides on Linux,
+  `ROCKETRIDE_CRASHPAD_HANDLER` and `ROCKETRIDE_CRASHDB_DIR`, which each
+  task's engine reads under those names. A bare
   provider variable (such as `OPENAI_API_KEY`) is not on the list: on a
   self-hosted engine it reaches a task only when the operator names it in
-  `RR_SUBPROCESS_ENV`. A `ROCKETRIDE_` key the engine sets (such as
-  `ROCKETRIDE_OPENAI_KEY`) reaches a self-hosted task with that namespace, for
-  a pipeline to reference as `${ROCKETRIDE_OPENAI_KEY}`; a hosted engine drops
-  a prefixed name that looks like a secret.
+  `RR_SUBPROCESS_ENV`.
+
+No other `ROCKETRIDE_` variable reaches a task, on any engine, whatever
+`RR_SUBPROCESS_ENV` names (a bare `*` included). `ROCKETRIDE_` is the clients'
+namespace: the address and key an SDK, the CLI or the extension reads, and
+values a client may write (a request's `env`, the account's environment). A
+pipeline still uses those values: a `${ROCKETRIDE_OPENAI_KEY}` in a node's
+configuration is filled in by the server, before the task reads its
+configuration, from the run's environment chain (your organisation's, team's
+and user's values, or the server's own `ROCKETRIDE_` environment on a
+self-hosted install); values sent with a single call fill it only on the
+caller's own dev run. The value reaches the node as configuration, never as a
+variable of the task's process (and a pipeline may not read the engine's
+environment itself: see the `$ENV[...]` rule below). A program a
+node starts (a stdio MCP server, say) gets no `ROCKETRIDE_` variable from the
+engine either; one it needs goes in that node's own environment setting. The
+engine's own settings are `RR_` names, which a task does not get unless listed
+above. The server gives a task no credential or DSN for its managed databases:
+the three RocketRide database nodes reach their database through the server's
+doors, and the server runs every statement.
 
   Separately from what a task's environment holds, the built-in nodes never
   read it for a credential: a node takes its key from its connection or its
@@ -80,6 +87,9 @@ No `AWS_*` variable reaches a task by default: the engine's AWS identity
 (boto3's environment chain: keys, profile, web-identity role, container
 credentials) is the engine's, not a pipeline's. On a self-hosted engine you
 can opt names in with `RR_SUBPROCESS_ENV` (`AWS_REGION`, or `AWS_*`).
+These rules, and the stricter ones below, are what the engine passes: under
+`--runtime=k8s` the cluster can add variables of its own to a task's pod (see
+[Tasks in containers](/operate/self-hosting/task-containers#what-the-cluster-needs)).
 
 A hosted engine, and any task that shares the engine's host, is stricter,
 whatever `RR_SUBPROCESS_ENV` says:
@@ -94,15 +104,18 @@ whatever `RR_SUBPROCESS_ENV` says:
   token it finds by itself to its downloads
 - the engine's home does not pass: none of its `HOME`, `USERPROFILE`,
   `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA` or `XDG_*` values, by
-  default or by any `RR_SUBPROCESS_ENV` entry. Each engine launch gets a fresh,
-  empty home folder of its own in the system temp folder instead, with `HOME`,
-  `USERPROFILE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and
-  `XDG_STATE_HOME` (and on Windows `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and
-  `HOMEPATH`) pointing into it. When the launch ends the engine tries to
-  remove the folder; a removal that fails is logged, naming the folder, and
-  the folder stays until a later server start removes it (once it is a day
-  unchanged and its server is gone). Until then, what the task wrote there
-  stays on disk. The model and package caches keep the engine's locations, so a task
+  default or by any `RR_SUBPROCESS_ENV` entry. Each engine launch under
+  `--runtime=spawn` gets a fresh, empty home folder of its own in the system
+  temp folder instead, with `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` (and on Windows
+  `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`) pointing into it. When
+  the launch ends the engine tries to remove the folder; a removal that fails
+  is logged, naming the folder, and the folder stays until a later server
+  start removes it (once it is a day unchanged and its server is gone). Until
+  then, what the task wrote there stays on disk. A task in a container or a
+  pod keeps the image's own home, new with each one, and gets none of the
+  cache paths below (see [Tasks in containers](/operate/self-hosting/task-containers)).
+  The model and package caches keep the engine's locations, so a task
   finds the models and wheels earlier launches downloaded: `HF_HOME`,
   `TORCH_HOME`, `NLTK_DATA`, `EASYOCR_MODULE_PATH`, `DOCTR_CACHE_DIR`,
   `UV_CACHE_DIR` and `PIP_CACHE_DIR` pass as you set them, and each one you
@@ -129,22 +142,22 @@ whatever `RR_SUBPROCESS_ENV` says:
   or falls inside a variable or family it never passes) is refused: the
   engine does not start, and no task starts, until the entry is replaced by
   the names the tasks need. The error names the entry
-- a variable that passes only by a prefix (a `ROCKETRIDE_` one included) does
+- a variable that passes only by a prefix does
   not pass when its name looks like a secret: a `_`-separated part of it
   starts or ends with `TOKEN`, `TOKENS`, `AUTHTOKEN`, `APITOKEN`,
   `ACCESSTOKEN`, `SESSIONTOKEN`, `BEARER`, `KEY`, `KEYS`, `APIKEY`,
   `APIKEYS`, `ACCESSKEY`, `SECRETKEY`, `PRIVATEKEY`, `SECRET`, `SECRETS`,
   `CLIENTSECRET`, `PASSWORD`, `PASSWORDS`, `PASSWD`, `PASS`, `PASSPHRASE`,
   `PWD`, `CREDENTIAL`, `CREDENTIALS`, `CREDS` or `AUTH` (so
-  `ROCKETRIDE_OPENAI_KEY2`, `ROCKETRIDE_AUTHORIZATION` and
-  `ROCKETRIDE_DBPASSWORD` stay behind too). The known settings this would
+  `HF_OPENAI_KEY2`, `TORCH_AUTHORIZATION` and
+  `NVIDIA_DBPASSWORD` stay behind too). The known settings this would
   catch pass by name: `TOKENIZERS_PARALLELISM`, `TIKTOKEN_CACHE_DIR`,
   `PIP_KEYRING_PROVIDER`, `UV_KEYRING_PROVIDER` and `PYTHON_KEYRING_BACKEND`.
   Any other name you list exactly in `RR_SUBPROCESS_ENV` passes
 - a variable the task would get whose value holds a URL with a user name or
   password in it (`scheme://user:password@host`, in any item of a list
   separated by spaces or commas), whatever its name (`PIP_CONSTRAINT`,
-  `HF_ENDPOINT`, a `ROCKETRIDE_` variable), is refused: the engine does not
+  `HF_ENDPOINT`, a variable you opted in), is refused: the engine does not
   start, and no task starts, until it is set without credentials or unset. So
   is a package index, find-links, mirror or proxy variable (`PIP_INDEX_URL`,
   `PIP_EXTRA_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_PROXY`, `UV_INDEX_URL`,
@@ -162,15 +175,29 @@ whatever `RR_SUBPROCESS_ENV` says:
   only `--trace`: any other argument (one not starting with `-`), any other
   option (`--log.file`, `--paths.*` and the like) and the pipeline's own copy
   of an option the engine sets (listed below) refuses the run, naming the
-  option, never its value. An argument that could spell `$ENV[` (any case,
-  with each `%name%` in it able to stand for any text) refuses the run, and
-  so does a `--trace` value that is not the engine's own trace level names
-  (such as `debugOut`), separated by commas without spaces; the same holds for
-  the `trace` parameter of `POST /task`
-- a stored setting whose value holds `$ENV[`, or fills a placeholder whose
-  value does, refuses the run, like any other value. Nothing is decrypted
-  first: the engine no longer seals a pipeline's secrets, so the value this
-  rule reads is the value as stored
+  option, never its value. A `--trace` value that is not the engine's own
+  trace level names (such as `debugOut`), separated by commas without spaces,
+  refuses the run; the same holds for the `trace` parameter of `POST /task`
+
+On every engine, hosted or self-hosted, a pipeline may not hold the engine's
+`$ENV[...]` macro, which would read the engine's own environment: whatever
+the platform left in a task's environment on a hosted engine, the operator's
+on a self-hosted one. The check is wider than the engine's own trigger: any
+case, with each `%name%` able to stand for any text, anywhere in a key or a
+value, at any depth, in the components, their configuration and the
+pipeline's own fields, as written and once its `${ROCKETRIDE_*}` references
+are filled in (so a stored setting whose value holds `$ENV[`, or fills a
+placeholder whose value does, counts like any other value; nothing is
+decrypted first). Validate reports each place, and every start refuses the
+run before an engine starts, with:
+
+> `<component>: <field> holds $ENV[...], which the engine would read from its own environment; no engine takes one. Put the value in the node’s settings or its connection, or name a ROCKETRIDE_ variable of your org, team or user as ${ROCKETRIDE_NAME}.`
+
+It names the component and the field, never the value. A pipeline's own
+argument that could spell `$ENV[`, and the `trace` parameter of `POST /task`,
+refuse the run in the same way: `The pipeline argument <option> holds $ENV[...],
+which the engine would read from its own environment; no engine takes one.
+Remove it from the arguments.`
 
 On every engine, a pipeline's own copy of an option the engine sets on a
 task's command line is not passed to the task: `--autoterm`, `--monitor`,
@@ -197,15 +224,17 @@ data-core provisioner's `ROCKETRIDE_DB_BROKER_URL` and
 `ROCKETRIDE_DB_BROKER_TOKEN` are now `RR_DB_BROKER_URL` and
 `RR_DB_BROKER_TOKEN`; the media toolkit's `MEDIA_TOOLKIT_FFMPEG` and
 `ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT` are now `RR_MEDIA_FFMPEG` and
-`RR_MEDIA_FFMPEG_TIMEOUT`). A standalone engine's API key is `RR_APIKEY`; `ROCKETRIDE_APIKEY`
+`RR_MEDIA_FFMPEG_TIMEOUT`; the media stream-descriptor switch
+`ROCKETRIDE_STREAM_DESCRIPTOR` is now `RR_STREAM_DESCRIPTOR`). A standalone engine's API key is `RR_APIKEY`; `ROCKETRIDE_APIKEY`
 is what a client sends, and an engine that has it but not `RR_APIKEY` refuses
 to start.
 
 | Variable            | Effect                                                                                                                                                                                                                                                                                           |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `RR_SUBPROCESS_ENV` | Extra variables to pass to tasks: names separated by commas or spaces, a trailing `*` for a prefix (`SLACK_BOT_TOKEN,GH_*`). A bare `*` passes the whole environment except the three `ROCKETRIDE_DB_` variables the engine removes (listed above) and the names below; use a bare `*` only on a single-user install. A hosted engine refuses to start, and refuses every task, under a bare `*`, or under a prefix that covers a variable it never passes (such as `AWS_*`, `RR_*` or `HF_*`), and names the entry. |
+| `RR_SUBPROCESS_ENV` | Extra variables to pass to tasks: names separated by commas or spaces, a trailing `*` for a prefix (`SLACK_BOT_TOKEN,GH_*`). A bare `*` passes the whole environment except the `ROCKETRIDE_` variables (above) and the names below; use a bare `*` only on a single-user install. No entry passes a `ROCKETRIDE_` variable. A hosted engine refuses to start, and refuses every task, under a bare `*`, or under a prefix that covers a variable it never passes (such as `AWS_*`, `RR_*` or `HF_*`), and names the entry. |
 | `RR_PROC_PRIVATE`   | `1` makes the engine and each task restrict their sensitive `/proc/<pid>` entries (environment, memory, open files) to root. Linux only. Hosted engines turn this on automatically.                                                                                                              |
 | `RR_DUMPABLE`       | Linux only. The engine and each task clear their dumpable flag as they start, so the kernel writes no core dump of their memory (also through a piped `core_pattern`), their sensitive `/proc/<pid>` entries are root-only, and a same-user debugger cannot attach. `1` keeps the flag, for development; hosted engines ignore it, and `RR_PROC_PRIVATE=1` overrides it. |
+| `RR_STREAM_DESCRIPTOR` | `0`, `false` or `off` turns off the engine's media stream-descriptor hook, which attaches a stream descriptor to the media a pipeline passes on; on when unset. Set it when a node that reads media misbehaves with the descriptor. Each task gets it. It was `ROCKETRIDE_STREAM_DESCRIPTOR`, which now refuses the start. |
 
 The engine's own secrets never reach a task, whatever `RR_SUBPROCESS_ENV`
 names, a prefix such as `RR_*` and a bare `*` included: `RR_APIKEY`,
@@ -239,7 +268,8 @@ Limits of `RR_PROC_PRIVATE`:
   If the engine itself cannot, it logs a warning and keeps serving.
 
 For strict separation between pipelines, run them under different OS users or
-in separate containers.
+in separate containers: `--runtime=docker` starts every task in a container of
+its own (see [Tasks in containers](/operate/self-hosting/task-containers)).
 
 ## Network exposure
 
@@ -249,15 +279,25 @@ The engine binds to `localhost` by default:
 - **Source-node HTTP endpoints** (Webhook, Chat, Dropper) — the port is set
   per node in the pipeline config; 5567 is the conventional choice used in
   examples and integrations, not a fixed engine bind.
-- **Task data ports** — each running pipeline listens on `localhost`, on a port
-  from a pool that starts at `--base_port` (20000 by default), for the engine
+- **Task data ports** — under `--runtime=spawn` each running pipeline
+  listens on `localhost`, on a port from a pool that starts at
+  `--base_port` (20000 by default), for the engine
   only. It accepts a connection only with that pipeline run's own token, which
   the engine keeps and replaces on every start; the pipeline's process is given
   only a hash of it. The engine connects as soon as the process reports its
   listener, and over that connection the process may ask the engine only for
   the commands the engine registered for it — today one, `spend.check`, which
   asks whether the run's own organization may open a pipe. Its `/status`
-  endpoint accepts only that token.
+  endpoint accepts only that token. Under `--runtime=docker` a task listens on
+  port 5570 inside its own container (see
+  [Tasks in containers](/operate/self-hosting/task-containers)); where the
+  engine cannot dial the container's own address, that port is also published
+  on a pool port of the host's `127.0.0.1`. Other containers on the same Docker
+  network can reach port 5570 too, so there the per-run token is what keeps
+  them out. Under `--runtime=k8s` it listens on port 5570 of its own pod, which
+  the engine dials at the pod's address or through a forwarded pool port of its
+  own `127.0.0.1`; any pod the cluster's network lets through can reach that
+  port, and the token keeps those out as well.
 
 Only the source-node HTTP port needs to be accessible to external callers when
 you're using a webhook-based source. Port 5565 is a management interface;

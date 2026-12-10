@@ -1,8 +1,8 @@
 # memory_internal
 
 A RocketRide in-process memory node for temporary, keyed values within a
-pipeline instance. Pick it for short-lived agent scratch space; use
-`memory_persistent` when state must be retained across sessions.
+pipeline instance. Pick it for short-lived agent scratch space; to continue a
+conversation, send the earlier messages with each question as history.
 
 ## About RocketRide
 

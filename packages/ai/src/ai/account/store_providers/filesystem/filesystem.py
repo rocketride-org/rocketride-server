@@ -15,7 +15,17 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 import fnmatch
-from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, run_to_end
+from ...store import (
+    PROBE_TIMEOUT_SECONDS,
+    IStore,
+    StorageError,
+    StorageNotFoundError,
+    StoreUnavailable,
+    VersionMismatchError,
+    call_within,
+    run_to_end,
+    store_display_name,
+)
 
 # Import platform-specific locking
 if sys.platform == 'win32':
@@ -749,6 +759,68 @@ class FilesystemStore(IStore):
     # =========================================================================
     # Public Methods (IStore Interface Implementation)
     # =========================================================================
+
+    async def probe(self) -> None:
+        """
+        Check the store's root at a server's start, refusing only a root no store could ever work in.
+
+        A root that does not exist yet passes: the first write makes it, as it
+        always has, so a self-hosted server's first start is not refused.
+        Whether the root is writable is not checked: a read-only root still
+        serves reads. What is refused is a root no write could ever make or
+        use: one that exists and is not a folder (a file in its place), or one
+        below a file (``/srv/blocker/store`` with ``/srv/blocker`` a file),
+        which the first write could not create. The nearest path that exists,
+        the root or the closest folder above it, is what decides; a missing
+        path is told apart by ``stat`` alone (``Path.exists`` reads a path
+        below a file as merely missing). The probe creates and writes nothing.
+
+        The metadata reads run on a thread of their own, held to
+        ``PROBE_TIMEOUT_SECONDS`` (``call_within``): on a network filesystem
+        that does not answer they would otherwise block the event loop with
+        no limit. A root that has not answered by then is unreachable.
+
+        A metadata read the system refuses (no permission to look at the
+        path, an I/O error on the mount) is an unreachable store, with the
+        system's own reason, not a crash of the start.
+
+        Raises:
+            StoreUnavailable: The root exists and is not a folder, could not be read, or did not answer in time.
+        """
+        root = self._root_path
+        what = f'The store folder {store_display_name(str(root))}'
+
+        def nearest() -> str:
+            """What the root is: 'folder', 'file', 'missing' (a folder above it can hold it) or 'under-a-file'."""
+            path = root
+            while True:
+                try:
+                    mode = path.stat().st_mode
+                except (FileNotFoundError, NotADirectoryError):
+                    # Not there (POSIX says ENOTDIR below a file, Windows says not found): ask the folder above
+                    if path.parent == path:
+                        return 'missing'
+                    path = path.parent
+                    continue
+                if path == root:
+                    return 'folder' if stat.S_ISDIR(mode) else 'file'
+                return 'missing' if stat.S_ISDIR(mode) else 'under-a-file'
+
+        try:
+            found = await call_within(nearest, PROBE_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise StoreUnavailable(
+                what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
+            ) from None
+        except OSError as e:
+            detail = e.strerror or str(e) or type(e).__name__
+            raise StoreUnavailable(what, missing=False, reason=f'{type(e).__name__}: {detail}') from None
+        if found == 'file':
+            raise StoreUnavailable(what, missing=False, reason='that path is a file, not a folder')
+        if found == 'under-a-file':
+            raise StoreUnavailable(
+                what, missing=False, reason='a path above it is a file, so the folder can never be made'
+            )
 
     async def write_file(self, filename: str, data: str) -> None:
         """

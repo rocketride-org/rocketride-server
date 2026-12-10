@@ -60,7 +60,7 @@ from rocketlib import debug, error, warning
 
 from ai.account import account
 from ai.account.pipe_deploy import listing_of
-from . import services_catalog
+from . import deployment_failures, services_catalog
 from .deploy_events import broadcast_deploy_changed
 from .interfaces import schedule_refusal
 from .task_control import DeploymentRef, unattended_attribution
@@ -413,6 +413,7 @@ class TaskScheduler:
                 pipeline = await account.deployments_artifact(org_id, project_id, dep['version'])
             except Exception as e:
                 error(f'[SCHEDULER] {entry.key}: artifact v{dep.get("version")} unusable: {e}; marking errored')
+                await self._record_refusal(entry.key, org_id, dep, 'The version could not be loaded')
                 await self._mark_errored(org_id, team_id, project_id)
                 return
 
@@ -426,6 +427,7 @@ class TaskScheduler:
             # with no run window) is paused, and the publication keeps serving
             refusal = await schedule_refusal(pipeline, source_id, services_catalog.get_service, window=sched.get('ttl'))
             if refusal:
+                await self._record_refusal(entry.key, org_id, dep, refusal)
                 await self._pause_unfit(org_id, entry.key, refusal)
                 return
 
@@ -442,6 +444,7 @@ class TaskScheduler:
                 )
             except ValueError as e:
                 error(f'[SCHEDULER] {entry.key}: {e}; marking errored')
+                await self._record_refusal(entry.key, org_id, dep, str(e))
                 await self._mark_errored(org_id, team_id, project_id)
                 return
 
@@ -469,21 +472,26 @@ class TaskScheduler:
                 # Permission-shaped failures are permanent until a human acts —
                 # mark errored instead of retrying every tick.
                 error(f'[SCHEDULER] {entry.key}: dispatch denied: {e}; marking errored')
+                await self._record_refusal(entry.key, org_id, dep, str(e))
                 await self._mark_errored(org_id, team_id, project_id)
                 return
             except TaskError as e:
                 if e.code != TaskError.AUTH_REQUIRED:
                     error(f'[SCHEDULER] {entry.key}: dispatch failed: {e}')
+                    await self._record_refusal(entry.key, org_id, dep, str(e))
                     return
                 # A run refused for credentials (the unattended run's own
                 # connections) refuses the same way every tick until a person
                 # chooses or fixes a connection: this schedule is paused, with
                 # the refusal's own sentence as the reason. The deployment
                 # keeps serving: a caller's run reads the caller's connections
+                await self._record_refusal(entry.key, org_id, dep, str(e))
                 await self._pause_unfit(org_id, entry.key, str(e))
                 return
             except Exception as e:
                 error(f'[SCHEDULER] {entry.key}: dispatch failed: {e}')
+                # An exception no refusal names may carry the server's internals: the record says only that it failed
+                await self._record_refusal(entry.key, org_id, dep, 'The run could not be started')
                 return
 
             self._active_tokens[entry.key] = control_id
@@ -496,6 +504,32 @@ class TaskScheduler:
             # the guard reopens for the next tick.
             if self._active_tokens.get(entry.key) == _DISPATCHING:
                 self._active_tokens.pop(entry.key, None)
+
+    async def _record_refusal(self, key: RunKey, org_id: str, dep: Dict[str, Any], text: str) -> None:
+        """
+        Write a refused schedule fire to the deployment's history, for the team that publishes it (deployment_failures).
+
+        The text is the server's own refusal: a scheduled run has no outside caller, so nothing of anyone else's is in
+        it. Best-effort, like ``mark_run``: a failed write is logged and the tick goes on.
+
+        Args:
+            key: The schedule's (team, project, source).
+            org_id: The deployment's organisation.
+            dep: The deployment record (its ``version``).
+            text: What refused the run.
+        """
+        team_id, project_id, source_id = key
+        await deployment_failures.record(
+            account,
+            org_id,
+            project_id,
+            dep.get('version'),
+            deployment_failures.KIND_SCHEDULE_REFUSED,
+            deployment_failures.SCHEDULE_REFUSED_SENTENCE,
+            text=deployment_failures.clip_text(text),
+            source=source_id,
+            audience=team_id,
+        )
 
     async def _pause_unfit(self, org_id: str, key: RunKey, refusal: str) -> None:
         """Pause one schedule its source no longer takes, and say so.

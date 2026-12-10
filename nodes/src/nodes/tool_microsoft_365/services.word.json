@@ -74,44 +74,5 @@
 		"properties": ["word.tenantId", "word.clientId", "word.clientSecret", "word.scopes"],
 		"when": { "authType": ["service"] },
 		"scopes": [{ "field": "userPrincipalName" }]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Word",
-				"authType": "service",
-				"tenantId": "",
-				"clientId": "",
-				"clientSecret": "",
-				"userPrincipalName": "",
-				"userToken": "",
-				"access": "write"
-			}
-		},
-		// The app mode signed in itself before: its tenant, client ID and secret
-		// move to a Microsoft 365 users connection and leave the node, by bare
-		// name (old pipes hold them in the default profile block, current ones
-		// in the service branch). The acting user stays, as the connection's scope
-		"dropped": ["tenantId", "clientId", "clientSecret"],
-		"warn": [
-			{
-				"key": "tenantId",
-				"message": "this pipe signed in to Microsoft Graph as an app of the tenant {value}, which tool_word no longer holds: create a Microsoft 365 users connection with that app's tenant, client ID and secret, list the users it may act as (this node's Acting User among them, spelled as the node spells it), and choose it for this node (Settings > Agent Connections)"
-			},
-			{
-				"key": "clientId",
-				"message": "this pipe signed in to Microsoft Graph as the app {value}: its Microsoft 365 users connection takes that client ID (Settings > Agent Connections)"
-			},
-			{
-				"key": "clientSecret",
-				"secret": true,
-				"message": "tool_word no longer holds a Microsoft Entra client secret: the secret this pipe held is not read. Put it in the Microsoft 365 users connection for its app and choose that connection for this node (Settings > Agent Connections)"
-			}
-		],
-		"credential": {
-			"userToken": "user.userAuth"
-		}
 	}
 }

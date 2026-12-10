@@ -1,0 +1,102 @@
+{
+	//
+	// Required:
+	//		The displayable name of this node
+	//
+	"title": "Test Credentials",
+	//
+	// Required:
+	//		The protocol is the endpoint protocol
+	//
+	"protocol": "test_credentials://",
+	//
+	// Required:
+	//		Class type of the node - what it does
+	//
+	"classType": ["text"],
+	//
+	// Required:
+	//		Capabilities are flags that change the behavior of the underlying
+	//		engine. "internal" keeps the node out of the catalog (the pipeline
+	//		builder never offers it) while a pipeline that names it still loads
+	//		and resolves it: it exists for the credential masking tests.
+	//		"experimental" marks it as not production-ready. "nosaas" refuses
+	//		it on a hosted server: it writes the secret of the connection it is
+	//		given everywhere a node can write text, on purpose.
+	//
+	"capabilities": ["internal", "experimental", "nosaas"],
+	//
+	// Optional:
+	//		Register is either filter, endpoint or ignored if not specified
+	//
+	"register": "filter",
+	//
+	// Optional:
+	//		The node is the actual physical node to instantiate
+	//
+	"node": "python",
+	//
+	// Optional:
+	//		The path is the executable/script code
+	//
+	"path": "nodes.test_credentials",
+	//
+	// Required:
+	//		The prefix map when added/removed when converting URLs <=> paths
+	//
+	"prefix": "test_credentials",
+	//
+	// Optional:
+	//		Description of this driver
+	//
+	"description": ["A test node that fetches its connection and then writes the connection's secret everywhere a node ", "can write text, and once as data, as the incoming text asks. Used by the tests that prove the server ", "masks what a node was handed; never shown in the catalog and refused on a hosted server."],
+	//
+	// Optional:
+	//		Where the node's documentation lives
+	//
+	"documentation": "https://docs.rocketride.ai",
+	//
+	// Optional:
+	//		The icon is the icon to display in the UI for this node
+	//
+	"icon": "util-text.svg",
+	//
+	//	Optional:
+	//		As a pipe component, define what this pipe component takes
+	//		and what it produces
+	//
+	"lanes": {
+		"text": ["text"]
+	},
+	//
+	// Optional:
+	//		The connection's secret. It is the connection's (see "credentials"),
+	//		never the node's config's, and it is declared exactly as every other
+	//		node of the type declares it (search_exa): one type, one form.
+	//
+	"propertyDefinitions": {
+		"test_credentials.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		}
+	},
+	//
+	// Required:
+	//		Defines the properties shown in the pipeline builder side panel, in order
+	//
+	"properties": [],
+	//
+	// Optional:
+	//		The connection the node fetches in beginGlobal. Any type with one
+	//		secret field would do; the node only writes the value out.
+	//
+	"credentials": {
+		"type": "exa",
+		"label": "Exa",
+		"description": "The Exa API, with an API key.",
+		"properties": ["test_credentials.apikey"]
+	}
+}

@@ -178,9 +178,10 @@ test('a symlink whose target escapes the workspace is not packed', (t) => {
 	const root = workspace({ 'apps/foo-ui/package.json': '{}' });
 	const link = path.join(root, 'apps', 'foo-ui', 'vendor');
 	try {
-		fs.symlinkSync(outside, link, 'dir');
+		fs.symlinkSync(outside, link, 'junction');
 	} catch (err) {
-		// Windows without the symlink-creation privilege — nothing to assert.
+		// A directory link is a junction on Windows, which needs no privilege (elsewhere the type is ignored and it is
+		// a symlink); a file system that has neither leaves nothing to assert
 		t.skip(`symlinks unavailable: ${err instanceof Error ? err.message : String(err)}`);
 		return;
 	}
@@ -195,7 +196,7 @@ test('a symlink to an in-workspace dir is still packed (containment allows it)',
 	});
 	const link = path.join(root, 'apps', 'foo-ui', 'linked-shared');
 	try {
-		fs.symlinkSync(path.join(root, 'shared'), link, 'dir');
+		fs.symlinkSync(path.join(root, 'shared'), link, 'junction');
 	} catch (err) {
 		t.skip(`symlinks unavailable: ${err instanceof Error ? err.message : String(err)}`);
 		return;
@@ -212,7 +213,7 @@ test('a symlink target that is also a separate pack root packs under both paths'
 	});
 	const link = path.join(root, 'apps', 'foo-ui', 'linked-shared');
 	try {
-		fs.symlinkSync(path.join(root, 'shared'), link, 'dir');
+		fs.symlinkSync(path.join(root, 'shared'), link, 'junction');
 	} catch (err) {
 		t.skip(`symlinks unavailable: ${err instanceof Error ? err.message : String(err)}`);
 		return;
