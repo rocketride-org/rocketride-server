@@ -42,7 +42,6 @@ from rocketlib import (
     getObject,
     AVI_ACTION,
 )
-from ai.common.avi.descriptor import audio_begin_payload, image_begin_payload, video_begin_payload
 
 
 def _failure(e: BaseException) -> str:
@@ -607,6 +606,19 @@ class IEndpoint(IEndpointBase):
         pipe = self.target.getPipe()
         try:
             pipe.open(entry)
+
+            # IMPORTED HERE, NOT AT THE TOP OF THE MODULE. `ai.common.avi`
+            # pulls its frame extractor in its __init__, which imports
+            # rocketlib's own names, and this endpoint is loaded standalone
+            # against a STUBBED rocketlib by its tests (and by anything else
+            # that reads the class without the engine). A module-level import
+            # breaks that load outright; media_inspect imports the same
+            # helpers inside its method for the same reason
+            from ai.common.avi.descriptor import (
+                audio_begin_payload,
+                image_begin_payload,
+                video_begin_payload,
+            )
 
             # ONE WHOLE OBJECT AS ONE STREAM, so its number is 0 and its name
             # is the object's, which a receiver reads off the current object

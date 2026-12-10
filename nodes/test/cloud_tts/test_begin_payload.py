@@ -47,7 +47,9 @@ def _instance(capture, raw=b'abcdef', mime='audio/mpeg'):
     node = IInstance.__new__(IInstance)
     node.instance = capture
     node.IGlobal = SimpleNamespace(synthesize=lambda text, model, voice: (raw, mime))
-    node.settings = SimpleNamespace(model='tts-1', voice='alloy')
+    # `settings` is a read-only property that returns `_settings` when it is
+    # set, so a case fills the field rather than the property
+    node._settings = SimpleNamespace(model='tts-1', voice='alloy')
     return node
 
 

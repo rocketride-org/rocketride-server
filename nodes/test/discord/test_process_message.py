@@ -5450,7 +5450,9 @@ def test_an_attachment_describes_its_stream_on_begin(mime_type, writer):
 
     action, mime, payload = getattr(pipe, writer).call_args_list[0].args
     assert mime == mime_type
-    assert int(action) == 0  # AVI_ACTION.BEGIN
+    # The endpoint is loaded against a stubbed rocketlib here, so the action is
+    # compared against the constant the MODULE holds rather than to a number
+    assert action == _ENDPOINT_MODULE.AVI_ACTION.BEGIN
     assert json.loads(bytes(payload).decode('utf-8')) == {
         'origin': 'ingested',
         'size': len(data),
