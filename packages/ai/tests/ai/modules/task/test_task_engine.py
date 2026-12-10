@@ -43,6 +43,7 @@ from rocketride import TASK_STATE
 
 from ai.constants import CONST_STATUS_HISTORY_LIMIT
 from ai.modules.task.launcher import SubprocessLauncher
+from ai.modules.task.launcher.subprocess import SubprocessLaunch
 from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
     CONST_HYDRADB_DEFAULT_BASE_URL,
@@ -95,6 +96,8 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
         egress_admit=lambda engine, runtime: None,
         egress_revoke=lambda engine: None,
     )
+    # The default runtime, spawn: a hosted engine's launch gets a home of its own (_build_subprocess_env)
+    t._launcher = SimpleNamespace(isolated=False)
     t.id = 'task-test'
     t.engine_key = 'enginehash:user-1'
     t.engine_id = 1
@@ -1617,10 +1620,11 @@ async def test_start_puts_the_pipelines_nodes_on_disk_before_the_spawn(monkeypat
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     order = []
 
-    def place(pipeline):
+    def place(pipeline, isolated=False):
         order.append(('place', [c['provider'] for c in pipeline['components']]))
         if not available:
             raise FileNotFoundError('llm_x.rrnode is not in releases server-v1')
+        return ['llm_x']
 
     monkeypatch.setattr(engine.node_store, 'place', place)
     t = _task(source='src', pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'llm_x'}]})
@@ -1651,6 +1655,88 @@ async def test_start_puts_the_pipelines_nodes_on_disk_before_the_spawn(monkeypat
     assert order == ([('place', ['llm_x']), ('spawn',)] if available else [('place', ['llm_x'])])
     # A start that fails ends the run, whichever step refused it
     t._terminated.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stdio', [False, True])
+async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch, _launch_homes_in_tmp_path, stdio):
+    """A hosted engine's container or pod task gets --shared-host as a spawn
+    task does, and the pre-launch check is told the same: a stdio MCP
+    pipeline is refused there too, and nothing is started. It gets no home
+    folder on the engine's host: it keeps its image's own home.
+    """
+    import rocketlib
+
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', _get_service)
+    monkeypatch.setattr(engine, 'resolve_node_config', _mcp_node_config)
+    checked = []
+    gate = engine.saas_pipeline_violation
+    monkeypatch.setattr(
+        engine, 'saas_pipeline_violation', lambda *a, **k: checked.append(k['shared_host']) or gate(*a, **k)
+    )
+    components = [{'id': 'src', 'provider': 'llm_openai'}]
+    if stdio:
+        components.append({'id': 'm', 'provider': 'mcp_client', 'config': {'transport': 'stdio'}})
+    t = _env_task(pipeline={'components': components})
+    t.source = 'src'
+    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
+    t._launch_args = {}
+    t._server = MagicMock(_config={})
+    t._is_debugging = lambda: False
+    t._task_file_bytes = MagicMock(return_value=b'{}')
+    t._send_status_update = AsyncMock()
+    t._terminated = AsyncMock()
+
+    class Launched(Exception):
+        pass
+
+    t._launcher = MagicMock(isolated=True, task_data_path='/opt/data', start=AsyncMock(side_effect=Launched))
+    refused = 'stdio MCP transport is not available on RocketRide Cloud'
+    with pytest.raises(ValueError if stdio else Launched, match=refused if stdio else None):
+        await TaskEngine.start_task(t)
+
+    assert checked == [True]
+    if stdio:
+        t._launcher.start.assert_not_awaited()
+    else:
+        spec = t._launcher.start.call_args.args[0]
+        assert (spec.hosted, spec.shared_host) == (True, True)
+        assert not {'HOME', 'USERPROFILE'} & set(spec.env)
+    assert list(_launch_homes_in_tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_the_runtime_is_given_the_folders_of_the_nodes_its_run_loads(monkeypatch, tmp_path):
+    """The runtime is given the folder of each node place() names: a container
+    or a pod cannot see the engine's nodes/, so its runtime copies them in.
+    """
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
+    monkeypatch.setattr(engine.node_store, 'place', lambda pipeline, isolated: ['embed_y', 'llm_x'] if isolated else [])
+    monkeypatch.setattr(engine.node_release, 'nodes_dir', lambda: str(tmp_path))
+    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t.source = 'src'
+    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
+    t._launch_args = {}
+    t._server = MagicMock(_config={})
+    t._is_debugging = lambda: False
+    t._task_file_bytes = MagicMock(return_value=b'{}')
+    t._send_status_update = AsyncMock()
+    t._terminated = AsyncMock()
+
+    class Launched(Exception):
+        pass
+
+    t._launcher = MagicMock(isolated=True, task_data_path='/opt/data', start=AsyncMock(side_effect=Launched))
+    with pytest.raises(Launched):
+        await TaskEngine.start_task(t)
+
+    spec = t._launcher.start.call_args.args[0]
+    assert spec.nodes == [str(tmp_path / 'embed_y'), str(tmp_path / 'llm_x')]
 
 
 # ---------------------------------------------------------------------------
@@ -3727,6 +3813,7 @@ def _exit_task(exit_event_seen=False):
     t._crash = None
     t._process_killed = False
     t._start_failed = False
+    t._launch = None
     return t
 
 
@@ -3810,6 +3897,8 @@ async def test_no_process_counts_as_failed():
 class _LingeringProcess:
     """Output closed, but the process only exits once it is killed."""
 
+    lost = None
+
     def __init__(self):
         self.returncode = None
         self.killed = False
@@ -3855,6 +3944,7 @@ def _ending_task(process_exit_code, *, was_running=True):
     t._is_terminating = False
     t.state = EngineState.RUNNING if was_running else EngineState.STARTING
     t._debug_stdio = t._data_client = t._task_metrics = t._launch = None
+    t._launcher = SimpleNamespace(isolated=False)
     t._status_update_task = None
     t._final_events_sent = True
     t._stop_reason = None
@@ -3901,6 +3991,103 @@ async def test_a_crash_after_running_leaves_the_holders_dormant():
     assert t.state is EngineState.STOPPED
     assert t.dormant_reason == 'crash'
     t._server.engine_crashed.assert_called_once_with(t)
+
+
+@pytest.mark.asyncio
+async def test_a_spawn_stop_ends_by_its_term_and_waits_for_the_teardown(monkeypatch):
+    """A signal to a local child arrives: the stop needs no kill, waits for a slow teardown, and gives up on nothing."""
+    said = []
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', said.append)
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        '-c',
+        'import time; time.sleep(60)',
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        t = _ending_task(None)
+        del t._process_exit_code
+        t._termination_lock = asyncio.Lock()
+        t._stop_count = 0
+        t._launch = SubprocessLaunch(process, 0, None, SimpleNamespace(release_port=MagicMock()))
+        t._launch.kill = MagicMock(wraps=t._launch.kill)
+
+        async def output_closes():
+            """The stdio reader's EOF starts the teardown, a slow one here."""
+            await process.stdout.read()
+            await asyncio.sleep(0.3)
+            await TaskEngine._terminated(t)
+
+        eof = asyncio.ensure_future(output_closes())
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
+
+        assert eof.done() and process.returncode is not None
+        assert (t.state, t._status.status) == (EngineState.STOPPED, 'Stopped')
+        t._launch.kill.assert_not_called()
+        assert said == []
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_that_lets_go_while_the_launch_starts_leaves_the_engine_running(monkeypatch):
+    """The runtime's start outlasts the stop's bound (a pod may wait its start timeout): there is no launch to signal yet.
+
+    The engine is left running, so the server keeps its key, until the launch the start brings, which the start's
+    guard kills, has ended.
+    """
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    t = _ending_task(None, was_running=False)
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._gave_up = False
+
+    await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
+
+    assert t.state is EngineState.STOPPING and t._launch is None
+    assert t.left_running
+    t._launch = MagicMock(returncode=None)
+    assert t.left_running
+    t._launch.returncode = -9
+    assert not t.left_running
+
+
+@pytest.mark.asyncio
+async def test_a_spawn_stop_that_lets_go_after_its_child_ended_holds_no_key(monkeypatch):
+    """The child ends on its TERM, but its teardown never starts (no output reader here): the stop lets go.
+
+    Only a launch that still runs is left running; this one has its exit code.
+    """
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        '-c',
+        'import time; time.sleep(60)',
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    t = _ending_task(None)
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._gave_up = False
+    t._launch = SubprocessLaunch(process, 0, None, SimpleNamespace(release_port=MagicMock()))
+
+    try:
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
+
+        assert process.returncode is not None and t.state is EngineState.STOPPING
+        assert not t.left_running
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
 
 
 @pytest.mark.asyncio
@@ -4076,6 +4263,133 @@ async def test_a_crash_the_engine_did_not_report_reaches_the_console():
         if call.args[1].get('event') == 'output'
     ]
     assert outputs == [f'Unexpected termination: SIGSEGV (code {int(signal_module.SIGSEGV)})\n']
+
+
+@pytest.mark.asyncio
+async def test_a_container_task_that_left_with_0_and_no_report_was_cut_off():
+    """A task reports every end it reaches; with its input closed it leaves with 0 and no word."""
+    t = _ending_task(0)
+    t._launcher = SimpleNamespace(isolated=True)
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+    await TaskEngine._terminated(t)
+    assert (t._status.status, t._status.exitCode, t._status.exitMessage) == (
+        'Stopped unexpectedly',
+        1,
+        'Stopped unexpectedly',
+    )
+    assert run_log.end_run.await_args.args[0] == 'error'
+    said = [str(call) for call in t._forward_task_event.await_args_list]
+    assert any('Unexpected termination: the task ended without reporting its end' in line for line in said)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'isolated, reported, stop_reason, status, outcome',
+    [
+        # It said >EXIT itself: the 0 is its own end
+        (True, True, None, 'Completed', 'ok'),
+        # The engine stopped it
+        (True, False, 'user', 'Stopped', 'cancelled'),
+        # No CLI process stands between a child process and the engine
+        (False, False, None, 'Completed', 'ok'),
+    ],
+    ids=['reported-its-end', 'stopped-by-the-engine', 'child-process'],
+)
+async def test_an_exit_code_0_with_a_known_reason_is_no_cut_off(isolated, reported, stop_reason, status, outcome):
+    t = _ending_task(0)
+    t._launcher = SimpleNamespace(isolated=isolated)
+    t._stop_reason = stop_reason
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+    if reported:
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': {'exitCode': 0, 'message': ''}})
+    await TaskEngine._terminated(t)
+    assert (t._status.status, t._status.exitCode) == (status, 0)
+    assert run_log.end_run.await_args.args[0] == outcome
+    assert not any('Unexpected termination' in str(call) for call in t._forward_task_event.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_a_task_its_runtime_lost_ends_as_stopped_unexpectedly():
+    """The runtime says what it saw; the engine's own kill of what was left does not make that a stop."""
+    lost = 'what the runtime saw of the task'
+    t = _ending_task(-9)
+    t._launch = MagicMock(lost=lost, cleanup=AsyncMock())
+    t._process_killed = True
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+    await TaskEngine._terminated(t)
+    assert (t._status.status, t._status.exitCode, t._status.exitMessage) == (
+        'Stopped unexpectedly',
+        -9,
+        'Stopped unexpectedly',
+    )
+    assert run_log.end_run.await_args.args[0] == 'error'
+    assert any(f'Unexpected termination: {lost}' in str(call) for call in t._forward_task_event.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'reported, stop_reason, exit_code, outcome',
+    [
+        # It reported a failure of its own before its pod went: its own code stands
+        (True, None, 3, 'cancelled'),
+        # The engine stopped it, and deleted what was left
+        (False, 'user', 0, 'cancelled'),
+    ],
+    ids=['reported-its-end', 'stopped-by-the-engine'],
+)
+async def test_what_the_runtime_saw_is_not_asked_of_a_task_that_reported_or_was_stopped(
+    reported, stop_reason, exit_code, outcome
+):
+    t = _ending_task(-9)
+    t._launch = MagicMock(lost='what the runtime saw of the task', cleanup=AsyncMock())
+    t._stop_reason = stop_reason
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+    if reported:
+        await TaskEngine.on_event(
+            t, {'type': 'event', 'event': 'apaevt_exit', 'body': {'exitCode': 3, 'message': 'failed'}}
+        )
+    await TaskEngine._terminated(t)
+    assert (t._status.status, t._status.exitCode) == ('Stopped', exit_code)
+    assert run_log.end_run.await_args.args[0] == outcome
+    assert not any('Unexpected termination' in str(call) for call in t._forward_task_event.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'exit_code, reported, stop_reason, state, status',
+    [
+        (-6, _SEGV, None, TASK_STATE.CANCELLED, 'Stopped unexpectedly'),
+        (0, None, None, TASK_STATE.COMPLETED, 'Completed'),
+        (0, None, 'user', TASK_STATE.CANCELLED, 'Stopped'),
+    ],
+    ids=['crash', 'clean-end', 'stop'],
+)
+async def test_completed_is_set_with_the_end_state(exit_code, reported, stop_reason, state, status):
+    """A status sent while the launch cleans up reads Stopping, not completed; the final status reads both."""
+    t = _ending_task(exit_code)
+    t._stop_reason = stop_reason
+    if reported:
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(reported)})
+    t._an_open_by_pipe = {}
+    t._an_idle_total = t._an_idle_longest = t._an_idle_longest_at = t._an_idle_since = 0.0
+    t._send_status_update = TaskEngine._send_status_update.__get__(t)
+    # The periodic status loop sends while the launch is still cleaning up
+    t._launch = MagicMock(lost=None, cleanup=t._send_status_update)
+    await TaskEngine._terminated(t)
+
+    sent = [
+        (call.args[1]['body']['state'], call.args[1]['body']['completed'])
+        for call in t._forward_task_event.await_args_list
+        if call.args[1]['event'] == 'apaevt_status_update'
+    ]
+    stopping = (TASK_STATE.STOPPING.value, False)
+    # The teardown's first status, the one during the cleanup, the final one
+    assert sent == [stopping, stopping, (state.value, True)]
+    assert t._status.status == status
 
 
 # ---------------------------------------------------------------------------
@@ -4477,7 +4791,7 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
     monkeypatch.setattr(
         task_engine.node_store, 'served', lambda name: {'sourceKind': kind} if name == 'discord' else None
     )
-    monkeypatch.setattr(task_engine.node_store, 'place', lambda pipeline: None)
+    monkeypatch.setattr(task_engine.node_store, 'place', lambda pipeline, isolated=False: [])
     metrics = MagicMock()
     monkeypatch.setattr(task_engine, 'TaskMetrics', metrics)
 
@@ -4491,7 +4805,7 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
 
 
 async def test_start_task_clears_the_previous_runs_crash_state(monkeypatch):
-    """A crash and a kill by the server belong to the run they happened in: the next launch starts without them.
+    """A crash, a kill by the server and a stop that gave up belong to the run they happened in: the next launch starts without them.
 
     A relaunch reuses the engine object. A crash left on it would refuse the next run its `Completed`
     and record `error`; a kill flag left on it would hide the next run's own crash.
@@ -4499,12 +4813,14 @@ async def test_start_task_clears_the_previous_runs_crash_state(monkeypatch):
     t, _ = _startable_task(monkeypatch)
     t._crash = 'SIGSEGV (code 11)'
     t._process_killed = True
+    t._gave_up = True
 
     with pytest.raises(_LaunchStop):
         await TaskEngine.start_task(t)
 
     assert t._crash is None
     assert t._process_killed is False
+    assert t._gave_up is False
 
 
 async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkeypatch):

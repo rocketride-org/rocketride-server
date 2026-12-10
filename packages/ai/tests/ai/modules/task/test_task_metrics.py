@@ -5063,6 +5063,22 @@ async def test_a_slow_ledger_write_never_stops_sampling(fake_psutil, no_gpu, mon
     assert writing['most'] == 1 and writing['calls'] >= 2  # the final report wrote after it
 
 
+async def test_a_stop_in_the_first_interval_ends_the_loop_at_once(fake_psutil, no_gpu):
+    """A pod sampler's 15 s first interval does not hold the stop for CONST_METRICS_STOP_TIMEOUT."""
+    sampler = _Sampler([(80.0, 256 * 1024 * 1024)], min_interval=15.0)
+    tm, _ = _make_sampled(fake_psutil, sampler)
+    tm._report_to_billing_system = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm._audit_task_usage = MagicMock(side_effect=lambda: asyncio.sleep(0))
+
+    tm.start_monitoring()
+    await asyncio.sleep(0)  # the loop is in its first wait
+    loop_task = tm._monitoring_task
+    await tm.stop_monitoring()
+
+    assert loop_task.done() and not loop_task.cancelled()
+    assert sampler.calls == 0
+
+
 async def test_monitoring_loop_counts_the_time_a_reading_takes(fake_psutil, no_gpu, monkeypatch):
     """The interval ends when the reading arrives: a stop asked for during a slow read still bills it."""
     clock = [1000.0]
@@ -5111,3 +5127,242 @@ def test_a_sampler_reading_is_billed_as_its_percent_over_the_interval_when_busy(
     debit = _report(tm, monkeypatch)
     lines = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
     assert lines['cpu_utilization'] == pytest.approx(3.0)
+
+
+# One sample interval, in real seconds for the loop's wait and in fake seconds on the clock
+_TICK = 0.05
+
+
+class _ClockSampler(_Sampler):
+    """Readings on a fake clock: each arrives a given time after the last pass; the last one stops the loop."""
+
+    def __init__(self, clock, steps):
+        """``steps``: ``(seconds, reading)``; ``(seconds, reading, after[, ready])`` calls set_service_up during the read."""
+        super().__init__([step[1] for step in steps])
+        self.clock = clock
+        self.steps = list(steps)
+        self.metrics = None
+
+    async def sample(self):
+        """Move the clock to the reading's arrival, calling set_service_up on the way when the step says."""
+        seconds, _, *ready = self.steps.pop(0)
+        if ready:
+            self.clock[0] += ready[0]
+            self.metrics.set_service_up(ready[1] if len(ready) > 1 else True)
+            seconds -= ready[0]
+        self.clock[0] += seconds
+        if not self.steps:
+            self.metrics._stop_monitoring.set()
+        return await super().sample()
+
+
+def _on_clock(fake_psutil, monkeypatch, steps):
+    """A sampled TaskMetrics on a fake clock at 1000.0, its interval _TICK; the clock never reaches a billing report."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    sampler = _ClockSampler(clock, steps)
+    tm, status = _make_sampled(fake_psutil, sampler, sample_interval=_TICK)
+    sampler.metrics = tm
+    return tm, status, clock, sampler
+
+
+async def test_readiness_during_a_read_bills_only_the_time_after_it(fake_psutil, no_gpu, monkeypatch):
+    """Ready 0.5 into a read of 2 intervals: 1.5 are billed, not 2; a second ready signal later cuts nothing."""
+    reading = (80.0, 256 * 1024 * 1024)
+    tm, _, _, _ = _on_clock(
+        fake_psutil,
+        monkeypatch,
+        [(_TICK, reading), (2 * _TICK, reading, 0.5 * _TICK), (_TICK, reading, 0.5 * _TICK)],
+    )
+
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    # Gated first interval: 0; then 1.5 of the second and the whole third
+    assert tm._duration_seconds == pytest.approx(2.5 * _TICK)
+    assert tm._cpu_seconds == pytest.approx(80.0 * 2.5 * _TICK / 100.0)
+
+
+async def test_readiness_during_the_wait_bills_only_the_time_after_it(fake_psutil, no_gpu, monkeypatch):
+    """Ready 0.4 into the loop's wait: the reading at 1.0 bills 0.6 of the interval, not all of it."""
+    tm, _, clock, sampler = _on_clock(fake_psutil, monkeypatch, [(0.6 * _TICK, (80.0, 256 * 1024 * 1024))])
+
+    tm.start_monitoring()
+    await asyncio.sleep(0)  # the loop is in its first wait
+    clock[0] += 0.4 * _TICK
+    tm.set_service_up(True)
+    assert sampler.calls == 0
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    assert sampler.calls == 1
+    assert tm._duration_seconds == pytest.approx(0.6 * _TICK)
+
+
+@pytest.mark.parametrize('private', [True, False])
+async def test_a_missed_reading_is_billed_by_the_next_one(fake_psutil, no_gpu, monkeypatch, private):
+    """A gap of 1.5 intervals is billed whole at the next reading's values; a shared engine still debits nothing."""
+    import sys
+
+    reading = (800.0, 256 * 1024 * 1024)
+    tm, status, _, _ = _on_clock(fake_psutil, monkeypatch, [(_TICK, reading), (1.5 * _TICK, None), (_TICK, reading)])
+    tm.org_id, tm.billing_run_id, tm.debit_remainder = 'org-1', 'run-1', private
+    account = sys.modules['ai.account'].account
+    monkeypatch.setattr(account, 'apply_debit', AsyncMock(return_value=True))
+    monkeypatch.setattr(account, 'audit', AsyncMock())
+    tm.set_service_up(True)
+    # Only a busy sample's CPU is billed: every sample here is busy (as a scan's), on both engines
+    tm._own_source = True
+
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+    await tm.stop_monitoring()
+
+    # The first interval, then the gap and the next reading's own interval
+    assert tm._duration_seconds == pytest.approx(3.5 * _TICK)
+    debits = {call.kwargs['description']: call.kwargs['amount'] for call in account.apply_debit.await_args_list}
+    if private:
+        assert debits['cpu_utilization'] == status.tokens.cpu_utilization == pytest.approx(1.4)
+    else:
+        assert debits == {}
+
+
+async def test_a_report_due_while_a_reading_is_missing_leaves_the_gap_to_the_controls_it_ran_for(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """CodeRabbit (#3543): a shared engine's report falls due while a reading is missing; A, who ran in the gap, pays it.
+
+    A's request is in flight for three intervals, the second reading
+    missing, and a report falls due at that missing reading. Then A's
+    answer comes back and B's request runs for one interval, and the next
+    report splits. At 200 % each interval is 0.1 tokens: A pays 0.3, B 0.1.
+    On the code before, the report in the gap split the window without the
+    gap's CPU (A paid 0.1), and the next report split the gap over the
+    in-flight time since then, one interval each: A paid 0.15 more and B
+    0.15, of which 0.05 is CPU A used in the gap.
+    """
+    reading = (200.0, 256 * 1024 * 1024)
+    tm, _, _, sampler = _on_clock(
+        fake_psutil, monkeypatch, [(_TICK, reading), (_TICK, None), (_TICK, reading), (_TICK, reading)]
+    )
+    tm.org_id, tm.billing_run_id, tm.debit_remainder = 'org-1', 'run-1', False
+    tm._attribute_control = lambda key: _owned_by(key)
+    written = AsyncMock(return_value=True)
+    tm.usage_sink = task_metrics.UsageSink(post=written)
+    account = sys.modules['ai.account'].account
+    monkeypatch.setattr(account, 'apply_debit', AsyncMock(return_value=True))
+    monkeypatch.setattr(account, 'audit', AsyncMock())
+    tm.set_service_up(True)
+    # A report falls due at the missing reading (2 intervals) and at the last one (4)
+    tm._report_interval_seconds = 1.5 * _TICK
+    tm.request_began('a')
+    read = sampler.sample
+
+    async def sample():
+        """The last read starts once the gap is billed: A's answer is back and B's request goes out."""
+        if len(sampler.steps) == 1:
+            tm.request_ended('a')
+            tm.request_began('b')
+        return await read()
+
+    sampler.sample = sample
+
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+    await tm.stop_monitoring()
+
+    charged = {}
+    for call in written.await_args_list:
+        charged[call.kwargs['user_id']] = charged.get(call.kwargs['user_id'], 0.0) + call.kwargs['amount']
+    assert charged == pytest.approx({'user-a': 0.3, 'user-b': 0.1})
+
+
+async def test_a_long_gap_is_billed_whole_by_the_next_reading(fake_psutil, no_gpu, monkeypatch):
+    """Five missed readings: the next reading bills the whole 5-interval gap and its own interval."""
+    reading = (80.0, 256 * 1024 * 1024)
+    tm, _, _, _ = _on_clock(fake_psutil, monkeypatch, [(_TICK, reading)] + [(_TICK, None)] * 5 + [(_TICK, reading)])
+    tm.set_service_up(True)
+
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    assert tm._duration_seconds == pytest.approx((1 + 5 + 1) * _TICK)
+
+
+async def test_a_gap_after_readiness_ended_is_not_billed(fake_psutil, no_gpu, monkeypatch):
+    """Not ready from 0.5 into the second pass: the long gap after it holds no billable time."""
+    reading = (80.0, 256 * 1024 * 1024)
+    tm, _, _, _ = _on_clock(
+        fake_psutil,
+        monkeypatch,
+        [(_TICK, reading), (_TICK, None, 0.5 * _TICK, False)] + [(_TICK, None)] * 4 + [(_TICK, reading)],
+    )
+    tm.set_service_up(True)
+
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    assert tm._duration_seconds == pytest.approx(_TICK)
+
+
+async def test_a_spawn_task_bills_its_last_values_when_a_sample_fails(fake_psutil, no_gpu, monkeypatch):
+    """A spawn task never misses a reading: a pass whose process read fails bills its time, the next read its CPU."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    answers = [0.0, 40.0, _NoSuchProcess(), 40.0]
+    tm, _ = _make_metrics(fake_psutil, sample_interval=_TICK)
+
+    def cpu_percent(interval=None):
+        """One interval after the last call (the loop reads the clock just before it); the last stops the loop."""
+        answer = answers.pop(0)
+        clock[0] += _TICK
+        if not answers:
+            tm._stop_monitoring.set()
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    process = fake_psutil.Process.return_value
+    process.cpu_percent.side_effect = cpu_percent
+    process.memory_info.return_value = SimpleNamespace(rss=256 * 1024 * 1024)
+    process.children.return_value = []
+    # The process's CPU total at the two reads that succeed: the first is the
+    # baseline, the second has 40 % of the two intervals since, the failed one's too
+    _root_cpu(process, (10.0, 0.0), (10.0 + 40.0 * 2 * _TICK / 100.0, 0.0))
+    tm.set_service_up(True)
+
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    assert tm._duration_seconds == pytest.approx(3 * _TICK)
+    assert tm._cpu_seconds == pytest.approx(40.0 * 2 * _TICK / 100.0)
+
+
+@pytest.mark.parametrize(
+    'window_end, cpu_seconds',
+    [
+        # Ended before ready (0.5): nothing billed at 400 %, the next reading bills 0.5 + 1 at 80 %
+        (0.2, 0.8 * 1.5),
+        # Ended after ready: 0.5 billed at 400 %, then 1 at 80 %
+        (0.7, 4.0 * 0.5 + 0.8 * 1.0),
+    ],
+)
+async def test_a_window_that_ended_before_ready_is_not_billed(
+    fake_psutil, no_gpu, monkeypatch, window_end, cpu_seconds
+):
+    """A pod's reading averages a past window: one that ended before ready is shown and in the peaks, not billed."""
+    tm, status, _, _ = _on_clock(
+        fake_psutil,
+        monkeypatch,
+        [
+            (_TICK, (400.0, 256 * 1024 * 1024, 1000.0 + window_end * _TICK), 0.5 * _TICK),
+            (_TICK, (80.0, 256 * 1024 * 1024, 1000.0 + 1.9 * _TICK)),
+        ],
+    )
+
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    assert tm._duration_seconds == pytest.approx(1.5 * _TICK)
+    assert tm._cpu_seconds == pytest.approx(cpu_seconds * _TICK)
+    assert status.metrics.peak_cpu_percent == pytest.approx(100.0)
+    assert status.metrics.cpu_percent == pytest.approx(20.0)

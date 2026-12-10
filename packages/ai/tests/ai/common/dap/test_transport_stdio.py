@@ -481,6 +481,58 @@ async def test_exit_message_with_no_process_known_is_ignored():
     assert [e['event'] for e in events] == ['apaevt_exit_ignored'] and disconnects == []
 
 
+async def _judged_with_a_late_source(monkeypatch, process):
+    """A stub whose exit source (a pod's launch) has no code past the bound, after it judged an exit line."""
+    monkeypatch.setattr(transport_stdio, 'CONST_EXIT_FRAME_WAIT_SECONDS', 0.05)
+    stub = _Stub()
+    stub._process = process
+    source = _Process(None)
+    stub.set_exit_source(source)
+    await TransportStdio._process_message(stub, 'stdout', '>EXIT*Crash*boom*x')
+    await stub._exit_judging
+    return stub, source
+
+
+@pytest.mark.parametrize(
+    'code, bodies',
+    [
+        (
+            139,
+            [
+                {'exitCode': 139, 'message': 'boom', 'crash': True},
+                {'category': 'console', 'output': 'Unexpected termination: boom\n'},
+            ],
+        ),
+        (None, []),
+    ],
+    ids=['code-came', 'code-never-came'],
+)
+@pytest.mark.asyncio
+async def test_an_exit_line_whose_process_ended_before_its_sources_code_is_kept_for_that_code(
+    monkeypatch, code, bodies
+):
+    """The process carrying the stdio has ended, its exit source's code is late: kept, then told with the code, once."""
+    stub, source = await _judged_with_a_late_source(monkeypatch, _Process(0))
+    # Nothing yet, and no disconnect: the end of the output ends the run
+    assert stub.events == [] and stub.disconnects == []
+
+    source.returncode = code
+    await stub.settle_exit()
+    await stub.settle_exit()
+    assert [e['body'] for e in stub.events] == bodies and stub.disconnects == []
+
+
+@pytest.mark.asyncio
+async def test_an_exit_line_whose_process_still_runs_is_ignored_with_an_exit_source_too(monkeypatch):
+    """A late exit source keeps no line of a process still running: a node printed it."""
+    stub, source = await _judged_with_a_late_source(monkeypatch, _Process(None))
+    assert stub.events == [{'type': 'event', 'event': 'apaevt_exit_ignored', 'body': {'channel': 'stdout'}}]
+
+    source.returncode = 0
+    await stub.settle_exit()
+    assert len(stub.events) == 1 and stub.disconnects == []
+
+
 @pytest.mark.asyncio
 async def test_an_exit_line_never_stalls_the_reader_and_one_is_judged_at_a_time(monkeypatch):
     """A forged line from a running process returns at once; repeats while one is judged start nothing new."""

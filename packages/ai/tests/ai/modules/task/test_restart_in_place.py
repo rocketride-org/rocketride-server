@@ -1070,7 +1070,7 @@ async def test_a_request_waiting_for_its_engine_when_a_restart_moves_the_spec_is
     await sharing._idle_out(ts, clock)
     assert control.dormant
 
-    async def slow_acquire(key, build, hold):
+    async def slow_acquire(key, build, hold, address=''):
         """The start gate, with a restart landing while the request waits in it."""
         # The restart lands while this request is in the start gate
         await _restart(ts, control, _rewired())
@@ -1710,9 +1710,11 @@ async def test_a_restart_while_an_idle_expiry_stops_the_engine_is_refused_and_th
         await _restart(ts, control, _pipeline())
     assert err.value.code == TaskError.STOPPED and not control.moved
 
-    # Released, the pass ends at once, the control removed and its engine the only one stopped or waited on
+    # Released, the pass and its stop, which runs as a task of its own (_ttl_stop), end at once: the control
+    # removed and its engine the only one stopped or waited on
     held.gate.set()
     await asyncio.wait_for(cycle, 5)
+    await asyncio.wait_for(asyncio.gather(*ts._ttl_stops), 5)
     assert held.stopped == [(engine, 'ttl')] and held.waited == [engine]
     assert control.key not in ts._task_control
 

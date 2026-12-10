@@ -149,6 +149,13 @@ class TransportStdio(TransportBase):
         ```
     """
 
+    # Where an exit line's code is read, when not from the process (set_exit_source); set on the
+    # class, so a transport built without __init__ reads the process
+    _exit_source: Optional[Any] = None
+    # An exit line whose code the exit source did not have in time, kept for settle_exit(); set on
+    # the class, so a transport built without __init__ keeps none
+    _held_exit: Optional[str] = None
+
     def __init__(self, subprocess: Optional[asyncio.subprocess.Process] = None) -> None:
         """
         Initialize the stdio transport.
@@ -612,6 +619,19 @@ class TransportStdio(TransportBase):
                 # Output a trace message
                 self._debug_message(f'Finished reading {stream_name} stream')
 
+    def set_exit_source(self, source: Any) -> None:
+        """
+        Read an exit line's code from ``source`` (its ``wait()`` and ``returncode``), not from the process.
+
+        For a process that carries another's stdio: ``kubectl attach`` carries
+        a pod's and returns 0 whatever the pod did, so the pod's own code is
+        the one its exit line is judged by.
+
+        Args:
+            source: What ends with the task and knows its code, such as its launch.
+        """
+        self._exit_source = source
+
     async def _real_exit_code(self) -> Optional[int]:
         """
         The process's return code, once it exits within CONST_EXIT_FRAME_WAIT_SECONDS.
@@ -619,12 +639,13 @@ class TransportStdio(TransportBase):
         The return code is read rather than the wait's result: asyncio's wait
         also waits for the process's pipes to close, which a child process
         that inherited them can hold open after the process itself exited.
+        An exit source (set_exit_source) is read in place of the process.
 
         Returns:
             Optional[int]: The return code from the operating system, or None
             while the process is still running (or no process is known).
         """
-        process = self._process
+        process = self._exit_source or self._process
         if process is None:
             return None
         if process.returncode is None:
@@ -647,7 +668,10 @@ class TransportStdio(TransportBase):
         the exit message, and its Crash code marks a crash only when the
         return code is a failure. A process still running after the bound
         did not send the line: it is reported (``apaevt_exit_ignored``) and
-        changes nothing.
+        changes nothing. With an exit source whose code comes late (a pod's
+        comes with the cluster's watch), a line whose process has ended was
+        that process's last one: it is kept, and settle_exit() reports it
+        with the code.
 
         Args:
             channel: The stream that carried the line ('stdout' or 'stderr').
@@ -656,12 +680,49 @@ class TransportStdio(TransportBase):
         # Step 1: whether the process really ended, and how, from the operating system
         exit_code = await self._real_exit_code()
         if exit_code is None:
+            if self._exit_source is not None and self._process is not None and self._process.returncode is not None:
+                self._debug_message(f'Kept an exit line on {channel}: its code is not known yet')
+                self._held_exit = message
+                return
             self._debug_message(f'Ignored an exit line on {channel}: the process is still running')
             await self._transport_receive(
                 {'type': 'event', 'event': 'apaevt_exit_ignored', 'body': {'channel': channel}}
             )
             return
 
+        # Steps 2 and 3: the exit, with the operating system's code
+        exit_message = await self._report_exit(message, exit_code)
+
+        # Step 4: the process is gone; on_disconnected ends the run
+        await self._transport_disconnected(
+            f'Process exited: {exit_message} (code: {exit_code})', has_error=(exit_code != 0)
+        )
+
+    async def settle_exit(self) -> None:
+        """
+        Report the exit line _exit_frame kept for its code, once the run has ended.
+
+        The line's process had ended when it was judged, so the line was its
+        last one; only the exit source's code was late. The code is read once,
+        without waiting: the caller has waited for the task's end. A code still
+        unknown reports nothing, and the run ends as one without an exit line.
+        """
+        message, self._held_exit = self._held_exit, None
+        if message is None or self._exit_source is None or self._exit_source.returncode is None:
+            return
+        await self._report_exit(message, self._exit_source.returncode)
+
+    async def _report_exit(self, message: str, exit_code: int) -> str:
+        """
+        Report an exit line as the exit, with the operating system's ``exit_code``.
+
+        Args:
+            message: The line.
+            exit_code: The return code of the process, or of its exit source.
+
+        Returns:
+            str: The exit message the line gave.
+        """
         # Step 2: the text names the exit, and a crash the engine's handlers caught
         parts = message.split('*', 3)
         exit_message = parts[2] if len(parts) >= 3 else 'Incomplete exit message'
@@ -683,11 +744,7 @@ class TransportStdio(TransportBase):
                     'body': {'category': 'console', 'output': f'Unexpected termination: {exit_message}\n'},
                 }
             )
-
-        # Step 4: the process is gone; on_disconnected ends the run
-        await self._transport_disconnected(
-            f'Process exited: {exit_message} (code: {exit_code})', has_error=(exit_code != 0)
-        )
+        return exit_message
 
     async def _process_message(self, channel: str, message: Optional[str]) -> None:
         """
