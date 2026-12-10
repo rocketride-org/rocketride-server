@@ -10,6 +10,7 @@ import { createTabFocus, fitTabs, measureKey } from './tabFit';
 test('an active tab past the fit stays visible in place of a leading tab', () => {
 	// Five 50px tabs need 258px (four 2px gaps); the chevron takes 24px.
 	assert.deepEqual(fitTabs([50, 50, 50, 50, 50], 180, 1), [0, 1, 2]);
+	assert.deepEqual(fitTabs([50, 50, 50, 50, 50], 180, 3), [0, 1, 3]);
 	assert.deepEqual(fitTabs([50, 50, 50, 50, 50], 180, 4), [0, 1, 4]);
 });
 
