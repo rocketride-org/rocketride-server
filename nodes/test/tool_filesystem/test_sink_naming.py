@@ -556,11 +556,27 @@ class TestSinkWrite:
 # ---------------------------------------------------------------------------
 
 
-class _Descriptor:
-    """Stand-in for a parsed stream descriptor carrying only a name."""
+def _Descriptor(name):
+    """A description carrying only a name, in the shape the sink actually receives.
 
-    def __init__(self, name):
-        self.metadata = types.SimpleNamespace(name=name)
+    This used to be an object with a ``metadata.name``, because the engine built the BEGIN
+    payload and the node read a parsed object off it. A description is one flat JSON object
+    chosen by its producer now, and ``description_from_payload`` returns it as a plain dict
+    or None - which is the only thing ``_stream_filename``'s single caller passes it
+    (``IInstance.py``: the BEGIN handler stores ``description_from_payload(data)`` and the
+    first WRITE hands that to ``_stream_filename``).
+
+    A name of None is kept as a key here rather than omitted: a producer that sends the key
+    with nothing in it and one that sends no key at all must both fall back, and the object
+    form could not express the difference.
+
+    Args:
+        name: The name the producer gave the stream, or None.
+
+    Returns:
+        dict: The description.
+    """
+    return {'name': name}
 
 
 class TestStreamFilename:
@@ -571,10 +587,14 @@ class TestStreamFilename:
         assert inst._stream_filename(_Descriptor('1.crop0.jpg'), 'image/jpeg') == '1.crop0.jpg'
 
     def test_falls_back_to_the_object_name(self):
-        """No descriptor, or no name on it, keeps the previous behaviour."""
+        """No description, no name in it, or a name key it does not carry: all fall back."""
         inst = _sink_instance(_fs(), name='report.pdf')
         assert inst._stream_filename(None, 'image/jpeg') == 'report.jpg'
         assert inst._stream_filename(_Descriptor(None), 'image/jpeg') == 'report.jpg'
+        assert inst._stream_filename({}, 'image/jpeg') == 'report.jpg', 'a description naming nothing'
+        # Not a description at all: a producer may put anything in the BEGIN slot, and
+        # description_from_payload answers None for it - but the read is defended anyway
+        assert inst._stream_filename([{'name': 'x.jpg'}], 'image/jpeg') == 'report.jpg'
 
     def test_extension_appended_when_the_name_has_none(self):
         """

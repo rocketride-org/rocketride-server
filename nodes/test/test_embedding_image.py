@@ -44,7 +44,7 @@ def _load_instance_module(monkeypatch):
         # deselected by skip_node, so a hand-built stand-in drifting here would have
         # surfaced in nobody's run until the node was turned back on
         'ai.common.avi.descriptor': avi_descriptor_stub(
-            descriptor_from_payload=lambda data: {}, attach_source=None, attach_name=None
+            description_from_payload=lambda data: {}, attach_source=None, attach_name=None
         ),
     }
     for name, value in stubs.items():

@@ -66,7 +66,7 @@ from rocketlib import (
     releaseGlobals,
     warning,
 )
-from ai.common.avi.descriptor import audio_begin_payload, image_begin_payload, video_begin_payload
+from ai.common.avi.descriptor import description_to_payload
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -996,19 +996,19 @@ class DataConn(DAPConn):
             pipe.writeAudio(
                 AVI_ACTION.BEGIN,
                 mime_type,
-                audio_begin_payload(None, size=size, source_mime=mime_type, origin='ingested', stream_index=0),
+                description_to_payload(size=size, source_mime=mime_type, origin='ingested', stream_index=0),
             )
         elif lane == 'video':
             pipe.writeVideo(
                 AVI_ACTION.BEGIN,
                 mime_type,
-                video_begin_payload(None, size=size, source_mime=mime_type, origin='ingested', stream_index=0),
+                description_to_payload(size=size, source_mime=mime_type, origin='ingested', stream_index=0),
             )
         elif lane == 'image':
             pipe.writeImage(
                 AVI_ACTION.BEGIN,
                 mime_type,
-                image_begin_payload(None, size=size, source_mime=mime_type, origin='ingested', stream_index=0),
+                description_to_payload(size=size, source_mime=mime_type, origin='ingested', stream_index=0),
             )
         elif lane == 'raw':
             # Initialize data stream with structured tags

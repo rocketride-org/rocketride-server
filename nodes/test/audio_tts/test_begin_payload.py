@@ -78,8 +78,7 @@ def _begin(capture):
     action, mime, payload = capture.audio[0]
     assert action == 0, 'the first write is not a BEGIN'
     sent = json.loads(bytes(payload).decode('utf-8'))
-    assert sent['type'] == 'AudioStream', 'the BEGIN carries no audio descriptor'
-    return mime, sent['metadata']
+    return mime, sent
 
 
 def test_the_clip_describes_itself_on_begin(tmp_path):
@@ -121,7 +120,7 @@ def test_each_clip_of_one_object_is_numbered_in_turn(tmp_path):
     node.writeText('three')
 
     numbers = [
-        json.loads(bytes(payload).decode('utf-8'))['metadata']['stream_index']
+        json.loads(bytes(payload).decode('utf-8'))['stream_index']
         for action, _, payload in capture.audio
         if action == 0
     ]
@@ -138,7 +137,7 @@ def test_the_count_starts_again_on_the_next_object(tmp_path):
     node.writeText('two')
 
     numbers = [
-        json.loads(bytes(payload).decode('utf-8'))['metadata']['stream_index']
+        json.loads(bytes(payload).decode('utf-8'))['stream_index']
         for action, _, payload in capture.audio
         if action == 0
     ]

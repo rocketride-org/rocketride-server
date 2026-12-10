@@ -58,6 +58,20 @@ type `Image`, `Audio`, and `Video`; the remaining page content is joined with
 newlines. A temporary WAV file is removed after streaming and is also removed
 if synthesis raises an exception.
 
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On the `audio` lane, for each clip it speaks:
+
+- `source_mime` — the emitted stream's own mime type
+- `size` — the stream's byte length; always known: the clip is complete before it is sent
+- `format` — container or codec short name; the part of the mime after its slash, e.g. `wav`. A mime with no slash gives the whole of it, and only an empty mime, or one ending in the slash, leaves the key out
+- `origin` — how the stream came about; always `generated`
+- `stream_index` — which stream of this object, on this lane, counting from 0; one text pass speaks ONE clip, so a number above 0 means this node was asked to speak more than once for the same object
+
 ## Upstream docs
 
 - [Kokoro repository](https://github.com/hexgrad/kokoro)

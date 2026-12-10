@@ -137,7 +137,7 @@ public class EmbeddedContentExtractor {
                 logger.log(Level.INFO, "Sending AVI_ACTION_BEGIN for mimeType: " + mimeType);
 
                 // Signal the beginning of the media stream. The BEGIN buffer carries the
-                // WHOLE stream descriptor - {type, metadata:{...}} - which the engine
+                // stream's WHOLE description - one flat JSON object - which the engine
                 // forwards untouched; it used to carry these media fields alone and the
                 // native Binder wrapped them around an identity block it read from the
                 // object's Entry. Every path into this method is wrapped here, the one
@@ -285,49 +285,34 @@ public class EmbeddedContentExtractor {
     }
 
     /**
-     * The `type` marker of a lane's descriptor: what tells a receiver these BEGIN bytes
-     * are a descriptor and not the stream itself. The three names are the wire
-     * contract's (testdata/contracts/descriptor_keys.json, and STREAM_TYPES in
-     * ai.common.avi.descriptor); a mime on no lane yields null, and its BEGIN carries
-     * no descriptor, exactly as it carried none before.
-     */
-    static String streamTypeFor(String mediaMimeType) {
-        switch (laneOf(mediaMimeType)) {
-            case "image":
-                return "ImageStream";
-            case "audio":
-                return "AudioStream";
-            case "video":
-                return "VideoStream";
-            default:
-                return null;
-        }
-    }
-
-    /**
-     * The media fields as a whole descriptor: {type, metadata:{fields..., stream_index}}.
+     * The stream's description, as one flat JSON object: the fields this node chose, plus
+     * the number it gave the stream.
      *
      * The fields are this class's own JSON object (buildMediaDescriptorPayload), so
      * splicing its text in is safe - nothing outside this file writes it. With no fields
-     * at all the descriptor still names the stream's lane, its number and its own mime,
-     * which is the least a receiver needs in order to know a stream began. A mime on no
-     * lane is left exactly as it was found, carrying whatever it carried.
+     * at all the description still carries the stream's own mime and its number, which is
+     * what this node has to say when a parser calls in with no media detail. A mime on no
+     * media lane is left exactly as it was found, carrying whatever it carried.
      *
-     * @param mediaMimeType the stream's own mime, which picks the lane and the type
+     * @param mediaMimeType the stream's own mime, which picks the lane
      * @param streamIndex   this stream's number within the object, per lane, from 0
      * @param fields        buildMediaDescriptorPayload's object, or null when none
      */
     static byte[] wrapInDescriptor(String mediaMimeType, int streamIndex, byte[] fields) {
-        String streamType = streamTypeFor(mediaMimeType);
-        if (streamType == null)
+        // Not a media mime at all: nothing of ours to say about it
+        if (laneOf(mediaMimeType).isEmpty())
             return fields != null ? fields : new byte[0];
 
         String inner = fields == null ? "" : new String(fields, StandardCharsets.UTF_8).trim();
         if (inner.startsWith("{") && inner.endsWith("}"))
             inner = inner.substring(1, inner.length() - 1).trim();
 
+        // ONE FLAT OBJECT. There is no envelope and no type marker: the keys this node
+        // chose sit at the top level, and the LANE already says whether these bytes are
+        // an image, audio or video. A receiver reads whichever key it wants, with a
+        // default, and the parse node's README says which ones this node sends.
         StringBuilder sb = new StringBuilder(inner.length() + 128);
-        sb.append("{\"type\":\"").append(escape(streamType)).append("\",\"metadata\":{");
+        sb.append("{");
         boolean[] first = { true };
         if (!inner.isEmpty()) {
             sb.append(inner);
@@ -337,16 +322,16 @@ public class EmbeddedContentExtractor {
         }
         comma(sb, first);
         sb.append("\"stream_index\":").append(streamIndex);
-        sb.append("}}");
+        sb.append("}");
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    // Builds the media fields carried inside the BEGIN descriptor's `metadata`
-    // (wrapInDescriptor puts them there). origin/source_mime/container_mime come from
-    // the call context; media detail is best-effort from the Tika metadata (fps only
-    // with the external ffmpeg parser). Absent fields are omitted. No key of the
-    // object's identity is here, by design: a receiver reads that off the current
-    // object, and a stream's metadata says only what is true of the stream.
+    // Builds the keys of the BEGIN description, which wrapInDescriptor sends as one flat
+    // object. origin/source_mime/container_mime come from the call context; media detail
+    // is best-effort from the Tika metadata (fps only with the external ffmpeg parser).
+    // Absent fields are omitted - nothing requires any key. No key of the object's
+    // identity is here, by design: a receiver reads that off the current object, and a
+    // description says only what is true of the stream.
     public static byte[] buildMediaDescriptorPayload(Metadata metadata, String origin,
             String sourceMime, String containerMime) {
         StringBuilder sb = new StringBuilder(256);

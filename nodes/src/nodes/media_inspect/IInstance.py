@@ -136,11 +136,10 @@ class IInstance(MediaInstance):
         # Imported here rather than at module scope: `ai.common.avi` pulls its frame
         # extractor in its package __init__, which imports rocketlib's own names, and a
         # module-level import breaks a standalone load of this node outright
-        from ai.common.avi.descriptor import image_begin_payload, image_dims, next_stream_index
+        from ai.common.avi.descriptor import description_to_payload, image_dims, next_stream_index
 
         width, height = image_dims(data)
-        payload = image_begin_payload(
-            None,
+        payload = description_to_payload(
             size=len(data),
             source_mime=mime,
             stream_index=next_stream_index(self, 'image'),

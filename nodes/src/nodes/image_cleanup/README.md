@@ -61,6 +61,27 @@ cannot decode or encode their PNG data. Use valid, complete image streams and
 account for the full image being buffered before selecting this node for very
 large inputs.
 
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On the `image` lane, for the cleaned image:
+
+- `source_mime` — the emitted stream's own mime type; always `image/png`, whatever arrived: the image is converted before it is binarized
+- `size` — the stream's byte length; always known: the image is encoded before it is sent
+- `origin` — how the stream came about; always `extracted`
+- `stream_index` — which stream of this object, on this lane, counting from 0; this lane's count. This node forwards nothing, so the only streams on the lane are its own: one cleaned image per inbound image, numbered in turn
+- `width` — pixel width; best-effort, read from the bytes
+- `height` — pixel height; best-effort, read from the bytes
+- `name` — a name for this output; the input's name, kept; else derived from the object
+
+A description this node received is nested under `source`, exactly as its producer sent
+it: nothing is filtered out of it. The chain goes as deep as the pipeline is long, and
+a key in there is that producer's statement about its own stream, not this node's. A
+stream that arrived with no description, or with an empty one, gets no `source` key at all.
+
 ## Upstream docs
 
 - [OpenCV documentation](https://docs.opencv.org/)

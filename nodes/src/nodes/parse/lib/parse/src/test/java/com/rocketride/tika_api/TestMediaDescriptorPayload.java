@@ -4,9 +4,6 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -16,11 +13,12 @@ import org.apache.tika.metadata.Metadata;
 /**
  * What the parse node says about a media stream it extracts, on the media BEGIN.
  *
- * <p>The BEGIN buffer carries the whole stream descriptor now - {@code {type,
- * metadata}} - and the engine forwards it untouched. It used to carry these media
- * fields alone, and the native Binder wrapped them around an identity block it read
- * from the object's Entry, numbering the stream from a counter of its own. Both are
- * gone, so this is where the shape and the number are pinned: nothing else in this
+ * <p>The BEGIN buffer carries the stream's whole description now - one flat JSON
+ * object, with no envelope and no marker naming the lane - and the engine forwards it
+ * untouched. It used to carry these media fields alone, and the native Binder wrapped
+ * them around an identity block it read from the object's Entry, numbering the stream
+ * from a counter of its own. Both are gone, and so is the shape: what is pinned here is
+ * what THIS node sends, which its README states, because nothing else in this
  * repository can see what the extractor puts on the wire.
  *
  * <p>No Tika parse and no document corpus: the payload builder and the wrapper are
@@ -30,16 +28,6 @@ import org.apache.tika.metadata.Metadata;
  */
 class TestMediaDescriptorPayload {
 
-    /** The canonical key fixture, found by walking up to the repository root. */
-    private static Path fixture() {
-        Path at = Paths.get("").toAbsolutePath();
-        for (int up = 0; up < 12 && at != null; up++, at = at.getParent()) {
-            Path candidate = at.resolve("testdata/contracts/descriptor_keys.json");
-            if (Files.isRegularFile(candidate))
-                return candidate;
-        }
-        return null;
-    }
 
     private static String payloadOf(String mime, int index, byte[] fields) {
         return new String(EmbeddedContentExtractor.wrapInDescriptor(mime, index, fields),
@@ -47,17 +35,17 @@ class TestMediaDescriptorPayload {
     }
 
     @Test
-    void the_type_marker_names_the_lane() {
-        assertEquals("ImageStream", EmbeddedContentExtractor.streamTypeFor("image/png"));
-        assertEquals("AudioStream", EmbeddedContentExtractor.streamTypeFor("audio/mpeg"));
-        assertEquals("VideoStream", EmbeddedContentExtractor.streamTypeFor("video/mp4"));
-        // A mime on no media lane has no descriptor to carry, and says so with null
-        assertNull(EmbeddedContentExtractor.streamTypeFor("application/pdf"));
-        assertNull(EmbeddedContentExtractor.streamTypeFor(null));
+    void the_lane_of_a_mime_is_the_only_question_this_node_asks_of_it() {
+        assertEquals("image", EmbeddedContentExtractor.laneOf("image/png"));
+        assertEquals("audio", EmbeddedContentExtractor.laneOf("audio/mpeg"));
+        assertEquals("video", EmbeddedContentExtractor.laneOf("video/mp4"));
+        // A mime on no media lane: there is no media stream here to describe
+        assertEquals("", EmbeddedContentExtractor.laneOf("application/pdf"));
+        assertEquals("", EmbeddedContentExtractor.laneOf(null));
     }
 
     @Test
-    void the_fields_are_wrapped_in_the_descriptor_with_the_streams_number() {
+    void the_fields_and_the_streams_number_are_one_flat_object() {
         Metadata metadata = new Metadata();
         metadata.set("resourceName", "clip.mp4");
         metadata.set("xmpDM:duration", "12.5");
@@ -66,12 +54,13 @@ class TestMediaDescriptorPayload {
                 metadata, "extracted", "video/mp4", "application/vnd.ms-powerpoint");
         String sent = payloadOf("video/mp4", 3, fields);
 
-        // the wrapper, the lane's marker, and the number this producer gave the stream
-        assertTrue(sent.startsWith("{\"type\":\"VideoStream\",\"metadata\":{"), sent);
-        assertTrue(sent.endsWith("}}"), sent);
-        assertTrue(sent.contains("\"stream_index\":3"), sent);
+        // ONE object, with the number this producer gave the stream as its last key.
+        // No envelope and no marker: the lane the stream arrives on says which it is
+        assertFalse(sent.contains("\"type\""), sent);
+        assertFalse(sent.contains("\"metadata\""), sent);
+        assertTrue(sent.endsWith(",\"stream_index\":3}"), sent);
 
-        // the media detail the extractor knows, inside the metadata and not beside it
+        // the media detail the extractor knows, at the top level
         assertTrue(sent.contains("\"origin\":\"extracted\""), sent);
         assertTrue(sent.contains("\"source_mime\":\"video/mp4\""), sent);
         assertTrue(sent.contains("\"container_mime\":\"application/vnd.ms-powerpoint\""), sent);
@@ -87,11 +76,11 @@ class TestMediaDescriptorPayload {
     void a_stream_with_no_detail_still_says_what_it_is() {
         // The overload that passes no payload (a parser calling in directly, such as the
         // Aspose PDF parser): before, its BEGIN carried nothing at all and the engine put
-        // a descriptor there. Now the least a receiver needs comes from here.
+        // a descriptor there. What this node has to say with no media detail is the
+        // stream's own mime and its number - and NOT `origin`, which the fields carry
         String sent = payloadOf("image/jpeg", 0, null);
 
-        assertEquals("{\"type\":\"ImageStream\",\"metadata\":{\"source_mime\":\"image/jpeg\",\"stream_index\":0}}",
-                sent);
+        assertEquals("{\"source_mime\":\"image/jpeg\",\"stream_index\":0}", sent);
     }
 
     @Test
@@ -201,51 +190,4 @@ class TestMediaDescriptorPayload {
         return (int) method.invoke(processor, mime);
     }
 
-    @Test
-    void every_key_the_extractor_sends_is_one_the_contract_declares() throws Exception {
-        Path path = fixture();
-        assertNotNull(path, "descriptor_keys.json not found above " + Paths.get("").toAbsolutePath());
-        String contract = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
-
-        Metadata metadata = new Metadata();
-        metadata.set("resourceName", "clip.mp4");
-        metadata.set("xmpDM:duration", "12.5");
-        metadata.set("xmpDM:videoFrameRate", "30");
-        metadata.set("tiff:ImageWidth", "1280");
-        metadata.set("tiff:ImageLength", "720");
-        metadata.set("xmpDM:audioSampleRate", "48000");
-        metadata.set("xmpDM:audioChannelType", "Stereo");
-        metadata.set("xmpDM:audioCompressor", "aac");
-
-        byte[] fields = EmbeddedContentExtractor.buildMediaDescriptorPayload(
-                metadata, "extracted", "video/mp4", "application/pdf");
-        String sent = payloadOf("video/mp4", 1, fields);
-
-        // The contract is the one both producers are held to (the other is
-        // ai.common.avi.descriptor): every key sent is declared there, or the two
-        // languages have drifted apart, which is the whole reason the file exists.
-        for (String key : keysOf(sent)) {
-            if (key.equals("type") || key.equals("metadata") || key.equals("origin"))
-                continue;  // the wrapper's own two, and origin, which the contract lists separately
-            assertTrue(contract.contains("\"" + key + "\""),
-                    "key " + key + " is not in descriptor_keys.json: " + sent);
-        }
-
-        // and the three the contract requires of every stream are all sendable from here
-        assertTrue(sent.contains("\"source_mime\":"), sent);
-        assertTrue(sent.contains("\"stream_index\":"), sent);
-    }
-
-    /** Every JSON object key in the text, which is this class's own output. */
-    private static List<String> keysOf(String json) {
-        List<String> keys = new ArrayList<>();
-        int at = 0;
-        while ((at = json.indexOf("\":", at)) >= 0) {
-            int open = json.lastIndexOf('"', at - 1);
-            if (open >= 0)
-                keys.add(json.substring(open + 1, at));
-            at += 2;
-        }
-        return keys;
-    }
 }

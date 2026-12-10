@@ -1040,36 +1040,30 @@ class IFilterInstance(IServiceFilterInstance, Protocol):
 # need no bookkeeping of their own.
 # =========================================================================
 
-#: Doc.type values marking a media BEGIN payload as a stream descriptor. Mirrors
-#: ai.common.avi.descriptor.STREAM_TYPES and testdata/contracts/descriptor_keys.json;
-#: kept as a literal because rocketlib must not import ai at runtime.
-_AVI_STREAM_TYPES = ('VideoStream', 'AudioStream', 'ImageStream')
-
 #: Media handlers wrapped on every subclass, mapped to the lane they serve.
 _AVI_MEDIA_METHODS = {'writeImage': 'image', 'writeAudio': 'audio', 'writeVideo': 'video'}
 
 
 def _avi_declared_size(payload: Any) -> Optional[int]:
     """
-    Read the byte count a media BEGIN payload declares.
+    Read the byte count a media BEGIN payload declares, if it declares one.
 
-    Only the size is wanted, and the two readers of a media BEGIN now agree on what
-    a descriptor is: the ``type`` marker alone. There is no identity key to demand -
-    the producer describes its stream and nothing of the object it came from - and
-    ``descriptor_from_payload`` dropped its ``metadata.objectId`` requirement with
-    the engine's own builder.
+    A producer describes its stream in whatever JSON it chooses, or not at all, so this
+    asks one question of that JSON - does it name a ``size``? - and answers None to
+    everything else: no payload, bytes that are not JSON, JSON that is not an object, no
+    ``size`` key, or a ``size`` that is not a non-negative whole number. A stream whose
+    size is unknown is simply not checked, which is the whole of the rule: this lane may
+    hold a producer to a number it declared and to nothing else.
 
-    A ``type`` marker is still required. A producer that sends raw bytes on BEGIN, or
-    media on a lane with no descriptor, leaves something there that is not a
-    descriptor, and a ``size`` found inside it is not a promise this lane may hold
-    anyone to.
+    No key is required of a producer here and none is inferred. There is no marker to
+    recognise a description by and nothing to recognise: the LANE already says whether
+    these bytes are audio, video or an image.
 
     Args:
         payload (Any): The raw BEGIN byte slot.
 
     Returns:
-        Optional[int]: The declared size, or None when the payload is not a stream
-        descriptor or declares no usable size.
+        Optional[int]: The declared size, or None when none was declared.
     """
     if not payload:
         return None
@@ -1077,12 +1071,9 @@ def _avi_declared_size(payload: Any) -> Optional[int]:
         data = json.loads(bytes(payload).decode('utf-8'))
     except (UnicodeDecodeError, ValueError):
         return None
-    if not isinstance(data, dict) or data.get('type') not in _AVI_STREAM_TYPES:
+    if not isinstance(data, dict):
         return None
-    metadata = data.get('metadata')
-    if not isinstance(metadata, dict):
-        return None
-    size = metadata.get('size')
+    size = data.get('size')
     if isinstance(size, bool) or not isinstance(size, int) or size < 0:
         return None
     return size
