@@ -12,6 +12,8 @@
  */
 
 import { Question, QuestionType } from 'rocketride';
+import { describeError } from '../errors';
+import type { ExplorerErrorKind } from '../errors';
 import type { ExplorerClient } from '../types';
 import type { ResultBody, TypedLane } from './model';
 import { TYPED_MIME } from './sources';
@@ -40,6 +42,10 @@ export interface SendCallbacks {
 export interface SendFailure {
 	message: string;
 	code?: string;
+	/** What kind of failure it was (explorer/errors.ts). */
+	kind: ExplorerErrorKind;
+	/** The one sentence for that kind. */
+	sentence: string;
 }
 
 // =============================================================================
@@ -70,16 +76,15 @@ function sseHandler(onThinking?: (text: string) => void): (type: string, data: R
 }
 
 /**
- * A thrown error as an app shows it: its message and, for a typed
- * SDK exception, the server's code.
+ * A thrown error as an app shows it: its message, the server's code for a
+ * typed SDK exception, and its kind and sentence (explorer/errors.ts).
  *
  * @param err - Anything thrown.
  * @returns The failure.
  */
 export function failureOf(err: unknown): SendFailure {
-	const code = typeof (err as { code?: unknown })?.code === 'string' ? ((err as { code: string }).code as string) : undefined;
-	const message = err instanceof Error ? err.message : String(err);
-	return { message, ...(code ? { code } : {}) };
+	const { message, code, kind, sentence } = describeError(err);
+	return { message, ...(code ? { code } : {}), kind, sentence };
 }
 
 /**

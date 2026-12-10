@@ -22,8 +22,8 @@
  * closed; PopupRow as its content; InputField as a native input; ToggleGroup
  * as its pressed-state buttons; useLatest as the shell's latest-value ref;
  * DetailPanel in place while open with its title, subtitle, body and footer;
- * Card, ContentHeader and EmptyState as their text; DropZone as an empty
- * region),
+ * Card, ContentHeader and EmptyState as their text; Section and LabelValue
+ * as their label and content; DropZone as an empty region),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift) and its README image rule the same way,
@@ -206,6 +206,9 @@ const stub = {
 			description ? React.createElement('p', null, description) : null,
 			action,
 		),
+	// A labelled section and one label/value row: their label and content.
+	Section: ({ label, children }) => React.createElement('section', { 'aria-label': label }, React.createElement('h3', null, label), children),
+	LabelValue: ({ label, children }) => React.createElement('div', null, React.createElement('span', null, label), children),
 	// A drop target: an empty region (the smoke tests never drop).
 	DropZone: () => React.createElement('div', { 'data-dropzone': 'true' }),
 	// A glyph: an empty span.
