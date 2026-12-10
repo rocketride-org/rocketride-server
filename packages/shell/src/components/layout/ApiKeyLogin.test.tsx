@@ -28,6 +28,8 @@ test('the hint names the server setting and offers no blank key', () => {
 	const markup = renderToStaticMarkup(<ApiKeyLogin onSubmit={async () => undefined} />);
 
 	assert.ok(markup.includes('<code>RR_APIKEY</code>'));
+	// A server with no key set takes any key, and Connect needs one typed: the hint says what to type there
+	assert.ok(markup.includes('a server with none set accepts any key'));
 	assert.ok(!markup.includes('leave the field blank'));
 	assert.ok(!markup.includes('ROCKETRIDE_APIKEY'));
 });

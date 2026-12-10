@@ -283,7 +283,7 @@ export function ApiKeyLogin({ onSubmit, onCancel, appName = 'RocketRide', initia
 
 					{/* Which key, spelled out next to the field it governs. */}
 					<div style={styles.hint}>
-						The key is whatever the server&apos;s <code>RR_APIKEY</code> setting holds.
+						The key is whatever the server&apos;s <code>RR_APIKEY</code> setting holds; a server with none set accepts any key.
 					</div>
 
 					{/* Failed connect — stock error banner (announced via its live region). */}
