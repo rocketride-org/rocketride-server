@@ -45,18 +45,27 @@ const settle = async (): Promise<void> => {
 };
 
 /** An in-memory fs stub recording every read and write by path. */
-function makeClient(files: Record<string, unknown>) {
+function makeClient(files: Record<string, unknown>, read?: (path: string) => Promise<unknown>) {
 	const reads: string[] = [];
 	const writes = new Map<string, unknown>();
 	const client = {
 		fsReadJson: async (path: string) => {
 			reads.push(path);
+			if (read) return read(path);
 			if (path in files) return files[path];
 			throw new Error(`ENOENT ${path}`);
+		},
+		fsListDir: async (dir: string) => {
+			const entries = Object.keys(files)
+				.filter((path) => path.startsWith(`${dir}/`))
+				.map((path) => ({ name: path.slice(dir.length + 1), type: 'file' }));
+			return { entries, count: entries.length };
 		},
 		fsWriteJson: async (path: string, body: unknown) => {
 			writes.set(path, body);
 		},
+		clearAllMonitors: async () => {},
+		identify: async () => {},
 	};
 	return { client: client as unknown as RocketRideClient, reads, writes };
 }
@@ -134,4 +143,124 @@ test('shell and partition deltas merge; settingsFor stays per-partition', async 
 	assert.equal(merged['acme.tool.flag'], true);
 	assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'rocketride.general.sidebar': 'cursor' });
 	assert.deepEqual(store.settingsFor(partition), { 'acme.tool.flag': true });
+});
+
+test('an offline-attached tool saves the disk state plus explicit edits after reconnect', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const file = '.workspace/acme.tool.workspace.json';
+	const partition = appPartition('acme.tool');
+	const saved = { prefs: { activeView: 'saved-view', layout: 'wide' }, settings: { keep: true, reset: true }, appState: { document: 42 } };
+	let finishRead!: (slice: typeof saved) => void;
+	const pending = new Promise<typeof saved>((resolve) => {
+		finishRead = resolve;
+	});
+	const { client, reads, writes } = makeClient({ [file]: saved }, async (path) => {
+		if (path === file) return pending;
+		throw new Error('No file');
+	});
+	const store = new WorkspaceStore({ defaultAppId: 'test.app' });
+	store.setConnection(client, false);
+	await store.ensurePartition(partition);
+	assert.equal(reads.includes(file), false);
+
+	store.setConnection(client, true);
+	store.setPref(partition, 'activeView', 'welcome'); // deliberately the same value as the offline seed
+	store.updateSetting(partition, 'reset', undefined);
+	store.setAppStateKey(partition, 'newDocument', 43);
+	const hydrated = store.ensurePartition(partition);
+	t.mock.timers.tick(500);
+	store.flushNow();
+	assert.equal(writes.has(file), false, 'neither debounce nor flush may write before hydration');
+
+	finishRead(saved);
+	await hydrated;
+	store.flushNow();
+	assert.equal(reads.filter((path) => path === file).length, 1, 'one read serves all concurrent edits');
+	assert.deepEqual(writes.get(file), {
+		prefs: { activeView: 'welcome', layout: 'wide' },
+		settings: { keep: true },
+		appState: { document: 42, newDocument: 43 },
+	});
+});
+
+test('a failed read of an existing partition never authorizes saving the seed', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const file = '.workspace/acme.tool.workspace.json';
+	const partition = appPartition('acme.tool');
+	const { client, writes } = makeClient({ [file]: { prefs: { activeView: 'saved-view' }, appState: { document: 42 } } }, async () => {
+		throw new Error('Read failed');
+	});
+	const store = new WorkspaceStore({ defaultAppId: 'test.app' });
+	store.setConnection(client, false);
+	await store.ensurePartition(partition);
+	store.setConnection(client, true);
+	store.setPref(partition, 'activeView', 'new-view');
+	await store.ensurePartition(partition);
+	store.flushNow();
+	t.mock.timers.tick(500);
+	assert.equal(writes.has(file), false);
+	assert.equal(store.prefsFor(partition).activeView, 'new-view');
+});
+
+test('an offline-attached tool with no saved file can still make its first save', async () => {
+	const partition = appPartition('acme.tool');
+	const file = '.workspace/acme.tool.workspace.json';
+	const { client, reads, writes } = makeClient({});
+	const store = new WorkspaceStore({ defaultAppId: 'test.app' });
+	store.setConnection(client, false);
+	await store.ensurePartition(partition);
+	store.setConnection(client, true);
+	store.setPref(partition, 'activeView', 'new-view');
+	await store.ensurePartition(partition);
+	store.flushNow();
+	assert.ok(reads.includes(file), 'attempt to load any saved state before the first write');
+	assert.equal((writes.get(file) as { prefs: { activeView: string } }).prefs.activeView, 'new-view');
+});
+
+test('disconnect preserves loaded slices and hydration preserves untouched app state', async () => {
+	const partition = appPartition('acme.tool');
+	const file = '.workspace/acme.tool.workspace.json';
+	const { store, client, writes } = await makeStore({
+		'.workspace/test.app.workspace.json': { prefs: { activeView: 'cached-view' }, appState: { cached: true } },
+		[file]: { prefs: { activeView: 'saved-view' }, appState: { document: 42, old: 1 } },
+	});
+	store.setConnection(client, false);
+	assert.deepEqual(store.appStateFor(appPartition('test.app')), { cached: true });
+	await store.ensurePartition(partition);
+	store.setConnection(null, false);
+	await store.switchApp('acme.tool');
+	store.setAppStateKey(partition, 'old', 2);
+	let calls = 0;
+	store.updateAppState((prev) => {
+		calls++;
+		const next: Record<string, unknown> = { ...prev, newDocument: 43 };
+		delete next.old;
+		return next;
+	});
+	store.setConnection(client, true);
+	await store.ensurePartition(partition);
+	store.flushNow();
+	assert.equal(calls, 1);
+	assert.deepEqual(writes.get(file), { prefs: { activeView: 'saved-view' }, appState: { document: 42, newDocument: 43 } });
+});
+
+test('a hydrated app write cannot run on a replacement connection', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const partition = appPartition('acme.tool');
+	const file = '.workspace/acme.tool.workspace.json';
+	const { store, client, writes } = await makeStore({ [file]: { prefs: { activeView: 'old-workspace' }, appState: {} } });
+	const replacement = makeClient({});
+	store.setConnection(client, false);
+	await store.ensurePartition(partition);
+	store.setConnection(null, false);
+	await store.switchApp('acme.tool');
+	store.setConnection(client, true);
+	store.setPref(partition, 'activeView', 'edit-for-old-workspace');
+	await store.ensurePartition(partition);
+	store.setConnection(replacement.client, true);
+	t.mock.timers.tick(500);
+	store.flushNow();
+	await store.switchApp('test.app');
+	assert.equal(writes.has(file), false);
+	assert.equal(replacement.writes.has(file), false);
 });
