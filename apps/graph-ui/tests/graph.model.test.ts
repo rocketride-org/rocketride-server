@@ -47,6 +47,12 @@ describe('a fresh result', () => {
 		const dense = generateGraph({ nodes: 1500, relationships: 5000, seed: 11 });
 		const full = modelFromResult(entitiesOf(dense.nodes, dense.relationships), 5000);
 		assert.deepEqual([full.nodes.size, full.relationships.size], [MAX_NODES, MAX_RELATIONSHIPS]);
+		const denseResult = entitiesOf(dense.nodes, dense.relationships);
+		const revealed = revealMore(modelFromResult(denseResult), denseResult, 5000);
+		assert.deepEqual([revealed.nodes.size, revealed.relationships.size], [MAX_NODES, MAX_RELATIONSHIPS], 'revealMore keeps both caps');
+		const [d0, d1] = [dense.nodes[0].id, dense.nodes[1].id];
+		const capped = mergePath(revealed, { nodes: [node('p1')], relationships: [rel('pp', 'T', 'p1', d0), rel('qq', 'T', d0, d1)] });
+		assert.deepEqual([capped.model.nodes.size, capped.budget, capped.addedNodes, capped.addedRelationships], [MAX_NODES, 'nodes', [], []], 'a path on a full canvas adds nothing');
 		const orphan = modelFromResult(entitiesOf([node('a')], [rel('r1', 'T', 'a', 'ghost')]));
 		assert.deepEqual([orphan.relationships.size, orphan.hiddenRelationships], [0, 1], 'a relationship with a missing end is hidden');
 	});
@@ -59,9 +65,9 @@ describe('a fresh result', () => {
 		const expanded = revealMore(expandNode(modelFromResult(result, 1), 'a', result).model, result, 1000);
 		assert.deepEqual([[...expanded.roots].sort(), expanded.hiddenNodes], [['a', 'b'], 0]);
 		assert.deepEqual(collapseNode(expanded, 'a').removed, [], 'a result node stays on collapse');
-		const abcd = entitiesOf([node('a'), node('b'), node('c'), node('d')], [rel('ad', 'T', 'a', 'd'), rel('ab', 'T', 'a', 'b')]);
+		const abcd = entitiesOf([node('a'), node('b'), node('c'), node('d')], [rel('ad', 'T', 'a', 'd'), rel('ab', 'T', 'a', 'b'), rel('ba', 'T', 'b', 'a')]);
 		const shown = revealMore(dismissNodes(modelFromResult(abcd, 3), ['b']), abcd, 3);
-		assert.deepEqual([[...shown.nodes.keys()], shown.hiddenNodes, shown.hiddenRelationships], [['a', 'c', 'd'], 0, 0], 'a dismissed node (and its relationships) stays dismissed and is not counted as hidden');
+		assert.deepEqual([[...shown.nodes.keys()], [...shown.relationships.keys()], shown.hiddenNodes, shown.hiddenRelationships], [['a', 'c', 'd'], ['ad'], 0, 0], 'a dismissed node (and its relationships, either direction) stays dismissed and is not counted as hidden');
 		const [grown, pathed] = [expandNode(modelFromResult(abcd, 3), 'a', abcd).model, mergePath(modelFromResult(abcd, 3), { nodes: [node('c'), node('d')], relationships: [] }).model];
 		assert.deepEqual([grown.hiddenNodes, grown.hiddenRelationships, pathed.hiddenNodes, pathed.hiddenRelationships], [0, 0, 0, 1], 'the hidden counts follow expansions and paths');
 	});
@@ -123,7 +129,8 @@ describe('paths, connect and removal', () => {
 		const { model, addedNodes, addedRelationships } = mergePath(base, { nodes: [node('z'), node('b'), node('a')], relationships: [rel('zb', 'T', 'z', 'b'), rel('ab', 'T', 'a', 'b')] });
 		assert.deepEqual([addedNodes, addedRelationships, [...model.nodes.keys()], [...model.relationships.keys()]], [['z'], ['zb'], ['a', 'b', 'z'], ['ab', 'zb']], 'drawn ids keep their place');
 		assert.deepEqual([model.relationships.get('zb')?.start, model.relationships.get('zb')?.end, model.roots.has('z')], ['z', 'b', false]);
-		assert.deepEqual([...connectNodes(base, entitiesOf([node('z')], [rel('ba', 'T', 'b', 'a'), rel('ab', 'T', 'a', 'b'), rel('az', 'T', 'a', 'z')])).model.relationships.keys()], ['ab', 'ba'], 'connect: drawn nodes only');
+		const connected = connectNodes(base, entitiesOf([node('z')], [rel('ba', 'T', 'b', 'a'), rel('ab', 'T', 'a', 'b'), rel('az', 'T', 'a', 'z'), rel('za', 'T', 'z', 'a')]));
+		assert.deepEqual([[...connected.model.relationships.keys()], connected.addedRelationships], [['ab', 'ba'], ['ba']], 'connect: drawn nodes only, already-drawn ids not reported');
 	});
 
 	it('dismiss removes nodes and every relationship touching them, and a late expansion of a dismissed node draws nothing', () => {
@@ -142,10 +149,11 @@ describe('paths, connect and removal', () => {
 		const { model: collapsed, removed } = collapseNode(model, 'c');
 		assert.deepEqual(removed.sort(), ['e', 'f'], 'a stays via r, b via d; f was added by e');
 		assert.deepEqual([collapsed.relationships.has('ar'), isExpanded(collapsed, 'c'), collapsed.dismissed.size], [true, false, 0], 'a collapse is not a dismissal');
+		assert.equal(isExpanded(collapseNode(model, 'd').model, 'd'), false, 'collapsing d (whose expansion added nothing: b was drawn) clears its record');
 	});
 
 	it('neighbour queries are deterministic and exclude the node itself', () => {
-		const model = modelFromResult(entitiesOf([node('a'), node('b'), node('c')], [rel('1', 'T', 'a', 'b'), rel('2', 'T', 'c', 'a'), rel('3', 'T', 'a', 'a')]));
-		assert.deepEqual([neighborIds(model, 'a'), relationshipsOf(model, 'a').length], [['b', 'c'], 3]);
+		const model = modelFromResult(entitiesOf([node('a'), node('b'), node('c')], [rel('1', 'T', 'a', 'b'), rel('2', 'T', 'c', 'a'), rel('3', 'T', 'a', 'a'), rel('4', 'T', 'b', 'a')]));
+		assert.deepEqual([neighborIds(model, 'a'), relationshipsOf(model, 'a').length], [['b', 'c'], 4], 'a parallel neighbour is listed once');
 	});
 });
