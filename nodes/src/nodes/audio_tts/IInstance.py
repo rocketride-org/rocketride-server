@@ -7,6 +7,7 @@ import os
 from typing import Optional
 
 from rocketlib import IInstanceBase, AVI_ACTION, warning
+from ai.common.avi.descriptor import audio_begin_payload, next_stream_index
 from .IGlobal import IGlobal
 
 
@@ -40,7 +41,24 @@ class IInstance(IInstanceBase):
             with open(temp_path, 'rb') as fin:
                 raw = fin.read()
             mime = payload['mime_type']
-            self.instance.writeAudio(AVI_ACTION.BEGIN, mime)
+            # WHAT THIS CLIP IS, said by the node that made it: its real byte
+            # length, the format its mime names, and which clip of this object
+            # it is - one text pass can speak several. The object's own name,
+            # id and permissions are NOT here: a receiver reads those off its
+            # current object. Until the engine stops injecting its own
+            # descriptor this payload is merged into one, and the engine's
+            # stream number wins over ours; after that, this is the whole of it
+            self.instance.writeAudio(
+                AVI_ACTION.BEGIN,
+                mime,
+                audio_begin_payload(
+                    None,
+                    size=len(raw),
+                    format=(mime.rsplit('/', 1)[-1] or None),
+                    origin='generated',
+                    stream_index=next_stream_index(self, 'audio'),
+                ),
+            )
             self.instance.writeAudio(AVI_ACTION.WRITE, mime, raw)
             self.instance.writeAudio(AVI_ACTION.END, mime)
         except Exception as e:

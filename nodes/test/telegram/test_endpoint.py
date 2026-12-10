@@ -354,3 +354,44 @@ def test_run_does_not_start_waiting_when_guard_fails():
             ep._run()
 
     event_ctor.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# The media lanes: what a BEGIN says about the stream
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'mime_type,writer',
+    [('image/png', 'writeImage'), ('audio/ogg', 'writeAudio'), ('video/mp4', 'writeVideo')],
+)
+def test_a_binary_file_describes_its_stream_on_begin(mime_type, writer):
+    """
+    Each lane's BEGIN carries the stream's own metadata, built by this node.
+
+    A Telegram attachment is one whole object as one stream, so its number is 0 and its
+    name is the object's - which a receiver reads off its current object, not from here.
+    What only this node can say is the stream's byte length: the engine fills that in from
+    the object today, and when that injection goes, a stream with no declared size is one
+    whose delivery nothing can check. Before this the BEGIN carried mime and nothing else.
+    """
+    import json
+
+    ep = _make_endpoint()
+    pipe = ep.target.getPipe.return_value
+    data = b'0123456789'
+
+    with patch('telegram.IEndpoint.getObject', MagicMock(name='getObject')):
+        ep._run_binary_pipeline(data, mime_type, 'file-1', 42)
+
+    action, mime, payload = getattr(pipe, writer).call_args_list[0].args
+    assert mime == mime_type
+    assert int(action) == 0  # AVI_ACTION.BEGIN
+    assert json.loads(bytes(payload).decode('utf-8')) == {
+        'origin': 'ingested',
+        'size': len(data),
+        'stream_index': 0,
+    }
+
+    # The bytes still go out on their own write, untouched by the metadata
+    assert getattr(pipe, writer).call_args_list[1].args[2] == data

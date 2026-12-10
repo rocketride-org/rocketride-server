@@ -8,6 +8,7 @@ canonical fixture testdata/contracts/descriptor_keys.json stays in sync with the
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -148,10 +149,57 @@ def test_json_without_stream_type_returns_none():
     assert descriptor_from_payload(payload) is None
 
 
-def test_descriptor_without_objectid_returns_none():
-    """A stream-typed payload missing the objectId backlink -> None."""
-    payload = json.dumps({'type': 'VideoStream', 'metadata': {'source_mime': 'video/mp4'}}).encode('utf-8')
-    assert descriptor_from_payload(payload) is None
+def test_a_descriptor_without_an_objectid_is_read_and_its_identity_defaulted():
+    """
+    The type marker alone decides, and the two keys the model wants are defaulted.
+
+    This case is the inverse of the one it replaces, deliberately: the parser demanded an
+    objectId while the ENGINE built every descriptor from an Entry, which is where that id
+    came from. A producer describing its own stream carries no identity - a receiver reads
+    that off the current object - so a payload without one is a descriptor like any other.
+    rocketlib's own reader (_avi_declared_size) already accepted such payloads for their
+    size; the two readers now agree.
+    """
+    payload = json.dumps(
+        {'type': 'VideoStream', 'metadata': {'source_mime': 'video/mp4', 'size': 7, 'stream_index': 0}}
+    ).encode('utf-8')
+
+    parsed = descriptor_from_payload(payload)
+
+    assert parsed is not None
+    assert parsed.type == 'VideoStream'
+    # What the producer said survives
+    assert (parsed.metadata.source_mime, parsed.metadata.size, parsed.metadata.stream_index) == ('video/mp4', 7, 0)
+    # What the model demands and a stream has no business carrying
+    assert (parsed.metadata.objectId, parsed.metadata.chunkId) == ('', 0)
+
+
+def test_the_builder_takes_no_identity_from_an_instance():
+    """
+    An instance's own object never reaches the stream's metadata.
+
+    The builder used to hand pInstance to DocMetadata, which fills objectId, parent,
+    permissionId, signature and nodeId from currentObject - the five things a receiver can
+    read off the current object itself. Every caller passes None today, so this case builds
+    the instance the old path would have read and proves none of it lands in the payload.
+    """
+    instance = SimpleNamespace(
+        instance=SimpleNamespace(
+            currentObject=SimpleNamespace(objectId='o1', path='/f.mp4', permissionId=3, componentId='sig-1')
+        ),
+        IEndpoint=SimpleNamespace(endpoint=SimpleNamespace(jobConfig={'nodeId': 'node-7'})),
+    )
+
+    doc = build_stream_descriptor(instance, 'video', size=11, stream_index=0, source_mime='video/mp4')
+    payload = json.loads(descriptor_to_payload(doc).decode('utf-8'))
+    metadata = payload['metadata']
+
+    assert payload['type'] == 'VideoStream'
+    assert (metadata['size'], metadata['stream_index'], metadata['source_mime']) == (11, 0, 'video/mp4')
+    # None of the object's own identity, whatever the instance holds
+    assert metadata.get('objectId') == ''
+    for key in ('parent', 'permissionId', 'signature', 'nodeId'):
+        assert key not in metadata, f'{key} came from the instance'
 
 
 def test_missing_chunkid_is_defaulted():
@@ -162,6 +210,55 @@ def test_missing_chunkid_is_defaulted():
     parsed = descriptor_from_payload(payload)
     assert parsed is not None
     assert parsed.metadata.chunkId == 0
+
+
+def test_a_producer_counts_its_own_streams_per_object():
+    """
+    The number is the producer's, from 0, and starts again when the object does.
+
+    The engine used to number the streams of an object itself, per lane, and could say
+    nothing more about them than the order they arrived in. A producer knows this is the
+    third clip it has made for this object; it keeps the count on itself, and the count
+    resets when the current object changes, because the number answers "which stream of
+    THIS object".
+    """
+    node = SimpleNamespace(instance=SimpleNamespace(currentObject=SimpleNamespace(objectId='o1')))
+
+    assert [D.next_stream_index(node, 'audio') for _ in range(3)] == [0, 1, 2]
+    # Each lane counts separately, as the engine's three counters did
+    assert D.next_stream_index(node, 'image') == 0
+    assert D.next_stream_index(node, 'audio') == 3
+
+    # A new object starts again, on every lane
+    node.instance.currentObject.objectId = 'o2'
+    assert D.next_stream_index(node, 'audio') == 0
+    assert D.next_stream_index(node, 'image') == 0
+
+    # A producer running without a current object still counts
+    bare = SimpleNamespace()
+    assert [D.next_stream_index(bare, 'video') for _ in range(2)] == [0, 1]
+
+
+def test_every_lane_payload_carries_the_stream_number():
+    """
+    All three lane builders put the producer's number in the payload.
+
+    Until the engine stops injecting its own descriptor the engine's counter wins over
+    this value - it sets the key before merging a producer's payload - so what this pins
+    is that the producer SENDS it, which is what the engine's removal then relies on.
+    """
+    for payload in (
+        D.image_begin_payload(None, size=1, stream_index=2),
+        D.audio_begin_payload(None, size=1, stream_index=2),
+        D.video_begin_payload(None, size=1, stream_index=2),
+    ):
+        assert json.loads(payload.decode('utf-8'))['stream_index'] == 2
+
+    # 0 is sent, not dropped as a false-y value: a single-stream producer says 0
+    assert json.loads(D.audio_begin_payload(None, size=1, stream_index=0).decode('utf-8'))['stream_index'] == 0
+
+    # And a producer that does not know its number leaves the key out entirely
+    assert 'stream_index' not in json.loads(D.audio_begin_payload(None, size=1).decode('utf-8'))
 
 
 def test_build_stream_descriptor_rejects_unknown_kind():

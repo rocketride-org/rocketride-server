@@ -81,6 +81,7 @@ from .text_utils import (
     should_process_message,
     with_thread_context,
 )
+from ai.common.avi.descriptor import audio_begin_payload, image_begin_payload, video_begin_payload
 
 # Returned by ``_send_chunk`` in place of a thread when creating the response
 # thread failed: the remaining chunks must keep replying instead of asking
@@ -3012,16 +3013,35 @@ class IEndpoint(IEndpointBase):
             pipe.open(entry)
             self._send_metadata(pipe, obj_meta)
             self._send_sse(pipe, 'message', obj_meta, binary_payload)
+            # ONE WHOLE OBJECT AS ONE STREAM, so its number is 0 and its name
+            # is the object's, which a receiver reads off the current object
+            # rather than from here. What only this producer can say is the
+            # stream's own byte length: the engine fills it in from the
+            # object's Entry today, and when that injection goes, a stream
+            # with no declared size is one whose delivery nothing can check
+            # (rocketlib's media lane compares what arrives against it)
             if mime_type.startswith('image/'):
-                pipe.writeImage(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeImage(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    image_begin_payload(None, size=len(file_data), origin='ingested', stream_index=0),
+                )
                 pipe.writeImage(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeImage(AVI_ACTION.END, mime_type)
             elif mime_type.startswith('audio/'):
-                pipe.writeAudio(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeAudio(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    audio_begin_payload(None, size=len(file_data), origin='ingested', stream_index=0),
+                )
                 pipe.writeAudio(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeAudio(AVI_ACTION.END, mime_type)
             elif mime_type.startswith('video/'):
-                pipe.writeVideo(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeVideo(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    video_begin_payload(None, size=len(file_data), origin='ingested', stream_index=0),
+                )
                 pipe.writeVideo(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeVideo(AVI_ACTION.END, mime_type)
             else:

@@ -66,6 +66,7 @@ from rocketlib import (
     releaseGlobals,
     warning,
 )
+from ai.common.avi.descriptor import audio_begin_payload, image_begin_payload, video_begin_payload
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -983,18 +984,32 @@ class DataConn(DAPConn):
 
         # Handle different lane types with appropriate initialization
         # Each lane type requires specific setup for data streaming
+        # ONE UPLOAD AS ONE STREAM, so its number is 0 and its name is the
+        # object's - a receiver reads that off the current object. The size is
+        # the one the caller declared for this pipe (None when it declared
+        # none, and then the key is omitted rather than guessed): the engine
+        # fills it from the object today, and when that injection goes, a
+        # stream with no declared size is one whose delivery nothing can
+        # check. `origin` is `ingested` because the bytes come from outside.
+        size = pipe_conn.size
         if lane == 'audio':
-            # Initialize audio stream with BEGIN action and MIME type
-            # MIME type determines audio format handling
-            pipe.writeAudio(AVI_ACTION.BEGIN, mime_type)
+            pipe.writeAudio(
+                AVI_ACTION.BEGIN,
+                mime_type,
+                audio_begin_payload(None, size=size, origin='ingested', stream_index=0),
+            )
         elif lane == 'video':
-            # Initialize video stream with BEGIN action and MIME type
-            # MIME type determines video format handling
-            pipe.writeVideo(AVI_ACTION.BEGIN, mime_type)
+            pipe.writeVideo(
+                AVI_ACTION.BEGIN,
+                mime_type,
+                video_begin_payload(None, size=size, origin='ingested', stream_index=0),
+            )
         elif lane == 'image':
-            # Initialize image stream with BEGIN action and MIME type
-            # MIME type determines image format handling
-            pipe.writeImage(AVI_ACTION.BEGIN, mime_type)
+            pipe.writeImage(
+                AVI_ACTION.BEGIN,
+                mime_type,
+                image_begin_payload(None, size=size, origin='ingested', stream_index=0),
+            )
         elif lane == 'raw':
             # Initialize data stream with structured tags
             # Begin object and stream tags for structured data processing
