@@ -13,11 +13,12 @@ import org.apache.tika.metadata.Metadata;
 /**
  * What the parse node says about a media stream it extracts, on the media BEGIN.
  *
- * <p>The BEGIN buffer carries the whole stream descriptor now - {@code {type,
- * metadata}} - and the engine forwards it untouched. It used to carry these media
- * fields alone, and the native Binder wrapped them around an identity block it read
- * from the object's Entry, numbering the stream from a counter of its own. Both are
- * gone, so this is where the shape and the number are pinned: nothing else in this
+ * <p>The BEGIN buffer carries the stream's whole description now - one flat JSON
+ * object, with no envelope and no marker naming the lane - and the engine forwards it
+ * untouched. It used to carry these media fields alone, and the native Binder wrapped
+ * them around an identity block it read from the object's Entry, numbering the stream
+ * from a counter of its own. Both are gone, and so is the shape: what is pinned here is
+ * what THIS node sends, which its README states, because nothing else in this
  * repository can see what the extractor puts on the wire.
  *
  * <p>No Tika parse and no document corpus: the payload builder and the wrapper are
@@ -34,17 +35,17 @@ class TestMediaDescriptorPayload {
     }
 
     @Test
-    void the_type_marker_names_the_lane() {
-        assertEquals("ImageStream", EmbeddedContentExtractor.streamTypeFor("image/png"));
-        assertEquals("AudioStream", EmbeddedContentExtractor.streamTypeFor("audio/mpeg"));
-        assertEquals("VideoStream", EmbeddedContentExtractor.streamTypeFor("video/mp4"));
-        // A mime on no media lane has no descriptor to carry, and says so with null
-        assertNull(EmbeddedContentExtractor.streamTypeFor("application/pdf"));
-        assertNull(EmbeddedContentExtractor.streamTypeFor(null));
+    void the_lane_of_a_mime_is_the_only_question_this_node_asks_of_it() {
+        assertEquals("image", EmbeddedContentExtractor.laneOf("image/png"));
+        assertEquals("audio", EmbeddedContentExtractor.laneOf("audio/mpeg"));
+        assertEquals("video", EmbeddedContentExtractor.laneOf("video/mp4"));
+        // A mime on no media lane: there is no media stream here to describe
+        assertEquals("", EmbeddedContentExtractor.laneOf("application/pdf"));
+        assertEquals("", EmbeddedContentExtractor.laneOf(null));
     }
 
     @Test
-    void the_fields_are_wrapped_in_the_descriptor_with_the_streams_number() {
+    void the_fields_and_the_streams_number_are_one_flat_object() {
         Metadata metadata = new Metadata();
         metadata.set("resourceName", "clip.mp4");
         metadata.set("xmpDM:duration", "12.5");
@@ -53,12 +54,13 @@ class TestMediaDescriptorPayload {
                 metadata, "extracted", "video/mp4", "application/vnd.ms-powerpoint");
         String sent = payloadOf("video/mp4", 3, fields);
 
-        // the wrapper, the lane's marker, and the number this producer gave the stream
-        assertTrue(sent.startsWith("{\"type\":\"VideoStream\",\"metadata\":{"), sent);
-        assertTrue(sent.endsWith("}}"), sent);
-        assertTrue(sent.contains("\"stream_index\":3"), sent);
+        // ONE object, with the number this producer gave the stream as its last key.
+        // No envelope and no marker: the lane the stream arrives on says which it is
+        assertFalse(sent.contains("\"type\""), sent);
+        assertFalse(sent.contains("\"metadata\""), sent);
+        assertTrue(sent.endsWith(",\"stream_index\":3}"), sent);
 
-        // the media detail the extractor knows, inside the metadata and not beside it
+        // the media detail the extractor knows, at the top level
         assertTrue(sent.contains("\"origin\":\"extracted\""), sent);
         assertTrue(sent.contains("\"source_mime\":\"video/mp4\""), sent);
         assertTrue(sent.contains("\"container_mime\":\"application/vnd.ms-powerpoint\""), sent);
@@ -74,11 +76,11 @@ class TestMediaDescriptorPayload {
     void a_stream_with_no_detail_still_says_what_it_is() {
         // The overload that passes no payload (a parser calling in directly, such as the
         // Aspose PDF parser): before, its BEGIN carried nothing at all and the engine put
-        // a descriptor there. Now the least a receiver needs comes from here.
+        // a descriptor there. What this node has to say with no media detail is the
+        // stream's own mime and its number - and NOT `origin`, which the fields carry
         String sent = payloadOf("image/jpeg", 0, null);
 
-        assertEquals("{\"type\":\"ImageStream\",\"metadata\":{\"source_mime\":\"image/jpeg\",\"stream_index\":0}}",
-                sent);
+        assertEquals("{\"source_mime\":\"image/jpeg\",\"stream_index\":0}", sent);
     }
 
     @Test

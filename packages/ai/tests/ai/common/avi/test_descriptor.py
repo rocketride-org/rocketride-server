@@ -21,8 +21,9 @@ from ai.common.schema import DocMetadata
 #: comes from when a stream names nothing of its own.
 CLIP = '/inbox/BBC - Tear down this wall.mp4'
 
-#: Facts about the OBJECT. A receiver reads these from its current object; nothing here
-#: writes them into a description, and nesting strips them.
+#: Facts about the OBJECT. A receiver reads these from its current object, and nothing here
+#: writes one into a description. Nesting does not filter them - a key list that takes keys
+#: out is as fixed as one that puts them in - so what is asserted is what the helpers SEND.
 IDENTITY = ('objectId', 'chunkId', 'parent', 'permissionId', 'signature', 'nodeId')
 
 
@@ -119,14 +120,20 @@ def test_a_non_ascii_name_survives_the_wire():
 # ---------------------------------------------------------------------------
 
 
-def test_nesting_copies_the_upstream_description_without_the_objects_identity():
-    """Every key the producer chose travels; the object's identity does not."""
-    upstream = {'source_mime': 'image/png', 'size': 40213, 'origin': 'extracted'}
-    upstream.update({key: 'leaked' for key in IDENTITY})
+def test_nesting_copies_every_key_the_upstream_producer_chose():
+    """Nesting filters nothing: a key list that takes keys out is as fixed as one that puts them in.
+
+    An upstream ``parent`` is the case that matters. It used to be stripped as the object's
+    identity backlink, which is a guess about what another node meant by the word - and the
+    producer may well mean the page or the frame this stream came from. The guarantee about
+    the object's identity is kept where it belongs, on what producers SEND: see
+    test_embedded_media_join, which reads the wire.
+    """
+    upstream = {'source_mime': 'image/png', 'size': 40213, 'parent': 'page3.png'}
 
     nested = D.nested_source(upstream)
 
-    assert nested == {'source_mime': 'image/png', 'size': 40213, 'origin': 'extracted'}
+    assert nested == upstream
     assert nested is not upstream, 'the caller got the same dict back, so a mutation would travel'
 
 
@@ -320,8 +327,8 @@ def test_forwarding_an_image_sends_the_triplet_and_describes_what_it_sent():
     assert sent['origin'] == 'extracted'
     assert sent['stream_index'] == 3
     assert sent['name'] == 'BBC.frame0.png', 'a one-to-one transform keeps its input name'
-    assert sent['source'] == inbound
-    assert not [key for key in IDENTITY if key in sent]
+    assert sent['source'] == inbound, 'the inbound description travels whole, as its producer sent it'
+    assert not [key for key in IDENTITY if key in sent], 'this helper writes no key of the object'
 
 
 def test_forwarding_an_image_with_nothing_inbound_says_only_what_it_knows():

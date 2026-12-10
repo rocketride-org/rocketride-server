@@ -159,8 +159,8 @@ On the `image` lane, for the corrected image and for an image it passes through 
 - `size` — the stream's byte length; always known: the image is encoded before it is sent
 - `origin` — how the stream came about; always `extracted`
 - `stream_index` — which stream of this object, on this lane, counting from 0; the lane's count
-- `width` — pixel width; taken from the inbound description, never decoded: this node has no image library
-- `height` — pixel height; taken from the inbound description, never decoded
+- `width` — pixel width; taken from the inbound description when it gave one. With nothing inbound to take it from, it is read from the emitted bytes' own header
+- `height` — pixel height; the same
 - `name` — a name for this output; the input's name, kept: this is the same photograph turned the right way up
 
 A description this node received is nested under `source`, with the object's identity

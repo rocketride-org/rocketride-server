@@ -73,8 +73,10 @@ _DOCX = _DOCUMENTS / 'Sample document with 2 videos.docx'
 _PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 _DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
-#: Facts about the OBJECT, which a receiver reads off its current object. No producer
-#: sends them in a stream's description.
+#: Facts about the OBJECT, which a receiver reads off its current object. No producer sends
+#: them in a stream's description, and THIS is where that is asserted - on bytes that reached a
+#: receiver through the real engine. Nothing filters them on the way: nesting copies what a
+#: producer chose, so the guarantee is the producers' and not a key list's.
 _IDENTITY_KEYS = ('objectId', 'chunkId', 'parent', 'permissionId', 'signature', 'nodeId')
 
 # ---------------------------------------------------------------------------

@@ -272,7 +272,7 @@ class IInstance(IInstanceBase):
         return inner or container or None
 
     def _frame_description(self, frame_ordinal: int, image_size: int, width=None, height=None) -> bytes:
-        """Build the ImageStream BEGIN enrichment for an extracted frame.
+        """Build the BEGIN description for an extracted frame.
 
         Mirrors the documents lane: top level describes the image stream itself
         (`size` = the frame's own byte length, `source_mime`, `origin`, per-frame `name`
@@ -398,9 +398,9 @@ class IInstance(IInstanceBase):
             self.instance.writeDocuments([doc])
 
         if self.instance.hasListener('image'):
-            # The BEGIN buffer carries the whole ImageStream descriptor for this frame:
-            # the frame's own detail, its mime, its number on this lane, origin and name,
-            # with the source video nested under `source`. The engine forwards it as sent.
+            # The BEGIN buffer carries this frame's whole description - one flat JSON
+            # object: the frame's own detail, its mime, its number on this lane, origin
+            # and name, with the source video nested under `source`. Sent as it is built
             width, height = image_dims(image)
             self.instance.writeImage(
                 AVI_ACTION.BEGIN,

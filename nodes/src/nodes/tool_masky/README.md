@@ -339,4 +339,4 @@ On `audio`, `video` or `image`, for whatever the provider returns:
 - `width` — pixel width; as the provider reports it
 - `height` — pixel height; as the provider reports it
 - `format` — container or codec short name; for audio, `mp3`
-- `name` — a name for this output; the job id with a suffix for its kind
+- `name` — a name for this output; the job id with the kind's extension, on the `audio` and `video` lanes. The image path sends none, so its name is derived from the object

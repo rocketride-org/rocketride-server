@@ -42,8 +42,11 @@ list of blessed keys, because the set belongs to the producer.
 
 THE OBJECT'S IDENTITY IS NOT A STREAM'S. ``objectId``, ``chunkId``, ``parent``,
 ``permissionId``, ``signature`` and ``nodeId`` belong to the object a node is working on,
-and a receiver reads them from its current object. Nothing here writes them, and
-:func:`nested_source` strips them if an upstream description holds one.
+and a receiver reads them from its current object rather than from a stream. Nothing here
+writes them and no producer in this repository sends them, which its tests assert on what
+reaches the wire. Nothing filters them either: a list of keys that are taken out is as
+fixed a contract as a list of keys that must be in, and a producer's own ``parent`` - the
+frame or the page this stream came from - is its to send.
 
 ONE CONVENTION: a description nested inside another sits under the key ``source``, which the
 nesting helpers overwrite.
@@ -59,11 +62,6 @@ from ai.common.schema import DocMetadata
 
 #: The extension a derived image name gets for a mime type, defaulting to png.
 _MIME_EXT = {'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp'}
-
-#: Keys that are facts about the OBJECT, never about one of its streams. Stripped when an
-#: upstream description is nested, so a copy of the object's identity cannot travel with it.
-_OBJECT_KEYS = ('objectId', 'chunkId', 'parent', 'permissionId', 'signature', 'nodeId')
-
 
 # ---------------------------------------------------------------------------
 # The wire
@@ -112,19 +110,20 @@ def nested_source(description: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """
     An upstream description, ready to nest under ``source`` in this hop's own.
 
-    An upstream description that already carries a ``source`` brings it along, so the chain
-    goes as deep as the pipeline is long with no per-hop bookkeeping.
+    Every key the upstream producer chose travels, as it sent it. One that already carries a
+    ``source`` brings it along, so the chain goes as deep as the pipeline is long with no
+    per-hop bookkeeping. A copy is returned, so a mutation downstream cannot travel back.
 
     Args:
-        description (Optional[Dict[str, Any]]): The description this node received, or None.
+        description (Optional[Dict[str, Any]]): The description this node received, or
+            None, or anything else that arrived in that slot.
 
     Returns:
-        Dict[str, Any]: A copy without the object's identity keys, or ``{}`` when there is
-        nothing to nest.
+        Dict[str, Any]: A copy of it, or ``{}`` when there is nothing to nest.
     """
     if not isinstance(description, dict):
         return {}
-    return {key: value for key, value in description.items() if key not in _OBJECT_KEYS}
+    return dict(description)
 
 
 # ---------------------------------------------------------------------------

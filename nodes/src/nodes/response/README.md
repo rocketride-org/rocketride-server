@@ -110,7 +110,9 @@ For the multimedia lanes (`image`, `audio`, `video`) each array element is a med
 }
 ```
 
-The `metadata` object is the **sanitized provenance projection** of the stream descriptor parsed from the media BEGIN — the media detail (mime, size, dimensions/duration, codec) plus the nested `source` chain, which chains back through each transform hop to the original media (nested to any depth). The identity/security backlink (`objectId`, `parent`, `permissionId`, `signature`, `nodeId`) is intentionally stripped and never reaches the client. A descriptor does not carry it any more: the producing node builds the descriptor and says only what is true of the stream, where the engine used to add those five keys from the object it was reading. The projection still drops them, so a descriptor written by an older engine is answered the same way. `metadata` is omitted entirely when the stream arrives without a descriptor.
+The `metadata` object is **what the producing node said about the stream, as it said it** — its own description, parsed from the media `BEGIN` and handed over unchanged. There is no projection and no sanitizing: a description has no fixed shape, so there is nothing to project it into, and whichever keys that producer chose is what a caller sees. Expect the media detail it knows (mime, size, dimensions, duration, codec), `origin`, `stream_index`, and the nested `source` chain, which chains back through each transform hop to the original media, nested to any depth. Expect them only from a producer that sends them: a node's own README states what it sends, and this node adds nothing of its own. `metadata` is omitted entirely when the stream arrives with no description at all.
+
+The object's identity does not come through here, because no producer puts it in a stream's description: `objectId`, `chunkId`, `parent`, `permissionId`, `signature` and `nodeId` are facts about the object, which a caller already has. They are not filtered out either — a filter would be a fixed key list, and it would eat a producer's own `parent`.
 
 ---
 

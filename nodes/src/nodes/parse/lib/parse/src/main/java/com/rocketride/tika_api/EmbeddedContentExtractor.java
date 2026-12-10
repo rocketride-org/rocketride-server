@@ -137,7 +137,7 @@ public class EmbeddedContentExtractor {
                 logger.log(Level.INFO, "Sending AVI_ACTION_BEGIN for mimeType: " + mimeType);
 
                 // Signal the beginning of the media stream. The BEGIN buffer carries the
-                // WHOLE stream descriptor - {type, metadata:{...}} - which the engine
+                // stream's WHOLE description - one flat JSON object - which the engine
                 // forwards untouched; it used to carry these media fields alone and the
                 // native Binder wrapped them around an identity block it read from the
                 // object's Entry. Every path into this method is wrapped here, the one
@@ -285,41 +285,22 @@ public class EmbeddedContentExtractor {
     }
 
     /**
-     * The `type` marker of a lane's descriptor: what tells a receiver these BEGIN bytes
-     * are a descriptor and not the stream itself. The three names are the wire
-     * contract's (testdata/contracts/descriptor_keys.json, and STREAM_TYPES in
-     * ai.common.avi.descriptor); a mime on no lane yields null, and its BEGIN carries
-     * no descriptor, exactly as it carried none before.
-     */
-    static String streamTypeFor(String mediaMimeType) {
-        switch (laneOf(mediaMimeType)) {
-            case "image":
-                return "ImageStream";
-            case "audio":
-                return "AudioStream";
-            case "video":
-                return "VideoStream";
-            default:
-                return null;
-        }
-    }
-
-    /**
-     * The media fields as a whole descriptor: {type, metadata:{fields..., stream_index}}.
+     * The stream's description, as one flat JSON object: the fields this node chose, plus
+     * the number it gave the stream.
      *
      * The fields are this class's own JSON object (buildMediaDescriptorPayload), so
      * splicing its text in is safe - nothing outside this file writes it. With no fields
-     * at all the descriptor still names the stream's lane, its number and its own mime,
-     * which is the least a receiver needs in order to know a stream began. A mime on no
-     * lane is left exactly as it was found, carrying whatever it carried.
+     * at all the description still carries the stream's own mime and its number, which is
+     * what this node has to say when a parser calls in with no media detail. A mime on no
+     * media lane is left exactly as it was found, carrying whatever it carried.
      *
-     * @param mediaMimeType the stream's own mime, which picks the lane and the type
+     * @param mediaMimeType the stream's own mime, which picks the lane
      * @param streamIndex   this stream's number within the object, per lane, from 0
      * @param fields        buildMediaDescriptorPayload's object, or null when none
      */
     static byte[] wrapInDescriptor(String mediaMimeType, int streamIndex, byte[] fields) {
         // Not a media mime at all: nothing of ours to say about it
-        if (streamTypeFor(mediaMimeType) == null)
+        if (laneOf(mediaMimeType).isEmpty())
             return fields != null ? fields : new byte[0];
 
         String inner = fields == null ? "" : new String(fields, StandardCharsets.UTF_8).trim();
