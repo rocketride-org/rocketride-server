@@ -197,7 +197,11 @@ export function Button({ variant = 'primary', small, mini, disabled, disabledRea
 	return (
 		<button type="button" style={style} onClick={reason ? undefined : onClick} disabled={reason ? undefined : disabled} aria-disabled={reason ? true : undefined} aria-describedby={reason ? reasonId : undefined} title={title ?? reason} aria-pressed={pressed} aria-expanded={ariaExpanded} aria-label={ariaLabel}>
 			{children}
-			{reason && <span id={reasonId} hidden>{reason}</span>}
+			{reason && (
+				<span id={reasonId} hidden>
+					{reason}
+				</span>
+			)}
 		</button>
 	);
 }

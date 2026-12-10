@@ -83,4 +83,12 @@ it('a builtin mounted with ToolMount shares its storage app partition with the f
 	(toolPrefs as IPrefsApi | null)?.setPref('note', 'from the tool');
 	await tick();
 	assert.equal(manager.getSnapshot().prefs.note, 'from the tool');
+
+	// A store tool (the explorers) reads its own app id's partition.
+	await manager.ensurePartition('app:sql');
+	manager.setPref('app:sql', 'note', 'from sql');
+	const store = (): string => renderToStaticMarkup(<ToolMount appId="sql" slot="frame" channel={{} as never} source={{ status: 'ready', descriptor: { id: 'sql', name: 'SQL', devToolFrame: Probe } }} />);
+	store();
+	await tick();
+	assert.match(store(), />from sql</);
 });
