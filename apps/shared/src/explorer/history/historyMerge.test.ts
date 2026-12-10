@@ -128,4 +128,22 @@ describe('history store — two realms, one key', () => {
 		assert.deepEqual(stored('private'), []);
 		assert.deepEqual(stored('conn'), []);
 	});
+
+	it('drops a run when this realm switches recording off after the other realm did', () => {
+		const [a, b] = [realm(), realm()];
+		a.store.setRecording('private', false);
+		// B's toggle still reads on, so the user switches it off there too.
+		b.emitRun('private', run('secret', 1));
+		b.store.setRecording('private', false);
+		settle();
+		assert.deepEqual(stored('private'), []);
+		// The same while B is detached holding the run.
+		b.emitRun('other', run('held', 2));
+		detach.pop()!();
+		a.store.setRecording('other', false);
+		b.store.setRecording('other', false);
+		detach.push(b.store.attachPrefs(api));
+		settle();
+		assert.deepEqual(stored('other'), []);
+	});
 });
