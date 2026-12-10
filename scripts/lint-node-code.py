@@ -3914,21 +3914,24 @@ class FileLint:
         # nested function (or lambda, or class) binds is that scope's local, never the method's, so a nested
         # `BINDINGS = []` does not hide the method's own BINDINGS.append(self) on the shared registry
         def own_scope(node: ast.AST):
-            for child in ast.iter_child_nodes(node):
+            # An explicit stack, never one frame per level: a method holding an expression nested past the
+            # recursion limit (a long chained sum) is read like any other. Each entry says whether its node is
+            # judged by the scope rule: a definition header's part is yielded as it stands and only its children
+            # are judged, as for the method itself
+            todo = [(child, True) for child in ast.iter_child_nodes(node)]
+            while todo:
+                child, judged = todo.pop()
                 yield child
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                if judged and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                     # Its header runs here: decorators, default values (a walrus in one binds here)
                     header = [*getattr(child, 'decorator_list', []), *child.args.defaults]
                     header += [d for d in child.args.kw_defaults if d is not None]
-                    for part in header:
-                        yield part
-                        yield from own_scope(part)
-                elif isinstance(child, ast.ClassDef):
-                    for part in [*child.decorator_list, *child.bases, *(k.value for k in child.keywords)]:
-                        yield part
-                        yield from own_scope(part)
+                    todo.extend((part, False) for part in header)
+                elif judged and isinstance(child, ast.ClassDef):
+                    parts = [*child.decorator_list, *child.bases, *(k.value for k in child.keywords)]
+                    todo.extend((part, False) for part in parts)
                 else:
-                    yield from own_scope(child)
+                    todo.extend((sub, True) for sub in ast.iter_child_nodes(child))
 
         mine = list(own_scope(method))
         declared = {name for sub in mine if isinstance(sub, ast.Global) for name in sub.names}

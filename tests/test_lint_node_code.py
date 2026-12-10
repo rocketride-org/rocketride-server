@@ -5313,3 +5313,22 @@ def test_a_local_the_method_defines_itself_still_shadows_the_module_name(tmp_pat
         },
     )
     assert _instance_shared(node) == []
+
+
+def test_a_deep_expression_in_an_instance_method_is_read_without_running_out_of_stack(tmp_path):
+    # Failing first: the method's own-scope walk took one stack frame per level, so a 1200-term sum in beginInstance
+    # raised RecursionError and the file was reported unreadable instead of being checked
+    total = ' + '.join(['1'] * 1200)
+    source = '\n'.join(
+        [
+            'class IInstance(IInstanceBase):',
+            '    def beginInstance(self):',
+            f'        size = {total}',
+            '        self.IGlobal.current = self',
+            '        return size',
+            '',
+        ]
+    )
+    node = write_node(tmp_path, {'IInstance.py': source})
+    assert [f.rule for f in LINT.lint_node(node) if f.rule == 'unreadable'] == []
+    assert _instance_shared(node) == ['IInstance.py:4']
