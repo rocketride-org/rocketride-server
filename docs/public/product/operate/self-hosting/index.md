@@ -22,14 +22,31 @@ Download a release build, no build toolchain required.
 1. Open the
    [releases page](https://github.com/rocketride-org/rocketride-server/releases)
    and choose the latest **RocketRide Server** release (tags look like
-   `server-v3.2.2`; ignore the client and extension releases).
-2. Download the archive for your platform:
+   `server-vX.Y.Z`; ignore the client and extension releases and the
+   prereleases).
+2. Download the archive for your platform. `<version>` is the tag without
+   `server-`, so it keeps the leading `v` (tag `server-vX.Y.Z`, archive
+   `rocketride-server-vX.Y.Z-linux-x64.tar.gz`):
 
    | Platform              | Asset                                          |
    | --------------------- | ---------------------------------------------- |
    | Linux (x64)           | `rocketride-server-<version>-linux-x64.tar.gz` |
    | macOS (Apple Silicon) | `rocketride-server-<version>-darwin-arm64.tar.gz` |
    | Windows (x64)         | `rocketride-server-<version>-win64.zip`        |
+
+   On Linux or macOS, this finds the latest server release and downloads the
+   right archive for you (set `PLATFORM` to `darwin-arm64` on a Mac):
+
+   This downloads the engine archive only. It does not download the nodes zip
+   described below; download that separately from the same release.
+
+   ```bash
+   PLATFORM=linux-x64
+   TAG=$(curl -fsSL "https://api.github.com/repos/rocketride-org/rocketride-server/releases?per_page=100" \
+     | grep -oE '"tag_name": *"server-v[0-9]+\.[0-9]+\.[0-9]+"' | grep -oE 'server-v[0-9.]+' | sort -V | tail -n1)
+   ARCHIVE="rocketride-server-${TAG#server-}-$PLATFORM.tar.gz"
+   curl -fLO "https://github.com/rocketride-org/rocketride-server/releases/download/$TAG/$ARCHIVE"
+   ```
 
 3. Extract it. The folder is your **runtime directory**: it contains the `engine`
    binary and its `ai/` runtime.
@@ -40,6 +57,9 @@ put it in a `nodes/` folder beside the runtime directory
 (`rocketride-engine/../nodes/`): a run gets the nodes its pipeline names from
 there, so no node code is downloaded at run time. A node's Python packages and
 models still install on first use; provision them in advance for an offline host.
+A release that predates the node archive, such as `server-v3.6.0`, has no
+`rocketride-nodes-<version>.zip` (its URL returns 404) and needs no `nodes/`
+folder: skip this step for it.
 To upgrade, extract the new release into a new, empty runtime directory, and put
 its node archive in the `nodes/` folder beside it. Do not copy the old runtime
 directory's `nodes/`: a `nodes/<name>/` folder an older release left there is
@@ -52,7 +72,8 @@ you passed with `--node_path`, which the engine no longer reads. A node from
 `from local_nodes import <x>` to `from nodes import <x>`.
 
 ```bash
-mkdir rocketride-engine && tar -xzf rocketride-server-<version>-linux-x64.tar.gz -C rocketride-engine
+# $ARCHIVE comes from the download command above; if you downloaded by hand, use that file name
+mkdir rocketride-engine && tar -xzf "$ARCHIVE" -C rocketride-engine
 cd rocketride-engine
 ```
 
@@ -66,16 +87,24 @@ cd rocketride-engine
 
 The extracted archive is your runtime directory.
 
-On Linux, install the runtime dependencies (`libc++1`, `libc++abi1`, `libgomp1`)
-before starting:
+On Linux, install the runtime dependency `libgomp1` before starting. You do not
+need libc++: the engine ships its own in `./lib`.
 
 ```bash
 # Debian / Ubuntu
-sudo apt install libc++1 libc++abi1 libgomp1
+sudo apt-get update && sudo apt-get install -y libgomp1
 # Fedora / RHEL
-sudo dnf install libcxx libcxxabi libgomp
+sudo dnf install -y libgomp
 # Alpine
-sudo apk add libc++ libgomp
+sudo apk add libgomp
+```
+
+The OCR nodes also load the OpenCV system libraries. If you use them, install
+these as well (the engine container image adds the same set):
+
+```bash
+# Debian / Ubuntu
+sudo apt-get install -y libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1
 ```
 
 From inside the runtime directory, start the engine. This binds to `127.0.0.1`
@@ -92,6 +121,47 @@ engine.exe ./ai/eaas.py --host=127.0.0.1
 The engine now listens for the [WebSocket protocol](/connect/websocket) on port
 **5565**. Only pass `--host=0.0.0.0` (all interfaces) once the engine sits behind
 TLS and authentication — see [Connect a client](#connect-a-client) below.
+
+To keep the engine running after the terminal closes, start it with `nohup` and
+send its output to a log file:
+
+```bash
+nohup ./engine ./ai/eaas.py --host=127.0.0.1 > engine.log 2>&1 &
+```
+
+On a server, run it as a systemd service instead. This unit file is a minimal
+example (`/etc/systemd/system/rocketride.service`). Replace `/opt/rocketride-engine`
+with your runtime directory and `rocketride` with the user that owns it:
+
+```ini
+[Unit]
+Description=RocketRide engine
+After=network.target
+
+[Service]
+User=rocketride
+WorkingDirectory=/opt/rocketride-engine
+ExecStart=/opt/rocketride-engine/engine ./ai/eaas.py --host=127.0.0.1
+EnvironmentFile=/etc/rocketride/engine.env
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+A service does not inherit variables exported in your shell. Put the engine's
+settings, such as `ROCKETRIDE_APIKEY=<key>` and any provider keys, one `NAME=value` per
+line in the file named by `EnvironmentFile`, and keep it private:
+`sudo install -d /etc/rocketride && sudo install -m 600 -o root -g root /dev/null /etc/rocketride/engine.env`
+creates it, then edit it as root (systemd reads it as root, so the service user
+needs no access).
+
+The engine also needs a writable data directory beside the runtime directory
+(`/opt/data` for `/opt/rocketride-engine`) and exits at startup if it cannot
+write there. Owning the runtime directory does not cover it, so create it:
+`sudo install -d -o rocketride -g rocketride /opt/data`.
+
+Then run `sudo systemctl daemon-reload && sudo systemctl enable --now rocketride`.
 
 ## Verify it is running
 
