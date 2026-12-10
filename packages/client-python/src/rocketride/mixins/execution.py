@@ -270,7 +270,9 @@ class ExecutionMixin(DAPClient):
             params: Per-call parameter values by public name.
             data: The payload (str is sent as UTF-8).
             objinfo: Object metadata for the payload.
-            mimetype: The payload's MIME type (default ``application/octet-stream``).
+            mimetype: The payload's MIME type. Omitted, a string payload is sent as
+                ``text/plain`` and bytes as ``application/octet-stream``, whether the payload
+                travels inline or through a pipe.
             on_sse: async ``callback(type, data)`` for the request's SSE events.
             threads: Engine threads (spec calls only).
             args: Engine arguments (spec calls only).
@@ -313,6 +315,9 @@ class ExecutionMixin(DAPClient):
             raise ValueError('Pass exactly one of name, pipeline, filepath or app')
         if app is not None:
             _refuse_beside_app(app_id=app_id)
+        # Read before the encode re-binds ``data``: the type below is decided by what the CALLER
+        # passed, and after this line a string payload is indistinguishable from bytes
+        sent_text = isinstance(data, str)
         if isinstance(data, str):
             data = data.encode('utf-8')
         elif data is not None and not isinstance(data, bytes):
@@ -328,11 +333,19 @@ class ExecutionMixin(DAPClient):
             spec = await self._read_pipeline_file(filepath) if filepath is not None else pipeline
             spec = copy.deepcopy(spec.get('pipeline', spec) if isinstance(spec, dict) else spec)
             arguments['pipeline'] = spec
+        # A string payload with no type is text on EVERY path. ``send()`` applies that rule in the
+        # branch that encodes a string, which covers the streaming path below; the inline path
+        # never reached it -- a ``mimetype`` of None is dropped from the arguments and the server
+        # fills ``application/octet-stream``, so the same call meant text or binary depending on
+        # whether the payload happened to fit inline. Bytes keep the server's default, because
+        # there nothing can be detected without reading the payload, and an explicit ``mimetype``
+        # still wins.
+        sent_type = mimetype if mimetype is not None else ('text/plain' if sent_text else None)
         optional = {
             'source': source,
             'params': params,
             'objinfo': objinfo,
-            'mimetype': mimetype,
+            'mimetype': sent_type,
             'threads': threads,
             'args': args,
             'ttl': ttl,
@@ -372,7 +385,7 @@ class ExecutionMixin(DAPClient):
         # Step 4: stream on the control the server answered with: its id
         # rides the token slot, so the data path lands on that control
         # without a second resolution.
-        result = await self.send(stamps['token'], data, objinfo, mimetype, on_sse=on_sse, params=params)
+        result = await self.send(stamps['token'], data, objinfo, sent_type, on_sse=on_sse, params=params)
         return {**(result or {}), **stamps}
 
     async def use(

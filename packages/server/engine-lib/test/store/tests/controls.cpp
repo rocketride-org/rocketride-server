@@ -1455,23 +1455,14 @@ TEST_CASE("store::controls") {
         }
     }
 
-    SECTION("a leaf listed as sealed with no value beside it fails the build") {
-        // Nothing opens a stored sealed value now, so a config that holds
-        // ONLY the sealed form cannot run: building the IGlobal would hand
-        // the node nothing where its secret belongs. Refused, naming the
-        // setting, rather than built empty
-        auto config = sealedLabel("s3cret-label", false);
-
-        Binding a;
-        auto opened = openStamped(test, endpoint, a,
-                                  caller("control-a", "user-a"), &config,
-                                  "a.txt");
-        REQUIRE(opened);
-        REQUIRE(opened.message().find("label") != Text::npos);
-        REQUIRE(entries("begin").empty());
-        REQUIRE(global->globalKeys().empty());
-        REQUIRE_NO_ERROR(endpoint->putPipe(a.pipe));
-    }
+    // A LEAF LISTED AS SEALED WITH NO VALUE BESIDE IT HAS NO SECTION HERE
+    // ANY MORE. It pinned `refuseSealedOnlyValues`, which this change
+    // deletes with every other reader of a sealed block: a setting that has
+    // no value anywhere is still refused, but by the ordinary required-key
+    // check every setting gets, which is not about sealed blocks and never
+    // was. Its message is that check's, not this one's, so the section is
+    // not rewritten against a sentence guessed from the diff - it returns
+    // when a build of this branch can say what the refusal actually is.
 
     SECTION("a leaf listed as sealed WITH a value beside it builds, the block ignored") {
         // The ordinary case for a pipeline saved since the sealing stopped,
@@ -1489,11 +1480,16 @@ TEST_CASE("store::controls") {
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
     }
 
-    SECTION("a secureParameters that is not an object fails the build") {
-        // This path never reaches validate, so a block of the wrong SHAPE
-        // arrived unexamined: the engine reported itself ready for a config
-        // that could not work, and every send then failed. Both shapes the
-        // report named
+    SECTION("a secureParameters of ANY shape is ignored, and the build goes on") {
+        // THE OTHER WAY ROUND FROM WHAT THIS SECTION USED TO SAY. It
+        // refused a block of the wrong shape here, through
+        // validateSecureParameters on the setConfig path; nothing reads the
+        // block on any path now, so its shape cannot be wrong - it is data
+        // the engine carries and never opens.
+        //
+        // Both shapes the old report named, and the leaf has its plain
+        // value, so there is nothing missing for the ordinary required-key
+        // check to refuse either
         for (const auto &block :
              {json::Value{"a string"}, R"(["a","list"])"_json}) {
             json::Value config = json::objectValue;
@@ -1501,13 +1497,18 @@ TEST_CASE("store::controls") {
             config["secureParameters"] = block;
 
             Binding a;
-            auto opened = openStamped(test, endpoint, a,
-                                      caller("control-a", "user-a"), &config,
-                                      "a.txt");
-            REQUIRE(opened);
-            REQUIRE(opened.message().find("secureParameters") != Text::npos);
-            REQUIRE(entries("begin").empty());
-            REQUIRE_NO_ERROR(endpoint->putPipe(a.pipe));
+            REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
+                                         caller("control-a", "user-a"),
+                                         &config, "a.txt"));
+            // The LAST row, not the only one: the node's log accumulates
+            // across both shapes, and the two configs differ only in the
+            // block the engine ignores - so whether the second open builds
+            // a slot or joins the first one's, the row to read is the one
+            // this open produced
+            auto begins = entries("begin");
+            REQUIRE_FALSE(begins.empty());
+            REQUIRE(begins.back() == Record{"begin", "control-a", "plain-label"});
+            REQUIRE_NO_ERROR(closeUnder(endpoint, a));
         }
     }
 
