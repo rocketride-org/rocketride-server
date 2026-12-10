@@ -888,6 +888,57 @@ def test_an_asset_under_a_baseline_exclude_is_refused(key, tmp_path):
 
 
 @pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_asset_an_include_entry_brings_into_the_pack_passes(key, tmp_path):
+    """An ignored folder that an include entry NAMES is packed, so an asset inside it is not left out.
+
+    A named pack root wins over a rule that would exclude it, so the pack carries
+    ``apps/clock/assets/icon.png`` even though the app folder's own walk drops it. Asking the app
+    folder's root alone called such an asset omitted and failed a verify that should pass -- the
+    selection the asset is judged against has to be the one the pack will really make.
+    """
+    folder = _write_app(
+        str(tmp_path),
+        {'id': 'clock', 'name': 'Clock', key: 'assets/icon.png', 'include': ['apps/clock/assets']},
+    )
+    os.makedirs(os.path.join(folder, 'assets'), exist_ok=True)
+    with open(os.path.join(folder, 'assets', 'icon.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+    with open(os.path.join(folder, '.gitignore'), 'w', encoding='utf-8') as f:
+        f.write('assets/\n')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == key)
+
+    assert check.ok is True, check.note
+    assert check.note == f'{key} "assets/icon.png" exists', check.note
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_a_broken_include_entry_leaves_the_asset_check_silent_about_selection(key, tmp_path):
+    """A selection that cannot run says NOTHING about the asset, and the include check carries the failure.
+
+    The guard on the line above: reading the include entries can throw (a typo, an entry outside the
+    workspace), and the asset check must not turn that into "the pack leaves your icon out", which
+    names the wrong file and the wrong problem.
+    """
+    folder = _write_app(
+        str(tmp_path),
+        {'id': 'clock', 'name': 'Clock', key: 'icon.png', 'include': ['apps/clock/nope']},
+    )
+    with open(os.path.join(folder, 'icon.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    asset = next(c for c in report.checks if c.id == key)
+    include = next(c for c in report.checks if c.id == 'include')
+
+    assert asset.ok is True, asset.note
+    assert 'leaves it out' not in asset.note, asset.note
+    assert include.ok is False, include.note
+    assert 'does not exist in the workspace' in include.note, include.note
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
 def test_an_asset_the_pack_carries_still_passes(key, tmp_path):
     """The control: the same app and declaration with no ignore rule, and the note is unchanged.
 
@@ -931,7 +982,7 @@ def test_an_asset_carrying_a_byte_order_mark_is_refused(key, tmp_path):
 
 @pytest.mark.parametrize('key', ['icon', 'readme'])
 def test_an_asset_carrying_a_file_separator_is_accepted(key, tmp_path):
-    """And the other way: U+001C IS whitespace to python, so the server strips it and reads the file.
+    r"""And the other way: U+001C IS whitespace to python, so the server strips it and reads the file.
 
     JavaScript's ``\s`` does not carry U+001C, so the TypeScript client used to refuse a
     declaration the server carries without complaint. Refusing what the server accepts is the same
