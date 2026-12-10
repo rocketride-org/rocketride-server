@@ -71,10 +71,12 @@ it before creating the splitter; this may delay the first run.
 The NLTK splitter installs its extra dependencies when selected and downloads
 `punkt` when it cannot find it; it also attempts to download `punkt_tab` when
 needed. All splitters use zero chunk overlap, and the size and its measure
-(characters or estimated tokens) reach every splitter. The recursive, Markdown
-and LaTeX splitters cut a long piece down to the size; the character, NLTK and
-spaCy splitters only join pieces, so a paragraph or sentence longer than the
-size stays one chunk and LangChain logs a warning for it. Every emitted document receives a
+(characters or estimated tokens) reach every splitter. The Markdown and LaTeX
+splitters cut a long piece down to the size, and so does the recursive splitter
+while its separators end with `''` (the default); without it, a long piece that holds
+none of the separators stays one chunk. The character, NLTK and spaCy splitters only
+join pieces, so a paragraph or sentence longer than the size stays one chunk and
+LangChain logs a warning for it. Every emitted document receives a
 sequential `chunkId` per object; table documents also receive a `tableId`.
 
 ## Upstream docs
