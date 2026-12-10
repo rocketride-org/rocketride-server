@@ -83,6 +83,7 @@ describe('canvas export', () => {
 		assert.match(built.svg, /fill="#3366cc" stroke="#f0f0f0"/, 'fill and border');
 		assert.match(built.svg, /stroke="#4da3ff" stroke-width="3"/, 'selected ring');
 		assert.match(built.svg, /stroke="#4da3ff" stroke-width="2"/, 'highlighted relationship');
+		assert.match(built.svg, />KNOWS<\/text>/, 'its type label');
 		assert.match(built.svg, />P<\/text>/);
 	});
 
@@ -110,7 +111,11 @@ describe('canvas export', () => {
 		let handed = '';
 		const png = new Blob(['png'], { type: 'image/png' });
 		assert.deepEqual(await exportImage('svg', null, async () => png), { blob: null, reason: 'not-ready' });
-		assert.equal(await (await exportImage('svg', built, async () => png)).blob?.text(), built.svg, 'an SVG is never rasterised');
+		const noRaster = async (): Promise<Blob> => {
+			throw new Error('an SVG is never rasterised');
+		};
+		assert.equal(await (await exportImage('svg', built, noRaster)).blob?.text(), built.svg, 'the SVG file is the picture');
+		assert.ok((await exportImage('svg', { ...built, width: 400000, height: 400000 }, noRaster)).blob, 'too large for a PNG is still an SVG');
 		assert.equal((await exportImage('png', built, async (picture) => ((handed = picture), png))).blob, png);
 		assert.equal(handed, built.svg, 'the PNG is drawn from the picture, which holds every node');
 		assert.deepEqual(await exportImage('png', { ...built, width: 400000, height: 400000 }, async () => png), { blob: null, reason: 'too-large' });
