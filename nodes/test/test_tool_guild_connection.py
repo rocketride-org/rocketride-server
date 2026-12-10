@@ -18,6 +18,7 @@ from __future__ import annotations
 import types
 
 import pytest
+from ai.common.utils.outbound import MAX_CONNECTION_CA
 
 from .test_tool_guild import _FULL_CONFIG, _gmod, _run_begin_global, _services
 
@@ -160,3 +161,34 @@ def test_a_connection_with_an_incomplete_key_is_refused_without_quoting_it(monke
     with pytest.raises(ValueError, match='API key is incomplete') as refused:
         _run_begin_global(dict(_PLACE))
     assert 'conn-ksec' not in str(refused.value)
+
+
+# ==== The connection's CA is bounded =====================================================
+
+#: A connection CA's frame around ``size`` characters of body, as a row saved before the save-time check can hold
+_CA_FRAME = ('-----BEGIN CERTIFICATE-----\n', '\n-----END CERTIFICATE-----\n')
+
+
+def _ca_of(size):
+    """PEM-framed text exactly ``size`` characters long."""
+    head, tail = _CA_FRAME
+    return head + 'A' * (size - len(head) - len(tail)) + tail
+
+
+def test_a_connection_ca_over_the_limit_is_refused_at_start_without_quoting_it(monkeypatch):
+    _server(monkeypatch, {**CONNECTION, 'caCertificate': _ca_of(MAX_CONNECTION_CA + 1)})
+    opened = _sessions(monkeypatch)
+    with pytest.raises(ValueError, match='caCertificate is over 64 KB') as refused:
+        _run_begin_global(dict(_PLACE))
+    # The same sentence every other connection client gives, naming the field, never its text or the key
+    assert 'AAAA' not in str(refused.value) and 'conn-ksec' not in str(refused.value)
+    assert opened == []
+
+
+def test_a_connection_ca_at_the_limit_is_still_handed_to_the_session(monkeypatch):
+    ca = _ca_of(MAX_CONNECTION_CA)
+    _server(monkeypatch, {**CONNECTION, 'caCertificate': ca})
+    opened = _sessions(monkeypatch)
+    g = _run_begin_global(dict(_PLACE))
+    assert opened == [('conn-kid', 'conn-ksec', ca)]
+    g.endGlobal()

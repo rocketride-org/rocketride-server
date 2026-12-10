@@ -35,6 +35,7 @@ from __future__ import annotations
 import urllib.parse
 from typing import Any
 
+from ai.common.utils.outbound import MAX_CONNECTION_CA, ca_problem
 from rocketlib import IGlobalBase
 
 from . import guild_client
@@ -173,7 +174,8 @@ class IGlobal(IGlobalBase):
 
         Raises:
             ValueError: A node base URL beside the connection, no connection to be had (the server's words, and what
-                to do), or a connection whose key is incomplete. Never quotes the key.
+                to do), a connection whose key is incomplete, or one whose CA is over the connection-CA limit. Never
+                quotes the key or the CA.
         """
         if _endpoint_of(node_base_url) != _endpoint_of(DEFAULT_BASE_URL):
             raise ValueError(
@@ -192,7 +194,13 @@ class IGlobal(IGlobalBase):
         if not key_id or not key_secret:
             raise ValueError("tool_guild: the Guild connection's API key is incomplete (its id or its secret is empty)")
         base_url = (str(fields.get('endpoint') or '').strip() or DEFAULT_BASE_URL).rstrip('/')
-        return key_id, key_secret, base_url, str(fields.get('caCertificate') or '')
+        ca_pem = str(fields.get('caCertificate') or '')
+        # The session's trust bundle (guild_client.SystemTrustAdapter) loads the CA without the bound every other
+        # connection client applies, and a connection saved before the save-time check can hold a larger one: refuse
+        # it here, in the same words, before any trust is built from it
+        if len(ca_pem) > MAX_CONNECTION_CA:
+            raise ValueError(ca_problem(ca_pem, 'caCertificate'))
+        return key_id, key_secret, base_url, ca_pem
 
     def endGlobal(self) -> None:
         """Close the caller's HTTP session."""
