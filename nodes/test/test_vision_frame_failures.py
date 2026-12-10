@@ -35,6 +35,8 @@ import numpy as np
 from PIL import Image
 import pytest
 
+from ._avi_descriptor_stub import avi_descriptor_stub
+
 _NODES_DIR = Path(__file__).parents[1] / 'src' / 'nodes'
 
 _BEGIN, _WRITE, _END = 0, 1, 2
@@ -175,7 +177,11 @@ def _stubs(package):
             restore_dense_output=lambda value, *a, **kw: value,
         ),
         'ai.common.utils': types.SimpleNamespace(colorize_depth=lambda value: value),
-        'ai.common.avi.descriptor': types.SimpleNamespace(
+        # Built from the real module's own public names, so a function the nodes start
+        # importing is present here without an edit: a hand-written stand-in drifts, and
+        # when it does every case in this file dies at import on a name, which says
+        # nothing about the node under test (36 cases did, on index_after_forwarded)
+        'ai.common.avi.descriptor': avi_descriptor_stub(
             descriptor_from_payload=lambda data: {}, forward_enriched_image=_forward_enriched_image
         ),
         'ai.common.models.vision.pose': types.SimpleNamespace(COCO_17_EDGES=[]),
