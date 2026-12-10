@@ -53,6 +53,7 @@ import threading
 import time
 import warnings
 import tracemalloc
+from collections import OrderedDict
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import List
@@ -825,6 +826,113 @@ def test_ddl_in_a_transaction_shows_to_its_handle_and_drops_the_cache_when_it_en
     assert set(_call(other, 'schema')['tables']) == {'t'}
     _call(door, 'commit')
     assert set(_call(other, 'schema')['tables']) == {'t', 'w'}
+
+
+@pytest.fixture
+def fresh_schema_cache(monkeypatch):
+    """An empty schema cache for the test; the process's own is put back after it."""
+    monkeypatch.setattr(database, '_schema_entries', OrderedDict())
+    monkeypatch.setattr(database, '_schema_generations', {})
+    monkeypatch.setattr(database, '_schema_dropped', {})
+    monkeypatch.setattr(database, '_schema_state', {'bytes': 0, 'floor': 0})
+
+
+def _reflection(columns):
+    """A reflection as _reflect gives it: one table of ``columns`` columns."""
+    return {
+        'tables': {'t': [{'name': f'c{i}', 'type': 'TEXT', 'nullable': True} for i in range(columns)]},
+        'primary_key': {'t': []},
+        'foreign_keys': {'t': []},
+    }
+
+
+def _store(key, reflection):
+    """Store ``reflection`` for ``key`` as a reflection begun now would."""
+    database._schema_store(key, database._schema_lookup(key)[1], reflection)
+
+
+def _stored(key):
+    return key in database._schema_entries
+
+
+def test_the_schema_caches_byte_caps_are_named():
+    assert database.SCHEMA_CACHE_BYTES == 32 * 1024 * 1024
+    assert database.SCHEMA_ENTRY_BYTES == 4 * 1024 * 1024
+
+
+def test_storing_a_schema_sweeps_another_targets_expired_entry(fresh_schema_cache, monkeypatch):
+    # Failing first: an expired entry was removed only when its own key was read again, so a target read once was
+    # held for the life of the process
+    now = [1000.0]
+    monkeypatch.setattr(database, '_clock', lambda: now[0])
+    _store('a', _reflection(3))
+    now[0] += database.SCHEMA_TTL + 1
+    _store('b', _reflection(3))
+    assert not _stored('a') and _stored('b')
+    assert database._schema_held() == (1, database._held_bytes(_reflection(3), 1 << 30))
+
+
+def test_the_schema_cache_holds_at_most_its_byte_cap_and_drops_the_oldest(fresh_schema_cache, monkeypatch):
+    # Failing first: the cache had no bound in bytes (nor in entries): every target's reflection was kept
+    one = database._held_bytes(_reflection(50), 1 << 30)
+    monkeypatch.setattr(database, 'SCHEMA_CACHE_BYTES', 3 * one + one // 2)
+    keys = [f'cap-{i}' for i in range(10)]
+    for key in keys:
+        _store(key, _reflection(50))
+        assert database._schema_held()[1] <= database.SCHEMA_CACHE_BYTES
+    assert database._schema_held() == (3, 3 * one)
+    assert [key for key in keys if _stored(key)] == keys[-3:]
+    # The latest are answered as stored; the oldest went, so its next read reflects again
+    assert database._schema_lookup(keys[-1])[0] == _reflection(50)
+    assert database._schema_lookup(keys[0])[0] is None
+
+
+def test_a_reflection_over_the_entry_cap_is_answered_and_reflected_again_not_cached(
+    door, db_path, fresh_schema_cache, monkeypatch
+):
+    # Failing first: a reflection of any size was cached, so the second read served it and missed the new table
+    monkeypatch.setattr(database, 'SCHEMA_ENTRY_BYTES', 1)
+    assert set(_call(door, 'schema')['tables']) == {'t'}
+    _create_behind_the_door(db_path, 'u')
+    assert set(_call(door, 'schema')['tables']) == {'t', 'u'}
+    assert database._schema_held() == (0, 0)
+
+
+def test_a_target_the_byte_cap_pushed_out_is_reflected_again_and_answered_as_it_is(
+    door, handles, db_path, fresh_schema_cache, monkeypatch
+):
+    assert set(_call(door, 'schema')['tables']) == {'t'}
+    entries, held = database._schema_held()
+    assert entries == 1 and held > 0
+    # A cap of the one reflection it holds: another target's reflection pushes the first out
+    monkeypatch.setattr(database, 'SCHEMA_CACHE_BYTES', held)
+    assert set(_call(handles(key='another-target'), 'schema')['tables']) == {'t'}
+    entries, now_held = database._schema_held()
+    assert entries <= 1 and now_held <= database.SCHEMA_CACHE_BYTES and not _stored(door._key)
+    _create_behind_the_door(db_path, 'u')
+    assert set(_call(door, 'schema')['tables']) == {'t', 'u'}
+
+
+def test_a_dropped_targets_generation_is_forgotten_and_a_reflection_from_before_still_stores_nothing(
+    fresh_schema_cache, monkeypatch
+):
+    # Failing first: every target ever dropped kept its generation counter for the life of the process
+    now = [1000.0]
+    monkeypatch.setattr(database, '_clock', lambda: now[0])
+    # A reflection begins, then DDL drops the target: what it reflected is stale and is not stored
+    _, before = database._schema_lookup('dropped')
+    database._schema_drop('dropped')
+    database._schema_store('dropped', before, _reflection(1))
+    assert not _stored('dropped')
+    # Past the reflection's whole bound, another target's store forgets the dropped target's generation
+    now[0] += database.SCHEMA_TOTAL_SECONDS
+    _store('another', _reflection(1))
+    assert 'dropped' not in database._schema_generations and 'dropped' not in database._schema_dropped
+    # The reflection from before the drop still stores nothing; one begun now does
+    database._schema_store('dropped', before, _reflection(1))
+    assert not _stored('dropped')
+    _store('dropped', _reflection(1))
+    assert _stored('dropped')
 
 
 @pytest.mark.parametrize(

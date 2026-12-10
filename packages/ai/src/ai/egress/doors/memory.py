@@ -164,9 +164,11 @@ That is the sybil limit, the account layer's to stop, stated; the
 operator sizes the pool for the identities that must work at once
 (``RR_DOORS_MEMORY_BYTES`` = cap x that number). What the doors hold in
 all is the pool, the 16 MiB request reserve beside it (rule 9), and the
-graph door's schema cache, at most ``graph.SCHEMA_CACHE_BYTES`` (16 MiB):
-a cache every handle shares has no operation to be charged to, so it has
-a fixed size of its own beside the pool.
+two schema caches, the database door's at most
+``database.SCHEMA_CACHE_BYTES`` (32 MiB) and the graph door's at most
+``graph.SCHEMA_CACHE_BYTES`` (16 MiB): a cache every handle shares has no
+operation to be charged to, so each has a fixed size of its own beside
+the pool.
 
 The numbers: one operation reserves at most
 :data:`OPERATION_CEILING`, 384 MiB (a cursor's full 64 MiB page and the
