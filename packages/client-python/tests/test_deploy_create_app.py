@@ -837,3 +837,68 @@ def test_the_segments_the_server_drops_are_dropped_here_too(declared, tmp_path):
     check = next(c for c in report.checks if c.id == 'icon')
 
     assert check.ok is True, check.note
+
+
+# ---------------------------------------------------------------------------
+# A declared asset is one of the files the pack will carry
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_asset_an_ignore_rule_excludes_from_the_pack_is_refused(key, tmp_path):
+    """The icon exists, is inside the folder, is spelled as the server reads it -- and is not packed.
+
+    Existence inside the app folder is not the same question as "the pack selects it". The pack
+    applies the baseline excludes and the workspace's .gitignore files, so a declared asset can pass
+    every rule the asset check knows and still never reach the zip. Verify said the app was ready
+    and the asset was dropped at publish without a word, which is the failure these checks exist to
+    prevent.
+    """
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', key: 'icon.png'})
+    with open(os.path.join(folder, 'icon.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+    with open(os.path.join(folder, '.gitignore'), 'w', encoding='utf-8') as f:
+        f.write('icon.png\n')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == key)
+
+    assert check.ok is False, 'an asset the pack leaves out passed verification'
+    assert 'exists but the pack leaves it out' in check.note, check.note
+    assert 'apps/clock/icon.png' in check.note, check.note
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_asset_under_a_baseline_exclude_is_refused(key, tmp_path):
+    """``dist/`` is a hard floor in the packer, so this asset is unpackable by the pack's own rules.
+
+    No ``!`` line can re-include it, which makes this the case a developer cannot talk their way out
+    of -- and the one most worth naming before the deploy rather than after.
+    """
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', key: 'dist/icon.png'})
+    os.makedirs(os.path.join(folder, 'dist'), exist_ok=True)
+    with open(os.path.join(folder, 'dist', 'icon.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == key)
+
+    assert check.ok is False, 'an asset under a baseline exclude passed verification'
+    assert 'exists but the pack leaves it out' in check.note, check.note
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_asset_the_pack_carries_still_passes(key, tmp_path):
+    """The control: the same app and declaration with no ignore rule, and the note is unchanged.
+
+    Without it a selection test can pass by refusing everything.
+    """
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', key: 'icon.png'})
+    with open(os.path.join(folder, 'icon.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == key)
+
+    assert check.ok is True, check.note
+    assert check.note == f'{key} "icon.png" exists'

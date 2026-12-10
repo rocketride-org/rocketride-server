@@ -731,6 +731,24 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 	};
 	const { wsAbs, appAbs, appRootRel } = resolveAppRoot(workspaceRoot, appRoot);
 
+	// The files the pack would carry FROM THE APP FOLDER, taken once, and only when an asset is
+	// actually declared. The app folder's own root answers it alone: `include` entries only ADD
+	// roots, and an asset outside the app folder is refused before this is asked. Taken separately
+	// from the pack dry run below rather than sharing its call, so a broken include entry -- which
+	// makes the whole selection throw -- cannot take the asset checks down with it.
+	let packed: Set<string> | null | undefined;
+	const packZipPath = (root: string, absPath: string): string => path.relative(root, absPath).split(path.sep).join('/');
+	const packCarries = (absPath: string): boolean | undefined => {
+		if (packed === undefined) {
+			try {
+				packed = new Set(collectPackedFiles(wsAbs, [appRootRel]).map((file) => file.zipPath));
+			} catch {
+				packed = null;
+			}
+		}
+		return packed === null ? undefined : packed.has(packZipPath(wsAbs, absPath));
+	};
+
 	// step: manifest readable + shaped
 	let manifest: Record<string, unknown> | undefined;
 	try {
@@ -759,14 +777,30 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 		add('name', name.length > 0, name ? `display name "${name}"` : 'appManifest.name is missing or empty');
 
 		// step: a declared asset must be a FILE INSIDE the app folder (app-folder-relative
-		// paths); existence alone passed a path that the pack would leave behind
+		// paths) that the PACK WILL CARRY; existence alone passed a path the pack leaves behind
 		for (const key of ['icon', 'readme'] as const) {
 			const declared = typeof manifest[key] === 'string' ? (manifest[key] as string) : '';
 			if (!declared) {
 				add(key, true, `no ${key} declared (optional; the store listing benefits from one)`);
 			} else {
 				const asset = appAssetFile(appAbs, declared);
-				add(key, Boolean(asset.path), asset.path ? `${key} "${declared}" exists` : `${key} "${declared}" ${asset.why}`);
+				if (asset.path === undefined) {
+					add(key, false, `${key} "${declared}" ${asset.why}`);
+				} else {
+					const zipPath = packZipPath(wsAbs, asset.path);
+					const selected = packCarries(asset.path);
+					// `false` is the only answer that refuses. `undefined` means the selection could
+					// not be taken at all, and a check that cannot see the pack's files must not fail
+					// an app over what it did not see.
+					add(
+						key,
+						selected !== false,
+						selected === false
+							? `${key} "${declared}" exists but the pack leaves it out, so the app would deploy ` +
+								`without it: nothing the pack carries is named "${zipPath}"`
+							: `${key} "${declared}" exists`
+					);
+				}
 			}
 		}
 	}
