@@ -3,6 +3,7 @@
 import asyncio
 import functools
 import json
+import logging
 from fnmatch import fnmatch
 from typing import Any, Optional
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
@@ -14,8 +15,11 @@ from ...store import (
     StorageNotFoundError,
     StoreUnavailable,
     VersionMismatchError,
+    call_within,
     store_display_name,
 )
+
+_log = logging.getLogger(__name__)
 
 
 def _transient_errors() -> tuple:
@@ -177,11 +181,17 @@ class AzureBlobStore(IStore):
         """
         Ask Azure whether the container exists and this server may reach it: one property read, nothing else.
 
-        The read has 5 s to connect, 5 s to read and no retry, and the whole
-        probe is held to ``PROBE_TIMEOUT_SECONDS``. ``ContainerNotFound`` (or a
-        404) is a missing container; anything else (an authentication or
-        permission failure, a transport failure, no answer in time, no client
-        at all) is an unreachable one, with Azure's own reason.
+        The read has 5 s to connect, 5 s to read and no retry, on a thread of
+        its own, and the whole probe is held to ``PROBE_TIMEOUT_SECONDS``
+        (``call_within``: a call still blocked then does not hold the start).
+
+        The answer is classed by Azure's error code:
+        - ``ContainerNotFound`` (or a 404): the container is missing; refused.
+        - an ``Authorization…`` code (``AuthorizationFailure``, ``AuthorizationPermissionMismatch`` and the rest of
+          that family): the account answered and this identity may not read the container's properties, which an
+          identity with blob permissions only cannot. Not refused: one warning names the store.
+        - anything else (``AuthenticationFailed``, a wrong key or signature; a transport failure; no answer in
+          time; no client at all): unreachable, refused with Azure's own reason.
 
         Raises:
             StoreUnavailable: The container does not exist, or could not be reached.
@@ -193,15 +203,24 @@ class AzureBlobStore(IStore):
             container.get_container_properties(timeout=5, connection_timeout=5, read_timeout=5, retry_total=0)
 
         try:
-            await asyncio.wait_for(asyncio.to_thread(properties), PROBE_TIMEOUT_SECONDS)
+            await call_within(properties, PROBE_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             raise StoreUnavailable(
                 what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
             ) from None
-        except Exception as e:  # noqa: BLE001 - every failure is classed below, none passes
+        except Exception as e:  # noqa: BLE001 - every failure is classed below
             code = str(getattr(e, 'error_code', '') or '')
             if code == 'ContainerNotFound' or getattr(e, 'status_code', None) == 404:
                 raise StoreUnavailable(what, missing=True) from None
+            if code.startswith('Authorization'):
+                # The account answered: only this identity's permission is refused, so the server starts.
+                _log.warning(
+                    '%s answered, but this server may not read its properties (%s); the server starts, and reads '
+                    'and writes the store with the permissions it has',
+                    what,
+                    code,
+                )
+                return
             first_line = (str(getattr(e, 'message', '') or e).strip().splitlines() or [''])[0]
             reason = f'{code}: {first_line}' if code else f'{type(e).__name__}: {first_line}'
             raise StoreUnavailable(what, missing=False, reason=reason) from None

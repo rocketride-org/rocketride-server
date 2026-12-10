@@ -20,7 +20,7 @@ import tempfile
 import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 if TYPE_CHECKING:
     from .file_store import FileStore
@@ -125,6 +125,56 @@ class VersionMismatchError(StorageError):
 #: The most one start-up check of the store may take, in seconds. A store that has not answered by then is
 #: refused as unreachable, and the refusal names this limit, so an operator can tell a slow store from a wrong one.
 PROBE_TIMEOUT_SECONDS = 15
+
+
+async def call_within(call: Callable[[], Any], seconds: float) -> Any:
+    """
+    Run one blocking call on a thread of its own and wait for it at most ``seconds``.
+
+    The thread is a daemon outside the event loop's executor: a call that is
+    still blocked when the time is up (a DNS lookup, a socket, a network
+    filesystem's ``stat``) is left behind, and neither this await nor the
+    loop's shutdown (``asyncio.run`` waits for its default executor) waits for
+    it, so a start-up refusal finishes at the deadline. Its late answer is
+    dropped.
+
+    Args:
+        call: The blocking call, with no arguments.
+        seconds: The most to wait.
+
+    Returns:
+        What the call returned.
+
+    Raises:
+        asyncio.TimeoutError: The call had not returned within ``seconds``.
+        Exception: What the call raised.
+    """
+    loop = asyncio.get_running_loop()
+    done: 'asyncio.Future[Any]' = loop.create_future()
+
+    def settle(result: Any, error: Optional[BaseException]) -> None:
+        """Hand the call's outcome to the waiting future, unless the wait is already over."""
+        if done.done():
+            return
+        if error is not None:
+            done.set_exception(error)
+        else:
+            done.set_result(result)
+
+    def run() -> None:
+        """The call, on its own thread; its outcome goes back to the loop."""
+        try:
+            outcome: tuple = (call(), None)
+        except BaseException as error:  # noqa: BLE001 - handed back to the waiting caller as raised
+            outcome = (None, error)
+        try:
+            loop.call_soon_threadsafe(settle, *outcome)
+        except RuntimeError:
+            # The loop has closed: nobody is waiting any more
+            pass
+
+    threading.Thread(target=run, name='store-probe', daemon=True).start()
+    return await asyncio.wait_for(done, seconds)
 
 
 class StoreUnavailable(Exception):
