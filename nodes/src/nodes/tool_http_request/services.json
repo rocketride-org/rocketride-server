@@ -173,7 +173,8 @@
 			"type": "string",
 			"title": "Password",
 			"description": "The password, for a user name and password. May be empty.",
-			"secret": true
+			"secret": true,
+			"trim": false
 		},
 		"http_request.apiHeaderName": {
 			"type": "string",
