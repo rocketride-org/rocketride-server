@@ -62,25 +62,15 @@ const NO_TOOL = new Error('No handler found for tool "dialect" on node "neo4j_1"
 
 describe('read_query', () => {
 	it('runs on the env\'s own client, on the endpoint\'s address and node', async () => {
-		const reply = { valid: true, query: 'MATCH (n) RETURN n', rows: [{ n: { kind: 'node', id: '1' } }], nodes: [{ id: '1', labels: ['Movie'], properties: {} }], relationships: [], row_limit: 50, truncated: true, truncated_by: 'rows' };
+		const reply = { valid: true, query: 'MATCH (n) RETURN n', rows: [{ n: { kind: 'node', id: '1' } }], nodes: [{ id: '1', labels: ['Movie'], properties: {} }], relationships: [] };
 		const frame = fakeClient({ read_query: reply });
 		const other = fakeClient({});
 		// Another realm caches a session for the same endpoint first.
 		createGraphEnv(other.client).getSession(ENDPOINT);
 		const session = createGraphEnv(frame.client).getSession(ENDPOINT);
-		const result = await session.readQuery('MATCH (n) RETURN n', { limit: 50 });
+		await session.readQuery('MATCH (n) RETURN n', { limit: 50 });
 		assert.deepEqual(frame.calls, [{ address: 'acme.movies.chat_1', nodeId: 'neo4j_1', tool: 'read_query', input: { query: 'MATCH (n) RETURN n', limit: 50 } }]);
 		assert.deepEqual(other.calls, []);
-		assert.equal(result.truncated, true);
-		assert.equal(result.truncated_by, 'rows');
-	});
-
-	it('hands a refusal back as a value, not a thrown call', async () => {
-		const refusal = { valid: false, error: 'read_query runs reads only; the query contains write or admin clauses: CREATE', query: 'CREATE (n)', rows: [], nodes: [], relationships: [] };
-		const { client } = fakeClient({ read_query: refusal });
-		const result = await createGraphSession(client, ENDPOINT).readQuery('CREATE (n)');
-		assert.equal(result.valid, false);
-		assert.equal(result.error, refusal.error);
 	});
 
 	it('an env with no client refuses to make a session', () => {

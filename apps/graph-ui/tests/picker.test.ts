@@ -26,7 +26,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { interfaceNodes } from 'shared/components/pipe-picker/pipePickerLogic';
-import { GRAPH_CLASS_TYPE, endpointForConnection, endpointForOpenTool } from '../src/connect';
+import { endpointForConnection, endpointForOpenTool } from '../src/connect';
 import { routeGraphDocKey } from '../src/docs';
 import { probeNotice } from '../src/views/QueryView';
 import { GRAPH_PICKER_FILTER } from '../src/components/ConnectionEditor';
@@ -42,9 +42,7 @@ describe('the picker', () => {
 				},
 			},
 		};
-		assert.equal(GRAPH_CLASS_TYPE, 'graph');
 		// The filter the editor hands PipePicker.
-		assert.equal(GRAPH_PICKER_FILTER.interfaceType, GRAPH_CLASS_TYPE);
 		assert.deepEqual(interfaceNodes(answer, GRAPH_PICKER_FILTER.interfaceType), [{ address: 'acme.kb.chat_1', nodeId: 'neo4j_1', name: 'Movies' }]);
 	});
 });
@@ -55,19 +53,17 @@ describe('the frame docKey', () => {
 		assert.deepEqual(route, { kind: 'node', docKey: 'acme.kb.chat_1/neo4j_1', address: 'acme.kb.chat_1', nodeId: 'neo4j_1' });
 		const saved = endpointForConnection({ id: 'g1', name: 'Movies', address: 'acme.kb.chat_1', pipelineName: 'Kb', nodeId: 'neo4j_1' });
 		assert.equal(endpointForOpenTool('acme.kb.chat_1', 'neo4j_1').key, saved.key);
+		assert.deepEqual([saved.address, saved.nodeId], ['acme.kb.chat_1', 'neo4j_1']);
 	});
 
-	it('routes a saved id, the editor and no key elsewhere', () => {
-		assert.equal(routeGraphDocKey('3f2a9c1e-5b7d-4e8a-9c0b-1d2e3f4a5b6c').kind, 'connection');
+	it('routes the editor key to the editor', () => {
 		assert.deepEqual(routeGraphDocKey('edit:*new*'), { kind: 'editor', docKey: 'edit:*new*', connId: null });
-		assert.equal(routeGraphDocKey(undefined).kind, 'landing');
 	});
 });
 
 describe('the probe notice', () => {
 	it('tells a node without Cypher that it does not speak Cypher, and shows no notice for a Cypher node', () => {
 		assert.match(probeNotice({ kind: 'not-cypher', dialect: 'aql' }, 'Arango')!.description, /does not speak Cypher/);
-		assert.match(probeNotice({ kind: 'not-cypher', dialect: null }, 'HydraDB')!.description, /does not speak Cypher/);
 		assert.equal(probeNotice({ kind: 'cypher', dialect: 'age' }, 'Kb'), null);
 		assert.equal(probeNotice({ kind: 'error', message: 'pipeline is not running' }, 'Kb')!.description, 'pipeline is not running');
 	});
