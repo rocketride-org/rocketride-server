@@ -913,6 +913,20 @@ export class WorkspaceStore {
 		return pending;
 	}
 
+	/**
+	 * Runs a realm's write once its partition is loaded (see
+	 * {@link ensurePartition}), unless the signed-in user changed meanwhile:
+	 * a write started for one user never lands in the next user's files.
+	 *
+	 * @param partition - The partition the write targets.
+	 * @param write - The write, e.g. a {@link setPref} call.
+	 */
+	public async writeWhenLoaded(partition: Partition, write: () => void): Promise<void> {
+		const epoch = this.userEpoch;
+		await this.ensurePartition(partition);
+		if (epoch === this.userEpoch) write();
+	}
+
 	/** In-flight {@link ensurePartition} reads, one per partition. */
 	private partitionLoads = new Map<Partition, Promise<void>>();
 
