@@ -1247,3 +1247,124 @@ test('with no way to read which secrets are held, the form offers no Remove', as
 	const form = propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
 	assert.deepEqual(form.removableSecrets, []);
 });
+
+/**
+ * A read of what is held that answers only when the test says, for the
+ * cases where it answers late, never, or not at all.
+ */
+function heldOnCue(read: (connectionId: string) => Promise<IConnection | undefined>) {
+	let cue: { resolve: () => void; reject: (error: Error) => void } | null = null;
+	let mode: 'through' | 'held' = 'through';
+	return {
+		/** Reads that follow wait for answer() or fail(). */
+		hold: () => {
+			mode = 'held';
+		},
+		answer: () => cue?.resolve(),
+		fail: () => cue?.reject(new Error('the server did not answer')),
+		read: (connectionId: string): Promise<IConnection | undefined> => {
+			if (mode === 'through') return read(connectionId);
+			return new Promise((resolve, reject) => {
+				cue = { resolve: () => void read(connectionId).then(resolve, reject), reject };
+			});
+		},
+	};
+}
+
+test('a removed secret typed again is replaced on save, so the removal banner leaves it out', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db3', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions: store.actions, onClose: () => undefined });
+	panel.render();
+	await settle();
+	let tree = panel.render();
+
+	// Removed: the banner says so
+	let form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	form.onHeldSecretsChange!([]);
+	tree = panel.render();
+	assert.ok(find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info'), 'no removal banner');
+
+	// Failing first: typed again, the save replaces it (secretFields) rather than removing it, so no banner says removed
+	form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	form.onChange!({ host: 'h', password: 'pw-new-87654321' });
+	tree = panel.render();
+	assert.equal(find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info'), undefined);
+});
+
+test('a removal the save confirmed stays removed while the held list is read again, and when that read fails', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db4', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const held = heldOnCue(store.actions.held!);
+	// The SDK answers an update with the type's declared secrets (sdkApi), not what is held
+	const actions = { ...store.actions, held: held.read, update: async (id: string, changes: IUpdateConnectionInput) => ({ ...(await store.actions.update(id, changes)), secretsSet: ['password'] }) };
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions, onClose: () => undefined });
+	panel.render();
+	await settle();
+	let tree = panel.render();
+
+	// Removed and saved, the read after the save still out
+	held.hold();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onHeldSecretsChange!([]);
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
+	await settle();
+	assert.deepEqual(api.secretsOf(created.id), {});
+	panel.render();
+	await settle();
+	tree = panel.render();
+	// Failing first: the form showed the password saved, and offered Remove for it, until the read answered
+	let form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	assert.deepEqual(form.heldSecrets, []);
+	assert.deepEqual(form.removableSecrets, []);
+
+	// The read fails: the declared secrets stand in, less the one the server removed
+	held.fail();
+	await settle();
+	tree = panel.render();
+	form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	assert.deepEqual(form.heldSecrets, []);
+});
+
+test('a removal made while the held list is read again after a save stays in the form when that read answers', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db5', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const held = heldOnCue(store.actions.held!);
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions: { ...store.actions, held: held.read }, onClose: () => undefined });
+	panel.render();
+	await settle();
+	let tree = panel.render();
+
+	// A save of the name alone, its read of what is held still out
+	held.hold();
+	propsOf(find(tree, (element) => element.type === InputField), 'name').onChange({ target: { value: 'db5-renamed' } });
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
+	await settle();
+	panel.render();
+	await settle();
+	tree = panel.render();
+
+	// Removed meanwhile, then the read answers that the password is held
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onHeldSecretsChange!([]);
+	panel.render();
+	held.answer();
+	await settle();
+	tree = panel.render();
+	// Failing first: the answer's new list made the form show the password saved again while the save would remove it
+	const form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	assert.deepEqual(form.heldSecrets, []);
+	assert.ok(find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info'), 'no removal banner');
+});

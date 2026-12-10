@@ -242,6 +242,9 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	// until read, or when the server cannot say (then the type's declared secrets stand in, and nothing is removable)
 	const [heldKnown, setHeldKnown] = useState<readonly string[] | undefined>(undefined);
 	const [heldEpoch, setHeldEpoch] = useState(0);
+	// The secret fields a save confirmed removed, until a read says what is held: the declared secrets that stand in
+	// when the server cannot say never show one of them as held again
+	const [clearedSaved, setClearedSaved] = useState<readonly string[]>([]);
 
 	// What is happening, and what came back
 	const [busy, setBusy] = useState<'saving' | 'testing' | 'deleting' | null>(null);
@@ -268,7 +271,10 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	// The fields render through the node-config form as a schema of their own
 	const schema = useMemo((): INodeSchema => ({ properties: formFieldsFor(fields ?? [], scopeChoice) }), [fields, scopeChoice]);
 	// What it holds as the form shows it: the server's answer once read, else the type's declared secrets
-	const baseHeld = heldKnown ?? baseline.connection?.secretsSet;
+	const baseHeld = useMemo(
+		() => heldKnown ?? (clearedSaved.length > 0 ? baseline.connection?.secretsSet?.filter((path) => !clearedSaved.includes(path)) : baseline.connection?.secretsSet),
+		[heldKnown, clearedSaved, baseline.connection]
+	);
 	const dirty = connectionDraftDirty(name, config, baseline.name, baseline.config, draftHeld ?? undefined, baseHeld);
 	// The last test's verdict, while the form is the one it ran against: an edit to the fields or a save retires it
 	const verdict = shownVerdict(tested, config, baseline);
@@ -290,7 +296,10 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 		let live = true;
 		read(currentId).then(
 			(answer) => {
-				if (live) setHeldKnown(answer?.secretFieldsHeld);
+				if (!live) return;
+				setHeldKnown(answer?.secretFieldsHeld);
+				// What is held is known again, so no confirmed removal needs holding back
+				if (answer?.secretFieldsHeld) setClearedSaved([]);
 			},
 			() => {
 				// Not known: the form shows the secrets as before and offers no Remove
@@ -304,12 +313,25 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	// The optional held secrets the person may remove, and those removed and not yet saved
 	const removable = useMemo(() => removableSecretPaths(fields, config, heldKnown), [fields, config, heldKnown]);
 	const removed = useMemo(() => (draftHeld !== null && heldKnown ? heldKnown.filter((path) => !draftHeld.includes(path) && removable.includes(path)) : []), [draftHeld, heldKnown, removable]);
-	const removedTitles = useMemo(() => {
-		const titles = new Map(flattenLeaves(fields ?? []).map((entry) => [entry.path, typeof entry.property.title === 'string' ? entry.property.title : entry.path]));
-		return removed.map((path) => titles.get(path) ?? path);
-	}, [removed, fields]);
 	// The fields deciding where the key goes, as the server answers them, and any its refusal named
 	const sending = useMemo(() => [...(type?.sendingFields ?? []), ...(refused?.paths ?? [])], [type, refused]);
+	// What the save removes, as the save itself will send it (clearSecretFields): a removed field typed again is
+	// replaced, not removed, so the banner leaves it out. A save the form would refuse removes what was removed
+	const removedOnSave = useMemo(() => {
+		if (!current || removed.length === 0) return removed;
+		try {
+			return buildConnectionUpdate(current, name, fields, config, sending, removed)?.clearSecretFields ?? [];
+		} catch {
+			return removed;
+		}
+	}, [current, name, fields, config, sending, removed]);
+	// What the form shows as held: the draft once the person removed one, so a read of what is held that answers
+	// meanwhile (after a save) cannot show a removed field as saved again; else what is held
+	const heldForForm = draftHeld ?? baseHeld;
+	const removedTitles = useMemo(() => {
+		const titles = new Map(flattenLeaves(fields ?? []).map((entry) => [entry.path, typeof entry.property.title === 'string' ? entry.property.title : entry.path]));
+		return removedOnSave.map((path) => titles.get(path) ?? path);
+	}, [removedOnSave, fields]);
 	// An edit moving where the key goes: each secret field says the key is needed again
 	const notes = useMemo(() => (current ? keyAgainNotes(current, fields, config, sending, refused?.sentence) : {}), [current, fields, config, sending, refused]);
 
@@ -400,7 +422,13 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 			namedScopes.current = keptScopes(scopeChoice === 'every' ? namedScopes.current : [], savedConfig.scopes);
 			setBaseline({ name: saved.name, config: savedConfig, connection: saved });
 			// A removed optional secret was sent as removed (clearSecretFields); any other removal sends nothing. The
-			// form opens again on what the connection holds, read again from the server
+			// server has removed it, so it leaves what is held now, and a read again that fails cannot bring it back;
+			// one typed again in a later save is held again
+			const confirmed = changes?.clearSecretFields ?? [];
+			const retyped = Object.keys(changes?.secretFields ?? {});
+			if (confirmed.length > 0) setHeldKnown((known) => known?.filter((path) => !confirmed.includes(path)));
+			if (confirmed.length > 0 || retyped.length > 0) setClearedSaved((was) => [...new Set([...was.filter((path) => !retyped.includes(path)), ...confirmed])]);
+			// The form opens again on what the connection holds, read again from the server
 			if (draftHeld !== null) setFormEpoch((epoch) => epoch + 1);
 			setHeldEpoch((epoch) => epoch + 1);
 			setDraftHeld(null);
@@ -584,7 +612,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				</PropertyField>
 
 				{/* Held optional secrets the person removed: removed when the form is saved, until then undone in one step */}
-				{removed.length > 0 && (
+				{removedOnSave.length > 0 && (
 					<div style={styles.problem}>
 						<Banner variant="info">
 							{`Removed when you save: ${removedTitles.join(', ')}. `}
@@ -607,7 +635,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				{type &&
 					(fields ? (
 						<OAuthEnvProvider value={NO_OAUTH}>
-							<NodeConfigForm key={`${type.type}-${formEpoch}`} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={locked} notes={notes} heldSecrets={baseHeld} onHeldSecretsChange={setDraftHeld} removableSecrets={removable} />
+							<NodeConfigForm key={`${type.type}-${formEpoch}`} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={locked} notes={notes} heldSecrets={heldForForm} onHeldSecretsChange={setDraftHeld} removableSecrets={removable} />
 							{/* A storage type's reach, under its bucket list (its last field): off, the named buckets; on, every one in the account */}
 							{scopeChoice && scopeWords && (
 								<PropertyField id={EVERY_SCOPE_ID} title={everyScopeLabel(scopeWords)} description={everyScopeHelp(scopeWords)}>
