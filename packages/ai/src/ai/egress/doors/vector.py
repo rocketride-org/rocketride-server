@@ -76,7 +76,7 @@ Postgres's connection also goes through the doors' PostgreSQL gate
 statement: each statement is held to the cap, a statement whose rows the
 gate NULLed is refused as an overflow before a row is read, and the
 operation's reservation in the byte pool goes back when it ends. A cancel
-is the gate's CancelRequest, then the socket shut and the gate closed.
+is the gate's CancelRequest, then the socket shut and the gate severed.
 """
 
 from __future__ import annotations
@@ -137,7 +137,7 @@ from .database import _give_slot, take_transaction_slot
 
 # The server-side byte guard every PostgreSQL read is wrapped in: the graph door's, one implementation;
 # and the graph door's operation clock and cancel (Backend.cancel), one implementation for both doors; and its
-# check of the PostgreSQL gate's flag and its sever, the gate's close with the socket; and when a message
+# check of the PostgreSQL gate's flag and its sever, the gate ended with the socket; and when a message
 # carries the pooled session's clear, one rule for both doors
 from .graph import (
     BOUND_PREFIX,
@@ -2213,7 +2213,7 @@ class _PgStore(_Store):
 
     def _attach(self, conn: Any) -> None:
         """
-        What a cancel reaches (Backend.cancel): the gate's CancelRequest, then the socket shut and the gate closed.
+        What a cancel reaches (Backend.cancel): the gate's CancelRequest, then the socket shut and the gate severed.
 
         A connection with no gate (a test's stand-in) keeps psycopg2's own
         cancel and the socket's shut.
@@ -2312,7 +2312,7 @@ class _PgStore(_Store):
         handed over at what the gate held would leave up to 1.25 times its
         size uncounted). A write's reply (no rows read) under a page is handed
         over at what the gate holds: a few hundred bytes, and never refused
-        after its commit. A read on a gate the cancel closed (``sever``) gets
+        after its commit. A read on a gate the cancel severed (``sever``) gets
         no top-up from its dead holder and is refused, never answered with its
         bytes uncounted.
 

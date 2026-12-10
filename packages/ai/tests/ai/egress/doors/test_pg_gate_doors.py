@@ -65,6 +65,7 @@ class StubGate:
         self.limit: Optional[str] = None
         self.cancels = 0
         self.closed = False
+        self.severed = False
         self.defaults: List[Any] = []
         self.settled: List[int] = []
 
@@ -85,6 +86,9 @@ class StubGate:
 
     def close(self) -> None:
         self.closed = True
+
+    def sever(self) -> None:
+        self.severed = True
 
     def release(self) -> None:
         pass
@@ -228,12 +232,13 @@ def test_the_mutation_pair_a_pool_wait_after_rows_moved_aborts_the_vector_transa
     assert cur.sent == []
 
 
-def test_the_sever_shuts_the_socket_then_closes_the_gate(monkeypatch):
+def test_the_sever_shuts_the_socket_then_severs_the_gate_never_closing_it(monkeypatch):
+    # The gate ends keeping its reservation (Gate.sever); its close, which gives the bytes back, is the worker's own
     shut: List[Any] = []
     monkeypatch.setattr(graph, 'shut_socket', shut.append)
     gate = StubGate()
     sever('conn', gate)
-    assert shut == ['conn'] and gate.closed
+    assert shut == ['conn'] and gate.severed and not gate.closed
     sever('conn', None)
     assert shut == ['conn', 'conn']
 
@@ -251,8 +256,8 @@ def test_a_vector_store_with_a_gate_cancels_through_it_and_severs_both_sides(mon
     monkeypatch.setattr(graph, 'CANCEL_GRACE', 0.1)
     op.cancel()
     op.end()
-    # The gate's CancelRequest first, then (the operation not ending in the grace) the socket and the gate
-    assert gate.cancels == 1 and shut == ['conn'] and gate.closed
+    # The gate's CancelRequest first, then (the operation not ending in the grace) the socket and the gate's sever
+    assert gate.cancels == 1 and shut == ['conn'] and gate.severed and not gate.closed
 
 
 def test_a_vector_store_opens_its_gate_under_the_targets_three_parties(monkeypatch):
