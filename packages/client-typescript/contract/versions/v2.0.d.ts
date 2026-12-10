@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 1e77847424ae8cb54d8188c87e820eabc08a9254
+// Source commit: ffad0a952903cbc6ddd9e1d8593340a5c725f441
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -7658,7 +7658,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.data - The payload (a string is sent as UTF-8)
      * @param options.objinfo - Object metadata for the payload
      * @param options.mimetype - The payload's MIME type. Omitted, a string payload is sent as
-     *                 `text/plain` and binary as `application/octet-stream`
+     *                 `text/plain` and binary as `application/octet-stream`, whether the payload
+     *                 travels inline or through a pipe
      * @param options.onSSE - Callback for the request's SSE events
      * @param options.threads - Engine threads (spec calls only)
      * @param options.args - Engine arguments (spec calls only)
