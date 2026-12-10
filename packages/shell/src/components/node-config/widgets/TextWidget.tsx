@@ -162,6 +162,12 @@ export interface ITextWidgetProps {
 	required?: boolean;
 	/** Accessible name when no visible label targets the control (array items). */
 	label?: string;
+	/**
+	 * Removes a value saved securely (an optional secret a connection holds):
+	 * shown as Remove beside Replace while the value is masked. Absent, there
+	 * is no Remove.
+	 */
+	onRemove?: () => void;
 }
 
 // =============================================================================
@@ -174,7 +180,7 @@ export interface ITextWidgetProps {
  * @param props - {@link ITextWidgetProps}.
  * @returns The control.
  */
-export default function TextWidget({ id, type, stored, defaultValue, onChange, multiline, secret, storedSecurely, placeholder, envKeys = [], minimum, maximum, disabled, invalid, autoFocus, describedBy, required, label }: ITextWidgetProps): ReactElement {
+export default function TextWidget({ id, type, stored, defaultValue, onChange, multiline, secret, storedSecurely, placeholder, envKeys = [], minimum, maximum, disabled, invalid, autoFocus, describedBy, required, label, onRemove }: ITextWidgetProps): ReactElement {
 	// The shell InputField forwards no ref, so the wrapper anchors the
 	// suggestion list and the control is found inside it when needed.
 	const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -220,6 +226,11 @@ export default function TextWidget({ id, type, stored, defaultValue, onChange, m
 				{!disabled && (
 					<Button variant="ghost" small onClick={() => { setEditing(true); onChange(undefined); }} title="Enter a new value">
 						Replace
+					</Button>
+				)}
+				{!disabled && onRemove && storedSecurely && (
+					<Button variant="ghost" small onClick={onRemove} title="Remove the saved value when the form is saved">
+						Remove
 					</Button>
 				)}
 			</div>

@@ -69,7 +69,6 @@ class MaskyClient:
         # Nothing one call is sent reaches the next, the unauthenticated calls included, and
         # nothing a redirect sets reaches the host it redirects to
         self._session = no_cookie_session()
-        self._session.trust_env = False
 
     def close(self) -> None:
         """Drop the API key so it does not outlive the pipeline run, and close the HTTP session."""

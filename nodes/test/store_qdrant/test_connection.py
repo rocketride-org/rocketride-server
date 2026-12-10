@@ -26,7 +26,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from .._operator_ca import certifi_names, common_names, no_operator_ca, operator_ca, private_ca
+from .._operator_ca import certifi_names, client_context, common_names, no_operator_ca, operator_ca, private_ca
 from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_qdrant'
@@ -128,10 +128,9 @@ def test_the_service_declares_a_qdrant_credential_scoped_by_its_collection_per_c
     }
 
 
-def test_the_node_holds_no_address_or_key_of_its_own():
-    """A saved pipeline's host, port and key are dropped: they are the connection's now."""
-    legacy = _service()['legacy']
-    assert set(legacy['dropped']) >= {'host', 'port', 'apikey'}
+def test_the_services_file_has_no_legacy_section():
+    """The old-format section is gone: no pipeline is converted any more."""
+    assert 'legacy' not in _service()
 
 
 # =============================================================================
@@ -272,15 +271,15 @@ def test_the_client_goes_through_the_servers_outbound_proxy_trusting_its_ca():
         assert common_names(kwargs['verify']) == [*certifi_names(), 'Qdrant test operator CA']
 
 
-def test_the_servers_outbound_ca_and_the_connections_own_are_trusted_beside_the_usual_roots():
-    """The server's CA (its outbound setting) and the connection's are added to the usual roots, never in their place."""
+def test_a_connection_naming_its_ca_trusts_it_and_the_servers_outbound_ca_only():
+    """A connection that names its CA is pinned to it: that CA and the server's (its outbound setting), no public root."""
     with pytest.MonkeyPatch.context() as monkeypatch:
         operator_ca(monkeypatch, 'Qdrant test operator CA')
         fields = {**FIELDS, 'caCertificate': private_ca('Qdrant test connection CA')}
         _iglobal, driver, _server = _begun(monkeypatch, fields=fields)
 
-        trusted = common_names(driver.QdrantClient.call_args.kwargs['verify'])
-        assert trusted == [*certifi_names(), 'Qdrant test operator CA', 'Qdrant test connection CA']
+        trusted = common_names(client_context(driver.QdrantClient.call_args.kwargs))
+        assert trusted == ['Qdrant test operator CA', 'Qdrant test connection CA']
 
 
 def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_none():
@@ -341,3 +340,33 @@ def test_end_global_closes_the_callers_client():
 
         assert client.close.called
         assert iglobal.client is None
+
+
+def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(tmp_path):
+    """The client the node builds trusts only the connection's CA (and the operator's): a public one is refused, in words."""
+    import httpx
+
+    from .._operator_ca import public_stand_in_server
+    from .._real_utils import real_utils
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        no_operator_ca(monkeypatch)
+        url, server = public_stand_in_server(monkeypatch, tmp_path)
+        try:
+            for ca, reached in ((private_ca('Qdrant connection CA'), False), ('', True)):
+                fields = {**FIELDS, 'url': url, **({'caCertificate': ca} if ca else {})}
+                _, driver, _ = _begun(monkeypatch, fields=fields)
+                kwargs = driver.QdrantClient.call_args.kwargs
+                # The keywords qdrant_client hands its httpx client, as the node built them
+                sent = {
+                    name: kwargs[name] for name in ('trust_env', 'transport', 'verify', 'cookies') if name in kwargs
+                }
+                with httpx.Client(**sent) as client:
+                    if reached:
+                        assert client.get(url).status_code == 200
+                    else:
+                        with pytest.raises(httpx.ConnectError) as refused:
+                            client.get(url)
+                        assert str(refused.value) == real_utils('outbound').PINNED_REFUSAL
+        finally:
+            server.shutdown()

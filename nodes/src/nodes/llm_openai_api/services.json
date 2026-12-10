@@ -145,7 +145,7 @@
 	//		its fields and secret fields, as rrext_credentials create takes them.
 	//
 	"test": {
-		"profiles": ["custom"],
+		"profiles": ["default"],
 		"config": { "model": "mock-model" },
 		// A dummy server and key: the mocked SDK sends nothing
 		"connection": { "fields": { "url": "https://llm.example.com/v1" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
@@ -157,24 +157,6 @@
 				"expect": {
 					"answers": { "contains": "Mock LLM response" }
 				}
-			}
-		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "custom",
-		"profiles": {
-			"custom": {
-				"model": "",
-				"modelTotalTokens": 32768
-			}
-		},
-		"dropped": ["apikey", "base_url"],
-		// The server a pipe used is the connection's now: it is named, so the connection is made for it
-		"warn": [
-			{
-				"key": "base_url",
-				"message": "this pipe used the server {value}: choose an OpenAI-compatible connection to that server in Settings > Agent Connections"
 			}
 		]
 	}

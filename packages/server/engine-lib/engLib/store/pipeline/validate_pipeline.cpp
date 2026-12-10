@@ -224,8 +224,7 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
  *
  * @details This function can validate either an entire pipeline
  * or a single component configuration. Validation includes the following steps:
- * 1. Validation of the pipeline or component configuration structure, which
- *    includes refusing a setting that exists only as a sealed value.
+ * 1. Validation of the pipeline or component configuration structure.
  * 2. If the configuration structure is valid, the source endpoint and
  *    the global filters are created and validated using self-implemented
  *    validateConfig methods.
@@ -327,9 +326,9 @@ ErrorOr<json::Value> validatePipeline(json::Value root) noexcept {
     // stored block and encrypted it again on the way out. No host ever stored
     // that reply, so the sealing protected nothing it was meant to - and a
     // secret that should not sit in a pipeline belongs in a connection.
-    // validate() already refuses a config whose setting exists ONLY as a
-    // sealed value, naming the node and the setting, so a person is told at
-    // validate and not first at a run
+    // The engine neither seals a value nor opens one anywhere now, so there
+    // is nothing here to refuse about one either: a block a stored pipeline
+    // still carries is left where it sits and ignored
     //
     // Return the root JSON of the pipeline configuration, as it stands
     return pipeline.root();
@@ -362,13 +361,11 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
     // follow read a component's fields as though their shapes had been
     // checked, which is true only because a failed check stops here.
     //
-    // The gate also carries the refusal of a setting that exists ONLY as a
-    // sealed value (its rule 7), which reaches the whole-pipeline validate
-    // as well as a standalone component because both come through this one
-    // function. Nothing is opened or sealed here any more, and there is
-    // deliberately no second call of that refusal below: the gate has
-    // already made it on the same data and returned, so a second one could
-    // never fire
+    // The gate carried one more refusal until the sealed block stopped
+    // being read at all: a setting that existed ONLY as a sealed value. It
+    // is gone with the rest of that reading, and no refusal replaces it
+    // here - a stored block is ignored, and a setting with no value
+    // anywhere is refused where every required setting is
     if (auto ccode = PipelineConfig::validateComponent(component)) {
         PipelineConfig::addError(root, ccode);
         return root;

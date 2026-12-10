@@ -266,6 +266,30 @@ async def test_engine_level_work_on_a_private_engine_gets_its_one_controls_row(k
 
 
 @pytest.mark.asyncio
+async def test_an_engine_level_fetch_registers_its_values_for_masking(keyring):
+    """A C++ node's endpoint asks with no binding: what it is handed is masked in that control's output too.
+
+    The masking is the HANDLER's, registered before it replies, so it cannot depend on who asked - and this is
+    what lets a C++ node's fetch (engine-level, no correlationId) need no masking code of its own.
+    """
+    from ai.modules.task import credential_scrub
+
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    control = _control('row-a')
+    try:
+        body = await _fetch(_engine(control))
+
+        # Served in the clear to the asker, which is the point of the call
+        assert body['fields']['apikey'] == 'placeholder-a-key'
+
+        # And held against that control's output from now on
+        line = 'request failed: placeholder-a-key was refused'
+        assert credential_scrub.mask(line, [control.key]) == 'request failed: *** was refused'
+    finally:
+        credential_scrub.release_control(control.key)
+
+
+@pytest.mark.asyncio
 async def test_a_fetch_writes_nothing_to_disk(keyring, monkeypatch):
     import builtins
 
