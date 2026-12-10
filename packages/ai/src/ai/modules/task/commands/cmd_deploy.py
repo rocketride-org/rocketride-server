@@ -57,7 +57,8 @@
 # =============================================================================
 
 import json
-from typing import TYPE_CHECKING, Any, Dict, List, Tuple
+import os
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
 
 from rocketlib import debug
 
@@ -487,8 +488,8 @@ class _DeployBase(DAPConn):
         (``pipe_serving_block_of``). With a review ladder that is the approved
         version; without one the pipe door promotes each version to 'ready' as
         it is stored, so a version in any other state never finished its
-        deploy. Only a pipe version takes this door: an app reaches the store
-        through the app door, which keeps its manifest. Every door that can
+        deploy. Only a pipe or node version takes this door: an app reaches the
+        store through the app door, which keeps its manifest. Every door that can
         point ``@public`` calls this first (``rrext_deploy_pipe deploy`` and
         ``add``'s ``deployTo``).
 
@@ -500,7 +501,7 @@ class _DeployBase(DAPConn):
         entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
         if entry is None:
             raise ValueError(f'version {version} is not published for {project_id}')
-        if str(entry.get('kind') or 'pipe') != 'pipe':
+        if str(entry.get('kind') or 'pipe') not in ('pipe', 'node'):
             raise ValueError(
                 f'Version {version} of {project_id} is an app: point the store at an app with the app door '
                 '(rrext_deploy_app publish), which keeps its manifest'
@@ -717,8 +718,10 @@ class DeployCommands(_DeployBase):
             from ai.account.app_deploy import handle_app_add
 
             return await handle_app_add(self, request)
+        if kind == 'node':
+            return await self._deploy_add_node(request, args)
         if kind != 'pipe':
-            raise ValueError(f"Unknown deploy kind: {kind!r} (use 'pipe' or 'app')")
+            raise ValueError(f"Unknown deploy kind: {kind!r} (use 'pipe', 'app' or 'node')")
         return await self._deploy_add_pipe(request, args)
 
     async def _deploy_add_pipe(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -745,15 +748,6 @@ class DeployCommands(_DeployBase):
         # holding task.control SOMEWHERE (anyone who could deploy it anyway).
         if not self._teams_with('task.control'):
             raise PermissionError("Permission 'task.control' denied")
-
-        # ONE snapshot of the session, with no await before it or before the
-        # registry write (R314): every write below (the registry row, its
-        # content, its state, the audit row, the one-step deploy) names this
-        # session's org and actor, never the next one's, and once a second
-        # `auth` replaced the session the one-step deploy and the reply are
-        # refused (the check after the audit row)
-        standing, actor = self._session_snapshot()
-        user_id = actor['userId']
 
         # The BUNDLE (plan 9, C.17b): the binary ``data`` frame is the zip of
         # the pipeline folder — the pipe at its root plus the files its store
@@ -815,8 +809,71 @@ class DeployCommands(_DeployBase):
         if 'store' not in pipeline:
             pipeline = {**pipeline, 'store': default_store_block()}
         store_block = validate_store_block(pipeline)
-        full_name = self._registry_id(project_id)
-        project_id = full_name
+        project_id = self._registry_id(project_id)
+
+        caller_meta = args.get('metadata') if isinstance(args.get('metadata'), dict) else {}
+        # metadata.build is the SERVER's build lifecycle (stamped by the build
+        # worker / seeder; it gates serving). The app door overwrites it; a
+        # pipe has no build, so a caller-supplied one is dropped, never stored.
+        caller_meta = {k: v for k, v in caller_meta.items() if k != 'build'}
+        # The listing manifest the publish row snapshots (plan 9): the store
+        # block plus the pipe's own root keys; never a publisher or author
+        # (derived, plan S7). It replaces a caller-supplied one: the block is
+        # the ONE source of a listing, and `is_listed` reads the manifest's
+        # `mode`.
+        metadata = {**caller_meta, 'manifest': pipe_manifest(pipeline, store_block)}
+
+        async def write_content(org_id: str, user_id: str, entry: Dict[str, Any]) -> None:
+            await write_pipe_content(org_id, user_id, entry, bundle, store_block)
+
+        return await self._add_version(request, args, project_id, pipeline, metadata, write_content)
+
+    async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``."""
+        from ai.account.node_deploy import RAIL_ENV, inspect_package, write_package
+
+        if os.environ.get(RAIL_ENV) != '1':
+            raise ValueError(f'Uploading nodes is off on this server (it runs without {RAIL_ENV}=1)')
+        if not self._teams_with('task.control'):
+            raise PermissionError("Permission 'task.control' denied")
+        data = args.get('data')
+        if not isinstance(data, (bytes, bytearray)) or not data:
+            raise ValueError('data (the .rrnode) is required as a binary frame')
+        data = bytes(data)
+        node = inspect_package(data, _developer_id_of(self))
+        artifact = {'kind': 'node', 'nodeId': node['nodeId'], 'module': node['module'], 'sha256': node['sha256']}
+
+        async def write_content(org_id: str, user_id: str, entry: Dict[str, Any]) -> None:
+            await write_package(org_id, user_id, entry, data)
+
+        return await self._add_version(
+            request, args, self._registry_id(node['nodeId']), artifact, {'node': node}, write_content
+        )
+
+    async def _add_version(
+        self,
+        request: Dict[str, Any],
+        args: Dict[str, Any],
+        project_id: str,
+        artifact: Dict[str, Any],
+        metadata: Dict[str, Any],
+        write_content: Callable[[str, str, Dict[str, Any]], Awaitable[None]],
+    ) -> Dict[str, Any]:
+        """Store ``artifact`` as the next version of ``project_id``, then point ``deployTo`` at it when asked.
+
+        Shared by the pipe and node doors; each passes the content writer for
+        its kind, called with the snapshot's org and user id and the new entry.
+        """
+        full_name = project_id
+
+        # ONE snapshot of the session, with no await before it or before the
+        # registry write (R314): every write below (the registry row, its
+        # content, its state, the audit row, the one-step deploy) names this
+        # session's org and actor, never the next one's, and once a second
+        # `auth` replaced the session the one-step deploy and the reply are
+        # refused (the check after the audit row)
+        standing, actor = self._session_snapshot()
+        user_id = actor['userId']
 
         # The one-step deploy's target, read and authorized BEFORE the
         # registry write (the same checks as rrext_deploy_pipe deploy, the
@@ -830,17 +887,6 @@ class DeployCommands(_DeployBase):
             billing_team = self._billing_team_of(deploy_team)
 
         org_id = self._org_id()
-        caller_meta = args.get('metadata') if isinstance(args.get('metadata'), dict) else {}
-        # metadata.build is the SERVER's build lifecycle (stamped by the build
-        # worker / seeder; it gates serving). The app door overwrites it; a
-        # pipe has no build, so a caller-supplied one is dropped, never stored.
-        caller_meta = {k: v for k, v in caller_meta.items() if k != 'build'}
-        # The listing manifest the publish row snapshots (plan 9): the store
-        # block plus the pipe's own root keys; never a publisher or author
-        # (derived, plan S7). It replaces a caller-supplied one: the block is
-        # the ONE source of a listing, and `is_listed` reads the manifest's
-        # `mode`.
-        metadata = {**caller_meta, 'manifest': pipe_manifest(pipeline, store_block)}
         # Born state (plan S8): every version is born 'private' (team and
         # personal rungs serve it; @public needs 'ready' after review). On a
         # server WITHOUT a review ladder the developer IS the admin, so the
@@ -850,7 +896,7 @@ class DeployCommands(_DeployBase):
         entry = await account.deployments_publish(
             org_id,
             project_id,
-            pipeline,
+            artifact,
             actor,
             comment=str(args.get('comment') or ''),
             metadata=metadata,
@@ -862,7 +908,7 @@ class DeployCommands(_DeployBase):
         # 'failed' (the rail refuses to serve that state) and surfaces the
         # cause by name, as the app door does.
         try:
-            await write_pipe_content(org_id, user_id, entry, bundle, store_block)
+            await write_content(org_id, user_id, entry)
         except Exception as exc:
             try:
                 await account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)

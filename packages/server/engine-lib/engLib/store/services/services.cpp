@@ -908,10 +908,20 @@ static constexpr const char *NodeIndexFile = "index.json";
 
 //-------------------------------------------------------------------------
 /// @details
+///		The published nodes the run resolved, set by the server that starts
+///		it ({<folder>: <sha256>}): a folder it names is loaded when its
+///		ServedMarker holds that digest. It never overrides a release node
+//-------------------------------------------------------------------------
+static constexpr const char *PublishedNodesEnv = "RR_PUBLISHED_NODES";
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Whether a node folder the node store unpacked is this build's
-///		release of it: its ServedMarker holds the digest the build's
-///		index under the walk's root names for it. The index is read once
-///		per walk; one that is missing or unreadable names nothing
+///		release of it, or the version of a published node the run
+///		resolved: its ServedMarker holds the digest the build's index
+///		under the walk's root, or PublishedNodesEnv, names for it. Both
+///		are read once per walk; one that is missing or unreadable names
+///		nothing
 ///	@param[in,out] scan
 ///		The walk
 ///	@param[in] folder
@@ -947,6 +957,20 @@ bool IServices::isThisRelease(Scan &scan, const Text &folder) {
                     (*scan.digests)[Text{name}] =
                         Text{entry["sha256"].asString()};
             }
+        }
+        // The run's published nodes, by the version the server resolved
+        // for its caller; a release node's name keeps the index's digest
+        if (auto published = ap::plat::env(PublishedNodesEnv)) {
+            auto list = json::parse(published);
+            if (!list || !list->isObject())
+                LOG(Always, PublishedNodesEnv,
+                    "is not a JSON object - no published node is loaded");
+            else
+                for (const auto &name : list->getMemberNames()) {
+                    const json::Value &digest = (*list)[name];
+                    if (digest.isString() && !scan.digests->count(Text{name}))
+                        (*scan.digests)[Text{name}] = Text{digest.asString()};
+                }
         }
     }
     const auto named = scan.digests->find(folder);
@@ -2804,8 +2828,8 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
             if (path == scan.root && file::exists(newPath / ServedMarker) &&
                 !isThisRelease(scan, Text{entry->first})) {
                 LOG(Always, "NODE_REFUSED:", entry->first,
-                    "is not loaded: it was unpacked from another release (its "
-                    "digest is not the one this build's index.json names)");
+                    "is not loaded: its digest is not the one this build's "
+                    "index.json or the run's published nodes name");
                 continue;
             }
             if (auto ccode =

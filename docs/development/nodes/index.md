@@ -908,6 +908,40 @@ standalone catalog nodes.
 
 ---
 
+## Publishing a node
+
+A server started with `RR_NODE_RAIL_ENABLED=1` takes nodes from developers. It
+is off by default. A published node runs only in the run's own container, so
+the server needs `--runtime=docker` or `--runtime=k8s`: on the default
+subprocess runtime a run that names one is refused. A run unpacks the version it resolved into the server's
+`nodes/` folder, and its engine loads that version only: the server names it to
+the engine with its digest. With the rail off, a pipeline that names a published
+node is refused.
+
+- **Upload.** `rocketride deploy add <node>.rrnode --kind node` stores the
+  package as the next version of `<developerId>.<name>`, the folder inside it
+  named `<developerId>__<name>`. The upload is refused if the package holds a
+  symlink, a C++ node, a `_depends_hooks.py`, a folder named `services.*`, a
+  name Windows rewrites on extraction (`\ : < > " | ? *`, a trailing dot or
+  space), two paths that differ only in case, a requirements or `overrides.txt`
+  file below the node's top folder, a requirement line that names an index, a
+  URL, a direct reference (`name @ ...`) or a local path, or an icon that is
+  not a plain SVG drawing.
+- **Publish.** `--deploy-to @me` or a team on the upload, or
+  `rocketride deploy` later, points a rung at a version, as for a pipe.
+  `@public` takes a version only once its review is approved (on a server
+  without reviewers, any version that did not fail).
+- **Catalogue.** The node catalogue and pipeline validation list a published
+  node, at the version its rungs serve, only to the people it is published to;
+  a node on `@public`, to everyone.
+- **Run.** A pipeline names the node by its id (`acme.echo`). Each run
+  resolves the version its caller's rungs serve, and refuses a node no rung
+  serves them. Two versions of one node never share an engine, and while one
+  runs, a run that needs another version of that node is refused. Before the
+  node loads, the run solves its requirements against the server's pins
+  (`uv pip compile -c`) and refuses, naming them, nodes that cannot be
+  installed together. The run's environment holds exact names only.
+
 ## Converting a Custom Node from 1.x
 
 A node written for a 1.x server does not load on 4.0 until it follows the

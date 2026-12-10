@@ -389,18 +389,19 @@ class MiscCommands(DAPConn):
             service = args.get('service', None)
 
             if service:
-                # Retrieve the full cached entry (config schema included)
-                schema = await services_catalog.get_service(service)
+                # Retrieve the full cached entry (config schema included), a node published to the caller included
+                nodes = await node_store.resolve(self._account_info, {'components': [{'provider': service}]})
+                schema = await services_catalog.get_service(service, nodes)
 
                 # Validate the service exists
                 if not schema:
                     raise ValueError(f"Service '{service}' not found. Please check the service name and try again.")
             elif args.get('definitions'):
                 # Every full entry at once (credential discovery)
-                schema = await services_catalog.get_definitions()
+                schema = await services_catalog.get_definitions(await node_store.resolve(self._account_info))
             else:
                 # The cached summary view: display fields + inline icons
-                schema = await services_catalog.get_summary()
+                schema = await services_catalog.get_summary(await node_store.resolve(self._account_info))
 
             # Return successful response with service definition(s)
             return self.build_response(request, body=schema)
@@ -512,6 +513,9 @@ class MiscCommands(DAPConn):
             # the very bug this handler now fixes. Unwrap first, wrap once below.
             if isinstance(pipeline.get('pipeline'), dict):
                 pipeline = pipeline['pipeline']
+
+            # The nodes published to the caller that it names: every lookup below sees their definitions
+            node_store.use(await node_store.resolve(self._account_info, pipeline))
 
             # A whole pipeline carries its format marker, or nothing reads it; an app's
             # pipe is a registry version, whose refusal says to publish again. The
@@ -969,6 +973,8 @@ class MiscCommands(DAPConn):
             if not isinstance(config, dict):
                 raise ValueError('config must be an object')
 
+            # A node published to the caller resolves too
+            node_store.use(await node_store.resolve(self._account_info, {'components': [{'provider': provider}]}))
             view = resolve_node_config(provider, config)
 
             # The view plus the schema facts an author cannot read off the values:

@@ -6,6 +6,7 @@ without uv, pip, or a network. Every test redirects the "engine executable
 directory" into ``tmp_path`` so nothing touches a real engine cache.
 """
 
+import glob
 import os
 import sys
 from types import SimpleNamespace
@@ -1741,3 +1742,165 @@ class TestLinkMode:
 
         assert copied and all(count == 1 for count in copied.values()), copied
         assert any(count > 1 for count in linked.values()), linked
+
+
+class TestRunConstraints:
+    """A run solves the requirements of its published nodes around the server's pins."""
+
+    @pytest.fixture
+    def solver(self, exe_dir, monkeypatch):
+        """A uv compile that refuses two pins of one package, held ones included, and emits its index like uv."""
+        seen = []
+
+        def pins(path):
+            return [
+                line
+                for line in open(path, encoding='utf-8').read().splitlines()
+                if '==' in line and not line.startswith('#')
+            ]
+
+        def fake_compile(constraints_path, combined_path, overrides_path=None, pinned=None):
+            combined = combined_path
+            seen.append(open(combined, encoding='utf-8').read())
+            solved, held = pins(combined), pins(pinned) if pinned else []
+            if len({pin.split('==')[0] for pin in solved + held}) != len(set(solved + held)):
+                raise RuntimeError('Failed to compile constraints: Because shared==1 and shared==2 conflict')
+            with open(constraints_path, 'w', encoding='utf-8') as f:
+                f.write('--index-url https://pypi.org/simple\n' + '\n'.join(solved) + '\n')
+
+        monkeypatch.setattr(depends, '_compile_constraints', fake_compile)
+        monkeypatch.setattr(depends, 'bootstrap', lambda: None)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends, '_run_state', None)
+        # The server's solve is refused without ai's requirements among its files
+        _write(exe_dir / 'ai' / 'requirements.txt', 'base==1\n')
+        return seen
+
+    def _node(self, exe_dir, name, text):
+        # Where place() unpacks a published node; its digest marker keeps it out of the server's own solve
+        _write(exe_dir / 'nodes' / name / '.rrnode.sha256', 'digest\n')
+        _write(exe_dir / 'nodes' / name / 'requirements.txt', text)
+        return str(exe_dir / 'nodes' / name)
+
+    def test_a_run_solves_only_its_nodes_and_keeps_the_servers_pins(self, exe_dir, solver):
+        a = self._node(exe_dir, 'llm_a', 'alpha==1\n')
+
+        constraints = depends.ensure_run_constraints([a])
+
+        assert 'base==1' not in solver[-1]  # the server's files are not solved again
+        assert open(constraints).read() == '--index-url https://pypi.org/simple\nalpha==1\n\nbase==1\n'
+        assert depends._run_state[0] == constraints
+
+    def test_the_same_nodes_are_solved_once(self, exe_dir, solver):
+        a = self._node(exe_dir, 'llm_a', 'alpha==1\n')
+        depends.ensure_run_constraints([a])
+        depends._run_state = None
+
+        depends.ensure_run_constraints([a])
+
+        assert len(solver) == 2  # the server's own, then this run's
+
+    def test_two_nodes_that_pin_one_package_differently_fail_only_together(self, exe_dir, solver):
+        a = self._node(exe_dir, 'store_a', 'shared==1\n')
+        b = self._node(exe_dir, 'store_b', 'shared==2\n')
+
+        depends.ensure_run_constraints([a])
+        depends.ensure_run_constraints([b])
+        with pytest.raises(
+            depends.RequirementsConflict, match='store_a and store_b cannot be installed together: Because'
+        ):
+            depends.ensure_run_constraints([a, b])
+        assert depends._run_state is None
+
+    def test_a_node_that_cannot_be_installed_with_the_server_is_named(self, exe_dir, solver):
+        bad = self._node(exe_dir, 'llm_bad', 'base==2\n')
+
+        with pytest.raises(depends.RequirementsConflict, match='llm_bad cannot be installed with the server'):
+            depends.ensure_run_constraints([bad])
+
+    def test_the_probes_that_name_a_conflict_solve_with_the_runs_overrides(self, exe_dir, solver, monkeypatch):
+        a = self._node(exe_dir, 'store_a', 'shared==1\n')
+        b = self._node(exe_dir, 'store_b', 'shared==2\n')
+        _write(exe_dir / 'nodes' / 'store_a' / 'overrides.txt', 'beta==3\n')
+        depends.ensure_constraints()
+        compile_, applied = depends._compile_constraints, []
+
+        def compile_with(*args, **kwargs):
+            applied.append(depends._active_overrides_path())
+            return compile_(*args, **kwargs)
+
+        monkeypatch.setattr(depends, '_compile_constraints', compile_with)
+        with pytest.raises(depends.RequirementsConflict, match='store_a and store_b'):
+            depends.ensure_run_constraints([a, b])
+
+        # The failed solve and every probe after it apply the run's overrides, which the end clears
+        assert len(applied) > 1 and set(applied) == {applied[0]} != {depends._get_overrides_path()}
+        assert depends._run_state is None
+
+    def test_installs_after_the_solve_use_the_runs_constraints_and_overrides(self, exe_dir, solver, monkeypatch):
+        a = self._node(exe_dir, 'llm_a', 'alpha==1\n')
+        _write(exe_dir / 'nodes' / 'llm_a' / 'overrides.txt', 'beta==3\n')
+        installs = []
+        monkeypatch.setattr(depends, '_install_requirements', lambda path, constraints: installs.append(constraints))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+        constraints = depends.ensure_run_constraints([a])
+
+        depends.depends(str(exe_dir / 'nodes' / 'llm_a' / 'requirements.txt'))
+
+        assert installs == [constraints]
+        assert open(depends._active_overrides_path()).read().endswith('beta==3\n\n')
+
+    def test_a_run_with_no_python_node_files_keeps_the_servers_constraints(self, exe_dir, solver):
+        assert depends.ensure_run_constraints([]) == depends._get_constraints_path()
+        assert depends._run_state is None
+
+    def test_a_run_with_no_node_files_after_one_with_them_installs_with_the_servers_again(self, exe_dir, solver):
+        depends.ensure_run_constraints([self._node(exe_dir, 'llm_a', 'alpha==1\n')])
+
+        assert depends.ensure_run_constraints([]) == depends._get_constraints_path()
+        assert depends._run_state is None
+
+    def test_the_heartbeat_keeps_the_run_starting_while_it_solves(self, exe_dir, solver, monkeypatch):
+        order = []
+        compile_ = depends._compile_constraints
+        monkeypatch.setattr(depends, '_start_heartbeat', lambda: order.append('start'))
+        monkeypatch.setattr(depends, '_stop_heartbeat', lambda: order.append('stop'))
+        monkeypatch.setattr(depends, '_compile_constraints', lambda *a, **k: order.append('solve') or compile_(*a, **k))
+
+        depends.ensure_run_constraints([self._node(exe_dir, 'llm_a', 'alpha==1\n')])
+
+        # The server's own solve is cached already; only the run's runs under the heartbeat
+        assert order[-3:] == ['start', 'solve', 'stop']
+
+    def test_a_solve_cut_short_leaves_no_constraints_a_later_run_would_reuse(self, exe_dir, solver, monkeypatch):
+        a = self._node(exe_dir, 'llm_a', 'alpha==1\n')
+        depends.ensure_constraints()
+
+        def killed(src, dst):
+            raise KeyboardInterrupt  # the process stops between the solve and the move
+
+        monkeypatch.setattr(depends.os, 'replace', killed)
+        with pytest.raises(KeyboardInterrupt):
+            depends.ensure_run_constraints([a])
+
+        assert not glob.glob(str(exe_dir / 'cache' / '**' / 'runs' / '*' / 'constraints.txt'), recursive=True)
+
+
+def test_a_run_solve_holds_the_servers_pins_on_the_uv_command_line(exe_dir, monkeypatch):
+    """The run's compile passes the server's constraints to uv with -c, so no server pin can move."""
+    calls = []
+    monkeypatch.setattr(depends, '_uv_available', lambda: True)
+    monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+    monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+    monkeypatch.setattr(
+        depends.subprocess, 'run', lambda args, **kwargs: calls.append(args) or SimpleNamespace(returncode=0)
+    )
+    baseline = _write(exe_dir / 'cache' / 'constraints.txt', 'base==1\n')
+
+    depends._compile_constraints(
+        str(exe_dir / 'run.txt'), str(exe_dir / 'combined.txt'), str(exe_dir / 'overrides.txt'), pinned=str(baseline)
+    )
+
+    (args,) = calls
+    assert args[args.index('-c') + 1] == os.path.join('cache', 'constraints.txt')
+    assert args[args.index('--output-file') + 1] == str(exe_dir / 'run.txt')
