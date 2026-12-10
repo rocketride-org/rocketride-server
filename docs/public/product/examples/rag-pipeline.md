@@ -125,7 +125,7 @@ vectors:
   "id": "llm_1",
   "provider": "llm_anthropic",
   "config": {
-    "profile": "claude-sonnet-4-6"
+    "model": "claude-sonnet-4-6"
   },
   "input": [
     { "lane": "questions", "from": "store_1" }
