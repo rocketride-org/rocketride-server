@@ -48,12 +48,17 @@ history row with the action `engine_failed` and its record in `data`: `kind`,
 `sentence`, and when known `text`, `startedBy`, `audience`, `source` and
 `repeated` (how many more of the same kind were held back since the last row).
 
-`text` is the real text of the failure. It is present only when the run that
-failed was the publishing side's own; when a caller outside the publishing team
-started the engine, the row carries `startedBy` instead. A version's rows are
-readable by an org admin, the version's publisher, or a member with
-`task.monitor` on a team the deployment is published to. `deploy.history` shows
-the same rows without their `data`.
+`text` and `startedBy` belong to a failed start only: `text` is the engine's
+own text when the publishing side started the engine, and `startedBy` stands in
+its place when a caller outside the publishing team did. Rows of the other kinds
+carry neither.
+
+A version's rows are readable by an org admin. Any other caller needs
+`task.monitor` on at least one team, and then reads a version it published
+itself, or every version of a deployment that someone else pointed (a deploy or
+a rollback) at a team the caller monitors; a pointer the caller set does not
+count. A version the caller may not read is answered as one that does not
+exist. `deploy.history` shows the same rows without their `data`.
 
 ```python
 failures = await client.deploy.failures('proj-1', 3)

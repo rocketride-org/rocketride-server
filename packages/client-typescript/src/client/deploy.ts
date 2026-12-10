@@ -493,15 +493,17 @@ export class DeployApi {
 	 * or exited with an error, or why its schedule was refused.
 	 *
 	 * Each row is a history row (action `engine_failed`) with its record in
-	 * `data`: `kind`, `sentence`, and when known `text` (the real text, only
-	 * when the run that failed was the publishing side's own), `startedBy`
-	 * (in place of `text` when a caller outside the publishing team started
-	 * the engine), `audience`, `source` and `repeated`. `history` shows the
-	 * same rows without `data`.
+	 * `data`: `kind`, `sentence`, and on a failed start only `text` (the
+	 * engine's own text, when the publishing side started the engine) or
+	 * `startedBy` (in its place, when a caller outside the publishing team
+	 * did), `audience`, `source` and `repeated`. `history` shows the same
+	 * rows without `data`.
 	 *
-	 * A version's rows are readable by an org admin, the version's
-	 * publisher, or a member with `task.monitor` on a team the deployment is
-	 * published to. With `version`, a caller who may not read it is answered
+	 * A version's rows are readable by an org admin. Any other caller needs
+	 * `task.monitor` on at least one team, and then reads a version it
+	 * published itself, or every version of a deployment that someone else
+	 * pointed (a deploy or a rollback) at a team it monitors; a pointer the
+	 * caller set does not count. With `version`, a caller who may not read it is answered
 	 * as for a version that does not exist; without it, the rows are those
 	 * of every version the caller may read.
 	 *
