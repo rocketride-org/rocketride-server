@@ -186,3 +186,35 @@ async def test_a_disabled_connection_releases_the_old_iglobals_of_a_live_control
     assert body['status'] == 'disabled'
     assert released == [(engine, control.key)] and released.keys == [old_key]
     assert control.global_key != old_key
+
+
+@pytest.mark.asyncio
+async def test_a_disabled_connection_stops_a_live_control_whose_work_holds_the_old_key(
+    catalog, engines, file_keyring, released, monkeypatch
+):
+    """Disabling the row ends a control whose request under way still runs on the IGlobal holding the old key.
+
+    The release retires the slot only when its last binding lets go: work under way keeps it, and with it the key a
+    disable must stop. The server stops that control instead of letting the work finish on the revoked key.
+    """
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    control = await _live_control_on(ts, file_keyring, created['id'])
+    # A request is running through the control: its IGlobal is held until that request ends
+    control.inflight = 1
+
+    stopped: List[Tuple[str, str]] = []
+
+    async def stop_task(key, reason='user'):
+        stopped.append((key, reason))
+        return True
+
+    monkeypatch.setattr(ts, 'stop_task', stop_task)
+
+    body = await _call(conn, 'update', credentialId=created['id'], status='disabled')
+    await _drain(ts)
+
+    assert body['status'] == 'disabled'
+    assert stopped == [(control.key, 'connection revoked')]
