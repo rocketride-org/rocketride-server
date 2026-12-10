@@ -255,7 +255,7 @@ test('default: raw HTML, images, and chartjs blocks still render', () => {
 });
 
 // =============================================================================
-// README MODE (R259): a third party's published document
+// README MODE: a third party's published document
 // =============================================================================
 
 test('readmeImageAllowed: our artifact store or an inline data:image, nothing else', () => {

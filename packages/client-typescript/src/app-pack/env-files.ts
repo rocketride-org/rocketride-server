@@ -22,7 +22,7 @@
 // =============================================================================
 
 /**
- * ENV FILES — which packed paths are `.env` files (R456).
+ * ENV FILES — which packed paths are `.env` files.
  *
  * The one client-side test the deploy pack applies before it zips anything:
  * an app upload never carries a developer env file, because every file of a
@@ -45,13 +45,13 @@ const LEADING = new RegExp(`^[${SPACE}]+`);
 /** Trailing dots and whitespace, which a Windows store drops when it opens a name (`.env ` and `.env.` open `.env`). */
 const TRAILING = new RegExp(`[.${SPACE}]+$`);
 
-/** An NTFS stream suffix, from the first colon on, line breaks included: `.env::$DATA` and `.env:x` open (a stream of) `.env` (R464). */
+/** An NTFS stream suffix, from the first colon on, line breaks included: `.env::$DATA` and `.env:x` open (a stream of) `.env`. */
 const NTFS_STREAM = /:[\s\S]*$/;
 
 /**
  * An 8.3 short name, by which a Windows store also opens a long name: a stem (which may hold a `~`), `~` and
  * a number, and an extension of at most three characters (`ENV~1` for `.env`, `ENV~1.LOC` for `.env.local`,
- * `ENV~~1` for `.env~`) (R464).
+ * `ENV~~1` for `.env~`).
  */
 const SHORT_NAME = /^([^.]{1,7})~\d+(?:\.([^.]{1,3}))?$/;
 
@@ -84,7 +84,7 @@ const BARE_ENV_NAME = /^env(?:\.(?:local|dev|development|prod|production|stage|s
 /** The name suffix of a JSON env file (`x.env.json`, `prod.env.json`). */
 const ENV_JSON_SUFFIX = '.env.json';
 
-/** Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469). */
+/** Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins. */
 const CREDENTIALS_FILE_NAMES = new Set(['.dev.vars', '.netrc']);
 
 /**
@@ -191,7 +191,7 @@ function isEnvName(name: string): boolean {
 
 /**
  * Whether a path's file name is `.dev.vars` or `.netrc`, a credentials file no
- * upload carries (R469).
+ * upload carries.
  *
  * Exact names or their 8.3 short names, read as `isEnvFile` reads them (any
  * case, either reading of the name, without leading whitespace or trailing dots and whitespace). `isEnvFile`
