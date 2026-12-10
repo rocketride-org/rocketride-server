@@ -61,4 +61,10 @@ test('an arrow onto a tab that only shows after the render gets focus then', () 
 	focus.focusTab(['a', 'b'], [a, null], 1);
 	focus.afterRender(['a', 'b'], [a, b], doc);
 	assert.equal(doc.activeElement, b);
+
+	// The re-render hid the tab that had focus, so focus fell to the body.
+	focus.focusTab(['a', 'b'], [a, null], 1);
+	doc.activeElement = doc.body;
+	focus.afterRender(['a', 'b'], [a, b], doc);
+	assert.equal(doc.activeElement, b);
 });
