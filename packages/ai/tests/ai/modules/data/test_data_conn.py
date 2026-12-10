@@ -14,12 +14,14 @@ this test file focuses on the pure-logic and small-state methods:
 
 from __future__ import annotations
 
+import json
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from ai.common.sandbox import execute_sandboxed
 from ai.common.tool_result import reports_failure
 from ai.modules.data import data_conn
 from ai.modules.data.data_conn import DataConn, DataConnPipe
@@ -56,6 +58,16 @@ def _make_pipe_with_listeners(listeners):
     return pipe
 
 
+def _make_tool_conn(invoke):
+    conn = _make_conn()
+    pipe = MagicMock()
+    pipe.pipeType.id = 'test-node'
+    pipe.pyInstance.invoke.side_effect = invoke
+    conn._pipe_map = {1: SimpleNamespace(pipe=pipe, pipe_id=1, is_open=True, has_failed=False)}
+    conn.build_response = lambda request, body: body
+    return conn
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ('output', 'expected'),
@@ -69,23 +81,40 @@ def _make_pipe_with_listeners(listeners):
     ],
 )
 async def test_tool_trace_records_the_returned_outcome(output, expected):
-    conn = _make_conn()
-    pipe = MagicMock()
-    pipe.pipeType.id = 'test-node'
-    conn._pipe_map = {1: SimpleNamespace(pipe=pipe, pipe_id=1, is_open=True, has_failed=False)}
-    conn._emit_tool_trace = MagicMock()
-    conn.build_response = lambda request, body: body
-
     def invoke(param):
         param.output = output
 
-    pipe.pyInstance.invoke.side_effect = invoke
+    conn = _make_tool_conn(invoke)
+    conn._emit_tool_trace = MagicMock()
     result = await conn._tool({}, {'tool': 'test', 'nodeId': 'test-node', 'pipe_id': 1})
 
     assert result['result'] == output
     begin, enter, leave, end = conn._emit_tool_trace.call_args_list
     assert [item.args[0] for item in (begin, enter, leave, end)] == ['BEGIN', 'ENTER', 'LEAVE', 'END']
     assert leave.args[3]['result'] == expected
+
+
+@pytest.mark.asyncio
+async def test_raising_python_script_emits_failed_tool_leave(monkeypatch):
+    def invoke(param):
+        param.output = execute_sandboxed(param.input['code'])
+
+    conn = _make_tool_conn(invoke)
+    monitor = MagicMock()
+    monkeypatch.setattr(data_conn, 'monitorOther', monitor)
+    response = await conn._tool(
+        {},
+        {'tool': 'execute', 'nodeId': 'test-node', 'pipe_id': 1, 'input': {'code': "raise ValueError('tool failed')"}},
+    )
+
+    output = response['result']
+    assert output['exit_code'] == 1
+    assert 'ValueError: tool failed' in output['stderr']
+    messages = [call.args[1].split('*', 4) for call in monitor.call_args_list]
+    assert [op for op, *_ in messages] == ['BEGIN', 'ENTER', 'LEAVE', 'END']
+    leave = json.loads(messages[2][4])
+    assert leave['data']['output'] == output
+    assert leave['result'] == 'error'
 
 
 def test_deep_runner_output_reports_the_innermost_failure():

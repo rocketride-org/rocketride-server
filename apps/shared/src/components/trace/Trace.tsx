@@ -10,7 +10,7 @@
  * inspection always gets the panel's full real estate.
  */
 import React, { CSSProperties, useMemo, useState } from 'react';
-import type { TraceRow } from './types';
+import { hasTraceError, type TraceRow } from './types';
 import { commonStyles } from 'shell';
 import { EmptyState } from 'shell';
 
@@ -191,7 +191,7 @@ function buildRequestSummaries(rows: TraceRow[]): TraceRequestSummary[] {
 			docId,
 			beginSeq: docRows[0]?.beginSeq ?? null,
 			objectName: docRows[0]?.objectName || '<unknown>',
-			hasError: docRows.some((row) => !!row.error),
+			hasError: docRows.some(hasTraceError),
 			inFlight: !docRows[0]?.completed,
 			totalElapsed: lastEnd !== undefined ? lastEnd - docRows[0].timestamp : null,
 			beginTimestamp: docRows[0]?.timestamp ?? null,
