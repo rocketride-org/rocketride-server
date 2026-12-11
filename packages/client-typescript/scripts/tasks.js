@@ -56,6 +56,9 @@ const {
 	saveSourceHash,
 	setState,
 	parseServerAddress,
+	runPytest,
+	capXdistArgs,
+	pytestPatternArgs,
 } = require('../../../scripts/lib');
 const { stripDtsDir } = require('../../../scripts/lib/stripDts');
 
@@ -385,6 +388,34 @@ function makeFloorsTestAction() {
 	};
 }
 
+/**
+ * Action factory for the CLI parity suite: the Python CLI and this package's CLI
+ * run the same cases against a fake server the suite starts itself. pytest runs
+ * on the engine interpreter, as client-python:test does.
+ *
+ * @param {Object} [options]  Builder options (--pytest, --pytest-pattern).
+ * @returns {Object} Action with run method.
+ */
+function makeCliParityAction(options = {}) {
+	return {
+		run: async (ctx, task) => {
+			const serverDir = path.join(DIST_ROOT, 'server');
+			const testsDir = path.join(PROJECT_ROOT, 'packages', 'client-common', 'tests', 'parity', 'cli');
+			const extraArgs = ['-v', '--rootdir', testsDir];
+			// --pytest values pass through as given; a worker count is capped as elsewhere
+			if (options.pytest) extraArgs.push(...capXdistArgs(options.pytest));
+			// --pytest-pattern goes last, so it wins over a -k given through --pytest
+			extraArgs.push(...pytestPatternArgs(options));
+			await runPytest({
+				engine: path.join(serverDir, 'engine'),
+				testsDir,
+				extraArgs,
+				execOpts: { task, cwd: serverDir },
+			});
+		},
+	};
+}
+
 // ============================================================================
 // Module Export
 // ============================================================================
@@ -407,6 +438,7 @@ module.exports = {
 		{ name: 'client-typescript:create-package', action: makeCreateNpmPackageAction },
 		{ name: 'client-typescript:sync', action: makeCopyToServerStaticAction },
 		{ name: 'client-typescript:run-jest', action: makeRunJestAction },
+		{ name: 'client-typescript:cli-parity', action: makeCliParityAction },
 		{ name: 'client-typescript:gen-pipeline-ref', action: makeGenPipelineRefAction },
 		{ name: 'client-typescript:docs-generate', action: () => ({ steps: ['client-typescript:gen-pipeline-ref'] }) },
 		{ name: 'client-typescript:freeze-run', action: makeContractScriptAction() },
@@ -455,6 +487,7 @@ module.exports = {
 						teardown: makeStopTestServerAction(),
 						steps: ['client-typescript:run-jest'],
 					}),
+					'client-typescript:cli-parity',
 				],
 			}),
 		},
