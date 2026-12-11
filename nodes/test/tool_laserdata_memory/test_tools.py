@@ -1062,21 +1062,36 @@ def test_a_first_use_whose_op_timeout_is_spent_proposes_nothing():
 # ---------------------------------------------------------------------------
 
 
-def test_sdk_error_maps_to_runtime_error():
+def _warnings(monkeypatch):
+    """Every warning the node's instance logs, recorded in place of the stubbed log."""
+    logged = []
+    monkeypatch.setattr(sys.modules['tool_laserdata_memory.IInstance'], 'warning', logged.append)
+    return logged
+
+
+def test_sdk_error_maps_to_runtime_error(monkeypatch):
+    """An SDK failure reaches the caller as what failed and the exception's type; its text goes to the log."""
+    logged = _warnings(monkeypatch)
     inst, _ = _instance({'calls': [], 'raise': Exception('iggy unreachable')})
-    with pytest.raises(RuntimeError, match=r'laserdata\.recall: iggy unreachable'):
+    with pytest.raises(RuntimeError, match=r'laserdata\.recall: the LaserData call failed \(Exception\)') as ei:
         inst.recall({})
+    assert 'iggy unreachable' not in str(ei.value)
+    assert logged == ['laserdata.recall: the LaserData call failed: iggy unreachable']
 
 
-def test_sdk_error_scrubbed_of_credentials():
+@pytest.mark.parametrize('kind', [Exception, RuntimeError, ValueError])
+def test_sdk_error_scrubbed_of_credentials(monkeypatch, kind):
+    """An SDK error quoting the connection string never reaches the caller, whatever its type; the log has it scrubbed."""
+    logged = _warnings(monkeypatch)
     cs = 'root:s3cretPW@laser.example.com:8090'
-    state = {'calls': [], 'raise': Exception(f'dial failed for {cs} (auth s3cretPW rejected)')}
+    state = {'calls': [], 'raise': kind(f'dial failed for {cs} (auth s3cretPW rejected)')}
     inst, _ = _instance(state, connection_string=cs)
     with pytest.raises(RuntimeError) as ei:
         inst.recall({})
     text = str(ei.value)
-    assert 's3cretPW' not in text  # secure-field password never reaches tool results/logs
-    assert '<connection-string>' in text
+    assert 's3cretPW' not in text and cs not in text and 'dial failed' not in text
+    # The log keeps the reason, the connection string and the password never in it
+    assert len(logged) == 1 and 's3cretPW' not in logged[0] and '<connection-string>' in logged[0]
 
 
 def test_connect_failure_maps_to_runtime_error():
