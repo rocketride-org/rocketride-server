@@ -84,21 +84,10 @@ covers co-location and sizing.
 
 ## Health probes
 
-The chart's default readiness/liveness/startup probes call `/ping` on 5565.
-The engine entrypoint, however, starts its web server without the standard
-endpoints, so `/ping` is never registered and returns 404 to the kubelet's
-probes, which recycles healthy pods. `/version` is always registered and
-public. Point all three probes at the version endpoint:
-
-```yaml
-engine:
-  readinessProbe:
-    httpGet: { path: /version, port: 5565 }
-  livenessProbe:
-    httpGet: { path: /version, port: 5565 }
-  startupProbe:
-    httpGet: { path: /version, port: 5565 }
-```
+The chart's readiness, liveness and startup probes call `/version` on 5565,
+which answers without a key. If you override the probes, keep them on
+`/version`: the engine entrypoint does not register `/ping`, so a probe there
+gets 401 and the kubelet restarts healthy pods.
 
 ## Next
 

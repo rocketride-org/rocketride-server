@@ -62,7 +62,7 @@ engine:
   # -- Readiness probe configuration
   readinessProbe:
     httpGet:
-      path: /ping
+      path: /version
       port: 5565
     initialDelaySeconds: 10
     periodSeconds: 10
@@ -73,7 +73,7 @@ engine:
   # -- Liveness probe configuration
   livenessProbe:
     httpGet:
-      path: /ping
+      path: /version
       port: 5565
     initialDelaySeconds: 30
     periodSeconds: 15
@@ -84,7 +84,7 @@ engine:
   # -- Startup probe configuration (allows longer initial startup)
   startupProbe:
     httpGet:
-      path: /ping
+      path: /version
       port: 5565
     initialDelaySeconds: 5
     periodSeconds: 5

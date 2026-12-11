@@ -142,4 +142,4 @@ See [`../ARCHITECTURE.md`](../ARCHITECTURE.md) for a full description of the cha
 helm test rocketride
 ```
 
-Runs a connectivity pod that curls `/ping` on the engine service to verify it is reachable.
+Runs a connectivity pod that curls `/version` on the engine service to verify it is reachable.

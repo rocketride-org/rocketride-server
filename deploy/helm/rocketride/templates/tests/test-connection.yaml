@@ -36,4 +36,4 @@ spec:
         - --show-error
         - --max-time
         - "10"
-        - http://{{ include "rocketride.fullname" . }}-engine:{{ .Values.engine.service.port }}/ping
+        - http://{{ include "rocketride.fullname" . }}-engine:{{ .Values.engine.service.port }}/version
