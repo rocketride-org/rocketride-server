@@ -90,6 +90,7 @@ if _DB_TESTS_REQUIRED:
     import antlr4  # noqa: F401
     import psycopg2
 
+    from ai.egress.doors import FRAME_PREFIX, decode_message, encode_message
     from ai.egress.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target
     from ai.egress.doors.graph import GraphBackend
 else:
@@ -98,6 +99,7 @@ else:
     # The gateway's AGE backend, imported before the node's stubs go in
     _graph_backend = pytest.importorskip('ai.egress.doors.graph')
     GraphBackend = _graph_backend.GraphBackend
+    from ai.egress.doors import FRAME_PREFIX, decode_message, encode_message
     from ai.egress.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target
 
 
@@ -193,6 +195,7 @@ class _LiveGraphDoor:
     ``DoorMemoryFailure`` is ``DoorMemoryError`` and any other
     ``DoorQueryFailure`` is ``DoorQueryError``, each with its kind. Every scope word
     reaches the one test database; the words the node opened are recorded.
+    A reply body is framed and read back as the listener and the client do, so its rows arrive decoded.
     """
 
     def __init__(self, backend: GraphBackend):
@@ -215,7 +218,8 @@ class _LiveGraphDoor:
             raise _DoorQueryError(str(e), e.kind) from None
         except ValueError as e:
             raise _DoorRefused(str(e)) from None
-        return body
+        # The listener writes each row kept as its JSON (RawJSON) verbatim; the client parses the frame
+        return decode_message(encode_message(body)[FRAME_PREFIX.size :])[0]
 
     def graphs(self):
         return self._call('graphs', {})['graphs']
@@ -269,7 +273,7 @@ def _load_from_path(name: str, path: Path, *, is_package: bool = False):
 # in the same process may already have imported the real ones, bound to the
 # engine's Config; the graph package's relative imports would reuse that copy.
 _OWN_MODULE_PREFIXES = ('ai.common.graph', 'nodes.rocketride_graph')
-_OWN_MODULES = ('ai.common.config_utils', 'ai.common.tool_args')
+_OWN_MODULES = ('ai.common.config_utils', 'ai.common.json_numbers', 'ai.common.tool_args')
 
 
 def _own_module(name: str) -> bool:

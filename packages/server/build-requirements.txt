@@ -4,7 +4,8 @@
 # files that ship to production. Versions come from the constraints, not here.
 
 # Capped for xdist --dist loadgroup; the reason and when to drop it are in
-# nodes/test/requirements.txt. The two files must agree.
+# nodes/test/requirements.txt. Same cap in packages/ai/tests/requirements.txt;
+# the three files must agree.
 pytest<9.2
 pytest-asyncio
 pytest-timeout
