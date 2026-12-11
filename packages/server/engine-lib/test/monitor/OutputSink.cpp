@@ -279,9 +279,14 @@ struct ScratchFile {
     }
 };
 
-bool isOpen(HANDLE handle) {
-    DWORD flags = 0;
-    return ::GetHandleInformation(handle, &flags) != 0;
+/// Whether the handle is open on this file, the same volume and index
+bool isOpenOn(HANDLE handle, const BY_HANDLE_FILE_INFORMATION &file) {
+    BY_HANDLE_FILE_INFORMATION info = {};
+    if (!::GetFileInformationByHandle(handle, &info))
+        return false;
+    return info.dwVolumeSerialNumber == file.dwVolumeSerialNumber &&
+           info.nFileIndexHigh == file.nFileIndexHigh &&
+           info.nFileIndexLow == file.nFileIndexLow;
 }
 
 bool writeHandle(HANDLE handle, std::string_view text) {
@@ -307,8 +312,12 @@ TEST_CASE("monitor::sink::moveKeeping") {
     SECTION("_dup2 alone closes the handle the target held") {
         ScratchFile target{"plain-target"}, src{"plain-src"};
         const HANDLE cached = target.handle();
+        BY_HANDLE_FILE_INFORMATION targetFile = {};
+        REQUIRE(::GetFileInformationByHandle(cached, &targetFile));
         REQUIRE(::_dup2(src.fd, target.fd) == 0);
-        REQUIRE_FALSE(isOpen(cached));
+
+        // The freed value may already name the duplicate (#4232)
+        REQUIRE_FALSE(isOpenOn(cached, targetFile));
     }
 
     SECTION("the handle the target held stays open, on its own object") {
