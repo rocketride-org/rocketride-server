@@ -802,11 +802,35 @@ def _system_roots_pem() -> str:
             if encoding == 'x509_asn' and (trust is True or '1.3.6.1.5.5.7.3.1' in trust)
         ]
         return ''.join(pems)
-    paths = ssl.get_default_verify_paths()
+    return _store_roots_pem(ssl.get_default_verify_paths())
+
+
+def _store_roots_pem(paths: Any) -> str:
+    """
+    The roots of OpenSSL's default store as PEM text: its file, or its directory's certificates (Debian and Ubuntu
+    keep the store as a directory, one root per file); each root once. Empty when neither holds one.
+
+    Args:
+        paths: ``ssl.get_default_verify_paths()``.
+    """
     for candidate in (paths.cafile, paths.openssl_cafile):
         if candidate and os.path.isfile(candidate):
             with open(candidate, 'r', encoding='ascii', errors='replace') as f:
                 return f.read()
+    for directory in (paths.capath, paths.openssl_capath):
+        if not directory or not os.path.isdir(directory):
+            continue
+        roots: Dict[str, None] = {}
+        for name in sorted(os.listdir(directory)):
+            try:
+                with open(os.path.join(directory, name), 'r', encoding='ascii', errors='replace') as f:
+                    text = f.read()
+            except OSError:
+                continue
+            for block in _CERTIFICATE.findall(text):
+                roots.setdefault(block.replace('\r\n', '\n'), None)
+        if roots:
+            return '\n'.join(roots) + '\n'
     return ''
 
 

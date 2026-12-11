@@ -653,7 +653,12 @@ def test_an_unpinned_connection_adds_its_ca_and_the_operators_to_its_base(ca, op
     assert {_der(own), _der(operator_ca)} <= on_certifi and len(on_certifi) >= certifi_count
     on_system = connection_context(own, base='system')
     on_system.load_default_certs()
-    assert {_der(own), _der(operator_ca)} <= _ders(on_system) and len(_ders(on_system)) > 2
+    assert {_der(own), _der(operator_ca)} <= _ders(on_system)
+    # The machine's roots are listed when its store is a file; a store kept as a directory (Debian, Ubuntu) is read
+    # as each certificate is needed, so a context lists none of it
+    paths = ssl.get_default_verify_paths()
+    in_directory = any(d and Path(d).is_dir() and any(Path(d).iterdir()) for d in (paths.capath, paths.openssl_capath))
+    assert len(_ders(on_system)) > 2 or in_directory
 
 
 def test_pinned_with_no_ca_given_is_the_base(operator_ca):
@@ -683,6 +688,40 @@ def test_the_file_text_is_the_base_the_operators_and_the_connections_or_pinned_t
     on_system = connection_roots_pem(own, base='system')
     assert on_system.endswith(roots_pem(extra_pem=own, public=False))
     assert on_system.count('BEGIN CERTIFICATE') > 2
+
+
+def test_a_machine_store_kept_as_a_directory_is_the_system_base_of_the_file_text(tmp_path, monkeypatch, ca):
+    """Debian and Ubuntu keep the store as a directory of one root per file, beside a bundle of all of them."""
+    _, _, own = ca
+    roots = []
+    for name in ('one', 'two'):
+        (tmp_path / name).mkdir()
+        cert, _ = tls_test_server.make_cert(tmp_path / name)
+        roots.append(Path(cert).read_text(encoding='ascii'))
+    store = tmp_path / 'certs'
+    store.mkdir()
+    (store / 'one.pem').write_text(roots[0], encoding='ascii')
+    (store / 'two.pem').write_text(roots[1], encoding='ascii')
+    (store / 'ca-certificates.crt').write_text(roots[0] + roots[1], encoding='ascii')
+    (store / 'nested').mkdir()
+    paths = types.SimpleNamespace(
+        cafile=None,
+        capath=str(store),
+        openssl_cafile=str(tmp_path / 'no-such-cert.pem'),
+        openssl_capath=str(store),
+    )
+    monkeypatch.setattr(outbound.ssl, 'get_default_verify_paths', lambda: paths)
+    # The machine's store as a POSIX host reads it (on Windows the base is the ROOT store, not OpenSSL's paths)
+    monkeypatch.setattr(outbound.os, 'name', 'posix')
+    outbound._system_roots_pem.cache_clear()
+    try:
+        on_system = connection_roots_pem(own, base='system')
+    finally:
+        outbound._system_roots_pem.cache_clear()
+    # Each root of the directory once, then the connection's own CA
+    assert {_der(root) for root in roots} <= {_der(block) for block in outbound._CERTIFICATE.findall(on_system)}
+    assert on_system.count('BEGIN CERTIFICATE') == 3
+    assert on_system.endswith(roots_pem(extra_pem=own, public=False))
 
 
 def test_an_unknown_base_is_refused():
