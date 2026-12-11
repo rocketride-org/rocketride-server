@@ -135,7 +135,10 @@ class RFDetrLoader:
             self._impl = 'rfdetr'
             # {class_id: name} from the model (defaults to COCO_CLASSES) — map ids to names.
             self._class_names = getattr(self._model, 'class_names', None) or {}
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                f'detection: RF-DETR failed to load ({exc.__class__.__name__}: {exc}); running RT-DETR ({self.model_name}) instead.'
+            )
             from transformers import AutoImageProcessor, RTDetrForObjectDetection
 
             self._processor = AutoImageProcessor.from_pretrained(self.model_name, revision=revision)

@@ -1,5 +1,9 @@
 """Unit tests for the detection loader + facade (no torch/transformers needed)."""
 
+import logging
+import sys
+import types
+
 import pytest
 from PIL import Image
 
@@ -104,3 +108,36 @@ def test_facade_proxy_rescales_boxes_to_original(monkeypatch):
     assert b['x1'] == pytest.approx(100.0 * fx)
     assert b['y2'] == pytest.approx(150.0 * fy)
     assert out[0]['centroid']['x'] == pytest.approx(150.0 * fx)
+
+
+def test_rfdetr_load_failure_is_logged_with_the_model_that_runs(monkeypatch, caplog):
+    """A failed RF-DETR load falls back to RT-DETR and says so (#4310)."""
+
+    class _Pretrained:
+        config = types.SimpleNamespace(id2label={0: 'cat'})
+
+        @classmethod
+        def from_pretrained(cls, *args, **kwargs):
+            return cls()
+
+        def to(self, device):
+            return self
+
+        def eval(self):
+            return self
+
+    monkeypatch.setitem(sys.modules, 'rfdetr', None)  # import fails, as with a broken release
+    monkeypatch.setitem(
+        sys.modules,
+        'transformers',
+        types.SimpleNamespace(AutoImageProcessor=_Pretrained, RTDetrForObjectDetection=_Pretrained),
+    )
+    monkeypatch.setitem(sys.modules, 'ai.common.torch', types.SimpleNamespace(torch=object()))
+    monkeypatch.setattr(detmod, 'pick_torch_device', lambda: 'cpu')
+
+    with caplog.at_level(logging.WARNING, logger='rocketlib.models.detection'):
+        loader = detmod.RFDetrLoader()
+
+    assert loader._impl == 'rtdetr'
+    assert 'RF-DETR failed to load' in caplog.text
+    assert 'running RT-DETR (PekingU/rtdetr_r50vd)' in caplog.text
