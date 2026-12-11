@@ -641,7 +641,7 @@ non-zero exit — parse that instead of scraping text).
 | `rocketride app <create/verify/deploy>` | App scaffold / precheck / registry deploy | 0 / 1 |
 | `rocketride deploy <add/publish/run/schedule/...>` | Deploy lifecycle one-shots (deployment target) | 0 / 1 |
 
-Every command exits 2 when its command line cannot be parsed (an unknown flag, a flag with no value, a missing or stray argument, a group with no verb). Checks a command makes after parsing, such as `start` with no pipeline, exit 1. `--help` and `--version` exit 0.
+Every command exits 2 when its command line cannot be parsed (an unknown flag, a flag with no value, a missing or stray argument, a group with no verb). Checks the commands above make after parsing, such as `start` with no pipeline, exit 1. `--help` and `--version` exit 0.
 
 `upload --pipeline` is the CI workhorse: one command exercises connect, auth, pipeline
 start, data flow, and teardown, and cleans up after itself. For live monitoring use
