@@ -805,6 +805,86 @@ def test_one_control_serves_two_calls_with_their_own_mode_in_the_nodes_scope(cap
     ]
 
 
+@pytest.fixture
+def memory_pool(monkeypatch):
+    """
+    A stand-in xTrace memory pool behind the request layer.
+
+    An ingest stores one memory per call under the user id and group ids it
+    carries; a search returns the memories matching EVERY filter it names (a
+    user id, and any one of its group ids), as xTrace ANDs them, each scored
+    from ``scores`` by its text (0.5 when unset), up to the search's limit.
+
+    Returns:
+        The pool's state: ``memories``, ``scores`` and the ``searches`` sent.
+    """
+    state = {'memories': [], 'scores': {}, 'searches': []}
+
+    def fake_request(method, path, client, *, payload=None, params=None, **kw):
+        memories = state['memories']
+        if path == '/v1/memories':
+            memories.append(
+                {
+                    'id': f'mem_{len(memories) + 1}',
+                    'text': payload['messages'][0]['content'],
+                    'user_id': payload['user_id'],
+                    'group_ids': payload.get('group_ids', []),
+                }
+            )
+            return {'id': f'job_{len(memories)}', 'status': 'succeeded', 'result': {}}
+        state['searches'].append(payload)
+
+        def matches(memory):
+            if 'user_id' in payload and memory['user_id'] != payload['user_id']:
+                return False
+            return 'group_ids' not in payload or bool(set(memory['group_ids']) & set(payload['group_ids']))
+
+        rows = [
+            {'id': m['id'], 'type': 'fact', 'text': m['text'], 'score': state['scores'].get(m['text'], 0.5)}
+            for m in memories
+            if matches(m)
+        ]
+        rows.sort(key=lambda row: -row['score'])
+        return {'mode': payload['mode'], 'context': '', 'data': rows[: payload['limit']]}
+
+    monkeypatch.setattr(IInstanceMod, '_request_with_retry', fake_request)
+    return state
+
+
+def test_a_caller_recalls_another_callers_group_memory_and_not_their_personal_memory(memory_pool):
+    """Group memory is everyone's who calls the node: bob recalls alice's group note, never her private one."""
+    private_node = _make_global()
+    group_node = _make_global(group_ids=['grp_team'])
+    assert _instance(private_node, user='alice').remember({'content': 'alice private note'})['success']
+    assert _instance(group_node, user='alice').remember({'content': 'alice team note'})['success']
+
+    out = _instance(group_node, user='bob').recall({'query': 'note'})
+
+    assert out['success'] is True
+    assert [row['text'] for row in out['results']] == ['alice team note']
+    # bob's own memory is searched under his id, the groups' with no user filter
+    assert [(p.get('user_id'), p.get('group_ids')) for p in memory_pool['searches']] == [
+        ('bob', None),
+        (None, ['grp_team']),
+    ]
+
+
+def test_a_recall_over_both_scopes_is_one_ranking_each_memory_once_up_to_the_limit(memory_pool):
+    """A note both searches find is returned once; the two searches are one ranking by score, within the limit."""
+    memory_pool['scores'].update({'alice private note': 0.4, 'alice team note': 0.8, 'bob team note': 0.6})
+    group_node = _make_global(group_ids=['grp_team'])
+    _instance(_make_global(), user='alice').remember({'content': 'alice private note'})
+    _instance(group_node, user='alice').remember({'content': 'alice team note'})
+    _instance(group_node, user='bob').remember({'content': 'bob team note'})
+
+    out = _instance(group_node, user='alice').recall({'query': 'note'})
+    assert [row['text'] for row in out['results']] == ['alice team note', 'bob team note', 'alice private note']
+    assert out['count'] == 3
+
+    capped = _instance(group_node, user='alice').recall({'query': 'note', 'limit': 2})
+    assert [row['text'] for row in capped['results']] == ['alice team note', 'bob team note']
+
+
 # ---------------------------------------------------------------------------
 # The memory scope: the user is the caller's, the groups the node's; neither a
 # call nor the model names either
@@ -885,12 +965,17 @@ def test_each_caller_stores_and_recalls_under_their_own_user_id(connection, capt
     finally:
         glb.endGlobal()
 
-    sent = [(call['path'], call['payload']['user_id'], call['payload']['group_ids']) for call in captured['calls']]
+    # Each recall searches the caller's own memory under their id and the groups' with no user filter
+    sent = [
+        (call['path'], call['payload'].get('user_id'), call['payload'].get('group_ids')) for call in captured['calls']
+    ]
     assert sent == [
         ('/v1/memories', 'alice', ['grp_a', 'grp_b']),
-        ('/v1/memories/search', 'alice', ['grp_a', 'grp_b']),
+        ('/v1/memories/search', 'alice', None),
+        ('/v1/memories/search', None, ['grp_a', 'grp_b']),
         ('/v1/memories', 'bob', ['grp_a', 'grp_b']),
-        ('/v1/memories/search', 'bob', ['grp_a', 'grp_b']),
+        ('/v1/memories/search', 'bob', None),
+        ('/v1/memories/search', None, ['grp_a', 'grp_b']),
     ]
 
 

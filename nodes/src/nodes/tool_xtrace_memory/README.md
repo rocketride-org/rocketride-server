@@ -19,7 +19,7 @@ Pipeline agents address these functions as `<node id>.<function>`, where the nod
 | `remember` | Ingest conversation turns into shared persistent memory. |
 | `recall` | Search memory for context relevant to a required query. |
 
-`remember` accepts either `messages` (preferred: objects with `role` and `content`) or one `content` value, plus an optional `conv_id`. It returns `success`, `status`, `job_id`, `memories_created`, and `error`; missing content, or a call with no caller (a run started by no person), returns a failed result. `recall` accepts `query`, optional `mode`, and `limit`, and returns `context`, ranked `results`, `count`, and `error`. A recall always runs in the caller's user scope or the node's group scope, narrowed by the node's agent and app ids when set; it never searches the entire organization. The user id is the caller's, set by the server for each call, and the group ids are the node's setting: neither a call nor the agent can set either, and a tool call that names either is refused.
+`remember` accepts either `messages` (preferred: objects with `role` and `content`) or one `content` value, plus an optional `conv_id`. It returns `success`, `status`, `job_id`, `memories_created`, and `error`; missing content, or a call with no caller (a run started by no person), returns a failed result. `recall` accepts `query`, optional `mode`, and `limit`, and returns `context`, ranked `results`, `count`, and `error`. A recall searches the caller's own memory under their user id and, when the node sets Group ids, the groups' memory with no user filter, shared by everyone who calls the node; the two searches are merged into one list, highest score first, each memory once, up to the recall limit, and their context blocks are joined. Both are narrowed by the node's agent and app ids when set; a recall never searches the entire organization. The user id is the caller's, set by the server for each call, and the group ids are the node's setting: neither a call nor the agent can set either, and a tool call that names either is refused.
 
 ## Configuration
 
@@ -29,7 +29,7 @@ Choose an xTrace connection for the node first (see Authentication). The remaini
 
 The memory belongs to the person calling the agent: both tools store and recall under their user id, which the server sets for each call. It is not a setting: neither the node, a call's settings nor the agent's tool arguments can name another user, and a tool call that names a user id is refused. A call with no caller (a run started by no person) stores nothing, and recalls only from the node's group ids. A pipeline saved with a User id on the node is refused when it starts (`unknown config key "user_id"`): remove that setting.
 
-Group IDs are the node's setting: a comma-separated scope for memory shared by everyone who calls the node. Use them only when memories should be visible across users or agents. Neither a call's settings nor the agent's tool arguments can change them, and a tool call that names them is refused.
+Group IDs are the node's setting: a comma-separated scope for memory shared by everyone who calls the node. What a caller remembers on a node with Group ids is stored with those groups, so every caller of the node recalls it; what a caller remembers on a node with none stays theirs alone. Use them only when memories should be visible across users or agents. Neither a call's settings nor the agent's tool arguments can change them, and a tool call that names them is refused.
 
 ### Ingest behavior
 
