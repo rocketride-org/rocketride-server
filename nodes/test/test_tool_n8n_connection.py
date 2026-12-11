@@ -437,3 +437,18 @@ def test_a_request_error_naming_a_url_with_a_login_never_shows_the_login(gmod):
         shown = str(caught.value)
         assert _URL_PASSWORD not in shown and _URL_USER not in shown, shown
         assert 'InvalidSchema' in shown
+
+
+def test_the_preflights_error_chains_no_request_error(gmod):
+    """Failing first: it chained the requests error, whose text quotes the whole URL; the two request errors do not."""
+    client = gmod.n8n_client
+    bad = f'htps://{_URL_USER}:{_URL_PASSWORD}@{_REMOTE_HOST}'
+
+    class _Refuses:
+        def get(self, url, **kwargs):
+            raise client.requests.exceptions.InvalidSchema(f"No connection adapters were found for '{url}'")
+
+    with pytest.raises(ValueError) as caught:
+        client.preflight(_Refuses(), bad)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    assert _URL_PASSWORD not in str(caught.value), str(caught.value)
