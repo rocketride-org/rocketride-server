@@ -179,8 +179,8 @@ the API URL's own scheme (a credential saved for an `https` API is never sent ov
 subdomain is another host), the same port (443 for `https` and 80 for `http` when the URL writes none), and under the
 API URL's path segment by segment (`/v2` admits `/v2/users`, never `/v20` or `/v1`). A URL that fails any of these is
 refused before anything is resolved or sent, and the credential is never attached to it. A user name and password
-written before the host in the API URL are no part of the comparison and are never shown; a call's own URL may not
-carry one, in any mode. The node's network boundary still applies: a connection whose host resolves to a private or
+written before the host in the API URL are not used: they are no part of the comparison, and are never sent or
+shown; the credential goes in the connection's own fields. A call's own URL may not carry one, in any mode. The node's network boundary still applies: a connection whose host resolves to a private or
 link-local address is refused, as every call of this tool is. A redirect is never followed.
 
 A connection may also give its API's own CA certificate (a private CA or a self-signed certificate): the node then

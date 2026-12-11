@@ -256,6 +256,14 @@ class IGlobal(IGlobalBase):
                 connection = self._connection(cfg, bearer)
                 if connection is not None:
                     connection.origin.require(endpoint, 'The MCP endpoint')
+                    # A login in the endpoint would reach the server as a Basic header in place of the connection's
+                    # token (httpx makes one of it): which credential signs the requests would be unclear, so it is
+                    # refused, naming neither part
+                    if httpx.URL(endpoint).userinfo:
+                        raise Exception(
+                            'The MCP endpoint must not carry a user name or password when the node signs in with a '
+                            "connection: the connection's token signs every request. Remove them from the endpoint."
+                        )
                     bearer = connection.bearer
                     self.connection = connection
                 headers = _headers(cfg, bearer)

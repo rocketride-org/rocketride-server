@@ -169,7 +169,8 @@ def call(
                 attempt += 1
                 time.sleep(min(2.0**attempt, _MAX_BACKOFF))
                 continue
-            raise ValueError(f'n8n API request failed: {exc}') from exc
+            # The type only: requests' InvalidSchema and InvalidURL quote the whole URL, a login in it included
+            raise ValueError(f'n8n API request failed: {type(exc).__name__}') from None
         if resp.status_code in _RETRY_STATUSES and method_u == 'GET' and attempt < _MAX_GET_RETRIES:
             attempt += 1
             time.sleep(_retry_delay(resp, attempt))
@@ -243,7 +244,8 @@ def trigger_webhook(
     try:
         resp = http.request(method.upper(), url, **kwargs)
     except requests.RequestException as exc:
-        raise ValueError(f'n8n webhook request failed: {exc}') from exc
+        # The type only: requests' InvalidSchema and InvalidURL quote the whole URL, a login in it included
+        raise ValueError(f'n8n webhook request failed: {type(exc).__name__}') from None
 
     if resp.status_code == 404:
         raise ValueError(

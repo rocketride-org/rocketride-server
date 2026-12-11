@@ -35,7 +35,7 @@
 		"git.connectionUrl": {
 			"type": "string",
 			"title": "Server URL",
-			"description": "The Git server's URL, http or https: its host, and optionally the path every repository stays under (https://github.com, or https://github.com/acme to reach acme's repositories only). The token is given only to repositories there, over the same scheme.",
+			"description": "The Git server's URL, http or https: its host, and optionally the path every repository stays under (https://github.com, or https://github.com/acme to reach acme's repositories only). The token is given only to repositories there, over the same scheme. A user name or password written in it is not used: the credential goes in its own field.",
 			"format": "url",
 			"required": true
 		},

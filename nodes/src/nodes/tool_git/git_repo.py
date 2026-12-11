@@ -771,6 +771,10 @@ class GitRepo:
         if not str(url).lower().startswith(('https://', 'http://')):
             # Not smart HTTP: the connection's token is a user name and password, which only HTTP(S) takes
             return
+        # A remote whose authority is not plain (a backslash, a space, a second @) names one host to one parser and
+        # another to the probe's client: refused before the probe sends the token anywhere
+        if _url_refused(url):
+            raise GitError(_URL_NOT_PLAIN)
         _refuse_off_origin_redirect(url, service, self._username, self._token, self._origin)
 
     def _require_repo(self) -> pygit2.Repository:
