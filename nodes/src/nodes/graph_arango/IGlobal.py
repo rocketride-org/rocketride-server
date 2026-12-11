@@ -217,9 +217,11 @@ class IGlobal(IGlobalBase):
 
         # Every request carries the password (Basic auth) or the token (a bearer header), readable in transit on
         # plain http://: refused before a client holding it is built, an ArangoDB on this machine (the default
-        # endpoint) excepted. python-arango reads a comma-separated endpoint as several hosts, each sent the login
+        # endpoint) excepted. python-arango reads a comma-separated endpoint as several hosts, each sent the login.
+        # Judged on the value as stored, not stripped: open_database sends it as it is, so a whitespace password is
+        # still a password on the wire; only an empty or absent one sends nothing
         token_login = config.get('auth_method') == 'token'
-        if str(config.get('token' if token_login else 'password') or '').strip():
+        if str(config.get('token' if token_login else 'password') or ''):
             for host in self.endpoint.split(','):
                 refuse_key_in_clear(
                     host.strip(),
