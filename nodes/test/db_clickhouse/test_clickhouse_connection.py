@@ -276,6 +276,31 @@ def test_a_connection_host_written_as_a_url_is_refused_in_words(IGlobal, engines
     assert node.connection is None
 
 
+@pytest.mark.parametrize(
+    'host',
+    [
+        'safe.example?alt_hosts=evil.example:9000&x=',
+        'safe.example?secure=false',
+        'safe.example#frag',
+        'safe.example\\evil.example',
+        'safe.example evil.example',
+        'safe.example\tx',
+    ],
+)
+def test_a_connection_host_holding_dsn_delimiters_is_refused_before_any_engine(IGlobal, engines, host):
+    """Red on the code that refused only '/' and '@': the host's query became the driver's options in the DSN."""
+    served = StandInServer({'clickhouse': {**CLOUD, 'host': host, 'port': None}})
+    node = _node(IGlobal, ON_CONNECTION, served, engines)
+
+    with pytest.raises(ValueError, match='must be a host name or address') as raised:
+        node.beginGlobal()
+
+    assert SECRET not in str(raised.value)
+    assert 'evil.example' not in str(raised.value)
+    assert engines == []
+    assert node.connection is None
+
+
 def test_a_plain_native_host_on_this_machine_is_allowed_with_a_password(IGlobal, engines):
     """The plain-http rule judges http(s) addresses only; a native host:port with TLS off is not refused here."""
     served = StandInServer({'clickhouse': {'host': 'localhost', 'port': 9000, 'user': 'u', 'password': SECRET}})
