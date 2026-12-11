@@ -212,7 +212,9 @@ class IGlobal(IGlobalBase):
             try:
                 git.open(self.repo_path)
             except GitError as exc:
-                raise ValueError(f'tool_git: {exc}') from exc
+                # The message names the path; scrubbed, so a URL the node did not take for one (an upper-case
+                # scheme) shows no user name or password
+                raise ValueError(f'tool_git: {scrub_credentials(exc)}') from exc
 
         # Step 3: no repoPath leaves the wrapper unbound: the agent calls clone or init
 

@@ -64,7 +64,7 @@ from ai.common.utils import (
     validate_tool_input_schema,
 )
 
-from .git_repo import GitError, GitRepo, scrub_credentials
+from .git_repo import GitError, GitRepo, _without_login, scrub_credentials
 from .IGlobal import IGlobal, _rmtree
 
 #: What every tool that creates or changes the working tree tells the agent about its lifetime
@@ -186,8 +186,9 @@ _REF_PROP = {'type': 'string', 'description': 'Commit SHA, branch name, or tag.'
 
 def _repo_name(url: str) -> str:
     """The folder a clone of ``url`` gets by default: its last path segment without ``.git``."""
-    # Step 1: the last segment, the SSH shorthand's included, without .git; 'repo' when nothing usable is left
-    tail = url.rstrip('/').replace(':', '/').rsplit('/', 1)[-1]
+    # Step 1: the last segment, the SSH shorthand's included, without .git; 'repo' when nothing usable is left. Read
+    # from the URL without its login, so a URL with no path never names its folder (shown in the result) after one
+    tail = _without_login(url).rstrip('/').replace(':', '/').rsplit('/', 1)[-1]
     name = tail[:-4] if tail.endswith('.git') else tail
     return name if name and name not in ('.', '..') else 'repo'
 

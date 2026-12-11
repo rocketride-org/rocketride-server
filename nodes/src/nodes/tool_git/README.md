@@ -124,16 +124,19 @@ redirects.
 ### Agent Connections
 
 With **Authentication Type** set to **Git connection**, the node holds no token of its own: the user name and token
-are the ones a **Git server (HTTPS)** connection from Settings → Agent Connections holds, chosen for the node for
-yourself, your team or the workspace. The connection names the server's `https://` URL (its host, and optionally the
-path every repository stays under: `https://github.com/acme` reaches acme's repositories only), a user name (empty
-sends `git`) and the token.
+are the ones a **Git server** connection from Settings → Agent Connections holds, chosen for the node for yourself,
+your team or the workspace. The connection names the server's URL, `http://` or `https://` (its host, and optionally
+the path every repository stays under: `https://github.com/acme` reaches acme's repositories only), a user name
+(empty sends `git`) and the token.
 
 The node fetches the connection when the pipeline starts and keeps it for that caller until the pipeline ends. It
 gives the user name and token to libgit2 only in libgit2's own credential call, and only for a URL on the
-connection's server and port and under its path, segment by segment: `https://github.com/acme-evil/...` or another
-organisation's repository on the same server gets nothing, where the token mode's host check would give it. A
-remote URL in **Repository Path** must be there, or the start is refused; a local path is opened in place, and its
+connection's server and port, over the same scheme (a token saved for an `https` server is never sent over `http`,
+and one saved for an `http` server goes over `http` only), and under its path, segment by segment:
+`https://github.com/acme-evil/...` or another organisation's repository on the same server gets nothing, where the
+token mode's host check would give it. A user name and password written before the host in the connection's URL are
+no part of that comparison and are never shown. A remote URL in **Repository Path** must be there, or the start is
+refused; a local path is opened in place, and its
 remotes get the credentials only where they are on the connection. SSH is not used on a connection, and a
 redirect to another host is refused as in every mode. A redirect to another path on the same host is one libgit2
 would follow with the token it already holds, so before each clone, fetch or push on a connection the node asks the

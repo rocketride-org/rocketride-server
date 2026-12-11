@@ -24,8 +24,8 @@ API = ConnectionOrigin.of('https://api.example.com/v2')
 @pytest.mark.parametrize(
     'url, why',
     [
-        ('http://api.example.com', 'https'),
-        ('https://user:pw@api.example.com', 'user name or password'),
+        ('ftp://api.example.com', 'http or https'),
+        ('ws://api.example.com', 'http or https'),
         ('https://api.example.com/v2?key=1', 'query or a fragment'),
         ('https://api.example.com/v2#top', 'query or a fragment'),
         ('https:///v2', 'names no host'),
@@ -38,23 +38,43 @@ API = ConnectionOrigin.of('https://api.example.com/v2')
         (None, 'not a URL'),
     ],
 )
-def test_a_connection_url_that_names_no_https_origin_is_refused(url, why):
+def test_a_connection_url_that_names_no_http_or_https_origin_is_refused(url, why):
     with pytest.raises(ConnectionOriginError, match=why):
         ConnectionOrigin.of(url)
 
 
-def test_a_connection_url_names_its_host_port_and_path():
+def test_a_connection_url_names_its_scheme_host_port_and_path():
     origin = ConnectionOrigin.of('https://API.Example.com:8443/v2/')
-    assert (origin.host, origin.port, origin.prefix) == ('api.example.com', 8443, ('v2',))
+    assert (origin.scheme, origin.host, origin.port, origin.prefix) == ('https', 'api.example.com', 8443, ('v2',))
     assert origin.url == 'https://api.example.com:8443/v2'
     assert ConnectionOrigin.of('https://api.example.com').url == 'https://api.example.com'
     assert ConnectionOrigin.of('https://[::1]:8443').url == 'https://[::1]:8443'
 
 
+def test_an_http_connection_url_names_an_http_origin_on_port_80():
+    origin = ConnectionOrigin.of('HTTP://api.example.com/v2')
+    assert (origin.scheme, origin.host, origin.port, origin.prefix) == ('http', 'api.example.com', 80, ('v2',))
+    assert origin.url == 'http://api.example.com/v2'
+    assert ConnectionOrigin.of('http://10.0.0.5:8080').url == 'http://10.0.0.5:8080'
+    # The scheme is part of the origin: the same server over the other scheme is another origin
+    assert ConnectionOrigin.of('http://api.example.com:443') != ConnectionOrigin.of('https://api.example.com')
+
+
+def test_a_login_before_the_host_is_taken_and_left_out_of_the_origin():
+    origin = ConnectionOrigin.of('https://user:s3cret-pw@api.example.com/v2')
+    assert origin == API
+    assert origin.url == 'https://api.example.com/v2'
+    assert 's3cret-pw' not in repr(origin)
+    origin.require('https://user:s3cret-pw@api.example.com/v2/users')
+
+
 def test_a_refusal_never_quotes_the_url():
     # A URL can hold a secret in its query or user information: no refusal repeats it
     with pytest.raises(ConnectionOriginError) as refused:
-        ConnectionOrigin.of('https://user:s3cret-pw@api.example.com')
+        ConnectionOrigin.of('ftp://user:s3cret-pw@api.example.com')
+    assert 's3cret-pw' not in str(refused.value)
+    with pytest.raises(ConnectionOriginError) as refused:
+        API.require('https://user:s3cret-pw@other.example.com/v2')
     assert 's3cret-pw' not in str(refused.value)
     with pytest.raises(ConnectionOriginError) as refused:
         API.require('https://other.example.com/v2?token=s3cret-tok')
@@ -135,9 +155,10 @@ def test_an_origin_with_no_path_takes_every_path_on_its_server():
 @pytest.mark.parametrize(
     'url, why',
     [
-        # Another scheme, user information
-        ('http://api.example.com/v2', 'https'),
-        ('https://u:p@api.example.com/v2', 'user name or password'),
+        # Another scheme: a key saved for an https server is never sent over plain http
+        ('http://api.example.com/v2', "connection's server"),
+        ('http://api.example.com:443/v2', "connection's server"),
+        ('ftp://api.example.com/v2', 'http or https'),
         # Another host: a subdomain, a parent, a suffix trick, a look-alike in another script
         ('https://eu.api.example.com/v2', "connection's server"),
         ('https://example.com/v2', "connection's server"),
@@ -158,7 +179,7 @@ def test_an_origin_with_no_path_takes_every_path_on_its_server():
         ('https://api.example.com/v2\\..\\admin', 'backslash'),
         # A host this check cannot compare
         ('https://[fe80::1%25eth0]/v2', 'cannot compare'),
-        ('not a url', 'https'),
+        ('not a url', 'http or https'),
     ],
 )
 def test_a_url_off_the_connections_server_or_path_is_refused(url, why):
@@ -237,3 +258,12 @@ def test_origins_compare_by_host_port_and_prefix():
     assert ConnectionOrigin.of('https://API.example.com/v2/') == API
     assert ConnectionOrigin.of('https://api.example.com/v3') != API
     assert len({API, ConnectionOrigin.of('https://api.example.com:443/v2')}) == 1
+
+
+def test_an_http_origin_takes_its_own_scheme_only():
+    origin = ConnectionOrigin.of('http://api.example.com/v2')
+    origin.require('http://api.example.com/v2/users')
+    origin.require('http://api.example.com:80/v2')
+    for url in ('https://api.example.com/v2/users', 'http://api.example.com:8080/v2', 'http://other.example.com/v2'):
+        with pytest.raises(ConnectionOriginError, match="connection's server"):
+            origin.require(url)

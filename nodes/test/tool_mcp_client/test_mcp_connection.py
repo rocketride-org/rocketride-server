@@ -283,7 +283,7 @@ def test_the_legacy_transport_takes_the_connection_too(monkeypatch):
     [
         ('https://other.example.com/v1/mcp', "connection's server"),
         ('https://mcp.example.com/v2/mcp', "connection's path"),
-        ('http://mcp.example.com/v1/mcp', 'https'),
+        ('http://mcp.example.com/v1/mcp', "connection's server"),
         ('https://mcp.example.com:8443/v1/mcp', "connection's server"),
     ],
 )
@@ -335,7 +335,7 @@ def test_no_connection_is_refused_naming_what_to_do(monkeypatch):
 @pytest.mark.parametrize(
     'fields, why',
     [
-        ({**CONNECTION, 'connectionUrl': 'http://mcp.example.com'}, 'https'),
+        ({**CONNECTION, 'connectionUrl': 'ftp://mcp.example.com'}, 'http or https'),
         ({**CONNECTION, 'connectionUrl': ''}, 'not a URL'),
         ({**CONNECTION, 'connectionBearer': ''}, 'token is empty'),
     ],
@@ -348,6 +348,51 @@ def test_an_unusable_connection_fails_the_start_without_quoting_its_token(monkey
             _server(fields),
         )
     assert 'conn-token-5678' not in str(refused.value)
+
+
+def test_an_http_connection_is_used_and_its_endpoint_must_be_on_its_http_origin(monkeypatch):
+    http_connection = {**CONNECTION, 'connectionUrl': 'http://mcp.internal.example:8080/v1'}
+    glb, _http = _started(
+        monkeypatch,
+        {
+            'transport': 'streamable-http',
+            'endpoint': 'http://mcp.internal.example:8080/v1/mcp',
+            'authMode': 'connection',
+        },
+        _server(http_connection),
+    )
+    assert glb.connection.origin.url == 'http://mcp.internal.example:8080/v1'
+    assert _authorization(glb) == 'Bearer conn-token-5678'
+    # The same host and port over https is another origin: the start is refused, no client is built
+    with pytest.raises(Exception, match="connection's server"):
+        _started(
+            monkeypatch,
+            {
+                'transport': 'streamable-http',
+                'endpoint': 'https://mcp.internal.example:8080/v1/mcp',
+                'authMode': 'connection',
+            },
+            _server(http_connection),
+        )
+    assert _Client.built == []
+
+
+def test_a_login_in_the_connections_url_is_accepted_and_never_shown(monkeypatch):
+    with_login = {**CONNECTION, 'connectionUrl': 'https://svc:hunter2-login@mcp.example.com/v1'}
+    glb, _http = _started(
+        monkeypatch,
+        {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/v1/mcp', 'authMode': 'connection'},
+        _server(with_login),
+    )
+    assert glb.connection.origin.url == 'https://mcp.example.com/v1'
+    # A refusal names the origin, never the login
+    with pytest.raises(Exception, match="connection's server") as refused:
+        _started(
+            monkeypatch,
+            {'transport': 'streamable-http', 'endpoint': 'https://other.example.com/v1/mcp', 'authMode': 'connection'},
+            _server(with_login),
+        )
+    assert 'hunter2-login' not in str(refused.value) and 'svc:' not in str(refused.value)
 
 
 # ==== Butterbase ======================================================================
@@ -392,6 +437,31 @@ def test_butterbase_on_a_connection_refuses_an_endpoint_off_its_server(monkeypat
     assert glb.connection.origin.url == 'https://bb.internal.example'
 
 
+def test_butterbase_on_an_http_custom_endpoint_keeps_its_key_on_that_http_server(monkeypatch):
+    # The preset's custom endpoint goes through the same origin check as the MCP Client's connection URL
+    glb, _http = _started(
+        monkeypatch,
+        {
+            'transport': 'streamable-http',
+            'endpoint': 'http://bb.internal.example:8080/mcp',
+            'node': SimpleNamespace(provider='tool_butterbase'),
+        },
+        _server({'apikey': 'bb_sk_conn', 'customEndpoint': 'http://bb.internal.example:8080'}),
+    )
+    assert glb.connection.origin.url == 'http://bb.internal.example:8080'
+    assert _authorization(glb) == 'Bearer bb_sk_conn'
+    with pytest.raises(Exception, match="connection's server"):
+        _started(
+            monkeypatch,
+            {
+                'transport': 'streamable-http',
+                'endpoint': 'https://bb.internal.example:8080/mcp',
+                'node': SimpleNamespace(provider='tool_butterbase'),
+            },
+            _server({'apikey': 'bb_sk_conn', 'customEndpoint': 'http://bb.internal.example:8080'}),
+        )
+
+
 # ==== Every request held to the origin: redirects, on the real httpx ===================
 
 
@@ -399,7 +469,7 @@ def test_butterbase_on_a_connection_refuses_an_endpoint_off_its_server(monkeypat
 _TOKEN_HEADER = {'Authorization': 'Bearer conn-token-5678'}
 
 
-def _real_client(monkeypatch, handler, origin=None, headers=None):
+def _real_client(monkeypatch, handler, origin=None, headers=None, endpoint='https://mcp.example.com/v1/mcp'):
     """The node's own pooled client, on the real httpx with a mock transport (``handler`` answers every request)."""
     import httpx
 
@@ -413,7 +483,7 @@ def _real_client(monkeypatch, handler, origin=None, headers=None):
     client._genuine = real
     monkeypatch.setattr(httpx, 'Client', client)
     return iglobal._open_http(
-        'https://mcp.example.com/v1/mcp',
+        endpoint,
         headers or {'Authorization': 'Bearer conn-token-5678'},
         connection_origin=origin,
     )
@@ -474,3 +544,34 @@ def test_a_request_on_the_connections_origin_is_sent_with_its_token(monkeypatch)
     finally:
         http.close()
     assert seen == [('https://mcp.example.com/v1/messages?session=1', 'Bearer conn-token-5678')]
+
+
+def test_an_http_connections_token_is_sent_on_its_http_origin_and_never_redirected_to_https(monkeypatch):
+    from ai.common.utils import ConnectionOrigin, ConnectionOriginError
+
+    seen: list = []
+
+    def handler(request):
+        seen.append((str(request.url), request.headers.get('authorization')))
+        if request.url.scheme == 'http' and request.url.path == '/v1/mcp':
+            return __import__('httpx').Response(307, headers={'Location': 'https://mcp.internal.example:8080/v1/mcp'})
+        return __import__('httpx').Response(200, json={})
+
+    http = _real_client(
+        monkeypatch,
+        handler,
+        ConnectionOrigin.of('http://mcp.internal.example:8080/v1'),
+        endpoint='http://mcp.internal.example:8080/v1/mcp',
+    )
+    try:
+        # A request on the http origin is sent with the token
+        http.post('http://mcp.internal.example:8080/v1/messages?session=1', content=b'{}', headers=_TOKEN_HEADER)
+        # A redirect to the same host and port over https is another origin: refused before it is sent
+        with pytest.raises(ConnectionOriginError, match="connection's server"):
+            http.post('http://mcp.internal.example:8080/v1/mcp', content=b'{}', headers=_TOKEN_HEADER)
+    finally:
+        http.close()
+    assert seen == [
+        ('http://mcp.internal.example:8080/v1/messages?session=1', 'Bearer conn-token-5678'),
+        ('http://mcp.internal.example:8080/v1/mcp', 'Bearer conn-token-5678'),
+    ]
