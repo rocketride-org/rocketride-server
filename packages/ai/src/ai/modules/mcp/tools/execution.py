@@ -318,6 +318,7 @@ def register(registry: ToolRegistry) -> None:
         'Start a RocketRide pipeline and return two self-contained URLs for getting files in over a '
         'separate HTTP data channel (file bytes cannot ride the MCP tool call): upload_url for a '
         'programmatic multipart POST, and dropper_url for a human to drag-drop files in a browser. '
+        'Send file parts only to upload_url. Each additional form field creates another pipeline item. '
         'Same inputs as run_pipeline, minus the inline-send path. '
         'Result includes projectId and source for use with log_traces/log_trace.',
         _RUN_DROPPER_PIPE_SCHEMA,

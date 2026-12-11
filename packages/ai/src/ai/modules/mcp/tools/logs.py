@@ -10,6 +10,7 @@ and console still exist, but traces come back empty.
 """
 
 import asyncio
+import json
 from typing import Any, Dict
 
 from ..apps import TRACE_VIEWER_URI
@@ -193,12 +194,15 @@ async def _log_trace(client, tasks, args: Dict[str, Any]) -> dict:
         return err
     project_id, source, team_id = key
     begin_seq = args.get('beginSeq')
-    if begin_seq is None:
-        return _bad('beginSeq is required', 'get it from log_traces (each trace summary carries beginSeq)')
     try:
         begin_seq = int(begin_seq)
     except (TypeError, ValueError):
-        return _bad('beginSeq must be an integer', 'get it from log_traces (each trace summary carries beginSeq)')
+        message = 'beginSeq is required' if begin_seq is None else 'beginSeq must be an integer'
+        example = {'name': 'log_trace', 'arguments': {**_context(project_id, source, team_id), 'beginSeq': 42}}
+        return _bad(
+            message,
+            'Use beginSeq from the chosen summary in log_traces. If its beginSeq is 42, call:\n' + json.dumps(example),
+        )
     try:
         result = await asyncio.wait_for(
             client.log_trace(project_id, source, team_id, begin_seq=begin_seq),
