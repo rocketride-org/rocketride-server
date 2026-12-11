@@ -41,7 +41,7 @@ Beyond `filepath`/`pipeline`, the options accept `source`, `threads`,
 below), and `token`, which overrides the pipeline-id
 segment of the address (the pipeline's `project_id`). Pass the pipeline config
 **as-is** — do not wrap it in `{ pipeline: ... }`; the client sends it to the
-server, which resolves `${ROCKETRIDE_*}` variables. The config's `project_id` is
+server, which runs it as written; a `${...}` placeholder in it is refused. The config's `project_id` is
 **required**: a spec without one is refused with `invalid_argument` naming the
 field.
 

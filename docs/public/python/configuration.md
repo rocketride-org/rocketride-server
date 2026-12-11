@@ -89,8 +89,8 @@ stops retrying so the app can fix credentials and call `connect()` again.
 | `ROCKETRIDE_APIKEY` | API key for authentication |
 | `ROCKETRIDE_TOKEN` | User token, accepted by the [CLI](/connect/cli) as an alternative credential |
 
-The same map drives `${ROCKETRIDE_*}` substitution inside pipeline configs: the raw
-pipeline is sent to the server, which resolves variables from its merged environment.
+No pipeline reads a value from this map: a pipeline takes no `${...}` placeholder,
+and the server refuses one at validate and every start.
 
 ## Timeouts
 
