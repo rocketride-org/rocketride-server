@@ -1168,7 +1168,10 @@ async def test_typecheck_cannot_write_build_info(monkeypatch, build_store, toolc
     assert argv[argv.index('--composite') + 1] == 'false'
     assert argv[argv.index('--tsBuildInfoFile') + 1] == 'null'
     assert argv[argv.index('--pretty') + 1] == 'false'
-    assert argv.index('--tsBuildInfoFile') < argv.index('-p')
+    assert argv[argv.index('--generateTrace') + 1] == 'null'
+    for flag in ('--listFiles', '--explainFiles', '--traceResolution', '--extendedDiagnostics', '--diagnostics'):
+        assert argv[argv.index(flag) + 1] == 'false'
+    assert argv.index('--diagnostics') < argv.index('-p')
 
 
 @pytest.mark.asyncio

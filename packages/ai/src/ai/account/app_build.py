@@ -110,6 +110,16 @@ _PHASE_TIMEOUTS = {
     'harvest': int(os.environ.get('RR_BUILD_TIMEOUT_HARVEST_SECONDS', '600') or 600),
 }
 
+# `null`/`false` on the command line reset the tsconfig value: no build-info
+# or trace file is written, and no file list, resolution trace or source line
+# reaches the build log the developer reads. (typescript < 5.6 reports TS5069
+# for tsBuildInfoFile without incremental, hence the reset.)
+_TSC_FLAGS = (
+    '--noEmit --pretty false --incremental false --composite false --tsBuildInfoFile null'
+    ' --generateTrace null --listFiles false --explainFiles false --traceResolution false'
+    ' --extendedDiagnostics false --diagnostics false'
+).split()
+
 # Bounded retry for INFRA-flavored failures only (store IO, spawn errors).
 # A nonzero tsc/rsbuild exit is the USER's to fix — immutable source under a
 # pinned toolchain reproduces identically, so retrying it is pointless.
@@ -2010,32 +2020,11 @@ class AppBuildWorker:
             if not tsc:
                 raise BuildInfraFailure('typecheck', 'baked typescript missing from the toolchain env')
             await feed.set_phase('typecheck')
-            # `--tsBuildInfoFile null` resets a tsconfig value: typescript
-            # < 5.6 reports TS5069 for tsBuildInfoFile without incremental.
-            # `--pretty false`: diagnostics name a position only, never quote
-            # the source line, so a file tsconfig points tsc at is not echoed
-            # into the build log the developer reads.
-            tsc_args = [
-                '--noEmit',
-                '--pretty',
-                'false',
-                '--incremental',
-                'false',
-                '--composite',
-                'false',
-                '--tsBuildInfoFile',
-                'null',
-                '-p',
-                tsconfig,
-            ]
             code, out = await _exec(
-                [node, tsc, *tsc_args],
-                app_dir,
-                _PHASE_TIMEOUTS['typecheck'],
-                on_line=feed.line,
+                [node, tsc, *_TSC_FLAGS, '-p', tsconfig], app_dir, _PHASE_TIMEOUTS['typecheck'], on_line=feed.line
             )
             await feed.flush()
-            log_parts.append(f'== typecheck ==\n$ node {tsc} {" ".join(tsc_args)}\n{out}')
+            log_parts.append(f'== typecheck ==\n$ node {tsc} {" ".join(_TSC_FLAGS)} -p {tsconfig}\n{out}')
             if code != 0:
                 raise BuildFailure('typecheck', f'tsc --noEmit failed (exit {code})', _tsc_errors(out))
 
