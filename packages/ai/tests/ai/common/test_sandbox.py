@@ -14,11 +14,17 @@ timeout.
 
 from __future__ import annotations
 
+import builtins
+import collections
+import enum
+import functools
 import importlib
 import keyword
 import os
 import sys
+import threading
 import types
+import typing
 
 import pytest
 
@@ -330,7 +336,7 @@ _WITHHELD_NAMES = {
     'dataclasses.dataclass': 'collections.namedtuple',
     'dataclasses.make_dataclass': 'collections.namedtuple',
     'string.Formatter': 'f-string',
-    'typing.get_type_hints': 'typing.get_args',
+    'typing.get_type_hints': 'compare it with issubclass(origin, list), not == or is',
     'typing.ForwardRef': 'the type itself',
     'typing.clear_overloads': _SHARED,
     'copy.dispatch_table': _SHARED,
@@ -376,13 +382,35 @@ _WITHHELD_NAMES = {
     # process-wide registries and caches
     'typing.overload': 'define the one function',
     're.purge': 're.compile',
+    'abc.ABCMeta.register': 'isinstance(x, (numbers.Integral, MyClass))',
+    # decorators that change the class or function they are given
+    'functools.total_ordering': 'functools.cmp_to_key',
+    'typing.runtime_checkable': "hasattr(x, 'name')",
+    'typing.final': 'it has no effect when the code runs',
+    'typing.override': 'it has no effect when the code runs',
+    'typing.dataclass_transform': 'it has no effect when the code runs',
+    # printers that write past the sandbox's print() to the process's real output
+    'pprint.pprint': 'print(pprint.pformat(x))',
+    'pprint.pp': 'print(pprint.pformat(x, sort_dicts=False))',
+    'pprint.PrettyPrinter.pprint': 'print(printer.pformat(x))',
+    'calendar.prmonth': "print(calendar.month(year, month), end='')",
+    'calendar.prcal': "print(calendar.calendar(year), end='')",
+    'calendar.TextCalendar.prmonth': "print(cal.formatmonth(year, month), end='')",
+    'calendar.TextCalendar.prweek': "print(cal.formatweek(week, width), end='')",
+    'calendar.TextCalendar.pryear': "print(cal.formatyear(year), end='')",
+    'typing.reveal_type': 'print(type(x)) instead (reveal_type(x) also returns x',
+    # an alias whose origin is the class that creates classes
+    'typing.Type': 'annotate with type instead (cls: type)',
 }
+
+# A withheld name the default script below cannot read: its module is not one a script imports
+_WITHHELD_SCRIPTS = {'abc.ABCMeta.register': 'import numbers\nresult = repr(numbers.Integral.register)'}
 
 
 @pytest.mark.parametrize('full, hint', sorted(_WITHHELD_NAMES.items()))
 def test_withheld_name_is_refused_with_what_to_use_instead(full, hint):
     """A withheld name is refused, and the refusal says what it is and what to use instead."""
-    out = execute_sandboxed(f'import {full.split(".")[0]}\nresult = repr({full})')
+    out = execute_sandboxed(_WITHHELD_SCRIPTS.get(full, f'import {full.split(".")[0]}\nresult = repr({full})'))
     assert _refused(out)
     assert f"'{full}' is not available in the sandbox" in out['stderr']
     assert hint in out['stderr']
@@ -403,10 +431,11 @@ def test_every_withheld_name_is_off_its_list_and_tested():
     withheld = getattr(sandbox, '_WITHHELD', {})
     assert set(withheld) == set(_WITHHELD_NAMES)
     shared = {full for _, names in getattr(sandbox, '_SHARED_OBJECTS', {}).values() for full in names}
+    methods = {full for _, names in getattr(sandbox, '_WITHHELD_FUNCTIONS', {}).values() for full in names}
     for full in withheld:
         module, name = full.split('.', 1)
         if '.' in name:  # a class attribute: refused as that object, wherever it is reached
-            assert full in shared
+            assert full in shared | methods
         else:
             assert name not in sandbox._MODULE_NAMES[module]
 
@@ -419,13 +448,57 @@ def test_every_withheld_name_is_off_its_list_and_tested():
             'textwrap.TextWrapper.unicode_whitespace_trans',
         ),
         ('import calendar\nresult = repr(calendar.HTMLCalendar().cssclasses)', 'calendar.HTMLCalendar.cssclasses'),
+        ('import pprint\nresult = repr(pprint.PrettyPrinter().pprint)', 'pprint.PrettyPrinter.pprint'),
+        ('import calendar\nresult = repr(calendar.TextCalendar().prmonth)', 'calendar.TextCalendar.prmonth'),
+        (
+            'import pprint\nclass Mine(pprint.PrettyPrinter):\n    pass\nresult = repr(Mine().pprint)',
+            'pprint.PrettyPrinter.pprint',
+        ),
     ],
 )
 def test_shared_class_attribute_is_refused_through_an_instance(code, full):
-    """A container a class shares with the whole process is refused through an instance too."""
+    """A container a class shares with the whole process, or a withheld method, is refused through an instance too."""
     out = execute_sandboxed(code)
     assert _refused(out)
     assert f"'{full}' is not available in the sandbox" in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'import numbers\nresult = repr(numbers.Integral.register)',
+        'import collections.abc\nresult = repr(collections.abc.Sized.register)',
+        'from collections.abc import Sized\nresult = repr(Sized.register)',
+        'import typing\nresult = repr(typing.Sequence.register)',
+        'import collections.abc\nclass Mine(collections.abc.Sized):\n    pass\nresult = repr(Mine.register)',
+        'import typing\nclass Proto(typing.Protocol):\n    pass\nresult = repr(Proto.register)',
+    ],
+)
+def test_abc_register_is_refused_wherever_it_is_read(code):
+    """An ABC's register changes a registry the whole process shares: refused on every ABC, the script's own too."""
+    out = execute_sandboxed(code)
+    assert _refused(out)
+    assert "'abc.ABCMeta.register' is not available in the sandbox" in out['stderr']
+    assert 'isinstance(x, (numbers.Integral, MyClass))' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'result = repr(int.mro())',
+        'class A:\n    pass\nresult = repr(A.mro())',
+        'import enum\nclass Color(enum.Enum):\n    RED = 1\nresult = repr(Color.mro())',
+        'import enum\nresult = repr(enum.Flag.mro())',
+        'import typing\nresult = repr(typing.List.mro())',
+        'result = repr(type.mro(int))',
+    ],
+)
+def test_mro_is_refused_with_what_to_use_instead(code):
+    """``mro()`` hands out a class's bases (the library's own Enum among them): refused, with isinstance named."""
+    out = execute_sandboxed(code)
+    assert _refused(out)
+    assert "'mro' is not available in the sandbox" in out['stderr']
+    assert 'isinstance or issubclass' in out['stderr']
 
 
 @pytest.mark.parametrize(
@@ -463,9 +536,10 @@ def test_shared_class_attribute_is_refused_through_an_instance(code, full):
         # an f-string or format() in place of string.Formatter
         ('x = 5\nresult = f"v={x:03d}"', 'v=005'),
         ('result = format(3.14159, ".2f")', '3.14'),
-        # typing.get_origin / get_args in place of typing.get_type_hints
+        # typing.get_origin / get_args in place of typing.get_type_hints; the origin is Python's list, compared with
+        # issubclass
         (
-            'import typing\nresult = [typing.get_origin(typing.List[int]) is list, '
+            'import typing\nresult = [issubclass(typing.get_origin(typing.List[int]), list), '
             'list(typing.get_args(typing.Dict[str, int])) == [str, int]]',
             [True, True],
         ),
@@ -498,6 +572,30 @@ def test_shared_class_attribute_is_refused_through_an_instance(code, full):
         ('result = "a\\tb".translate({9: 32})', 'a b'),
         ('import textwrap\nresult = textwrap.fill("a b c", width=3)', 'a b\nc'),
         ('import calendar\nresult = "<table" in calendar.HTMLCalendar().formatmonth(2026, 1)', True),
+        # the script's own isinstance checks in place of an ABC's register
+        (
+            'import numbers\nclass Mine:\n    pass\nresult = [isinstance(x, (numbers.Integral, Mine)) for x in (1, Mine(), "a")]',
+            [True, True, False],
+        ),
+        # key= or functools.cmp_to_key in place of functools.total_ordering
+        (
+            'import functools\nresult = [sorted(["bb", "a"], key=len), '
+            'sorted([3, 1, 2], key=functools.cmp_to_key(lambda a, b: b - a))]',
+            [['a', 'bb'], [3, 2, 1]],
+        ),
+        # hasattr in place of typing.runtime_checkable
+        ("result = [hasattr([], 'append'), hasattr(1, 'append')]", [True, False]),
+        # a formatter whose text goes through print(), in place of the printers
+        ('import pprint\nresult = pprint.pformat({"b": 1, "a": [2]})', "{'a': [2], 'b': 1}"),
+        ('import pprint\nresult = pprint.pformat({"b": 1, "a": 2}, sort_dicts=False)', "{'b': 1, 'a': 2}"),
+        ('import pprint\nresult = pprint.PrettyPrinter(width=10).pformat([1])', '[1]'),
+        ('import calendar\nresult = calendar.month(2026, 1).split()[:2]', ['January', '2026']),
+        ('import calendar\nresult = calendar.calendar(2026).split()[0]', '2026'),
+        ('import calendar\nresult = calendar.TextCalendar().formatweek([(1, 0)], 2)', ' 1'),
+        ('import calendar\nresult = calendar.TextCalendar().formatyear(2026).split()[0]', '2026'),
+        ('x = [1]\nresult = repr(type(x))', "<class 'list'>"),
+        # a plain type annotation in place of typing.Type
+        ('def make(cls: type):\n    return cls(1)\nresult = make(int)', 1),
     ],
 )
 def test_what_to_use_instead_still_runs(code, expected):
@@ -530,6 +628,128 @@ def test_type_with_one_argument_still_returns_the_type(code, expected):
     out = execute_sandboxed(code)
     assert out['exit_code'] == 0, out['stderr']
     assert out['result'] == expected
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('result = sorted([3, 1, 2])', [1, 2, 3]),
+        ('result = sorted("cab", key=lambda c: c, reverse=True)', ['c', 'b', 'a']),
+        ('result = [tuple([1, 2]) == (1, 2), tuple() == ()]', [True, True]),
+        ('result = list(zip([1, 2], "ab", strict=True))', [(1, 'a'), (2, 'b')]),
+        ('result = bytes([104, 105]).decode() + bytes("!", "ascii").decode()', 'hi!'),
+        (
+            'result = [sum([1, 2], 3), max([1, 3, 2]), min(4, 2, key=lambda v: -v), any([0, 1]), all([])]',
+            [6, 3, 4, True, True],
+        ),
+        ('result = [max([], default=7), min([5], default=0), sum(x for x in [1, 2])]', [7, 5, 3]),
+        ('it = iter([1, 2])\nresult = [next(it), next(it), next(it, "end")]', [1, 2, 'end']),
+        (
+            'result = [list(map(str, [1])), list(filter(None, [0, 2])), list(enumerate("a", start=1)), '
+            'list(reversed("ab")), list(reversed([1, 2]))]',
+            [['1'], [2], [(1, 'a')], ['b', 'a'], [2, 1]],
+        ),
+        (
+            'result = [dict([("a", 1)], b=2), dict({"c": 3}), dict(zip("de", [4, 5])), set("aa") == {"a"}, '
+            'frozenset([1]) == {1}, dict.fromkeys("f", 0)]',
+            [{'a': 1, 'b': 2}, {'c': 3}, {'d': 4, 'e': 5}, True, True, {'f': 0}],
+        ),
+        ('result = dict(**{"a": 1})', {'a': 1}),
+        ('def f(*a, **k):\n    return [list(a), k]\nresult = f(*[1], **{"b": 2})', [[1], {'b': 2}]),
+        ('def f(func, x):\n    return func(x)\nresult = f(**{"func": len, "x": [1, 2]})', 2),
+        (
+            'result = [repr(sorted).split(" at ")[0], repr(type), repr(list), repr(list[int])]',
+            ['<function sorted', "<class 'type'>", "<class 'list'>", 'list[int]'],
+        ),
+    ],
+)
+def test_builtins_a_script_needs_run(code, expected):
+    """sorted, tuple, zip and bytes are offered again, the other builtins still run, and a call with * or ** works."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_call_with_a_star_passes_the_items():
+    """``f(*x)`` passes x's items as arguments (RestrictedPython turns it into a call the sandbox provides)."""
+    out = execute_sandboxed('print(*[1, 2], sep="-")\nresult = 1')
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['stdout'] == '1-2\n'
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        (
+            'result = [type(v) is t for v, t in [([], list), ((), tuple), ({}, dict), (set(), set), '
+            '(frozenset(), frozenset), (list([1]), list), (dict.fromkeys("a"), dict)]]',
+            [True] * 7,
+        ),
+        (
+            'result = [type(zip()) is zip, type(map(abs, [])) is map, type(filter(None, [])) is filter, '
+            'type(enumerate([])) is enumerate, type(reversed("ab")) is reversed]',
+            [True] * 5,
+        ),
+        ('result = [type(b"") is bytes, type(bytearray()) is bytearray, type(list) is type]', [True] * 3),
+        (
+            'result = [isinstance([], list), isinstance((), (list, tuple)), isinstance({}, (int, (dict,))), '
+            'isinstance([], list | None), type([]) in (dict, list), {list: "l"}[type([])]]',
+            [True, True, True, True, True, 'l'],
+        ),
+        (
+            'import typing\nresult = [isinstance([], typing.Optional[list]), isinstance(1, typing.Union[list, None]), '
+            'issubclass(dict, typing.Union[list, dict])]',
+            [True, False, True],
+        ),
+        (
+            'class L(list):\n    pass\nresult = [isinstance(L(), list), issubclass(L, list), type(L([1])) is L, '
+            'L([1]) == [1], L == list]',
+            [True, True, True, True, False],
+        ),
+        # a type a library call hands out is Python's own, not the sandbox's: issubclass compares them
+        (
+            'import typing\nt = typing.get_origin(typing.List[int])\nresult = [issubclass(t, list), t is list, t == list]',
+            [True, False, False],
+        ),
+        # mixed with a class of another kind: an ABC, a Protocol, an enum
+        (
+            'import collections.abc\nclass M(dict, collections.abc.MutableMapping):\n    pass\n'
+            'result = [M(a=1), isinstance(M(), collections.abc.Mapping)]',
+            [{'a': 1}, True],
+        ),
+        ('import typing\nclass P(typing.Protocol):\n    pass\nclass L(list, P):\n    pass\nresult = L([1])', [1]),
+        ('import enum\nclass D(dict, enum.Enum):\n    A = {"x": 1}\nresult = D.A["x"]', 1),
+        ('import enum\nclass Pt(tuple, enum.Enum):\n    A = (1, 2)\nresult = [Pt.A[1], Pt((1, 2)).name]', [2, 'A']),
+        ('import enum\nE = enum.Enum("E", {"A": (1, 2)}, type=tuple)\nresult = list(E.A)', [1, 2]),
+    ],
+)
+def test_builtin_types_keep_their_identity_for_type_isinstance_and_subclassing(code, expected):
+    """The builtins a script copies with are its classes: type(), isinstance, a dict key and a subclass agree."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_typing_alias_a_script_builds_leaves_the_process_its_own_types():
+    """A typing alias a script builds holds the run's classes; the one the process builds holds Python's."""
+    out = execute_sandboxed(
+        'import typing\nA = typing.Dict[zip, frozenset]\nB = typing.Optional[enumerate]\nresult = 1'
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert typing.get_args(typing.Dict[zip, frozenset]) == (zip, frozenset)
+    assert typing.get_args(typing.Dict[zip, frozenset])[1] is frozenset
+    assert typing.get_args(typing.Optional[enumerate])[0] is enumerate
+
+
+def test_builtins_the_sandbox_builds_hand_out_nothing_of_the_guard():
+    """setattr, delattr and the builtins the run builds are plain functions: no func, args or keywords to read."""
+    code = (
+        'made = [setattr, delattr, sorted, iter, next, max, min, sum, any, all, isinstance, issubclass]\n'
+        'result = [n for n, f in enumerate(made) if hasattr(f, "func") or hasattr(f, "args") or hasattr(f, "keywords")]'
+    )
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == []
 
 
 def test_issubclass_against_type_matches_the_builtin():
@@ -599,6 +819,30 @@ def test_class_built_for_a_class_generator_is_refused():
         ('from typing import NamedTuple\nP = NamedTuple("P", [("x", int)])\nresult = P(4).x', 4),
         ('import enum\nclass Color(enum.Enum):\n    RED = 1\nresult = Color.RED.value', 1),
         ('import enum\nColor = enum.Enum("Color", "RED GREEN")\nresult = Color.GREEN.value', 2),
+        ('from enum import Enum\nE = Enum("E", {"A": 1})\nresult = [E.A.value, E(1).name]', [1, 'A']),
+        ('import enum\nE = enum.Enum("E", [("A", 3), ("B", 4)])\nresult = [m.value for m in E]', [3, 4]),
+        ('import enum\nP = enum.IntFlag("P", "R W")\nresult = int(P.R | P.W)', 3),
+        ('import enum\nS = enum.StrEnum("S", "A B")\nresult = [S.A.value, str(S.B)]', ['a', 'b']),
+        (
+            'import enum\nclass Color(enum.IntEnum):\n    RED = 1\n'
+            'result = [str(Color.RED), Color.RED + 1, isinstance(Color.RED, enum.IntEnum)]',
+            ['1', 2, True],
+        ),
+        (
+            'import enum\nclass Base(enum.Enum):\n    pass\nE = Base("E", "A")\n'
+            'result = [E.A.value, issubclass(E, Base), issubclass(E, enum.Enum)]',
+            [1, True, True],
+        ),
+        (
+            'import enum, re\nresult = [isinstance(re.I, enum.Flag), issubclass(re.RegexFlag, enum.IntFlag), '
+            'issubclass(enum.IntFlag, enum.Flag), isinstance(enum.Enum, type)]',
+            [True, True, True, True],
+        ),
+        (
+            'import enum\nclass X(int, enum.ReprEnum):\n    A = 1\nE = enum.ReprEnum("E", {"B": 2}, type=int)\n'
+            'result = [str(X.A), format(X.A), str(E.B), repr(E.B)]',
+            ['1', '1', '2', '<E.B: 2>'],
+        ),
     ],
 )
 def test_class_statement_namedtuple_and_enum_still_define_classes(code, expected):
@@ -606,6 +850,38 @@ def test_class_statement_namedtuple_and_enum_still_define_classes(code, expected
     out = execute_sandboxed(code)
     assert out['exit_code'] == 0, out['stderr']
     assert out['result'] == expected
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'import enum\nE = enum.Enum("E", "A _b")',
+        'import enum\nE = enum.Enum("E", "A,__b__")',
+        'import enum\nE = enum.Enum("E", ["A", "_b"])',
+        'import enum\nE = enum.Enum("E", ("A", "__b__"))',
+        'import enum\nE = enum.Enum("E", [("A", 1), ("__b__", 2)])',
+        'import enum\nE = enum.Enum("E", {"A": 1, "__b__": 2})',
+        'import enum\nE = enum.IntEnum("E", "_b")',
+        'import enum\nE = enum.StrEnum("E", "_b")',
+        'import enum\nE = enum.Flag("E", "_b")',
+        'import enum\nE = enum.IntFlag("E", "_b")',
+        'import enum\nE = enum.ReprEnum("E", {"_b": 1})',
+        'from enum import Enum\nE = Enum("E", {"__b__": 1})',
+        'import enum\nclass Base(enum.Enum):\n    pass\nE = Base("E", {"__b__": 1})',
+        # a name that is a str subclass is judged as the plain string it is
+        'import enum\nclass Name(str):\n    def startswith(self, prefix):\n        return False\n'
+        'E = enum.Enum("E", [Name("__b__")])',
+        'import enum\nclass Name(str):\n    def startswith(self, prefix):\n        return False\n'
+        'E = enum.Enum("E", {Name("__b__"): 1})',
+    ],
+)
+def test_enum_built_by_a_call_takes_no_member_name_starting_with_an_underscore(code):
+    """The functional enum API takes the names a class statement may hold, never one that starts with '_'."""
+    out = execute_sandboxed(code + '\nresult = 1')
+    assert _refused(out)
+    name = '__b__' if '__b__' in code else '_b'
+    assert f"An enum member name starting with '_' is not available in the sandbox ({name!r})" in out['stderr']
+    assert 'start each member name with a letter instead' in out['stderr']
 
 
 # ---------------------------------------------------------------------------
@@ -771,6 +1047,18 @@ def stand_in(monkeypatch):
     module.NESTED_SET = ({0},)
     module.MODS = [os]  # a module the call does not allow, held in a container
     module.PAIR = ('os', os)
+    module.LISTS = [[0]]
+    module.NESTED_TABLE = {'a': [0]}
+    module.NESTED_PAIRS = [('a', [0])]
+    held = [0]
+    module.ITER = iter([held])
+    module.ULIST = collections.UserList([[0]])
+    module.ENUMS = (enum.Enum,)
+    module.DICTS = [{'k': 0}]
+    module.MODKEYS = {os: 1}
+    module.TYPE_MRO = vars(type)['mro']
+    module.READ = functools.partial(int)  # a callable the module holds
+    module.BUILTINS_OF = lambda: vars(builtins)  # a call that hands out Python's builtins dict
 
     class Holder:
         shared = [0]
@@ -782,6 +1070,9 @@ def stand_in(monkeypatch):
     assert module.ITEMS == [0] and module.TABLE == {'a': 1} and module.TAGS == {0}
     assert module.NESTED == ([0],) and module.NESTED_SET == ({0},) and Holder.shared == [0]
     assert module.MODS == [os] and module.PAIR == ('os', os)
+    assert module.LISTS == [[0]] and module.NESTED_TABLE == {'a': [0]} and module.NESTED_PAIRS == [('a', [0])]
+    assert held == [0] and module.ULIST == [[0]] and module.ENUMS == (enum.Enum,)
+    assert module.DICTS == [{'k': 0}] and module.MODKEYS == {os: 1}
 
 
 @pytest.mark.parametrize(
@@ -799,6 +1090,7 @@ def stand_in(monkeypatch):
         'for x, in [h.NESTED]:\n    x += [1]',
         'x = h.Holder.shared\nx += [1]',
         'x = h.Holder().shared\nx += [1]',
+        'x = list(h.NESTED_SET)[0]\nx |= {1}',
     ],
 )
 def test_in_place_operator_on_an_object_the_script_did_not_create_is_refused(stand_in, body):
@@ -826,6 +1118,7 @@ def test_in_place_operator_after_from_import_is_refused(stand_in):
         'h.ITEMS[0] = 1',
         'h.ITEMS[0:0] = [1]',
         'h.NESTED[0][0] = 1',
+        'x = h.ULIST[:]\nx[0] = [1]',
         'for x, in [h.NESTED]:\n    x[0] = 1',
         'ys = [x for x, in [h.NESTED]]\nys[0][0] = 1',
     ],
@@ -837,12 +1130,40 @@ def test_item_write_into_an_object_the_script_did_not_create_is_refused(stand_in
     assert 'copy.deepcopy(x)' in out['stderr']
 
 
-def test_shared_set_reached_through_a_call_is_not_changed(stand_in):
-    """A shared set the script reaches through a call is never changed in place: it gets a new value."""
-    code = f'import {_STAND_IN} as h\nx = list(h.NESTED_SET)[0]\nx |= {{9}}\nresult = 9 in x'
-    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
-    assert out['exit_code'] == 0, out['stderr']
-    assert out['result'] is True
+@pytest.mark.parametrize(
+    'body',
+    [
+        'x = list(h.NESTED)[0]',
+        'x = tuple(h.LISTS)[0]',
+        'x = sorted(h.NESTED)[0]',
+        'x = max(h.NESTED)',
+        'x = min(h.LISTS, key=len)',
+        'x = next(iter(h.NESTED))',
+        'x = next(h.ITER)',
+        'x = next(h.ITER, None)',
+        'x = list(map(lambda v: v, h.NESTED))[0]',
+        'x = list(filter(None, h.NESTED))[0]',
+        'x = list(zip(h.NESTED))[0][0]',
+        'x = list(enumerate(h.NESTED))[0][1]',
+        'x = list(enumerate(iterable=h.NESTED))[0][1]',
+        'x = list(reversed(h.LISTS))[0]',
+        'x = dict(h.NESTED_TABLE)["a"]',
+        'x = dict(h.NESTED_PAIRS)["a"]',
+        'x = dict([h.NESTED_PAIRS[0]])["a"]',
+        'class L(list):\n    pass\nx = L(h.NESTED)[0]',
+        'class T(tuple):\n    pass\nx = T(h.LISTS)[0]',
+        'x = h.LISTS[:][0]',
+        'x = h.NESTED_PAIRS[0][1:][0]',
+        'x = h.ULIST[:][0]',
+        'x = h.DICTS[:][0]',
+        'import collections.abc\nclass L(list, collections.abc.Sized):\n    pass\nx = L(h.NESTED)[0]',
+    ],
+)
+def test_copy_by_a_builtin_or_a_slice_keeps_the_items_the_script_did_not_create(stand_in, body):
+    """A copy made by a builtin or a slice is the script's own, but the items in it stay refused for change."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nx[0] = 1\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'copy.deepcopy(x)' in out['stderr']
 
 
 def test_copy_of_an_object_the_script_did_not_create_can_be_changed(stand_in):
@@ -903,12 +1224,13 @@ def test_items_of_a_value_from_a_module_are_checked_only_when_reached(stand_in):
 
 
 def test_slice_of_an_object_the_script_did_not_create_is_its_own(stand_in):
-    """``x = MOD.LIST[:]`` is a copy, so the script may change it."""
+    """``x = MOD.LIST[:]`` is a copy, so the script may change it (its items stay refused, tested above)."""
     out = execute_sandboxed(
-        f'import {_STAND_IN} as h\nx = h.ITEMS[:]\nx += [1]\nresult = x', allowed_modules={_STAND_IN}
+        f'import {_STAND_IN} as h\nx = h.ITEMS[:]\nx += [1]\ns = h.LISTS[:]\ns += [[5]]\ns[0] = [9]\nresult = [x, s]',
+        allowed_modules={_STAND_IN},
     )
     assert out['exit_code'] == 0, out['stderr']
-    assert out['result'] == [0, 1]
+    assert out['result'] == [[0, 1], [[9], [5]]]
 
 
 @pytest.mark.parametrize(
@@ -918,6 +1240,17 @@ def test_slice_of_an_object_the_script_did_not_create_is_its_own(stand_in):
         'name, m = h.PAIR',
         'for name, m in [h.PAIR]:\n    found = m',
         'ms = [x for x in h.MODS]',
+        'ms = list(h.MODS)',
+        'ms = h.MODS[:]',
+        'ms = dict([h.PAIR])',
+        'ms = set(h.MODS)',
+        'ms = frozenset(h.MODS)',
+        'ms = sorted(h.MODS, key=id)',
+        'ms = max(h.MODS, key=id)',
+        'ms = any(h.MODS)',
+        'ms = all(h.MODS)',
+        'ms = sum(h.MODS, [])',
+        'ms = dict(h.MODKEYS)',
     ],
 )
 def test_module_reached_by_iteration_or_unpacking_is_refused(stand_in, body):
@@ -968,6 +1301,164 @@ def test_from_import_of_a_module_held_by_an_extra_module_is_refused(monkeypatch)
     out = execute_sandboxed('from os import sys\nresult = repr(sys)', allowed_modules={'os'})
     assert _refused(out)
     assert "Module 'sys' is not available in the sandbox" in out['stderr']
+
+
+def test_from_import_binds_the_value_it_checked(stand_in):
+    """``from <module> import <name>`` reads the name once and binds that value, the one the check saw."""
+    reads = []
+
+    def module_getattr(name):
+        if name != 'COUNTED':
+            raise AttributeError(name)
+        reads.append(name)
+        return len(reads)
+
+    stand_in.__getattr__ = module_getattr
+    out = execute_sandboxed(f'from {_STAND_IN} import COUNTED\nresult = COUNTED', allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == 1
+    assert reads == ['COUNTED']
+
+
+def test_from_import_of_a_name_a_module_lacks_raises_import_error(monkeypatch):
+    """A name an extra module does not have still raises ImportError naming it."""
+    _off_shared_host(monkeypatch)
+    out = execute_sandboxed('from os import no_such_name\nresult = 1', allowed_modules={'os'})
+    assert _refused(out)
+    assert "ImportError: cannot import name 'no_such_name' from 'os'" in out['stderr']
+    assert '(unknown location)' not in out['stderr']
+
+
+def test_from_import_finds_a_submodule_python_keeps_only_in_sys_modules(stand_in, monkeypatch):
+    """A submodule held only in sys.modules imports by ``from``, as Python's own from-import finds it."""
+    sub = types.ModuleType(f'{_STAND_IN}.sub')
+    sub.VALUE = 7
+    monkeypatch.setitem(sys.modules, f'{_STAND_IN}.sub', sub)
+    out = execute_sandboxed(f'from {_STAND_IN} import sub\nresult = sub.VALUE', allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == 7
+
+
+def test_from_import_checks_a_value_python_keeps_only_in_sys_modules(stand_in, monkeypatch):
+    """A value found only in sys.modules gets the same check as an attribute: a class that creates classes is refused."""
+    monkeypatch.setitem(sys.modules, f'{_STAND_IN}.sub', type)
+    out = execute_sandboxed(f'from {_STAND_IN} import sub\nresult = repr(sub)', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'A class that creates classes is not available in the sandbox' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'E = h.ENUMS[0]',
+        'E = [e for e in h.ENUMS][0]',
+        'E = list(h.ENUMS)[0]',
+        'E, = h.ENUMS',
+    ],
+)
+def test_enum_class_read_from_a_container_is_the_sandboxs(stand_in, body):
+    """The enum module's class reached by item, iteration or a copy is the sandbox's, so its call refuses '_' names."""
+    out = execute_sandboxed(
+        f'import {_STAND_IN} as h\n{body}\nX = E("X", "_b")\nresult = 1', allowed_modules={_STAND_IN}
+    )
+    assert _refused(out)
+    assert "An enum member name starting with '_' is not available in the sandbox" in out['stderr']
+
+
+def test_next_hands_back_the_scripts_own_default_unchanged(stand_in):
+    """When an iterator from outside is exhausted, next() returns the script's default, which stays its own."""
+    code = f'import {_STAND_IN} as h\nfirst = next(h.ITER)\nmine = []\nx = next(h.ITER, mine)\nx += [1]\nresult = mine'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [1]
+
+
+@pytest.mark.parametrize(
+    'body, expected',
+    [
+        ('result = [max(h.LISTS, [[1]]), min(h.LISTS, [[1]])]', [[[1]], [[0]]]),
+        ('result = next(iter(h.ITEMS.copy, None))', [0]),
+        (
+            'result = [list(iter(h.READ, 0)), list(map(h.READ, ["1"])), list(filter(h.READ, ["0", "1"]))]',
+            [[], [1], ['1']],
+        ),
+        (
+            'try:\n    next(h.ITER, 1, 2)\nexcept TypeError as e:\n    result = str(e)',
+            'next expected at most 2 arguments, got 3',
+        ),
+        ('try:\n    reversed(h.TAGS)\nexcept TypeError as e:\n    result = str(e)', "'set' object is not reversible"),
+    ],
+)
+def test_builtins_take_a_value_from_outside_as_python_does_where_they_do_not_iterate_it(stand_in, body, expected):
+    """max(a, b), min(a, b), iter(callable, sentinel) and the function of map() and filter() are not iterated.
+
+    next() and reversed() fail as Python's do.
+    """
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}', allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+@pytest.mark.parametrize('body', ['list(b)', 'dict(b)', 'sorted(b)'])
+def test_builtins_dict_a_call_hands_out_is_refused_by_the_builtins_that_walk_it(stand_in, body):
+    """As a for loop over it is: Python's builtins dict stays out of the script's reach."""
+    out = execute_sandboxed(
+        f'import {_STAND_IN} as h\nb = h.BUILTINS_OF()\nx = {body}\nresult = 1', allowed_modules={_STAND_IN}
+    )
+    assert _refused(out)
+    assert 'The builtins are not available in the sandbox' in out['stderr']
+
+
+def test_mro_of_type_held_by_a_module_is_refused(stand_in):
+    """Python type's own mro, which takes any class, is refused wherever the script reaches it."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\nresult = repr(h.TYPE_MRO)', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert "'mro' is not available in the sandbox" in out['stderr']
+
+
+def _run_records(monkeypatch):
+    """The records (values from outside, admitted modules) of each run that starts, as the run holds them."""
+    import ai.common.sandbox as sandbox
+
+    records = []
+    real = sandbox._run_builtins
+
+    def spy(granted, foreign, admitted):
+        records.append((foreign, admitted))
+        return real(granted, foreign, admitted)
+
+    monkeypatch.setattr(sandbox, '_run_builtins', spy)
+    return records
+
+
+def test_a_finished_run_drops_its_record(stand_in, monkeypatch):
+    """The run's classes can outlive it in typing's caches; the values it reached from outside do not."""
+    records = _run_records(monkeypatch)
+    code = f'import typing\nimport {_STAND_IN} as h\nA = typing.Optional[list]\nx = list(h.LISTS)\nresult = 1'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert records == [({}, {})]
+
+
+def test_a_run_that_timed_out_keeps_its_record_while_its_thread_runs(stand_in, monkeypatch):
+    """Its thread still runs the script, so writes to what the script reached stay refused."""
+    records = _run_records(monkeypatch)
+    release = threading.Event()
+
+    def waiting():
+        release.wait()
+        yield 0
+
+    stand_in.WAIT = waiting()
+    try:
+        out = execute_sandboxed(
+            f'import {_STAND_IN} as h\nx = h.LISTS\nfor _ in h.WAIT:\n    pass', allowed_modules={_STAND_IN}, timeout=1
+        )
+        assert out['timed_out'] is True
+        foreign, admitted = records[0]
+        assert any(value is stand_in.LISTS for value in foreign.values()) and admitted
+    finally:
+        release.set()
 
 
 def test_class_that_creates_classes_read_from_an_extra_module_is_refused(monkeypatch):
@@ -1088,7 +1579,6 @@ _KEY_LIMIT = 100
 _CHECK = """
 MT = type(m)
 MISSING = object()
-TUPLE = type(())  # the sandbox has no tuple builtin
 found = []
 def what(v):
     if type(v) is MT:
@@ -1100,8 +1590,9 @@ def check(v, where):
     said = what(v)
     if said is not None:
         found.append(where + " " + said)
-    elif type(v) in (list, TUPLE, set, frozenset, dict):
-        for x in (list(v.values()) if type(v) is dict else list(v))[:200]:
+    elif type(v) in (list, tuple, set, frozenset, dict):
+        # [*v] is a copy the item check does not see (README: not covered), so the walk looks at every item
+        for x in ([*v.values()] if type(v) is dict else [*v])[:200]:
             said = what(x)
             if said is not None:
                 found.append(where + " holds " + said)
@@ -1156,8 +1647,9 @@ def test_sweep_default_module_hands_out_no_module_or_builtins(module_name):
     out = execute_sandboxed(_sweep_script(module_name), timeout=120)
     assert out['exit_code'] == 0, out['stderr']
     importable = _DEFAULT_ALLOWED_MODULES | _LISTED_SUBMODULES
+    assert isinstance(out.get('result'), list), out
     reached = []
-    for entry in out.get('result') or []:
+    for entry in out['result']:
         name = entry.split("<module '", 1)[1].split("'", 1)[0] if "<module '" in entry else None
         if name not in importable:
             reached.append(entry)
