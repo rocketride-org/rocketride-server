@@ -22,6 +22,7 @@ const crypto = require('crypto');
 const os = require('os');
 const net = require('net');
 const { spawn } = require('child_process');
+const { StringDecoder } = require('string_decoder');
 const { exists } = require('./fs');
 const { BUILD_ROOT, DIST_ROOT } = require('./paths');
 
@@ -656,6 +657,32 @@ function openServerLog(logName, diagnostics) {
 }
 
 /**
+ * One output stream of the server, written to its log file a whole line at a time, each line headed by the time
+ * it completed. A line split across chunks is joined before it is written, and a character split across chunks is
+ * decoded whole; what is left unterminated is written when the stream ends.
+ *
+ * @param {fs.WriteStream} logStream - The server's log file.
+ * @returns {{ push: (data: Buffer) => void, end: () => void }} Takes the stream's chunks; end() writes the rest.
+ */
+function stampedLines(logStream) {
+	const decoder = new StringDecoder('utf8');
+	let partial = '';
+	const write = (text, final) => {
+		partial += text;
+		const end = final ? partial.length : partial.lastIndexOf('\n') + 1;
+		if (end <= 0) return;
+		const lines = partial.slice(0, end);
+		partial = partial.slice(end);
+		const stamp = new Date().toISOString();
+		logStream.write(lines.replace(/^(?=.)/gm, () => `${stamp} `) + (final && !lines.endsWith('\n') ? '\n' : ''));
+	};
+	return {
+		push: (data) => write(decoder.write(data), false),
+		end: () => write(decoder.end(), true),
+	};
+}
+
+/**
  * Start a Python server using the engine executable
  *
  * Waits indefinitely for the server to emit "Application startup complete."
@@ -808,8 +835,6 @@ async function startServer(options) {
 			const text = data.toString();
 			outputBuffer += text;
 
-			if (logStream) logStream.write(data);
-
 			// Retain the tail unconditionally. Callers typically stop consuming
 			// onOutput once the server is ready, so this is the only thing that
 			// preserves the server's final output when it dies mid-run.
@@ -877,14 +902,32 @@ async function startServer(options) {
 			}
 		};
 
-		serverProcess.stdout.on('data', checkReady);
-		serverProcess.stderr.on('data', checkReady);
+		// Each line of the log file carries the time it arrived, so a client's timeout can be set against it
+		const stdoutLog = logStream ? stampedLines(logStream) : null;
+		const stderrLog = logStream ? stampedLines(logStream) : null;
+		let logEnded = false;
+		const endLog = () => {
+			// 'error' and then 'close' can both come: the file is ended once
+			if (logEnded) return;
+			logEnded = true;
+			stdoutLog?.end();
+			stderrLog?.end();
+			logStream?.end();
+		};
+		serverProcess.stdout.on('data', (data) => {
+			stdoutLog?.push(data);
+			checkReady(data);
+		});
+		serverProcess.stderr.on('data', (data) => {
+			stderrLog?.push(data);
+			checkReady(data);
+		});
 
 		// 'close' follows the last byte of both streams; 'exit' can come before it.
-		serverProcess.on('close', () => logStream?.end());
+		serverProcess.on('close', endLog);
 
 		serverProcess.on('error', (err) => {
-			logStream?.end();
+			endLog();
 			if (!resolved) {
 				resolved = true;
 				releasePortWindow(portWindow);

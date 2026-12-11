@@ -20,13 +20,24 @@ const lib = require('./index');
 // Every pytest run a target asks for, recorded instead of started
 const runs = [];
 
+// Every other command a target runs: its arguments and options, recorded instead of started
+const commands = [];
+
+// What the stand-in answers a collection with (the slow tests' listing): what pytest -q --collect-only prints for
+// one slow case out of five, unless a case sets another
+const ONE_SLOW_CASE = 'tests/ai/x/test_x.py::test_one\n\n1/5 tests collected (4 deselected) in 0.01s\n';
+let listingOutput = ONE_SLOW_CASE;
+
 // The targets take runPytest and execCommand from the shared library when they
 // load, so the stand-ins replace them before any target is required
 lib.runPytest = async ({ extraArgs = [] }) => {
 	runs.push(extraArgs);
 	return { skipped: false };
 };
-lib.execCommand = async () => {};
+lib.execCommand = async (command, args = [], opts = {}) => {
+	commands.push({ args, opts });
+	return opts.collect ? listingOutput : { stdout: '', stderr: '', code: 0 };
+};
 
 /**
  * Run one target's pytest action with the given builder options.
@@ -72,3 +83,81 @@ for (const [tasksFile, name, bracket] of TARGETS) {
 		assert.ok(!args.includes('-k'));
 	});
 }
+
+/**
+ * Run ai:run-pytest with the given builder options; the main pass's arguments and every other command it ran.
+ *
+ * @param {object} options  Builder options, as the command line sets them.
+ * @returns {Promise<{ main: string[], commands: Array<{ args: string[], opts: object }> }>}
+ */
+async function runAiPytest(options) {
+	runs.length = 0;
+	commands.length = 0;
+	const mod = require(path.join(__dirname, '..', '..', 'packages/ai/scripts/tasks.js'));
+	const def = mod.actions.find((action) => action.name === 'ai:run-pytest');
+	await def.action(options).run({ options, brackets: {} }, { output: '' });
+	return { main: runs[0], commands: commands.slice() };
+}
+
+/** The index in args of the first occurrence of the run of values in seq, or -1. */
+function indexOfRun(args, seq) {
+	return args.findIndex((_, i) => seq.every((value, j) => args[i + j] === value));
+}
+
+// Options a caller gives through --pytest: verbosity, which no slow command takes, and two the slow processes keep
+const CALLER = ['-v', '-q', '--sys-modules-guard=report', '-x'];
+
+test('ai:run-pytest leaves the slow tests out of its main pass', async () => {
+	const { main } = await runAiPytest({});
+	assert.ok(indexOfRun(main, ['-m', 'not slow']) >= 0);
+});
+
+// The listing: no coverage, no options from addopts or the environment, no caller verbosity, the pattern as its -k
+test('ai:run-pytest lists the slow tests in one format, with the caller selection', async () => {
+	process.env.PYTEST_ADDOPTS = '-v';
+	try {
+		const { commands: ran } = await runAiPytest({ pytest: CALLER, pytestPattern: 'memory and not text' });
+		const listing = ran.find(({ args }) => args.includes('--collect-only'));
+		assert.ok(listing, 'the slow tests were listed');
+		const { args, opts } = listing;
+		assert.ok(indexOfRun(args, ['-m', 'slow']) >= 0);
+		assert.ok(args.includes('--no-cov'));
+		assert.ok(indexOfRun(args, ['-o', 'addopts=']) >= 0);
+		assert.ok(!args.includes('-v'));
+		assert.strictEqual(args.filter((arg) => arg === '-q').length, 1, 'its own -q only');
+		assert.ok(args.includes('--sys-modules-guard=report') && args.includes('-x'));
+		assert.deepStrictEqual(args.slice(-2), ['-k', 'memory and not text']);
+		assert.strictEqual(opts.env.PYTEST_ADDOPTS, undefined);
+	} finally {
+		delete process.env.PYTEST_ADDOPTS;
+	}
+});
+
+// Each slow process: its file from the package, the caller's options, no -k, coverage or caller verbosity
+test('ai:run-pytest runs each slow test in a process of its own', async () => {
+	const { commands: ran } = await runAiPytest({ pytest: CALLER, pytestPattern: 'memory' });
+	const processes = ran.filter(({ args }) => args.some((arg) => arg.endsWith('::test_one')));
+	assert.strictEqual(processes.length, 1, 'one process for the one slow case');
+	const { args } = processes[0];
+	const target = args.find((arg) => arg.endsWith('::test_one'));
+	assert.ok(path.isAbsolute(target.split('::')[0]), `an absolute file: ${target}`);
+	assert.ok(target.split('::')[0].endsWith(path.join('packages', 'ai', 'tests', 'ai', 'x', 'test_x.py')));
+	assert.ok(indexOfRun(args, ['-m', 'slow']) >= 0);
+	assert.ok(args.includes('--no-cov'));
+	assert.ok(args.includes('--sys-modules-guard=report') && args.includes('-x'));
+	assert.ok(!args.includes('-k'));
+	assert.ok(!args.includes('-q'));
+});
+
+// A listing in another format, or no output at all, must stop the step instead of running no slow test
+test('ai:run-pytest stops on a slow listing it cannot read', async () => {
+	try {
+		// What a listing prints when something made it verbose: a tree, not node ids
+		listingOutput = '<Module test_x.py>\n  <Function test_one>\n\n1/5 tests collected (4 deselected) in 0.01s\n';
+		await assert.rejects(runAiPytest({}), /listing could not be read/);
+		listingOutput = undefined;
+		await assert.rejects(runAiPytest({}), /listing could not be read/);
+	} finally {
+		listingOutput = ONE_SLOW_CASE;
+	}
+});
