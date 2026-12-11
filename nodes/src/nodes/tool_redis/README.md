@@ -117,7 +117,7 @@ with the current node sources and test dependencies installed.
 | `tool_redis.key_prefix` | `string` | **Key prefix**<br/>Required literal app/environment namespace ending in a colon, using letters, digits, colon, underscore or hyphen. Always prepended; not per-user authorization. | `"rr:"` |
 | `tool_redis.max_connections` | `integer` | **Maximum connections**<br/>Finite pool size per node/pipeline; exhausted pools return an error rather than waiting indefinitely. | `10` |
 | `tool_redis.max_value_bytes` | `integer` | **Maximum value bytes**<br/>UTF-8 payload cap, at most 64 KiB. Serialized results are additionally capped at 128 KiB. | `65536` |
-| `tool_redis.password` | `string` | **Password**<br/>The Redis password, written in this setting. Stored as a secure credential field. Leave it empty for a server with no password, and when signing in with a Redis connection. | `""` |
+| `tool_redis.password` | `string` | **Password**<br/>The Redis password, written in this setting. Leave it empty for a server with no password, and when signing in with a Redis connection. | `""` |
 | `tool_redis.port` | `integer` | **Port**<br/>Redis endpoint port. | `6379` |
 | `tool_redis.socket_connect_timeout` | `number` | **Connect timeout (seconds)**<br/>Maximum time for a connection attempt. | `3` |
 | `tool_redis.socket_timeout` | `number` | **Socket timeout (seconds)**<br/>Maximum socket wait per command. No automatic command retries. | `5` |
