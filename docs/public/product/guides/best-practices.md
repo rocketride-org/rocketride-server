@@ -38,8 +38,8 @@ leave the node's own key empty and choose an n8n or Telegram connection for the
 node, never the key itself.
 
 Nothing fills a `${ROCKETRIDE_...}` placeholder. A `${...}` in a pipeline is
-ordinary text: validate and every start accept it, and the node receives it
-exactly as written. Write every other value (model name, URL, collection,
+ordinary text: nothing fills it, and its setting takes it as it takes any other
+text (a setting that must be a number refuses it). Write every other value (model name, URL, collection,
 prompt) in the node's settings. A value that should vary per request is a pipeline parameter,
 passed with each call, and only for a field the node marks as one; never a
 secret. The variables on your organization, team and user settings pages are

@@ -82,7 +82,7 @@ Authentication failures are **not** retried automatically — fix credentials an
 
 The client reads these only for its own connection; nothing from them is sent to a run.
 Replace the map at runtime with `setEnv()`. Nothing fills a `${...}` placeholder:
-it reaches the node as written. A secret is the node's connection (Settings > Agent
+it is text like any other in its setting. A secret is the node's connection (Settings > Agent
 Connections), any other value is written in the node's setting, and a per-request value
 is a [pipeline parameter](/clients/typescript/pipelines). A node that still declares its
 own key field (`llm_bedrock`'s `accessKey` and `secretKey`) takes the key in that setting,

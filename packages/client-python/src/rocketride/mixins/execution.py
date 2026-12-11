@@ -396,7 +396,7 @@ class ExecutionMixin(DAPClient):
         without one is refused with ``invalid_argument`` naming the field.
 
         No environment values go with the pipeline: nothing fills a ``${...}``
-        in a pipeline, which reaches its node as the text written.
+        in a pipeline, which is text like any other in its setting.
 
         A spec call addresses your own ``@spec`` rung. The server looks for
         your live control with the same ``project_id`` and the same resolved

@@ -87,7 +87,7 @@ The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from this map only for
 
 ### Pipeline Settings and Secrets
 
-Nothing fills a `${...}` placeholder: a pipeline holding one reaches the node with it as written text. A value reaches a node one of three ways:
+Nothing fills a `${...}` placeholder: it is text like any other in its setting (a setting that takes a number refuses it). A value reaches a node one of three ways:
 
 - **A secret is the node's connection.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare.
 - **Any other value is written in the node's setting.** That includes a node that still declares its own key field (`llm_bedrock`'s AWS `accessKey` and `secretKey`, `tool_masky`), and a field a credential scope reads, such as Azure Blob Storage's `containers`. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list.

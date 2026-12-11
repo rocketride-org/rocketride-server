@@ -398,8 +398,8 @@ stored and for `questions` being searched.
 ### No placeholders: where values go
 
 Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder, or a `${...}` of any other name. In a
-pipeline it is ordinary text: validate, publish and every start accept it, neither the server,
-the engine nor a client fills it, and it reaches the node exactly as written. A node that reads
+pipeline it is ordinary text: neither the server, the engine nor a client fills it, and its
+setting takes it as it takes any other text (a setting that must be a number refuses it). A node that reads
 it as a key or a URL gets those characters, not a value. The engine's `$ENV[...]` macro is
 refused at validate and every start, naming the node and the field, its sentence ending "Put
 the value in the node's settings or its connection." The

@@ -90,7 +90,7 @@ stops retrying so the app can fix credentials and call `connect()` again.
 | `ROCKETRIDE_TOKEN` | User token, accepted by the [CLI](/connect/cli) as an alternative credential |
 
 The client reads these (and `.env`) only for its own connection; nothing from them is
-sent to a run. Nothing fills a `${...}` placeholder: it reaches the node as written.
+sent to a run. Nothing fills a `${...}` placeholder: it is text like any other in its setting.
 A secret is the node's connection (Settings > Agent Connections), any other value
 is written in the node's setting, and a per-request value is a
 [pipeline parameter](/clients/python/pipelines). A node that still declares its own key

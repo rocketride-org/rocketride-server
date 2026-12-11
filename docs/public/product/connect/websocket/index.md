@@ -217,7 +217,8 @@ returns the config as submitted, not normalized; a full pipeline gets only its
 `version` and resolved `source` added.
 
 A `${ROCKETRIDE_...}` placeholder, like any `${...}`, is ordinary text:
-validation accepts it, as every start does, and nothing fills it. Choose a
+nothing fills it, and its setting takes it as it takes any other text (a setting
+that must be a number refuses it). Choose a
 connection for the node for a secret, and write any other value in the node's
 setting.
 

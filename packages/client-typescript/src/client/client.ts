@@ -1822,7 +1822,7 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * This method loads a pipeline configuration and sends it to the server. No
 	 * environment values go with it: nothing fills a `${...}` in a pipeline,
-	 * which reaches its node as the text written.
+	 * which is text like any other in its setting.
 	 *
 	 * When loading from a file via `filepath`, the client automatically unwraps `.pipe` files
 	 * that use the `{ "pipeline": { ... } }` wrapper format. If the file contains a top-level

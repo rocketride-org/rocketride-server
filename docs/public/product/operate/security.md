@@ -31,7 +31,7 @@ A node's key belongs in its connection. A node that still declares its own
 key field holds what is written in that field, in the pipeline itself, so
 treat such a pipeline file as a secret (see [Pipeline file security](#pipeline-file-security)).
 A `${...}` placeholder in a pipeline is never filled in from an environment
-at run time: it reaches the node as written (see the placeholder rule under
+at run time: it is text like any other in its setting (see the placeholder rule under
 [Pipeline process isolation](#pipeline-process-isolation)). See [Best Practices: Credential management](/guides/best-practices#credential-management).
 
 ## Pipeline process isolation
@@ -208,9 +208,9 @@ is ordinary text, whatever its name (`${ROCKETRIDE_OPENAI_KEY}`, `${HOME}`)
 and wherever it sits: in any key or value of the components, their
 configuration or the pipeline's own fields, alone or inside a longer string.
 Nothing fills it: not the server, not the engine, not a client, and the
-server takes no environment from a client to fill it from. Validate, publish
-and every start accept it, and it reaches the node exactly as written, so the
-same pipeline does the same thing for every caller. A secret belongs in the
+server takes no environment from a client to fill it from. Its setting takes it
+as it takes any other text (a setting that must be a number refuses it), so the
+placeholder reads the same for every caller. A secret belongs in the
 node's connection, and any other value is written in the node's setting. The
 values kept as your organisation's, team's or user's variables stay where
 they are; no pipeline reads them.

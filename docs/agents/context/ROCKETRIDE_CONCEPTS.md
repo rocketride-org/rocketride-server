@@ -56,7 +56,8 @@ file-download URLs handed out by the platform are plain HTTP redirects.)
   (Settings > Agent Connections), chosen for each node that uses one. Every
   other value is written in the node's settings, or passed per call as a
   pipeline parameter where the node marks the field as one. Nothing fills
-  a `${ROCKETRIDE_...}` placeholder: it reaches the node as written text.
+  a `${ROCKETRIDE_...}` placeholder: it is text like any other in its
+  setting (a setting that takes a number refuses it).
   A pipeline can therefore run with no local secrets at all.
 
 ### Credentials and the two-pair contract
