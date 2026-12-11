@@ -434,18 +434,8 @@ def discover_testable_nodes(nodes_src_dir: str = None, test_key: str = 'test') -
 
 
 def get_node_test_config(node_name: str, nodes_src_dir: str = None) -> Optional[NodeTestConfig]:
-    """
-    Get the test configuration for a specific node, by its provider or, failing that, its folder.
-
-    One folder can hold several service files (``llm_openai_api`` holds the
-    OpenAI-compatible one and Nebius's), so the provider decides: a folder
-    match alone would answer with whichever file the directory lists first,
-    which differs between file systems.
-    """
+    """Get the test configuration for a specific node."""
     configs = discover_testable_nodes(nodes_src_dir)
-    for config in configs:
-        if config.provider == node_name:
-            return config
     for config in configs:
         if config.node_name == node_name:
             return config
