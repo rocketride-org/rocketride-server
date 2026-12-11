@@ -75,8 +75,11 @@ jobs:
     # Ubuntu also runs container:test, whose node run through the docker runtime
     # takes about 20 minutes: at 90 a run was cancelled with its node tests at 73 %.
     # ai:run-pytest runs its tests in one process on every platform: at 90 a
-    # Windows run was cancelled with it at 74 % (#4244)
-    timeout-minutes: 150
+    # Windows run was cancelled with it at 74 % (#4244). On Ubuntu it also runs
+    # the live PostgreSQL tests, beside the node suites: at 150 a run was
+    # cancelled with it at 43 %, 91 minutes in, so Ubuntu gets the most GitHub
+    # allows a job on a hosted runner
+    timeout-minutes: ${{ matrix.platform == 'ubuntu' && 360 || 150 }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
