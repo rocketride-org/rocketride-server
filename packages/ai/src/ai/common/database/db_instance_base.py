@@ -1341,21 +1341,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # _insertData expects.
         rows = [dict(zip(headers, row)) for row in items]
 
-        # A failed batch fails the lane: the caller is told, and inside a
-        # transaction only the batch rolled back (its savepoint), so the caller
-        # decides whether to commit what it wrote before it.
-        try:
-            self._insertData(rows)
-        except Exception as e:
-            error(f'Error inserting table data: {e}')
-            if _isDbFailure(e):
-                # A raw driver error no formatter has read (the connect, a reflection): its text can name the host
-                raise RuntimeError(
-                    f'Insert into "{self.IGlobal.table}" failed (details are in the engine log)'
-                ) from None
-            # This module's own errors (the insert's sentence, a table that could not be created, the
-            # pipe connection's transaction errors and their code) reach the caller as they are
-            raise
+        self._insertData(rows)
 
     def writeAnswers(self, answer: Answer) -> None:
         """Handle incoming structured answer data — extract JSON rows and insert."""
@@ -1365,19 +1351,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             debug('No items to insert.')
             return
 
-        # Fails the lane on a failed batch, as writeTable does
-        try:
-            self._insertData(items)
-        except Exception as e:
-            error(f'Error in writeAnswers: {e}')
-            if _isDbFailure(e):
-                # A raw driver error no formatter has read (the connect, a reflection): its text can name the host
-                raise RuntimeError(
-                    f'Insert into "{self.IGlobal.table}" failed (details are in the engine log)'
-                ) from None
-            # This module's own errors (the insert's sentence, a table that could not be created, the
-            # pipe connection's transaction errors and their code) reach the caller as they are
-            raise
+        self._insertData(items)
 
     # ------------------------------------------------------------------
     # Data insertion
@@ -1396,12 +1370,22 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
         Raises:
             TransactionAbortedError: The pipe's transaction was already aborted; nothing runs in it.
-            RuntimeError: The table could not be created, or the database refused the batch.
+            RuntimeError: The table could not be created, the database refused the batch, or a database failure
+                nothing had worded (a failed connect, for one), raised with its text left in the server log.
         """
         # Step 1: nothing to insert, nothing to connect
         if not items:
             debug('No items to insert.')
             return
 
-        # Step 2: the session runs the whole batch, held from its table check to its insert
-        self._sqlSession().insert_rows(self.IGlobal.table, items)
+        # Step 2: the session runs the whole batch, held from its table check to its insert; a failure fails the lane
+        table = self.IGlobal.table
+        try:
+            self._sqlSession().insert_rows(table, items)
+        except Exception as e:
+            error(f'Error on the insert lane for "{table}": {e}')
+            if not _isDbFailure(e):
+                # Already worded for the caller: raised as it is
+                raise
+            # A database failure nothing has worded (a failed connect, for one): its text stays in the log
+            raise RuntimeError(f'Insert into "{table}" failed; the server log names the cause') from None

@@ -159,9 +159,7 @@ def _generated_primary_keys(table: SQLTable) -> set:
     populated by a ``BEFORE INSERT`` trigger (the standard MySQL UUID idiom
     before 8.0.13, and the same shape on PostgreSQL) is indistinguishable here
     from a text key nobody supplies. Refusing the row before the transaction
-    opened meant the trigger never ran, and on the answers lane -- where
-    ``writeAnswers`` reduces any exception to one log line -- the whole batch
-    disappeared silently. Omitting the
+    opened meant the trigger never ran and the whole batch failed. Omitting the
     column instead lets the trigger, or a default the reflection could not see,
     supply the value; where nothing does, the database refuses the row, its own
     message comes back through ``_format_db_error``, and the single transaction
@@ -540,8 +538,7 @@ class EngineSqlSession(SqlSession):
         share one lock across every node in the process. ``with None:`` already
         fails, but with "'NoneType' object does not support the context manager
         protocol", which names neither the attribute nor the call that creates
-        it; on the answers lane ``writeAnswers`` reduces any exception to a
-        single log line, which is precisely the quiet failure this avoids.
+        it.
 
         Returns:
             The lock.

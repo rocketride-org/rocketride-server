@@ -882,24 +882,23 @@ def test_a_refused_insert_batch_outside_a_transaction_fails_the_lane(glb):
     pipe.endInstance()
 
 
-@pytest.mark.parametrize('lane', ['writeAnswers', 'writeTable'])
-def test_a_raw_driver_error_on_a_lane_names_no_host(glb, monkeypatch, lane):
-    """A driver error no formatter read (a refused connect) fails the lane with a fixed sentence: its text stays in the log."""
+def test_a_connect_that_fails_fails_the_lane_and_its_text_stays_in_the_log(glb, monkeypatch):
+    """A connect that fails fails the lane in a fixed sentence; the driver's text is logged, not raised."""
     errors = []
     monkeypatch.setattr('ai.common.database.db_instance_base.error', errors.append)
     pipe = _pipe(glb)
+    # The database is gone when the lane connects: a directory stands where SQLite's file was
+    glb._path.unlink()
+    glb._path.mkdir()
 
-    def refused(rows):
-        raise DBAPIError('connect', {}, Exception('could not connect to server db-internal.example:5432'))
+    with pytest.raises(RuntimeError, match='Insert into "t" failed') as failed:
+        pipe.writeAnswers(_answers([{'v': 'x'}]))
 
-    monkeypatch.setattr(pipe, '_insertData', refused)
-    payload = _answers([{'v': 'x'}]) if lane == 'writeAnswers' else '| v |\n| --- |\n| x |\n'
-    with pytest.raises(RuntimeError) as failed:
-        getattr(pipe, lane)(payload)
-
-    assert str(failed.value) == 'Insert into "t" failed (details are in the engine log)'
+    # SQLite's own words for the failed connect are logged and are no part of what the caller gets
+    driver_text = 'unable to open database file'
+    assert any(driver_text in message for message in errors)
+    assert driver_text not in str(failed.value)
     assert failed.value.__cause__ is None and failed.value.__suppress_context__
-    assert any('db-internal.example' in message for message in errors)
     monkeypatch.undo()
     pipe.endInstance()
 
