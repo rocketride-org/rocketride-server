@@ -48,6 +48,7 @@ from __future__ import annotations
 import json
 import queue
 import socket
+import sys
 import threading
 import time
 import urllib.parse
@@ -172,6 +173,9 @@ class McpSseClient:
                 if resp is not None:
                     # A blocked read wakes on shutdown on Linux and macOS, on close only on Windows
                     _shutdown(resp)
+                    if self._reader_thread is not None and sys.platform != 'win32':
+                        # On macOS a close right after the shutdown can take the read's wakeup away: let it leave first
+                        self._reader_thread.join(timeout=1.0)
                     resp.close()
             except Exception:
                 pass
