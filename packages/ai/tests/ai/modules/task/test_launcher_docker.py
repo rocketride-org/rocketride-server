@@ -1668,10 +1668,11 @@ def test_a_host_only_name_describes_the_host_in_any_spelling(name):
     """
     A variable describes the engine's host whatever case it is written in.
 
-    The name is a host path either way: a container that is handed
-    ``hf_home=/home/eas/.cache/huggingface`` looks for that path inside the
-    image, where it does not exist, and the value wins over the image's own home
-    and over the models mount - which is what this list exists to prevent.
+    The name describes the engine's host either way: a container that is handed
+    ``hf_home=/home/eas/.cache/huggingface`` is told a path of the operator's
+    that is not in the image, and their home folder and user name with it. It
+    does not take the image's own ``HF_HOME``, which a library reads under that
+    exact name; keeping the value out is the point, as it is for ``k8s.mounts``.
     """
     assert is_host_only(name)
 

@@ -339,11 +339,18 @@ def is_host_only(name: str) -> bool:
     the task's own environment filter judges it (``task_engine``) and as the
     environment a node gives a program does (``ai.common.child_environment``).
     A launcher is handed the spelling the variable was written in, which for a
-    name that came from a ``.env`` file is often lower case, and a host path is
-    a host path however it is spelled: a container handed
-    ``hf_home=/home/eas/.cache/huggingface`` looks for that path inside the
-    image, where it is not, and the value wins over the image's own home and
-    over the models mount.
+    name that came from a ``.env`` file is often lower case, and a variable
+    describes the host however it is spelled: a container handed
+    ``hf_home=/home/eas/.cache/huggingface`` is told a path of the operator's
+    that is not in the image, and their home folder and user name with it.
+
+    What the other spelling does NOT do is take the image's own ``HF_HOME``: a
+    library reads that name exactly, and nothing turns the lower-case spelling
+    back into it inside a container, where ``task_home.model_cache_env`` does
+    not run (``task_engine`` applies it only for a launcher that is not
+    ``isolated``). The name stays out because the boundary is the point - and
+    because ``k8s.mounts`` asks this same question before it copies a host
+    directory into every task pod.
 
     Args:
         name: The variable name, as spelled.
