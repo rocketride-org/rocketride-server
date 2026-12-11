@@ -124,7 +124,7 @@ def _credential_header(headers: Optional[Dict[str, str]]) -> Optional[str]:
     The name of the first header that carries a credential and has a value, or None.
 
     A header carries one by its name (``ai.common.utils.is_credential_header``): Authorization (the bearer token
-    goes there), Proxy-Authorization, Cookie, and any name holding key, token, secret, auth or password. Its value
+    goes there), Proxy-Authorization, Cookie, and a name whose whole words say so (X-API-Key, X-Auth-Token). Its value
     is never read beyond whether it is empty.
     """
     # deferred: an engine-path import (a test may stand in for ai while the node loads)

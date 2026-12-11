@@ -926,25 +926,45 @@ def test_neither_tool_offers_the_scope_and_neither_takes_other_arguments():
 
 
 def test_the_groups_are_the_controls_config_and_neither_a_config_nor_a_call_names_the_user():
-    """The control's config holds group_ids and no user_id; a call's params can set neither."""
+    """The control's config holds group_ids; a call's params can set neither it nor a user_id.
+
+    The retired user_id is still declared (hidden) so a saved empty one resolves; a set one is refused at start
+    (``test_a_stored_config_that_sets_a_user_id_is_refused_at_start``).
+    """
     from test.framework.controls import control_config, resolved_config
 
     config = control_config(_LOGICAL_TYPE, {'group_ids': 'grp_a, grp_b'})
     assert config.group_ids == 'grp_a, grp_b'
-    with pytest.raises(ConfigError, match='user_id'):
-        control_config(_LOGICAL_TYPE, {'user_id': 'alice'})
     for key, value in (('user_id', 'bob'), ('group_ids', 'grp_other')):
         with pytest.raises(ConfigError):
             resolved_config(_LOGICAL_TYPE).overlay({key: value})
 
 
 def test_a_stored_config_that_sets_a_user_id_is_refused_at_start(connection):
-    """A pipeline saved with the node's old User id fails at start, naming the key: the user is the caller's."""
+    """A pipeline saved with a User id on the node fails at start, in fixed words that quote no id."""
     glb = _configured_global({'user_id': 'alice', 'group_ids': 'grp_a'})
     try:
-        with pytest.raises(ConfigError, match='user_id'):
+        with pytest.raises(ConfigError) as refused:
             glb.beginGlobal()
+        assert str(refused.value) == (
+            "xTrace Memory no longer takes a User id: each caller's memory is kept under their own user; "
+            'remove the setting'
+        )
         assert glb.client is None
+        assert connection.fetches == [], 'refused before the connection is fetched'
+    finally:
+        glb.endGlobal()
+
+
+@pytest.mark.parametrize('stored', [{'user_id': ''}, {'user_id': '  '}, {'user_id': None}, {}])
+def test_a_stored_empty_or_absent_user_id_starts(connection, stored):
+    """A pipeline saved with the old empty User id (or none) starts, and its calls are still the caller's."""
+    glb = _configured_global({**stored, 'group_ids': 'grp_a'})
+    glb.beginGlobal()
+    try:
+        assert isinstance(glb.client, httpx.Client)
+        assert glb.group_ids == ('grp_a',)
+        assert _instance(glb, user='alice')._call_options().user_id == 'alice'
     finally:
         glb.endGlobal()
 
