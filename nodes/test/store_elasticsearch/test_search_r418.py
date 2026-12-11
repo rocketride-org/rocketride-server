@@ -197,6 +197,16 @@ def test_an_index_that_is_not_text_does_not_hide_a_bad_port(warnings, index):
     assert warnings == ['Index name must be text', 'Port cannot be 0']
 
 
+@pytest.mark.parametrize('field, words', [('host', 'Host must be text'), ('username', 'Username must be text')])
+def test_an_opensearch_field_that_is_not_text_is_a_warning(warnings, field, words):
+    config = {'host': 'localhost:9200', 'collection': 'docs', 'auth': 'basic', 'username': 'admin'}
+    config[field] = {'name': 'docs'}
+
+    search_validator.check_opensearch(config)
+
+    assert warnings == [words]
+
+
 # =============================================================================
 # The first use
 # =============================================================================
