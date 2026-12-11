@@ -77,7 +77,7 @@ Authentication failures are **not** retried automatically — fix credentials an
 | Variable | Description |
 | --- | --- |
 | `ROCKETRIDE_URI` | Server URI (e.g. `wss://api.rocketride.ai` or `ws://localhost:5565`) |
-| `ROCKETRIDE_APIKEY` | API key, consulted by `login()` when no credential is passed and the client holds none (no `auth`, no earlier login) |
+| `ROCKETRIDE_APIKEY` | API key, consulted by `login()` when no credential is passed and the client holds none (no `auth`, no earlier login); one given later with `setEnv()` goes ahead of both |
 | `ROCKETRIDE_TOKEN` | User token, accepted by the [CLI](/connect/cli) as an alternative credential |
 
 The client reads these only for its own connection; nothing from them is sent to a run.
