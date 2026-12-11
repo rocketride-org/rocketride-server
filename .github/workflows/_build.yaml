@@ -317,11 +317,16 @@ jobs:
           for name in rr-age rr-age-1-6; do
             docker exec "$name" psql -U rruser -d rrtenant -c "SET search_path=ag_catalog,\"\$user\",public; SELECT create_graph('ci_smoke'); SELECT drop_graph('ci_smoke', true);"
           done
+          # The doors' tenant tests run as a tenant, as on the hosted server: a role that is no superuser, on its own
+          # database, with the provisioner's hardening applied. rruser above is the container's superuser and stays
+          # the node suites' DSN.
+          docker exec -i rr-pgvector psql -v ON_ERROR_STOP=1 -U rruser -d rrtenant < packages/ai/tests/ai/egress/doors/audit/tenant_provision.sql
           # Export test vars only once all databases are live. RR_TEST_AGE_DSN
           # (AGE 1.5.0) is the one the Test step uses; the 1.6.0 address is for
           # the graph step after it.
           {
             echo "RR_TEST_PG_DSN=postgresql://rruser:rrpass@localhost:55432/rrtenant"
+            echo "RR_TEST_PG_TENANT_DSN=postgresql://doors_audit_t1_rw:rrtenant1@localhost:55432/doors_audit_t1"
             echo "RR_TEST_AGE_DSN=postgresql://rruser:rrpass@localhost:55433/rrtenant"
             echo "RR_TEST_AGE_1_6_DSN=postgresql://rruser:rrpass@localhost:55434/rrtenant"
             echo "RR_REQUIRE_DB_TESTS=1"
