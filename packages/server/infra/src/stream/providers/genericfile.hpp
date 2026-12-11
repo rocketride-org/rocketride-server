@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::stream::genericfile {
+namespace rocketride::stream::genericfile {
 //-------------------------------------------------------------------------
 // Template to register the protocol config with the Url system.
 // This allows call Url::toPath(...), Url::toUrl(...), etc
@@ -33,7 +33,7 @@ public:
     using Parent = url::UrlConfig;
 
 public:
-    GenericFileUrlConfig(const ap::iTextView &Type, ap::log::Lvl Level)
+    GenericFileUrlConfig(const iTextView &Type, log::Lvl Level)
         : Parent(url::UrlConfig::Mapper{
               //------------------------------------------------------------
               /// @details
@@ -158,7 +158,7 @@ public:
 /// @details
 ///		Define the actual stream interface for the Type:// endpoint.
 //-------------------------------------------------------------------------
-template <const ap::iTextView &Type, ap::log::Lvl Level>
+template <const iTextView &Type, log::Lvl Level>
 class GenericFileStream : public iStream {
 public:
     using Parent = iStream;
@@ -323,4 +323,4 @@ private:
     //-----------------------------------------------------------------
     file::FileStream m_stream;
 };
-}  // namespace engine::stream::genericfile
+}  // namespace rocketride::stream::genericfile

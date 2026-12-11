@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 
 //// Bridge the azure namespace
 template <typename Call, typename... Args>
@@ -37,4 +37,4 @@ inline Error callAndCatch(Location location, TextView desc, const Call &call,
     }
 }
 
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::url {
+
 TEST_CASE("url::Builder") {
     using namespace url;
 
@@ -150,3 +152,5 @@ TEST_CASE("url::Builder") {
                 "bobo://10.1.1.2:5100/control/file.dat?appId=bobo&keyId=123");
     }
 }
+
+}  // namespace rocketride::url

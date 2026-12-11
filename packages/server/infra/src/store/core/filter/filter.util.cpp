@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Bind linkages - used to bind up the relationships of the filters
@@ -107,4 +107,4 @@ bool IServiceFilterInstance::isPrimaryDataStream(
     // It is something else
     return false;
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

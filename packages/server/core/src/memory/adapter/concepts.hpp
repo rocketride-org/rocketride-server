@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory::adapter::concepts {
+namespace rocketride::memory::adapter::concepts {
 
 template <typename TestType>
 using DetectOffsetMethod = decltype(std::declval<const TestType &>().offset());
@@ -83,4 +83,4 @@ using IfOutput = std::enable_if_t<IsOutputV<T>, Y>;
 template <typename T, typename Y = void>
 using IfNotOutput = std::enable_if_t<!IsOutputV<T>, Y>;
 
-}  // namespace ap::memory::adapter::concepts
+}  // namespace rocketride::memory::adapter::concepts

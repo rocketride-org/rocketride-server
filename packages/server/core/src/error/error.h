@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 // Defines the Error representation. The Error has a code, and optionally,
 // an associated error message.
 class Error : public std::exception {
@@ -191,7 +191,7 @@ protected:
     Location m_location;
 };
 
-}  // namespace ap
+}  // namespace rocketride
 
 namespace std {
 

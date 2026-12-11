@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::perms {
+namespace rocketride::perms {
 
 class SidRights : public std::map<Sid, Rights> {
 public:
@@ -150,4 +150,4 @@ protected:
     Sid m_owner;
 };
 
-}  // namespace engine::perms
+}  // namespace rocketride::perms

@@ -23,10 +23,12 @@
 
 #include "test.h"
 
+namespace rocketride::perms {
+
 #define SID_LOCAL_SYSTEM_STR "S-1-5-18"
 
 TEST_CASE("perms::sid") {
-    using namespace engine::perms;
+    using namespace rocketride::perms;
 
     BYTE SID_LOCAL_SYSTEM[] = {0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
                                0x00, 0x05, 0x12, 0x00, 0x00, 0x00};
@@ -60,7 +62,7 @@ TEST_CASE("perms::sid") {
         REQUIRE(identity->sid == localSystemSid);
         REQUIRE(identity->domain.equals(L"NT AUTHORITY", false));
         REQUIRE(identity->username.equals(L"SYSTEM", false));
-        REQUIRE(identity->type == perms::WindowsIdentity::Type::typeLocal);
+        REQUIRE(identity->type == WindowsIdentity::Type::typeLocal);
     }
 
     SECTION("Using Sid as a std::set key") {
@@ -93,3 +95,5 @@ TEST_CASE("perms::sid") {
         REQUIRE(sids.contains(machineSid()));
     }
 }
+
+}  // namespace rocketride::perms

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // A string pack is a data structure that copies view data into
 // slab buffers, and efficiently packs them altogether
@@ -190,4 +190,4 @@ private:
     size_t m_packCount = {};
 };
 
-}  // namespace ap::string
+}  // namespace rocketride::string

@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::plat {
+
 namespace {
 
 _const size_t TOTAL_ENTRIES_TO_RECHECK = 100;
@@ -34,10 +36,10 @@ _const size_t CREATE_TOTAL_NEW_FILES = 10;
 
 TEST_CASE("usn::UsnWalker::full", "[.]") {
     SECTION("ScanFullUSN") {
-        using namespace ap::plat;
-        using namespace ap::file;
+        using namespace rocketride::plat;
+        using namespace rocketride::file;
 
-        if (!application::elevated()) {
+        if (!app::elevated()) {
             LOG(Test,
                 "Skipping USN tests (requires administrative privileges)");
             return;
@@ -116,10 +118,10 @@ TEST_CASE("usn::UsnWalker::full", "[.]") {
 
 TEST_CASE("usn::UsnWalker", "[.]") {
     SECTION("ScanAgainCheckForSameEntries") {
-        using namespace ap::plat;
-        using namespace ap::file;
+        using namespace rocketride::plat;
+        using namespace rocketride::file;
 
-        if (!application::elevated()) {
+        if (!app::elevated()) {
             LOG(Test,
                 "Skipping USN tests (requires administrative privileges)");
             return;
@@ -164,16 +166,16 @@ TEST_CASE("usn::UsnWalker", "[.]") {
     }
 
     SECTION("FastForwardMakeChangesScanRewindAndScan") {
-        using namespace ap::plat;
-        using namespace ap::file;
+        using namespace rocketride::plat;
+        using namespace rocketride::file;
 
-        if (!application::elevated()) {
+        if (!app::elevated()) {
             LOG(Test,
                 "Skipping USN tests (requires administrative privileges)");
             return;
         }
 
-        auto root = testPath();
+        auto root = test::testPath();
         auto usnFolder = root / "usn";
 
         Path rootDrive{root[0]};
@@ -298,3 +300,5 @@ TEST_CASE("usn::UsnWalker", "[.]") {
         }
     }
 }
+
+}  // namespace rocketride::plat

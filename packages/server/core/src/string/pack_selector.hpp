@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::internal {
+namespace rocketride::string::detail {
 
 template <typename ArgType, typename BufferType>
 inline Error packSelector(const ArgType &arg, FormatOptions opts,
@@ -37,4 +37,4 @@ inline Error unpackSelector(ArgType &arg, FormatOptions opts,
     return unpack(arg, opts, buff, detectUnpackTag<ArgType, decltype(buff)>());
 }
 
-}  // namespace ap::string::internal
+}  // namespace rocketride::string::detail

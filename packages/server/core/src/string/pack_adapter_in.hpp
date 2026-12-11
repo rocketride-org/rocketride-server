@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Pack adapter forwards any << operations back through the
 // string pack system, this allows any type defined in our
@@ -33,14 +33,14 @@ template <typename BackingT>
 template <typename Input, typename D, typename>
 inline PackAdapter<BackingT> &PackAdapter<BackingT>::operator<<(
     Input &&input) noexcept {
-    using InputTraits = internal::PackTraits<Input>;
+    using InputTraits = detail::PackTraits<Input>;
 
-    if constexpr (internal::detectPackMethod<Error, Input, decltype(*this)>())
+    if constexpr (detail::detectPackMethod<Error, Input, decltype(*this)>())
         *input.__toString(*this);
-    else if constexpr (internal::detectPackMethod<void, Input,
+    else if constexpr (detail::detectPackMethod<void, Input,
                                                   decltype(*this)>())
         input.__toString(*this);
-    else if constexpr (internal::detectPackFunction<void, Input,
+    else if constexpr (detail::detectPackFunction<void, Input,
                                                     decltype(*this)>())
         __toString(std::forward<Input>(input), *this);
     else if constexpr (std::is_convertible_v<Input, char_type> &&
@@ -77,10 +77,10 @@ inline PackAdapter<BackingT> &PackAdapter<BackingT>::operator<<(
     } else if constexpr (InputTraits::IsClassNumber)
         *_tsb(*this, input);
     else if constexpr (InputTraits::HasStreamOut)
-        *internal::packWithStream(input, {}, *this);
+        *detail::packWithStream(input, {}, *this);
     else
         write(std::forward<Input>(input));
     return *this;
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string

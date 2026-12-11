@@ -27,7 +27,7 @@
 #include <signal.h>
 #endif
 
-namespace ap::dev {
+namespace rocketride::dev {
 
 // Breaks the process on debug builds, optionally logs the location and
 // variable arguments (if specified). On windows this amounts to a call
@@ -81,7 +81,7 @@ template <typename... DebugInfo>
     // fatalities, suppressed when we're already cancelling (exit without a
     // signal via the existing platform-safe quickExit).
     if (async::cancelled(location, true))
-        application::quickExit(1);
+        app::quickExit(1);
     std::abort();
 #else
     std::quick_exit(1);
@@ -117,4 +117,4 @@ inline CrashDumpCreatedCallback &crashDumpCreatedCallback() noexcept {
     return callback;
 }
 
-}  // namespace ap::dev
+}  // namespace rocketride::dev

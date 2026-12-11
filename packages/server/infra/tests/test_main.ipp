@@ -21,6 +21,8 @@
 // SOFTWARE.
 // =============================================================================
 
+namespace rocketride::test {
+
 struct Listener : Catch::EventListenerBase {
     using Parent = Catch::EventListenerBase;
     using Parent::Parent;
@@ -178,7 +180,9 @@ private:
 
 CATCH_REGISTER_LISTENER(Listener)
 
-namespace ap::application {
+}  // namespace rocketride::test
+
+namespace rocketride::app {
 const TextView spacer =
     "                                                           "_tv;
 
@@ -202,7 +206,7 @@ Error TestMain(std::vector<const Utf8Chr*> arguments) noexcept {
         // it very hard to troubleshoot.  On by default in debug builds. if
         // (_fs<bool>(*Break)) {
         //     LOG(Test, "Configuring Catch2 to break into the debugger on test
-        //     failure"); const Text execPath = _ts(application::execPath());
+        //     failure"); const Text execPath = _ts(app::execPath());
         //     auto catch2Options = std::array<const char*, 3>{
         //         execPath,   // Catch2 requires path as the first parameter
         //         (argv style)
@@ -218,7 +222,7 @@ Error TestMain(std::vector<const Utf8Chr*> arguments) noexcept {
 
         // Get execPath
         std::vector<const Utf8Chr*> cmdArguments;
-        CmdLine& cmdline = application::cmdline();
+        CmdLine& cmdline = app::cmdline();
         if (cmdline.argc() <= 0) return APERR(Ec::Failed, "Exec path missing");
 
         // cmdArguments holds only pointers and Catch2 reads them inside
@@ -243,4 +247,4 @@ Error TestMain(std::vector<const Utf8Chr*> arguments) noexcept {
     return {};
 }
 
-}  // namespace ap::application
+}  // namespace rocketride::app

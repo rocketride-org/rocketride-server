@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::url {
+
 TEST_CASE("url::url") {
     SECTION("DataFile") {
         // Relative will assume first comp is symbolic dir path
@@ -259,3 +261,5 @@ TEST_CASE("url::url/APPLAT-6771", "[.]") {
         }
     }
 }
+
+}  // namespace rocketride::url

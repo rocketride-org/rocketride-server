@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::python {
+namespace rocketride::python {
 //-------------------------------------------------------------------------
 /// @details
 ///		Inits and loads the python endpoint code
@@ -45,4 +45,4 @@ ErrorOr<py::object> loadModule(const Text &module,
     // Return the module
     return pyModule;
 }
-}  // namespace engine::python
+}  // namespace rocketride::python

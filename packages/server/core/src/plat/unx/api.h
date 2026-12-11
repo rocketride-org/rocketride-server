@@ -23,7 +23,7 @@
 
 #pragma once
 #include <sys/statvfs.h>
-namespace ap::plat {
+namespace rocketride::plat {
 
 Text hostName() noexcept;
 uint32_t cpuCount() noexcept;
@@ -77,4 +77,4 @@ struct Processor {
 };
 ErrorOr<std::vector<Processor>> getProcessors() noexcept;
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

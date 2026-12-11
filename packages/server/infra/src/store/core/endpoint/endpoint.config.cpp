@@ -24,7 +24,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 namespace {
 //---------------------------------------------------------------------
 /// @details
@@ -300,7 +300,7 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
 ///		Error
 //-------------------------------------------------------------------------
 Error IServiceEndpoint::getConfig(json::Value &_serviceConfig) noexcept {
-    using namespace ap::url;
+    using namespace rocketride::url;
 
     Error ccode;
     // Get the actual unique key from the unencoded parameters
@@ -328,4 +328,4 @@ Error IServiceEndpoint::getConfig(json::Value &_serviceConfig) noexcept {
     return {};
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

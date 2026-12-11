@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 // Path type enumeration
 APUTIL_DEFINE_ENUM(PathType, 0, 20, INVALID = _begin, RELATIVE, ABSOLUTE, UNC,
@@ -58,4 +58,4 @@ inline bool isAbsolute(PathType type) noexcept { return !isRelative(type); }
 
 inline bool isSnap(PathType type) noexcept { return type == PathType::SNAP; }
 
-}  // namespace ap::file
+}  // namespace rocketride::file

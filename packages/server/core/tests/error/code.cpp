@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::error {
+
 TEST_CASE("ErrorCode") {
     SECTION("ap") {
         auto code = make_error_code(Ec::Cancelled);
@@ -52,3 +54,5 @@ TEST_CASE("ErrorCode") {
         REQUIRE(code.message() == "Woops! 1 2 3");
     }
 }
+
+}  // namespace rocketride::error

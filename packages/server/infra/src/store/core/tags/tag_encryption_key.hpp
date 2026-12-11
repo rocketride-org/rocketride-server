@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Encryption key name used
@@ -59,4 +59,4 @@ private:
     //-----------------------------------------------------------------
     TAG_ENCRYPTION_KEY() = delete;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

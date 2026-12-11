@@ -30,8 +30,8 @@
 #define FILE_EXECUTE (0x00000020)
 #define FILE_READ_ATTRIBUTE (0x00000080)
 #define FILE_WRITE_ATTRIBUTE (0x00000100)
-namespace engine::smb::perms {
-using namespace engine::perms;
+namespace rocketride::smb::perms {
+using namespace rocketride::perms;
 
 inline Rights makeRights_smb(uint32_t mode,
                              enum security_ace_type type) noexcept {
@@ -65,4 +65,4 @@ inline Rights makeRights_smb(uint32_t mode,
     return rights;
 }
 
-}  // namespace engine::smb::perms
+}  // namespace rocketride::smb::perms

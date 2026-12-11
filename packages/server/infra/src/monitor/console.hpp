@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::monitor {
+namespace rocketride::monitor {
 //-------------------------------------------------------------------------
 // The console monitor is instantiated when a user is monitorng the engine
 // from the console
@@ -93,7 +93,7 @@ public:
         if (m_exitCalled.exchange(true)) return ccode;
 
         // If we are not supposed to show it, done
-        if (!engine::monitor::getShowExitCode()) return ccode;
+        if (!monitor::getShowExitCode()) return ccode;
 
         // Only show it if error
         if (ccode)
@@ -240,4 +240,4 @@ private:
     }
 };
 
-};  // namespace engine::monitor
+};  // namespace rocketride::monitor

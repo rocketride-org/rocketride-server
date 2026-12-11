@@ -96,8 +96,8 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store::filter::indexer {
-using namespace engine::index;
+namespace rocketride::store::filter::indexer {
+using namespace rocketride::index;
 
 //-------------------------------------------------------------------------
 // Include our dependencies
@@ -271,7 +271,7 @@ private:
     //-----------------------------------------------------------------
     std::mutex m_wordDbLock;
 
-    ap::async::Condition m_wordDbCondition;
+    async::Condition m_wordDbCondition;
 
     //-----------------------------------------------------------------
     /// @details
@@ -520,4 +520,4 @@ private:
     mutable async::SharedLock::SharedGuard m_sharedLock{};
 };
 
-}  // namespace engine::store::filter::indexer
+}  // namespace rocketride::store::filter::indexer

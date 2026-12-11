@@ -30,22 +30,22 @@ typedef void TALLOC_CTX;
 typedef uint32_t NTSTATUS;
 
 struct dcls {
-    ap::Text ownerId;
+    rocketride::Text ownerId;
     enum security_ace_type type;
     uint32_t mask;
 };
 
 struct sec_descriptor {
-    ap::Text ownerId;
-    ap::Text groupId;
+    rocketride::Text ownerId;
+    rocketride::Text groupId;
     std::vector<struct dcls> dcls;
-    struct dcls findId(ap::Text ownerId) const noexcept {
+    struct dcls findId(rocketride::Text ownerId) const noexcept {
         for (auto const &dcl : dcls) {
             if (dcl.ownerId == ownerId) return dcl;
         }
         return {};
     };
-    void removeDcl(ap::Text ownerId) noexcept {
+    void removeDcl(rocketride::Text ownerId) noexcept {
         for (auto it = std::begin(dcls); it != std::end(dcls);) {
             if (it->ownerId == ownerId) {
                 dcls.erase(it);
@@ -60,12 +60,12 @@ enum class idPermissionType { USER = 0, GROUP };
 
 // Struct to store User name, authority and User type
 struct smb_names {
-    ap::Text name;
-    ap::Text authority;
+    rocketride::Text name;
+    rocketride::Text authority;
     idPermissionType type;
 };
 
-namespace ap::file::smb {
+namespace rocketride::file::smb {
 #define GENERIC_EXECUTE_ACCESS 0x20000000
 #define SEC_MASK_GENERIC (0xF0000000)
 #define SEC_MASK_FLAGS (0x0F000000)
@@ -813,4 +813,4 @@ protected:
 
 inline Client &client() noexcept { return Client::get(); }
 
-}  // namespace ap::file::smb
+}  // namespace rocketride::file::smb

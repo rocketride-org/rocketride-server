@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // The run context is the most basic context that ctxs and work items
 // (or anything else that can be 'ran/stopped/cancelled/named') share
@@ -128,4 +128,4 @@ protected:
     std::stack<RunCtx *> m_stack;
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine {
+namespace rocketride {
 //-------------------------------------------------------------------------
 /// @details
 ///		Mode for handling symbols and whitespace
@@ -417,37 +417,37 @@ protected:
 template <typename RuleSet = string::icu::BaseRules,
           typename Allocator = std::allocator<Utf8Chr>>
 using TextTokenIter =
-    engine::TokenIterator<RuleSet, Utf8Chr, string::Case<Utf8Chr>, MaxWordSize,
+    TokenIterator<RuleSet, Utf8Chr, string::Case<Utf8Chr>, MaxWordSize,
                           Allocator>;
 
 template <typename RuleSet = string::icu::BaseRules,
           typename Allocator = std::allocator<Utf8Chr>>
 using iTextTokenIter =
-    engine::TokenIterator<RuleSet, Utf8Chr, string::NoCase<Utf8Chr>,
+    TokenIterator<RuleSet, Utf8Chr, string::NoCase<Utf8Chr>,
                           MaxWordSize, Allocator>;
 
 template <typename RuleSet = string::icu::BaseRules,
           typename Allocator = std::allocator<Utf16Chr>>
 using Utf16TokenIter =
-    engine::TokenIterator<RuleSet, Utf16Chr, string::Case<Utf16Chr>,
+    TokenIterator<RuleSet, Utf16Chr, string::Case<Utf16Chr>,
                           MaxWordSize, Allocator>;
 
 template <typename RuleSet = string::icu::BaseRules,
           typename Allocator = std::allocator<Utf16Chr>>
 using iUtf16TokenIter =
-    engine::TokenIterator<RuleSet, Utf16Chr, string::NoCase<Utf16Chr>,
+    TokenIterator<RuleSet, Utf16Chr, string::NoCase<Utf16Chr>,
                           MaxWordSize, Allocator>;
 
 template <typename RuleSet = string::icu::BaseRules,
           typename Allocator = std::allocator<Utf32Chr>>
 using Utf32TokenIter =
-    engine::TokenIterator<RuleSet, Utf32Chr, string::Case<Utf32Chr>,
+    TokenIterator<RuleSet, Utf32Chr, string::Case<Utf32Chr>,
                           MaxWordSize, Allocator>;
 
 template <typename RuleSet = string::icu::BaseRules,
           typename Allocator = std::allocator<Utf32Chr>>
 using iUtf32TokenIter =
-    engine::TokenIterator<RuleSet, Utf32Chr, string::NoCase<Utf32Chr>,
+    TokenIterator<RuleSet, Utf32Chr, string::NoCase<Utf32Chr>,
                           MaxWordSize, Allocator>;
 
-}  // namespace engine
+}  // namespace rocketride

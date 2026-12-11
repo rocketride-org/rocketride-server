@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 // Generate random key
 inline ErrorOr<Key> generateKey(const Cipher &cipher) noexcept {
@@ -133,4 +133,4 @@ inline ErrorOr<Key> deriveKeyFromKey(const Key &key, InputData info,
     return Key(key.cipher(), _mv(keyData));
 }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

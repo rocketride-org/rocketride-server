@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 // Simple object to init com on construction, and delete it
 // on destruction, gets bound to our tls model
@@ -53,4 +53,4 @@ struct ComInit {
     Opt<HRESULT> hresult;
 };
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

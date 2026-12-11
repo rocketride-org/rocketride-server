@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::task::stat {
+namespace rocketride::task::stat {
 
 //-----------------------------------------------------------------
 /// @details
@@ -142,4 +142,4 @@ Error Task::processItem(Entry &entry) noexcept {
     return {};
 }
 
-}  // namespace engine::task::stat
+}  // namespace rocketride::task::stat

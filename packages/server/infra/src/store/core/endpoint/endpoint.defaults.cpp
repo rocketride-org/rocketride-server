@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		This function will compute the target path based on the
@@ -69,7 +69,7 @@ Error IServiceEndpoint::mapPath(const Url &sourceUrl, Url &targetUrl) noexcept {
         config.logicalType == "outlook-enterprise"_itv ||
         config.logicalType == "outlook-personal"_itv)
         targetProtocol = config.logicalType;
-    else if (config.logicalType == engine::store::filter::zip::Type)
+    else if (config.logicalType == store::filter::zip::Type)
         // APPLAT-2912: Zip endpoint uses only the path of the target url to
         // build a zipnet-url later
         targetProtocol = sourceUrl.protocol();
@@ -143,4 +143,4 @@ Error IServiceEndpoint::scanObjects(Path &path,
                   "service does not support source scanning (scanObjects)");
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

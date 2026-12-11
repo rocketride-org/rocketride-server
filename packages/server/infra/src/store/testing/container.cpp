@@ -23,8 +23,8 @@
 
 #include <infra.h>
 
-namespace engine::test {
-using namespace engine::store;
+namespace rocketride::test {
+using namespace rocketride::store;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -604,7 +604,7 @@ Error IFilterTest::writeTagData(TextView file, const char8_t *pText,
 Error IFilterTest::sendFile(TextView file, uint32_t flags) noexcept {
     // Build the path. The test tree's datasetsPath() helper is not available
     // here, and it resolves to this same directory beside the executable
-    file::Path path = application::execDir() / "datasets" / file;
+    file::Path path = app::execDir() / "datasets" / file;
 
     // Use the put API to store the file on the target and validate
     ErrorOr<Buffer> content = file::fetch(path);
@@ -665,4 +665,4 @@ Error IFilterTest::getTagBuffer(TAG **ppTag) noexcept {
     *ppTag = m_pTagBuffer;
     return {};
 }
-}  // namespace engine::test
+}  // namespace rocketride::test

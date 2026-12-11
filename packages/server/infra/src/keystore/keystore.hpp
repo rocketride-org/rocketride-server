@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::keystore {
+namespace rocketride::keystore {
 
 class KeyStore;
 using KeyStorePtr = SharedPtr<KeyStore>;
@@ -192,4 +192,4 @@ protected:
     Url m_Url;
 };
 
-}  // namespace engine::keystore
+}  // namespace rocketride::keystore

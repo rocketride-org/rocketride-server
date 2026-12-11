@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 namespace py = pybind11;
 
 class IServiceFilterInstance;
@@ -277,4 +277,4 @@ private:
     static std::unordered_map<std::string, ServiceEndpointWeak>
         s_debuggerRegistry;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

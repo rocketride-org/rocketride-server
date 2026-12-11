@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::error {
+
 TEST_CASE("ErrorOr and Dispatch") {
     auto myErrorOrMethod = [&](bool fail) -> ErrorOr<Text> {
         if (fail)
@@ -75,3 +77,5 @@ TEST_CASE("ErrorOr and Dispatch") {
         verifyCcode(ccode, Ec::AccessDenied, "A New Error!");
     }
 }
+
+}  // namespace rocketride::error

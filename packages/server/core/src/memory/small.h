@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 namespace memory {
 
 _const size_t DefaultSmallSize = 1024;
@@ -43,4 +43,4 @@ using SmallCharVector = memory::SmallVector<char>;
 using SmallCharArena = memory::SmallArena<char>;
 using SmallCharAllocator = memory::SmallAllocator<char>;
 
-}  // namespace ap
+}  // namespace rocketride

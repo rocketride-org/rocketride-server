@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 class Cipher {
 public:
@@ -98,4 +98,4 @@ inline ErrorOr<Cipher> getCipher(const char *name) noexcept {
     return _call([&] { return Cipher(name); });
 }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

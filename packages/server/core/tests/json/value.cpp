@@ -23,16 +23,18 @@
 
 #include "test.h"
 
+namespace rocketride::json {
+
 TEST_CASE("json::Value") {
     SECTION("null") {
-        json::Value val;
+        Value val;
         auto val2 = _tj(val);
-        auto val3 = _fj<json::Value>(val2);
+        auto val3 = _fj<Value>(val2);
         REQUIRE(val3 == val);
     }
 
     SECTION("basic") {
-        json::Value json;
+        Value json;
 
         REQUIRE(!json.parse(R"cmd({
 				"command": "store",
@@ -101,7 +103,7 @@ TEST_CASE("json::Value") {
     }
 
     SECTION("lookup") {
-        json::Value json;
+        Value json;
         json.parse(R"({
 				"dateTimeHuman": "04/01/19 05:55:02",
 				"dateTimeIntegral" : "1520434875",
@@ -211,22 +213,24 @@ TEST_CASE("json::Value") {
 				"test": "yes"
 			})");
         auto data = *_td(val);
-        auto val2 = *_fd<json::Value>(data);
+        auto val2 = *_fd<Value>(data);
         REQUIRE(val == val2);
     }
 
     SECTION("Empty keys") {
-        json::Value json;
+        Value json;
         TextView empty;
 
         json[empty] = 4;
-        REQUIRE(json.type() == json::ValueType::objectValue);
+        REQUIRE(json.type() == ValueType::objectValue);
         REQUIRE(json.size() == 1);
         REQUIRE(json[empty] == 4);
 
         json[empty] = 5;
-        REQUIRE(json.type() == json::ValueType::objectValue);
+        REQUIRE(json.type() == ValueType::objectValue);
         REQUIRE(json.size() == 1);
         REQUIRE(json[empty] == 5);
     }
 }
+
+}  // namespace rocketride::json

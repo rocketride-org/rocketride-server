@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 namespace py = pybind11;
 
 /**
@@ -41,10 +41,10 @@ namespace py = pybind11;
 //-------------------------------------------------------------------------
 py::dict ILoader::getPipeStack(const py::dict &pipes = py::dict()) {
     // Convert Python dictionary to JSON format
-    auto pipeConfig = engine::python::pyjson::dictToJson(pipes);
+    auto pipeConfig = python::pyjson::dictToJson(pipes);
 
     // Define the default task configuration
-    ap::json::Value taskConfig = R"({
+    json::Value taskConfig = R"({
             "type": "pipeline",
             "nodeId": "d24eca5f-apag-4029-aa90-75fd61fd856e",
             "config": {
@@ -113,10 +113,10 @@ py::dict ILoader::getPipeStack(const py::dict &pipes = py::dict()) {
  */
 void ILoader::beginLoad(const py::dict &pipes = py::dict()) {
     // Convert Python dictionary to JSON format
-    auto pipeConfig = engine::python::pyjson::dictToJson(pipes);
+    auto pipeConfig = python::pyjson::dictToJson(pipes);
 
     // Define the default task configuration
-    ap::json::Value taskConfig = R"({
+    json::Value taskConfig = R"({
             "type": "pipeline",
             "nodeId": "d24eca5f-apag-4029-aa90-75fd61fd856e",
             "config": {
@@ -158,4 +158,4 @@ void ILoader::endLoad() {
     // Release the endpoint reference
     this->target = {};
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Expandable array of generic Str type strings
 template <typename CharT, typename TraitT = std::char_traits<CharT>,
@@ -124,9 +124,9 @@ public:
     }
 };
 
-}  // namespace ap::string
+}  // namespace rocketride::string
 
-namespace ap {
+namespace rocketride {
 // This ones been pretty popular and has legacy usage so declare it in
 // ap space so it just works
 using TextVector = string::StrVector<TextChr>;
@@ -139,4 +139,4 @@ struct IsVector<string::StrVector<Types...>> {
     static constexpr bool value = true;
 };
 }  // namespace traits
-}  // namespace ap
+}  // namespace rocketride

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 // Creates the random generator, this is a separate template so we only
 // instantiate it once per thread (not once per thread, per integer type), as
@@ -57,4 +57,4 @@ inline ErrorOr<Buffer> randomBytes(size_t length) noexcept {
     return bytes;
 }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

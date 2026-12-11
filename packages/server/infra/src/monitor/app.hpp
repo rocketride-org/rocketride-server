@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::monitor {
+namespace rocketride::monitor {
 //-------------------------------------------------------------------------
 // The app monitor is instantiated by the job system and allows for
 // contextual status gathering across all our subsystems in a global context
@@ -111,7 +111,7 @@ public:
         if (m_exitCalled.exchange(true)) return ccode;
 
         // If we are not supposed to show it, done
-        if (!engine::monitor::getShowExitCode()) return ccode;
+        if (!monitor::getShowExitCode()) return ccode;
 
         // If there is an exist code, output it else output
         // just the exit success
@@ -351,4 +351,4 @@ private:
         return stripped;
     }
 };
-};  // namespace engine::monitor
+};  // namespace rocketride::monitor

@@ -23,15 +23,15 @@
 
 #include <infra.h>
 
-namespace engine {
-using ap::file::Path;
+namespace rocketride {
+using rocketride::file::Path;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		This will be set if app wants to stream our command line to us
 //-------------------------------------------------------------------------
-application::Opt Stream{"--stream"};
-application::Opt AutoTerm{"--autoterm"};
+app::Opt Stream{"--stream"};
+app::Opt AutoTerm{"--autoterm"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -44,9 +44,9 @@ Text StreamCommand;
 /// @details
 /// 	Deinit the engine - cleanup all subsystems
 //-------------------------------------------------------------------------
-void deinit() noexcept {
+void infra::deinit() noexcept {
     // Stop stdin monitoring thread (clears callback internally)
-    application::stopStdinMonitor();
+    app::stopStdinMonitor();
 
     java::deinit();
     python::deinit();
@@ -59,7 +59,7 @@ void deinit() noexcept {
 /// @details
 ///		Initializes the engine subsystem
 //-------------------------------------------------------------------------
-Error init() noexcept {
+Error infra::init() noexcept {
     // Read the config string from the input
     if (Stream) {
         std::getline(std::cin, StreamCommand);
@@ -70,20 +70,20 @@ Error init() noexcept {
 
     // Setup stdin monitoring (always enabled)
     // When stdin closes (parent dies), exit only if --autoterm specified
-    application::setStdinCloseCallback([]() {
+    app::setStdinCloseCallback([]() {
         if (AutoTerm) {
             LOG(Always, "stdin closed - immediate exit");
-            application::quickExit(0);
+            app::quickExit(0);
         }
     });
 
     // Start background monitoring thread that polls every 1 second
     // - Unix: Uses poll() to detect POLLHUP, POLLERR, POLLNVAL
     // - Windows: Uses PeekNamedPipe() to detect ERROR_BROKEN_PIPE
-    application::startStdinMonitor();
+    app::startStdinMonitor();
 
     // Core macros
-    config::vars().add("execPath", application::execDir().gen());
+    config::vars().add("execPath", app::execDir().gen());
     config::vars().add("cwd", file::cwd().gen());
     config::vars().add("plat", file::cwd().gen());
 
@@ -109,9 +109,9 @@ Error init() noexcept {
     Path testdata;
     if (res = validateTestData(file::cwd()))
         testdata = *res;
-    else if (res = validateTestData(application::execDir()))
+    else if (res = validateTestData(app::execDir()))
         testdata = *res;
-    else if (res = validateTestData(application::execDir() / ".." / ".."))
+    else if (res = validateTestData(app::execDir() / ".." / ".."))
         testdata = *res;
     else
         testdata = file::cwd() / "testdata";
@@ -133,7 +133,7 @@ Error init() noexcept {
     }
 
     // Add the trace variable
-    config::vars().add("trace", *ap::log::Trace);
+    config::vars().add("trace", *log::Trace);
 
     // Init python
     if (auto ccode = python::init()) return ccode;
@@ -152,4 +152,4 @@ Error init() noexcept {
 
     return {};
 }
-}  // namespace engine
+}  // namespace rocketride

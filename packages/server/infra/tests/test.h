@@ -27,20 +27,9 @@
 #include <infra.h>
 
 //-----------------------------------------------------------------------------
-// Bring in core_tests' util.hpp under core_tests::ap::test so it doesn't conflict
-// with our engine::test namespace
+// Shared test helpers from core_tests; ours extend the same rocketride::test
 //-----------------------------------------------------------------------------
-namespace core_tests {
-using namespace ::ap;
 #include "../../core/tests/test/util.hpp"
-}  // namespace core_tests
-
-//-----------------------------------------------------------------------------
-// Import that segregated namespace into ours
-//-----------------------------------------------------------------------------
-namespace engine::test {
-using namespace core_tests::ap::test;
-}  // namespace engine::test
 
 //-----------------------------------------------------------------------------
 // Basic includes
@@ -48,9 +37,3 @@ using namespace core_tests::ap::test;
 #include "test/util.hpp"
 #include "test/words.h"
 #include "store/store.h"
-
-//-----------------------------------------------------------------------------
-// Include our namespaces
-//-----------------------------------------------------------------------------
-using namespace engine;
-using namespace engine::test;

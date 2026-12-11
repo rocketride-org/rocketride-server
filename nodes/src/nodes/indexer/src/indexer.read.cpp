@@ -25,7 +25,7 @@
 
 #include "indexer.hpp"
 
-namespace engine::store::filter::indexer {
+namespace rocketride::store::filter::indexer {
 //-------------------------------------------------------------------------
 /// @details
 ///		Returns the opened word db for the given batch
@@ -118,4 +118,4 @@ void IFilterGlobal::releaseWordDb() noexcept {
     }
 }
 
-}  // namespace engine::store::filter::indexer
+}  // namespace rocketride::store::filter::indexer

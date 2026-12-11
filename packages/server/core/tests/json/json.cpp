@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::json {
+
 TEST_CASE("json::escape") {
     auto verify = [](TextView unescaped, TextView escaped) {
         REQUIRE(json::escape(unescaped) == escaped);
@@ -40,7 +42,9 @@ TEST_CASE("json::escape") {
 
 TEST_CASE("json::exceptions") {
     // Using a JSON array as an object will cause a throw in JSON
-    json::Value jarray(json::ValueType::arrayValue);
+    Value jarray(ValueType::arrayValue);
     // Verify that it throws as our exception type
     REQUIRE_THROWS_AS(jarray["key"] = 0, Error);
 }
+
+}  // namespace rocketride::json

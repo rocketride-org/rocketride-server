@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::log {
+namespace rocketride::log {
 
 // Host the static property of length for the last in place log
 inline size_t &lastInPlaceLineLength() noexcept {
@@ -265,4 +265,4 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
 #endif
 }
 
-}  // namespace ap::log
+}  // namespace rocketride::log

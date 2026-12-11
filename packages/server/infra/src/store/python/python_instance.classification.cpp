@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 //-------------------------------------------------------------------------
 /// @details
 ///		Notify the filter to process the classification rules
@@ -42,11 +42,11 @@ Error IPythonInstanceBase::writeClassifications(
 
     auto python = localfcn()->Error {
         auto pyClassifications =
-            engine::python::pyjson::jsonToDict(classifications);
+            python::pyjson::jsonToDict(classifications);
         auto pyClassificationsPolicy =
-            engine::python::pyjson::jsonToDict(classificationPolicy);
+            python::pyjson::jsonToDict(classificationPolicy);
         auto pyClassificationsRules =
-            engine::python::pyjson::jsonToDict(classificationRules);
+            python::pyjson::jsonToDict(classificationRules);
 
         // Call it
         m_pyInstance.attr("writeClassifications")(
@@ -79,7 +79,7 @@ Error IPythonInstanceBase::writeClassificationContext(
 
     auto python = localfcn()->Error {
         auto pyClassifications =
-            engine::python::pyjson::jsonToDict(classifications);
+            python::pyjson::jsonToDict(classifications);
 
         // Call it
         m_pyInstance.attr("writeClassificationContext")(pyClassifications);
@@ -93,4 +93,4 @@ Error IPythonInstanceBase::writeClassificationContext(
 
     return ccode;
 }
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

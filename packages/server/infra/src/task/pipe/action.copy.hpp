@@ -23,14 +23,14 @@
 
 #pragma once
 
-namespace engine::task::actionCopy {
+namespace rocketride::task::action::copy {
 //-------------------------------------------------------------------------
 /// @details
 ///		Defines the action.copy action
 //-------------------------------------------------------------------------
-class Task : public ::engine::task::actionBaseCopy::Task {
+class Task : public task::action::base_copy::Task {
 public:
-    using Parent = typename ::engine::task::actionBaseCopy::Task;
+    using Parent = typename task::action::base_copy::Task;
     using Parent::Parent;
 
     //-----------------------------------------------------------------
@@ -54,4 +54,4 @@ public:
     //-----------------------------------------------------------------
     Error processItem(Entry &entry) noexcept override;
 };
-}  // namespace engine::task::actionCopy
+}  // namespace rocketride::task::action::copy

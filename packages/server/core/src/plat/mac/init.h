@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace ap::plat::mac {
+namespace rocketride::plat::mac {
 
 void init() noexcept;
 void deinit() noexcept;
 
-}  // namespace ap::plat::mac
+}  // namespace rocketride::plat::mac

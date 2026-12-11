@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		A binary data block
@@ -81,4 +81,4 @@ private:
     //-----------------------------------------------------------------
     TAG_VALUE_DATA() {};
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

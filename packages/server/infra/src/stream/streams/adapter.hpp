@@ -23,13 +23,13 @@
 
 #pragma once
 
-namespace ap::memory::adapter {
+namespace rocketride::memory::adapter {
 // Specialize the io adapter to write out to a stream with
 // ap libs toBinary/fromBinary hooks
 template <>
-class Output<engine::StreamPtr, AlwaysT> {
+class Output<StreamPtr, AlwaysT> {
 public:
-    Output(engine::StreamPtr stream, Opt<file::Path> path = {}) noexcept
+    Output(StreamPtr stream, Opt<file::Path> path = {}) noexcept
         : m_stream(_mv(stream)), m_path(_mv(path)) {}
 
     Size_t offset() const noexcept { return m_offset; }
@@ -57,15 +57,15 @@ public:
     }
 
 private:
-    engine::StreamPtr m_stream;
+    StreamPtr m_stream;
     Opt<file::Path> m_path;
     size_t m_offset{};
 };
 
 template <>
-class Input<engine::StreamPtr, AlwaysT> {
+class Input<StreamPtr, AlwaysT> {
 public:
-    Input(engine::StreamPtr stream, Opt<file::Path> path = {}) noexcept
+    Input(StreamPtr stream, Opt<file::Path> path = {}) noexcept
         : m_stream(_mv(stream)), m_path(_mv(path)) {}
 
     Size_t offset() const noexcept { return m_offset; }
@@ -96,14 +96,14 @@ public:
     }
 
 private:
-    engine::StreamPtr m_stream;
+    StreamPtr m_stream;
     Opt<file::Path> m_path;
     mutable size_t m_offset{};
 };
 
-}  // namespace ap::memory::adapter
+}  // namespace rocketride::memory::adapter
 
-namespace engine::stream {
-using InputStream = memory::adapter::Input<engine::StreamPtr, AlwaysT>;
-using OutputStream = memory::adapter::Output<engine::StreamPtr, AlwaysT>;
-}  // namespace engine::stream
+namespace rocketride::stream {
+using InputStream = memory::adapter::Input<StreamPtr, AlwaysT>;
+using OutputStream = memory::adapter::Output<StreamPtr, AlwaysT>;
+}  // namespace rocketride::stream

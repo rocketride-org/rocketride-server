@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Define the things we are using
@@ -127,4 +127,4 @@ public:
     virtual Error closing() noexcept;
     virtual Error close() noexcept;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

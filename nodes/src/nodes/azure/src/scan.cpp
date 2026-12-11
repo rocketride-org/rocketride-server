@@ -31,7 +31,7 @@
 
 #include "azure.hpp"
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 inline auto __transform(const StatInfo &prov, file::StatInfo &fs) noexcept {
     fs = _fj<file::StatInfo>(prov.internal);
 }
@@ -270,4 +270,4 @@ Error IFilterEndpoint::processContainers(
     return {};
 }
 
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

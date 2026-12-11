@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::stream::zipnet {
+namespace rocketride::stream::zipnet {
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this component
@@ -420,4 +420,4 @@ private:
                                   .zerror_file = streamError,
                                   .opaque = this};
 };
-}  // namespace engine::stream::zipnet
+}  // namespace rocketride::stream::zipnet

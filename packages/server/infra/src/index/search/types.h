@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index::search {
+namespace rocketride::index::search {
 
 _const auto NearWordLimit = 10;
 
@@ -125,4 +125,4 @@ private:
     json::Value m_contexts;
 };
 
-}  // namespace engine::index::search
+}  // namespace rocketride::index::search

@@ -32,7 +32,7 @@
 #endif
 
 // Start the rocketride namespace, if core itself is being built use it
-namespace ap {
+namespace rocketride {
 class Error;
 template <typename ResultT>
 class ErrorOr;
@@ -46,10 +46,7 @@ using Size_t = unsigned long long;
 #else
 using Size_t = size_t;
 #endif
-}  // namespace ap
-#if BUILD_CORE
-using namespace ap;
-#endif
+}  // namespace rocketride
 // Use JSON exceptions
 #define JSON_USE_EXCEPTION 1
 
@@ -173,7 +170,7 @@ using namespace ap;
 #if ROCKETRIDE_PLAT_WIN
 // On Windows, use Boost stacktrace as our Backtrace class (supports toString
 // via operator <<)
-namespace ap::dev {
+namespace rocketride::dev {
 typedef boost::stacktrace::stacktrace Backtrace;
 }
 #elif ROCKETRIDE_PLAT_LIN
@@ -183,7 +180,7 @@ typedef boost::stacktrace::stacktrace Backtrace;
    // Don't support stacktraces on OSX
 // libbacktrace doesn't compile reliably and is reporting no symbols for OSX
 // binaries anyway
-namespace ap::dev {
+namespace rocketride::dev {
 typedef Text Backtrace;
 }
 #else
@@ -223,8 +220,8 @@ typedef Text Backtrace;
 #include "error/error_or_bool.hpp"
 #include "deref.hpp"
 #include "file/mode.h"
-#include "application/read_line.h"
-#include "application/stdin_monitor.h"
+#include "app/read_line.h"
+#include "app/stdin_monitor.h"
 #include "memory/to_data.h"
 #include "memory/from_data.h"
 #include "memory/paginated_vector.hpp"
@@ -277,14 +274,14 @@ typedef Text Backtrace;
 #include "plat/win/com_init.hpp"
 #include "file/win/types.h"
 #include "file/win/transform.h"
-#include "application/win/read_line.hpp"
+#include "app/win/read_line.hpp"
 #elif ROCKETRIDE_PLAT_LIN
 #include "file/lin/types.h"
 #endif
 #ifdef ROCKETRIDE_PLAT_UNX
-#include "application/unx/read_line.hpp"
+#include "app/unx/read_line.hpp"
 #ifndef ROCKETRIDE_PLAT_MAC
-#include "application/unx/read_line.hpp"
+#include "app/unx/read_line.hpp"
 #endif
 #endif
 
@@ -326,17 +323,17 @@ typedef Text Backtrace;
 #include "memory/adapter/make.hpp"
 #include "crypto/hash.h"
 #include "file/api.h"
-#include "application/api.h"
-#include "application/cmdline.h"
+#include "app/api.h"
+#include "app/cmdline.h"
 #include "util/singleton.hpp"
-#include "application/opt.h"
-#include "application/options.h"
-#include "application/opt.hpp"
-#include "application/options.hpp"
+#include "app/opt.h"
+#include "app/options.h"
+#include "app/opt.hpp"
+#include "app/options.hpp"
 #if ROCKETRIDE_PLAT_UNX
-#include "application/unx/signal.h"
+#include "app/unx/signal.h"
 #endif
-#include "application/init.h"
+#include "app/init.h"
 #include "factory/ptr.h"
 #include "util/algorithm2.hpp"
 #include "util/del.h"

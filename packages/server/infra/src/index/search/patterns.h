@@ -23,11 +23,11 @@
 
 #pragma once
 
-namespace engine::index::search {
+namespace rocketride::index::search {
 
-ErrorOr<globber::Glob> compileGlob(const Text& pattern) noexcept;
+ErrorOr<glob::Glob> compileGlob(const Text& pattern) noexcept;
 ErrorOr<std::regex> compileRegularExpression(const Text& expression) noexcept;
 ErrorOr<Text> likePatternToGlob(TextView pattern) noexcept;
-ErrorOr<globber::Glob> compileLikePattern(TextView pattern) noexcept;
+ErrorOr<glob::Glob> compileLikePattern(TextView pattern) noexcept;
 
-}  // namespace engine::index::search
+}  // namespace rocketride::index::search

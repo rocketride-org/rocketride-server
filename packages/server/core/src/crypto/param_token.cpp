@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 namespace {
 // Derive key material from the deployment secret with HKDF-SHA256 (extract
@@ -249,4 +249,4 @@ ErrorOr<Buffer> paramTokenDecrypt(InputData token, TextView secret) noexcept {
     return decryptVersioned(*key, token);
 }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

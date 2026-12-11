@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async::work {
+namespace rocketride::async::work {
 
 // The work executor executes work objects, and re-uses a pool of threads
 // for work execution
@@ -63,4 +63,4 @@ private:
     std::vector<Thread> m_threads;
 };
 
-}  // namespace ap::async::work
+}  // namespace rocketride::async::work

@@ -28,11 +28,11 @@
 //-----------------------------------------------------------------------------
 #include "base.hpp"
 
-namespace engine::store::filter::baseObjectStore {
-ErrorOr<engine::perms::Rights> IBaseInstance::getRights(
+namespace rocketride::store::filter::objstore::base {
+ErrorOr<perms::Rights> IBaseInstance::getRights(
     const Aws::S3::Model::Permission &permission) noexcept {
     namespace AWSS3 = Aws::S3::Model;
-    using namespace engine::perms;
+    using namespace rocketride::perms;
     if (permission == AWSS3::Permission::NOT_SET)
         return APERR(Ec::NoPermissions, "Permissions are not set");
 
@@ -51,7 +51,7 @@ ErrorOr<engine::perms::Rights> IBaseInstance::getRights(
 
 Error IBaseInstance::mapId(TextView idStr,
                            std::unordered_set<Text> &mappedIds) noexcept {
-    using namespace engine::perms;
+    using namespace rocketride::perms;
 
     if (!idStr) return {};
 
@@ -97,7 +97,7 @@ Error IBaseInstance::mapId(TextView idStr,
 }
 
 Error IBaseInstance::getPermissions(Entry &entry) noexcept {
-    using namespace engine::perms;
+    using namespace rocketride::perms;
     LOGT("Getting permissions for", entry);
     entry.permissionId.reset();
 
@@ -203,4 +203,4 @@ ErrorOr<std::list<Text>> IBaseInstance::outputPermissions() noexcept {
 
     return endpoint.outputPermissions();
 }
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

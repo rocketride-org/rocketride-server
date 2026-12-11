@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 template <typename Output, typename... Args>
 Error toDataEx(Output& out, const Args&... args) noexcept;
@@ -31,8 +31,8 @@ Error toDataEx(Output& out, const Args&... args) noexcept;
 template <typename... Args>
 ErrorOr<Buffer> toData(const Args&... args) noexcept;
 
-#define _td ::ap::memory::toData
-#define _tds ::ap::memory::toDataSize
-#define _tdb ::ap::memory::toDataEx
+#define _td ::rocketride::memory::toData
+#define _tds ::rocketride::memory::toDataSize
+#define _tdb ::rocketride::memory::toDataEx
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

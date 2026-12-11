@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // A spin mutex is a lightweight user mode lock using atomics to spin during the
 // lock aquisition period. It is useful when you need to protect things
@@ -70,4 +70,4 @@ protected:
     std::atomic_flag m_flag = {};
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

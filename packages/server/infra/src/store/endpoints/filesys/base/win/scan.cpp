@@ -30,7 +30,7 @@
 //-----------------------------------------------------------------------------
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 ErrorOr<std::wstring> getFinalPath(const Path &objectPath) noexcept;
 
 //---------------------------------------------------------------------
@@ -304,4 +304,4 @@ ErrorOr<std::wstring> getFinalPath(const Path &objectPath) noexcept {
     }
     return finalPath;
 }
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

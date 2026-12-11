@@ -33,8 +33,8 @@
 //-----------------------------------------------------------------------------
 #include "../base/base.hpp"
 
-namespace engine::store::filter::filesys::filesys {
-using namespace engine::store::filter::filesys::base;
+namespace rocketride::store::filter::filesys::filesys {
+using namespace rocketride::store::filter::filesys::base;
 
 class IFilterEndpoint;
 class IFilterGlobal;
@@ -115,4 +115,4 @@ public:
     //-----------------------------------------------------------------
     _const auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
 };
-}  // namespace engine::store::filter::filesys::filesys
+}  // namespace rocketride::store::filter::filesys::filesys

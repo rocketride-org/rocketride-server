@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 // FG_DEFAULT = 39
 
 // FG_BLACK = 30
@@ -119,4 +119,4 @@ inline Error __toJson(const Color &color, JsonT &val) noexcept {
     return _tja(colorName(color), val);
 }
 
-}  // namespace ap
+}  // namespace rocketride

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 #if ROCKETRIDE_PLAT_WIN
 template <typename ChrT, typename AllocT = std::allocator<ChrT>>
@@ -33,4 +33,4 @@ template <typename ChrT, typename AllocT = std::allocator<ChrT>>
 using PathApi = UnxPathApi<ChrT, AllocT>;
 #endif
 
-}  // namespace ap::file
+}  // namespace rocketride::file

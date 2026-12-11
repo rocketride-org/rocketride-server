@@ -23,17 +23,17 @@
 
 #pragma once
 
-namespace engine::java {
+namespace rocketride::java {
 class Jni;
 
-extern application::Opt ExecJava;
-extern application::Opt ExecTika;
+extern app::Opt ExecJava;
+extern app::Opt ExecTika;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		Returns the root path of the jave subdirectory
 ///------------------------------------------------------------------------
-inline file::Path rootDir() noexcept { return application::execDir() / "java"; }
+inline file::Path rootDir() noexcept { return app::execDir() / "java"; }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -124,17 +124,17 @@ Error execJava() noexcept;
 ROCKETRIDE_CORE_API Error init() noexcept;
 bool initialized() noexcept;
 void deinit() noexcept;
-}  // namespace engine::java
+}  // namespace rocketride::java
 
 //-----------------------------------------------------------------------------
 // Declare macros to easily get a reference to our Java JVM
 //-----------------------------------------------------------------------------
 #define GET_JAVA_JVM(jvm)                   \
-    auto jvm##ref = java::getJvm();         \
+    auto jvm##ref = ::rocketride::java::getJvm();         \
     if (!jvm##ref) return jvm##ref.ccode(); \
     auto &jvm = **jvm##ref
 #define GET_JAVA_JVM_THROW(jvm)            \
-    auto jvm##ref = java::getJvm();        \
+    auto jvm##ref = ::rocketride::java::getJvm();        \
     if (!jvm##ref) throw jvm##ref.ccode(); \
     auto &jvm = **jvm##ref
 
@@ -143,11 +143,11 @@ void deinit() noexcept;
 // calling thead
 //-----------------------------------------------------------------------------
 #define GET_JAVA_JNI(jni)                   \
-    auto jni##ref = java::getJni();         \
+    auto jni##ref = ::rocketride::java::getJni();         \
     if (!jni##ref) return jni##ref.ccode(); \
     auto &jni = **jni##ref
 #define GET_JAVA_JNI_THROW(jni)            \
-    auto jni##ref = java::getJni();        \
+    auto jni##ref = ::rocketride::java::getJni();        \
     if (!jni##ref) throw jni##ref.ccode(); \
     auto &jni = **jni##ref
 
@@ -155,10 +155,10 @@ void deinit() noexcept;
 // Declare macros to easily get a reference to the JNI API
 //-----------------------------------------------------------------------------
 #define GET_JAVA_ENV(env)                   \
-    auto env##ref = java::getEnv();         \
+    auto env##ref = ::rocketride::java::getEnv();         \
     if (!env##ref) return env##ref.ccode(); \
     auto &env = **env##ref
 #define GET_JAVA_ENV_THROW(env)            \
-    auto env##ref = java::getEnv();        \
+    auto env##ref = ::rocketride::java::getEnv();        \
     if (!env##ref) throw env##ref.ccode(); \
     auto &env = **env##ref

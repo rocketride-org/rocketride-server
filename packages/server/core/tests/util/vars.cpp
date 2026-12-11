@@ -23,9 +23,11 @@
 
 #include "test.h"
 
+namespace rocketride::util {
+
 TEST_CASE("util::Vars") {
     SECTION("JSON expand") {
-        util::Vars vars;
+        Vars vars;
         vars.add("includepath", "c:/");
         vars.add("anotherincludepath", "D:/");
         vars.add("YetAnotherIncludePath", "E:/");
@@ -52,7 +54,7 @@ TEST_CASE("util::Vars") {
     }
 
     SECTION("Escaped") {
-        util::Vars vars;
+        Vars vars;
         vars.add("var", "replaced");
 
         REQUIRE(vars.expand("%var%") == "replaced");
@@ -74,7 +76,7 @@ TEST_CASE("util::Vars") {
     }
 
     SECTION("MultipleDelims") {
-        util::Vars vars;
+        Vars vars;
         vars.add("var", " replaced ");
 
         REQUIRE(vars.expand("foo%%%var%bar") == "foo% replaced bar");
@@ -84,7 +86,7 @@ TEST_CASE("util::Vars") {
     }
 
     SECTION("BackToBackVars") {
-        util::Vars vars;
+        Vars vars;
         vars.add("var", " replaced ");
         vars.add("cat", "bingo ");
 
@@ -96,7 +98,7 @@ TEST_CASE("util::Vars") {
     }
 
     SECTION("NoRecursion") {
-        util::Vars vars;
+        Vars vars;
         vars.add("cat", "bingo");
         vars.add("mouse", "at%");
         vars.add("dog", "hog%");
@@ -109,7 +111,7 @@ TEST_CASE("util::Vars") {
     }
 
     SECTION("NotAllPercentsAreVars") {
-        util::Vars vars;
+        Vars vars;
 
         // Not all %-wrapped strings are aliases
         vars.add("foo", "rock ");
@@ -118,3 +120,5 @@ TEST_CASE("util::Vars") {
                 "rock bar%var stone dog%mouse%");
     }
 }
+
+}  // namespace rocketride::util

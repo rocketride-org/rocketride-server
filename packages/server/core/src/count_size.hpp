@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Helper class to abstract a pair of info items, a count and a size
 struct CountSize {
@@ -67,4 +67,4 @@ struct CountSize {
     Size size;
 };
 
-}  // namespace ap
+}  // namespace rocketride

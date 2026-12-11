@@ -23,10 +23,12 @@
 
 #include "test.h"
 
+namespace rocketride::async {
+
 TEST_CASE("async::ResultQueue") {
     SECTION(
         "ResultQueue returns results in order of submission with start/stop") {
-        async::ResultQueue<int> queue("TestQueue", 1);
+        ResultQueue<int> queue("TestQueue", 1);
         for (auto i = 0; i < 10; i++) {
             LOG(Test, "Submitting waiter", i);
             queue.submit([i] {
@@ -48,7 +50,7 @@ TEST_CASE("async::ResultQueue") {
     SECTION(
         "ResultQueue returns results in order of submission with constructed "
         "start") {
-        async::ResultQueue<int> queue("TestQueue", 3);
+        ResultQueue<int> queue("TestQueue", 3);
         for (auto i = 0; i < 10; i++) {
             LOG(Test, "Submitting waiter", i);
             queue.submit([i] {
@@ -68,3 +70,5 @@ TEST_CASE("async::ResultQueue") {
             REQUIRE(completedIndex == expectedIndex++);
     }
 }
+
+}  // namespace rocketride::async

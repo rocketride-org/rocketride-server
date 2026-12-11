@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine {
+namespace rocketride {
 
 struct SysInfo {
     Text platform;
@@ -155,4 +155,4 @@ inline ErrorOr<SysInfo> sysInfo() {
     return info;
 }
 
-}  // namespace engine
+}  // namespace rocketride

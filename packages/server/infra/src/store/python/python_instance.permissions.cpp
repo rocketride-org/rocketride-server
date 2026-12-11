@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 //-------------------------------------------------------------------------
 /// @details
 ///		Gets permissions of the objects
@@ -106,4 +106,4 @@ ErrorOr<size_t> IPythonInstanceBase::getPermissions(
 ErrorOr<std::list<Text>> IPythonInstanceBase::outputPermissions() noexcept {
     return m_endpoint.outputPermissions();
 }
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

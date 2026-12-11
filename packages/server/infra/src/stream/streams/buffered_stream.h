@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::stream {
+namespace rocketride::stream {
 // A buffered stream wraps a stream and adds a layer of
 // buffering on top of it
 class BufferedStream final : public DecoratedStream {
@@ -135,4 +135,4 @@ private:
     mutable uint64_t m_offset = {};
 };
 
-}  // namespace engine::stream
+}  // namespace rocketride::stream

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::stream::datafile {
+namespace rocketride::stream::datafile {
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this component
@@ -49,4 +49,4 @@ static genericfile::GenericFileUrlConfig urlConfig{Type, Level};
 ///		Define the actual stream interface for the datafile:// endpoint.
 //-------------------------------------------------------------------------
 using DataFile = genericfile::GenericFileStream<Type, Level>;
-}  // namespace engine::stream::datafile
+}  // namespace rocketride::stream::datafile

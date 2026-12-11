@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::plat {
+
 TEST_CASE("plat::env") {
     _const auto key = "APLIB_TEST_VAR"_tv;
     // Use a new value each time to ensure we're not seeing some previous test's
@@ -48,3 +50,5 @@ TEST_CASE("plat::domainFromUsername") {
     REQUIRE(plat::domainFromUsername("domain\\user") == "domain"_tv);
     REQUIRE_FALSE(plat::domainFromUsername("user@domain.local"));
 }
+
+}  // namespace rocketride::plat

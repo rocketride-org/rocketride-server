@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::traits {
+namespace rocketride::traits {
 
 // IsConvertableToStdStringViewV - SFINAE - Can be converted to
 // basic_string_view, AND can NOT be converted to CharacterType * returns the
@@ -40,4 +40,4 @@ using IsConvertableToStdStringViewV = std::enable_if_t<
 APTRAIT_DEF(StdString, std::basic_string);
 APTRAIT_DEF(StdStringView, std::basic_string_view);
 
-}  // namespace ap::traits
+}  // namespace rocketride::traits

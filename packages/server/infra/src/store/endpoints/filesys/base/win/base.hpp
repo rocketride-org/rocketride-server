@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 template <log::Lvl LvlT>
 class IBaseSysGlobal;
 
@@ -45,8 +45,8 @@ public:
     using FileScanner = file::FileScanner;
     using FileStream = file::stream::Stream<file::stream::File>;
 
-    using Semaphore = ap::async::Semaphore;
-    using Thread = ap::async::Thread;
+    using Semaphore = async::Semaphore;
+    using Thread = async::Thread;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -353,4 +353,4 @@ private:
     Error loadRoots(Path &objectPath, Entry &object,
                     const ScanAddObject &addObject) noexcept;
 };
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

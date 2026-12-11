@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // The lock class is a template that wraps a lock in a convenient lock
 // api. Its the front end class that provides a lock interface we
@@ -123,4 +123,4 @@ protected:
     bool m_destructed = false;
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

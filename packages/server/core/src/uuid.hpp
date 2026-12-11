@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 class Uuid {
 public:
@@ -80,4 +80,4 @@ private:
     Opt<UnderlyingType> m_uuid;
 };
 
-}  // namespace ap
+}  // namespace rocketride

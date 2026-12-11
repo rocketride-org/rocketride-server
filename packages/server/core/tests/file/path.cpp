@@ -23,24 +23,26 @@
 
 #include "test.h"
 
+namespace rocketride::file {
+
 TEST_CASE("file::Path") {
     SECTION("setFileExt") {
-        REQUIRE(_ts(file::Path{"file/john/log.txt"}.setFileExt(".....log")) ==
+        REQUIRE(_ts(Path{"file/john/log.txt"}.setFileExt(".....log")) ==
                 "file/john/log.log");
-        REQUIRE(_ts(file::Path{"file/john/log.txt"}.setFileExt("log")) ==
+        REQUIRE(_ts(Path{"file/john/log.txt"}.setFileExt("log")) ==
                 "file/john/log.log");
-        REQUIRE(_ts(file::Path{"file/john/log.txt"}.setFileExt(".log")) ==
+        REQUIRE(_ts(Path{"file/john/log.txt"}.setFileExt(".log")) ==
                 "file/john/log.log");
     }
 
     SECTION("Relative leaf paths") {
         // The parent of a relative leaf path is null, i.e. invalid
-        file::Path filename{"log.txt"};
+        Path filename{"log.txt"};
         REQUIRE_FALSE(_ts(filename.parent()));
         REQUIRE_FALSE(filename.parent().valid());
 
         // The result of "empty / path" should be "path"
-        REQUIRE(_ts(file::Path() / filename) == "log.txt");
+        REQUIRE(_ts(Path() / filename) == "log.txt");
 
         // setFileExt is const and invokes "path.parent() / new file name"; this
         // should yield "empty / path" for a leaf path
@@ -48,11 +50,11 @@ TEST_CASE("file::Path") {
     }
 
     SECTION("Relative non-leaf paths") {
-        file::Path path{"file/john/log.txt"};
+        Path path{"file/john/log.txt"};
         REQUIRE(path.parent().valid());
         REQUIRE(_ts(path.parent()) == "file/john");
 
-        REQUIRE(_ts(file::Path("stuff") / path) == "stuff/file/john/log.txt");
+        REQUIRE(_ts(Path("stuff") / path) == "stuff/file/john/log.txt");
     }
 
     // Absolute paths (e.g. "/log.txt") are platform-specific; those tests are
@@ -60,14 +62,14 @@ TEST_CASE("file::Path") {
 
     SECTION("unc") {
         // '//'-prefixed paths are UNC on all platforms
-        file::Path genUncPath{"//server/share/file.txt"};
+        Path genUncPath{"//server/share/file.txt"};
         REQUIRE(genUncPath);
         REQUIRE(genUncPath.isUnc());
         REQUIRE(genUncPath.valid());
 
         if constexpr (plat::IsWindows) {
             // '\\'-prefixed paths are also recognized as UNC on Windows
-            file::Path winUncPath{"\\\\server\\share\\file.txt"};
+            Path winUncPath{"\\\\server\\share\\file.txt"};
             REQUIRE(winUncPath.isUnc());
             REQUIRE(winUncPath == genUncPath);
         }
@@ -86,12 +88,12 @@ TEST_CASE("file::Path") {
 
         // The same should be true if we construct an invalid UNC path
         // explicitly
-        _using(file::Path invalidUncPath{"//server"}) {
+        _using(Path invalidUncPath{"//server"}) {
             REQUIRE_FALSE(invalidUncPath);
             REQUIRE_FALSE(invalidUncPath.valid());
         }
 
-        _using(file::Path invalidUncPath{"//"}) {
+        _using(Path invalidUncPath{"//"}) {
             REQUIRE_FALSE(invalidUncPath);
             REQUIRE_FALSE(invalidUncPath.valid());
         }
@@ -102,14 +104,14 @@ TEST_CASE("file::Path") {
     SECTION("sort <") { REQUIRE(!("C:/Users"_pth < "C:\\Users\\"_pth)); }
 
     SECTION("sort") {
-        std::set<file::Path> paths;
+        std::set<Path> paths;
         paths.insert("C:/Users");
         paths.insert("C:\\Users\\");
         REQUIRE(paths.size() == 1);
     }
 
     SECTION("isParentOf") {
-        file::Path p1{"/this/that"};
+        Path p1{"/this/that"};
         // Paths are both parent and child of themselves (i.e. an identical
         // path) if inclusive = true
         REQUIRE(p1.isParentOf(p1));
@@ -120,28 +122,28 @@ TEST_CASE("file::Path") {
         REQUIRE_FALSE(p1.isChildOf(p1, false));
 
         // Legitimate child path
-        file::Path p2{"/this/that/other"};
+        Path p2{"/this/that/other"};
         REQUIRE(p1.isParentOf(p2));
         REQUIRE(p2.isChildOf(p1));
         REQUIRE_FALSE(p2.isParentOf(p1));
         REQUIRE_FALSE(p1.isChildOf(p2));
 
         // Non-child path of same length
-        file::Path p3{"/tom/dick/harry"};
+        Path p3{"/tom/dick/harry"};
         REQUIRE_FALSE(p1.isParentOf(p3));
         REQUIRE_FALSE(p1.isChildOf(p3));
         REQUIRE_FALSE(p3.isParentOf(p1));
         REQUIRE_FALSE(p3.isChildOf(p1));
 
         // Shorter non-child path
-        file::Path p4{"/good"};
+        Path p4{"/good"};
         REQUIRE_FALSE(p1.isParentOf(p4));
         REQUIRE_FALSE(p1.isChildOf(p4));
         REQUIRE_FALSE(p4.isParentOf(p1));
         REQUIRE_FALSE(p4.isChildOf(p1));
 
         // Longer non-child path
-        file::Path p5{"/good/bad/and/ugly"};
+        Path p5{"/good/bad/and/ugly"};
         REQUIRE_FALSE(p1.isParentOf(p5));
         REQUIRE_FALSE(p1.isChildOf(p5));
         REQUIRE_FALSE(p5.isParentOf(p1));
@@ -155,9 +157,9 @@ TEST_CASE("file::Path") {
     }
 
     SECTION("append") {
-        const file::Path lhs = "this/that";
-        const file::Path rhs = "the/other/thing";
-        const file::Path expected = "this/that/the/other/thing";
+        const Path lhs = "this/that";
+        const Path rhs = "the/other/thing";
+        const Path expected = "this/that/the/other/thing";
 
         // Global operator /
         REQUIRE(lhs / rhs == expected);
@@ -172,3 +174,5 @@ TEST_CASE("file::Path") {
         _using(auto path = lhs) { REQUIRE(path.append(rhs) == expected); }
     }
 }
+
+}  // namespace rocketride::file

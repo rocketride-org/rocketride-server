@@ -29,7 +29,7 @@
 //-----------------------------------------------------------------------------
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 //-------------------------------------------------------------------------
 // <Hard Link, Junctions, and Symbolic links>
 //
@@ -723,4 +723,4 @@ done:
     else
         return ccode;
 };
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

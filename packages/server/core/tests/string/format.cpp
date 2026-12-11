@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 // Coverage for format apis in string
 TEST_CASE("string::format") {
     SECTION("SummaryFormat constexpr") {
@@ -59,7 +61,7 @@ TEST_CASE("string::format") {
             }
 
             SECTION("Format two strings in order") {
-                auto fmt = string::FormatStr<>("{0}{1}");
+                auto fmt = FormatStr<>("{0}{1}");
                 auto result = string::format("{0}{1}", "1234", "5678");
                 REQUIRE(result == "12345678");
             }
@@ -243,7 +245,7 @@ TEST_CASE("string::format") {
                 auto result = string::format("{,,1}", val);
                 REQUIRE(result == "1");
                 result = string::format("{,,2}", val);
-                auto fmt = string::FormatStr<>("{,,2}");
+                auto fmt = FormatStr<>("{,,2}");
                 REQUIRE(result == " 1");
                 result = string::format("{,,3}", val);
                 REQUIRE(result == "  1");
@@ -513,3 +515,5 @@ TEST_CASE("string::format") {
                 R"({"segmentName": "segment.dat"})");
     }
 }
+
+}  // namespace rocketride::string

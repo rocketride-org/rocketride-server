@@ -31,7 +31,7 @@
 //
 //-----------------------------------------------------------------------------
 
-namespace engine::store::filter::msNode {
+namespace rocketride::store::filter::msservices {
 using namespace utility;
 using namespace web::http;
 using namespace web::http::client;
@@ -82,7 +82,7 @@ inline static bool hasField(const web::json::object &object,
 }
 
 inline static void waitBeforeNextRequest() noexcept {
-    ap::async::sleep(time::seconds(DEFAULT_WAIT));
+    async::sleep(time::seconds(DEFAULT_WAIT));
 }
 
 // predefined status codes
@@ -336,4 +336,4 @@ private:
     //-----------------------------------------------------------------
     std::mutex m_tokenLock;
 };
-}  // namespace engine::store::filter::msNode
+}  // namespace rocketride::store::filter::msservices

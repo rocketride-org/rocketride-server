@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::stream {
+namespace rocketride::file::stream {
 
 class File {
 public:
@@ -334,4 +334,4 @@ private:
     uint64_t m_mappedSize = {};
 };
 
-}  // namespace ap::file::stream
+}  // namespace rocketride::file::stream

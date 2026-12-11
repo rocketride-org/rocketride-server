@@ -23,7 +23,7 @@
 
 #include "test.h"
 
-using namespace async;
+namespace rocketride::async {
 
 TEST_CASE("async::Callback") {
     SECTION("basic") {
@@ -126,3 +126,5 @@ TEST_CASE("async::Callback") {
         REQUIRE(e);
     }
 }
+
+}  // namespace rocketride::async

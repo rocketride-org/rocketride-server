@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 // Pulled from examples at:
 // https://stackoverflow.com/questions/63166/how-to-determine-cpu-and-memory-consumption-from-inside-a-process
@@ -83,4 +83,4 @@ ErrorOr<Stats> stats() noexcept {
     return st;
 }
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

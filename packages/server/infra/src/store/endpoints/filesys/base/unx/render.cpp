@@ -29,7 +29,7 @@
 //-----------------------------------------------------------------------------
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 //-------------------------------------------------------------------------
 /// @details
 ///		Store the metadata of a file to the channel
@@ -39,7 +39,7 @@ namespace engine::store::filter::filesys::base {
 template <log::Lvl LvlT>
 Error IBaseSysInstance<LvlT>::sendTagMetadata(ServicePipe &target,
                                               const Text &osPath,
-                                              const ap::file::StatInfo &stat,
+                                              const file::StatInfo &stat,
                                               Entry &object) noexcept {
     Error ccode;
 
@@ -217,7 +217,7 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(ServicePipe &target,
     Dword sizeToRead;
     Dword sizeRead;
 
-    auto statOr = ap::file::stat(osPath);
+    auto statOr = file::stat(osPath);
     if (!statOr) return object.completionCode(statOr.ccode());
 
     auto stat = _mv(*statOr);
@@ -335,4 +335,4 @@ done:
     else
         return ccode;
 };
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

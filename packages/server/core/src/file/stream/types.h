@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 using FileStream = stream::Stream<stream::File>;
 
-}  // namespace ap::file
+}  // namespace rocketride::file

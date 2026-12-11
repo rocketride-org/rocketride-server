@@ -23,7 +23,7 @@
 
 #include "msservices.hpp"
 
-namespace engine::store::filter::msNode::msEmailContainer {
+namespace rocketride::store::filter::msservices::email_container {
 
 using namespace utility;
 
@@ -37,4 +37,4 @@ MsEmailContainer::MsEmailContainer(const MsEmailContainer &value) noexcept
 MsEmailContainer::MsEmailContainer(MsEmailContainer &&value) noexcept
     : MsContainer(value) {}
 
-}  // namespace engine::store::filter::msNode::msEmailContainer
+}  // namespace rocketride::store::filter::msservices::email_container

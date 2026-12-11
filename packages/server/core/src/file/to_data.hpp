@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 template <typename ChrT, typename AllocT, typename Out>
 inline void __toData(const FilePath<ChrT, AllocT> &path,
@@ -49,4 +49,4 @@ inline void __fromData(FilePath<ChrT, AllocT> &path,
         APERR_THROW(Ec::PackInvalid, "Unpacked invalid path", gen);
 }
 
-}  // namespace ap::file
+}  // namespace rocketride::file

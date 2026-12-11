@@ -27,7 +27,7 @@
 #ifndef ROCKETRIDE_PLAT_MAC
 #include <sys/sysmacros.h>
 #endif
-namespace ap::file {
+namespace rocketride::file {
 
 inline void __transform(StatInfo &info, const PlatStatInfo &platInfo,
                         const Path &) noexcept {
@@ -201,4 +201,4 @@ inline void __toJson(const PlatStatInfoEx &info, json::Value &val) noexcept {
     val["stx_blocks"] = _tj(info.stx_blocks);
 }
 #endif
-}  // namespace ap::file
+}  // namespace rocketride::file

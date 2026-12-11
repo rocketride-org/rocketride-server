@@ -27,6 +27,8 @@
 
 #include "test.h"
 
+namespace rocketride::python {
+
 TEST_CASE("python::pythoncapi") {
     MONITOR(status, "All outputs from Python interpreter\n");
 
@@ -46,3 +48,5 @@ TEST_CASE("python::pythoncapi") {
 
     if (auto ccode = callPython(python)) throw ccode;
 }
+
+}  // namespace rocketride::python

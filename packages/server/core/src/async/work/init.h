@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace ap::async::work {
+namespace rocketride::async::work {
 
 void init() noexcept;
 void deinit() noexcept;
 
-}  // namespace ap::async::work
+}  // namespace rocketride::async::work

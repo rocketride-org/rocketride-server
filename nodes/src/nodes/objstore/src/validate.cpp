@@ -23,7 +23,7 @@
 
 #include "base.hpp"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 class IBaseInstance;
 
 //-------------------------------------------------------------------------
@@ -164,7 +164,7 @@ Error IBaseEndpoint::validateConfig(bool syntaxOnly) noexcept {
         for (const auto &realBucket : s3Buckets) {
             bool bFound = false;
             for (const auto &configBucket : m_storeConfig.buckets) {
-                globber::Glob glob(configBucket, 0);
+                glob::Glob glob(configBucket, 0);
                 if (glob.matches(realBucket.GetName())) {
                     bFound = true;
                     bFoundSome = true;
@@ -233,4 +233,4 @@ Error IBaseEndpoint::validateConfig(bool syntaxOnly) noexcept {
     // Run the test if needed
     return Parent::validateConfig(syntaxOnly);
 }
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

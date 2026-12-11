@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 // Context for iteratively decrypting data
 class DecryptCtx : public CipherCtx {
@@ -47,4 +47,4 @@ public:
     ErrorOr<Buffer> decrypt(InputData in, size_t outLength) noexcept;
 };
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

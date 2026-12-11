@@ -73,7 +73,7 @@
 #include "./tika/stream.hpp"
 #include "./tika/tika.hpp"
 
-namespace engine::store::filter::parse {
+namespace rocketride::store::filter::parse {
 class ParserContext;
 class IFilterGlobal;
 
@@ -403,4 +403,4 @@ private:
     //-----------------------------------------------------------------
     IFilterInstance &m_instance;
 };
-}  // namespace engine::store::filter::parse
+}  // namespace rocketride::store::filter::parse

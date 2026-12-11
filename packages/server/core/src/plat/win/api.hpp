@@ -24,7 +24,7 @@
 #pragma once
 #pragma comment(lib, "wbemuuid.lib")
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 inline Text hostName() noexcept {
     Array<WCHAR, MAX_COMPUTERNAME_LENGTH + 1> name;
@@ -577,4 +577,4 @@ inline ErrorOr<ProcessorIdentifier> processorIdentifier() noexcept {
     return res;
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

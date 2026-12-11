@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 _const auto NoPos = std::string::npos;
 _const auto CurPos = NoPos - 1;
@@ -58,4 +58,4 @@ using TextView = Utf8View;
 using iText = iUtf8;
 using iTextView = iUtf8View;
 
-}  // namespace ap
+}  // namespace rocketride

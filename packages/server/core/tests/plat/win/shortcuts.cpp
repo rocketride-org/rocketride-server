@@ -23,17 +23,21 @@
 
 #include "test.h"
 
+namespace rocketride::plat {
+
 TEST_CASE("plat::shortcuts") {
     // The exe itself is obviously not a shortcut
-    REQUIRE(!plat::isShortcut(application::execPath()));
+    REQUIRE(!plat::isShortcut(app::execPath()));
 
     // Create shortcut to test
-    auto shortcutPath = testPath() / "test.lnk";
-    *plat::createShortcut(shortcutPath, application::execPath());
+    auto shortcutPath = test::testPath() / "test.lnk";
+    *plat::createShortcut(shortcutPath, app::execPath());
 
     // Verify created shortcut tests as such
     REQUIRE(plat::isShortcut(shortcutPath));
 
     // Verify created shortcut target
-    REQUIRE(*plat::getShortcutTarget(shortcutPath) == application::execPath());
+    REQUIRE(*plat::getShortcutTarget(shortcutPath) == app::execPath());
 }
+
+}  // namespace rocketride::plat

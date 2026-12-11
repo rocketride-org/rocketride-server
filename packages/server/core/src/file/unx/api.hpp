@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 // Deletes a file
 inline Error remove(const Path &path) noexcept {
     ErrorCode ec;
@@ -146,7 +146,7 @@ inline Path realpath(const Path &path) noexcept {
 // removable
 Opt<bool> isRemovable(FsType type) noexcept;
 Opt<bool> isRemovable(const std::vector<FsType> &types) noexcept;
-ap::file::FsType toFsType(TextView str) noexcept;
+file::FsType toFsType(TextView str) noexcept;
 std::vector<FsType> toFsTypeArray(TextView str) noexcept;
 
-}  // namespace ap::file
+}  // namespace rocketride::file

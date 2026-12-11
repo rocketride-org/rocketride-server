@@ -23,12 +23,14 @@
 
 #include "store.h"
 
+namespace rocketride::store {
+
 /**
  * Generic parse filter test class
  */
-class GenericParseFilterTest : public IFilterTest {
+class GenericParseFilterTest : public test::IFilterTest {
 public:
-    GenericParseFilterTest(TextVector filters) : IFilterTest(filters) {}
+    GenericParseFilterTest(TextVector filters) : test::IFilterTest(filters) {}
 
     Text getText() const noexcept {
         const auto &entry = getEntry();
@@ -350,3 +352,5 @@ TEST_CASE("store::ocr_parse", "[.]") {
         // REQUIRE(filter.getText() == Utf8{u"titf"});
     }
 }
+
+}  // namespace rocketride::store
