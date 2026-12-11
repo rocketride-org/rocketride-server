@@ -72,16 +72,16 @@ class TrickleHandler(BaseHTTPRequestHandler):
                 self.wfile.write(b'HTTP/1.1 200 OK\r\nX-Pad: ')
                 self.wfile.flush()
                 self.server.trickling.set()
-                for _ in range(100):
+                for _ in range(300):
                     self.wfile.write(b'a')
                     self.wfile.flush()
                     time.sleep(0.1)
             else:
                 self.send_response(200)
-                self.send_header('Content-Length', '100')
+                self.send_header('Content-Length', '300')
                 self.end_headers()
                 self.server.trickling.set()
-                for _ in range(100):
+                for _ in range(300):
                     self.wfile.write(b'x')
                     self.wfile.flush()
                     time.sleep(0.1)
@@ -164,7 +164,7 @@ class SlowHandshakeServer:
             conn.settimeout(None)
             conn.sendall(b'\x16\x03\x03\x40\x00')  # a 16 KB handshake record follows...
             self.stalled.set()
-            for _ in range(100):
+            for _ in range(300):
                 conn.sendall(b'\x00')  # ...very slowly
                 if self._stop.wait(0.1):
                     return
