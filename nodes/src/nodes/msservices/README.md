@@ -77,7 +77,7 @@ ran out of retries) fails that one object, and the task goes on with the
 next. Only Graph's answer reports it deleted: Graph's own "not there" (404),
 or an item Graph finds in another folder than the one it was stored under (it
 was moved), which is reported deleted from the stored path. A file renamed in
-place still reads as present under its old name (R405).
+place still reads as present under its old name.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->

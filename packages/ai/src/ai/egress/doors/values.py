@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The doors' values on the wire (R7, interface §1.4 "Values"; plan Appendix K §7.2).
+The doors' values on the wire (interface §1.4 "Values").
 
 A value travels as JSON. The five types JSON has no form for travel as a
 one-key object, a tag, whose value is a string:

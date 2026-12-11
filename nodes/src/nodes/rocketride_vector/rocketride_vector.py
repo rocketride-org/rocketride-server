@@ -22,7 +22,7 @@
 # =============================================================================
 
 # ------------------------------------------------------------------------------
-# RocketRide cloud vector store, on the vector door (R7 §7.1, §7.6).
+# RocketRide cloud vector store, on the vector door.
 #
 # A DocumentStoreBase backend whose primitives are calls on the instance's
 # vector door (rocketlib's NodeVector, ``self.vector``), one Store per

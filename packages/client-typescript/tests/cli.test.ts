@@ -355,7 +355,7 @@ describe('CLI stop Integration Tests', () => {
 describe('CLI profile Integration Tests', () => {
 	const TOKEN_BASE = 'ts-cli-profile';
 
-	// Each test runs on an engine of its own (R233). A profiling session lives in
+	// Each test runs on an engine of its own. A profiling session lives in
 	// the engine process, and controls of the same shape share one engine: a run
 	// that attached to an engine an earlier test still held could read that test's
 	// session. A spec call whose thread count departs from the default (64) keys

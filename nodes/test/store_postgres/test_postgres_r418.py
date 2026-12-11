@@ -4,7 +4,7 @@
 # =============================================================================
 
 """
-Saving a PostgreSQL (pgvector) node checks its shape and the table's name, and opens nothing (R418).
+Saving a PostgreSQL (pgvector) node checks its shape and the table's name, and opens nothing.
 
 ``IValidator.validateConfig`` runs on the server's event loop, so it keeps the
 schema check (a config that does not fit is a hard ``ConfigError``) and the

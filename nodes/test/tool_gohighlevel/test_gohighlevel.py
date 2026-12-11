@@ -1411,7 +1411,7 @@ class TestGroupGating:
 
     @patch(_CLIENT)
     def test_the_raw_request_tool_refuses_a_percent_encoded_route_to_the_send_endpoint(self, mock_request):
-        """GoHighLevel decodes ``%6d`` to ``m``: the gate compares the decoded path (R491)."""
+        """GoHighLevel decodes ``%6d`` to ``m``: the gate compares the decoded path."""
         inst = _instance()  # DEFAULT_GROUPS: message_sending is absent
         for path in ('/conversations/%6dessages', '/%63onversations/messages', '/conversations/%4D%45ssages'):
             with pytest.raises(ValueError, match='message_sending'):

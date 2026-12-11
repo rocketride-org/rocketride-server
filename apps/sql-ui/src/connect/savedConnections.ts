@@ -188,7 +188,7 @@ function commit(next: SavedSqlConnection[]): Promise<void> {
 	// record deleted, or naming another connection) are forgotten in the
 	// keyring, one after another; a write that failed retires nothing. A pair
 	// a later change brought back by then (A -> B -> A within one write) is
-	// current again and keeps its choice (R351)
+	// current again and keeps its choice
 	const forget = forgetPair;
 	if (forget && retired.length > 0) {
 		void written.then(

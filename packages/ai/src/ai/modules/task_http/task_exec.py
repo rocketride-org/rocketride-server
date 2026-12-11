@@ -104,6 +104,8 @@ async def task_Execute(
             from ai.modules.task.task_engine import _is_saas_engine, pipeline_arg_refusal, pipeline_args_macro_refusal
 
             args.append(f'--trace={trace}')
+            # args[-1] is the only token: the list is built empty just above and this is its one append, so
+            # the hosted check sees everything the self-hosted one does (which reads every token)
             refusal = pipeline_arg_refusal(args[-1]) if _is_saas_engine() else pipeline_args_macro_refusal(args)
             if refusal:
                 raise ValueError(refusal)

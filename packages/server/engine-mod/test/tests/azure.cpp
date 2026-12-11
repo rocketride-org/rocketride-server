@@ -1558,9 +1558,9 @@ TEST_CASE("azure: HTTPS_PROXY and HTTP_PROXY in the environment are ignored") {
 TEST_CASE(
     "azure: the account's system containers are read and written like any "
     "other") {
-    // R344 group 6: the node read $root, $web and $logs before E5; a
+    // The node read $root, $web and $logs before E5; a
     // connection allows them by name, so a converted pipe keeps them
-    // (R334 had refused them)
+    // (an earlier check had refused them)
     Rig rig;
     auto service = rig.settings("source");
     service["containers"] = json::ValueType::arrayValue;

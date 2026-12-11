@@ -318,7 +318,7 @@ export class AgentManager {
 	 * `Connection.syncEnvFile`), so a fresh project would otherwise be one
 	 * `git add .` away from committing a live key; every env-file spelling an
 	 * upload refuses is ignored, and the three secret-free templates are
-	 * re-included last (git's last match wins, R456).
+	 * re-included last (git's last match wins).
 	 */
 	async ensureGitignore(workspaceRoot: vscode.Uri): Promise<void> {
 		const gitignoreUri = vscode.Uri.joinPath(workspaceRoot, '.gitignore');

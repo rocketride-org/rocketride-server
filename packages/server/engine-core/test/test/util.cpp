@@ -24,7 +24,7 @@
 //-----------------------------------------------------------------------------
 //
 // The test macros themselves (test/util.hpp): REQUIRE_NO_ERROR and
-// REQUIRE_ERROR each record one Catch assertion when they pass (R341), so a
+// REQUIRE_ERROR each record one Catch assertion when they pass, so a
 // case written with them moves the assertion count and prints under -s.
 //
 // Each check first records a marker (a SUCCEED), then reads the last result
