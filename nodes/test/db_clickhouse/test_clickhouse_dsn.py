@@ -265,6 +265,9 @@ def test_a_failed_start_removes_the_roots_file_it_wrote(g, IGlobal, monkeypatch)
         raise ConnectionError('the first connection failed')
 
     monkeypatch.setattr(IGlobal.__mro__[1], 'beginGlobal', failing_start)
+    # The node's own settings (Sign in with these settings): the start reads the config to see whether it runs on a
+    # connection, which a bare instance has no engine binding to give
+    monkeypatch.setattr(IGlobal, 'config', property(lambda self: {'authMode': 'settings'}))
 
     with pytest.raises(ConnectionError):
         g.beginGlobal()
