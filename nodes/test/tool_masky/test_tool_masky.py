@@ -770,7 +770,7 @@ def test_bad_values_are_schema_errors_before_config_warnings_runs(cfg):
 
 
 def test_config_warnings_never_raises_on_a_bad_base_url():
-    msgs = _config_warnings({'baseUrl': 'http://masky.ai/api'})
+    msgs = _config_warnings({'baseUrl': 'ftp://masky.ai/api'})
     assert msgs and 'https://' in msgs[0]
 
 
