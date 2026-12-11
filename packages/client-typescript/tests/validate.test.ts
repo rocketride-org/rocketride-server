@@ -151,6 +151,14 @@ describe('loadPipelineFile', () => {
 		expect(result.error).toContain(`${literal} in the file `);
 	});
 
+	it('reads a literal longer than 400 characters whole: 1 + 399 zeros + e-400 is 0.1, 0. + 400 zeros + 1 underflows', () => {
+		const file = path.join(tmpDir, 'number.pipe');
+		fs.writeFileSync(file, `{"components": [{"id": "llm_1", "config": {"temperature": 1${'0'.repeat(399)}e-400}}]}`);
+		expect(loadPipelineFile(file).error).toBeUndefined();
+		fs.writeFileSync(file, `{"components": [{"id": "llm_1", "config": {"temperature": 0.${'0'.repeat(400)}1}}]}`);
+		expect(loadPipelineFile(file).error).toContain('underflows to zero');
+	});
+
 	it.each(['1e400', '9007199254740993'])('start and upload --pipeline refuse %s the same way (loadPipelineConfig)', (literal) => {
 		const file = path.join(tmpDir, 'number.pipe');
 		fs.writeFileSync(file, `{"pipeline": {"components": [{"id": "llm_1", "config": {"temperature": ${literal}}}]}}`);

@@ -44,6 +44,9 @@
  * @module
  */
 
+/** One number literal, read whole from `lastIndex` (sticky). */
+const NUMBER = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+
 /**
  * Refuse a number literal this client cannot read back as the file wrote it.
  *
@@ -87,8 +90,9 @@ export function refuseUnsafeIntegers(text: string, subject: string): void {
 			i += 1;
 			continue;
 		}
-		// One number literal, whatever its shape: digits, a fraction, an exponent
-		const match = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(i, i + 400));
+		// One whole number literal, whatever its shape or length: digits, a fraction, an exponent
+		NUMBER.lastIndex = i;
+		const match = NUMBER.exec(text);
 		if (match && (i === 0 || !/[\w.]/.test(text[i - 1]))) {
 			const literal = match[0];
 			const value = Number(literal);
