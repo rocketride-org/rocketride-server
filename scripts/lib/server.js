@@ -808,7 +808,8 @@ async function startServer(options) {
 			const text = data.toString();
 			outputBuffer += text;
 
-			if (logStream) logStream.write(data);
+			// Each line of the file carries the time it arrived, so a client's timeout can be set against it
+			if (logStream) logStream.write(text.replace(/^(?=.)/gm, () => `${new Date().toISOString()} `));
 
 			// Retain the tail unconditionally. Callers typically stop consuming
 			// onOutput once the server is ready, so this is the only thing that
