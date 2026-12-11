@@ -146,10 +146,109 @@ function makeRunPytestAction(options = {}) {
 			// engine that was downloaded cannot build it): a test needing it skips when none
 			// is staged, and fails only when the one staged predates its case
 			const execOpts = { task, cwd: SERVER_DIR, env: { ...process.env, RR_TEST_STRICT: '1' } };
-			await runPytest({ engine: ENGINE, testsDir: TESTS_DIR, extraArgs, execOpts });
-			if (!ownMarkers) await runSlowTests(options, execOpts);
+			if (ownMarkers) {
+				await runPytest({ engine: ENGINE, testsDir: TESTS_DIR, extraArgs, execOpts });
+				return;
+			}
+			// Both passes run whatever the other did, so one run shows every red; the step then fails naming each
+			let mainFailure = null;
+			try {
+				await runPytest({ engine: ENGINE, testsDir: TESTS_DIR, extraArgs, execOpts });
+			} catch (error) {
+				// pytest's exit 5, "no tests collected": every case the selection names is slow, and runs below
+				if (!NO_TESTS_COLLECTED.test(String(error && error.message))) mainFailure = error;
+			}
+			let slowFailure = null;
+			try {
+				await runSlowTests(options, execOpts);
+			} catch (error) {
+				slowFailure = error;
+			}
+			if (mainFailure || slowFailure) {
+				const parts = [];
+				if (mainFailure) parts.push(`the main pass failed: ${firstLine(mainFailure)}`);
+				if (slowFailure) parts.push(slowFailure.message);
+				throw new Error(parts.join('\n'));
+			}
 		},
 	};
+}
+
+/** An execCommand failure that is pytest's exit 5: no tests collected. */
+const NO_TESTS_COLLECTED = /\bexit 5\b/;
+
+/** The first line of an error's message. */
+function firstLine(error) {
+	return String((error && error.message) || error).split('\n')[0];
+}
+
+/** Pytest options that take their value as the next argument (the rest are flags, or carry `=value`). */
+const VALUE_OPTIONS = new Set([
+	'-k',
+	'-m',
+	'-p',
+	'-o',
+	'-W',
+	'-c',
+	'--rootdir',
+	'--timeout',
+	'--maxfail',
+	'--tb',
+	'--basetemp',
+	'--deselect',
+	'--ignore',
+	'--ignore-glob',
+	'--confcutdir',
+]);
+
+/** A verbosity option: it changes what pytest prints, so the listing never takes one. */
+function isVerbosity(token) {
+	return /^-(v+|q+)$/.test(token) || token === '--verbose' || token === '--quiet';
+}
+
+/**
+ * The caller's --pytest arguments as the slow tests' listing takes them: the same selection (paths, -k), without
+ * workers or verbosity.
+ *
+ * @param {string[]} given  The caller's --pytest arguments.
+ * @returns {string[]}
+ */
+function slowListingSelection(given) {
+	return withoutXdistArgs(given).filter((token) => !isVerbosity(token));
+}
+
+/**
+ * The caller's --pytest options that apply to a slow test's own process: its options and their values, without
+ * paths or -k (each process runs one id the listing chose), workers, coverage or verbosity, and without a -m (a
+ * caller who gives one has no slow phase).
+ *
+ * @param {string[]} given  The caller's --pytest arguments.
+ * @returns {string[]}
+ */
+function slowProcessOptions(given) {
+	const out = [];
+	const tokens = withoutXdistArgs(given);
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i];
+		if (!token.startsWith('-')) continue;
+		if (isVerbosity(token)) continue;
+		if (token === '-k') {
+			i++;
+			continue;
+		}
+		if (token.startsWith('-k')) continue;
+		if (/^--(no-)?cov(\b|-|=|$)/.test(token)) {
+			// --cov takes an optional source: drop it too when one follows
+			if (token === '--cov' && i + 1 < tokens.length && !tokens[i + 1].startsWith('-')) i++;
+			continue;
+		}
+		if (VALUE_OPTIONS.has(token)) {
+			if (i + 1 < tokens.length) out.push(token, tokens[++i]);
+			continue;
+		}
+		out.push(token);
+	}
+	return out;
 }
 
 /**
@@ -163,34 +262,50 @@ function makeRunPytestAction(options = {}) {
  * @param {object} execOpts  The main pass's execCommand options.
  */
 async function runSlowTests(options, execOpts) {
-	const selection = [...withoutXdistArgs(options.pytest || []), ...pytestPatternArgs(options)];
+	const given = options.pytest || [];
+	const own = slowProcessOptions(given);
 	const base = ['-m', 'pytest', '--rootdir', PACKAGE_DIR, '-p', 'no:cacheprovider', '-m', 'slow'];
+	// The listing must print one node id a line: the repository's addopts carry -v and a caller's -v or -q would
+	// change the format, so the listing clears addopts and takes no verbosity of anyone's but its own -q
+	const listing = [
+		...base,
+		'-o',
+		'addopts=',
+		TESTS_DIR,
+		'--collect-only',
+		'-q',
+		...slowListingSelection(given),
+		...pytestPatternArgs(options),
+	];
 	let listed = '';
 	try {
-		const listing = [...base, TESTS_DIR, '--collect-only', '-q', ...selection];
 		listed = await execCommand(ENGINE, listing, { ...execOpts, collect: true });
 	} catch (error) {
 		// pytest's exit 5 is "no tests collected": nothing slow in this selection
-		if (/exit 5\b/.test(String(error && error.message))) return;
+		if (NO_TESTS_COLLECTED.test(String(error && error.message))) return;
 		throw error;
 	}
-	// One node id a line, relative to the directory pytest runs in (the same one below)
-	// (a warnings summary may name one again, so each is taken once)
-	const ids = new Set(
-		listed
-			.split(/\r?\n/)
-			.map((line) => line.trim())
-			.filter((line) => /^\S+\.py::\S/.test(line))
-	);
-	// Each one runs whatever the others did, so one run names every slow test that fails
+	// One node id a line, relative to the directory pytest runs in (the same one below); a warnings summary may
+	// name one again, so each is taken once
+	const lines = listed.split(/\r?\n/).map((line) => line.trim());
+	const ids = new Set(lines.filter((line) => /^\S+\.py::\S/.test(line)));
+	// pytest's own count ("N tests collected" or "N/M tests collected (K deselected)"): the ids must be all of them,
+	// so a listing in another format fails here instead of running nothing
+	const counted = lines.map((line) => /^(\d+)(?:\/\d+)? tests? collected/.exec(line)).find(Boolean);
+	if (!counted || Number(counted[1]) !== ids.size) {
+		const said = counted ? `${counted[1]} collected` : 'no count';
+		throw new Error(`the slow tests' listing could not be read: ${ids.size} ids parsed, pytest said ${said}`);
+	}
+	// Each one runs whatever the others did, so one run names every slow test that fails. A process that exits
+	// non-zero is a failure, an id that is no longer collected (pytest's exit 5) included
 	const failed = [];
 	for (const id of ids) {
 		execOpts.task.output = `slow test, in a process of its own: ${id}`;
 		try {
-			await execCommand(ENGINE, [...base, '-v', id], execOpts);
-		} catch {
-			// The test's own output has said why; the step fails once all have run
-			failed.push(id);
+			await execCommand(ENGINE, [...base, '-v', ...own, id], execOpts);
+		} catch (error) {
+			const how = NO_TESTS_COLLECTED.test(String(error && error.message)) ? ' (not collected)' : '';
+			failed.push(`${id}${how}`);
 		}
 	}
 	if (failed.length) throw new Error(`${failed.length} of ${ids.size} slow tests failed:\n${failed.join('\n')}`);

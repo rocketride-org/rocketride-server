@@ -35,7 +35,7 @@
  * before.
  */
 
-/* global require */
+/* global require, process */
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { TransportWebSocket } = require('../src/client/core/TransportWebSocket');
 
