@@ -23,6 +23,7 @@
 
 import os
 import re
+from bisect import bisect_right
 from concurrent.futures import as_completed
 from typing import Any, Dict, Mapping
 
@@ -34,6 +35,10 @@ from .anonymize import (
     anonymize_tokens,
     format_token,
 )
+
+
+# GLiNER's default (whitespace) word splitter: a word, or any other single non-space character.
+_GLINER_WORD = re.compile(r'\w+(?:[-_]\w+)*|\S')
 
 
 class GliNERRecognizer:
@@ -135,15 +140,25 @@ class GliNERRecognizer:
         # Use larger chunks with overlap to avoid missing entities at boundaries
         CHUNK_SIZE = 1024
         OVERLAP = 128
+        # GLiNER drops every word past its max_len (384 in the smallest shipped model),
+        # so a chunk also ends at its MAX_WORDS-th word, counted with GLiNER's splitter.
+        MAX_WORDS = 384
+        word_ends = [match.end() for match in _GLINER_WORD.finditer(text)]
 
-        # Create overlapping chunks
+        # Create overlapping chunks; each starts OVERLAP before the previous one's end
         chunks = []
         chunk_offsets = []
-        for i in range(0, len(text), CHUNK_SIZE - OVERLAP):
-            chunk = text[i : i + CHUNK_SIZE]
-            if chunk:
-                chunks.append(chunk)
-                chunk_offsets.append(i)
+        start = 0
+        while start < len(text):
+            end = min(start + CHUNK_SIZE, len(text))
+            last_word = bisect_right(word_ends, start) + MAX_WORDS - 1
+            if last_word < len(word_ends):
+                end = min(end, word_ends[last_word])
+            chunks.append(text[start:end])
+            chunk_offsets.append(start)
+            if end == len(text):
+                break
+            start = end - OVERLAP
 
         label_batches = list(self.batch_labels(cleaned_labels, batch_size))
         total_chunks = len(chunks)
