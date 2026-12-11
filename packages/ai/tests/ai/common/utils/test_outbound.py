@@ -653,7 +653,12 @@ def test_an_unpinned_connection_adds_its_ca_and_the_operators_to_its_base(ca, op
     assert {_der(own), _der(operator_ca)} <= on_certifi and len(on_certifi) >= certifi_count
     on_system = connection_context(own, base='system')
     on_system.load_default_certs()
-    assert {_der(own), _der(operator_ca)} <= _ders(on_system) and len(_ders(on_system)) > 2
+    assert {_der(own), _der(operator_ca)} <= _ders(on_system)
+    # The machine's roots are listed when its store is a file; a store kept as a directory (Debian, Ubuntu) is read
+    # as each certificate is needed, so a context lists none of it
+    paths = ssl.get_default_verify_paths()
+    in_directory = any(d and Path(d).is_dir() and any(Path(d).iterdir()) for d in (paths.capath, paths.openssl_capath))
+    assert len(_ders(on_system)) > 2 or in_directory
 
 
 def test_pinned_with_no_ca_given_is_the_base(operator_ca):
@@ -683,6 +688,80 @@ def test_the_file_text_is_the_base_the_operators_and_the_connections_or_pinned_t
     on_system = connection_roots_pem(own, base='system')
     assert on_system.endswith(roots_pem(extra_pem=own, public=False))
     assert on_system.count('BEGIN CERTIFICATE') > 2
+
+
+def _system_text(monkeypatch, paths, own):
+    """``connection_roots_pem(own, base='system')`` as a POSIX host reads OpenSSL's ``paths``."""
+    monkeypatch.setattr(outbound.ssl, 'get_default_verify_paths', lambda: paths)
+    # On Windows the base is the ROOT store, not OpenSSL's paths
+    monkeypatch.setattr(outbound.os, 'name', 'posix')
+    outbound._system_roots_pem.cache_clear()
+    try:
+        return connection_roots_pem(own, base='system')
+    finally:
+        outbound._system_roots_pem.cache_clear()
+
+
+def _roots(tmp_path, *names):
+    """A self-signed certificate's PEM text for each name."""
+    texts = []
+    for name in names:
+        (tmp_path / name).mkdir()
+        cert, _ = tls_test_server.make_cert(tmp_path / name)
+        texts.append(Path(cert).read_text(encoding='ascii'))
+    return texts
+
+
+def test_a_machine_store_kept_as_a_directory_is_the_system_base_of_the_file_text(tmp_path, monkeypatch, ca):
+    """Debian and Ubuntu keep the store as a directory: each root under its subject hash, the same twice over."""
+    _, _, own = ca
+    one, two, other = _roots(tmp_path, 'one', 'two', 'other')
+    store = tmp_path / 'certs'
+    store.mkdir()
+    (store / '0a1b2c3d.0').write_text(one, encoding='ascii')
+    (store / '0a1b2c3d.1').write_text(two, encoding='ascii')
+    (store / '9f8e7d6c.0').write_text(one, encoding='ascii')
+    # OpenSSL finds a root by its hashed name alone: a file under any other name is not in the store
+    (store / 'disabled.pem').write_text(other, encoding='ascii')
+    (store / '12345678.0.bak').write_text(other, encoding='ascii')
+    (store / 'nested').mkdir()
+    paths = types.SimpleNamespace(
+        cafile=None,
+        capath=str(store),
+        openssl_cafile=str(tmp_path / 'no-such-cert.pem'),
+        openssl_capath=str(store),
+    )
+    on_system = _system_text(monkeypatch, paths, own)
+    # Each root of the store once, then the connection's own CA
+    found = [_der(block) for block in outbound._CERTIFICATE.findall(on_system)]
+    assert sorted(found) == sorted([_der(one), _der(two), _der(own)])
+    assert on_system.endswith(roots_pem(extra_pem=own, public=False))
+
+
+def test_a_store_directory_that_cannot_be_listed_is_passed_over(tmp_path, monkeypatch, ca):
+    """A directory that is there but refuses its listing gives nothing; the next one is still read."""
+    _, _, own = ca
+    (root,) = _roots(tmp_path, 'one')
+    refused, store = tmp_path / 'refused', tmp_path / 'certs'
+    refused.mkdir()
+    store.mkdir()
+    (store / '0a1b2c3d.0').write_text(root, encoding='ascii')
+    listdir = outbound.os.listdir
+    refused_name = str(refused)
+
+    def listing(path):
+        # Compared as text: with os.name set to posix for the call, Path() here would build a PosixPath, never equal
+        if str(path) == refused_name:
+            raise PermissionError(13, 'Permission denied', str(path))
+        return listdir(path)
+
+    monkeypatch.setattr(outbound.os, 'listdir', listing)
+    paths = types.SimpleNamespace(cafile=None, capath=str(refused), openssl_cafile=None, openssl_capath=str(store))
+    found = [_der(block) for block in outbound._CERTIFICATE.findall(_system_text(monkeypatch, paths, own))]
+    assert sorted(found) == sorted([_der(root), _der(own)])
+    # Nothing readable at all: the system part is empty, the connection's CA is still there
+    paths = types.SimpleNamespace(cafile=None, capath=str(refused), openssl_cafile=None, openssl_capath=None)
+    assert _system_text(monkeypatch, paths, own).strip() == roots_pem(extra_pem=own, public=False).strip()
 
 
 def test_an_unknown_base_is_refused():
