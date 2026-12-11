@@ -555,23 +555,30 @@ The step installs through the engine's `depends()`, so the engine constraints ap
   `packages/ai/tests/requirements.txt` and `packages/client-python/tests/requirements.txt`.
   Only this step installs them. If one fails, the run fails.
 - Every node's `requirements.txt`. The step scans `nodes/src/nodes/<node>/` on each run, so
-  a new node is covered without editing any list. The nodes named in `MODEL_NODES` in
+  a new node is covered without editing any list. In an overlay build it also scans the
+  overlay's `nodes/src/nodes`, and an overlay node replaces a project node of the same name,
+  as in the build. The nodes named in `MODEL_NODES` in
   `nodes/scripts/test-deps.js` are left out (today `anonymize`, `audio_transcribe` and
   `audio_tts`). They install GPU model stacks (`torch`, `onnxruntime-gpu`), which is
   gigabytes per run. A failed node install is a warning. The step fails if the scan finds
   no node files, or if a `MODEL_NODES` name has no node folder.
-- A short list, kept by hand in `nodes/scripts/test-deps.js`, of files that are not nodes:
-  the node baseline `nodes/src/nodes/requirements.txt`, some ai files (`ai/common/avi`, the
-  opencv files, the azure and s3 store providers) and the files every engine process loads
-  at startup. A failed install is a warning. A file in the list that does not exist fails
-  the step.
+- Two short lists, kept by hand in `nodes/scripts/test-deps.js`, of files that are not
+  nodes: the node baseline `nodes/src/nodes/requirements.txt`, the ai files (`ai/common/avi`,
+  `ai/common/image`, `ai/common/ssl`, the opencv files, the azure and s3 store providers) and
+  the files every engine process loads at startup. A failed install is a warning. A file in
+  a list that does not exist fails the step. The ai files that pull model packages
+  (`ai/common/models`, `ai/common/torch`) are left out through `AI_MODEL_DIRS`. The step
+  fails when an ai requirement file is in neither a list nor an `AI_MODEL_DIRS` folder:
+  add a new file to a list, or its folder to `AI_MODEL_DIRS`.
 
 If the step itself installs `torch` or `onnxruntime-gpu`, it prints a warning that names the
 requirement file. Add that node to `MODEL_NODES`.
 
 The step runs in two engine processes. The second one records each file as satisfied
 against the final set of installed packages. The later `depends()` calls of the suites then
-find a cached verdict and do not resolve again under `install.lock`.
+find a cached verdict and do not resolve again under `install.lock`. If the second process
+installs anything after all, the verdicts it recorded before that are stale, and the step
+prints a warning that names the packages.
 
 Every run installs the whole set, also when you ask for one suite only. The first run on a
 fresh `dist` takes longer, because it installs every node's packages. Later runs find them
@@ -582,7 +589,7 @@ server stops, the builder compares the installed packages with the snapshot. New
 mean that a file outside the scan installed while the tests ran: an ai or engine file, or a
 model node. The builder then prints a warning (a `::warning::` annotation on GitHub
 Actions) that names them. Find the requirements file that pulls them. If it is an ai or
-engine file, add it to the hand list in `nodes/scripts/test-deps.js`. The warning never fails
+engine file, add it to a hand list in `nodes/scripts/test-deps.js`. The warning never fails
 the run.
 
 When a test starts importing a package that only a node provides (not a base engine package

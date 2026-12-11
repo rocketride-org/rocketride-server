@@ -547,6 +547,22 @@ function escapeWorkflowValue(value, isProperty = false) {
 }
 
 /**
+ * Report a build warning: a warning annotation on GitHub Actions, else a console warning.
+ * It never changes the run's result.
+ *
+ * @param {string} title - The warning's title, the annotation title on GitHub Actions
+ * @param {string} message - The warning in plain words; it may span lines
+ * @returns {void}
+ */
+function reportWarning(title, message) {
+	if (process.env.GITHUB_ACTIONS === 'true') {
+		console.log(`::warning title=${escapeWorkflowValue(title, true)}::${escapeWorkflowValue(message)}`);
+	} else {
+		console.warn(`warning: ${title}. ${message}`);
+	}
+}
+
+/**
  * Warn about Python packages installed while the test suites ran.
  *
  * The test-deps step records the site-packages listing after it installs
@@ -595,14 +611,9 @@ function reportPackagesInstalledDuringRun() {
 		const title = 'Packages installed during the test run';
 		const detail =
 			'These packages were installed while the test suites ran. Find the requirements file ' +
-			'that pulls them. An ai or engine file goes in the list in nodes/scripts/test-deps.js ' +
+			'that pulls them. An ai or engine file goes in a list in nodes/scripts/test-deps.js ' +
 			'(module test-deps); node files are found there already, except MODEL_NODES:';
-		if (process.env.GITHUB_ACTIONS === 'true') {
-			const message = [detail, ...added.map((n) => `  ${n}`)].join('\n');
-			console.log(`::warning title=${escapeWorkflowValue(title, true)}::${escapeWorkflowValue(message)}`);
-		} else {
-			console.warn([`[server] ${title}. ${detail}`, ...added.map((n) => `  ${n}`)].join('\n'));
-		}
+		reportWarning(title, [detail, ...added.map((n) => `  ${n}`)].join('\n'));
 
 		try {
 			fs.mkdirSync(cacheDir, { recursive: true });
@@ -652,4 +663,5 @@ module.exports = {
 	startServer,
 	stopServer,
 	parseServerAddress,
+	reportWarning,
 };

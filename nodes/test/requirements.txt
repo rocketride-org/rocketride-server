@@ -1,5 +1,5 @@
 # Test dependencies for nodes/test.
-# Installed by nodes:test / nodes:test-full through depends(), so versions follow
+# Installed by test-deps:install (nodes/scripts/test-deps.js) through depends(), so versions follow
 # the engine constraints (the same pins the nodes get at runtime).
 
 # nodes:test runs xdist with --dist loadgroup. With pytest-xdist 3.8.0, pytest 9.2
