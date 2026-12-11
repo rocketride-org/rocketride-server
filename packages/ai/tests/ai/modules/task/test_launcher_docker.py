@@ -1303,11 +1303,16 @@ async def test_a_mount_whose_directory_is_missing_stops_the_task(tmp_path):
     assert 'create' not in cli.commands()
 
 
-@pytest.mark.parametrize('name', ['HOME', 'PATH', 'DOCKER_CONFIG', 'USERPROFILE', 'EASYOCR_MODULE_PATH'])
+@pytest.mark.parametrize('name', ['HOME', 'PATH', 'DOCKER_CONFIG', 'USERPROFILE', 'EASYOCR_MODULE_PATH', 'hf_home'])
 async def test_a_mount_cannot_name_a_variable_of_the_engine_host(name):
     """The docker CLI keeps its own value of these, which the task would get instead of the mount.
 
     EASYOCR_MODULE_PATH is no CLI name: it is refused as host-only, a path the image does not have.
+
+    Every one of them is refused from the NAME as configured, before the variable is looked up: four of
+    the six are not in this spec's environment at all (DOCKER_CONFIG, USERPROFILE, EASYOCR_MODULE_PATH
+    and hf_home), and an unset one is refused just the same. That ordering is why the lower-case
+    spelling is refused on every platform, Windows included, where it used to be skipped in silence.
     """
     cli = FakeCli()
     with pytest.raises(DockerError, match=f'{name} cannot be mounted'):
@@ -1645,6 +1650,52 @@ def test_no_home_or_model_cache_name_reaches_a_container():
 def test_task_names_pass(name):
     """Variables a task needs reach its container."""
     assert not is_host_only(name)
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        # A .env is loaded into the engine's environment and its names are often
+        # written in lower case. The task's environment filter matches a name
+        # upper-cased but keeps the spelling it was written in, so this is the
+        # spelling a launcher is handed
+        'hf_home',
+        'path',
+        'ssl_cert_file',
+        'cuda_home',
+        # And the prefixes, in a spelling that is neither upper nor lower
+        'Xdg_Cache_Home',
+        'xdg_data_home',
+        'Cuda_Path_V12_4',
+    ],
+)
+def test_a_host_only_name_describes_the_host_in_any_spelling(name):
+    """
+    A variable describes the engine's host whatever case it is written in.
+
+    The name describes the engine's host either way: a container that is handed
+    ``hf_home=/home/eas/.cache/huggingface`` is told a path of the operator's
+    that is not in the image, and their home folder and user name with it. It
+    does not take the image's own ``HF_HOME``, which a library reads under that
+    exact name; keeping the value out is the point, as it is for ``k8s.mounts``.
+    """
+    assert is_host_only(name)
+
+
+async def test_a_host_only_name_in_another_spelling_stays_out_of_the_container():
+    """The container's environment leaves it out, as it leaves out the upper-cased spelling."""
+    cli = FakeCli()
+    spec = _spec()
+    spec.env.update({'hf_home': '/home/eas/.cache/huggingface', 'Xdg_Cache_Home': '/home/eas/.cache'})
+
+    await _launcher(cli).start(spec)
+
+    create = cli.call('create')
+    names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
+    assert 'hf_home' not in names
+    assert 'Xdg_Cache_Home' not in names
+    # The task's own variables still reach it, so the filter has not widened
+    assert 'LANG' in names
 
 
 async def test_stats_sampler_reads_cpu_and_memory():
