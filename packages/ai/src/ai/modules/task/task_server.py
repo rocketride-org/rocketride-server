@@ -5087,20 +5087,22 @@ class TaskServer(DAPBase):
         Whether a keyring row is revoked as it is now: gone, or no longer active.
 
         Blocking (the keyring may be a database): run off the loop. With no keyring, or a read that fails, the
-        message's word is kept and the row is taken as revoked: a key someone revoked must stop being used.
+        message's word is kept and the row is taken as revoked: a key someone revoked must stop being used. A row of
+        the server's own internal type (``is_internal_type``) is never a connection, so it is read as gone too.
 
         Args:
             row_id: The keyring row.
 
         Returns:
-            True unless the keyring answers the row as active.
+            True unless the keyring answers the row as an active connection.
         """
         # Deferred: the keyring module loads its backend after this one
-        from ai.egress.keyring import keyring_backend
+        from ai.egress.keyring import is_internal_type, keyring_backend
 
         try:
             backend = keyring_backend()
-            return backend is None or backend.get(row_id) is None
+            row = None if backend is None else backend.get(row_id)
+            return row is None or is_internal_type(row.provider)
         except Exception as e:  # noqa: BLE001 - unreadable: the revocation stands
             warning(f'A revoked connection could not be read again here ({type(e).__name__}); it is taken as revoked')
             return True
