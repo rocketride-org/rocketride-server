@@ -80,11 +80,10 @@ PG_HOST = os.environ.get('DISCORD_E2E_PG_HOST', '')
 PG_USER = os.environ.get('DISCORD_E2E_PG_USER', '')
 PG_DATABASE = os.environ.get('DISCORD_E2E_PG_DATABASE', '')
 PG_PASSWORD = os.environ.get('ROCKETRIDE_DISCORD_PG_PASSWORD', '')
-#: The live server the suite drives, from the tester's environment: the suite writes these values into the
-#: pipelines it starts (no pipeline takes a placeholder, so nothing is filled in on the server)
+#: The token of the bot under test, from the tester's environment: the suite writes it into the pipelines it
+#: starts, with the guild and channel ids of the id map's engine block (no pipeline takes a placeholder, so
+#: nothing is filled in on the server)
 BOT_TOKEN = os.environ.get('ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN', '')
-GUILD_ID = os.environ.get('ROCKETRIDE_DISCORD_GUILD_ID', '')
-SUPPORT_CHANNEL_ID = os.environ.get('ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID', '')
 AI_PIPE = os.environ.get('DISCORD_E2E_AI_PIPE', '')
 
 
@@ -185,8 +184,8 @@ def _params(config: Dict[str, str], **overrides) -> Dict[str, Any]:
     """
     params: Dict[str, Any] = {
         'botToken': BOT_TOKEN,
-        'guildIds': [GUILD_ID],
-        'channelIds': [SUPPORT_CHANNEL_ID],
+        'guildIds': [config['guildId']],
+        'channelIds': [config['supportChannelId']],
         'allowedBotIds': [config['driverBotId']],
         'replyMode': 'reply',
         'threadAutoArchiveMinutes': 60,
@@ -721,7 +720,7 @@ def test_f07_require_mention_per_channel(engine, engine_config, driver_bot, bot_
             _params(
                 engine_config,
                 requireMention=False,
-                requireMentionChannelIds=[SUPPORT_CHANNEL_ID],
+                requireMentionChannelIds=[engine_config['supportChannelId']],
                 replyMode='thread',
             )
         ),
@@ -1610,7 +1609,7 @@ def test_f35_backfill_with_unreadable_channel(engine, engine_config, driver_bot)
                 engine_config,
                 backfillLimit=2,
                 sendResponses=False,
-                channelIds=[SUPPORT_CHANNEL_ID, str(no_access)],
+                channelIds=[engine_config['supportChannelId'], str(no_access)],
             )
         ),
     )
@@ -1665,7 +1664,7 @@ def test_f37_numbers_and_lists_as_text(engine, engine_config, driver_bot):
                 threadNameMaxLength='20',
                 threadAutoArchiveMinutes='60',
                 allowedBotIds=str(engine_config['driverBotId']),
-                channelIds=f'["{SUPPORT_CHANNEL_ID}"]',
+                channelIds=f'["{engine_config["supportChannelId"]}"]',
             )
         ),
     )
@@ -1707,7 +1706,7 @@ def test_f38_bad_json_list(engine, engine_config, driver_bot):
 
 
 def test_f38b_bad_json_channel_list(engine, engine_config):
-    outcome = _start_raw(engine, _echo(_params(engine_config, channelIds=f'["{SUPPORT_CHANNEL_ID}"')))
+    outcome = _start_raw(engine, _echo(_params(engine_config, channelIds=f'["{engine_config["supportChannelId"]}"')))
     text = ' '.join(str(value) for value in outcome.values())
     logged_in = 'logged in as' in outcome.get('status', '')
     _check(
@@ -1944,8 +1943,8 @@ def _ai_pipe_for_test(path: str, config: Dict[str, str]) -> Dict[str, Any]:
     params = source['config']['parameters']
     params.update(
         {
-            'channelIds': [SUPPORT_CHANNEL_ID],
-            'guildIds': [GUILD_ID],
+            'channelIds': [config['supportChannelId']],
+            'guildIds': [config['guildId']],
             'allowedBotIds': [config['driverBotId']],
             'allowedMentionRoleIds': [],
             'replyMode': 'thread',

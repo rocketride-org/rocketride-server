@@ -39,10 +39,13 @@ running; it does not start it.
 A `.pipe` file outside the app folder is not deployed with the app. If the
 app needs it, deploy it separately.
 
-Secrets never ship in either case: a node that needs a key runs on the
-connection chosen for it in Settings > Agent Connections, and every other
-setting is written in the pipeline. No pipeline takes a `${ROCKETRIDE_...}`
-placeholder; validate and every start refuse one.
+A node that runs on a connection takes its key from the connection chosen for
+it in Settings > Agent Connections, so that key does not ship. Every other
+setting is written in the `.pipe` file and ships with it, including a secret
+held in a node's own setting, such as a Google sign-in token or the key of a
+node with no connection. Check the node settings before you share or deploy an
+app. No pipeline takes a `${ROCKETRIDE_...}` placeholder; validate and every
+start refuse one.
 
 ## Next steps
 

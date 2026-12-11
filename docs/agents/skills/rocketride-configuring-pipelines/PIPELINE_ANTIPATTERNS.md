@@ -23,9 +23,10 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
 8. **Acyclic, no orphans** — no loops; every node reachable from the source.
 9. **No keys in the pipeline** — never literal API keys, and no `${ROCKETRIDE_...}` placeholder of
    any kind (validate and every start refuse one). A node's key is a connection, chosen for it in
-   Settings > Agent Connections; its own secret setting stays empty. Any other value is written in
-   the node's setting, or passed per call as a pipeline parameter where the node marks the field
-   `"param": true`.
+   Settings > Agent Connections; its own secret setting stays empty. The exception is a node with
+   no connection (no `credentials` block, such as `store_pinecone` or `llm_bedrock`): its key is
+   written in its own setting. Any other value is written in the node's setting, or passed per
+   call as a pipeline parameter where the node marks the field `"param": true`.
 
 ## Configuration anti-patterns
 - **Empty source config.** Source nodes need the full block, not `{}`:
