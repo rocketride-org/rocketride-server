@@ -34,7 +34,6 @@ from typing import Callable, Mapping
 
 from rocketlib import IGlobalBase, debug
 
-from ai.common.config import check_credential_resolved
 from ai.common.utils.outbound import ssl_context, with_operator_roots
 
 from .backend import normalize_opensearch_host, resolve_backend
@@ -244,9 +243,6 @@ class IGlobal(IGlobalBase):
             use_auth = config['auth'] == 'basic'
             username = (config['username'] or '').strip() if use_auth else None
             password = config['password'] if use_auth else None
-            if use_auth:
-                # An unfilled password names the missing variable instead of reaching the server.
-                check_credential_resolved(self.config.node.provider, 'password', password)
             host = config['host']
 
         self.host = normalize_opensearch_host(host, use_auth, setting)

@@ -9,8 +9,8 @@ Masky node - global (shared) state.
 Reads the resolved node configuration and creates the ``MaskyDriver`` that
 serves the ``masky.*`` tools. The schema types, bounds and pins every setting
 and requires the API key; this module keeps the semantic checks the schema
-cannot express (an https base URL, a finite credit cap, a placeholder that was
-never filled), so a bad value fails the pipeline at start rather than on the
+cannot express (an https base URL, a finite credit cap, a key that is
+<REDACTED>), so a bad value fails the pipeline at start rather than on the
 first record.
 """
 
@@ -19,7 +19,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import re
 import urllib.parse
 from collections.abc import Mapping
 from typing import Any, Dict, List
@@ -30,10 +29,6 @@ from rocketlib import IGlobalBase, warning
 from .masky_client import MaskyClient, normalize_base_url
 from .masky_core import LIMITS, MASKY_BASE_URL
 from .masky_driver import MaskyDriver
-
-# A ${NAME} placeholder, which nothing fills, or the <REDACTED> put in
-# place of one: neither is a key to send anywhere
-_UNRESOLVED_CREDENTIAL = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|<REDACTED>')
 
 #: The credential type a node with no API key of its own asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'masky'
@@ -80,7 +75,7 @@ def _endpoint_of(base_url: str) -> tuple:
 
 def check_api_key(value: Any, *, connection: bool = False) -> str:
     """
-    Return the stripped key; raise ValueError when it is blank or holds a placeholder.
+    Return the stripped key; raise ValueError when it is blank or holds ``<REDACTED>`` where a key was taken out.
 
     Args:
         value: The key as configured.
@@ -90,14 +85,14 @@ def check_api_key(value: Any, *, connection: bool = False) -> str:
     key = str(value or '').strip()
     if not key:
         raise ValueError('Masky API key not configured. Get one at https://masky.ai/developer')
-    if _UNRESOLVED_CREDENTIAL.search(key):
+    if '<REDACTED>' in key:
         if connection:
             raise ValueError(
-                "tool_masky: the Masky connection's API key holds a placeholder nothing fills; write the key "
+                "tool_masky: the Masky connection's API key holds <REDACTED> in place of a key; write the key "
                 'itself in the connection (Settings > Agent Connections)'
             )
         raise ValueError(
-            "tool_masky: the node's API Key setting holds a placeholder nothing fills; write the key itself in "
+            "tool_masky: the node's API Key setting holds <REDACTED> in place of a key; write the key itself in "
             'it, or leave it empty to use a Masky connection'
         )
     return key
@@ -292,7 +287,6 @@ class IGlobal(IGlobalBase):
 
         try:
             if str(cfg.apikey or '').strip():
-                # A ${...} placeholder, which nothing fills, must not reach Masky as the key.
                 api_key = check_api_key(cfg.apikey)
                 base_url = validate_base_url(cfg.baseUrl)
             else:

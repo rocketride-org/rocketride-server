@@ -1,58 +1,7 @@
 import json5
-import re
 import sys
 import os
 from typing import Dict, Any
-from rocketlib import warning
-
-# A ${...} in a credential value. Nothing fills one: it reaches the node as written,
-# and as a key it would only be sent to the provider as text.
-_PLACEHOLDER = re.compile(r'\$\{([^}]*)\}')
-
-
-class UnresolvedCredentialError(ValueError):
-    """A credential holds a ``${...}`` placeholder in place of its value."""
-
-
-def check_credential_resolved(logicalType: str, field: str, value: Any) -> None:
-    """Raise a clear error when a credential holds a ``${...}`` placeholder in place of its value.
-
-    Without this the placeholder text is sent to the provider as the credential, and
-    the user sees the provider's "invalid API key" reply instead of what is wrong.
-    Call it on the effective config value, right where the credential is used, so a
-    node that a run never starts is not checked.
-
-    Args:
-        logicalType: The node's logical type, for the message (e.g. 'llm_openai').
-        field: The config field that holds the credential (e.g. 'apikey').
-        value: The config value. Anything but a string passes.
-
-    Raises:
-        UnresolvedCredentialError: The value contains ``${...}``.
-    """
-    if not isinstance(value, str):
-        return
-    placeholder = _PLACEHOLDER.search(value)
-    if placeholder:
-        # No '*' in this message: the engine splits error text on it.
-        raise UnresolvedCredentialError(
-            f'{logicalType}: {field} is set to {placeholder.group(0)}, a placeholder that is never filled. '
-            'Enter the key itself in the node settings or in its connection.'
-        )
-
-
-def warn_if_credential_unresolved(logicalType: str, field: str, value: Any) -> bool:
-    """For a save-time check: warn and return True when the credential is a ``${...}`` placeholder.
-
-    The caller returns without its probe request, which would send the placeholder to
-    the provider as the key. Arguments are those of ``check_credential_resolved``.
-    """
-    try:
-        check_credential_resolved(logicalType, field, value)
-    except UnresolvedCredentialError as e:
-        warning(str(e))
-        return True
-    return False
 
 
 class Config:

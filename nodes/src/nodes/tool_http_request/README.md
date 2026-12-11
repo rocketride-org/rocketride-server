@@ -90,7 +90,7 @@ on, switch its type, or move an API key into another header, and a call that pas
 is refused. A missing type is `none`.
 
 Three rules apply as soon as the type is not `none`. The selected fields must be complete:
-an empty token, or a `${...}` placeholder (which nothing fills), fails the node at
+an empty token, or `<REDACTED>` in place of a value, fails the node at
 startup, naming the setting, instead of sending an anonymous request. The URL whitelist must be
 non-empty, and every pattern must pin one exact `https://` host. Per-call credentials
 (`bearer_token`, `basic_auth`, `auth` other than `none`, and `Authorization` /
@@ -108,13 +108,13 @@ with the same name (matched case-insensitively) replaces the default. `Authoriza
 Authentication is `api_key`; credentials belong in the Authentication fields, and body
 headers are derived from the request body. Configuring any default header
 requires the same pinned https whitelist as Authentication. Blank rows are ignored. A
-value without a name, a duplicate name, or a `${...}` placeholder fails startup, naming
+value without a name, a duplicate name, or `<REDACTED>` in place of a value fails startup, naming
 the Default headers setting.
 
 Default headers are the one guardrail a call keeps: a pipeline can expose them so each
 call sets its own, and an agent cannot set them. They can widen nothing a call could not
-already do with its own `headers` input: a call's values are literal, so a
-`${...}` placeholder in one is refused, no credential
+already do with its own `headers` input: a call's values are literal (a
+`${...}` in one is sent as its text), no credential
 header can be named, and the hosts they reach are the node's whitelist.
 
 ### Network boundary

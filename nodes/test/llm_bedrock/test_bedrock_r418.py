@@ -6,7 +6,7 @@
 """Amazon Bedrock validates without leaving the process (R418).
 
 ``validateConfig`` runs on the server's event loop, so it keeps the schema check
-and the checks that need no provider (a ${...} placeholder key, the model id's
+and the checks that need no provider (a blank key, the model id's
 shape) and calls nothing: no ChatBedrock, no boto3 client or session, no
 dependency install, no socket, whatever the keys hold. The tests make importing
 boto3, botocore or langchain_aws fail outright, so a save that so much as

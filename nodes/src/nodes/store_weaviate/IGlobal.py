@@ -24,7 +24,7 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
 
@@ -33,12 +33,6 @@ class IGlobal(StoreGlobalBase):
     """The Weaviate client of one caller, opened from the node's config when the pipeline starts, and the stores on it."""
 
     serverName: str = 'weaviate'
-
-    def _credentials(self, config: Mapping) -> List[Tuple[str, Any]]:
-        """The key exists on the cloud branch only; a local server gets none."""
-        if config['profile'] != 'cloud':
-            return []
-        return [('apikey', config['apikey'])]
 
     def _build_client(self, creds: Any) -> Any:
         """Open the caller's one client from the node's host type, host, ports and key; the base closes it."""

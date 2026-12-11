@@ -704,9 +704,8 @@ setting):
   - unknown fields in an App object (counted, not named);
   - a malformed or non-RSA private key;
   - two keys that differ only in case;
-  - a `${...}` placeholder, which nothing fills, or any other `${`, such as an
-    unterminated one. It is refused naming the entry and the node's Credential map
-    setting, without printing what follows it, which could be the rest of the map.
+  - `<REDACTED>` in place of a credential. It is refused naming the entry and the
+    node's Credential map setting, without printing the value.
 
   The messages contain no asterisk, because the engine splits error text on it: they say
   "the default entry" and "the entry for owner acme".
@@ -746,9 +745,8 @@ Without a map, the token is the GitHub connection's, chosen per person, team or 
 each user supplies their own credential and the client never holds it. A credential
 written in the node's settings (a `token` beside a `credentialMap`, a GitHub App's
 `privateKey`, or a `credentialMap` value) is the same for every run of the pipeline. A
-`${...}` placeholder is text nothing fills: one in a `credentialMap` value stops the run at
-start naming the entry and the Credential map setting (see
-[Credential map](#credential-map-credentialmap)). A `token` with spaces or line breaks
+`${...}` is text nothing fills: in a `credentialMap` value it is sent to GitHub as the
+token's text (see [Credential map](#credential-map-credentialmap)). A `token` with spaces or line breaks
 stops the run at start.
 
 ### Credentials never reach a result

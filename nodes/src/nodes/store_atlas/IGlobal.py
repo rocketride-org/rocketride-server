@@ -191,8 +191,6 @@ class IGlobal(StoreGlobalBase):
     """The MongoClient of one caller, built from the node's connection string or its MongoDB Atlas connection's."""
 
     serverName: str = 'atlas'
-    # The connection string carries the user name and password.
-    credential_fields = ('host',)
 
     def _build_client(self, creds: Any) -> Any:
         """

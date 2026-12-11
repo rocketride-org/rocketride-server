@@ -26,7 +26,7 @@ bedrock save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no provider: the AWS
-keys are not placeholders, the token limit is positive and the model
+keys are not blank, the token limit is positive and the model
 id has the shape Bedrock names models with. Nothing here calls AWS or installs
 anything: keys AWS refuses, a region it cannot be reached in or a model it does
 not have are reported when the pipeline first calls the model.
@@ -35,7 +35,6 @@ not have are reported when the pipeline first calls the model.
 import re
 
 from rocketlib import IValidatorBase, warning
-from ai.common.config import warn_if_credential_unresolved
 
 
 class IValidator(IValidatorBase):
@@ -62,10 +61,6 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
 
-        # A key that holds a ${...} placeholder is text nothing fills, so it is warned of
-        warn_if_credential_unresolved(self.config.node.provider, 'accessKey', config.get('accessKey'))
-        warn_if_credential_unresolved(self.config.node.provider, 'secretKey', config.get('secretKey'))
-
         # A key of spaces passes the schema's "required": AWS's SDK would take a blank
         # key as none and fall back to the engine's own AWS identity, so it is named here
         if not str(config.get('accessKey') or '').strip() or not str(config.get('secretKey') or '').strip():
@@ -75,8 +70,8 @@ class IValidator(IValidatorBase):
         modelTotalTokens = config.get('modelTotalTokens')
 
         # Lower-bound token check (UI shows tokens only for custom models). The
-        # schema passes a blank limit and a ${...} placeholder as text,
-        # which is no limit either; comparing it with 0 would raise out of the save
+        # schema passes a blank limit and other text as text, which is
+        # no limit either; comparing it with 0 would raise out of the save
         if modelTotalTokens is not None and (
             isinstance(modelTotalTokens, bool)
             or not isinstance(modelTotalTokens, (int, float))

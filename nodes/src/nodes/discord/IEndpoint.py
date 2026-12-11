@@ -164,36 +164,6 @@ class ShuttingDown(Exception):
     """A pipeline run was asked for after shutdown began."""
 
 
-# A ``${NAME}`` the engine could not resolve reaches the node as literal text.
-_UNRESOLVED_VARIABLE = re.compile(r'^\$\{([A-Za-z0-9_]+)\}$')
-
-# What the engine once wrote in place of a ``${NAME}`` it did not fill; nothing writes it now, but a
-# stored value may still hold it.
-_REDACTED_VARIABLE = '<REDACTED>'
-
-
-def _unresolved_variable(value: Any) -> Optional[str]:
-    """Describe the variable a setting value failed to resolve, else None.
-
-    Args:
-        value (Any): One setting value (the token, or one list entry).
-
-    Returns:
-        Optional[str]: A clause naming the problem, for example
-            ``the variable NAME, which is not set on this server (...)``, or
-            None when the value is not an unresolved variable.
-    """
-    text = str(value).strip()
-    if text == _REDACTED_VARIABLE:
-        problem = 'a variable without the ROCKETRIDE_ prefix, which the engine does not resolve'
-    else:
-        unresolved = _UNRESOLVED_VARIABLE.match(text)
-        if not unresolved:
-            return None
-        problem = f'the variable {unresolved.group(1)}, which is not set on this server'
-    return f'{problem} (only ROCKETRIDE_* server variables are resolved)'
-
-
 # A Discord id is plain ASCII digits. ``str.isdigit`` is not enough: it accepts
 # '²', which ``int()`` then rejects. A snowflake is a 64-bit integer, so at most
 # 20 digits: two ids pasted together are not one.
@@ -559,20 +529,18 @@ class IEndpoint(IEndpointBase):
     def _list_config_error(cls, config: Dict[str, Any]) -> Optional[str]:
         """A fatal problem in the guild, channel or mention-channel list, else None.
 
-        Broken JSON in any of the three lists, or a ``${NAME}`` the engine
-        could not resolve in any of the three (it arrives as literal text, or
-        as ``<REDACTED>``, and becomes an id that matches nothing), leaves the
-        bot connected but answering nothing, or for the mention-channel list
-        answering without the mention it was meant to require, so the start
-        fails with the reason. Other lists only warn.
+        Broken JSON in any of the three lists leaves the bot connected but
+        answering nothing, or for the mention-channel list answering without
+        the mention it was meant to require, so the start fails with the
+        reason. Other lists only warn.
 
-        A list that was given items but resolves to no ids (a set
-        ``${ROCKETRIDE_X}`` whose value is empty arrives as ``""``) fails too:
-        an empty list means "everywhere", which is not what was configured.
+        A list that was given items but resolves to no ids (only empty
+        entries) fails too: an empty list means "everywhere", which is not
+        what was configured.
 
-        Any other entry that is not plain ASCII digits (a pasted ``<#123>``,
-        a channel or server name) matches nothing in the same way, so it
-        fails the start too, naming the entry.
+        An entry that is not plain ASCII digits (a pasted ``<#123>``, a
+        channel or server name, a ``${...}``) matches nothing in the same
+        way, so it fails the start too, naming the entry.
 
         Args:
             config (Dict[str, Any]): The Discord config block.
@@ -587,16 +555,10 @@ class IEndpoint(IEndpointBase):
                 return f'Discord Bot: {field} is not valid JSON ({_shown_entry(text)}); fix the setting'
             ids = cls._as_str_list(value, field=field)
             for item in ids:
-                problem = _unresolved_variable(item)
-                if problem:
-                    return f'Discord Bot: {field} uses {problem}'
                 if not _is_numeric_id(item):
                     return f'Discord Bot: {_non_numeric_id(field, item)}'
             if not ids and _raw_item_count(value):
-                return (
-                    f'Discord Bot: {field} is set but resolves to no ids (an empty variable?); '
-                    f'fix the setting or remove it'
-                )
+                return f'Discord Bot: {field} is set but resolves to no ids; fix the setting or remove it'
         return None
 
     @staticmethod
@@ -643,13 +605,7 @@ class IEndpoint(IEndpointBase):
             if _is_numeric_id(item):
                 ids.append(item)
                 continue
-            problem = _unresolved_variable(item)
-            if problem:
-                # Dropped like any non-numeric entry, but an operator has to
-                # hear about it: the mention it was meant to allow never pings.
-                _config_warning(f'Discord: {field} uses {problem}; the entry is ignored')
-            else:
-                debug(f'Discord: ignoring {field} entry {_shown_entry(item)} - not a numeric Discord id')
+            debug(f'Discord: ignoring {field} entry {_shown_entry(item)} - not a numeric Discord id')
         return ids
 
     def _run(self):
@@ -679,12 +635,7 @@ class IEndpoint(IEndpointBase):
         )
         self._allowed_bot_ids = self._as_str_list(config.get('allowedBotIds'), field='allowedBotIds')
         for item in self._allowed_bot_ids:
-            problem = _unresolved_variable(item)
-            if problem:
-                # Not fatal (an unmatched entry only keeps a bot out), but the
-                # bot it was meant to let through is ignored: say so.
-                _config_warning(f'Discord: allowedBotIds uses {problem}; the entry matches no bot')
-            elif not _is_numeric_id(item):
+            if not _is_numeric_id(item):
                 _config_warning(f'Discord: {_non_numeric_id("allowedBotIds", item)}; the entry matches no bot')
         self._config_error = self._list_config_error(config)
         # Mention allowlists are the one config the outbound path cannot
@@ -863,15 +814,6 @@ class IEndpoint(IEndpointBase):
             # surface it to the engine instead of idling forever.
             monitorStatus('Discord Bot: missing bot token')
             raise RuntimeError('Discord Bot: missing bot token')
-
-        problem = _unresolved_variable(self._bot_token)
-        if problem:
-            # The engine passes an unset ${ROCKETRIDE_*} through as text and
-            # any other ${NAME} as <REDACTED>; Discord would only say "invalid
-            # token", which points at the wrong fix.
-            message = f'Discord Bot: the bot token uses {problem}'
-            monitorStatus(message)
-            raise RuntimeError(message)
 
         config_error = getattr(self, '_config_error', None)
         if config_error:
@@ -2854,8 +2796,7 @@ class IEndpoint(IEndpointBase):
         default label is ``'discord:discord'`` for every Discord source — which
         is why ``captureSource`` is the setting that distinguishes them. Read
         defensively: this runs in a unit-test process too, where the endpoint
-        is a stand-in. An invalid ``captureSource`` (an unresolved variable
-        included) is reported in the task's warnings, like an invalid
+        is a stand-in. An invalid ``captureSource`` is reported in the task's warnings, like an invalid
         ``captureTable``, and the default is used.
         """
         endpoint = getattr(self, 'endpoint', None)
@@ -2865,14 +2806,10 @@ class IEndpoint(IEndpointBase):
         if configured:
             if is_valid_source_label(configured):
                 return configured
-            problem = _unresolved_variable(configured)
-            if problem:
-                _config_warning(f'Discord: captureSource uses {problem}; capture rows use the label {default!r}')
-            else:
-                _config_warning(
-                    f'Discord: captureSource {_shown_entry(configured)} is not a valid label (letters, digits and '
-                    f'_ . : + @ - only, up to 128 characters); capture rows use the label {default!r}'
-                )
+            _config_warning(
+                f'Discord: captureSource {_shown_entry(configured)} is not a valid label (letters, digits and '
+                f'_ . : + @ - only, up to 128 characters); capture rows use the label {default!r}'
+            )
         return default
 
     def _start_capture(self):
