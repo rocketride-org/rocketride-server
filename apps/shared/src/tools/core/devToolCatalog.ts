@@ -23,8 +23,8 @@
 // catalogs once; five surfaces broke.
 // =============================================================================
 
-// Type-only deep import — the ext host compiles this leaf too.
-import type { AppManifestEntry } from 'shell/src/components/workspace/types';
+// From the shell's DOM-free entry — the ext host compiles this file too.
+import type { AppManifestEntry } from 'shell/core';
 
 /** The minimal client surface the fetch needs — a realm client and the ext
  *  host's real client both satisfy it structurally. */

@@ -22,7 +22,7 @@
 // (BusHost.broadcastEmitOp) — a page registers local handlers for those.
 // =============================================================================
 
-import type { ShellOpMap, ShellOpSpec } from 'shell/src/ops/busOps';
+import type { ShellOpMap, ShellOpSpec } from 'shell/core';
 
 // =============================================================================
 // SETTINGS PAYLOADS
