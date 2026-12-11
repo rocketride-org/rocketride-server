@@ -133,6 +133,17 @@ def test_parse_keeps_strings_with_spaces():
     assert rows == [['abc def', 'not_a_number']]
 
 
+def test_parse_keeps_text_that_is_not_a_plain_number():
+    """Only cells that print back unchanged become numbers; 007, 01234, nan, 1e3 stay text."""
+    md = """
+    | id | name | zip | exp | ratio |
+    | --- | --- | --- | --- | --- |
+    | 007 | nan | 01234 | 1e3 | 2.5 |
+    """
+    _, rows = Table.parse_markdown_table(md)
+    assert rows == [['007', 'nan', '01234', '1e3', 2.5]]
+
+
 # ---------------------------------------------------------------------------
 # parse_markdown_table — column-count normalisation
 # ---------------------------------------------------------------------------
@@ -158,6 +169,18 @@ def test_parse_truncates_overlong_rows():
     """
     _, rows = Table.parse_markdown_table(md)
     assert rows == [['x', 'y']]
+
+
+def test_parse_keeps_empty_first_and_last_cells():
+    """Empty edge cells keep their column instead of shifting the row left."""
+    md = """
+    | id | name | age |
+    | --- | --- | --- |
+    |  | Smith | 42 |
+    | 2 | Jones |  |
+    """
+    _, rows = Table.parse_markdown_table(md)
+    assert rows == [['', 'Smith', 42], [2, 'Jones', '']]
 
 
 # ---------------------------------------------------------------------------
