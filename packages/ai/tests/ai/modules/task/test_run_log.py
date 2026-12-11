@@ -790,9 +790,18 @@ class TestTruncation:
         from ai.modules.task.run_log_seal import ESCAPE, TOKEN_END, TOKEN_START
 
         token = TOKEN_START + 'x' * 100 + TOKEN_END
-        msg = output_event('a' * 970 + ESCAPE * 2 + token + 'b' * 200_000)
+        msg = {**output_event('a' * 970 + ESCAPE * 2 + token + 'b' * 200_000), 'seal': 1}
         output = truncate_event(msg, max_bytes=1024)['body']['output']
         assert TOKEN_START not in output and output.startswith('a' * 970 + ESCAPE * 2)
+
+    def test_an_unsealed_output_keeps_its_first_1024_characters_whatever_they_hold(self):
+        # Failing first: the cut that keeps a sealed token whole ran on records not yet sealed too (they are escaped
+        # after the cut), so a literal U+E000 in console output (an icon font's glyph) dropped everything after it
+        from ai.modules.task.run_log_seal import TOKEN_START
+
+        text = 'ab' + TOKEN_START + 'x' * 5000
+        output = truncate_event(output_event(text), max_bytes=1024)['body']['output']
+        assert output == text[:1024] + '…[truncated]'
 
 
 # =============================================================================
