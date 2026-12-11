@@ -200,7 +200,7 @@ _LONG_RUN_MIN = 24
 _UUID = re.compile(r'[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}')
 
 #: One part of a model id or a parameter name that is not a word: a number, or a short letters-digits-letters mark
-#: (v1, 8k, 128k, k2, 32B, qwen3, gpt4o).
+#: (v1, 8k, 128k, k2, 32B, R1, qwen3, gpt4o).
 _NAME_MARK = re.compile(r'\d{1,8}|[A-Za-z]{0,5}\d{1,4}[A-Za-z]{0,2}')
 
 #: The most letters one word of a name has.

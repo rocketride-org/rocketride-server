@@ -26,7 +26,7 @@
 // its sign-in, which the node reaches through its test seam
 // (RR_TEST_MS_GRAPH_URL, RR_TEST_MS_LOGIN_URL): the node's own requests, in
 // the shapes it sends them, answered as Graph answers them. These pin the
-// pre-existing bugs fixed beside them: a site past the first page
+// pre-existing bugs fixed beside them (D1, D4): a site past the first page
 // of sites, and the target update check's item path
 
 #include "../test.h"
