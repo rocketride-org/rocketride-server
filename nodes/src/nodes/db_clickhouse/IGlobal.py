@@ -207,16 +207,22 @@ class IGlobal(DatabaseGlobalBase):
         try:
             super().beginGlobal()
         except BaseException:
-            # The engine calls no endGlobal for a start that fails: the login is let go here
-            self.connection = None
+            # The engine calls no endGlobal for a start that fails: it runs here, so the login is let go and the
+            # roots file written for the driver is removed at once
+            self.endGlobal()
             raise
 
     def endGlobal(self) -> None:
-        """Dispose of the engine as the base does, and let the connection's login go."""
+        """Dispose of the engine as the base does, let the connection's login go, and remove the roots file."""
         try:
             super().endGlobal()
         finally:
             self.connection = None
+            for path in self.__dict__.pop('_pem_files', []):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
 
     def validateConfig(self):
         """Probe the node's own server as the base does; the connection mode is not probed.
@@ -363,23 +369,6 @@ class IGlobal(DatabaseGlobalBase):
         path = pem_file(pem, prefix='rr-clickhouse-')
         self.__dict__.setdefault('_pem_files', []).append(path)
         return path
-
-    def beginGlobal(self) -> None:
-        """Start as the base does; if the start fails, remove the roots file at once, since endGlobal will not run."""
-        try:
-            super().beginGlobal()
-        except BaseException:
-            self.endGlobal()
-            raise
-
-    def endGlobal(self) -> None:
-        """Dispose of the engine and remove the roots file written for it."""
-        super().endGlobal()
-        for path in self.__dict__.pop('_pem_files', []):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
 
     def _max_validation_attempts(self, config: Dict[str, Any]) -> int:
         """Return the EXPLAIN-validation retry count; the resolver bounded it to the schema's 1..20."""
