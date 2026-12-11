@@ -139,20 +139,16 @@ Agent semantic search and automatic tool upserts require the node's bound embedd
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `chroma.database` | `string` | **Database**<br/>Chroma Cloud database name (required for Chroma Cloud, optional for self-hosted multi-tenant servers) | `""` |
-| `chroma.profile` | `string` | **Type of chroma host**<br/>Connect to... | `"local"` |
-| `chroma.provider` | `string` |  | const: `"chroma"` |
-| `chroma.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names chroma.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"chroma"` |
-| `chroma.ssl` | `boolean` | **Use TLS**<br/>Connect over HTTPS. Required for Chroma Cloud, which serves HTTPS only. Turn it off for a self-hosted server reached over plain HTTP. | `true` |
-| `chroma.tenant` | `string` | **Tenant**<br/>Chroma Cloud tenant id (required for Chroma Cloud, optional for self-hosted multi-tenant servers) | `""` |
-| `vector.cloud.host` |  | Enter the server IP address e.g. <your-instance-url> |  |
-| `vector.cloud.port` | `number,string` | Port number. Enter a plain integer such as 443. The field accepts both a number and an integer string; the node coerces the value to an integer before connecting, so either form works. | `"443"` |
-| `vector.local.host` |  |  | `"localhost"` |
-| `vector.local.port` | `number,string` | Port number. Enter a plain integer such as 8000. The field accepts both a number and an integer string; the node coerces the value to an integer before connecting, so either form works. | `"8000"` |
+| `tenant` | `string` | **Tenant**<br/>The Chroma tenant the collection is in: your Chroma Cloud tenant's ID, or default_tenant on your own server unless it has others. The node's connection must list it. | `"default_tenant"` |
+| `database` | `string` | **Database**<br/>The Chroma database the collection is in: your Chroma Cloud database's name, or default_database on your own server unless it has others. The node's connection must list it. | `"default_database"` |
+| `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.5` |
+| `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
+| `top_k` | `integer` | **Top K**<br/>Chroma only: overrides the caller's retrieval limit in either direction (raising or lowering it) for semantic and keyword search; an integer from 1 to 1000, and when left unset the caller's own limit applies. |  |
+| `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names chroma.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"chroma"` |
 
 ## Dependencies
 
-- `chromadb-client`
+- `chromadb-client` `==1.5.9`
 
 ## Source
 
