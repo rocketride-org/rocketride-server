@@ -127,9 +127,9 @@ fast fail's `0xc0000602`: these skip the engine's handlers. Its console then
 shows `Unexpected termination: <name> (code <N>)`, for example
 `Unexpected termination: SIGKILL (code 9)`. Any other exit code, such as
 `exit(-1)` or Ctrl+C, reads `Stopped`. A start that fails with a fatal error
-before the monitor is up, such as a log file that cannot be opened, differs by
-platform: on Windows it exits with code 1 and reads `Stopped`; on Linux and
-macOS it ends in `abort()` and reads `Unexpected termination: SIGABRT (code 6)`.
+before the monitor is up, such as a log file that cannot be opened, exits with
+code 1 on every platform, writes no dump and reads `Stopped`; a crash before the
+monitor is up still ends as a crash.
 
 A task in a container or a pod (`--runtime=docker`, `--runtime=k8s`) is a Linux
 process whatever the engine's platform, so it reads as on Linux above. Its
