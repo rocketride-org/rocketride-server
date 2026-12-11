@@ -399,7 +399,7 @@ class DeployApi:
                 organization that deploys the pipe attaches its developer id.
             workspace_root: The workspace folder (default: the current
                 working directory).
-            name: Display name (default: the id).
+            name: Display name (default, and when empty: the id).
             dir: The pipelines directory, workspace-relative
                 (default ``pipelines``).
 

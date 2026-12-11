@@ -368,6 +368,12 @@ describe('scaffoldPipe', () => {
 		expect(packed.warnings).toEqual([]);
 	});
 
+	it('writes an empty name as the id, as the Python scaffold does', () => {
+		const created = scaffoldPipe(ws, 'ingest', { name: '' });
+		expect(fs.readFileSync(path.join(ws, created.pipePath), 'utf8')).toContain('\n  "name": "ingest",\n');
+		expect(fs.readFileSync(path.join(ws, 'pipelines', 'ingest', 'README.md'), 'utf8').startsWith('# ingest\n')).toBe(true);
+	});
+
 	it('refuses an invalid id and an existing pipe, and honours --dir', () => {
 		expect(() => scaffoldPipe(ws, 'acme.ingest')).toThrow(/invalid/);
 		scaffoldPipe(ws, 'ingest');

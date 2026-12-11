@@ -673,7 +673,7 @@ def scaffold_pipe(workspace_root: str, pipe_id: str, *, name: Optional[str] = No
         pipe_id: The pipeline id: one dot-free segment of letters, digits,
             ``_`` or ``-`` (the deploying organization's developer id is
             attached at deploy, never written into the file).
-        name: Display name (default: the id).
+        name: Display name (default, and when empty: the id).
         dir: The pipelines directory, relative to the workspace.
 
     Returns:
@@ -710,7 +710,8 @@ def scaffold_pipe(workspace_root: str, pipe_id: str, *, name: Optional[str] = No
         'store': default_store_block(),
     }
     files = [
-        (f'{pipe_id}.pipe', json.dumps(pipe, indent=2) + '\n'),
+        # Non-ASCII kept as typed ("Café", not "Caf\u00e9"), as the TypeScript scaffold and the packer write it
+        (f'{pipe_id}.pipe', json.dumps(pipe, indent=2, ensure_ascii=False) + '\n'),
         ('README.md', pipe_readme_stub(display_name)),
     ]
     # step: every output is checked before the first write, and each is
