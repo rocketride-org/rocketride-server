@@ -1,6 +1,7 @@
 ---
 title: Connect a Client
 sidebar_position: 1
+description: Connect Claude, Cursor, VS Code or another MCP client to the RocketRide HTTP MCP server, with endpoint, authentication and OAuth details.
 ---
 
 # Connect a Client

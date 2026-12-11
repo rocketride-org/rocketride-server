@@ -26,7 +26,7 @@
 			"hidden": true,
 			"type": "string",
 			"title": "Server name",
-			"description": "Namespace prefix for the tool: <serverName>.execute",
+			"description": "Not used: agents call the tool as <node id>.execute.",
 			"default": "python"
 		},
 		"tool_python.moduleName": {

@@ -19,8 +19,10 @@ fix to the right phase. No re-running until the cause is identified and the fix 
    `log_traces` to list per-object traces → `log_trace` for one object's full per-node
    `enter`/`leave` with `lane`, `data`, `result`, `error`. Retention: 7 days dev / 30 days
    deploy. A run started with `pipelineTraceLevel="none"` has chapters/console but **empty
-   traces** — re-run with `"summary"`/`"full"` for flow evidence. SDK fallback: the
-   `apaevt_flow` / `_trace` events in the response. Either way, find the **first** node whose op
+   traces**; re-run with `"summary"`/`"full"` for flow evidence. SDK: the same run log through a DVR session's
+   `get_traces()` / `get_trace()` (Python) or `getTraces()` / `getTrace()` (TypeScript)
+   (`client.log`); a `'flow'` monitor subscription shows a running run's `apaevt_flow` events
+   from the moment you subscribe and does not replay earlier ones. Either way, find the **first** node whose op
    shows an error or whose output is empty/wrong — that's the failure point. Downstream errors
    are usually consequences.
 3. **Classify the cause** (see `ERROR_TABLE.md`):

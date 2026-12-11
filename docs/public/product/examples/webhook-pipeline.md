@@ -50,6 +50,24 @@ Save this as `chat.pipe`:
 Three nodes, one connection each. The `webhook` source receives the request, the
 `llm_openai` node answers it, and the `response_answers` target returns the result.
 
+To answer with Claude, use this `llm_1` instead and export
+`ROCKETRIDE_ANTHROPIC_KEY` (your Anthropic key) in place of
+`ROCKETRIDE_OPENAI_API_KEY` in the next step:
+
+```json
+{
+  "id": "llm_1",
+  "provider": "llm_anthropic",
+  "config": {
+    "profile": "claude-sonnet-4-6",
+    "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
+  },
+  "input": [
+    { "lane": "questions", "from": "source_1" }
+  ]
+}
+```
+
 ## Start the pipeline
 
 ```bash
@@ -112,6 +130,18 @@ fields left out:
   }
 }
 ```
+
+### What a webhook call does
+
+A webhook call is one HTTP request and one answer: the reply to the `POST`
+carries the pipeline's result. A webhook call is not retried or deduplicated by RocketRide:
+if your caller retries, the pipeline processes the body again. An error inside the
+pipeline is reported in the body of that reply, not delivered later: the object
+gets an `error` key and still has `"status": "OK"`, so check for `error`, not
+`status`. A failed model call is different: the LLM node returns it as the
+answer, a string that starts with `**LLM error**`, and the object has no
+`error` key, so also check the answer text. Each
+result list under `body` has one entry per result the response node collected.
 
 ## Use the Chat UI variant
 

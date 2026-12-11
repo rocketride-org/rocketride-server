@@ -55,8 +55,8 @@ gets recorded (and emitted live as flow events):
 | --- | --- | --- |
 | `none` | Lifecycle, status, console only — **no traces** | None |
 | `metadata` | Component enter/leave, object identities | Minimal |
-| `summary` | Above, plus lane writes and final results | Modest — the debugging sweet spot |
-| `full` | Everything, entire payloads inlined (including images) | Can slow runs and swell the log |
+| `summary` | Above, plus the final answers | Modest; the usual choice for debugging |
+| `full` | Payloads: text and table lanes cut at 2,000 characters, audio, image and video as type and size only | Can slow runs and swell the log |
 
 **The default depends on where you start the run** — each surface picks what
 its users typically want, so don't assume:
@@ -84,10 +84,27 @@ SDKs) rather than returning partial silence.
 | Writing Python/TypeScript | `get_task_status` / `add_monitor` live; `client.log` chapters, reads, and DVR sessions | [Python](/clients/python/logs) · [TypeScript](/clients/typescript/logs) |
 | In an AI assistant (MCP) | `monitor` and `list_running_pipelines` live; `log_chapters`/`log_read`/`log_traces`/`log_trace` for replay — traces render in the trace-viewer widget | [MCP tools](/connect/mcp/http/tools#replay-past-runs) |
 | In VS Code | The Status page, Flow and Trace tabs, and the component debugger | [VS Code usage](/clients/vscode/usage) |
+| Sending traces to an existing backend | `rocketride otel` over OTLP | [OpenTelemetry bridge](/clients/python/otel-bridge) |
 | Building your own ingester / dashboards | Raw `rrext_monitor` subscriptions over the WebSocket protocol | [WebSocket Events](/connect/websocket/observability) |
 
-What RocketRide observability is **not**: there is no OpenTelemetry,
-Prometheus, or webhook emitter — the wire protocol is the integration point
+## Per-run trace, compute cost and OpenTelemetry export
+
+- **Per-run trace:** start the run with a `pipelineTraceLevel` other than
+  `none`, then read each object's journey with `log_traces` and `log_trace` (MCP)
+  or a DVR session's `get_traces()` and `get_trace()` (Python) or
+  `getTraces()` and `getTrace()` (TypeScript).
+- **Cost:** a status snapshot carries a `tokens` block of compute credits
+  (CPU, CPU memory, GPU memory and GPU inference) next to resource metrics and
+  object counts. These are billing credits for compute, not LLM tokens.
+- **OpenTelemetry export:** `rocketride otel` ships with the Python client
+  (`pip install 'rocketride[otel]'`) and exports live traces and metrics from a
+  running engine over OTLP to any collector, including Jaeger, Grafana Tempo,
+  Datadog, Langfuse and LangSmith (Langfuse and LangSmith take traces only, so pass `--no-metrics` for them). It needs no engine changes and leaves
+  payload content out unless you pass `--include-content`. See the
+  [OpenTelemetry bridge](/clients/python/otel-bridge).
+
+RocketRide has no built-in Prometheus or webhook emitter; the
+[WebSocket protocol](/connect/websocket/observability) is the integration point
 if you need one.
 
 ## Two workflows

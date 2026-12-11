@@ -137,8 +137,9 @@ class ExecutionMixin(DAPClient):
             ttl: Time-to-live in seconds for idle pipelines (optional, server default
                 if not provided; use 0 for no timeout)
             pipelineTraceLevel: Pipeline trace level ('none', 'metadata', 'summary',
-                'full'). When set, captures every lane write and invoke call in the
-                response under '_trace'.
+                'full'). When set to anything but 'none', the run emits flow events
+                and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log
+                trace calls. The result has no '_trace' field.
 
         Returns:
             Dict containing:

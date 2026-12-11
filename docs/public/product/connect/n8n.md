@@ -1,6 +1,7 @@
 ---
 title: n8n
 sidebar_position: 4
+description: "Connect RocketRide and n8n in both directions: trigger n8n workflows from a pipeline, or call a RocketRide pipeline webhook from n8n."
 ---
 
 # n8n
@@ -154,6 +155,8 @@ at runtime.
 Return data via a **Respond to Webhook** node (sync) or read it from the execution (async).
 
 ## Human-in-the-loop (approvals)
+
+See also [Human approval and review loops](/guides/human-in-the-loop).
 
 Gate an RR run on a human decision with n8n's **Wait** node. Use **async** mode (a sync HTTP call
 would time out waiting for a person): `tool_n8n` (async) → a workflow that pauses on **Wait → On

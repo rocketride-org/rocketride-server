@@ -20,7 +20,7 @@
 </p>
 
 <p>
- RocketRide gives you one place to compose, debug, observe, and deploy AI runtimes from the tools you already use: your IDE, your terminal, your coding agent or MCP. Use any model, any tool, any framework, with zero vendor lock-in. Equipped with deep observability and backed by a battle-tested, high-throughput C++ engine, what you build is production-ready the moment it runs. <strong>It harnesses the whole stack behind your AI applications, not only the agents.</strong>
+ RocketRide gives you one place to build, run, debug and deploy AI agents, alone or as multi-agent systems, from the tools you already use: your coding agent over MCP, your terminal, your code or your IDE. Use any model, any tool, any framework. Equipped with deep observability and backed by a battle-tested, high-throughput C++ engine, what you build is production-ready the moment it runs. <strong>It harnesses the whole stack behind your AI applications, not only the agents.</strong>
 </p>
 
 <p>
@@ -45,11 +45,11 @@
   <a href="https://github.com/rocketride-org/rocketride-server/blob/develop/LICENSE"><img src="https://img.shields.io/badge/License-MIT-41b6e6" alt="MIT License"></a>
 </p>
 
-<img src="docs/public/assets/pipeline-example.png" alt="Build and run AI pipelines inside your IDE" width="100%">
+<img src="docs/public/assets/agent-example.png" alt="Build and run AI agents from your IDE, over MCP, from the CLI or with the SDKs: an agent with memory, tools and a second agent on the canvas" width="100%">
 
-_Design, test, and ship complex AI workflows from a visual canvas, right where you write code._
+_Wire agents to the models, tools and data steps they use, run them, and trace each step, right where you write code._
 
-<img src="docs/public/assets/sdk-example.png" alt="Integrate real AI solutions using a simple SDK" width="100%">
+<img src="docs/public/assets/sdk-agent-example.png" alt="Call an agent from Python or TypeScript with the SDK" width="100%">
 
 _Drop pipelines into any Python or TypeScript app with a few lines of code, no infrastructure glue required._
 
@@ -59,16 +59,18 @@ _Drop pipelines into any Python or TypeScript app with a few lines of code, no i
 
 <table>
 <tr>
-<td width="50%" valign="top" align="left"><strong>Run it locally</strong><br/><br/>Install the extension, pick <strong>Local</strong>, and run a pipeline on your own machine. Nothing to sign up for.<br/><br/><a href="#quick-start"><strong>Quick Start →</strong></a></td>
-<td width="50%" valign="top" align="left"><strong>Shipping your first AI feature?</strong><br/><br/>Start from what you already know: a working pipeline in three steps, no model API key needed.<br/><br/><a href="#your-first-ai-feature"><strong>Start here →</strong></a></td>
+<td width="50%" valign="top" align="left"><strong>Run it locally</strong><br/><br/>Run the engine on your own machine with the IDE extension or Docker and drive it from your coding agent over MCP, the CLI or an SDK. Running locally needs no account.<br/><br/><a href="#quick-start"><strong>Quick Start →</strong></a></td>
+<td width="50%" valign="top" align="left"><strong>Shipping your first AI feature?</strong><br/><br/>Start from what you already know: a working pipeline in three steps, with one Anthropic API key.<br/><br/><a href="#your-first-agent"><strong>Start here →</strong></a></td>
 </tr>
 <tr>
 <td valign="top" align="left"><strong>Want to contribute?</strong><br/><br/>Claim an issue with one comment, add a node in Python, or fix the docs you're reading.<br/><br/><a href="#contributing"><strong>Contributing →</strong></a></td>
-<td valign="top" align="left"><strong>Want to run it without ops?</strong><br/><br/>We operate the engine; your <code>.pipe</code> runs unchanged, with nothing to provision.<br/><br/><a href="#rocketride-cloud-now-live"><strong>RocketRide Cloud →</strong></a></td>
+<td valign="top" align="left"><strong>Want to run it without ops?</strong><br/><br/>We operate the engine; your <code>.pipe</code> uses the same format, with nothing to provision.<br/><br/><a href="#rocketride-cloud-now-live"><strong>RocketRide Cloud →</strong></a></td>
 </tr>
 </table>
 
 **Open source, MIT.** The whole engine is MIT-licensed and OSI-compliant. No enterprise edition, nothing behind a paywall.
+
+**Building agents?** An agent is a pipeline: an agent node wired to a model and tools in a `.pipe` file. Start from [`examples/agent-templates/`](examples/agent-templates/).
 
 **Using a coding agent?** If you added RocketRide in claude.ai, Claude Code signed in with the same account already has it: run `/mcp` in Claude Code. Otherwise, connect Claude Code to the hosted MCP server, then run `/mcp` to sign in:
 
@@ -82,16 +84,41 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 
 | Feature                           | Description                                                                                                                                                                                                                          |
 | :-------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Rocket Builder**                | Drag, connect, and configure nodes visually, no boilerplate. Real-time observability tracks token usage, LLM calls, latency, and execution. Pipelines are portable JSON, version-controllable, shareable, and runnable anywhere. |
-| **High-Performance C++ Runtime**  | Native multithreading purpose-built for the throughput demands of AI and data workloads. No bottlenecks, no compromises for production scale.                                                                                        |
+| **Agents, MCP, CLI and SDKs**    | `agent_rocketride` (experimental) plans, calls tools and calls other agents. Your coding agent builds and runs them over the built-in MCP server; the CLI and SDKs do the same. |
 | **Pipeline Nodes**                | LLM providers, vector databases, OCR, NER, PII anonymization, chunking strategies, embedding models, and more. All nodes are Python-extensible, build and publish your own.                                                          |
-| **Multi-Agent Workflows**         | Built-in CrewAI, LangChain, LlamaIndex and Deep Agents support. Chain agents, share memory across pipeline runs, and manage multi-step reasoning at scale.                                                                                                    |
+| **Multi-Agent Workflows**         | Built-in CrewAI, LangChain, LlamaIndex and Deep Agents support. Chain agents and manage multi-step reasoning at scale.                                                                                                    |
 | **Coding Agent Ready**            | RocketRide auto-detects your coding agent: Claude, Cursor, and more. Build, modify, and deploy pipelines through natural language.                                                                                                  |
-| **TypeScript & Python SDKs, MCP Server** | Integrate pipelines into native apps, drive the engine through the built-in MCP server, or build programmatic workflows into your existing codebase.                                                                                 |
+| **High-Performance C++ Runtime**  | Native multithreading purpose-built for the throughput demands of AI and data workloads. No bottlenecks, no compromises for production scale.                                                                                        |
+| **Rocket Builder**                | Drag, connect, and configure nodes visually, no boilerplate. Real-time observability tracks token usage, LLM calls, latency, and execution. Pipelines are portable `.pipe` JSON, version-controllable, shareable, and runnable anywhere. |
 | **Zero Dependency Headaches**     | Python environments, C++ toolchains, Java/Tika, and all node dependencies managed automatically. Clone, build, run, no manual setup.                                                                                                |
 | **One-Click Deploy**              | Run on Docker, on-prem, or [RocketRide Cloud](https://cloud.rocketride.ai/). Production-ready architecture from day one, not retrofitted from a demo.                                                                               |
 
+## What you should know before choosing RocketRide
+
+- **Engine:** pipelines run in a separate engine process; the VS Code extension starts one, `docker run` or RocketRide Cloud host it.
+- **Agents:** they plan, call tools and hand off to other agents. Not yet: resuming after the engine stops, or pausing for a person ([Agents and tools](https://docs.rocketride.ai/concepts/agents-tools-skills)).
+- **Portable:** a `.pipe` file uses the same format locally, self-hosted and on Cloud; a few nodes work on only one side ([Portability](https://docs.rocketride.ai/operate/portability)).
+- **Webhooks:** one request, one answer, no retries; read failures in the response body.
+- **Debugging and releases:** [observability](https://docs.rocketride.ai/guides/observability), [error handling](https://docs.rocketride.ai/guides/error-handling), [versioning](https://docs.rocketride.ai/support/versioning-and-stability), [CHANGELOG](CHANGELOG.md).
+
 ## Quick Start
+
+### From a coding agent (MCP)
+
+Claude Code: the `claude mcp add` command above. Cursor, VS Code and other clients: [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/).
+
+### From the terminal (CLI)
+
+Python 3.10 or newer. In a virtual environment:
+
+```bash
+pip install rocketride
+rocketride login --uri https://api.rocketride.ai
+```
+
+`login` saves `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env`. Next: [Run from the CLI](https://docs.rocketride.ai/quickstart/cli/).
+
+### In your IDE
 
 1. Install the extension for your IDE. Search for RocketRide in the extension marketplace:
 
@@ -106,64 +133,86 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 3. Deploy a server - you'll be prompted on how you want to run the server. Choose the option that fits your setup:
 
    - **Local (Recommended)** - This pulls the server directly into your IDE without any additional setup.
-   - **On-Premises** - Run the server on your own hardware for full control and data residency. Pull the image and deploy to Docker or clone this repo and [build from source](CONTRIBUTING.md#getting-started).
+   - **Direct Connect** - Connect to a server you run on your own hardware (it asks for a host and a key) for full control and data residency. Pull the image and deploy to Docker or clone this repo and [build from source](CONTRIBUTING.md#getting-started).
 
-## Your first AI feature
+### With Docker
+
+Run the engine in Docker. The engine reads its key from `ROCKETRIDE_APIKEY`, and clients send the same `rr_` key as `ROCKETRIDE_APIKEY`. The built-in MCP server needs that key; engine images 3.6.0 and earlier also need `ROCKETRIDE_URI`, which is safe to set on any version:
+
+```bash
+docker run -d --name rocketride-engine --platform linux/amd64 \
+  -p 127.0.0.1:5565:5565 \
+  -v rocketride-data:/opt/data \
+  -e ROCKETRIDE_APIKEY=rr_local \
+  -e ROCKETRIDE_URI=ws://127.0.0.1:5565 \
+  ghcr.io/rocketride-org/rocketride-engine:latest
+```
+
+More: [Run the Engine in Docker](https://docs.rocketride.ai/operate/self-hosting/docker).
+
+## Your first agent
 
 _Whether you build web apps, integrate APIs, or run backend services, you already have the mental model._
 
 | You already know | Same idea in RocketRide |
 | :-- | :-- |
 | A route that receives a request | A **source node**: `webhook`, `chat`, or `dropper` (file drop) |
-| Middleware chained in order | **Nodes**, wired together on a canvas. Most are Python you can open and read |
+| Middleware chained in order | **Nodes**, wired together in the `.pipe` file. Agents are nodes too, and most nodes are Python you can open and read |
 | The response you return | A **response** node |
-| Config in git, like a Dockerfile | The `.pipe` file: plain JSON, diffable, reviewable |
+| Config in git, like a Dockerfile | The `.pipe` file: plain JSON, diffable, reviewable, and easy for a coding agent to write |
 | Calling a service from your app | The Python or TypeScript SDK: one call in, one result out |
 
-**Three steps, no model API key:**
+**Three steps, one Anthropic API key:**
 
-1. **Run it locally.** Follow the [Quick Start](#quick-start) and pick **Local** when asked. That's the whole install.
+1. **Run it locally.** Clone this repo and open it in your IDE. Follow the [Quick Start](#quick-start) and pick **Local** when asked. With Docker, connect the IDE to it with **Direct Connect** (host `localhost:5565`, key `rr_local`).
 
-2. **Open a working pipeline.** Open [`examples/document-processor.pipe`](examples/document-processor.pipe) in your IDE. Give it a PDF or an image and it pulls out the text (including text inside images), finds names, addresses and other personal data, and returns a cleaned copy. It runs on local models, so nothing leaves your machine. Press ▶ on the source node to start it. Its source is a `webhook`, so it waits for input — step 3 is how you send some.
+2. **Start from a tested agent.** [`support-triage.pipe`](examples/agent-templates/support-triage.pipe) routes a support ticket to a billing or technical specialist agent. Its `llm_1` node reads the Anthropic key from `${ROCKETRIDE_ANTHROPIC_KEY}`. In the IDE, add `ROCKETRIDE_ANTHROPIC_KEY` under Settings > Environment Variables, then open `support-triage.pipe` and press ▶. For the Python SDK (step 3), also add `ROCKETRIDE_ANTHROPIC_KEY=<your key>` to `.env` in the clone's root: the SDK sends `ROCKETRIDE_` variables from `.env` with the run ([credential management](https://docs.rocketride.ai/guides/best-practices#credential-management)). [More templates](https://docs.rocketride.ai/examples/agent-templates/).
 
-3. **Call it from your code.** The pipeline is now a function your service can call. Run it from the folder you opened in your IDE: the extension writes the engine's connection details into a `.env` there, and the SDK reads them automatically. Run it from anywhere else and the client falls back to RocketRide Cloud instead.
+3. **Call it from your code.**
 
    ```bash
-   pip install rocketride
+   pip install rocketride   # Python 3.10 or newer; older Pythons get an outdated 1.0 release
    ```
+
+   Run it from the clone's root. The IDE's **Local** engine writes `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env`; for Docker, export `ROCKETRIDE_URI=ws://localhost:5565` and `ROCKETRIDE_APIKEY=rr_local`.
 
    ```python
    import asyncio
-   from rocketride import RocketRideClient
+   from rocketride import Question, RocketRideClient
 
 
    async def main():
        async with RocketRideClient() as client:
-           run = await client.use(filepath='examples/document-processor.pipe')
-           out = await client.send(
-               run['token'], 'Alice Smith, 12 Elm St, Springfield.', objinfo={'name': 'note.txt'}, mimetype='text/plain'
-           )
-           print(out)
-           await client.terminate(run['token'])
+           run = await client.use(filepath='examples/agent-templates/support-triage.pipe')
+           try:
+               question = Question()
+               question.addQuestion('I was charged twice this month.')
+               response = await client.chat(token=run['token'], question=question)
+               for answer in response.get('answers') or []:
+                   print(answer)  # starts with "Routed to: billing"
+           finally:
+               await client.terminate(run['token'])
 
 
    asyncio.run(main())
    ```
 
-   TypeScript works the same way: [`npm install rocketride`](https://www.npmjs.com/package/rocketride) · [SDK docs](https://docs.rocketride.ai/clients/typescript)
+   TypeScript works the same way, except it does not read `.env`: export `ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY` and `ROCKETRIDE_ANTHROPIC_KEY` first, or it connects to Cloud and has no model key ([SDK docs](https://docs.rocketride.ai/clients/typescript)).
+
+   No model key yet? [`examples/document-processor.pipe`](examples/document-processor.pipe) runs on local models: it reads a PDF or image, finds personal data and returns the text with that data anonymized.
 
 **Next steps, one at a time:**
 
-- **Add a model.** Drop an `llm_*` node between the source and the response and add one API key. Same pipeline, now with an LLM in the loop.
-- **Search by meaning.** [`examples/rag-pipeline.pipe`](examples/rag-pipeline.pipe) is the standard "ask questions about my documents" pattern. Needs one LLM key and a vector database ([Qdrant](https://qdrant.tech/) can run locally).
-- **Give it tools.** An **agent** node is an LLM allowed to call other nodes in a loop until it's done. [`examples/agent-workflow.pipe`](examples/agent-workflow.pipe) shows the shape.
+- **Try another agent.** The [agent templates](https://docs.rocketride.ai/examples/agent-templates/) page lists the other agents in [`examples/agent-templates/`](examples/agent-templates/) and the keys each one needs.
+- **Give it tools.** An **agent** node is an LLM allowed to call tools and other nodes in a loop until it's done. [`examples/agent-workflow.pipe`](examples/agent-workflow.pipe) shows the shape.
+- **Search by meaning.** [`examples/rag-pipeline.pipe`](examples/rag-pipeline.pipe) is the standard "ask questions about my documents" pattern. Needs one LLM API key and a vector database ([Qdrant](https://qdrant.tech/) can run locally).
 
 <details>
 <summary><strong>Words you'll see, translated</strong></summary>
 
 | Term | What it means here |
 | :-- | :-- |
-| **Pipeline** | A request handler built from steps, saved as a `.pipe` JSON file |
+| **Pipeline (`.pipe`)** | The JSON file that defines an agent or a workflow: its nodes and how they are wired |
 | **Node** | One step. Providers (OpenAI, Anthropic…), tools (GitHub, Slack…), stores, parsers |
 | **Embedding** | Turning text into a list of numbers so "similar meaning" becomes "nearby numbers" |
 | **Vector database** | A store that finds records by meaning instead of exact match |
@@ -174,39 +223,29 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 </details>
 
-## Building Your First Pipe
+## How an agent is built
 
 1. All pipelines are recognized with the `*.pipe` format. Each pipeline and its configuration are JSON objects - but the extension in your IDE will render within our visual builder canvas.
 
 2. All pipelines begin with a source node: _webhook_, _chat_, or _dropper_. For specific usage, examples, and inspiration on how to build pipelines, check out our [guides and documentation](https://docs.rocketride.ai/).
 
-3. Connect input lanes and output lanes by type to properly wire your pipeline. Some nodes like agents or LLMs can be invoked as tools for use by a parent node as shown below:
+3. Connect input and output lanes by type. One agent can hand work to another agent, as below:
 
    <p align="center">
-     <img src="docs/public/assets/first_pipe.gif" alt="Pipeline canvas example" width="100%">
+     <img src="docs/public/assets/agent-canvas.png" alt="Canvas: a Discord agent with memory and tools that hands work to a second agent" width="100%">
    </p>
 
 4. You can run a pipeline from the canvas by pressing the ▶ button on the source node or from the `Connection Manager` directly.
 
-5. Deploy your pipelines - pick the path that fits:
+5. Deploy the pipeline - pick the path that fits:
 
-   - **Docker** - Download the RocketRide server image and create a container. Requires [Docker](https://docs.docker.com/get-docker/) to be installed.
-
-     ```bash
-     docker pull ghcr.io/rocketride-org/rocketride-engine:latest
-     docker create --name rocketride-engine -p 127.0.0.1:5565:5565 ghcr.io/rocketride-org/rocketride-engine:latest
-     docker start rocketride-engine
-     ```
-
-     The image is amd64 only. On Apple Silicon, add `--platform linux/amd64` to both `docker pull` and `docker create`.
-
-     Clients need a non-empty key, and an engine started without one accepts any value (for example `export ROCKETRIDE_APIKEY=rr_local`). To use the engine's built-in MCP server, start it with `-e ROCKETRIDE_APIKEY=rr_...` and send that same value; the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/) has the full MCP setup.
+   - **Docker** - Run the engine with the `docker run` command in [With Docker](#with-docker). Requires [Docker](https://docs.docker.com/get-docker/) to be installed. The image is amd64 only, so the command sets `--platform linux/amd64`. The [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/) has the full MCP setup.
 
    - **Local Deployment** - Download your preferred runtime as a standalone process from the **Deploy** page in the `Connection Manager`.
 
    - **RocketRide Cloud** - Skip the setup and ship straight to [managed hosting](https://cloud.rocketride.ai/). Same portable pipeline JSON, zero infrastructure to run, from prototype to production. [Get started](https://cloud.rocketride.ai/)
 
-6. Run your pipelines as standalone processes or integrate them into your existing [Python](https://docs.rocketride.ai/clients/python) and [TypeScript/JS](https://docs.rocketride.ai/clients/typescript) applications utilizing our SDK.
+6. Run your pipelines as standalone processes or call them from your existing [Python](https://docs.rocketride.ai/clients/python) and [TypeScript/JS](https://docs.rocketride.ai/clients/typescript) applications utilizing our SDK.
 
 ## Observability
 
@@ -237,7 +276,7 @@ Repo-wide contributor rules live in [AGENTS.md](AGENTS.md).
 **Good places to start**
 
 - **Claim an issue with one comment.** Comment `/assign` on any open issue and it's yours. No permissions or membership needed.
-- **Good first issues** are labelled [`good first issue`](https://github.com/rocketride-org/rocketride-server/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22); `help wanted` marks bigger ones we'd like a hand with.
+- **Good first issues** are labeled [`good first issue`](https://github.com/rocketride-org/rocketride-server/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22); `help wanted` marks bigger ones we'd like a hand with.
 - **Add a node.** Every node is a small Python package under [`nodes/src/nodes/`](nodes/src/nodes). A new provider, tool, or store makes a good first contribution. Guide: [Adding a New Node](docs/development/nodes/index.md#adding-a-new-node).
 - **Fix what you just read.** Docs PRs are welcome, including this README.
 
@@ -261,8 +300,8 @@ _Let us handle the infrastructure, or own every layer._
 <td width="50%" valign="top" align="left"><strong>ON-PREM</strong></td>
 </tr>
 <tr>
-<td valign="top" align="left"><strong>Let us run it, zero ops</strong><br/><br/>The fastest way to get started. We operate the engine; you point a client at the endpoint and build. The same <code>.pipe</code> file runs unchanged, with no infrastructure to provision, from prototype to production.</td>
-<td valign="top" align="left"><strong>Run it yourself, free</strong><br/><br/>Docker, on-prem, or local. Full control and data residency. Open source, MIT, no lock-in, ever.</td>
+<td valign="top" align="left"><strong>Let us run it, zero ops</strong><br/><br/>The fastest way to get started. We operate the engine; you point a client at the endpoint and build. The same <code>.pipe</code> format works here, with no infrastructure to provision, from prototype to production.</td>
+<td valign="top" align="left"><strong>Run it yourself, free</strong><br/><br/>Docker, on-prem, or local. Full control and data residency. Open source, MIT, self-hostable, with pipelines in portable JSON.</td>
 </tr>
 <tr>
 <td align="center"><a href="https://cloud.rocketride.ai/"><strong>Get Started</strong></a></td>
@@ -317,7 +356,7 @@ ROCKETRIDE_APIKEY=your-api-key
 
 <p>
 <strong>Run the very same engine yourself, wherever your data lives.</strong><br/>
-Docker, on-premises, or a local process in your IDE. Full control, full data residency, and zero lock-in. The exact <code>.pipe</code> you build on Cloud runs unchanged on your own hardware.
+Docker, on-premises, or a local process in your IDE. Full control, full data residency, and portable pipelines. The <code>.pipe</code> format you build on Cloud runs on your own hardware (see <a href="https://docs.rocketride.ai/operate/portability">Portability and licensing</a>).
 </p>
 
 </div>
@@ -329,7 +368,7 @@ Docker, on-premises, or a local process in your IDE. Full control, full data res
 </tr>
 <tr>
 <td valign="top" align="left"><strong>Runs anywhere</strong><br/><br/>Docker, on-premises, bare metal, or local. Scale out to a cluster with the Helm chart when you need to.</td>
-<td valign="top" align="left"><strong>The same C++ engine</strong><br/><br/>Identical multithreaded runtime and execution semantics as Cloud. Move a pipeline between them anytime.</td>
+<td valign="top" align="left"><strong>The same C++ engine</strong><br/><br/>Identical multithreaded runtime and execution semantics as Cloud. Move a pipeline between them; a few nodes work on only one side.</td>
 </tr>
 </table>
 
