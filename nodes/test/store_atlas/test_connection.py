@@ -222,7 +222,11 @@ def test_a_connections_string_without_tls_to_another_machine_is_refused_in_words
     _served(monkeypatch, {'host': uri})
     message, _client, _glb = _refused(monkeypatch, {})
     assert message.startswith('MongoDB Atlas: ')
-    assert 'TLS off' in message and 'unencrypted' in message
+    if 'tls=false' in uri:
+        # tls=false is refused for every string, by the sign-in checks that run first (IValidator.TLS_OFF_REFUSED)
+        assert "the connection string's tls option is false" in message and 'unencrypted' in message
+    else:
+        assert 'TLS off' in message and 'unencrypted' in message
     assert uri not in message
 
 

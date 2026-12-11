@@ -66,6 +66,8 @@ import re
 from pathlib import Path
 from typing import Collection
 
+import pytest
+
 #: The repository root (this file is packages/ai/tests/ai/modules/task/).
 REPO = Path(__file__).resolve().parents[6]
 
@@ -804,6 +806,10 @@ def form_clashes(services: dict) -> list:
     test runs with. The legacy profiles are exempt: they describe old pipes, whose fields the conversion
     moves into a connection.
 
+    One key is the node's own and not a clash: on a node whose connection is asked for only under a "when" (a
+    sign-in mode), a test config's key naming one of the node's own settings in its panel is that setting, of the
+    mode that asks for no connection (Redis's port, for its disposable fixture server).
+
     Args:
         services: As :func:`_load_tree` returns them.
 
@@ -818,14 +824,21 @@ def form_clashes(services: dict) -> list:
         form = {entry if isinstance(entry, str) else entry.get('base') for entry in block.get('properties') or ()}
         form.discard(None)
         local = service.get('propertyDefinitions') or {}
-        for path in sorted(form & _config_paths(service.get('properties'))):
+        panel = _config_paths(service.get('properties'))
+        for path in sorted(form & panel):
             problems.append(f'{where}: {path} is in its connection form and in its own settings')
         names = {(local.get(path) or {}).get('name') or path.rsplit('.', 1)[-1]: path for path in form}
+        # The node's own settings, by the name a test config sets them by, when the connection has a mode of its own
+        own = (
+            {(local.get(path) or {}).get('name') or path.rsplit('.', 1)[-1] for path in panel}
+            if block.get('when')
+            else set()
+        )
         for section in ('test', 'fulltest'):
             block = service.get(section)
             config = block.get('config') if isinstance(block, dict) else None
             if isinstance(config, dict):
-                for key in sorted(set(config) & set(names)):
+                for key in sorted(set(config) & set(names) - own):
                     problems.append(
                         f'{where}: {names[key]} is in its connection form, and its {section} config sets {key}'
                     )
@@ -1173,6 +1186,40 @@ def test_a_form_field_in_the_nodes_own_settings_or_a_test_profile_is_named():
     # The form alone, with the legacy profile naming the old field, is clean
     clean = {'nodes/src/nodes/demo/services.json': ('demo', _service(propertyDefinitions=local, credentials=form))}
     assert form_clashes(clean) == []
+
+
+@pytest.mark.parametrize('when', [{'authMode': ['connection']}, None], ids=['sign-in-mode', 'always'])
+def test_a_test_config_key_of_the_nodes_own_setting_is_its_own_only_beside_a_sign_in_mode(when):
+    """Redis's shape: its own port in its panel, a connection form with a port asked for only under a "when".
+
+    The test config's port is the node's own setting, of the mode that asks for no connection, so it is not a
+    clash. With no "when" the connection is always asked for, and the same key is one.
+    """
+    local = {
+        'demo.authMode': {'type': 'string'},
+        'demo.port': {'type': 'integer'},
+        'demo_connection.port': {'type': 'integer'},
+        'demo_connection.apikey': {'type': 'string', 'secret': True},
+    }
+    form = {'type': 'demo', 'properties': ['demo_connection.port', 'demo_connection.apikey']}
+    if when:
+        form['when'] = when
+    services = {
+        'nodes/src/nodes/demo/services.json': (
+            'demo',
+            _service(
+                propertyDefinitions=local,
+                properties=['demo.authMode', 'demo.port'],
+                credentials=form,
+                test={'profiles': ['default'], 'config': {'port': 6381, 'apikey': 'x'}},
+            ),
+        )
+    }
+    clashes = form_clashes(services)
+    # apikey is the connection's alone: always a clash
+    apikey = 'nodes/src/nodes/demo/services.json: demo_connection.apikey is in its connection form, and its test config sets apikey'
+    port = 'nodes/src/nodes/demo/services.json: demo_connection.port is in its connection form, and its test config sets port'
+    assert clashes == ([apikey] if when else [apikey, port])
 
 
 def test_an_unreached_definition_is_judged_by_its_explicit_name():
