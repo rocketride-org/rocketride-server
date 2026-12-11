@@ -125,10 +125,9 @@ is not started. Values reach the container by name, never on a command line.
 
 Every variable a task gets is visible to anyone who can run `docker inspect` on
 its container. Treat access to the Docker daemon as access to those values.
-The values the engine loads at a task's start for the pipeline's
-`${ROCKETRIDE_...}` references are not among them: as for a child process, the
-engine writes them to the task's standard input once the container has
-started, so neither the container's settings nor its task file hold them.
+This launch's egress token is not among them: as for a child process, the
+engine writes it to the task's standard input once the container has started,
+so neither the container's settings nor its task file hold it.
 
 ## Files and storage
 
@@ -243,9 +242,8 @@ enforces the `restricted` Pod Security Standard.
 - A namespace for the tasks, `rocketride-tasks` unless you name another. The
   engine does not create it. Give it to one engine: the engine knows its pods
   by their labels, so whoever can create pods there can pose as a task's pod,
-  and get what a task gets: its task file, its environment, the
-  `${ROCKETRIDE_...}` values written to its input as it starts, and its
-  requests, with the files and state they reach through the engine.
+  and get what a task gets: its task file, its environment, the egress token
+  written to its input as it starts, and its requests, with the files and state they reach through the engine.
 - No cloud identity on that namespace's `default` ServiceAccount, the one
   every task's pod runs as. The cluster adds it to each pod, whatever the
   engine passes: on EKS, a role on that account (an
@@ -334,9 +332,9 @@ pods an IPv4 address.
 - **Environment.** The values are not in the pod's spec. They travel with the
   task file on the stream the engine attaches to the pod, so reading the Job
   or the pod (`kubectl get`, `kubectl describe`) shows none of them. The
-  values loaded for the pipeline's `${ROCKETRIDE_...}` references follow the
-  task file on that stream and go to the engine alone, which keeps them in
-  memory: they are not unpacked into the pod with the task file.
+  launch's egress token follows the task file on that stream and goes to the
+  engine alone, which keeps it in memory: it is not unpacked into the pod with
+  the task file.
 - **User.** Tasks run as uid and gid 1000, the node image's user, whatever the
   image's `USER` says, and never as the engine's. The task's command runs
   through the image's entrypoint, as under docker, so an image of your own in
