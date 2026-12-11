@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 80c46a0dca7e28903b7c1349a3f867b7d1eb577b
+// Source commit: daf66e0d980d62b2d0c6595b300699eedcad3eaa
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -7665,6 +7665,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.args - Command line arguments to pass to pipeline
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
+     * @param options.env - Accepted and not sent: a pipeline takes no environment from its client
      * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
      *
@@ -7699,6 +7700,8 @@ export declare class RocketRideClient extends DAPClient {
         pipelineTraceLevel?: PipelineTraceLevel;
         /** Optional display name for the task (e.g. shown in dashboard). */
         name?: string;
+        /** Accepted and not sent: a pipeline takes no environment from its client. Kept so code written for earlier releases still compiles. */
+        env?: Record<string, string>;
         /** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
         appId?: string;
         /** An app's own pipe, by reference, in place of `pipeline`/`filepath`: the server loads it from a version of the app it serves you. */
