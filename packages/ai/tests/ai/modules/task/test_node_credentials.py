@@ -860,3 +860,28 @@ def test_the_handler_is_registered_on_the_data_channel():
 
     assert node_credentials.COMMAND == 'credential.get'
     assert 'credential.get' in task_channel._commands
+
+
+# ==== Another caller's row is recorded before it is read, for a write of it that lands meanwhile ==========
+
+
+@pytest.mark.asyncio
+async def test_another_callers_row_is_recorded_on_the_control_before_it_is_read(keyring, monkeypatch):
+    """A write of the row that lands while it is read still finds the control: it is recorded before the read."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    control = _control('row-a')
+    control.caller_rows = set()
+    engine = _engine(control)
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+    seen = []
+    read = node_credentials._read_row
+
+    def reading(*args, **kwargs):
+        seen.append(set(control.caller_rows))
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(node_credentials, '_read_row', reading)
+    await _fetch(engine, 'cid-b')
+
+    assert seen == [{'row-b'}]

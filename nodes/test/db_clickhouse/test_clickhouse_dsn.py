@@ -32,11 +32,14 @@ import contextlib
 import importlib
 import sys
 import types
+import urllib.parse
 from pathlib import Path
 
 import pytest
 import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
+
+from .._operator_ca import private_ca
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_clickhouse'
 _LOGICAL_TYPE = 'db_clickhouse'
@@ -194,6 +197,79 @@ def test_build_url_tls_ipv6_keeps_explicit_port(g):
     """A bracketed IPv6 literal that already has a port is left unchanged."""
     url = g._build_connection_url(g._connection_params(_resolve({'host': '[::1]:9000', 'password': 'pw', 'tls': True})))
     assert url == 'clickhouse+native://default:pw@[::1]:9000/default?secure=true'
+
+
+def test_build_url_tls_trusts_the_operator_ca_through_a_file_removed_at_end(g, monkeypatch):
+    """With tls and the operator's CA, the URL names a roots file that holds it; endGlobal removes the file."""
+    # Proves the driver is given the operator's CA (RR_OUTBOUND_CA_FILE) as ca_certs, and only when one is set
+    from ai.common.utils import outbound
+
+    # The node bound roots_pem and connection_roots_pem from this module when it loaded, so the CA is set there
+    monkeypatch.setattr(outbound, '_current', None)
+    url = g._build_connection_url(g._connection_params(_resolve({'host': 'h', 'password': 'pw', 'tls': True})))
+    assert 'ca_certs=' not in url
+
+    pem = private_ca('ClickHouse test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=pem))
+    url = g._build_connection_url(g._connection_params(_resolve({'host': 'h', 'password': 'pw', 'tls': True})))
+    prefix = 'clickhouse+native://default:pw@h:9440/default?secure=true&ca_certs='
+    assert url.startswith(prefix)
+    path = Path(urllib.parse.unquote(url[len(prefix) :]))
+    assert pem.strip() in path.read_text(encoding='utf-8')
+
+    g.endGlobal()
+    assert not path.exists()
+
+
+def test_a_roots_file_whose_write_fails_is_not_left_behind(g, monkeypatch):
+    """A write that fails (a full disk) removes the file it made: no path of it was recorded for endGlobal."""
+    import os
+    import tempfile
+
+    made = []
+    mkstemp = tempfile.mkstemp
+
+    def recorded(*args, **kwargs):
+        handle, path = mkstemp(*args, **kwargs)
+        made.append(path)
+        return handle, path
+
+    class Full:
+        def __init__(self, handle):
+            os.close(handle)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def write(self, text):
+            raise OSError(28, 'No space left on device')
+
+    monkeypatch.setattr(tempfile, 'mkstemp', recorded)
+    monkeypatch.setattr(os, 'fdopen', lambda handle, *args, **kwargs: Full(handle))
+
+    with pytest.raises(OSError):
+        g._pem_file('roots')
+
+    assert made and not any(Path(path).exists() for path in made)
+
+
+def test_a_failed_start_removes_the_roots_file_it_wrote(g, IGlobal, monkeypatch):
+    """A start that fails after writing the roots file removes it at once, since endGlobal will not run."""
+    written = []
+
+    def failing_start(self):
+        written.append(self._pem_file('roots'))
+        raise ConnectionError('the first connection failed')
+
+    monkeypatch.setattr(IGlobal.__mro__[1], 'beginGlobal', failing_start)
+
+    with pytest.raises(ConnectionError):
+        g.beginGlobal()
+
+    assert written and not any(Path(path).exists() for path in written)
 
 
 # ---------------------------------------------------------------------------

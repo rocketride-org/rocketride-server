@@ -34,7 +34,7 @@ Start with `miniLM`; its vector size and maximum token count are read from the l
 
 ### Model
 
-Custom model names are passed to `SentenceTransformer`. Change the model only with a compatible downstream vector index, because the node writes the model’s vectors directly to documents and questions.
+Custom model names are passed to `SentenceTransformer`. Change the model only with a compatible downstream vector index, because the node writes the model’s vectors directly to documents and questions. A custom model whose config names classes of its own (`auto_map`) is refused when it loads: its repository's code would run. A self-hosted operator can allow it by its exact id in `RR_TRUSTED_MODEL_CODE`; a hosted engine never runs it.
 
 ### Truncate dimensions
 

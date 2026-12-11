@@ -38,6 +38,8 @@ from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
 from ai.common.database import DatabaseGlobalBase
+from ai.common.database.tls import pem_file
+from ai.common.utils.outbound import connection_roots_pem, roots_pem
 
 # clickhouse-driver inlines bind values client-side, so wherever ClickHouse repeats the statement or its
 # input it repeats the caller's values. The message is cut at the first of these.
@@ -182,11 +184,41 @@ class IGlobal(DatabaseGlobalBase):
                 host = f'{host}:9440'
             # ?secure=true is clickhouse-driver's own wire-level parameter name for
             # enabling TLS; it is unrelated to the node's "tls" config field.
-            return f'clickhouse+native://{user}:{password}@{host}/{database}?secure=true'
+            url = f'clickhouse+native://{user}:{password}@{host}/{database}?secure=true'
+            # clickhouse-driver's ca_certs replaces the roots it would load, so the file holds the system's roots
+            # and the operator's CA (RR_OUTBOUND_CA_FILE); without that setting the driver's defaults stand
+            if roots_pem(public=False).strip():
+                ca_file = self._pem_file(connection_roots_pem(base='system'))
+                url += '&ca_certs=' + urllib.parse.quote(ca_file, safe='')
+            return url
 
         # Plaintext native (e.g. a local server); defaults to port 9000 when the
         # host carries no explicit port. SQLAlchemy handles host:port correctly.
         return f'clickhouse+native://{user}:{password}@{host}/{database}'
+
+    def _pem_file(self, pem: str) -> str:
+        """Write the roots file the driver reads to a file only this user can read; endGlobal removes it."""
+        # The shared writer removes a file whose write fails, which nothing here would record
+        path = pem_file(pem, prefix='rr-clickhouse-')
+        self.__dict__.setdefault('_pem_files', []).append(path)
+        return path
+
+    def beginGlobal(self) -> None:
+        """Start as the base does; if the start fails, remove the roots file at once, since endGlobal will not run."""
+        try:
+            super().beginGlobal()
+        except BaseException:
+            self.endGlobal()
+            raise
+
+    def endGlobal(self) -> None:
+        """Dispose of the engine and remove the roots file written for it."""
+        super().endGlobal()
+        for path in self.__dict__.pop('_pem_files', []):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
     def _max_validation_attempts(self, config: Dict[str, Any]) -> int:
         """Return the EXPLAIN-validation retry count; the resolver bounded it to the schema's 1..20."""

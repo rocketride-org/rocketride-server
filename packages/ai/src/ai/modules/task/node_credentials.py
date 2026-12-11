@@ -334,11 +334,16 @@ def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[
     from ai.egress.credential_types import LOGIN_TYPES, credential_types
     from ai.egress.origins import effective_fields
     from ai.egress.credentials_file import CredentialsError
-    from ai.egress.keyring import keyring_backend, secret_fields
+    from ai.egress.keyring import is_internal_type, keyring_backend, secret_fields
 
+    # A row of the server's own internal type is never read for a node, even if a choice named it
+    if is_internal_type(type_name):
+        return None
     backend = keyring_backend()
     try:
         row = backend.get(row_id) if backend is not None else None
+        if row is not None and is_internal_type(row.provider):
+            return None
         sealed = backend.secret(row_id) if row is not None else None
     except (KeyError, CredentialsError):
         # A row gone or made inactive between the reads, or a key file the keyring cannot read: no connection
@@ -406,6 +411,12 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     node_id, type_name = arguments.get('node'), arguments.get('type')
     if not isinstance(node_id, str) or not node_id or not isinstance(type_name, str) or not type_name:
         raise _refused('not_declared', 'the request names no node or no credential type')
+    # The server's own internal type (an org's run-log key) is never a node's, whatever its services file declares:
+    # refused before any control, choice or row is read
+    from ai.egress.keyring import is_internal_type
+
+    if is_internal_type(type_name):
+        raise _refused('not_declared', 'the node does not declare this credential type')
 
     # Step 1: the binding's control and caller, from this engine's own record
     control, caller = _control_of(task, arguments)
@@ -423,6 +434,12 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # Step 4: the row's fields as stored, read now; the hosted server's TLS rule for a login applied
     from .task_engine import _is_saas_engine
 
+    # Another caller's own row is recorded on the control BEFORE the read, so a write of it that lands while the row
+    # is read still reaches the IGlobal built here (TaskServer.connection_changed); a read that is then refused leaves
+    # a record whose release does nothing. The control's own row is its start-time choice, which that reaches anyway.
+    # A control that keeps no such record is served the same
+    if not own and isinstance(getattr(control, 'caller_rows', None), set):
+        control.caller_rows.add(account.row_id)
     read = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
     if read is None:
         raise _refused('unavailable', 'the connection is gone, inactive or of another type now')
@@ -439,11 +456,6 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # each user-like plain field paired with each secret as an HTTP Basic pair, in every encoded form
     handed = [value for name, value in fields.items() if name in secret_names]
     register_values(control.key, handed_forms(handed, user_values(fields, secret_names)))
-
-    # Step 4d: another caller's own row is recorded on the control, so a write of it reaches the IGlobal built here
-    # (TaskServer.connection_changed); a control that keeps no such record is served the same
-    if not own and isinstance(getattr(control, 'caller_rows', None), set):
-        control.caller_rows.add(account.row_id)
 
     # Step 5: a record of what was served to whom, at the level the failure line uses: ids and the type only,
     # never a field's value nor the row's scopes

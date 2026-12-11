@@ -735,7 +735,12 @@ def https_server(tmp_path_factory):
 @pytest.mark.parametrize('path', ['/slow-headers', '/slow-body'])
 def test_timeout_bounds_slow_https(https_server, monkeypatch, path):
     base, cert = https_server
-    monkeypatch.setenv('REQUESTS_CA_BUNDLE', cert)
+    # The test server's certificate is trusted as the operator's CA (RR_OUTBOUND_CA_FILE): the pinned session
+    # reads no CA variable
+    from ai.common.utils import outbound
+
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=Path(cert).read_text(encoding='ascii')))
+    monkeypatch.setattr(outbound._bundle_path, 'cache', None, raising=False)
     start = time.monotonic()
     with pytest.raises(FetchError, match='timed out'):
         make(timeout=1).fetch(base + path)

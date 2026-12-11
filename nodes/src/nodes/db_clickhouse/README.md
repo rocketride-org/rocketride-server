@@ -160,6 +160,9 @@ of 9000. Turn TLS on for a TLS endpoint: the node adds `secure=true` to the
 native DSN and supplies port 9440 if no port is present. Keep TLS off for a
 plaintext local server. User, password, and database are URL-encoded when the
 connection string is built, so reserved characters in those values are safe.
+With TLS on and `RR_OUTBOUND_CA_FILE` set on the engine, the node trusts that
+file's CA beside the machine's own roots; without it, the driver's default
+roots stand.
 
 ### Target database and table
 

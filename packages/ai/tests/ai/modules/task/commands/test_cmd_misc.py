@@ -1399,6 +1399,8 @@ def _list_control(
         # control carries an owner (plan 1)
         owner_kind='team' if team_owned else 'user',
         owner_id=team_id if team_owned else user_id,
+        # A run of the published version (the dashboard's connection rows read it)
+        pinned_version=None,
         provider=provider,
         ttl=600,
         idle_seconds=lambda: 0.0,
@@ -1550,8 +1552,8 @@ async def test_list_tasks_scopes_to_caller_permissions(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_leaves_an_org_run_to_the_org_admins(monkeypatch):
-    """The caller of an @org run holds task.data on it, never task.monitor: only an org admin lists it (plan 8.3)."""
+async def test_list_tasks_lists_an_org_run_to_its_caller_and_the_org_admins(monkeypatch):
+    """An @org run lists for the caller it runs for (run_view 'own') and the org admins, never another member."""
     monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
 
     org_run = _list_control('task-9')
@@ -1559,9 +1561,15 @@ async def test_list_tasks_leaves_an_org_run_to_the_org_admins(monkeypatch):
     org_run.owner_kind = 'org'
     org_run.owner_id = 'org-1'
     org_run.caller_id = 'user-1'
+    # An @org run has no ledger team (TaskControl.teamId is '' on @org and @public), so no team view reaches it
+    org_run.teamId = ''
     server = _make_server([org_run])
 
-    member = _make_conn(account_info=_caller_account(), server=server)
+    caller = _make_conn(account_info=_caller_account(), server=server)
+    assert (await MiscCommands.on_rrext_list_tasks(caller, {'arguments': {}}))['body']['total'] == 1
+    other_account = _caller_account()
+    other_account.userId = 'user-2'
+    member = _make_conn(account_info=other_account, server=server)
     assert (await MiscCommands.on_rrext_list_tasks(member, {'arguments': {}}))['body']['total'] == 0
 
     admin_account = _caller_account()
@@ -1569,6 +1577,88 @@ async def test_list_tasks_leaves_an_org_run_to_the_org_admins(monkeypatch):
     admin_account.sysPermissions = []
     admin = _make_conn(account_info=admin_account, server=server)
     assert (await MiscCommands.on_rrext_list_tasks(admin, {'arguments': {}}))['body']['total'] == 1
+
+
+def _visibility_controls():
+    """One run for each view a person of org-1 may hold, and one they may not see."""
+    own = _list_control('task-own')
+    own.caller_id = 'user-1'
+    teammate = _list_control('task-team', user_id='user-2', team_owned=True)
+    teammate.caller_id = 'user-2'
+    # A member's personal dev run and their @me run, both stamped with the org as every run is
+    personal = _list_control('task-personal', user_id='user-2', team_id='team-1')
+    personal.caller_id = 'user-2'
+    personal.orgId = 'org-1'
+    me = _list_control('task-me', user_id='user-2', team_id='team-1')
+    me.caller_id = 'user-2'
+    me.orgId = 'org-1'
+    me.run_kind = 'deploy'
+    foreign = _list_control('task-foreign', user_id='user-3', team_id='team-9', team_owned=True)
+    foreign.caller_id = 'user-3'
+    foreign.orgId = 'org-2'
+    return [own, teammate, personal, me, foreign]
+
+
+def _person(*, team_perms=('task.monitor',), org_admin=False):
+    """user-1 of org-1 holding ``team_perms`` on team-1, an org admin when asked."""
+    account = _caller_account()
+    account.organization['teams'] = [{'id': 'team-1', 'permissions': list(team_perms)}]
+    account.organization['permissions'] = ['org.admin'] if org_admin else []
+    return account
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'account, expected',
+    [
+        # own: the caller's own run alone (a plain member of the team)
+        (_person(team_perms=('task.data',)), {'task-own'}),
+        # team: task.monitor (or team.admin) on team-1 adds its other callers' runs, never a personal run
+        (_person(team_perms=('task.monitor',)), {'task-own', 'task-team'}),
+        (_person(team_perms=('team.admin',)), {'task-own', 'task-team'}),
+        # org: an org admin sees every run of org-1, a member's @me run included, never a member's personal dev run
+        # and never org-2's (failing first: the member's dev run was listed)
+        (_person(team_perms=(), org_admin=True), {'task-own', 'task-team', 'task-me'}),
+    ],
+)
+async def test_list_tasks_and_dashboard_follow_run_view(monkeypatch, account, expected):
+    """The list and the dashboard snapshot ask run_view: own, team and org each list what they see."""
+    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
+    server = _make_server(_visibility_controls())
+
+    rows = (await MiscCommands.on_rrext_list_tasks(_make_conn(account_info=account, server=server), {}))['body']
+    assert {row['id'].split('.')[1] for row in rows['rows']} == expected
+    tasks = (await MiscCommands.on_rrext_dashboard(_make_conn(account_info=account, server=server), {}))['body']
+    assert {task['id'].split('.')[1] for task in tasks['tasks']} == expected
+
+
+@pytest.mark.asyncio
+async def test_list_tasks_shows_none_of_the_runs_a_person_does_not_see(monkeypatch):
+    """A person of another org sees none of them, the org admin of another org included."""
+    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
+    stranger = _person(team_perms=(), org_admin=True)
+    stranger.userId = 'user-8'
+    stranger.organization['id'] = 'org-7'
+    stranger.organization['teams'] = []
+    server = _make_server(_visibility_controls())
+
+    body = (await MiscCommands.on_rrext_list_tasks(_make_conn(account_info=stranger, server=server), {}))['body']
+    assert body['total'] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_data_key_lists_only_its_own_runs(monkeypatch):
+    """A credential holding task.data and not task.monitor lists the caller's own runs alone, whatever views they hold."""
+    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
+
+    def data_only(perm):
+        if perm == 'task.monitor':
+            raise PermissionError("Permission 'task.monitor' denied")
+
+    conn = _make_conn(account_info=_person(team_perms=('task.monitor',)), server=_make_server(_visibility_controls()))
+    conn.verify_permission = MagicMock(side_effect=data_only)
+    body = (await MiscCommands.on_rrext_list_tasks(conn, {}))['body']
+    assert [row['id'] for row in body['rows']] == ['acme.task-own.reader']
 
 
 @pytest.mark.asyncio

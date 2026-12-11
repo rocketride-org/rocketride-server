@@ -51,6 +51,7 @@ from rocketlib import debug, warning
 
 from ai.common.graph import GraphGlobalBase, allow_execute, max_execute_rows
 from ai.common.utils import config_int, parse_bool
+from ai.common.utils.outbound import roots_pem
 
 from falkordb import FalkorDB
 
@@ -399,15 +400,17 @@ class IGlobal(GraphGlobalBase):
         url = _connection_url(config)
         if not url:
             return FalkorDB(**cls._client_kwargs(config))
+        # A rediss:// or falkors:// URL is TLS: the operator's CA beside the system's roots
+        trust = _operator_ca() if urlsplit(url).scheme in ('rediss', 'falkors') else {}
 
         # Do NOT strip the password — whitespace is valid in passwords.
         password = str(config.get('password') or '')
         if not password:
-            return FalkorDB.from_url(url)
+            return FalkorDB.from_url(url, **trust)
 
         # A filled-in password field is the one that counts, so drop whatever the
         # URL embeds: redis-py would otherwise prefer the URL and ignore the field.
-        return FalkorDB.from_url(_url_without_password(url), password=password)
+        return FalkorDB.from_url(_url_without_password(url), password=password, **trust)
 
     @staticmethod
     def _client_kwargs(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -425,6 +428,7 @@ class IGlobal(GraphGlobalBase):
             kwargs['password'] = password
         if parse_bool(config.get('tls')):
             kwargs['ssl'] = True
+            kwargs.update(_operator_ca())
         return kwargs
 
     @staticmethod
@@ -451,6 +455,19 @@ def _resolve_graph_name(config: Dict[str, Any]) -> str:
     actually be selected at query time.
     """
     return str(config.get('graph') or DEFAULT_GRAPH).strip() or DEFAULT_GRAPH
+
+
+def _operator_ca() -> Dict[str, Any]:
+    """
+    What a TLS client takes so the operator's CA (RR_OUTBOUND_CA_FILE) is trusted beside the system's roots.
+
+    redis-py loads the system's roots, then ``ssl_ca_data`` beside them.
+
+    Returns:
+        ``{'ssl_ca_data': ...}``, or nothing when the operator names no CA.
+    """
+    operator_ca = roots_pem(public=False).strip()
+    return {'ssl_ca_data': operator_ca} if operator_ca else {}
 
 
 def _connection_url(config: Dict[str, Any]) -> str:

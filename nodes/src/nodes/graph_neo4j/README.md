@@ -79,7 +79,9 @@ quality, and the intentionally restricted direct-execution path.
 
 **Connection URI** defaults to `neo4j://localhost:7687`; use the `neo4j://` or
 `bolt://` forms for plaintext connections and the `neo4j+s://` or `bolt+s://`
-forms for TLS. **Database name** defaults to `neo4j`. Change either to point at
+forms for TLS. With `RR_OUTBOUND_CA_FILE` set on the engine, a `+s` URI also
+trusts that file's CA beside the system's roots, still checking the host name.
+**Database name** defaults to `neo4j`. Change either to point at
 the instance and database containing the graph the node should query. At
 startup and when saving configuration, the driver verifies connectivity and
 runs `RETURN 1` against that specific database, so a wrong database name or

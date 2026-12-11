@@ -52,9 +52,36 @@ from rocketlib import error, warning
 from ai.common.egress_chat import sanitize_provider_message
 
 from ai.common.graph import GraphGlobalBase, is_cypher_safe, max_execute_rows, strip_cypher_literals
+from ai.common.utils.outbound import connection_context, roots_pem
 
 DEFAULT_URI = 'neo4j://localhost:7687'
 DEFAULT_DATABASE = 'neo4j'
+
+#: The verifying schemes (system trust, host name checked) and the plain scheme each is with encryption on
+_SECURE_SCHEMES = {'neo4j+s': 'neo4j', 'bolt+s': 'bolt'}
+
+
+def _with_operator_ca(uri: str) -> Tuple[str, Dict[str, Any]]:
+    """
+    The URI and driver settings that trust the operator's CA (RR_OUTBOUND_CA_FILE) beside the system's roots.
+
+    The driver takes no context on a ``+s`` scheme, so with an operator CA such a URI goes as its plain scheme
+    with encryption on and a context that verifies the certificate and its host name against the system's
+    store and the operator's CA: what ``+s`` does, with that CA beside the roots. Without one, or on any other
+    scheme (``+ssc`` verifies nothing), the URI is used as given.
+
+    Args:
+        uri: The node's URI.
+
+    Returns:
+        ``(uri, settings)`` for ``neo4j.GraphDatabase.driver``.
+    """
+    scheme, sep, rest = uri.partition('://')
+    plain = _SECURE_SCHEMES.get(scheme.lower())
+    if not sep or plain is None or not roots_pem(public=False).strip():
+        return uri, {}
+    return f'{plain}://{rest}', {'encrypted': True, 'ssl_context': connection_context('', base='system')}
+
 
 # Statements Neo4j runs only in an auto-commit transaction: batched subqueries
 # (``CALL { ... } IN [n] [CONCURRENT] TRANSACTIONS``) and Neo4j 4's
@@ -120,7 +147,8 @@ class IGlobal(GraphGlobalBase):
         self.database = str(config.get('database') or DEFAULT_DATABASE).strip() or DEFAULT_DATABASE
 
         try:
-            self.driver = neo4j.GraphDatabase.driver(self.uri, auth=self._build_auth(config))
+            uri, trust = _with_operator_ca(self.uri)
+            self.driver = neo4j.GraphDatabase.driver(uri, auth=self._build_auth(config), **trust)
             self.driver.verify_connectivity()
             # verify_connectivity() only checks the home database — probe the
             # configured one so a wrong name or missing permission fails fast.
@@ -145,7 +173,8 @@ class IGlobal(GraphGlobalBase):
 
         tmp_driver = None
         try:
-            tmp_driver = neo4j.GraphDatabase.driver(uri, auth=self._build_auth(config), connection_timeout=5)
+            uri, trust = _with_operator_ca(uri)
+            tmp_driver = neo4j.GraphDatabase.driver(uri, auth=self._build_auth(config), connection_timeout=5, **trust)
             tmp_driver.verify_connectivity()
             with tmp_driver.session(database=database) as session:
                 session.run('RETURN 1').consume()

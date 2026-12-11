@@ -227,28 +227,29 @@ def test_pinned_adapter_rejects_explicit_proxy():
     adapter.close()
 
 
-@pytest.mark.parametrize(
-    'environment,expected',
-    [
-        ({}, True),
-        ({'REQUESTS_CA_BUNDLE': '/custom/requests-ca.pem'}, '/custom/requests-ca.pem'),
-        ({'CURL_CA_BUNDLE': '/custom/curl-ca.pem'}, '/custom/curl-ca.pem'),
-        (
-            {'REQUESTS_CA_BUNDLE': '/custom/requests-ca.pem', 'CURL_CA_BUNDLE': '/custom/curl-ca.pem'},
-            '/custom/requests-ca.pem',
-        ),
-    ],
-)
-def test_pinned_session_keeps_custom_ca_bundle_without_trusting_env(monkeypatch, environment, expected):
-    """Custom CA files stay usable without re-enabling proxies or .netrc."""
-    monkeypatch.delenv('REQUESTS_CA_BUNDLE', raising=False)
-    monkeypatch.delenv('CURL_CA_BUNDLE', raising=False)
-    for name, value in environment.items():
-        monkeypatch.setenv(name, value)
+def test_pinned_session_trusts_the_operator_ca_and_reads_no_ca_variable(monkeypatch, tmp_path):
+    """The operator's CA is trusted beside certifi's roots, and no CA variable in the environment is read."""
+    # Proves a session's verify comes from the operator's setting (RR_OUTBOUND_CA_FILE), never REQUESTS_CA_BUNDLE
+    from ai.common.utils import outbound
 
+    cert, _key = tls_test_server.make_cert(tmp_path, 'Pinned session test operator CA')
+    ca_pem = Path(cert).read_text(encoding='ascii')
+    monkeypatch.setenv('REQUESTS_CA_BUNDLE', '/custom/requests-ca.pem')
+    monkeypatch.setenv('CURL_CA_BUNDLE', '/custom/curl-ca.pem')
+
+    # No operator CA: the variables are not read, and requests' own roots stand
+    monkeypatch.setattr(outbound, '_current', None)
+    monkeypatch.setattr(outbound._bundle_path, 'cache', None, raising=False)
     with pinned_session(_ADDRESS) as session:
         assert session.trust_env is False
-        assert session.verify == expected
+        assert session.verify is True
+
+    # An operator CA: verify is a bundle file that holds it
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=ca_pem))
+    monkeypatch.setattr(outbound._bundle_path, 'cache', None, raising=False)
+    with pinned_session(_ADDRESS) as session:
+        assert isinstance(session.verify, str)
+        assert ca_pem.strip() in Path(session.verify).read_text(encoding='ascii')
 
 
 class _Echo(BaseHTTPRequestHandler):
@@ -388,12 +389,15 @@ def test_abort_ends_a_slow_https_request(https_trickle, path):
 
 @pytest.fixture
 def default_ca_bundle(monkeypatch):
-    """No inherited CA bundle for a session that verifies against the default one.
+    """No inherited CA setting for a session that verifies against the default bundle.
 
-    A pinned session reads the bundle from the environment, and a path that
-    does not exist (left by an earlier test, or set on the machine) fails the
-    request before the handshake these tests need.
+    A pinned session takes extra roots only from the operator's setting
+    (RR_OUTBOUND_CA_FILE), so none is left set by an earlier test; the CA
+    variables are cleared too, which the session no longer reads.
     """
+    from ai.common.utils import outbound
+
+    monkeypatch.setattr(outbound, '_current', None)
     monkeypatch.delenv('REQUESTS_CA_BUNDLE', raising=False)
     monkeypatch.delenv('CURL_CA_BUNDLE', raising=False)
 

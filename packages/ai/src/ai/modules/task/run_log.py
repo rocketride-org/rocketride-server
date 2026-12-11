@@ -50,7 +50,7 @@ import time
 import shutil
 import asyncio
 from collections import deque
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from ai.constants import (
     CONST_LOG_SEGMENT_BYTES,
@@ -74,6 +74,7 @@ from ai.constants import (
 from ai.account.audience import parse_owner
 from ai.account.roots import format_root
 from ai.account.store import StorageNotFoundError
+from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
 
 if TYPE_CHECKING:
     from ai.account.file_store import FileStore
@@ -445,6 +446,27 @@ def sweep_spool_root(spool_root: Optional[str] = None) -> None:
 # =============================================================================
 
 
+def _cut_whole(text: str, limit: int) -> str:
+    """
+    ``text`` cut to ``limit`` characters, never through a sealed span's token or after a lone escape.
+
+    A sealed record's string may hold tokens (``run_log_seal``): a cut inside one would leave a part of a token, which
+    no reader masks as one. The cut moves back to the token's start, and past a trailing escape character.
+    """
+    cut = text[:limit]
+    start = cut.rfind(TOKEN_START)
+    if start != -1 and TOKEN_END not in cut[start:] and not _escaped(cut, start):
+        cut = cut[:start]
+    if _escaped(cut, len(cut)):
+        cut = cut[:-1]
+    return cut
+
+
+def _escaped(text: str, end: int) -> bool:
+    """Whether ``text[end]`` is escaped: an odd run of escape characters stands right before it (a pair is one)."""
+    return (end - len(text[:end].rstrip(ESCAPE))) % 2 == 1
+
+
 def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAYLOAD_BYTES) -> Dict[str, Any]:
     """
     Cap an event's serialized size, preserving metadata + timestamps.
@@ -476,7 +498,7 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
             trace['data'] = {'__truncated': True, '__originalBytes': len(line)}
         # Output events: the output text itself is the carrier.
         if 'output' in body and isinstance(body['output'], str):
-            body['output'] = body['output'][:1024] + '…[truncated]'
+            body['output'] = _cut_whole(body['output'], 1024) + '…[truncated]'
         # Status snapshots: notes/pipeflow can balloon.
         if 'pipeflow' in body:
             body['pipeflow'] = {'__truncated': True}
@@ -1017,6 +1039,16 @@ class RunLogWriter:
 
         self._append_event(truncate_event(message))
 
+    @property
+    def seal_scope(self) -> Tuple[str, str]:
+        """
+        ``(org id, stream identity)`` a sealed span of this continuum is bound to (``run_log_seal.associated_data``).
+
+        The org is the one this writer's runs resolve under (stamped on each run-begin as ``orgId``), the stream the
+        continuum's own key, so a span opens only in its own org's continuum.
+        """
+        return self._org_id, writer_key(self._scope_id, self._stream)
+
     def _append_event(self, message: Dict[str, Any]) -> None:
         """
         Encode + write + state-track one full event (the v2 codec pipeline).
@@ -1024,7 +1056,15 @@ class RunLogWriter:
         Order matters: the segment (and its keyframe) must exist BEFORE the
         event is processed — the keyframe is the state at the segment's
         START, so it must not include this event's own state mutation.
+
+        Every record this writer writes is a sealed record (``run_log_seal``):
+        one the event path already sealed arrives stamped ``"seal": 1``; any
+        other (a lifecycle marker, an event with nothing held) has each of its
+        strings escaped and the stamp added here, so a reader can tell it from
+        a record written before sealing existed and read it back exactly.
         """
+        if not is_sealed_record(message):
+            message = escape_record(message)
         # 1. Ensure the active segment exists; a fresh segment gets its
         #    keyframe written from the CURRENT (pre-event) state.
         self._ensure_active(message)
@@ -1080,7 +1120,11 @@ class RunLogWriter:
         # standalone. A resumed active file already has content (its
         # keyframe was written when it was born).
         if self._active_bytes == 0:
-            line = json.dumps(self._keyframe_dict(), separators=(',', ':'), default=str) + '\n'
+            # The keyframe is the state built from sealed records: stamped as one, so it is read the same way
+            line = (
+                json.dumps({**self._keyframe_dict(), SEAL_STAMP: SEAL_VERSION}, separators=(',', ':'), default=str)
+                + '\n'
+            )
             self._active_file.write(line)
             self._active_bytes += len(line)
             # After the first keyframe this process writes, its state IS the
@@ -1097,6 +1141,9 @@ class RunLogWriter:
 
     def _append_line(self, message: Dict[str, Any]) -> None:
         """Serialize one encoded line, append it, and run the seal check."""
+        # The codec may have rebuilt the record (a status delta): the stamp rides the line as written
+        if isinstance(message, dict) and message.get(SEAL_STAMP) != SEAL_VERSION:
+            message = {**message, SEAL_STAMP: SEAL_VERSION}
         line = json.dumps(message, separators=(',', ':'), default=str) + '\n'
         self._active_file.write(line)
         self._active_bytes += len(line)
@@ -1812,6 +1859,76 @@ class RunLogReader:
     # -------------------------------------------------------------------------
     # RANGED READ
     # -------------------------------------------------------------------------
+
+    async def read_unsealed(self, org_id: str, **query: Any) -> Dict[str, Any]:
+        """
+        :meth:`read`, each sealed record's tokens opened: for replay and the swarm work, inside the server only.
+
+        Never served to a client, and no command calls it (a static test holds that): a client reads through
+        ``rrext_log``, which serves every token as ``***``. Each token opens under ``org_id``'s run-log key of its
+        generation (``run_log_seal.KEYS``), bound to this continuum. A record written before sealing existed is
+        returned as stored. A token that does not open reads ``***`` and the page says so, once: under a key
+        generation the org no longer has (deleted, or lost with its store), or under one it has, but not this
+        record's (tampered, or copied from another stream). Never raises for a token.
+
+        Args:
+            org_id: The org the continuum's runs resolve under (its run-begin's ``orgId``).
+            **query: As :meth:`read`.
+
+        Returns:
+            :meth:`read`'s page, its events' values whole where they opened, with ``unopened``
+            (``{generations, message}``) when any did not.
+        """
+        from .run_log_seal import KEYS, _walk, associated_data, open_text, open_token, token_parts
+
+        page = await self.read(**query)
+        aad = associated_data(org_id, writer_key(self._scope_id, self._stream))
+        missing: List[int] = []
+        refused: List[int] = []
+
+        def unseal(events: List[Any]) -> List[Any]:
+            keys: Dict[int, Optional[bytes]] = {}
+
+            def opener(match: Any) -> Optional[str]:
+                generation = token_parts(match)[0]
+                if generation not in keys:
+                    keys[generation] = KEYS.key(org_id, generation)
+                key = keys[generation]
+                if key is None:
+                    missing.append(generation)
+                    return None
+                opened = open_token(match, key, aad)
+                if opened is None:
+                    refused.append(generation)
+                return opened
+
+            return [
+                _walk(event, lambda text: open_text(text, opener, [])) if is_sealed_record(event) else event
+                for event in events
+            ]
+
+        # The keyring may block on a database or a file: off the loop
+        page['events'] = await asyncio.to_thread(unseal, list(page.get('events') or []))
+        if missing or refused:
+            parts = []
+            if missing:
+                names = ', '.join(f'g{generation}' for generation in sorted(set(missing)))
+                parts.append(f'values sealed under log key {names}, which no longer exists, cannot be opened')
+            if refused:
+                names = ', '.join(f'g{generation}' for generation in sorted(set(refused)))
+                parts.append(f"values that do not open under log key {names} (not this record's) were not opened")
+            message = '; '.join(parts) + '; they read as ***'
+            page['unopened'] = {'generations': sorted(set(missing) | set(refused)), 'message': message}
+            self._debug_unopened(message)
+        return page
+
+    def _debug_unopened(self, message: str) -> None:
+        """Say once per reader that some sealed values did not open (replay's sentence, in the server's log too)."""
+        if not getattr(self, '_said_unopened', False):
+            self._said_unopened = True
+            from rocketlib import warning
+
+            warning(f'Run-log replay of {self._stream}: {message}')
 
     async def read(
         self,

@@ -41,6 +41,7 @@ from ai.common.server_env import check_server_environment
 from ai.egress.doors.backend import DoorRefusal
 from ai.egress.doors.targets import (
     DSN_TTL,
+    STORE_ROOT_QUERY_REFUSAL,
     TargetNotCreated,
     TargetResolver,
     TargetRetired,
@@ -154,6 +155,37 @@ def test_the_store_root_is_the_filesystem_stores_own(monkeypatch, tmp_path):
     backend = SimpleNamespace(_url=f'filesystem://{tmp_path.as_posix()}', _root_path=tmp_path)
     monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: SimpleNamespace(raw_store=lambda: backend)))
     assert store_root() == tmp_path
+
+
+@pytest.mark.parametrize('resolved', [True, False], ids=['root path', 'url only'])
+def test_a_store_root_holding_a_question_mark_is_refused_naming_rr_store_url(monkeypatch, tmp_path, resolved):
+    # Failing first: the root was answered as it is, and every owner's sqlite:///<root>/... URL read what follows the
+    # '?' as its query: every scope's file was one file, and one scope's DELETE reached another's rows
+    from ai.account.store import Store
+
+    root = tmp_path / 'a?b'
+    backend = SimpleNamespace(_url=f'filesystem://{root.as_posix()}', _root_path=root if resolved else None)
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: SimpleNamespace(raw_store=lambda: backend)))
+    with pytest.raises(DoorRefusal) as refused:
+        store_root()
+    assert str(refused.value) == STORE_ROOT_QUERY_REFUSAL and 'RR_STORE_URL' in str(refused.value)
+    # The operator's path is not in the words a node is answered with
+    assert 'a?b' not in str(refused.value) and tmp_path.name not in str(refused.value)
+
+    resolver = TargetResolver(environ={})
+    with pytest.raises(DoorRefusal):
+        _resolve(resolver, None, '=org/org-1')
+
+
+def test_two_scopes_under_a_plain_root_are_two_sqlite_databases(tmp_path):
+    # The mutation pair, read the way the engine reads each target's URL: the database is the scope's own file
+    from sqlalchemy.engine import make_url
+
+    resolver = TargetResolver(environ={}, root=lambda: tmp_path)
+    user = _resolve(resolver, None, '=user/u1', org='org-1')
+    team = _resolve(resolver, None, '=team/t1', org='org-1')
+    assert make_url(user.url).database != make_url(team.url).database
+    assert Path(make_url(user.url).database) == Path(user.key)
 
 
 # ==== create=False: the probe's resolver creates nothing ==========================

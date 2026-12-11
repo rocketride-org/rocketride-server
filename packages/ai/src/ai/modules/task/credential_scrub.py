@@ -179,7 +179,8 @@ FORMS: Tuple[Tuple[str, Callable[[str], str]], ...] = (
     ('base64', _base64),
     # In an HTTP Basic header a client built over Latin-1 bytes (aiohttp's BasicAuth, requests)
     ('base64, Latin-1', _base64_latin1),
-    # In a JWT segment or a URL-safe token
+    # In a URL-safe token; in a JWT segment (which drops the = padding) only when the value's UTF-8 length is a
+    # multiple of 3, since this form keeps its padding
     ('base64, URL-safe', _base64_url_safe),
     # Inside a JSON string (a request body echoed in an error, a structured log line)
     ('JSON-escaped', _json_escaped),
@@ -600,8 +601,46 @@ def _mask_with(text: str, forms: Sequence[str]) -> str:
     ``text`` with every occurrence of every form masked, in one pass over the original text.
 
     Each form's occurrences are found as spans of the ORIGINAL text, overlapping and adjacent spans are merged, and
-    the text is cut once. Replacing form by form would let the first replacement destroy an overlapping (not
-    containing) occurrence of another, leaving part of it showing.
+    the text is cut once (:func:`held_spans`). Replacing form by form would let the first replacement destroy an
+    overlapping (not containing) occurrence of another, leaving part of it showing.
+    """
+    spans = held_spans(text, forms)
+    if not spans:
+        return text
+    return replace_spans(text, spans, lambda _held: MASK)
+
+
+def replace_spans(
+    text: str, spans: Sequence[Tuple[int, int]], held: Callable[[str], str], between: Callable[[str], str] = str
+) -> str:
+    """
+    ``text`` with each of ``spans`` (merged, in order) replaced by ``held(its text)`` and the rest by ``between``.
+
+    The one cut both the client's copy (``held`` gives :data:`MASK`) and the stored copy (``held`` seals, ``between``
+    escapes: ``run_log_seal``) are made with, from one scan (:func:`held_spans`).
+
+    Args:
+        text: The original text.
+        spans: Merged, sorted ``(start, end)`` spans of it.
+        held: What a span's text becomes.
+        between: What the text between spans becomes (as it is, by default).
+
+    Returns:
+        The new text.
+    """
+    pieces: List[str] = []
+    cursor = 0
+    for start, end in spans:
+        pieces.append(between(text[cursor:start]))
+        pieces.append(held(text[start:end]))
+        cursor = end
+    pieces.append(between(text[cursor:]))
+    return ''.join(pieces)
+
+
+def held_spans(text: str, forms: Sequence[str]) -> List[Tuple[int, int]]:
+    """
+    Where held forms occur in ``text``: merged ``(start, end)`` spans of the original text, in order; none is empty.
 
     The scan of one form is linear in the text, however its occurrences overlap. A run of occurrences one period
     apart (a value that repeats itself, in a line that repeats it) grows by the form's period, comparing only the
@@ -633,23 +672,18 @@ def _mask_with(text: str, forms: Sequence[str]) -> str:
             spans.append((start, end))
             start = text.find(form, max(start + 1, end - size + 1))
     if not spans:
-        return text
+        return spans
     spans.sort()
-    pieces: List[str] = []
-    cursor = 0
+    merged: List[Tuple[int, int]] = []
     span_start, span_end = spans[0]
     for start, end in spans[1:]:
         if start <= span_end:
             span_end = max(span_end, end)
             continue
-        pieces.append(text[cursor:span_start])
-        pieces.append(MASK)
-        cursor = span_end
+        merged.append((span_start, span_end))
         span_start, span_end = start, end
-    pieces.append(text[cursor:span_start])
-    pieces.append(MASK)
-    pieces.append(text[span_end:])
-    return ''.join(pieces)
+    merged.append((span_start, span_end))
+    return merged
 
 
 #: How many characters :func:`_mask_with` compares at once while a run of occurrences one period apart continues
@@ -698,11 +732,11 @@ MIN_TAIL = 4
 
 
 def _walk(value: Any, forms: Sequence[str]) -> Any:
-    """``value`` with every text value inside it masked: mappings' values and lists walked, keys untouched."""
+    """``value`` with every text inside it masked: mappings' keys and values, and lists, walked."""
     if isinstance(value, str):
         return _mask_with(value, forms) if value else value
     if isinstance(value, Mapping):
-        return {name: _walk(item, forms) for name, item in value.items()}
+        return {_walk(name, forms): _walk(item, forms) for name, item in value.items()}
     if isinstance(value, list):
         return [_walk(item, forms) for item in value]
     return value
@@ -733,7 +767,7 @@ def mask(text: Any, control_keys: Iterable[str]) -> Any:
 
 def mask_strings(value: Any, control_keys: Iterable[str]) -> Any:
     """
-    ``value`` with every text value inside it masked: mappings' values and lists walked, keys untouched.
+    ``value`` with every text value inside it masked: mappings' keys and values, and lists, walked.
 
     The held forms are taken once for the whole value (one lock and one merge, :func:`_snapshot`), never per string.
 
@@ -786,6 +820,100 @@ def mask_errors(body: Any, control_keys: Iterable[str]) -> Any:
         if isinstance(masked.get('result'), Mapping) and 'error' in masked['result']:
             masked['result'] = {**masked['result'], 'error': WITHHELD}
     return masked
+
+
+#: The code of an answer that could not be masked: it is refused, never sent as it was
+MASKING_FAILED = 'masking_failed'
+
+
+class MaskingFailed(Exception):
+    """An answer (or a member of it) could not be masked; the caller refuses it with :data:`MASKING_FAILED`."""
+
+
+def held_forms(control_keys: Iterable[str]) -> List[str]:
+    """
+    The forms held for the named controls, longest first: one lock and one merge (``[]`` when none holds any).
+
+    Args:
+        control_keys: The controls whose values apply.
+
+    Returns:
+        The forms.
+    """
+    keys = _keys(control_keys)
+    return _snapshot(keys) if _holds_any(keys) else []
+
+
+def _mask_json_text(text: str, forms: Sequence[str]) -> str:
+    """
+    A member that holds JSON text, masked so it stays JSON: as text when that still parses, else parsed and walked.
+
+    Every held form is a value's content without its quotes, so masking the text leaves it JSON almost always. The
+    one way it does not: a form matching from the second character of an escape the value is not part of (a value
+    starting ``n`` right after an escaped newline), leaving ``\\***``. Then the parsed value is walked and written
+    again, which cannot break it. Any other text that no longer parses once masked (a held value that is itself JSON,
+    masked whole) is answered as the masked text: no longer JSON, never the value.
+    """
+    spans = held_spans(text, forms)
+    if not spans:
+        return text
+    masked = replace_spans(text, spans, lambda _held: MASK)
+    try:
+        json.loads(masked)
+        return masked
+    except ValueError:
+        # Walked again only when every match starts inside an escape (an odd run of backslashes before it): then no
+        # match is a value of the data, and the parsed value holds whatever held value there is as a value
+        if all((start - len(text[:start].rstrip('\\'))) % 2 for start, _end in spans):
+            return json.dumps(_walk(json.loads(text), forms), separators=(',', ':'), ensure_ascii=False)
+        return masked
+
+
+def mask_answer(body: Any, forms: Sequence[str]) -> Any:
+    """
+    A data request's whole answer as the client is served it: every held value of the frame's control ``***``.
+
+    The answer is pipeline output and is never stored; masking it here is the server-to-client boundary for it.
+    Mappings' keys and values, and lists, are walked, numbers and flags as they are. A string member that held
+    JSON text before masking holds JSON after (:func:`_mask_json_text`).
+
+    Args:
+        body: The engine's answer body.
+        forms: The frame's own control's held forms (:func:`held_forms`), read once by the caller: the same forms
+            decide whether to mask and what to mask, so a release between the two never leaves the answer bare.
+
+    Returns:
+        The masked copy (the body itself when there are no forms).
+
+    Raises:
+        MaskingFailed: Any member could not be masked: the answer must not go out as it was.
+    """
+    if not forms:
+        return body
+
+    def walk(value: Any) -> Any:
+        if isinstance(value, str):
+            if not value:
+                return value
+            # JSON text may open after whitespace, as json.loads reads it
+            if value.lstrip()[:1] in '{[':
+                try:
+                    json.loads(value)
+                except ValueError:
+                    return _mask_with(value, forms)
+                return _mask_json_text(value, forms)
+            return _mask_with(value, forms)
+        if isinstance(value, Mapping):
+            # A key is masked as text: a held value used as a key reaches nobody either
+            return {_walk(name, forms): walk(item) for name, item in value.items()}
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        return value
+
+    try:
+        return walk(body)
+    except Exception as e:
+        raise MaskingFailed(type(e).__name__) from None
 
 
 def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:

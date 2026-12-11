@@ -139,6 +139,7 @@ from ai.account.models import (
     resolve_org_permissions,
     resolve_run_permissions,
     resolve_task_permissions,
+    run_view,
 )
 from ai.account.pipe_deploy import Pin, listing_of, resolve_pins, team_root, teams_to_probe
 from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PUBLIC, KIND_SPEC, KIND_TEAM
@@ -1638,6 +1639,13 @@ class TaskServer(DAPBase):
         nobody else; a team-owned run resolves through team membership;
         sys.admin and internal identities pass inside the resolver.
 
+        ``task.monitor`` asks to SEE the run (its status, its pipeline, a
+        subscription to its events), and seeing follows the one rule
+        ``run_view`` decides for every surface: the caller their own run (an
+        org run's caller included), the team view that team's runs, an org
+        admin every run of the org. Every other permission asks to ACT and
+        follows ``resolve_run_permissions``.
+
         Args:
             control: The candidate control.
             account_info: The request's account.
@@ -1650,6 +1658,12 @@ class TaskServer(DAPBase):
             PermissionError: No access, or the required permission is missing.
         """
         perms = resolve_run_permissions(account_info, control)
+        if require == 'task.monitor':
+            if run_view(account_info, control) is None:
+                if not perms:
+                    raise PermissionError('Access denied: no permissions for this task')
+                raise PermissionError(f'Permission {require!r} denied for this task')
+            return control
         if not perms:
             raise PermissionError('Access denied: no permissions for this task')
         if require and require not in perms:
@@ -2242,7 +2256,13 @@ class TaskServer(DAPBase):
                 if isinstance(candidate, TaskError):
                     raise candidate
                 if isinstance(candidate, TaskControl):
-                    return Resolution(target, candidate, None, False)
+                    # The publication a start would move this run to is the one described; the run is not moved
+                    promoted = None
+                    if expect_version is None:
+                        promoted = await self._promoted_pin(candidate, candidates, account_info)
+                    if promoted is None:
+                        return Resolution(target, candidate, None, False)
+                    candidate = promoted
                 artifact = await self._read_pin(candidate, target.address)
                 if artifact is not None:
                     return Resolution(target, None, candidate, False, artifact)
@@ -2258,6 +2278,19 @@ class TaskServer(DAPBase):
             if isinstance(candidate, TaskError):
                 raise candidate
             if isinstance(candidate, TaskControl):
+                # The caller's run of a publication whose rung now publishes another version is moved to it here
+                # (plan 7.2's lazy repoint, _start_from_pin): its own rung's publication is read as it is now. A
+                # call held to a version (expect_version) keeps the run on it
+                promoted = None
+                if expect_version is None:
+                    promoted = await self._promoted_pin(candidate, candidates, account_info)
+                if promoted is not None:
+                    control, started = await self._start_from_pin(
+                        promoted, target.address, account_info, require, state_epoch=state_epoch
+                    )
+                    if control is not None:
+                        return Resolution(target, control, promoted, started)
+                    continue
                 control = self._check_engine_available(candidate)
                 await store_gate.require_access(control, account_info)
                 return Resolution(target, control, None, False)
@@ -2267,6 +2300,45 @@ class TaskServer(DAPBase):
             if control is not None:
                 return Resolution(target, control, candidate, started)
         raise self._not_registered(target.dotted, rungs, plan)
+
+    async def _promoted_pin(
+        self,
+        control: TaskControl,
+        candidates: List[Union[TaskControl, Pin, TaskError]],
+        account_info: AccountInfo,
+    ) -> Optional[Pin]:
+        """
+        The publication a caller's live run should now be moved to, or None when it runs the published version.
+
+        Only a run of a publication's published version is moved: a dev run has no publication, and a run of a
+        named ``:N`` version keeps that version by name. The rung's publication is the one among ``candidates``
+        on the run's own rung and deployment (the ladder already read it); ``@me`` answers with its control
+        alone, so its publication is read here.
+
+        Args:
+            control: The caller's live control the ladder chose.
+            candidates: The ladder's candidates, publications among them.
+            account_info: The request's account.
+
+        Returns:
+            The rung's publication when it publishes another version than ``control`` runs, else None.
+        """
+        deployment = getattr(control, 'deployment', None)
+        if deployment is None or control.pinned or control.version is None:
+            return None
+        pins = [c for c in candidates if isinstance(c, Pin)]
+        if control.rung == 'me' and not pins:
+            pins = list(
+                (
+                    await resolve_pins(
+                        'pipe', account_info, build_address(control.developer_id, control.project_id), rungs=('me',)
+                    )
+                ).pins
+            )
+        pin = next((p for p in pins if p.rung == control.rung and p.deployment == deployment), None)
+        if pin is None or pin.version == control.version:
+            return None
+        return pin
 
     async def _candidates(
         self,
@@ -2824,11 +2896,12 @@ class TaskServer(DAPBase):
 
         # Step 4: one start per index key; a concurrent request attaches. Only
         # a control of the version this pin runs answers. The published
-        # version's key carries no version (plan 7.5) and a promotion does not
-        # repoint the runs already under it (plan 7.2's lazy repoint is not
-        # built), so the previous version's run keeps the key until it stops
-        # or idles out: a call held to the new version is refused meanwhile,
-        # never answered by the old one
+        # version's key carries no version (plan 7.5), so after a promotion the
+        # caller's run of the previous version still holds the key: it is
+        # repointed to this version in place, lazily, on this call (plan 7.2,
+        # _repoint_superseded), and its requests still open finish on what they
+        # opened on. A source that drives itself (a listener, a poller, a scan)
+        # is not repointed: a call to it is refused until it is stopped
         async with self._engines.control_start_lock(key):
             running = [c for c in self._task_control.lookup(key) if c.live]
             existing = next((c for c in running if c.version == pin.version), None)
@@ -2836,10 +2909,26 @@ class TaskServer(DAPBase):
                 return self._check_engine_available(self._verify_control(existing, account_info, require)), False
             if running:
                 superseded = running[0]
+                # The run as it is and the version it would move to: either driving itself keeps it on its version
+                was_self_driven = self._drives_itself((superseded.pipeline or {}).get('components') or [], source)
+                if not self_driven and not was_self_driven:
+                    repointed = await self._repoint_superseded(
+                        superseded, pin, parsed, {**pipeline, 'source': source}, listing, confirmed_at, account_info
+                    )
+                    if repointed is not None:
+                        return self._check_engine_available(
+                            self._verify_control(repointed, account_info, require)
+                        ), False
+                    until = 'once that run stops or idles out'
+                else:
+                    until = (
+                        'once that run is stopped: it drives itself (a listener, a poller or a scan), so a call '
+                        'does not move it; stop it and call it again to run the new version'
+                    )
                 raise TaskError(
                     TaskError.ENGINE_UNAVAILABLE,
                     f'Version {superseded.version} of {address!r} still runs on the {pin.rung} rung; '
-                    f'version {pin.version} answers once that run stops or idles out',
+                    f'version {pin.version} answers {until}',
                     address=address,
                     engineKey=getattr(superseded.task, 'engine_key', '') or '',
                     reason='superseded',
@@ -2874,6 +2963,116 @@ class TaskServer(DAPBase):
         control = self._verify_control(self.control_by_key(started), account_info, require)
         control.subscription_allowed_at = confirmed_at
         return control, True
+
+    async def _repoint_superseded(
+        self,
+        control: TaskControl,
+        pin: Pin,
+        parsed: Address,
+        pipeline: Dict[str, Any],
+        listing: Optional[Listing],
+        confirmed_at: float,
+        account_info: AccountInfo,
+    ) -> Optional[TaskControl]:
+        """
+        Put the rung's published version on the caller's run of an earlier one, IN PLACE (plan 7.2's lazy repoint).
+
+        The published version's index key carries no version, so after a promotion the caller's control of the
+        previous version still holds it. The call that reads the new version repoints that control instead of
+        being refused: the control keeps its id, its registry entry and its monitors, and takes the new version's
+        artifact as a restart takes a new spec (``_build_spec`` on an ``identity_copy``, then ``_apply_spec``), so
+        nothing is started and no open request is cancelled. Requests open on the old version finish on what they
+        opened on (its IGlobals on the same engine, or its engine draining when the shape changed), and their
+        usage keeps the old version; requests opened after it are the new version's. The payer and the app do not
+        change: it is the same publication.
+
+        Repointed only while the rung still publishes ``pin.version``, read again here: a call that read the
+        pointer before it moved again repoints nothing (it is refused as superseded, and the next call reads the
+        pointer as it is). A failure of the new version's checks raises and leaves the control on its version.
+        Logged as a restart is, with who, the control, and both versions.
+
+        Args:
+            control: The caller's live control of another version, under the key.
+            pin: The rung's publication, its ``version`` the one to run.
+            parsed: The parsed address.
+            pipeline: The new version's artifact, its source set.
+            listing: The new version's store listing, whose gate the call already passed.
+            confirmed_at: When the call's subscription was confirmed (0.0 when none was asked).
+            account_info: The caller's account.
+
+        Returns:
+            The repointed control, or None when the rung no longer publishes ``pin.version``.
+
+        Raises:
+            TaskError, PermissionError, ValueError: The new version's spec is refused, or the control is ending.
+        """
+        # Step 1: the rung still publishes this version (the pointer may have moved again since the call read it)
+        pins = await resolve_pins(
+            'pipe',
+            account_info,
+            build_address(parsed.developer_id, parsed.pipe_id),
+            rungs=(pin.rung,),
+            teams=(pin.deployment.team,) if pin.rung == 'team' else None,
+        )
+        current = next((p for p in pins.pins if p.rung == pin.rung and p.deployment == pin.deployment), None)
+        if current is None or current.version != pin.version:
+            return None
+
+        # Step 2: the new version's spec, checked by the start's own checks on a copy of the control's identity:
+        # nothing of the control is touched until they pass. Its run's own threads, arguments and trace level are
+        # kept; its environment and declared roots resolve through the caller, as a start of the version would
+        old_version = control.version
+        candidate = control.identity_copy()
+        candidate.pipeline = pipeline
+        candidate.version = pin.version
+        candidate.listing = listing or Listing()
+        self._admit_spec(candidate)
+        shape = await self._build_spec(
+            candidate,
+            self._spec_launch_args(control),
+            overrides={},
+            owner_account=account_info,
+            told=account_info,
+        )
+
+        # Step 3: whatever holds the control's barrier finishes first (a restart, a submit's values, a request
+        # telling its run began), then the control as it is after the awaits
+        while control.restarting is not None:
+            await control.restarting.wait()
+        if self._task_control.get(control.key) is not control:
+            return None
+        self._refuse_stopping(control)
+        if control.key in self._engine_unavailable:
+            self._check_engine_available(control)
+        if control.version == pin.version:
+            # Another call repointed it meanwhile
+            return control
+
+        # Step 4: the spec goes on the control in place, and with it the version and its listing, set first so no
+        # await in the swap's teardown shows the new spec under the old version; the listeners hear of a move as
+        # on a restart
+        restarting = asyncio.Event()
+        control.restarting = restarting
+        try:
+            control.version = pin.version
+            control.listing = listing or Listing()
+            control.subscription_allowed_at = confirmed_at
+            moved = await self._apply_spec(control, candidate, shape)
+            if moved == 'engine':
+                await self._announce_moved(control)
+            elif not control.moved and control.task is not None and control.task.is_live:
+                await self._announce_restarted(control)
+        finally:
+            restarting.set()
+            if control.restarting is restarting:
+                control.restarting = None
+
+        # Step 5: recorded as a restart is: who, which control, from and to which version
+        self.debug_message(
+            f'Task "{control.id}" repointed from version {old_version} to version {pin.version} '
+            f'by {getattr(account_info, "userId", "") or "?"} ({moved})'
+        )
+        return control
 
     def assign_port(self) -> int:
         """

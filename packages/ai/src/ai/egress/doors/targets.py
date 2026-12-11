@@ -96,6 +96,15 @@ BUCKET_REFUSAL = (
     'them from Postgres'
 )
 
+#: The refusal of a store whose local path holds a ``?``: a SQLite URL (``sqlite:///<path>``) reads everything after
+#: one as the URL's query, so every owner's file would be the same file, and one owner's rows another's. The path
+#: itself is the operator's, so the words do not name it.
+STORE_ROOT_QUERY_REFUSAL = (
+    "the database and vector doors keep one SQLite file per owner under the server's store, and this store's "
+    "path holds a '?', which a SQLite URL reads as the start of its options, so the owners' files could not be "
+    'told apart; set RR_STORE_URL to a path without one'
+)
+
 #: The sentence for a retired target (§7.3: HTTP 409 from the provisioner).
 RETIRED_REFUSAL = (
     'the {kind} database this scope names has been retired (its team was deleted, or its user left the '
@@ -240,7 +249,10 @@ def store_root() -> Path:
 
     Raises:
         DoorRefusal: The store is a bucket (``s3://``, ``azure://``): the
-            files need a local disk or a broker (§7.7).
+            files need a local disk or a broker (§7.7). Or its path holds a
+            ``?``, which every owner's ``sqlite:///`` URL would read as its
+            query: the owners' files would be one file
+            (:data:`STORE_ROOT_QUERY_REFUSAL`).
     """
     from ai.account.store import Store
 
@@ -255,7 +267,12 @@ def store_root() -> Path:
 
     # Step 3: the root the filesystem backend resolved (expanded and absolute)
     root = getattr(backend, '_root_path', None)
-    return Path(_plain_path(str(root))) if root is not None else Path(url[len('filesystem://') :])
+    path = Path(_plain_path(str(root))) if root is not None else Path(url[len('filesystem://') :])
+
+    # Step 4: a path a SQLite URL keeps whole: everything after a '?' would be the URL's query, never the file's name
+    if '?' in str(path):
+        raise DoorRefusal(STORE_ROOT_QUERY_REFUSAL)
+    return path
 
 
 # ==== The owner ==================================================================
@@ -596,6 +613,7 @@ __all__ = [
     'DSN_TTL',
     'NODE_DB',
     'RETIRED_REFUSAL',
+    'STORE_ROOT_QUERY_REFUSAL',
     'TargetNotCreated',
     'TargetRetired',
     'TargetResolver',
