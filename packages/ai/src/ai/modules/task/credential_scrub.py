@@ -179,7 +179,8 @@ FORMS: Tuple[Tuple[str, Callable[[str], str]], ...] = (
     ('base64', _base64),
     # In an HTTP Basic header a client built over Latin-1 bytes (aiohttp's BasicAuth, requests)
     ('base64, Latin-1', _base64_latin1),
-    # In a JWT segment or a URL-safe token
+    # In a URL-safe token; in a JWT segment (which drops the = padding) only when the value's UTF-8 length is a
+    # multiple of 3, since this form keeps its padding
     ('base64, URL-safe', _base64_url_safe),
     # Inside a JSON string (a request body echoed in an error, a structured log line)
     ('JSON-escaped', _json_escaped),
