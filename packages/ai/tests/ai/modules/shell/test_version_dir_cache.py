@@ -327,3 +327,19 @@ def test_pipeline_deploy_change_invalidates_the_pipes_serving_verdicts(monkeypat
     asyncio.run(deploy_events.broadcast_deploy_changed(server, 'org9', 'team9', 'acme.docBrain', 'run'))
 
     assert seen == ['acme.docBrain']
+
+
+def test_a_personal_deployments_event_goes_to_its_owner_alone(monkeypatch):
+    """A member's @me deployment is theirs: its event reaches them, never the rest of the org; a team's the org."""
+    # Failing first: every deployment's event went to each org member subscribed with '*', its owner's id in it
+    monkeypatch.setattr(shell_mod, 'invalidate_app_serving', lambda app_id: None)
+    sent = []
+
+    async def broadcast_server_event(event_type, message, org_id=None, user_id=None):
+        sent.append((message['body']['audience'], org_id, user_id))
+
+    server = SimpleNamespace(broadcast_server_event=broadcast_server_event)
+    asyncio.run(deploy_events.broadcast_deploy_changed(server, 'org1', '=user/user-2', 'acme.docBrain', 'deploy'))
+    asyncio.run(deploy_events.broadcast_deploy_changed(server, 'org1', '=team/team-1', 'acme.docBrain', 'deploy'))
+
+    assert sent == [('=user/user-2', 'org1', 'user-2'), ('=team/team-1', 'org1', None)]
