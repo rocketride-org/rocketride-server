@@ -57,6 +57,15 @@ const TEST_CONFIG = {
 // The CLI helper's own timer (TEST_CONFIG.timeout) ends a hung CLI first, so its output is in the failure
 jest.setTimeout(TEST_CONFIG.timeout + 10_000);
 
+/**
+ * A case's own limit when it takes more than one slow step (a pipeline start, a CLI call, a wait for a task to go):
+ * each may take TEST_CONFIG.timeout, and the CLI helper's timer still ends a hung CLI before the case's limit does.
+ *
+ * @param steps - The case's slow steps.
+ * @returns The case's limit in milliseconds.
+ */
+const limitFor = (steps: number): number => steps * TEST_CONFIG.timeout + 10_000;
+
 // The CLI as it is published: the compiled entry point named by package.json bin
 const CLI_PATH = path.join(__dirname, '..', 'dist', 'cli', 'packages', 'client-typescript', 'src', 'cli', 'rocketride.js');
 
@@ -269,7 +278,7 @@ describe('CLI upload Integration Tests', () => {
 
 		// A task the CLI did not create is a task it must leave running
 		expect(await listTaskTokens(client)).toContain(pipelineToken);
-	});
+	}, limitFor(2));
 
 	it('should start and terminate its own task', async () => {
 		const pipeline = writePipeline();
@@ -284,7 +293,7 @@ describe('CLI upload Integration Tests', () => {
 		// the private address it printed
 		pipelineToken = startedToken(output);
 		expect(await waitUntilGone(client, pipelineToken)).toBe(true);
-	});
+	}, limitFor(2));
 
 	it('should fail without a pipeline or a token', async () => {
 		const files = writeUploadFiles();
@@ -303,7 +312,7 @@ describe('CLI upload Integration Tests', () => {
 
 		expect(code).toBe(1);
 		expect(output).toContain('No files found');
-	});
+	}, limitFor(2));
 
 	it('should reject a non-positive --max-concurrent', async () => {
 		const files = writeUploadFiles();
@@ -342,14 +351,14 @@ describe('CLI stop Integration Tests', () => {
 		expect(code).toBe(0);
 		expect(output).not.toContain('Stop Error');
 		expect(await waitUntilGone(client, pipelineToken)).toBe(true);
-	});
+	}, limitFor(3));
 
 	it('should fail without a token', async () => {
 		const { code, output } = await runCli(['stop', ...serverArgs()]);
 
 		expect(code).toBe(1);
 		expect(output).toContain('Token is required');
-	});
+	}, limitFor(2));
 });
 
 // Every session is on a task of the test's own. One on the server process
@@ -402,7 +411,7 @@ describe('CLI profile Integration Tests', () => {
 		result = await runCli(['profile', 'report', ...tokenArgs, ...serverArgs()]);
 		expect(result.code).toBe(0);
 		expect(result.output.startsWith('Session: ts-cli')).toBe(true);
-	});
+	}, limitFor(4));
 
 	it("should list threads and draw one thread's tree", async () => {
 		// Data goes through so engine worker threads run while profiled
@@ -435,7 +444,7 @@ describe('CLI profile Integration Tests', () => {
 		result = await runCli(['profile', 'tree', ...tokenArgs, '--thread', missing, ...serverArgs()]);
 		expect(result.code).toBe(1);
 		expect(result.output).toContain(`Thread ${missing} not found in the last session`);
-	});
+	}, limitFor(5));
 
 	it('should run a timed session to completion', async () => {
 		const { code, output } = await runCli(['profile', 'run', ...tokenArgs, '--duration', '1', ...serverArgs()]);
@@ -473,14 +482,14 @@ describe('CLI profile Integration Tests', () => {
 		} finally {
 			if (other) await ensureCleanPipeline(client, other);
 		}
-	});
+	}, limitFor(3));
 
 	it('should fail when the task has no session yet', async () => {
 		const { code, output } = await runCli(['profile', 'tree', ...tokenArgs, ...serverArgs()]);
 
 		expect(code).toBe(1);
 		expect(output).toContain('No profiling data available');
-	});
+	}, limitFor(2));
 });
 
 // Refused before connecting, with the Python CLI's messages and exit code
