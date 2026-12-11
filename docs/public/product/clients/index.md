@@ -29,7 +29,7 @@ What you pass in code beats what the machine has. Both clients pick the first ke
 3. The `auth` passed to the client constructor.
 4. `ROCKETRIDE_APIKEY` from the environment.
 
-An empty `auth` counts as not given, so the client falls through to `ROCKETRIDE_APIKEY`. After a login the client keeps the session it got, so a later `login()` with no credential stays on that session.
+An empty `auth` counts as not given, so the client falls through to `ROCKETRIDE_APIKEY`. After a login the client keeps the session it got, so a later `login()` with no credential stays on that session, unless `set_env()` / `setEnv()` gave a key, which still goes first.
 
 ---
 
