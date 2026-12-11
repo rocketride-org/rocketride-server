@@ -149,7 +149,13 @@ class IGlobal(GraphGlobalBase):
                     'it, or choose another connection profile'
                 )
             self.connection = self._fetch_connection()
-        super().beginGlobal()
+        try:
+            super().beginGlobal()
+        except BaseException:
+            # The engine calls no endGlobal for a start that fails: a client opened before a later step (the graph
+            # list) failed is closed here, and the connection's login let go
+            self.endGlobal()
+            raise
 
     def endGlobal(self) -> None:
         """Close the driver as the base does, and let the connection go."""

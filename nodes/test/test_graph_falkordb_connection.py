@@ -282,6 +282,22 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_no_client_i
     assert opened == [] and node.client is None and node.connection is None
 
 
+def test_a_start_that_fails_after_the_client_opened_closes_it_and_lets_the_login_go(opened, monkeypatch):
+    """Red on the code that left the client and the connection set when the graph list failed after the connect."""
+    closed: list = []
+
+    def unreachable(client):
+        raise ConnectionError('the server went away')
+
+    monkeypatch.setattr(_glb_mod.FalkorDB, 'list_graphs', unreachable)
+    monkeypatch.setattr(_glb_mod.FalkorDB, 'close', lambda client: closed.append(client))
+    node = _node(ON_CONNECTION, StandInServer({'falkordb': HOST_CONNECTION}))
+    with pytest.raises(ConnectionError):
+        node.beginGlobal()
+    assert len(opened) == 1 and len(closed) == 1
+    assert node.client is None and node.connection is None
+
+
 @pytest.mark.parametrize(
     ('fields', 'words'),
     [
