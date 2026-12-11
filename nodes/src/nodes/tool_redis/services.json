@@ -44,7 +44,7 @@
 			"type": "string",
 			"title": "Password",
 			"default": "",
-			"description": "Redis password or a RocketRide secret reference. Stored as a secure credential field.",
+			"description": "The Redis password, written in this setting. Stored as a secure credential field.",
 			"secret": true,
 			"required": false
 		},
