@@ -169,6 +169,24 @@ def test_a_rediss_host_on_the_connection_uses_tls_and_its_own_port(monkeypatch, 
     )
 
 
+@pytest.mark.parametrize(
+    ('tls', 'expected'), [('true', True), (1, True), ('1', True), ('false', False), (0, False), ('off', False)]
+)
+def test_a_connections_tls_flag_saved_as_a_string_or_a_number_is_read_as_a_flag(monkeypatch, built, tls, expected):
+    """Failing first: a row an API or CLI client saved with "true" or 1 was refused as not a boolean."""
+    _serve(monkeypatch, {'redis': {'host': 'redis.example.com', 'use_tls': tls}})
+    _node(ON_CONNECTION).beginGlobal()
+    assert built[-1].use_tls is expected
+
+
+def test_a_connections_tls_flag_that_reads_as_neither_is_still_refused(monkeypatch, built):
+    """An unreadable flag is never taken for off: the start is refused, and nothing is built."""
+    _serve(monkeypatch, {'redis': {'host': 'redis.example.com', 'use_tls': 'maybe'}})
+    with pytest.raises(ValueError, match='use_tls must be a boolean'):
+        _node(ON_CONNECTION).beginGlobal()
+    assert built == []
+
+
 # ==== The node's own settings run as before ===============================================
 
 

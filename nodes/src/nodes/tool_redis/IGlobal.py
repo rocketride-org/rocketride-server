@@ -28,7 +28,7 @@ from hosting import is_hosted, is_shared_host
 from rocketlib import IGlobalBase, warning
 
 from ai.common.utils.outbound import roots_pem
-from ai.common.utils import refuse_key_in_clear
+from ai.common.utils import parse_bool, refuse_key_in_clear
 
 from .host_policy import public_connection, validate_public_host
 from .IValidator import CONNECTION_FIELDS, CONNECTION_KEYS, on_connection, redis_settings
@@ -196,6 +196,12 @@ class IGlobal(IGlobalBase):
         """
         view = {key: config[key] for key in CONNECTION_KEYS if key not in CONNECTION_FIELDS and key in config}
         view.update({key: fields[key] for key in CONNECTION_FIELDS if fields.get(key) is not None})
+        # A row an API or CLI client saved may hold the TLS flag as a string or a number ("true", 1): read as the
+        # flag. One that reads as neither is left as it is, so the settings check refuses it rather than take it for off
+        if 'use_tls' in view and not isinstance(view['use_tls'], bool):
+            flag = parse_bool(view['use_tls'], default=None)
+            if flag is not None:
+                view['use_tls'] = flag
         return view
 
     @staticmethod
