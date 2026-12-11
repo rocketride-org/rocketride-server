@@ -1615,11 +1615,11 @@ def _development_layout() -> bool:
       are ``dist`` and ``server`` (``execDir[n] != "dist"``, ``!= "server"``). A path component's type carries the
       platform's path trait, case-insensitive on Windows and exact elsewhere, and that is what ``os.path.normcase``
       gives here.
-    - The source tree: ``projectDir`` alone serves nothing. The engine serves nodes from
-      ``<projectDir>/nodes/src/nodes`` only when that folder exists, falling back to ``<execDir>/nodes``
-      (``IServices::init``), and takes the project's Python paths only when they all exist, the
-      ``rocketride-server`` submodule's in a project that holds it (``python/init.cpp``). The second half is that
-      existence test.
+    - The source tree: ``projectDir`` alone serves nothing. The engine serves nodes from the server's own source
+      tree's ``nodes/src/nodes`` only when that folder exists, falling back to ``<execDir>/nodes``
+      (``IServices::nodesRoot``), and takes the server's Python paths only when they all exist
+      (``python/init.cpp``); in a project that holds the server as its ``rocketride-server`` submodule both read the
+      submodule's tree (``application::serverSourceDir``). The second half is that existence test.
 
     Returns:
         True in a development layout.
