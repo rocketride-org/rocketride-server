@@ -322,8 +322,8 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 
 **Options (all optional, but one of `pipeline`/`filepath` is required):**
 
-- `pipeline?: PipelineConfig` — flat pipeline object (`components`, `source`, `project_id` at top level — do **not** wrap it in `{ pipeline: { ... } }`). `project_id` is REQUIRED: a spec without one is refused with `invalid_argument` (`field: 'project_id'`)
-- `filepath?: string` — path to a `.pipe` or JSON file (Node.js only); `{ "pipeline": { ... } }` wrappers are unwrapped automatically
+- `pipeline?: PipelineConfig` — flat pipeline object (`components`, `source`, `project_id` at top level; an object wrapped as `{ pipeline: { ... } }` is unwrapped, as in the Python client). `project_id` is REQUIRED: a spec without one is refused with `invalid_argument` (`field: 'project_id'`)
+- `filepath?: string` — path to a `.pipe` or JSON file (Node.js only); `{ "pipeline": { ... } }` wrappers are unwrapped automatically; a missing file rejects with Node's `ENOENT` error (`code: 'ENOENT'`, `path`) carrying the Python client's message, `Pipeline file not found: '<path>'. ...`
 - `token?: string` — overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Pass a distinct value per instance to run the same pipeline more than once at a time, and terminate what you start. Not a credential, and not what the result's `token` carries: the developer id and the owner still come from your account
 - `source?: string` — override the pipeline's source component
 - `threads?: number` — number of execution threads. **No client default** — when omitted, the server decides
