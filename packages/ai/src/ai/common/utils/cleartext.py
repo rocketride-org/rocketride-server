@@ -58,9 +58,11 @@ CLEAR_SCHEMES = frozenset({'http', 'ws'})
 CREDENTIAL_HEADERS = frozenset({'authorization', 'proxy-authorization', 'cookie'})
 
 #: A header one of whose words (its name split on - and _, in any case) is one of these carries a credential
-#: (X-Auth-Token, X-Password, X-ApiKey). Whole words, not text inside one: Idempotency-Key and X-Author carry none
+#: (X-API-Key, X-RapidAPI-Key, X-Auth-Token, X-Password, X-ApiKey). Whole words, not text inside one: X-Author and
+#: X-Keyword carry none
 CREDENTIAL_HEADER_WORDS = frozenset(
     {
+        'key',
         'token',
         'secret',
         'password',
@@ -76,18 +78,9 @@ CREDENTIAL_HEADER_WORDS = frozenset(
     }
 )
 
-#: ...and so does one in which two adjacent words are one of these pairs (X-API-Key, X-Client-Secret,
-#: Ocp-Apim-Subscription-Key): "key" alone is too common a word (Idempotency-Key) to count by itself
-CREDENTIAL_HEADER_PAIRS = frozenset(
-    {
-        ('api', 'key'),
-        ('access', 'key'),
-        ('secret', 'key'),
-        ('private', 'key'),
-        ('client', 'secret'),
-        ('subscription', 'key'),
-    }
-)
+#: Headers named with one of those words whose value is a request's or a handshake's own, never a credential:
+#: an idempotency key (the IETF Idempotency-Key draft, and its X- form) and the WebSocket handshake nonce
+NOT_CREDENTIAL_HEADERS = frozenset({'idempotency-key', 'x-idempotency-key', 'sec-websocket-key'})
 
 
 class CleartextCredentialError(ValueError):
@@ -183,18 +176,17 @@ def is_credential_header(name: str) -> bool:
         name: The header's name, in any case.
 
     Returns:
-        True for ``Authorization``, ``Proxy-Authorization`` and ``Cookie``, for a name one of whose words (split on
-        ``-`` and ``_``) is in ``CREDENTIAL_HEADER_WORDS`` (``X-Auth-Token``, ``X-Password``), and for one in which two
-        adjacent words are a pair in ``CREDENTIAL_HEADER_PAIRS`` (``X-API-Key``, ``X-Client-Secret``); False for every
-        other name (``X-Tenant``, ``Accept``, ``Idempotency-Key``, ``X-Author``). The value is never read.
+        True for ``Authorization``, ``Proxy-Authorization`` and ``Cookie``, and for a name one of whose words (split
+        on ``-`` and ``_``) is in ``CREDENTIAL_HEADER_WORDS`` (``X-API-Key``, ``X-Auth-Token``, ``X-Password``),
+        unless it is one of ``NOT_CREDENTIAL_HEADERS`` (``Idempotency-Key``, ``Sec-WebSocket-Key``); False for every
+        other name (``X-Tenant``, ``Accept``, ``X-Author``, ``X-Keyword``). The value is never read.
     """
     lowered = str(name or '').strip().lower()
     if lowered in CREDENTIAL_HEADERS:
         return True
-    words = [word for word in re.split(r'[-_]', lowered) if word]
-    return any(word in CREDENTIAL_HEADER_WORDS for word in words) or any(
-        pair in CREDENTIAL_HEADER_PAIRS for pair in zip(words, words[1:])
-    )
+    if lowered in NOT_CREDENTIAL_HEADERS:
+        return False
+    return any(word in CREDENTIAL_HEADER_WORDS for word in re.split(r'[-_]', lowered))
 
 
 def refuse_key_in_clear(url: str, *, sender: str, secret: str = 'its key', field: str = 'URL') -> None:
@@ -225,8 +217,12 @@ def refuse_key_in_clear(url: str, *, sender: str, secret: str = 'its key', field
         )
 
 
-#: A URL's authority: what follows its scheme's ``//`` (or a bare leading ``//``), up to the first ``/ ? #``
-_AUTHORITY = re.compile(r'^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//([^/?#]*)')
+#: What a URL parser drops anywhere in an address before it reads it (the WHATWG URL rules, and urlsplit): a tab
+#: or a line break
+_DROPPED_FROM_URL = str.maketrans('', '', '\t\r\n')
+
+#: A URL's scheme and its colon
+_SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
 
 
 def refuse_url_userinfo(url: str, *, sender: str, field: str = 'URL') -> None:
@@ -239,8 +235,10 @@ def refuse_url_userinfo(url: str, *, sender: str, field: str = 'URL') -> None:
     will use, whether a connection or the node's own settings gave it, before the address is printed or sent to.
 
     Args:
-        url: The address as configured. One written without a scheme (``user:pass@host:7687``) is read from its
-            start up to the first ``/ ? #``.
+        url: The address as configured, read as a URL parser reads it: a tab or a line break anywhere is
+            dropped, and after the scheme any run of slashes or backslashes (``https:/``, ``https:``,
+            ``https:\\``, as a parser takes for ``https://``) leads to the authority, which ends at the first
+            ``/ ? #``. One written without a scheme (``user:pass@host:7687``) is read the same way from its start.
         sender: Whose setting it is, as the sentence starts: ``'This n8n connection'``, ``'The n8n node'``.
         field: The setting that holds the address, as the person sees it: ``'URL'``, ``'base URL'``.
 
@@ -248,10 +246,12 @@ def refuse_url_userinfo(url: str, *, sender: str, field: str = 'URL') -> None:
         ValueError: The URL's authority holds an ``@``. The sentence names the setting and the node, never the URL,
             the user name or the password.
     """
-    text = str(url or '').strip()
-    match = _AUTHORITY.match(text)
-    # No //: the whole address up to its path is the authority, so a login written without a scheme is caught too
-    authority = match.group(1) if match else re.split(r'[/?#]', text, maxsplit=1)[0]
+    text = str(url or '').translate(_DROPPED_FROM_URL).strip()
+    scheme = _SCHEME.match(text)
+    rest = text[scheme.end() :] if scheme else text
+    # The slashes (or backslashes) after the scheme, however many, lead to the authority; a backslash inside it is
+    # read as part of it, since clients disagree on where it ends there, so an @ before the first / ? # refuses
+    authority = re.split(r'[/?#]', rest.lstrip('/\\'), maxsplit=1)[0]
     if '@' in authority:
         raise ValueError(
             f"{sender}'s {field} holds a user name or password before its host; put the credential in its own field, "
