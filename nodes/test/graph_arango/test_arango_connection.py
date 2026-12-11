@@ -128,6 +128,22 @@ def test_the_connection_method_fetches_once_and_signs_in_with_the_connections_pa
         glb.endGlobal()
 
 
+def test_a_login_in_the_endpoint_never_replaces_the_connections_token(node, wire, monkeypatch):  # noqa: F811
+    """Failing first: requests made the URL's login a Basic header in place of the token, and the sign-in failed."""
+    token = _token()
+    endpoint = f'https://url-user-not-sent:url-password-not-sent@{REMOTE_HOST}:8529'
+    served = StandInServer({'arangodb': {'endpoint': endpoint, 'user': 'ignored', 'token': token}})
+    glb = _on_connection(node, monkeypatch, served)
+    glb.beginGlobal()
+    try:
+        assert wire.sent, 'beginGlobal sent nothing'
+        for sent in wire.sent:
+            assert sent.request.headers.get('Authorization') == f'bearer {token}', sent.request.path_url
+            assert sent.request.url.startswith(REMOTE), sent.request.url
+    finally:
+        glb.endGlobal()
+
+
 def test_the_connection_method_signs_in_with_the_connections_token(node, wire, monkeypatch):  # noqa: F811
     token = _token()
     served = StandInServer({'arangodb': {'endpoint': REMOTE, 'user': 'ignored', 'token': token}})

@@ -109,9 +109,17 @@ def test_the_servers_outbound_ca_is_trusted_without_a_ca_of_the_nodes_own(monkey
     assert not Path(path).exists(), 'the CA file outlived the node'
 
     # The outbound CA never turns TLS on: a string that turns it off is connected as it says (pymongo refuses a
-    # tlsCAFile beside tls=false), the last of a repeated option deciding as in pymongo, its value percent-decoded
-    for plain in (uri + '&tls=false', uri + '&TLS=true&ssl=False', uri + '&tls=%66alse'):
+    # tlsCAFile beside tls=false), the last of a repeated tls option deciding as in pymongo (which warns of the
+    # duplicate), its value percent-decoded
+    for plain in (uri + '&tls=false', uri + '&tls=true&tls=false', uri + '&tls=%66alse'):
         glb._config_restricted = {'host': plain}
         glb.client = glb._build_client(None)
         glb.endGlobal()
         mongo_client.assert_called_with(plain)
+
+    # tls and its older alias ssl set to values that disagree is a string pymongo itself refuses, whatever the node does
+    from pymongo import uri_parser
+    from pymongo.errors import InvalidURI
+
+    with pytest.raises(InvalidURI, match='conflicting values'):
+        uri_parser.parse_uri('mongodb://u:p@db.example.com:27017/?TLS=true&ssl=False')

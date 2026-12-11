@@ -155,6 +155,21 @@ def test_a_call_reaches_the_connections_base_url_carrying_its_key(monkeypatch, s
     glb.endGlobal()
 
 
+def test_a_login_in_the_base_url_never_reaches_a_request(monkeypatch, sessions, captured):  # noqa: F811
+    """Failing first: requests made the URL's login a Basic header in place of the Token the node sends."""
+    _served(monkeypatch, {**CONNECTION, 'base_url': 'https://url-user:url-password@mem0.self.example/'})
+    glb = _begin()
+    glb.call_settings = dict(CALL_SETTINGS)
+    captured['search'] = []
+
+    _instance(glb).recall({'query': 'diet'})
+
+    call = captured['calls'][-1]
+    assert call['url'] == 'https://mem0.self.example/v1/memories/search/'
+    assert call['headers']['Authorization'] == f'Token {CONNECTION_KEY}'
+    glb.endGlobal()
+
+
 @pytest.mark.parametrize('same', ['https://api.mem0.ai/', 'HTTPS://API.Mem0.AI', 'https://api.mem0.ai:443', ''])
 def test_the_nodes_default_base_url_in_any_spelling_is_no_setting_of_its_own(monkeypatch, sessions, same):
     served = _served(monkeypatch)
