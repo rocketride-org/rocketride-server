@@ -121,18 +121,16 @@ async def test_spec_is_the_callers_own_billed_to_their_home_team(catalog, engine
 
 
 @pytest.mark.asyncio
-async def test_an_org_admin_sees_a_members_personal_dev_run_of_their_org_and_not_one_of_another(
-    catalog, engines, env_asked
-):
-    """A personal dev run carries its org (the launch's team's org), so the org admins of THAT org see it.
+async def test_a_members_personal_dev_run_is_seen_by_no_org_or_team_admin(catalog, engines, env_asked):
+    """A personal dev run carries its org (the launch's team's org), yet no org admin sees it, of that org or another.
 
-    A team admin of the run's billing team does not: a personal run is the person's.
+    A team admin of the run's billing team does not either: a personal dev run is the person's.
     """
     ts = _server()
     control = await _start(ts, TONED, user='user-a', team='development')
 
-    assert control.owner_kind == 'user' and control.orgId == 'org-1'
-    assert run_view(_member('user-z', org_admin=True), control) == 'org'
+    assert control.owner_kind == 'user' and control.run_kind == 'dev' and control.orgId == 'org-1'
+    assert run_view(_member('user-z', org_admin=True), control) is None
     other_admin = _member('user-y', org_admin=True)
     other_admin.organization['id'] = 'org-2'
     assert run_view(other_admin, control) is None

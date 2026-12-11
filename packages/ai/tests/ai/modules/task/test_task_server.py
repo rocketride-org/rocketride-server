@@ -618,13 +618,13 @@ def test_verify_control_sys_admin_bypasses():
     assert TaskServer._verify_control(control, account, 'task.data') is control
 
 
-def _seen_run(owner_kind, caller_id, *, team_id='team-1', org_id='org-1'):
+def _seen_run(owner_kind, caller_id, *, team_id='team-1', org_id='org-1', run_kind=None):
     """A run as run_view reads it: its owner, its caller, its ledger team and paying org."""
     owner_id = {'user': caller_id or 'user-a', 'team': team_id, 'org': org_id}[owner_kind]
     return SimpleNamespace(
         owner_kind=owner_kind,
         owner_id=owner_id,
-        run_kind='dev' if owner_kind == 'user' else 'deploy',
+        run_kind=run_kind or ('dev' if owner_kind == 'user' else 'deploy'),
         caller_id=caller_id,
         teamId=team_id if owner_kind != 'org' else '',
         orgId=org_id,
@@ -651,8 +651,8 @@ def _seer(user_id='user-a', *, team_perms=('task.data',), org_admin=False):
         (_seer('user-a'), _seen_run('org', 'user-a')),
         # team: task.monitor on the run's team
         (_seer('user-z', team_perms=('task.monitor',)), _seen_run('team', 'user-a')),
-        # org: an org admin sees a member's personal run
-        (_seer('user-z', team_perms=(), org_admin=True), _seen_run('user', 'user-a')),
+        # org: an org admin sees a member's @me run
+        (_seer('user-z', team_perms=(), org_admin=True), _seen_run('user', 'user-a', run_kind='deploy')),
     ],
 )
 def test_verify_control_task_monitor_asks_run_view(account, run):
@@ -667,6 +667,10 @@ def test_verify_control_task_monitor_refuses_a_run_the_person_does_not_see():
         TaskServer._verify_control(_seen_run('team', 'user-a'), member, 'task.monitor')
     with pytest.raises(PermissionError, match='no permissions for this task'):
         TaskServer._verify_control(_seen_run('org', 'user-a'), member, 'task.monitor')
+    # A member's personal dev run is theirs: an org admin of the same org is refused it
+    admin = _seer('user-z', team_perms=(), org_admin=True)
+    with pytest.raises(PermissionError):
+        TaskServer._verify_control(_seen_run('user', 'user-a', run_kind='dev'), admin, 'task.monitor')
     # Acting is unchanged: an org run's caller holds task.data on it and no task.control
     with pytest.raises(PermissionError, match="'task.control' denied"):
         TaskServer._verify_control(_seen_run('org', 'user-a'), _seer('user-a'), 'task.control')

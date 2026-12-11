@@ -751,7 +751,7 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
     assert response['body']['tasks'][0]['description'] == 'RocketRide DTC MCP Tool'
 
 
-def _visible_run(address, owner_kind, caller_id, *, team_id='team-1', org_id='org-1'):
+def _visible_run(address, owner_kind, caller_id, *, team_id='team-1', org_id='org-1', run_kind=None):
     """A running control as the task list reads it, for the visibility cases below."""
     from rocketride import TASK_STATE
 
@@ -764,7 +764,7 @@ def _visible_run(address, owner_kind, caller_id, *, team_id='team-1', org_id='or
         teamId=team_id if owner_kind != 'org' else '',
         orgId=org_id,
         caller_id=caller_id,
-        run_kind='dev' if owner_kind == 'user' else 'deploy',
+        run_kind=run_kind or ('dev' if owner_kind == 'user' else 'deploy'),
         owner_kind=owner_kind,
         owner_id=owner_id,
         owner=f'={owner_kind}/{owner_id}',
@@ -790,11 +790,12 @@ def _visible_run(address, owner_kind, caller_id, *, team_id='team-1', org_id='or
         # team: task.monitor or team.admin on team-1 adds the team's other callers, never a personal run
         (['task.monitor'], False, {'acme.p.own_org_call', 'acme.p.teammate_team_run'}),
         (['team.admin'], False, {'acme.p.own_org_call', 'acme.p.teammate_team_run'}),
-        # org: an org admin lists every run of org-1, a member's personal run included, never org-2's
+        # org: an org admin lists every run of org-1, a member's @me run included, never a member's personal dev
+        # run and never org-2's (failing first: the member's dev run was listed)
         (
             [],
             True,
-            {'acme.p.own_org_call', 'acme.p.teammate_team_run', 'acme.p.teammate_personal', 'acme.p.teammate_org_call'},
+            {'acme.p.own_org_call', 'acme.p.teammate_team_run', 'acme.p.teammate_me', 'acme.p.teammate_org_call'},
         ),
     ],
 )
@@ -804,6 +805,7 @@ async def test_on_rrext_get_tasks_lists_what_run_view_sees(team_perms, org_admin
         _visible_run('acme.p.own_org_call', 'org', 'user-1'),
         _visible_run('acme.p.teammate_team_run', 'team', 'user-2'),
         _visible_run('acme.p.teammate_personal', 'user', 'user-2'),
+        _visible_run('acme.p.teammate_me', 'user', 'user-2', run_kind='deploy'),
         _visible_run('acme.p.teammate_org_call', 'org', 'user-2'),
         _visible_run('acme.p.other_org_personal', 'user', 'user-3', team_id='team-9', org_id='org-2'),
     ]

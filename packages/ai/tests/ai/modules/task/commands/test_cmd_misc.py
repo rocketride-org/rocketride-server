@@ -1585,13 +1585,18 @@ def _visibility_controls():
     own.caller_id = 'user-1'
     teammate = _list_control('task-team', user_id='user-2', team_owned=True)
     teammate.caller_id = 'user-2'
+    # A member's personal dev run and their @me run, both stamped with the org as every run is
     personal = _list_control('task-personal', user_id='user-2', team_id='team-1')
     personal.caller_id = 'user-2'
     personal.orgId = 'org-1'
+    me = _list_control('task-me', user_id='user-2', team_id='team-1')
+    me.caller_id = 'user-2'
+    me.orgId = 'org-1'
+    me.run_kind = 'deploy'
     foreign = _list_control('task-foreign', user_id='user-3', team_id='team-9', team_owned=True)
     foreign.caller_id = 'user-3'
     foreign.orgId = 'org-2'
-    return [own, teammate, personal, foreign]
+    return [own, teammate, personal, me, foreign]
 
 
 def _person(*, team_perms=('task.monitor',), org_admin=False):
@@ -1611,8 +1616,9 @@ def _person(*, team_perms=('task.monitor',), org_admin=False):
         # team: task.monitor (or team.admin) on team-1 adds its other callers' runs, never a personal run
         (_person(team_perms=('task.monitor',)), {'task-own', 'task-team'}),
         (_person(team_perms=('team.admin',)), {'task-own', 'task-team'}),
-        # org: an org admin sees every run of org-1, a member's personal run included, never org-2's
-        (_person(team_perms=(), org_admin=True), {'task-own', 'task-team', 'task-personal'}),
+        # org: an org admin sees every run of org-1, a member's @me run included, never a member's personal dev run
+        # and never org-2's (failing first: the member's dev run was listed)
+        (_person(team_perms=(), org_admin=True), {'task-own', 'task-team', 'task-me'}),
     ],
 )
 async def test_list_tasks_and_dashboard_follow_run_view(monkeypatch, account, expected):

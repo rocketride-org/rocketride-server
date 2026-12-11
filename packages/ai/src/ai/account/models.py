@@ -538,9 +538,11 @@ def run_view(account_info: Optional[AccountInfo], control: Any) -> Optional[str]
       user id), or it has no caller and they own it (their dev run, their
       unattended ``@me`` run).
     - ``'org'``: they are an admin (``org.admin``) of their active org and the
-      run is that org's: an org admin sees EVERY run of the org, members'
-      personal runs included, and never a run of another org. sys.admin and
-      internal (pod service) credentials see every run, as this view.
+      run is that org's: an org admin sees every run of the org, a member's
+      ``@me`` run included, but never a member's personal dev run
+      (``owner_kind`` user and ``run_kind`` dev), and never a run of another
+      org. sys.admin and internal (pod service) credentials see every run, as
+      this view.
     - ``'team'``: they hold ``team.admin`` or ``task.monitor`` on the run's
       team (its ledger team, the owning team of a team-owned run). Never for a
       member's personal (user-owned) run: a personal run belongs to the
@@ -583,7 +585,8 @@ def run_view(account_info: Optional[AccountInfo], control: Any) -> Optional[str]
     org = getattr(account_info, 'organization', None) or {}
     org_id = str(org.get('id') or '')
     run_org = str(getattr(control, 'orgId', '') or '') or (owner_id if owner_kind == 'org' else '')
-    if org_id and run_org == org_id and 'org.admin' in (org.get('permissions') or []):
+    personal_dev = owner_kind == 'user' and run_kind == 'dev'
+    if org_id and run_org == org_id and not personal_dev and 'org.admin' in (org.get('permissions') or []):
         return RUN_VIEW_ORG
 
     # Step 3: the team view of a run on a team; a personal run is never a team's

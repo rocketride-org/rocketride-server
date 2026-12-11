@@ -449,6 +449,18 @@ async def test_a_plain_org_caller_holding_only_task_data_receives_their_own_flow
 
 
 @pytest.mark.asyncio
+async def test_an_org_admin_receives_a_members_me_run_and_nothing_of_their_dev_run():
+    """A member's personal dev run is theirs alone; their @me run is the org's to watch. Both carry the org."""
+    # Failing first: every run stamped with the org reached its admins, a member's dev run included
+    dev = _control(user_id='user-2', run_kind='dev')
+    me = _control(user_id='user-2', run_kind='deploy', owner_kind='user')
+    for run in (dev, me):
+        run.orgId = 'org-1'
+    assert not await _delivered(_org_admin(), dev)
+    assert await _delivered(_org_admin(), me)
+
+
+@pytest.mark.asyncio
 async def test_a_task_monitor_holder_on_team_t_receives_ts_runs_and_not_team_us():
     """task.monitor on T is the team view of T: another caller's run of T is delivered, of U never."""
     watcher = _member_of(('team-1', ['task.monitor']), ('team-2', ['task.data']))
