@@ -197,7 +197,7 @@ def test_an_origin_with_no_path_takes_every_path_on_its_server():
         ('https://evil.example\n@api.example.com/v2', 'line break'),
         # A host this check cannot compare
         ('https://[fe80::1%25eth0]/v2', 'cannot compare'),
-        ('not a url', 'http or https'),
+        ('not-a-url', 'http or https'),
     ],
 )
 def test_a_url_off_the_connections_server_or_path_is_refused(url, why):

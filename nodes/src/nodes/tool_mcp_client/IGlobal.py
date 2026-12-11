@@ -52,6 +52,7 @@ import re
 import shlex
 import threading
 import time
+from urllib.parse import urlsplit
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
@@ -258,8 +259,9 @@ class IGlobal(IGlobalBase):
                     connection.origin.require(endpoint, 'The MCP endpoint')
                     # A login in the endpoint would reach the server as a Basic header in place of the connection's
                     # token (httpx makes one of it): which credential signs the requests would be unclear, so it is
-                    # refused, naming neither part
-                    if httpx.URL(endpoint).userinfo:
+                    # refused, naming neither part. The origin check above refused any backslash, space or control
+                    # character, so urlsplit reads the authority as the client does
+                    if '@' in urlsplit(endpoint).netloc:
                         raise Exception(
                             'The MCP endpoint must not carry a user name or password when the node signs in with a '
                             "connection: the connection's token signs every request. Remove them from the endpoint."
