@@ -78,6 +78,7 @@ def _client(monkeypatch, files, methods=('GET',)):
         return files[path[len(prefix) :]]
 
     monkeypatch.setattr(shell_mod, '_version_dirs_for', fake_version_dirs_for)
+    monkeypatch.setattr(shell_mod, 'read_store_object', read_bytes, raising=False)
     monkeypatch.setattr(
         Store, 'instance', classmethod(lambda cls: SimpleNamespace(_store=SimpleNamespace(read_bytes=read_bytes)))
     )
