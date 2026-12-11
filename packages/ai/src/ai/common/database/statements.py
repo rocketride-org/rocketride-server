@@ -22,7 +22,7 @@
 # =============================================================================
 
 r"""
-One statement per call: the database door's statement scanner, its rules, and the text it sends (R7).
+One statement per call: the database door's statement scanner, its rules, and the text it sends.
 
 The door sends a node's SQL over psycopg2, which has only PostgreSQL's simple
 query protocol: one ``Query`` message may carry any number of statements, and
@@ -589,7 +589,7 @@ ROWS_FETCH = 'fetch'
 #: FETCH's directions that move one row whatever follows (ABSOLUTE and RELATIVE take a position, not a count).
 _FETCH_ONE_ROW: FrozenSet[str] = frozenset({'next', 'prior', 'first', 'last', 'absolute', 'relative'})
 
-#: The prefix of the door's own CTE around a statement whose rows ``DECLARE`` cannot take (its suffix random, R479).
+#: The prefix of the door's own CTE around a statement whose rows ``DECLARE`` cannot take (its suffix random).
 RETURNING_NAME = 'rr_returning'
 
 #: A node's ``DECLARE name CURSOR FOR <query>``: its query is given the chunk guard (:func:`declare_statement`).

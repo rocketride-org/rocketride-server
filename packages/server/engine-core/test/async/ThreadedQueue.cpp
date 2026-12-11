@@ -71,7 +71,7 @@ TEST_CASE("async::ThreadedQueue") {
 namespace {
 
 // Starts each thread, but refuses the one at failAt the way the OS does when it
-// is out of handles, memory or commit (R247)
+// is out of handles, memory or commit
 ThreadedQueue<int>::StarterType refuseAt(uint32_t failAt) {
     return [failAt](Thread &thread, uint32_t index) -> Error {
         if (index == failAt)

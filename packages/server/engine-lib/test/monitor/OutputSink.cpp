@@ -40,10 +40,10 @@
 #include <unistd.h>
 #endif
 
-// The output sink's line splitter (R299 part C): what node output becomes
+// The output sink's line splitter: what node output becomes
 // before it reaches the server's reader; a reader of its own held in its
-// write (R572); and on Windows the move that keeps the handles fd 1 and fd 2
-// held (R351). The sink itself, on a real engine, is tested from Python
+// write; and on Windows the move that keeps the handles fd 1 and fd 2
+// held. The sink itself, on a real engine, is tested from Python
 // (tests/rocketlib/test_frame_injection.py)
 
 namespace {

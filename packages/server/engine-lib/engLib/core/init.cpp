@@ -35,7 +35,7 @@ application::Opt AutoTerm{"--autoterm"};
 
 //-------------------------------------------------------------------------
 /// @details
-///		Set by the server when a launch line is due on stdin (R293, R294):
+///		Set by the server when a launch line is due on stdin:
 ///		the launch's secrets, which the task file does not carry
 ///		(engLib/launch)
 //-------------------------------------------------------------------------

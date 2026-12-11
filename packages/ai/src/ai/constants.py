@@ -36,7 +36,7 @@ import sys
 # Every task's paths.base: <engine dir>/../data, which is /opt/data in the image.
 CONST_TASK_DATA_PATH = os.path.abspath(os.path.join(os.path.dirname(sys.executable), '..', 'data'))
 
-# The launch line (R293, R294): one JSON line the server writes to the
+# The launch line: one JSON line the server writes to the
 # engine's stdin at spawn, carrying what the task file must not (the egress
 # token, a private engine's env values). Its JSON text, the newline not
 # counted, is at most this many bytes: a line over it refuses the start. An
@@ -58,11 +58,11 @@ CONST_LAUNCH_LINE_TIMEOUT_MS = 10_000
 CONST_METRICS_SAMPLE_INTERVAL = 0.25  # seconds between metric samples (250ms)
 CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seconds)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
-# Usage the ledger could not write is retried with a backoff, never dropped (R308): the longest wait between two
+# Usage the ledger could not write is retried with a backoff, never dropped: the longest wait between two
 # retries during an outage (the waits double from one billing report interval up to this)
 CONST_USAGE_RETRY_MAX_SECONDS = 300.0
 # How long an engine's end waits for its last usage writes before it hands what is unwritten to the server
-# process's carrier, which keeps retrying it (R308)
+# process's carrier, which keeps retrying it
 CONST_USAGE_FINAL_FLUSH_SECONDS = 5.0
 
 # =============================================================================
@@ -232,7 +232,7 @@ CONST_STATE_MAX_LEASE_SECONDS = 300.0  # the longest a node may hold a state loc
 CONST_STATE_MAX_ENTRIES = 100_000  # values the in-process (OSS) state store keeps
 
 # =============================================================================
-# The server bus (R320): one server process's word to every other
+# The server bus: one server process's word to every other
 # =============================================================================
 CONST_SERVER_BUS_MAX_FIELD_LENGTH = 256  # characters of one payload field (a keyring row id) on the server bus
 CONST_SERVER_BUS_MAX_SENDER_LENGTH = 64  # characters of the sending process's id in a server bus envelope
