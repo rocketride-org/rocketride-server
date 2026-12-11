@@ -167,7 +167,7 @@ class IGlobal(IGlobalBase):
         # cancelling it, so the caller would see a timeout for a write that ran
         if timeout <= 0:
             coro.close()
-            raise RuntimeError("laserdata: operation timed out (the call's op_timeout was spent before it started)")
+            raise LaserdataError("laserdata: operation timed out (the call's op_timeout was spent before it started)")
         budget = timeout
         # The open-state check, the scheduling and the registration are one
         # step under the lock teardown takes to close and snapshot the set,
@@ -177,16 +177,16 @@ class IGlobal(IGlobalBase):
             pending = self._pending
             if self._closing or loop is None or pending is None or not loop.is_running():
                 coro.close()
-                raise RuntimeError('laserdata: node is not open')
+                raise LaserdataError('laserdata: node is not open')
             future = asyncio.run_coroutine_threadsafe(coro, loop)
             pending.add(future)
         try:
             return future.result(budget)
         except concurrent.futures.CancelledError:
-            raise RuntimeError('laserdata: node is closing') from None
+            raise LaserdataError('laserdata: node is closing') from None
         except concurrent.futures.TimeoutError:
             future.cancel()
-            raise RuntimeError(f'laserdata: operation timed out after {budget:.3g}s') from None
+            raise LaserdataError(f'laserdata: operation timed out after {budget:.3g}s') from None
         finally:
             with self._pending_lock:
                 pending.discard(future)
@@ -210,7 +210,7 @@ class IGlobal(IGlobalBase):
             # Step 1: wait for the connect lock no longer than the caller's budget
             deadline = time.monotonic() + timeout
             if not self._connect_lock.acquire(timeout=max(timeout, 0)):
-                raise RuntimeError(f'laserdata: connect timed out after {max(timeout, 0):.3g}s')
+                raise LaserdataError(f'laserdata: connect timed out after {max(timeout, 0):.3g}s')
             try:
                 # Step 2: connect in what is left of it, unless the call ahead of us already did
                 if self._laser is None:
@@ -255,6 +255,14 @@ class IGlobal(IGlobalBase):
             loop.close()
 
         self.connection_string = ''
+
+
+class LaserdataError(RuntimeError):
+    """A failure the node itself raises, worded for the caller (a timeout, a node not open): passed on as it is.
+
+    Any other exception out of the SDK is not: its text may quote the connection string, so the caller gets a
+    fixed sentence instead (``IInstance._laser``, ``IInstance._run``).
+    """
 
 
 async def _connect(connection_string: str, stream: str) -> Any:
