@@ -419,3 +419,14 @@ def test_the_names_cross_a_process_boundary():
         pickle.dumps(CommandException({'message': 'x', 'code': 'TASK_ENV_CHANGED', 'names': ['ROCKETRIDE_A']}))
     )
     assert e.names == ('ROCKETRIDE_A',)
+
+
+def test_an_empty_or_null_message_keeps_the_default_text(monkeypatch):
+    """DAPException and get_web_response fall back to their default text when the message is empty or null."""
+    import sys
+
+    assert str(DAPException({'message': None, 'command': 'x'})) == 'Unknown DAP error'
+    assert str(DAPException({'message': '', 'command': 'x'})) == 'Unknown DAP error'
+
+    monkeypatch.setitem(sys.modules, 'ai.web', None)
+    assert _Base().get_web_response({'success': False, 'message': ''})['message'] == 'Unknown error'
