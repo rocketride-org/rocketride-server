@@ -171,6 +171,21 @@ Each container is removed when its task ends. When the engine starts, it
 removes containers labelled with its `RR_DOCKER_INSTANCE` that an earlier run
 left behind.
 
+## When a task ends without reporting it
+
+A task that a crash signal or `SIGKILL` ends before it can report its end (the
+kernel's out-of-memory killer, `docker kill`, a crash past the engine's
+handlers) ends as `Stopped unexpectedly`, with the signal in its console, as
+without containers. Its container's exit code says which: 128 plus the signal's
+number on Linux, which the engine reads whatever its own platform, and which
+stays on record (137 for `SIGKILL`, 134 for `SIGABRT`). When docker saw the
+kernel's out-of-memory killer end the container (its `oom` event), or the pod's
+container ended as `OOMKilled`, the console says so:
+
+```text
+Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ended the task (OOMKilled)
+```
+
 ## Known limits
 
 - No GPU reaches a task container, so a node that would compute on a local GPU
@@ -182,11 +197,15 @@ left behind.
 - A task's crash dump stays in its container. When the engine runs with
   `--dumps`, a task that crashes writes one and its console names the file,
   but the container is removed when the task ends, and the dump with it.
-- A task that is killed from outside the engine without reporting it (by the
-  kernel's out-of-memory killer, for example) ends as `Stopped` with the
-  container's exit code, 137 for `SIGKILL`, not as `Stopped unexpectedly`. A
-  crash the engine reports itself ends as `Stopped unexpectedly`, as without
-  containers.
+- A task that a signal ended keeps its container's exit code, 128 plus the
+  signal's number (137 for `SIGKILL`), where a task without containers records
+  the negative number (-9). A node whose own code ends the process with such a
+  code, `os._exit(137)` for example, reads as that signal
+  ([above](#when-a-task-ends-without-reporting-it)).
+- Docker's `oom` event is looked up by the engine's clock. A daemon whose clock
+  is off from the engine's, as a VM's can be after its host slept, can leave the
+  out-of-memory words out of the console; the task still ends as
+  `Stopped unexpectedly` with `SIGKILL (code 9)`.
 - A task whose input closes stops at once (`--autoterm`): its input is the
   `docker start -a -i` or `kubectl attach -i` process, which ends when the
   engine ends, and the task does not run on without the engine. It ends as
@@ -344,8 +363,10 @@ pods an IPv4 address.
 - **A pod that goes away.** A pod that someone else deletes while its task
   runs is told to stop first: the task reports its cancel and ends as
   `Stopped`. A pod that is gone before it showed an exit code, with no word
-  from its task, ends as `Stopped unexpectedly`. So does a task whose output
-  has ended while its pod shows no exit code; the engine then deletes the pod.
+  from its task, ends as `Stopped unexpectedly`, and so does one whose
+  container the kubelet could not locate (`ContainerStatusUnknown`, with an
+  exit code of 137 the kubelet gives it). So does a task whose output has ended
+  while its pod shows no exit code; the engine then deletes the pod.
 - **Cleanup.** The engine deletes each Job, and its pod with it, when the task
   ends, and at start it removes the Jobs labelled with its `RR_K8S_INSTANCE`
   that an earlier run left behind. A finished Job it never got to is removed
@@ -354,11 +375,10 @@ pods an IPv4 address.
 The other [known limits](#known-limits) above hold here too: no GPU, no files
 of the engine host, no database doors, no outbound proxy or CA bundle (the
 engine refuses to start with them set), no custom node the image lacks, a
-crash dump that stays in the container, a task whose container is killed from outside the engine
-without a report ends as `Stopped` with the container's exit code, while one
-whose pod is gone before it showed an exit code ends as `Stopped unexpectedly`
-(above), and a task that loses its connection to the engine ends as
-`Stopped unexpectedly`. The network one is docker's: a pod reaches whatever the
+crash dump that stays in the container, an exit code that is the container's
+(137 for `SIGKILL`), a pod that is gone before it showed an exit code ending as
+`Stopped unexpectedly` (above), and a task that loses its connection to the
+engine ending as `Stopped unexpectedly`. The network one is docker's: a pod reaches whatever the
 cluster's network allows, so restrict its egress with a NetworkPolicy in the
 tasks' namespace if tasks must not reach your internal network. A NetworkPolicy
 has an effect only where the cluster's network plugin enforces it: check that
