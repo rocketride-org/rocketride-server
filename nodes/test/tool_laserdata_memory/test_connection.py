@@ -249,3 +249,21 @@ def test_an_sdk_error_quoting_the_connections_string_reaches_the_caller_without_
     message = str(failed.value)
     assert 'connect failed' in message
     assert SECRET not in message and CONNECTION not in message
+
+
+def test_a_close_error_quoting_the_connections_string_is_logged_without_it(node, connects, monkeypatch):
+    """Red on the code that logged the close error's raw text: the warning quoted the string and its password."""
+    glb = node({'profile': 'connection'}, StandInServer({'laserdata': {'connection_string': CONNECTION}}))
+    glb.beginGlobal()
+    glb.get_laser(timeout=30)
+
+    async def refused(_laser):
+        raise RuntimeError(f'close of {CONNECTION} failed (password {SECRET} rejected)')
+
+    logged = []
+    monkeypatch.setattr(IGlobalMod, '_close', refused)
+    monkeypatch.setattr(IGlobalMod, 'warning', logged.append)
+    glb.endGlobal()
+
+    assert len(logged) == 1 and 'connection close failed' in logged[0], logged
+    assert SECRET not in logged[0] and CONNECTION not in logged[0]
