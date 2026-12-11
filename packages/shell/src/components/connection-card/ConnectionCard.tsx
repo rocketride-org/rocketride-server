@@ -60,14 +60,26 @@ export interface IConnectionCardAddProps {
 
 const styles = {
 	// Card shell — brand border when connected, otherwise the standard border.
+	// It has no padding: the body below fills it, so the body's focus ring
+	// outlines the whole card.
 	card: (connected: boolean, clickable: boolean): CSSProperties => ({
 		position: 'relative',
-		padding: 18,
+		display: 'flex',
+		flexDirection: 'column',
 		borderRadius: 10,
 		background: 'var(--rr-bg-paper)',
 		border: `1px solid ${connected ? 'var(--rr-brand)' : 'var(--rr-border)'}`,
 		cursor: clickable ? 'pointer' : 'default',
 	}),
+
+	// Card body (the focus target when the card is clickable) — carries the
+	// card's padding and grows to its full height; its corners follow the
+	// card's, inside the 1px border.
+	body: {
+		flexGrow: 1,
+		padding: 18,
+		borderRadius: 9,
+	} as CSSProperties,
 
 	// Icon slot — brand when connected, secondary otherwise.
 	icon: (connected: boolean): CSSProperties => ({
@@ -181,21 +193,11 @@ export function ConnectionCard({
 	return (
 		<div
 			style={styles.card(connected, onClick != null)}
-			// The whole card is a select target only when onClick is set; then it is
-			// focusable and Enter / Space activate it, like a button.
-			role={onClick ? 'button' : undefined}
-			tabIndex={onClick ? 0 : undefined}
+			// The outer div is a plain mouse target: role="button" would turn
+			// ALL descendants presentational and strip the Edit/Delete controls
+			// from the accessibility tree, so the button semantics live on the
+			// content wrapper below instead.
 			onClick={onClick}
-			onKeyDown={
-				onClick
-					? (e) => {
-							if (e.key === 'Enter' || e.key === ' ') {
-								e.preventDefault();
-								onClick();
-							}
-					  }
-					: undefined
-			}
 			onMouseEnter={() => setHovered(true)}
 			onMouseLeave={() => setHovered(false)}
 			// Focus mirrors hover so keyboard users see the revealed actions:
@@ -208,7 +210,38 @@ export function ConnectionCard({
 				if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHovered(false);
 			}}
 		>
-			{/* Hover-revealed edit / delete actions (also shown while focused). */}
+			{/* Content wrapper carries the button semantics: its children are
+			    genuinely presentational, so role="button" is safe here (the
+			    Edit/Delete controls below keep their own roles). Focusable and
+			    Enter / Space activate it, like a button. */}
+			<div
+				role={onClick ? 'button' : undefined}
+				tabIndex={onClick ? 0 : undefined}
+				style={styles.body}
+				onKeyDown={
+					onClick
+						? (e) => {
+								if (e.key === 'Enter' || e.key === ' ') {
+									e.preventDefault();
+									onClick();
+								}
+						  }
+						: undefined
+				}
+			>
+				{/* Optional source icon. */}
+				{icon && <div style={styles.icon(connected)}>{icon}</div>}
+				<div style={styles.name}>{name}</div>
+				<div style={styles.address}>{address}</div>
+				{/* Stock status pill. */}
+				<div style={styles.badge}>
+					<StatusBadge variant={status}>{statusLabel}</StatusBadge>
+				</div>
+			</div>
+			{/* Hover-revealed edit / delete actions (also shown while focused).
+			    They follow the body in the DOM so Tab reaches the card first and
+			    then its own Edit / Delete; absolute positioning keeps them in the
+			    top-right corner. */}
 			{(onEdit || onDelete) && (
 				<div style={styles.actions(hovered)}>
 					{onEdit && (
@@ -237,14 +270,6 @@ export function ConnectionCard({
 					)}
 				</div>
 			)}
-			{/* Optional source icon. */}
-			{icon && <div style={styles.icon(connected)}>{icon}</div>}
-			<div style={styles.name}>{name}</div>
-			<div style={styles.address}>{address}</div>
-			{/* Stock status pill. */}
-			<div style={styles.badge}>
-				<StatusBadge variant={status}>{statusLabel}</StatusBadge>
-			</div>
 		</div>
 	);
 }
