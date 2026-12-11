@@ -75,6 +75,30 @@ _STARTED_ACK = 'workflow was started'
 
 _LOCAL_HOSTS = {'localhost', '127.0.0.1', '0.0.0.0', '::1'}
 
+# A request carrying the API key or the webhook credential follows no redirect: requests drops only an Authorization
+# header on a hop to another host, so X-N8N-API-KEY and a webhook's own header would go wherever a Location pointed.
+# Neither message names the Location, a host or a URL
+_API_REDIRECT_REFUSED = (
+    'answered with a redirect, which the node does not follow, so the API key goes only to the n8n URL: set it to '
+    'the address n8n answers on itself'
+)
+_WEBHOOK_REDIRECT_REFUSED = (
+    'answered with a redirect, which the node does not follow, so the webhook credential goes only to the n8n URL: '
+    'set it to the address n8n answers on itself, and do not end the workflow with a redirecting response'
+)
+
+
+def _is_redirect(resp: 'requests.Response') -> bool:
+    """Whether a response is a 3xx answer, which the node never follows.
+
+    Args:
+        resp: The response to a request sent with ``allow_redirects=False``.
+
+    Returns:
+        True for a status from 300 to 399.
+    """
+    return 300 <= resp.status_code < 400
+
 
 class SystemTrustAdapter(HTTPAdapter):
     """HTTPS transport that verifies against the system's certificate store as well as certifi's bundle.
@@ -162,7 +186,14 @@ def call(
     while True:
         try:
             resp = http.request(
-                method_u, url, headers=headers, params=clean_params, json=body, timeout=timeout, verify=verify_tls
+                method_u,
+                url,
+                headers=headers,
+                params=clean_params,
+                json=body,
+                timeout=timeout,
+                verify=verify_tls,
+                allow_redirects=False,
             )
         except requests.RequestException as exc:
             if method_u == 'GET' and attempt < _MAX_GET_RETRIES:
@@ -175,6 +206,9 @@ def call(
             time.sleep(_retry_delay(resp, attempt))
             continue
         break
+
+    if _is_redirect(resp):
+        raise ValueError(f'n8n API {resp.status_code}: {_API_REDIRECT_REFUSED}')
 
     if resp.status_code == 204:
         return {}
@@ -230,6 +264,8 @@ def trigger_webhook(
         # The node's own Verify TLS setting, as call and preflight pass it (their named exceptions in the node
         # lint); a key of this dict, so that rule does not see it here
         'verify': verify_tls,
+        # The webhook credential rides this request: a redirect is refused below, never followed
+        'allow_redirects': False,
     }
     if files:
         # multipart/form-data: text fields (data=) + binary parts (files=)
@@ -244,6 +280,9 @@ def trigger_webhook(
         resp = http.request(method.upper(), url, **kwargs)
     except requests.RequestException as exc:
         raise ValueError(f'n8n webhook request failed: {exc}') from exc
+
+    if _is_redirect(resp):
+        raise ValueError(f'n8n webhook {resp.status_code}: {_WEBHOOK_REDIRECT_REFUSED}')
 
     if resp.status_code == 404:
         raise ValueError(
