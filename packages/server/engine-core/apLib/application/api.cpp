@@ -100,6 +100,15 @@ const file::Path &projectDir() noexcept {
     return s_projectDir;
 }
 
+// The server's own source tree under a project: its rocketride-server
+// submodule when the project holds one, else the project itself
+file::Path serverSourceDir(const file::Path &project) noexcept {
+    if (!project) return {};
+    auto subModule = project / "rocketride-server";
+    if (file::exists(subModule)) return subModule;
+    return project;
+}
+
 // Returns the global build hash set at compilation time, this hash is
 // the git revision in the engine repo
 

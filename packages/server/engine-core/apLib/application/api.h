@@ -95,6 +95,12 @@ ROCKETRIDE_CORE_API file::Path execPath(bool stripExec = false) noexcept;
 inline auto execDir() noexcept { return execPath(true); }
 const file::Path &projectDir() noexcept;
 
+// The server's own source tree under a dev build's project directory:
+// <project>/rocketride-server when the project holds the server as that
+// submodule, else <project> itself; empty for an empty project. The one place
+// this rule is decided (python/init.cpp's paths, IServices::nodesRoot)
+file::Path serverSourceDir(const file::Path &project) noexcept;
+
 TextView buildHash() noexcept;
 TextView buildStamp() noexcept;
 Text projectVersion() noexcept;

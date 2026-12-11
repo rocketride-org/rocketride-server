@@ -141,29 +141,23 @@ Error setPaths() {
         std::vector<file::Path> paths;
 
         if (const auto &projectDir = application::projectDir()) {
-            // Determine if we are a super module including the rr server repo
-            auto subModule = projectDir / "rocketride-server";
-            auto issubModule = file::exists(subModule);
+            // The server's own tree: the rocketride-server submodule's in a
+            // super module that holds the rr server repo, else the project's
+            const auto serverDir = application::serverSourceDir(projectDir);
             // If we are running in submodule mode
-            if (issubModule) {
+            if (serverDir != projectDir) {
                 // We will target the extension/src directory which is how we can
                 // extend the base server
                 auto target = projectDir / "extension/src";
                 if (file::exists(target))
                     paths.push_back(target);
-
-                // Add the normal dev paths but in the submodule
-                paths.push_back(subModule / "packages/server/engine-lib/rocketlib-python/lib");
-                paths.push_back(subModule / "packages/client-python/src");
-                paths.push_back(subModule / "packages/ai/src");
-                paths.push_back(subModule / "nodes/src");
-            } else {
-                // Add the normal dev paths
-                paths.push_back(projectDir / "packages/server/engine-lib/rocketlib-python/lib");
-                paths.push_back(projectDir / "packages/client-python/src");
-                paths.push_back(projectDir / "packages/ai/src");
-                paths.push_back(projectDir / "nodes/src");
             }
+
+            // Add the normal dev paths, in the submodule when there is one
+            paths.push_back(serverDir / "packages/server/engine-lib/rocketlib-python/lib");
+            paths.push_back(serverDir / "packages/client-python/src");
+            paths.push_back(serverDir / "packages/ai/src");
+            paths.push_back(serverDir / "nodes/src");
 
             if (_allOf(paths, file::exists)) {
                 // We found all the paths, we are in dev mode
