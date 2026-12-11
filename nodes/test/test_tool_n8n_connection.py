@@ -402,3 +402,30 @@ def test_a_connection_with_no_credential_may_name_an_http_url_elsewhere(gmod, mo
     assert glb.base_url == f'http://{_REMOTE_HOST}:5678'
     assert glb.api_key == '' and glb.webhook_auth is None
     glb.endGlobal()
+
+
+# ==== A login written into the URL ====================================================
+
+#: A user name and password written into a URL: requests would send them as Basic auth, and the node print them
+_URL_USER, _URL_PASSWORD = 'url-user-not-for-the-message', 'url-password-not-for-the-message'
+
+
+@pytest.mark.parametrize(
+    'stored, grants, words',
+    [
+        (
+            dict(_ON_CONNECTION),
+            {'n8n': {'url': f'https://{_URL_USER}:{_URL_PASSWORD}@{_REMOTE_HOST}/', 'apikey': _API_KEY}},
+            "This n8n connection's URL",
+        ),
+        ({'baseUrl': f'https://{_URL_USER}:{_URL_PASSWORD}@{_REMOTE_HOST}/'}, None, "The n8n node's base URL"),
+    ],
+    ids=['connection', 'own settings'],
+)
+def test_a_url_with_a_login_before_its_host_is_refused_naming_neither(gmod, monkeypatch, stored, grants, words):
+    """Red on the code before the check: the start succeeded, and the URL (login included) became the base URL."""
+    _serve(monkeypatch, gmod, grants)
+    message = _refusal(gmod, stored)
+    assert words in message and 'user name or password' in message
+    assert _URL_USER not in message and _URL_PASSWORD not in message and _REMOTE_HOST not in message
+    assert _Session.built == []

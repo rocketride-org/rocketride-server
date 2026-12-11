@@ -61,3 +61,48 @@ def test_a_token_over_https_to_another_machine_reaches_the_client(monkeypatch):
 
     sent = driver.MilvusClient.call_args.kwargs
     assert (sent['uri'], sent['token']) == (url, FIELDS['apikey'])
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        f'tcp://{REMOTE_HOST}:19530',
+        f'grpc://{REMOTE_HOST}:19530',
+        f'{REMOTE_HOST}:19530',
+        '10.0.0.5:19530',
+        'tcp://localhost:19530',
+    ],
+)
+def test_a_token_bound_for_a_url_with_neither_http_nor_https_is_refused(monkeypatch, url):
+    """A token for tcp://, grpc:// or a bare host:port is refused: pymilvus sends it over plain gRPC."""
+    from rocketlib.testing.credentials import StandInServer
+
+    IGlobal, driver = _load_iglobal(monkeypatch)
+    iglobal = object.__new__(IGlobal)
+    iglobal.server = StandInServer({'milvus': {'url': url, 'apikey': FIELDS['apikey']}})
+
+    with pytest.raises(ValueError) as refused:
+        iglobal.beginGlobal()
+
+    assert str(refused.value) == (
+        'This Milvus connection would send its API key or token in clear text: its URL does not start with '
+        'https:// or http://, and Milvus is reached over plain gRPC at such a URL. Start the URL with https://, '
+        'or with http:// for a server on this machine (localhost, 127.0.0.1 or ::1).'
+    )
+    assert not driver.MilvusClient.called, 'no client was built holding the token'
+
+
+@pytest.mark.parametrize('url', [f'tcp://{REMOTE_HOST}:19530', f'{REMOTE_HOST}:19530'])
+def test_a_url_with_neither_http_nor_https_and_no_token_is_allowed(monkeypatch, url):
+    """Nothing secret is sent, so the address is not judged."""
+    _iglobal, driver, _server = _begun(monkeypatch, fields={'url': url})
+
+    assert driver.MilvusClient.call_args.kwargs['uri'] == url
+
+
+@pytest.mark.parametrize('fields', [{'url': './milvus_demo.db'}, {'url': '/data/milvus.db', 'apikey': 'unused'}])
+def test_a_milvus_lite_file_reaches_the_client(monkeypatch, fields):
+    """A Milvus Lite database file is opened on this machine: no network carries a token there."""
+    _iglobal, driver, _server = _begun(monkeypatch, fields=fields)
+
+    assert driver.MilvusClient.call_args.kwargs['uri'] == fields['url']

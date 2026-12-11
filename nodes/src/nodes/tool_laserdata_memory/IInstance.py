@@ -40,7 +40,7 @@ from rocketlib import IInstanceBase, tool_function, warning
 
 from ai.common.utils import int_arg, normalize_tool_input, optional_str, require_str
 
-from .IGlobal import MAX_RECALL_LIMIT, IGlobal, LaserdataError
+from .IGlobal import MAX_RECALL_LIMIT, IGlobal, LaserdataError, _safe_error
 
 # ==== Constants ==================================================================
 
@@ -456,26 +456,6 @@ def _sdk_failure(cfg: IGlobal, what: str, exc: BaseException) -> RuntimeError:
     """
     warning(f'{what}: {_safe_error(cfg, exc)}')
     return RuntimeError(f"{what} ({type(exc).__name__}); the node's log has the reason")
-
-
-def _safe_error(cfg: IGlobal, exc: BaseException) -> str:
-    """Render an SDK exception without leaking connection-string credentials.
-
-    The connection string is a secure field of the form ``user:password@host``;
-    a native client error could echo the DSN it was given, so both the full
-    string and the bare password are scrubbed before the text reaches tool
-    results or logs.
-    """
-    msg = str(exc) or type(exc).__name__
-    cs = getattr(cfg, 'connection_string', '') or ''
-    if cs:
-        msg = msg.replace(cs, '<connection-string>')
-        userinfo = cs.split('@', 1)[0]
-        if '@' in cs and ':' in userinfo:
-            password = userinfo.split(':', 1)[1]
-            if password:
-                msg = msg.replace(password, '****')
-    return msg
 
 
 def _opt_str(args: Dict[str, Any], tool_name: str, key: str) -> str:

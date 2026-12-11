@@ -43,7 +43,7 @@ import urllib.parse
 
 from rocketlib import IGlobalBase, debug
 
-from ai.common.utils import refuse_key_in_clear
+from ai.common.utils import refuse_key_in_clear, refuse_url_userinfo
 from depends import depends
 
 # daytona is imported at module scope, so the requirements are installed before
@@ -119,6 +119,7 @@ class IGlobal(IGlobalBase):
                 connection's key is empty, or an API URL or Target Region of the node's own disagrees with the
                 connection. Never quotes the key.
             CleartextCredentialError: The API URL is http:// to a server that is not this machine; no client is built.
+            ValueError: The API URL carries a user name or password before its host; no client is built.
         """
         cfg = self.config
 
@@ -155,6 +156,9 @@ class IGlobal(IGlobalBase):
         # Daytona on this machine (how the node is run in development) may take it unencrypted. Checked here,
         # before the SDK is handed the key; a connection's API URL as the node's own
         sender = 'This Daytona connection' if on_connection else 'The Daytona node'
+        # A login written into the API URL (https://user:pass@host) would be sent and printed with it: refused, on
+        # either path
+        refuse_url_userinfo(config_kwargs['api_url'], sender=sender, field='API URL')
         refuse_key_in_clear(config_kwargs['api_url'], sender=sender, secret='its API key', field='API URL')
         if target:
             config_kwargs['target'] = target

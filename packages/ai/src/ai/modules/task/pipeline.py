@@ -42,30 +42,29 @@ class MultipleSourcesError(ValueError):
     """Source inference requires an explicit choice between multiple source components."""
 
 
-#: Why no pipeline takes a ``${...}`` placeholder. Fixed: it names the component, the field and the placeholder as
-#: written, never a value.
+#: Why no pipeline takes a ``${...}`` placeholder. Fixed: it names the component and the field, never a value.
 ENV_PLACEHOLDER_REFUSED = (
-    '{where} holds ${{{name}}}, which would be read from the environment the run happens in; no pipeline takes one. '
-    "Choose a connection for the node for a secret, or write the value in the node's setting."
+    '{where} holds a ${{...}} placeholder, which would be read from the environment the run happens in; no pipeline '
+    "takes one. Choose a connection for the node for a secret, or write the value in the node's setting."
 )
 
 #: The same refusal for a registry version being started, which is published again once written.
 ENV_PLACEHOLDER_REFUSED_VERSION = (
-    '{where} holds ${{{name}}}, which would be read from the environment the run happens in; no pipeline takes one. '
-    "Choose a connection for the node for a secret, or write the value in the node's setting, and publish it again."
+    '{where} holds a ${{...}} placeholder, which would be read from the environment the run happens in; no pipeline '
+    "takes one. Choose a connection for the node for a secret, or write the value in the node's setting, and "
+    'publish it again.'
 )
 
 
-def _first_placeholder(text: str) -> Optional[str]:
+def _holds_placeholder(text: str) -> bool:
     """
-    The name of the first ``${...}`` placeholder in ``text``, as written (empty for ``${}``), or None for none.
+    Whether ``text`` holds a ``${...}`` placeholder: a ``${`` followed anywhere later by a ``}`` (``${}`` included).
 
-    Read in one pass: the first ``${`` opens the first placeholder when a ``}`` follows it, and when none follows it,
-    none follows a later one either.
+    Read in one pass: the first ``${`` opens a placeholder when a ``}`` follows it, and when none follows it, none
+    follows a later one either.
     """
     start = text.find('${')
-    end = text.find('}', start + 2) if start >= 0 else -1
-    return text[start + 2 : end] if end >= 0 else None
+    return start >= 0 and text.find('}', start + 2) >= 0
 
 
 def validate_placeholders(pipeline: Dict[str, Any], version: bool = False) -> list:
@@ -87,7 +86,7 @@ def validate_placeholders(pipeline: Dict[str, Any], version: bool = False) -> li
         Error entries ``{id, message}``; empty when the pipeline holds none.
     """
     sentence = ENV_PLACEHOLDER_REFUSED_VERSION if version else ENV_PLACEHOLDER_REFUSED
-    return _field_errors(pipeline, _first_placeholder, sentence)
+    return _field_errors(pipeline, _holds_placeholder, sentence)
 
 
 #: The engine's environment macro, lower-cased: a string the engine's macro expansion
@@ -189,44 +188,42 @@ def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
     Returns:
         Error entries ``{id, message}``; empty when no string holds the macro.
     """
-    return _field_errors(pipeline, lambda text: '' if _holds_engine_env_macro(text) else None, ENGINE_ENV_MACRO_REFUSED)
+    return _field_errors(pipeline, _holds_engine_env_macro, ENGINE_ENV_MACRO_REFUSED)
 
 
-def _field_errors(pipeline: Dict[str, Any], find: Callable[[str], Optional[str]], sentence: str) -> list:
+def _field_errors(pipeline: Dict[str, Any], refused: Callable[[str], bool], sentence: str) -> list:
     """
-    One refusal per string of the pipeline that ``find`` finds something in: each key and value, at any depth.
+    One refusal per string of the pipeline that ``refused`` refuses: each key and value, at any depth.
 
     Every component is walked whole and named by its id; then everything else the pipeline holds, named
-    ``pipeline``. A field is named by its component and path, never by its text: a key ``find`` finds something
-    in is named ``<key N>`` (its 0-based position in its mapping), in its own entry and in the path of everything
-    under it.
+    ``pipeline``. A field is named by its component and path, never by its text: a refused key is named
+    ``<key N>`` (its 0-based position in its mapping), in its own entry and in the path of everything under it.
 
     Args:
         pipeline: The pipeline dict.
-        find: What a string holds that is refused (named in the sentence as ``{name}``), or None for nothing.
-        sentence: The refusal, with ``{where}`` (``<component>: <path>``) and optionally ``{name}``.
+        refused: Whether a string holds what is refused.
+        sentence: The refusal, with ``{where}`` (``<component>: <path>``).
 
     Returns:
         Error entries ``{id, message}``, in the pipeline's order.
     """
     errors: list = []
 
-    def add(owner: str, path: str, found: str) -> None:
-        errors.append({'id': owner, 'message': sentence.format(where=f'{owner}: {path}', name=found)})
+    def add(owner: str, path: str) -> None:
+        errors.append({'id': owner, 'message': sentence.format(where=f'{owner}: {path}')})
 
     def walk(value: Any, owner: str, path: str) -> None:  # noqa: ANN401
         if isinstance(value, str):
-            found = find(value)
-            if found is not None:
-                add(owner, path, found)
+            if refused(value):
+                add(owner, path)
         elif isinstance(value, dict):
             for position, (key, item) in enumerate(value.items()):
                 # A key holding something refused is named by its position, never its text, here and below it
-                found = find(key) if isinstance(key, str) else None
-                segment = f'<key {position}>' if found is not None else str(key)
+                held = isinstance(key, str) and refused(key)
+                segment = f'<key {position}>' if held else str(key)
                 child = f'{path}.{segment}' if path else segment
-                if found is not None:
-                    add(owner, child, found)
+                if held:
+                    add(owner, child)
                 walk(item, owner, child)
         elif isinstance(value, (list, tuple)):
             for index, item in enumerate(value):

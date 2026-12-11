@@ -514,6 +514,14 @@ class IGlobal(IGlobalBase):
             # key is never empty past here: given one the SDK would fall back to LUXORAI_API_KEY, TENKI_API_KEY and
             # the like, letting the engine host's environment decide which workspace is billed
             apikey, base_url, gateway_url = self._fetch_connection(base_url, gateway_url)
+        # A login written into either address (https://user:pass@host) would be sent, and printed wherever the
+        # address is (the retired-host warning below quotes the API URL): refused first, on either path. Imported
+        # here as refuse_key_in_clear is, below
+        from ai.common.utils import refuse_url_userinfo
+
+        sender = 'This Luxor Sandbox connection' if on_connection else 'The Luxor Sandbox node'
+        refuse_url_userinfo(base_url, sender=sender, field='API URL')
+        refuse_url_userinfo(gateway_url, sender=sender, field='sandbox gateway URL')
         if not apikey.startswith(('lx_', 'tk_')):
             warning('tool_tenki: apikey must be a Luxor workspace API key, which starts with lx_')
 
@@ -566,7 +574,6 @@ class IGlobal(IGlobalBase):
         # the node's tests that stand in for the utils still load it
         from ai.common.utils import refuse_key_in_clear
 
-        sender = 'This Luxor Sandbox connection' if on_connection else 'The Luxor Sandbox node'
         refuse_key_in_clear(base_url, sender=sender, secret='its API key', field='API URL')
         if gateway_url:
             refuse_key_in_clear(gateway_url, sender=sender, secret='its API key', field='sandbox gateway URL')

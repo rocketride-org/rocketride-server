@@ -288,3 +288,34 @@ def test_an_own_key_over_http_to_another_machine_is_refused_as_before_unquoted(m
     assert served.fetches == []
     assert 'The Mem0 node' in str(refused.value) and OWN_KEY not in str(refused.value)
     assert sessions == []
+
+
+# ==== A login written into the base URL =================================================
+
+#: A user name and password written into a base URL, which no refusal may quote
+URL_USER, URL_PASSWORD = 'url-user-not-for-the-message', 'url-password-not-for-the-message'
+
+
+@pytest.mark.parametrize(
+    ('fields', 'own', 'words'),
+    [
+        ({**CONNECTION, 'base_url': f'https://{URL_USER}:{URL_PASSWORD}@{REMOTE_HOST}'}, {}, "This Mem0 connection's"),
+        (
+            CONNECTION,
+            {'api_key': OWN_KEY, 'base_url': f'https://{URL_USER}:{URL_PASSWORD}@{REMOTE_HOST}'},
+            "The Mem0 node's",
+        ),
+    ],
+    ids=['connection', 'own settings'],
+)
+def test_a_base_url_with_a_login_before_its_host_is_refused_naming_neither(monkeypatch, sessions, fields, own, words):  # noqa: F811
+    """Red on the code before the check: the session opened on a base URL that carries a login."""
+    _served(monkeypatch, fields)
+
+    with pytest.raises(ValueError) as refused:
+        _begin(**own)
+
+    message = str(refused.value)
+    assert message.startswith(f'{words} base URL holds a user name or password'), message
+    assert URL_USER not in message and URL_PASSWORD not in message and REMOTE_HOST not in message
+    assert sessions == []

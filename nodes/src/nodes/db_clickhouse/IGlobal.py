@@ -39,6 +39,7 @@ from sqlalchemy.engine import Engine
 
 from ai.common.database import DatabaseGlobalBase
 from ai.common.database.tls import pem_file
+from ai.common.utils import parse_bool
 from ai.common.utils.outbound import connection_roots_pem, roots_pem
 
 #: The credential type the connection mode asks the server for (services.json "credentials")
@@ -278,7 +279,9 @@ class IGlobal(DatabaseGlobalBase):
             'user': str(fields.get('user') or '').strip() or 'default',
             # Do not strip: whitespace is valid in passwords
             'password': str(fields.get('password') or ''),
-            'tls': 'true' if fields.get('tls') is True else '',
+            # A row saved by an API or CLI client may hold the flag as a string or a number ("true", 1, "1"): read
+            # by identity those would connect in plain text
+            'tls': 'true' if parse_bool(fields.get('tls')) else '',
         }
 
     def _create_engine(self, url: str, **kwargs: Any) -> Engine:

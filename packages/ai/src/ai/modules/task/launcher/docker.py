@@ -362,6 +362,33 @@ def is_host_only(name: str) -> bool:
     return key in HOST_ONLY_ENV_NAMES or key.startswith(HOST_ONLY_ENV_PREFIXES)
 
 
+def is_cli_name(name: str) -> bool:
+    """
+    Whether the docker CLI takes its own value of this variable, so none of the task's goes in.
+
+    Judged UPPER-CASED, as ``is_host_only`` judges a name: a launcher is handed
+    the spelling the variable was written in, and a ``.env`` file's names - which
+    the engine loads into its own environment - are often lower case. A docker
+    setting of the engine's host is the host's however it is spelled, and a
+    ``docker_config`` directory holds the registry credentials the operator
+    signed in with.
+
+    This answers the two questions asked ABOUT a name: whether it goes into a
+    container, and whether a mount may name it. What the CLI is actually GIVEN
+    (``cli_env``) is looked up under these exact names and stays that way - the
+    CLI reads ``DOCKER_HOST``, not ``docker_host``, so a value written under
+    another spelling is not the CLI's to use, and passing it on would be a new
+    feature rather than this fix.
+
+    Args:
+        name: The variable name, as spelled.
+
+    Returns:
+        True if the CLI needs it and the container must not have it.
+    """
+    return name.upper() in CLI_ENV_NAMES
+
+
 def rootless_daemon(info: Mapping[str, Any]) -> bool:
     """
     Whether ``docker info`` describes a rootless daemon.
@@ -1176,8 +1203,8 @@ class DockerLauncher(Launcher):
         Returns:
             The container's environment.
         """
-        # docker create gives the CLI's own value to a name it needs itself: none goes in
-        env = {name: value for name, value in spec.env.items() if not is_host_only(name) and name not in CLI_ENV_NAMES}
+        # docker create gives the CLI's own value to a name it needs itself: none goes in, in any spelling
+        env = {name: value for name, value in spec.env.items() if not is_host_only(name) and not is_cli_name(name)}
         if self.config['models']:
             env['HF_HOME'] = '/models'
         env.update(overrides)
@@ -1194,6 +1221,8 @@ class DockerLauncher(Launcher):
             The container's variables plus what the CLI itself needs.
         """
         env = dict(container_env)
+        # Looked up under these exact names: the CLI reads DOCKER_HOST, not docker_host, so a value
+        # written under another spelling is not the CLI's to use (is_cli_name's docstring)
         env.update({name: self._environ[name] for name in CLI_ENV_NAMES if name in self._environ})
         return env
 
@@ -1318,7 +1347,7 @@ class DockerLauncher(Launcher):
         overrides: Dict[str, str] = {}
         for name in filter(None, (n.strip() for n in self.config['mounts'].split(','))):
             # docker create takes the CLI's own value of these, and the task would get it
-            if name in CLI_ENV_NAMES or is_host_only(name):
+            if is_cli_name(name) or is_host_only(name):
                 raise DockerError(
                     f'{name} cannot be mounted into task containers (docker.mounts): it describes the engine host'
                 )

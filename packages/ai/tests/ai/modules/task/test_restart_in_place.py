@@ -37,7 +37,7 @@ control included.
 
 No call applies an ``env``: no pipeline holds a ``${...}`` placeholder for
 one to fill. A start or a submit that sends one lists it in ``ignored``; a
-restart names every env name sent in ``droppedEnv``.
+restart applies none.
 
 A run that belongs to a person is restarted with a changed pipeline by that
 person only: a teammate, an org admin or sys.admin restarts it with the
@@ -755,10 +755,10 @@ async def test_a_self_driven_restart_is_held_to_the_configs_its_engine_wrote(
         old.started_config = 'f' * 64
 
     # A restart of the control's own spec, with an env sent beside it, which changes nothing
-    result = await _restart(ts, control, _tokened(_instruction('dry')), env={TONE: 'warm'})
+    await _restart(ts, control, _tokened(_instruction('dry')), env={TONE: 'warm'})
 
     # Kept where the engine runs on its configs; moved, the engine let go, where it runs on others
-    assert control.moved is moves and result['droppedEnv'] == [TONE]
+    assert control.moved is moves
     assert engines == ([(old, 'restart')] if moves else [])
 
 
@@ -2416,7 +2416,7 @@ async def test_another_person_restarting_unchanged_with_an_env_keeps_the_run_exa
 
     # Accepted; the env is named, never applied, and the run's spec and keys are what they were
     assert result['token'] == control.control_id
-    assert result['droppedEnv'] == [TONE] and 'env' in result['ignored']
+    assert 'env' in result['ignored']
     assert _snapshot(control) == before and not hasattr(control, 'env')
 
 
@@ -2660,61 +2660,6 @@ async def test_another_persons_restart_names_the_request_fields_it_ignored(catal
     logged = [str(call.args[0]) for call in ts.debug_message.call_args_list if 'kept its own' in str(call.args[0])]
     assert len(logged) == 1 and 'pipelineTraceLevel' in logged[0]
     assert not any(value in logged[0] for value in ('loud', '--beta', 'full'))
-    # And the env names it did not apply, by name
-    assert result['droppedEnv'] == [TONE]
-
-
-def _dropped_lines(ts) -> list:
-    """The server's log lines naming a restart's dropped env names."""
-    return [
-        str(call.args[0]) for call in ts.debug_message.call_args_list if 'without the env values' in str(call.args[0])
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_restart_of_a_team_deployments_run_names_the_env_names_it_dropped(catalog, engines):
-    """A team deployment's run takes no env: its own person's restart drops every name sent, and says so."""
-    ts = _server()
-    control = await _team_run(ts, _pipeline())
-
-    result = await _restart_as(ts, control, _pipeline(), _person('user-a'), env={TONE: 'loud', 'PLAIN_NAME': 'quiet'})
-
-    assert result['droppedEnv'] == ['PLAIN_NAME', TONE] and 'ignored' not in result
-    assert not hasattr(control, 'env')
-    # The log names them, and quotes no value
-    [line] = _dropped_lines(ts)
-    assert TONE in line and 'PLAIN_NAME' in line and 'loud' not in line and 'quiet' not in line
-
-
-@pytest.mark.asyncio
-async def test_a_spec_restart_names_every_env_name_sent_inside_the_namespace_or_out(catalog, engines):
-    """A spec run's own restart applies no env: a ROCKETRIDE_* name and any other are both dropped, sorted, named."""
-    ts = _server()
-    control = await _start_toned(ts)
-    key = control.global_key
-
-    result = await _restart(ts, control, _toned(), env={TONE: 'warm', 'PLAIN_NAME': 'quiet'})
-
-    assert result['droppedEnv'] == ['PLAIN_NAME', TONE]
-    assert not hasattr(control, 'env') and control.global_key == key
-    assert 'warm' not in str(result) and 'quiet' not in str(result)
-    assert not any(value in ' '.join(_dropped_lines(ts)) for value in ('warm', 'quiet'))
-
-
-@pytest.mark.asyncio
-async def test_a_spec_restart_drops_a_lone_name_and_one_sending_none_names_none(catalog, engines):
-    """One ROCKETRIDE_* name sent is dropped and named; a restart that sends no env names nothing."""
-    ts = _server()
-    control = await _start_toned(ts)
-
-    result = await _restart(ts, control, _toned(), env={TONE: 'warm'})
-
-    assert result['droppedEnv'] == [TONE] and not hasattr(control, 'env')
-    assert len(_dropped_lines(ts)) == 1
-
-    plain = await _restart(ts, control, _toned())
-
-    assert 'droppedEnv' not in plain and len(_dropped_lines(ts)) == 1
 
 
 @pytest.mark.asyncio

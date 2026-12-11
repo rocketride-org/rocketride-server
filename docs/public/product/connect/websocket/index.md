@@ -217,7 +217,7 @@ returns the config as submitted, not normalized; a full pipeline gets only its
 `version` and resolved `source` added.
 
 A pipeline holding a `${ROCKETRIDE_...}` placeholder is refused, as it is at
-every start: "<component>: <field> holds ${ROCKETRIDE_<NAME>}, which would be
+every start: "<component>: <field> holds a ${...} placeholder, which would be
 read from the environment the run happens in; no pipeline takes one. Choose a
 connection for the node for a secret, or write the value in the node's
 setting." Nothing is rewritten.

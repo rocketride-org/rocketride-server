@@ -401,7 +401,7 @@ No pipeline takes a `${ROCKETRIDE_<NAME>}` placeholder. Validate and every start
 pipeline holding one, naming the node and the field:
 
 ```text
-<component>: <field> holds ${ROCKETRIDE_<NAME>}, which would be read from the environment the run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in the node's setting.
+<component>: <field> holds a ${...} placeholder, which would be read from the environment the run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in the node's setting.
 ```
 
 A published version holding one is refused at its start, the sentence ending ", and publish it

@@ -130,6 +130,7 @@ def _install_stubs() -> None:
     utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
     # The real plain-http rule: the node holds every address a password or token reaches to it
     utils.refuse_key_in_clear = real_utils('cleartext').refuse_key_in_clear
+    utils.refuse_url_userinfo = real_utils('cleartext').refuse_url_userinfo
 
     neo4j = types.ModuleType('neo4j')
     neo4j.READ_ACCESS = 'READ'

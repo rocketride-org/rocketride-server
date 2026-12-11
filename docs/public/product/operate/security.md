@@ -210,18 +210,25 @@ configuration or the pipeline's own fields, alone or inside a longer string.
 A placeholder would be read from the environment the run happens in, so the
 same pipeline would do one thing for one caller and another for the next. A
 secret belongs in the node's connection, and any other value is written in
-the node's setting. Validate reports each field that holds one, and every
-start refuses the run before an engine starts, with:
+the node's setting. Validate reports each field that holds one, publish
+refuses the pipeline, and every start refuses the run before an engine
+starts, with:
 
-> `<component>: <field> holds ${ROCKETRIDE_<NAME>}, which would be read from the environment the run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in the node's setting.`
+> `<component>: <field> holds a ${...} placeholder, which would be read from the environment the run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in the node's setting.`
+
+It names the component and the field, never the value. Any string or key
+that holds `${` followed anywhere later by `}` is refused, whatever it is
+meant to be (a prompt that shows `${name}`, shell code, a canvas note, a
+regular expression), and `\${` and `$${` are refused as well: there is no
+escape.
 
 A published version holding one is refused at its start with the same
 sentence, ending `..., and publish it again.`: write the value, publish the
 pipeline again, and the new version starts. Nothing is rewritten for you. A
 pipeline's own argument holding one, and the `trace` parameter of
-`POST /task`, refuse the run too: `The pipeline argument <option> holds
-${<NAME>}, which would be read from the environment the run happens in; no
-pipeline takes one. Remove it from the arguments.` The values kept as your
+`POST /task`, refuse the run too: `The pipeline argument <option> holds a
+${...} placeholder, which would be read from the environment the run happens
+in; no pipeline takes one. Remove it from the arguments.` The values kept as your
 organisation's, team's or user's variables stay where they are; no pipeline
 reads them.
 

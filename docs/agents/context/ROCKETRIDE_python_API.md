@@ -1116,9 +1116,9 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 ```python
 new_key = await client.account.create_key(name='ci-runner')
-# a node that still takes its own key
-await client.account.set_env('team', {'ROCKETRIDE_MASKY_KEY': 'mky_...'}, scope_id=team_id)
 ```
+
+No pipeline reads a value from these layers: a pipeline takes no `${...}` placeholder (validate and every start refuse one). A node's key is its connection, chosen in Settings > Agent Connections.
 
 #### What members can do vs admins
 
@@ -1469,4 +1469,4 @@ except RuntimeError as e:
 8. **Stream large datasets with pipes** instead of one giant `send()` to bound memory usage.
 9. **Enable `persist=True`** for long-running applications so the client reconnects without your intervention.
 10. **Validate before you deploy**: `client.validate()` for pipeline configs, `client.deploy.preview()` for cron — both use the server's own evaluators, so they can never disagree with execution.
-11. **Keep secrets in connections** (Settings > Agent Connections), never in a pipeline config: no pipeline takes a `${...}` placeholder (validate and every start refuse one), and deployed artifacts are immutable and auditable, so never hard-code keys. Any other value is written in the node's setting; a per-request value is a pipeline parameter.
+11. **Keep secrets in connections** (Settings > Agent Connections): only a node with no connection takes its key in its own setting. No pipeline takes a `${...}` placeholder (validate and every start refuse one), and deployed artifacts are immutable and auditable, so never hard-code keys. Any other value is written in the node's setting; a per-request value is a pipeline parameter.
