@@ -120,6 +120,19 @@ class AccountApi:
         """
         await self._client.call('rrext_account_me', subcommand='set_dev_team', teamId=team_id)
 
+    async def set_default_org(self, org_id: str) -> None:
+        """
+        Switch the user's active organization.
+
+        The server pushes ``apaext_org_changed`` to every connection this
+        user has open. It never changes a live connection's org: this
+        connection keeps its current org until it reconnects.
+
+        Args:
+            org_id: Organisation UUID to switch to.
+        """
+        await self._client.call('rrext_account_me', subcommand='set_default_org', orgId=org_id)
+
     async def delete_account(self) -> None:
         """Permanently delete the current user's account."""
         await self._client.call('rrext_account_me', subcommand='delete')
@@ -401,6 +414,16 @@ class AccountApi:
             orgId=org_id,
             userId=user_id,
         )
+
+    async def resend_invite(self, org_id: str, user_id: str) -> None:
+        """
+        Resend the initialization email for a pending organization member.
+
+        Args:
+            org_id: Organisation UUID.
+            user_id: The pending member's user ID.
+        """
+        await self._client.call('rrext_account_members', subcommand='resend_invite', orgId=org_id, userId=user_id)
 
     # =========================================================================
     # TEAMS
