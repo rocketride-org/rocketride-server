@@ -63,7 +63,7 @@ if TYPE_CHECKING:
 # handler worker threads without any extra plumbing.
 crewContext: contextvars.ContextVar[Optional['AgentContext']] = contextvars.ContextVar('crewContext', default=None)
 
-# The current kickoff's own metered pool (R113), set beside `crewContext`: the
+# The current kickoff's own metered pool, set beside `crewContext`: the
 # runner loop's default executor sends each `to_thread` / `run_in_executor(None, ...)`
 # of a kickoff to it. One pool per kickoff, so a crew called as another crew's
 # tool (its worker blocked on the nested kickoff) never waits on a worker of a
@@ -75,7 +75,7 @@ _kickoffPool: contextvars.ContextVar[Optional[ThreadPoolExecutor]] = contextvars
 
 class _KickoffExecutor(ThreadPoolExecutor):
     """
-    The runner loop's default executor: each submit goes to the submitting kickoff's own pool (R113).
+    The runner loop's default executor: each submit goes to the submitting kickoff's own pool.
 
     A ``ThreadPoolExecutor`` because ``set_default_executor`` takes nothing
     else; it starts no thread of its own. ``loop.run_in_executor`` calls
@@ -126,7 +126,7 @@ class CrewRunner:
         self._process = process
         self._loop: asyncio.AbstractEventLoop = process.new_event_loop()
         # Each kickoff's to_thread / run_in_executor goes to a metered pool of
-        # that kickoff's own (_KickoffExecutor, R113): a crew called as another
+        # that kickoff's own (_KickoffExecutor): a crew called as another
         # crew's tool holds a worker of its caller's pool while its own kickoff
         # needs one, so one pool for every kickoff deadlocked once nested
         # kickoffs held all of its workers
@@ -164,7 +164,7 @@ class CrewRunner:
 
         async def _wrapper() -> Any:
             crewContext.set(context)
-            # This kickoff's own metered pool (R113), shut when it ends; work it
+            # This kickoff's own metered pool, shut when it ends; work it
             # leaves running finishes, and later work goes to the runner's pool
             pool = self._process.new_executor(thread_name_prefix='crew-kickoff')
             _kickoffPool.set(pool)

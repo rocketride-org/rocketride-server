@@ -109,14 +109,14 @@ Error IServiceEndpoint::endEndpoint() noexcept {
     // R351) runs inside the chain's filters: it reads their pipe, pDown and
     // endpoint, and the binder reaches the filters after the one it called
     // by raw pointer. Ending the stacks under it reset those members under
-    // the call and freed the filters it was inside (R351 item 6). So new
+    // the call and freed the filters it was inside. So new
     // calls are refused from here (closing: a call either sees it, or is
     // seen in flight below, the order putPipe() uses), and those in flight
     // are waited for, a bounded time, with the quarantine their last one
     // gives back. One still running then keeps the endpoint whole: no stack
     // and no global is ended, and none is freed, since the filters hold the
     // endpoint. A leak, where ending them under it is a crash; returned as
-    // this end's error (R351 item 6). The ending mark stays set, so nothing
+    // this end's error. The ending mark stays set, so nothing
     // more is handed out or put back, and a later endEndpoint() waits again
     // and finishes (the filters hold the endpoint, so its destructor does
     // not run meanwhile). The open mode is kept for that end, which reads it

@@ -63,7 +63,7 @@ Error IBaseInstance::checkChanged(Entry &object) noexcept {
     // get the object header from the bucket, on a client made again if an
     // error dropped it. A failure is mapped as every other call's is: the
     // proxy's refusal named as the proxy's, and the client dropped, so the
-    // next call makes it again (R333)
+    // next call makes it again
     if (ccode = ensureClient()) return ccode;
     auto objectResp = m_streamClient->HeadObject(objectReq);
     if (!objectResp.IsSuccess())

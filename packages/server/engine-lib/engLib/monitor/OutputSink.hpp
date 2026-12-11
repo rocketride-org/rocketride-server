@@ -24,7 +24,7 @@
 #pragma once
 
 //-----------------------------------------------------------------------------
-// THE OUTPUT SINK (R299 part C)
+// THE OUTPUT SINK
 //
 // Under the App monitor the engine's stdout carries its frames: a line that
 // begins with '>' in column 0. Node code shares the process, so anything it
@@ -107,13 +107,13 @@ inline constexpr uint32_t PartialMs = 200;
 
 /// Once the exit has begun, how long a write to the real stderr may make no
 /// progress before that stream is stalled and what follows is dropped
-/// (R352 item 9). Before the exit the write waits for ever, as a node's own
+/// . Before the exit the write waits for ever, as a node's own
 /// write to the real stderr did before the sink: back-pressure, never loss
 inline constexpr uint32_t StallMs = 2000;
 
 //-----------------------------------------------------------------------------
 /// @details
-///		Mark that the process's exit has begun (R352 item 9): from now on
+///		Mark that the process's exit has begun: from now on
 ///		a write to the real stderr that makes no progress for StallMs
 ///		stalls that stream, and the sink drops what is written to stderr
 ///		after it, so fd 2 keeps draining and nothing waiting on it (the C
@@ -160,7 +160,7 @@ void close() noexcept;
 ///		off): what the C runtime holds is flushed and everything written is
 ///		drained, both within one bound of boundMs. The flush runs on a
 ///		thread of its own, so a flush blocked on a full pipe is left there
-///		and the drain gets what is left of the time (R352). Nothing once
+///		and the drain gets what is left of the time. Nothing once
 ///		close() has run
 //-----------------------------------------------------------------------------
 void settle(uint32_t boundMs) noexcept;
@@ -186,7 +186,7 @@ bool installed() noexcept;
 ///		_dup2(src, target), keeping open the handle target held. _dup2
 ///		closes it, and code that cached it (a module with its own C runtime,
 ///		GetStdHandle called before the move) would then write into a closed
-///		handle, or into the next object given its value (R351). The kept
+///		handle, or into the next object given its value. The kept
 ///		handle is no longer inherited by children. Under a debugger the
 ///		handle is closed, as _dup2 does
 ///	@returns

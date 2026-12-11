@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""The live chat tests' LLM node runs on a keyring connection, never a config key (R272) — no server required.
+"""The live chat tests' LLM node runs on a keyring connection, never a config key — no server required.
 
 The converted LLM schemas refuse a config ``apikey``: the chat pipeline
 carries none, and ``connect_chat_llm`` makes a connection from the env key

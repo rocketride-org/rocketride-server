@@ -899,7 +899,7 @@ def test_a_failed_batch_whose_undo_is_refused_rolls_the_whole_transaction_back(d
     session.execute("INSERT INTO t (v) VALUES ('earlier')", None, 'object', 10)
     with pytest.raises(RuntimeError) as raised:
         session.insert_rows('t', [{'v': 'batch'}, {'id': 1, 'v': 'dup'}])
-    # No transaction is open now, so the caller's commit is refused (the test door words R10's refusal as a query's)
+    # No transaction is open now, so the caller's commit is refused (the test door words the pipe connection's refusal as a query's)
     with suppress(ValueError, DatabaseStatementError):
         session.finish(commit=True)
     assert door.committed() == []

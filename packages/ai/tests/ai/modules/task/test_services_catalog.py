@@ -105,7 +105,7 @@ async def test_summary_carries_a_sources_kind(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_summary_carries_a_nodes_door_probe(monkeypatch, tmp_path):
-    """A node's on-demand door Test (R7 B17) rides the summary, so the canvas offers it; none declared, none carried."""
+    """A node's on-demand door Test rides the summary, so the canvas offers it; none declared, none carried."""
     raw = _fake_definitions(tmp_path)
     raw['services']['ocr']['probe'] = {'door': 'graph', 'scope': 'scope', 'graph': 'graph'}
     monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)

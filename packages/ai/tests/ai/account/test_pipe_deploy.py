@@ -145,7 +145,7 @@ def test_an_undeclared_icon_and_readme_are_omitted_from_the_row():
 
 
 def test_a_picker_entry_carries_the_about_of_its_version():
-    """The Playground's About reads ``readme`` and ``icon`` off the entry: both are the version's immutable URLs (R155)."""
+    """The Playground's About reads ``readme`` and ``icon`` off the entry: both are the version's immutable URLs."""
     row = {
         'appId': 'acme.docBrain',
         'version': 3,

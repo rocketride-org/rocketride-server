@@ -104,7 +104,7 @@ def _hold_gateway() -> Tuple[
     Callable[..., None], Callable[[], NodeGatewayLike], Callable[..., None], Callable[[], None], Callable[[], bool]
 ]:
     """
-    Hold the installed gateway where no module attribute reaches it (R389), and the calls that reach it.
+    Hold the installed gateway where no module attribute reaches it, and the calls that reach it.
 
     The gateway decides where every ``self.server`` client sends its
     traffic, and with it whose account and egress usage a request runs
@@ -124,7 +124,7 @@ def _hold_gateway() -> Tuple[
 
     def setNodeGateway(gateway: Optional[NodeGatewayLike]) -> None:
         """
-        Install what ``self.server`` builds clients with: the engine's one call (R389).
+        Install what ``self.server`` builds clients with: the engine's one call.
 
         Called once by the process that hosts the engine (the task's data
         server), at its start, with the gateway built from the task file's
@@ -211,7 +211,7 @@ def _door_request(
     Send one door operation through the installed gateway: what ``self.database``, ``self.vector`` and ``self.graph`` call.
 
     The gateway is read through the reader captured as this function was
-    defined, as ``NodeServer._gateway`` reads it (R389): node code that
+    defined, as ``NodeServer._gateway`` reads it: node code that
     rebinds ``rocketlib.gateway._installed`` reaches no door.
 
     Args:
@@ -268,7 +268,7 @@ class NodeServer:
     @staticmethod
     def _gateway(_read: Callable[[], NodeGatewayLike] = _installed) -> NodeGatewayLike:
         """
-        The installed gateway, read through the reader this class captured as it was defined (R389).
+        The installed gateway, read through the reader this class captured as it was defined.
 
         Captured, so node code that rebinds ``rocketlib.gateway._installed``
         reaches no ``self.server``; a reader handed in serves only that call.

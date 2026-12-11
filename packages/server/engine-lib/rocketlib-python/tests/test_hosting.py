@@ -3,7 +3,7 @@
 Each question has its own flag: ``--hosted`` alone does not mean the task
 shares the engine's host, and ``--shared-host`` alone does not make it hosted.
 The server's settings a task needs (the OAuth broker, the media toolkit's
-FFmpeg) ride their own flags too, read exactly as given (R427).
+FFmpeg) ride their own flags too, read exactly as given.
 """
 
 import sys

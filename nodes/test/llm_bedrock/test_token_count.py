@@ -88,7 +88,7 @@ def bedrock(monkeypatch):
     _InvokeModel.calls = 0
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _InvokeModel)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    # The node reads no endpoint from the environment (R424): the stand-in's URL is set on the module _chat loads
+    # The node reads no endpoint from the environment: the stand-in's URL is set on the module _chat loads
     # (bedrock._ENDPOINT_URL, the node's test seam)
     monkeypatch.setitem(_STAND_IN, 'url', f'http://127.0.0.1:{httpd.server_address[1]}')
     yield _InvokeModel
