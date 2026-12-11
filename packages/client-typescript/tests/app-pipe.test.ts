@@ -74,6 +74,13 @@ describe('an app pipe by reference', () => {
 		expect(args).not.toHaveProperty('env');
 	});
 
+	it('use() still takes its released env option and sends none of it', async () => {
+		const { client, calls } = makeClientShell();
+		await client.use({ app: APP, env: { ROCKETRIDE_MODEL: 'large' } });
+		expect(calls).toHaveLength(1);
+		expect(calls[0].args).not.toHaveProperty('env');
+	});
+
 	it('submit() sends app as its fourth exactly-one choice, a spec call with no client environment', async () => {
 		const { client, calls } = makeClientShell();
 		await client.submit({ app: APP, data: 'hi' });

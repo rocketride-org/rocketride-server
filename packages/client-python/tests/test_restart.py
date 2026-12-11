@@ -96,11 +96,18 @@ def test_no_start_or_restart_sends_the_clients_environment():
     assert client.sent[4][1]['teamId'] == 'team-1'
 
 
-def test_use_submit_and_restart_take_no_env():
-    """The env keyword is gone from all three: passing one is a TypeError before anything is sent."""
+def test_use_accepts_an_env_and_sends_none():
+    """use() kept its released env keyword: code passing one still runs, and nothing of it is sent."""
+    client = _client()
+    asyncio.run(client.use(pipeline=PIPELINE, env={'ROCKETRIDE_MODEL': 'large'}))
+    ((command, arguments),) = client.sent
+    assert command == 'execute' and 'env' not in arguments
+
+
+def test_submit_and_restart_take_no_env():
+    """The env keyword is gone from both: passing one is a TypeError before anything is sent."""
     client = _client()
     for call in (
-        lambda: client.use(pipeline=PIPELINE, env={'ROCKETRIDE_MODEL': 'large'}),
         lambda: client.submit(name='acme.docBrain', data='x', env={'ROCKETRIDE_MODEL': 'large'}),
         lambda: _restart(client, env={'ROCKETRIDE_MODEL': 'large'}),
     ):
