@@ -2903,7 +2903,7 @@ class TaskServer(DAPBase):
 
         # Step 2: the new version's spec, checked by the start's own checks on a copy of the control's identity:
         # nothing of the control is touched until they pass. Its run's own threads, arguments and trace level are
-        # kept; its environment and declared roots resolve through the caller, as a start of the version would
+        # kept; its declared roots resolve through the caller, as a start of the version would
         old_version = control.version
         candidate = control.identity_copy()
         candidate.pipeline = pipeline
@@ -2913,7 +2913,6 @@ class TaskServer(DAPBase):
         shape = await self._build_spec(
             candidate,
             self._spec_launch_args(control),
-            overrides={},
             owner_account=account_info,
             told=account_info,
         )
