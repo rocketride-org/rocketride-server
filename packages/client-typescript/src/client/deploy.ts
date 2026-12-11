@@ -428,19 +428,39 @@ export class DeployApi {
 	 * to the team stamped when it was published. The deployment must be
 	 * enabled.
 	 *
+	 * A `dispatched` source's start CARRIES the work (an Agent source):
+	 * `payload` and `params` here are dispatched to the run, over the stored
+	 * ones {@link setSourceConfig} holds, params by name. Pass neither and
+	 * the stored dispatch fires as a schedule's fire would fire it. Every
+	 * other kind of source takes neither: its work arrives on its own.
+	 *
 	 * @param projectId - The deployed project.
 	 * @param sourceId - The pipeline source to fire.
 	 * @param teamId - The team whose deployment to run.
+	 * @param options - What this one fire dispatches.
+	 * @param options.payload - The text to dispatch (a prompt); omitted = the
+	 *   stored one.
+	 * @param options.params - Parameter values by the public name the
+	 *   pipeline exposes; each replaces the stored value of that name.
 	 * @returns The started run's `token` (the control id: opaque, transient,
 	 *          valid for the life of the control; never persist it), its
-	 *          `address` beside it, and the version that ran.
+	 *          `address` beside it, and the version that ran. It answers when
+	 *          the run STARTED, not when it answered: a dispatch's round trip
+	 *          lasts as long as the pipeline, so watch the run's events.
 	 */
-	async run(projectId: string, sourceId: string, teamId: string): Promise<{ token?: string; address?: string; version?: number }> {
+	async run(
+		projectId: string,
+		sourceId: string,
+		teamId: string,
+		options: { payload?: string; params?: Record<string, unknown> } = {},
+	): Promise<{ token?: string; address?: string; version?: number }> {
 		return this.client.call<{ token?: string; address?: string; version?: number }>('rrext_deploy_pipe', {
 			subcommand: 'run',
 			projectId,
 			sourceId,
 			teamId,
+			...(options.payload !== undefined && { payload: options.payload }),
+			...(options.params !== undefined && { params: options.params }),
 		});
 	}
 
@@ -643,11 +663,20 @@ export class DeployApi {
 	}
 
 	/**
-	 * Sets one source's execution settings (trace level + debug output).
+	 * Sets one source's execution settings, and the dispatch its fires carry.
 	 *
-	 * These ride every deploy run of the source — scheduled and manual —
-	 * exactly like the dev-run settings. Editing the schedule never touches
-	 * them; a source keeps its settings even with no schedule.
+	 * The settings ride every deploy run of the source — scheduled and
+	 * manual — exactly like the dev-run settings. Editing the schedule never
+	 * touches them; a source keeps its settings even with no schedule.
+	 *
+	 * `payload` and `params` are the work a `dispatched` source's fire
+	 * carries (an Agent source): the question to ask and the values to ask
+	 * it with, by the public name the pipeline exposes. They are stored on
+	 * THIS deployment, never in the pipeline artifact, which is what makes
+	 * one published agent shareable — each subscriber's deployment holds its
+	 * own brief and its own notification address. Each is written only when
+	 * given, so setting the trace level leaves a stored dispatch alone, and
+	 * `''` / `{}` clear it.
 	 *
 	 * @param projectId - The project.
 	 * @param sourceId - The source whose settings to store.
@@ -656,9 +685,16 @@ export class DeployApi {
 	 * @param options.traceLevel - Trace verbosity; omit/null for the deploy
 	 *   default (full).
 	 * @param options.debugOut - Full task debug output (--trace=debugOut).
+	 * @param options.payload - The text every fire dispatches (a prompt).
+	 * @param options.params - Parameter values by public name for every fire.
 	 * @returns The updated deployment record.
 	 */
-	async setSourceConfig(projectId: string, sourceId: string, teamId: string, options: { traceLevel?: PipelineTraceLevel | null; debugOut?: boolean } = {}): Promise<Deployment> {
+	async setSourceConfig(
+		projectId: string,
+		sourceId: string,
+		teamId: string,
+		options: { traceLevel?: PipelineTraceLevel | null; debugOut?: boolean; payload?: string; params?: Record<string, unknown> } = {},
+	): Promise<Deployment> {
 		return this.client.call<Deployment>('rrext_deploy_pipe', {
 			subcommand: 'source_config',
 			projectId,
@@ -666,6 +702,8 @@ export class DeployApi {
 			teamId,
 			...(options.traceLevel ? { traceLevel: options.traceLevel } : {}),
 			debugOut: options.debugOut ?? false,
+			...(options.payload !== undefined && { payload: options.payload }),
+			...(options.params !== undefined && { params: options.params }),
 		});
 	}
 

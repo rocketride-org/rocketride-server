@@ -411,8 +411,9 @@ class RocketRideClient(
             what each source is, by the source's address,
             ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}}``
             (``kind`` is its service's ``sourceKind``: ``request``,
-            ``listener`` or ``scan``, a service that declares none being a
-            scan; ``entry`` is ``tool`` for a source that hosts tools or is
+            ``listener``, ``scan`` or ``dispatched`` (the start carries the
+            work: a caller's dispatch or a schedule's), a service that
+            declares none being a scan; ``entry`` is ``tool`` for a source that hosts tools or is
             one, else ``data``; ``lanes`` are those it declares on
             ``_source``); and ``parameters`` is the pipeline's per-call
             parameters as a caller sees them, ``[{'name', 'default', 'type'?,

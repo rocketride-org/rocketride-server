@@ -75,6 +75,13 @@ DOC_GLOBS = (
     'packages/client-mcp/README.md',
 )
 
+#: Doc trees the scan does not read, for the reason ``SKIPPED_DIRS`` gives for
+#: ``dist`` and ``build``: the docs site's ``static`` folder is BUILD OUTPUT
+#: (gitignored, copied from the sources this scan already reads), so a stale
+#: copy of a page whose source is current would fail this file over a file
+#: nobody edits and the repository does not carry.
+SKIPPED_DOC_DIRS = ('docs/docusaurus/static/',)
+
 #: A fenced JSON block of a markdown file.
 _JSON_BLOCK = re.compile(r'```json[c5]?\r?\n(.*?)```', re.DOTALL)
 
@@ -92,10 +99,21 @@ def _bundled() -> List[str]:
     return sorted(found)
 
 
+def _doc_files() -> List[Path]:
+    """Every doc the scans read: the glob set, less the build's own copies (:data:`SKIPPED_DOC_DIRS`)."""
+    found = []
+    for path in sorted({path for pattern in DOC_GLOBS for path in REPO_ROOT.glob(pattern)}):
+        relpath = path.relative_to(REPO_ROOT).as_posix()
+        if any(relpath.startswith(skipped) for skipped in SKIPPED_DOC_DIRS):
+            continue
+        found.append(path)
+    return found
+
+
 def _doc_blocks() -> List[Tuple[str, str]]:
     """Every docs JSON block that shows pipeline components or carries the format marker, named ``file#n``."""
     found = []
-    for path in sorted({path for pattern in DOC_GLOBS for path in REPO_ROOT.glob(pattern)}):
+    for path in _doc_files():
         text = path.read_text(encoding='utf-8')
         for index, block in enumerate(_JSON_BLOCK.findall(text), 1):
             if '"components"' in block or '"schema"' in block:
@@ -260,7 +278,7 @@ def _doc_fragments() -> List[Tuple[str, Dict[str, Any]]]:
     is not read, and neither is a component with no config, which shows where a node goes, not a setting.
     """
     found = []
-    for path in sorted({path for pattern in DOC_GLOBS for path in REPO_ROOT.glob(pattern)}):
+    for path in _doc_files():
         text = path.read_text(encoding='utf-8')
         for index, block in enumerate(_JSON_BLOCK.findall(text), 1):
             if '"components"' in block or '"schema"' in block or '"provider"' not in block:

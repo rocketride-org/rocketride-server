@@ -730,7 +730,8 @@ static Error formsDiffer(const Text &name, const Text &difference,
 //          use these on creating configurations and for hiding
 //          nodes from the services.json
 //
-//      "sourceKind": "request" | "listener" | "scan" (sources only)
+//      "sourceKind": "request" | "listener" | "scan" | "dispatched"
+//                     (sources only)
 //          How work reaches the source: every unit of work arrives as a
 //          caller's request, it listens on an outside channel, or it reads
 //          a store on its own. Passed through to getServiceDefinitions; the
@@ -2132,15 +2133,16 @@ static Error checkShape(const json::Value &info, const iText &protocol) {
             return APERR(Ec::InvalidParam, "The credentials block of", protocol,
                          wrong);
 
-    // How work reaches a source: one of three words (an undeclared kind is
+    // How work reaches a source: one of four words (an undeclared kind is
     // read as "scan" by the server, never decided here)
     if (info.isMember("sourceKind")) {
         const auto &kind = info["sourceKind"];
         if (!kind.isString() ||
             (kind.asString() != "request" && kind.asString() != "listener" &&
-             kind.asString() != "scan"))
+             kind.asString() != "scan" && kind.asString() != "dispatched"))
             return refuse("sourceKind",
-                          "one of \"request\", \"listener\" or \"scan\"");
+                          "one of \"request\", \"listener\", \"scan\" or "
+                          "\"dispatched\"");
     }
     return {};
 }

@@ -7,9 +7,9 @@
 // OPEN WHEN READY — a request source's button, stopped or running (W1)
 // =============================================================================
 //
-// Every request source (its service declares `sourceKind: 'request'`: Chat,
-// Dropper, Webhook, Tools) shows Open in Playground on the canvas, stopped
-// or running. Running, the button is the source's `open-tool` note
+// Every caller-driven source (its service declares `sourceKind: 'request'`:
+// Chat, Dropper, Webhook, Tools; or `'dispatched'`: Agent) shows Open in
+// Playground on the canvas, stopped or running. Running, the button is the source's `open-tool` note
 // (openTool.ts), exactly as before. Stopped, the button presses Play for
 // you and records that the node's Playground is wanted: the open fires
 // once, when the node's note arrives in the run's status, and the record is
@@ -92,6 +92,14 @@ export interface IStartToolButton {
 	waitText: string;
 }
 
+/**
+ * The kinds whose work arrives WITH the start, so the Playground can be the
+ * caller: `request` (its callers start it) and `dispatched` (the start
+ * carries the work, so a schedule can be the caller too). The server's own
+ * copy is `engine_key.CALLER_DRIVEN_SOURCE_KINDS`.
+ */
+const CALLER_DRIVEN_KINDS: ReadonlySet<unknown> = new Set(['request', 'dispatched']);
+
 /** The one start button: the Playground's. */
 const PLAYGROUND_START: IStartToolButton = {
 	appId: REQUEST_SOURCE_APP,
@@ -121,17 +129,18 @@ export interface IStartToolInput {
 /**
  * The button a node shows while its run is not live.
  *
- * Only a request source has one: a scan or listener source (or a source
- * that declares no kind, which is a scan) never does, nor does a node that
- * is not a source (the Pipeline Tool declares `request` but is a tool), nor
- * a source entered by tool calls (the Tools endpoint). A live node has none
- * here: its button is its `open-tool` note.
+ * Only a caller-driven source has one, a `request` or a `dispatched`: a scan
+ * or listener source (or a source that declares no kind, which is a scan)
+ * never does, nor does a node that is not a source (the Pipeline Tool
+ * declares `request` but is a tool), nor a source entered by tool calls (the
+ * Tools endpoint). A live node has none here: its button is its `open-tool`
+ * note.
  *
  * @param input - The node's source facts and the host's means.
  * @returns The button, or null when the node shows none.
  */
 export function startToolButton({ isSource, sourceKind, live, canStart, hostsTools = false }: IStartToolInput): IStartToolButton | null {
-	if (!isSource || sourceKind !== 'request' || hostsTools || live || !canStart) return null;
+	if (!isSource || !CALLER_DRIVEN_KINDS.has(sourceKind) || hostsTools || live || !canStart) return null;
 	return PLAYGROUND_START;
 }
 

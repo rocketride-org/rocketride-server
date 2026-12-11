@@ -237,6 +237,8 @@ import type { PipeSource as Frozen_PipeSource } from '../contract/versions/v2.0'
 import type { PipeSource as Current_PipeSource } from './client/index.js';
 import type { PipeSourceMap as Frozen_PipeSourceMap } from '../contract/versions/v2.0';
 import type { PipeSourceMap as Current_PipeSourceMap } from './client/index.js';
+import type { PipelineParameterTarget as Frozen_PipelineParameterTarget } from '../contract/versions/v2.0';
+import type { PipelineParameterTarget as Current_PipelineParameterTarget } from './client/index.js';
 import type { PipeParameter as Frozen_PipeParameter } from '../contract/versions/v2.0';
 import type { PipeParameter as Current_PipeParameter } from './client/index.js';
 import type { PipeInterfaces as Frozen_PipeInterfaces } from '../contract/versions/v2.0';
@@ -1149,6 +1151,12 @@ const _k_PipeSourceMap: { [K in _AllKeys<Frozen_PipeSourceMap>]-?: K } = {} as {
 void _k_PipeSourceMap;
 const _b_PipeSourceMap: [_DroppedKeys<Frozen_PipeSourceMap, Current_PipeSourceMap>] extends [never] ? true : _DroppedKeys<Frozen_PipeSourceMap, Current_PipeSourceMap> = true;
 void _b_PipeSourceMap;
+const _t_PipelineParameterTarget: Frozen_PipelineParameterTarget = {} as Current_PipelineParameterTarget;
+void _t_PipelineParameterTarget;
+const _k_PipelineParameterTarget: { [K in _AllKeys<Frozen_PipelineParameterTarget>]-?: K } = {} as { [K in _AllKeys<Current_PipelineParameterTarget>]-?: K };
+void _k_PipelineParameterTarget;
+const _b_PipelineParameterTarget: [_DroppedKeys<Frozen_PipelineParameterTarget, Current_PipelineParameterTarget>] extends [never] ? true : _DroppedKeys<Frozen_PipelineParameterTarget, Current_PipelineParameterTarget> = true;
+void _b_PipelineParameterTarget;
 const _t_PipeParameter: Frozen_PipeParameter = {} as Current_PipeParameter;
 void _t_PipeParameter;
 const _k_PipeParameter: { [K in _AllKeys<Frozen_PipeParameter>]-?: K } = {} as { [K in _AllKeys<Current_PipeParameter>]-?: K };

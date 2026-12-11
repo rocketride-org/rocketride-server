@@ -167,6 +167,9 @@ from .core.exceptions import AuthenticationException
 from .types.client import TeamInfo, OrgInfo, ConnectResult, ServerInfoResult
 
 # Pure deploy/publish helpers shared by every host (teams, versions, names)
+# The code-side way to write a pipeline: derived from the workspace's own
+# vendored catalog, so it cannot drift from the nodes the server runs
+from .builder import BuilderError, Catalog, Component, PipelineBuilder
 from .deploy_helpers import (
     LOCAL_DEVELOPER_ID,
     DeployTeamRef,
@@ -208,6 +211,10 @@ from .core.constants import (
 # tools see a complete, explicit surface area for this package.
 __all__ = [
     'Answer',
+    'BuilderError',
+    'Catalog',
+    'Component',
+    'PipelineBuilder',
     'TeamInfo',
     'OrgInfo',
     'ConnectResult',

@@ -857,7 +857,11 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 								// verdict, a publish) re-fetches the page: the review
 								// adapter's signal, keyed by the registry name.
 								...(review?.subscribeDeployChanged ? { subscribeDeployChanged: review.subscribeDeployChanged } : {}),
-								setSchedule: async (teamId: string, sourceId: string, cron: string | null, ttl: number | null) => {
+								setSchedule: async (teamId: string, sourceId: string, cron: string | null, ttl: number | null, dispatch?: { payload: string; params: Record<string, unknown> }) => {
+									// The DISPATCH first, then the schedule: a firing that
+									// starts between the two must find the question it
+									// should ask already stored (package 2)
+									if (dispatch) await deploymentActions.setSourceDispatch(projectIdRef.current, teamId, sourceId, dispatch.payload, dispatch.params);
 									await deploymentActions.setSchedule(projectIdRef.current, teamId, sourceId, cron, ttl);
 									void fetchDeployLifecycle();
 								},

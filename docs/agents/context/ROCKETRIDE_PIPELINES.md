@@ -74,6 +74,7 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 | `name`, `description` | optional | — | Display name (the registry's `pipelineName`; the file stem when absent) and store description |
 | `store` | optional | — | The store listing block; a pipe deployed without one gets the default block (see below) |
 | `roots` | optional | — | Team or org storage places the run's owner must be able to reach for the run to start (see below); a node's `self.files` never reaches them |
+| `parameters` | optional | — | The per-call parameters a caller may set: public name -> `nodeId.configKey`, or `{target, required}` (see below) |
 
 **`project_id`** is the permanent identity of the pipeline (runtime events and deploy history
 key on it): a literal short id, unique per file, one dot-free segment of letters, digits, `_`
@@ -100,7 +101,8 @@ request, never across an organization.
   member only. Two people calling one team deployment never see each other's
   state or files, and a caller from another organization reaches that
   organization's data, never the publisher's.
-- **A run with no caller** (a listener, a scan): the rung it was started from
+- **A run with no caller** (a listener, a scan; never a `dispatched` source,
+  whose dispatch names its caller even when a schedule sent it): the rung it was started from
   (a person's run that person, a team deployment the team, an org deployment
   the organization); `@team` and `@org` where the rung has them, `@me` only on
   a person's, never a team name.
@@ -140,6 +142,33 @@ with `org.admin`; a team its own tree; the org the org tree), and an entry the
 owner could not reach refuses the start, naming it. A pipeline that declares
 roots cannot be published to `@public`. A node's `self.files` does not reach a
 declared root: node files live in `.node-storage` only.
+
+### The `parameters` map
+
+What a CALLER may set per run, and the only interior this pipeline exposes:
+
+```json
+"parameters": {
+  "topic": "agent_1.goal",
+  "notifyEmail": { "target": "mail_1.defaultTo", "required": true }
+}
+```
+
+- the key is the **public name** a call passes (`params={"topic": "AI"}`), matching
+  `[A-Za-z0-9_]+`. It is all a caller learns: `interfaces()` tells the name, type, title,
+  description, bounds and default, never which node or field is behind it;
+- the value names the target, `nodeId.configKey`, where the key is the leaf's schema path. Only a
+  **`param`-flagged leaf** may be exposed (`.rocketride/schema/<provider>.json` says which), and
+  the engine refuses the flag on credential-shaped leaves, so a parameter is never a secret;
+- the **object form** `{ "target": "...", "required": true }` says a run must be given the value.
+  It is a statement about the publication, not about the node's schema: the leaf keeps its own
+  default, and the screens that collect parameters (a deployment's stored dispatch, the
+  Playground's form) refuse to save without a required one. `required` is the only member beside
+  `target`, and a plain string is never required.
+
+A value a call omits falls back to the component's configured value, else the node's default. The
+values never enter the artifact, which stays immutable and hash-verified — which is what makes one
+published pipeline shareable: every subscriber runs it with their own.
 
 ### The `store` block (store listing)
 
@@ -1390,7 +1419,9 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
   shape (a `threads`/`args` value off the server's policy gets an engine of its own), and a
   published pipe's callers share one engine per shape, each with their own configuration
   (ROCKETRIDE_CONCEPTS.md, "Engines are shared by shape"). A listener or poller source keeps
-  an engine per owner on every rung; a RocketRide cloud database node does not.
+  an engine per owner on every rung; a `dispatched` source (the Agent source) does not, so one
+  published agent serves every caller's prompt on one engine; a RocketRide cloud database node
+  does not either.
 - **Never block the async event loop** (`input()`, `readFileSync()`, `time.sleep()`): a
   blocked loop starves the websocket keepalive and the connection dies after ~60s idle with
   `Connection closed` / `Connection timeout`. Use the async I/O patterns in

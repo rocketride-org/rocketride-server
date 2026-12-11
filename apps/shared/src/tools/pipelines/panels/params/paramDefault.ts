@@ -12,7 +12,24 @@
 // says what value that text is for the field, or what the field accepts.
 // Pure: tested without React.
 
-import type { ServiceParamDescriptor } from 'rocketride';
+/**
+ * What this parser reads of a descriptor: the type and what it accepts.
+ *
+ * A node's own `ServiceParamDescriptor` is one, and so is a pipeline
+ * parameter as `interfaces()` describes it (`PipeParameter`), which is what
+ * lets the parameter form share this one parser with the API Params page
+ * rather than keep a second copy of the same rules.
+ */
+export interface IParsedDescriptor {
+	/** The leaf's type (`string`, `integer`, `number`, `boolean`, `array`, `object`). */
+	type?: string | null;
+	/** The allowed values, when it is an enum. */
+	enum?: readonly unknown[] | null;
+	/** Lower bound, when one is declared. */
+	minimum?: number | null;
+	/** Upper bound, when one is declared. */
+	maximum?: number | null;
+}
 
 /**
  * A typed Default as the value the config stores, or why it cannot be one.
@@ -21,13 +38,15 @@ import type { ServiceParamDescriptor } from 'rocketride';
  * @param descriptor - The field's descriptor.
  * @returns `{ value }`, or `{ problem }` saying what the field accepts.
  */
-export function parseDefault(text: string, descriptor: ServiceParamDescriptor): { value: unknown } | { problem: string } {
+export function parseDefault(text: string, descriptor: IParsedDescriptor): { value: unknown } | { problem: string } {
 	// A string is taken as typed, its spaces included; every other type reads the text without them
 	const trimmed = text.trim();
 	/** The bounds, for a number however it was reached (typed, or one of the allowed values). */
 	const bounded = (value: number): { value: unknown } | { problem: string } => {
-		if (descriptor.minimum !== undefined && value < descriptor.minimum) return { problem: `At least ${descriptor.minimum}` };
-		if (descriptor.maximum !== undefined && value > descriptor.maximum) return { problem: `At most ${descriptor.maximum}` };
+		// A bound is a NUMBER: a descriptor that carries `null` declares none,
+		// and `value < null` would read as `value < 0`
+		if (typeof descriptor.minimum === 'number' && value < descriptor.minimum) return { problem: `At least ${descriptor.minimum}` };
+		if (typeof descriptor.maximum === 'number' && value > descriptor.maximum) return { problem: `At most ${descriptor.maximum}` };
 		return { value };
 	};
 	// An enum takes one of its values, matched as text so `8` finds the number 8

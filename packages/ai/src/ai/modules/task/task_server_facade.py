@@ -23,12 +23,13 @@
 """Launch a task on a TaskServer via an in-process DAP connection."""
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Dict, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Union
 
 from ai.common.dap import TransportBase
 
 from .task_conn import TaskConn
 from .task_control import Attribution, DeploymentRef, Listing
+from .task_dispatch import build_dispatch, deliver_dispatch
 
 if TYPE_CHECKING:
     from .task_server import TaskServer
@@ -78,6 +79,8 @@ async def start_server_task_as_team(
     caller_account: Any = None,
     deployment_epoch: Optional[float] = None,
     listing: Optional[Listing] = None,
+    dispatch_payload: Optional[str] = None,
+    dispatch_params: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Execute ``pipeline`` as a DEPLOYMENT run — no stored credential; return the control's KEY.
 
@@ -113,6 +116,15 @@ async def start_server_task_as_team(
         None for a run with no caller.
       - ``listing`` is the store listing of that version (plan 8.4): what
         the control's store gate re-checks per request; default free.
+      - ``dispatch_payload`` is the work a ``dispatched`` source's start
+        carries (plan package 2): its text is written to the run's own pipe,
+        with ``dispatch_params`` (public name -> value) on the open, and the
+        run is STOPPED when that round trip ends. The round trip itself runs
+        in the background — it lasts as long as the pipeline does, and
+        neither door can wait for it — but the parameters are admitted
+        before this call returns, so a value the pipeline no longer exposes
+        refuses the run instead of failing out of sight. None for every
+        other kind of source, whose work needs no dispatch.
 
     Returns:
         The started control's registry KEY (an in-process handle for the
@@ -203,7 +215,60 @@ async def start_server_task_as_team(
     # owning user, so a name walk would try @spec first and hand back that
     # user's Play'd run of the same pipeline (same address) instead of this
     # deploy run.
-    return server.control_by_key(exec_response['body']['token']).key
+    key = server.control_by_key(exec_response['body']['token']).key
+
+    # A dispatched source's start carries the work: the run has nothing to do
+    # until its pipe is written (plan package 2)
+    if dispatch_payload is not None:
+        await _dispatch_the_work(server, conn, key, dispatch_payload, dispatch_params)
+    return key
+
+
+async def _dispatch_the_work(
+    server: 'TaskServer',
+    conn: '_InProcessConn',
+    key: str,
+    payload: str,
+    params: Optional[Mapping[str, Any]],
+) -> None:
+    """Admit the dispatch's parameters now, deliver it in the background.
+
+    The split is the one the module ``task_dispatch`` documents: a refused
+    parameter must refuse the RUN, while the round trip lasts as long as the
+    pipeline and nobody can wait for it. A run whose parameters are refused
+    is stopped here, so a refusal never leaves a started run behind.
+
+    The delivery runs on the connection that started the run — the trusted
+    dispatch's own, which holds no credential and is what ``admit_binding``
+    recognises — and its failure is logged, never raised into the loop: by
+    then the run itself carries the failure (its log, its ``onError``
+    delivery, the engine-end history row).
+
+    Args:
+        server: The task server the control lives on.
+        conn: The in-process dispatch connection that started it.
+        key: The control's registry key.
+        payload: The dispatch's text.
+        params: Its parameter values by public name, or None.
+
+    Raises:
+        TaskError: PARAM_REJECTED, after the started run is stopped.
+    """
+    # Step 1: the parameters, admitted and resolved against the started
+    # control; a refusal stops the run it would otherwise have left behind
+    try:
+        dispatch = build_dispatch(server.control_by_key(key), payload, params)
+    except BaseException:
+        await server.stop_task(key, reason='dispatch')
+        raise
+
+    # Step 2: the round trip, in the background, stopping the run when it
+    # ends (``deliver_dispatch``). _in_background keeps the task until it is
+    # done and cancels it at shutdown, which is what a run in flight wants
+    server._in_background(
+        deliver_dispatch(server, conn, key, dispatch),
+        f'Dispatching the work of run "{key}"',
+    )
 
 
 # =============================================================================

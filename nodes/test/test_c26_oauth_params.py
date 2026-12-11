@@ -52,7 +52,10 @@ SCHEMAS = {
     'tool_calendar': ['access', 'allowDelete', 'allowPublicSharing'],
     'tool_docs': ['access'],
     'tool_drive': ['access', 'allowPublicSharing', 'allowHardDelete'],
-    'tool_gmail': ['access', 'allowHardDelete'],
+    # defaultTo is where a run DELIVERED to this node is mailed (its notify
+    # function): a per-call parameter, so one published pipeline mails every
+    # subscriber their own copy, and caller-only like the tier and the gates
+    'tool_gmail': ['access', 'allowHardDelete', 'defaultTo'],
     'tool_sheets': [],
     # The Microsoft 365 tier and gates are each node's configuration, never a call's
     'tool_excel': [],

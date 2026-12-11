@@ -250,6 +250,7 @@ def mint(
     *,
     correlation_id: str,
     params: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    param_names: Optional[Mapping[str, Any]] = None,
     subcommand: Optional[str] = None,
     pipe_id: Any = None,
     trace_level: Optional[str] = None,
@@ -262,6 +263,12 @@ def mint(
         control: The control the request resolved to.
         correlation_id: The server-minted request id (the open's; its frames reuse it).
         params: The admitted per-call params, per node (``{nodeId: {configKey: value}}``).
+        param_names: The same admitted params by PUBLIC NAME
+            (``{name: value}``), the form the pipeline's ``parameters`` map
+            exposes. Carried beside ``params`` for what has to speak the
+            caller's own names rather than a node's: a delivery slot's
+            envelope (``{params, results}``), so the tool on it reads the
+            address it was given without knowing any node id.
         subcommand: The frame kind.
         pipe_id: The slot the frame names, or None for a frame that starts its own binding.
         trace_level: The level the open asked for (``requested_trace_level``),
@@ -269,7 +276,7 @@ def mint(
 
     Returns:
         ``{controlId, globalKey, userId, teamId, orgId, address, rung,
-        params, traceLevel, correlationId}``, plus ``config`` (the control's
+        params, paramNames, traceLevel, correlationId}``, plus ``config`` (the control's
         component config by stack index as the spec stores it, with its
         credentialed nodes' values; the engine resolves it) on the frames that start a
         binding (``carries_config``): the open and a standalone tool call;
@@ -300,6 +307,10 @@ def mint(
         'rung': control.rung,
         # Per node, by schema path: what IInstanceBase.settings overlays
         'params': {node: dict(values) for node, values in (params or {}).items()},
+        # The SAME values by the public name the pipeline's parameters map
+        # exposes: what a delivery slot's envelope carries, so the tool on
+        # it parses the caller's own names, never a node id (plan P1)
+        'paramNames': dict(param_names or {}),
         # The level the engine binds the pipe at: the request's, else the
         # control's (a published agent's shared engine defaults to none)
         'traceLevel': trace_level or control.trace_level,
@@ -319,6 +330,7 @@ def prepare(
     *,
     correlation_id: str,
     params: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    param_names: Optional[Mapping[str, Any]] = None,
     caller: Any = None,
 ) -> Dict[str, Any]:
     """
@@ -330,6 +342,7 @@ def prepare(
         arguments: The request's ``arguments``.
         correlation_id: The server-minted request id.
         params: The admitted per-call params, per node.
+        param_names: The same admitted params by public name (``mint``).
         caller: The account the ``_caller`` is minted from: a handler's
             session snapshot, so every frame of one request carries the
             same session even when a second ``auth`` replaces the
@@ -361,6 +374,7 @@ def prepare(
         control,
         correlation_id=correlation_id,
         params=params,
+        param_names=param_names,
         subcommand=arguments.get('subcommand'),
         pipe_id=arguments.get('pipeId'),
         trace_level=trace_level,

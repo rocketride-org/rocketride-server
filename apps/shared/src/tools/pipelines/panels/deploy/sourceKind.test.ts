@@ -14,13 +14,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { DEFAULT_SOURCE_KIND, LISTENER_WINDOW_NOTE, REQUEST_SOURCE_PILL_NOTE, REQUEST_SOURCE_TEXT, scheduleControlsOf, scheduleEditorRulesOf, scheduleSaveProblem, sourceKindIn, sourceKindOf, takesRunNow } from './sourceKind';
+import { DEFAULT_SOURCE_KIND, LISTENER_WINDOW_NOTE, REQUEST_SOURCE_PILL_NOTE, REQUEST_SOURCE_TEXT, scheduleControlsOf, scheduleEditorRulesOf, scheduleSaveProblem, sourceKindIn, sourceKindOf, takesRunNow, DISPATCHED_PAYLOAD_NOTE, DISPATCHED_PAYLOAD_PROBLEM } from './sourceKind';
 
 describe('sourceKindOf', () => {
 	it('reads the declared kind', () => {
 		assert.equal(sourceKindOf({ sourceKind: 'request' }), 'request');
 		assert.equal(sourceKindOf({ sourceKind: 'listener' }), 'listener');
 		assert.equal(sourceKindOf({ sourceKind: 'scan' }), 'scan');
+		assert.equal(sourceKindOf({ sourceKind: 'dispatched' }), 'dispatched');
 	});
 
 	it('is a scan for a service that declares none, an unknown value, or no service', () => {
@@ -32,8 +33,34 @@ describe('sourceKindOf', () => {
 	});
 });
 
+describe('a dispatched source takes a schedule and a run-now, like a scan', () => {
+	it('keeps the run-now verb, the pill and an unrestricted editor, and says what its firing carries', () => {
+		// The start carries its work, so a firing HAS something to do: this
+		// is the kind that lets one published agent be asked a question now
+		// and the same question every morning
+		assert.equal(takesRunNow('dispatched'), true);
+		assert.deepEqual(scheduleControlsOf('dispatched', ''), { pill: true, pillNote: '', text: '' });
+		// No run window — the run ends when its dispatch does — and the note
+		// says what the editor's own section is for
+		assert.deepEqual(scheduleEditorRulesOf('dispatched', 'Agent'), { clearOnly: false, windowRequired: false, note: DISPATCHED_PAYLOAD_NOTE });
+	});
+
+	it('refuses a schedule with no question, the way a listener’s is refused with no window', () => {
+		// A firing IS a dispatch: with no payload the pipeline would run with
+		// nothing to answer, every morning, and nobody would see why
+		assert.equal(scheduleSaveProblem('dispatched', '0 7 * * 1-5', null), DISPATCHED_PAYLOAD_PROBLEM);
+		assert.equal(scheduleSaveProblem('dispatched', '0 7 * * 1-5', null, '   '), DISPATCHED_PAYLOAD_PROBLEM);
+		assert.equal(scheduleSaveProblem('dispatched', '0 7 * * 1-5', null, 'Research the AI industry.'), null);
+		// Clearing is always allowed, question or none
+		assert.equal(scheduleSaveProblem('dispatched', '', null), null);
+		// And no other kind reads the payload at all
+		assert.equal(scheduleSaveProblem('scan', '0 7 * * 1-5', null), null);
+		assert.equal(scheduleSaveProblem('listener', '0 7 * * 1-5', 600), null);
+	});
+});
+
 describe('sourceKindIn', () => {
-	const services = { webhook: { sourceKind: 'request' }, telegram: { sourceKind: 'listener' }, filesys: {} };
+	const services = { webhook: { sourceKind: 'request' }, telegram: { sourceKind: 'listener' }, filesys: {}, agent_source: { sourceKind: 'dispatched' } };
 	const pipeline = {
 		schema: 2,
 		components: [
@@ -41,6 +68,7 @@ describe('sourceKindIn', () => {
 			{ id: 'telegram_1', provider: 'telegram' },
 			{ id: 'files_1', provider: 'filesys' },
 			{ id: 'custom_1', provider: 'not_in_catalog' },
+			{ id: 'agent_1', provider: 'agent_source' },
 		],
 	};
 
@@ -48,6 +76,7 @@ describe('sourceKindIn', () => {
 		assert.equal(sourceKindIn(pipeline, 'webhook_1', services), 'request');
 		assert.equal(sourceKindIn(pipeline, 'telegram_1', services), 'listener');
 		assert.equal(sourceKindIn(pipeline, 'files_1', services), 'scan');
+		assert.equal(sourceKindIn(pipeline, 'agent_1', services), 'dispatched');
 	});
 
 	it('is a scan for a provider the catalog does not know, or with no catalog', () => {

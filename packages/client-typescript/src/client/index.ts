@@ -66,6 +66,11 @@ export type { CreateSequelizeOptions, SequelizeConstructor } from './database/se
 // session and its user-facing types are public surface)
 export { LogEventStream } from './log-stream.js';
 
+// The code-side way to write a pipeline (derived from the workspace's own
+// vendored catalog) is NOT here: it reads .rocketride/ off disk, and this
+// entry is bundled for browsers. It ships as 'rocketride/pipeline-builder',
+// like the other node-only surfaces.
+
 // Deploy's app and pipe verbs (createApp/verifyApp/createPipe) return these
 // app-pack report types on the MAIN entry — re-export them type-only so
 // callers can name what deploy returns without reaching into the app-pack

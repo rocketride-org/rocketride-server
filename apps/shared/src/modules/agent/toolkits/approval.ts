@@ -523,8 +523,11 @@ const CLIENT_POLICY: ClientPolicy = {
 	'deploy.setSchedule': ask(scheduleCard, { grant: 'schedules' }),
 	'deploy.pauseSchedule': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Pause the schedule of ${await n.deployment(projectId, teamId)} (${text(sourceId)}) for ${(await audience(teamId, n)).words}` }), { grant: 'schedules' }),
 	'deploy.resumeSchedule': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Resume the schedule of ${await n.deployment(projectId, teamId)} (${text(sourceId)}) for ${(await audience(teamId, n)).words}` }), { grant: 'schedules' }),
-	'deploy.run': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Run ${await n.deployment(projectId, teamId)} (${text(sourceId)}) for ${(await audience(teamId, n)).words} now` })),
-	'deploy.setSourceConfig': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Change tracing of ${await n.deployment(projectId, teamId)} (${text(sourceId)}) for ${(await audience(teamId, n)).words}` })),
+	'deploy.run': ask(async ([projectId, sourceId, teamId, options], n) => ({ title: `Run ${await n.deployment(projectId, teamId)} (${text(sourceId)}) for ${(await audience(teamId, n)).words} now`, detail: options && typeof options === 'object' && 'payload' in options ? 'With a prompt of its own, in place of the one the deployment stores.' : undefined })),
+	// The call carries the stored DISPATCH as well as the tracing (the
+	// payload and parameter values every fire of a dispatched source
+	// writes to its run), so the card must not say only "tracing"
+	'deploy.setSourceConfig': ask(async ([projectId, sourceId, teamId], n) => ({ title: `Change the run settings of ${await n.deployment(projectId, teamId)} (${text(sourceId)}) for ${(await audience(teamId, n)).words}`, detail: 'Its tracing, and the prompt and parameter values its scheduled and manual runs carry.' })),
 
 	'log.openEventStream': never(NOT_JSON),
 	'log.chapters': FREE,

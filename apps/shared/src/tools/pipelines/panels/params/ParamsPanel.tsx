@@ -30,8 +30,10 @@
  * fills the public name with the field's name), the Default as its own
  * column (the .pipe config value, the node's default when unset; EDITABLE
  * here since 2026-11-23: it is the same value the node's config panel on
- * DESIGN edits, written into the component's config), the type and description from the catalog ("int
- * 256–4096 · Largest input edge"), and a remove. "+ Add parameter" opens a
+ * DESIGN edits, written into the component's config), Required (a run of this
+ * pipeline must be given the value, which is what makes the map's object form
+ * `{target, required}` — see `parameterTarget.ts`), the type and description
+ * from the catalog ("int 256–4096 · Largest input edge"), and a remove. "+ Add parameter" opens a
  * new row. A Default typed here is checked against the field's type, bounds
  * and allowed values; emptied, the key leaves the config and the node's own
  * default shows again. The live call examples (M-1.6) use the real public names and
@@ -51,6 +53,7 @@ import type { ServiceParamDescriptor } from 'rocketride';
 import { AnchoredPopup, Button, commonStyles, deleteAtPath, getAtPath, InputField, publicNameProblem, PUBLIC_NAME_PATTERN, setAtPath } from 'shell';
 
 import { CallExamples } from './CallExamplesBlock';
+import { entryFor, ParameterEntry, requiredOf, targetMap, targetOf } from './parameterTarget';
 import { pipelineExampleParams } from './callExamples';
 import { pipeAddressLanes } from './callBody';
 import { parseDefault } from './paramDefault';
@@ -101,6 +104,11 @@ const styles = {
 		verticalAlign: 'top',
 	} as CSSProperties,
 
+	cellRequired: {
+		...commonStyles.tableCell,
+		verticalAlign: 'top',
+		textAlign: 'center' as const,
+	},
 	cellInfo: {
 		...commonStyles.tableCell,
 		verticalAlign: 'top',
@@ -276,8 +284,8 @@ export interface IParamsProject {
 	/** The default source a two-segment address reaches. */
 	source?: string;
 	components?: IComponentDoc[];
-	/** The pipeline's `parameters` map: public name -> `nodeId.configKey`. */
-	parameters?: Record<string, string>;
+	/** The pipeline's `parameters` map: public name -> `nodeId.configKey`, or its object form. */
+	parameters?: Record<string, ParameterEntry>;
 	docRevision?: number;
 }
 
@@ -313,6 +321,8 @@ interface IRow {
 	name?: string;
 	/** The committed target (undefined on a row being added). */
 	target?: string;
+	/** Whether a run must be given this parameter (the map's object form). */
+	required?: boolean;
 	/** A new row's local key. */
 	key: string;
 }
@@ -349,7 +359,7 @@ export function typeAndBounds(descriptor: ServiceParamDescriptor): string {
  * @param parameters - The current map.
  * @returns A free public name.
  */
-export function proposePublicName(field: string, parameters: Record<string, string>): string {
+export function proposePublicName(field: string, parameters: Record<string, unknown>): string {
 	const base = field.split('.').pop()?.replace(/[^A-Za-z0-9_]/g, '_') || 'param';
 	let candidate = base;
 	let n = 2;
@@ -377,8 +387,8 @@ function showValue(value: unknown): string {
  * @param target - The `nodeId.configKey` target.
  * @returns The new map.
  */
-function withEntry(parameters: Record<string, string>, name: string, target: string): Record<string, string> {
-	return { ...parameters, [name]: target };
+function withEntry(parameters: Record<string, ParameterEntry>, name: string, target: string, required = false): Record<string, ParameterEntry> {
+	return { ...parameters, [name]: entryFor(target, required) };
 }
 
 /**
@@ -388,7 +398,7 @@ function withEntry(parameters: Record<string, string>, name: string, target: str
  * @param name - The public name to drop.
  * @returns The new map.
  */
-function withoutEntry(parameters: Record<string, string>, name: string): Record<string, string> {
+function withoutEntry(parameters: Record<string, ParameterEntry>, name: string): Record<string, ParameterEntry> {
 	return Object.fromEntries(Object.entries(parameters).filter(([key]) => key !== name));
 }
 
@@ -643,7 +653,16 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 
 	// --- Rows: the map's entries, then the rows being added -----------------------
 	const [adding, setAdding] = useState<string[]>([]);
-	const rows = useMemo((): IRow[] => [...Object.entries(parameters).map(([name, target]) => ({ name, target, key: name })), ...adding.map((key) => ({ key }))], [parameters, adding]);
+	// The map by target alone: what the duplicate-name check and the picker's
+	// greying read, so neither has to know the map's two forms
+	const targets = useMemo(() => targetMap(parameters), [parameters]);
+	const rows = useMemo(
+		(): IRow[] => [
+			...Object.entries(parameters).map(([name, entry]) => ({ name, target: targetOf(entry), required: requiredOf(entry), key: name })),
+			...adding.map((key) => ({ key })),
+		],
+		[parameters, adding]
+	);
 
 	// --- Names being typed: per row key, until they commit -------------------------
 	const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -699,7 +718,7 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 
 	/** Write a new map through the document (the canvas takes it, plan §5.5). */
 	const commit = useCallback(
-		(next: Record<string, string>) => {
+		(next: Record<string, ParameterEntry>) => {
 			onContentChanged?.({ ...project, parameters: next, docRevision: (project.docRevision ?? 0) + 1 });
 		},
 		[onContentChanged, project]
@@ -713,16 +732,26 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 	const pick = useCallback(
 		(row: IRow, option: ITargetOption) => {
 			if (row.name) {
-				commit(withEntry(parameters, row.name, option.target));
+				// Retargeting keeps what the row asks of a caller
+				commit(withEntry(parameters, row.name, option.target, row.required));
 				return;
 			}
 			const typed = drafts[row.key]?.trim();
-			const name = typed && !publicNameProblem(typed, option.target, parameters, describeTarget) ? typed : proposePublicName(option.descriptor.field, parameters);
+			const name = typed && !publicNameProblem(typed, option.target, targets, describeTarget) ? typed : proposePublicName(option.descriptor.field, parameters);
 			commit(withEntry(parameters, name, option.target));
 			setAdding((prev) => prev.filter((k) => k !== row.key));
 			dropDraft(row.key);
 		},
-		[parameters, drafts, describeTarget, commit, dropDraft]
+		[parameters, targets, drafts, describeTarget, commit, dropDraft]
+	);
+
+	/** Turn Required on or off: the only difference between the map's two forms. */
+	const setRequired = useCallback(
+		(row: IRow, required: boolean) => {
+			if (!row.name || !row.target) return;
+			commit(withEntry(parameters, row.name, row.target, required));
+		},
+		[parameters, commit]
 	);
 
 	const remove = useCallback(
@@ -743,11 +772,11 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 			// Own entries only: a row named __proto__ must not read Object.prototype as its draft
 			const draft = Object.hasOwn(drafts, row.key) ? drafts[row.key] : undefined;
 			if (draft === undefined || !row.name || !row.target || draft === row.name) return;
-			if (publicNameProblem(draft, row.target, parameters, describeTarget)) return;
-			commit(withEntry(withoutEntry(parameters, row.name), draft, row.target));
+			if (publicNameProblem(draft, row.target, targets, describeTarget)) return;
+			commit(withEntry(withoutEntry(parameters, row.name), draft, row.target, row.required));
 			dropDraft(row.key);
 		},
-		[drafts, parameters, describeTarget, commit, dropDraft]
+		[drafts, parameters, targets, describeTarget, commit, dropDraft]
 	);
 
 	// --- The examples ------------------------------------------------------------
@@ -776,6 +805,7 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 							<th style={commonStyles.tableHeader}>Public name</th>
 							<th style={commonStyles.tableHeader}>Target (node.field)</th>
 							<th style={commonStyles.tableHeader}>Default</th>
+							<th style={commonStyles.tableHeader}>Required</th>
 							<th style={commonStyles.tableHeader}>Type · description</th>
 							<th style={styles.removeHeader} />
 						</tr>
@@ -785,7 +815,7 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 							const option = row.target ? optionByTarget.get(row.target) : undefined;
 							const draft = Object.hasOwn(drafts, row.key) ? drafts[row.key] : undefined;
 							const shown = draft ?? row.name ?? '';
-							const problem = draft !== undefined && draft !== row.name ? publicNameProblem(draft, row.target ?? '', parameters, describeTarget) : null;
+							const problem = draft !== undefined && draft !== row.name ? publicNameProblem(draft, row.target ?? '', targets, describeTarget) : null;
 							const rowId = `rr-param-${row.key.replace(/[^A-Za-z0-9_-]/g, '-')}`;
 							return (
 								<tr key={row.key}>
@@ -815,7 +845,7 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 										)}
 									</td>
 									<td style={styles.cellTop}>
-										<TargetPicker id={`${rowId}-target`} value={row.target} options={options} parameters={parameters} autoOpen={!row.target} disabled={readonly} onPick={(picked) => pick(row, picked)} />
+										<TargetPicker id={`${rowId}-target`} value={row.target} options={options} parameters={targets} autoOpen={!row.target} disabled={readonly} onPick={(picked) => pick(row, picked)} />
 									</td>
 									{/* Default is its own column (option 4C, decided 2026-11-16):
 									    the node's config value, the node's own default when unset —
@@ -858,6 +888,23 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 													);
 												})()
 											))}
+									</td>
+									{/* Required: a statement about this PIPELINE, not about the
+									    node's leaf — a run must be given the value, so the schedule
+									    screen and the Playground's form refuse to save without one.
+									    Raw <input type="checkbox">: the shell barrel has no checkbox
+									    control (its own ArrayWidget and the deploy panel use the raw
+									    element too). */}
+									<td style={styles.cellRequired}>
+										{row.name && row.target && (
+											<input
+												type="checkbox"
+												checked={Boolean(row.required)}
+												disabled={readonly}
+												aria-label={`A run must be given ${row.name}`}
+												onChange={(event) => setRequired(row, event.target.checked)}
+											/>
+										)}
 									</td>
 									<td style={styles.cellInfo}>
 										{option ? (

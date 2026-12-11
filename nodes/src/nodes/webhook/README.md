@@ -1,10 +1,12 @@
 # webhook
 
-A RocketRide source-node directory offering raw HTTP intake, browser chat and upload interfaces, and a tool-only endpoint; choose the service that matches how a client should enter the pipeline.
+A RocketRide source-node directory offering raw HTTP intake, browser chat and upload interfaces, a tool-only endpoint, and the entry point of an agent; choose the service that matches how a client should enter the pipeline.
 
 ## What it does
 
-The directory provides four endpoint services that share a long-running, engine-provided web server: Webhook, Chat, Dropper, and Tools. Choose **Webhook** for programmatic HTTP intake, **Chat** for browser-submitted questions, **Dropper** for browser file uploads, or **Tools** when an application needs to call connected tools without adding an agent or data lane. Each service is a source, so it starts work rather than consuming a preceding pipeline lane.
+The directory provides five endpoint services that share a long-running, engine-provided web server: Webhook, Chat, Dropper, Tools, and Agent. Choose **Webhook** for programmatic HTTP intake, **Chat** for browser-submitted questions, **Dropper** for browser file uploads, **Tools** when an application needs to call connected tools without adding an agent or data lane, and **Agent** when a caller or a schedule should send a prompt and get the pipeline's answer back. Each service is a source, so it starts work rather than consuming a preceding pipeline lane.
+
+Four of them declare `sourceKind: request` — their callers start them, so they take no schedule. **Agent** declares `dispatched`: the start carries the work, so the same deployment answers a question asked now and one asked every morning by a schedule.
 
 ## Connections
 
@@ -15,6 +17,15 @@ The directory provides four endpoint services that share a long-running, engine-
 | `tool` | no | Tool nodes hosted by this endpoint through the control-plane invoke channel. |
 
 The Tools service has no data outputs. It keeps the endpoint alive so a client can reach the connected tools directly.
+
+### Agent (`agent_source://`)
+
+| Connection | Required | Description |
+| --- | --- | --- |
+| `onComplete` | no | One delivery tool called with `{params, results}` once the run has produced its output. |
+| `onError` | no | One delivery tool called with `{params, error}` instead, when the object failed or a node threw. |
+
+These are delivery slots, not the agent's toolbox: the source calls them itself after the run, over the same pipe, between its flush pass and its close pass. A connected tool implements one function, `notify(envelope)`. Because the tool is wired here rather than given to the agent, no model can decide to send mail in the middle of a run.
 
 ## Lanes
 
@@ -30,18 +41,22 @@ The Tools service has no data outputs. It keeps the endpoint alive so a client c
 | `_source` | `video` | **Webhook** can emit video input. |
 | `_source` | `image` | **Webhook** can emit image input. |
 | `_source` | `questions` | **Webhook** can emit question input. |
+| `_source` | `questions` | **Agent** emits the start's payload as a question. |
+| `_source` | `text` | **Agent** emits the start's payload as text. |
 
 ## Configuration
 
-These services expose no node-specific settings beyond the standard source properties. Select the service whose interaction model fits the caller, then wire its declared output lane to the downstream node that handles that data type.
+None of the five exposes node-specific settings beyond the standard source properties. Select the service whose interaction model fits the caller, then wire its declared output lane to the downstream node that handles that data type.
+
+**Agent** holds no prompt field on purpose: the prompt rides the start — a caller's payload, or the one its schedule stores — so one published agent runs with every caller's own question and nothing of theirs is stored in the shared artifact. Its delivery contract is one function, `notify(envelope)`, so there is no method or argument field either. See [Agent](agent/README.md).
 
 ### Endpoint service
 
-Use **Webhook** when another system can send an HTTP request, **Chat** when people should enter questions in a web UI, and **Dropper** when people should upload files in a web UI. Use **Tools** only to host invoke-connected tool nodes for direct client calls: it intentionally has neither a user-facing URL nor a data lane.
+Use **Webhook** when another system can send an HTTP request, **Chat** when people should enter questions in a web UI, and **Dropper** when people should upload files in a web UI. Use **Tools** only to host invoke-connected tool nodes for direct client calls: it intentionally has neither a user-facing URL nor a data lane. Use **Agent** when the run itself is one question and one answer, and when the same pipeline must also run on a schedule.
 
 ## Authentication
 
-On startup, Webhook, Chat, and Dropper publish an interface URL plus a public authorization key and private token in the monitor information. The Chat and Dropper button URLs include the public authorization key as the `auth` query parameter; Tools does not publish a user-facing URL. Treat the private token as a secret and restrict access to monitor information that contains it.
+On startup, Webhook, Chat, and Dropper publish an interface URL plus a public authorization key and private token in the monitor information. Agent publishes no URL: it is reached by address, like Tools. The Chat and Dropper button URLs include the public authorization key as the `auth` query parameter; Tools does not publish a user-facing URL. Treat the private token as a secret and restrict access to monitor information that contains it.
 
 ## Notes
 

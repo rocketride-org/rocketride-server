@@ -2675,3 +2675,145 @@ def test_a_tool_label_outside_the_trace_set_still_traces_with_its_own_text_in_th
         ('BEGIN', 'db_1.two_words_caf__()', {'name': 'db_1.two words café*()'}),
         ('ENTER', 'db_1', {'lane': 'tool'}),
     ]
+
+
+# ---------------------------------------------------------------------------
+# Delivery slots — the invoke between the flush pass and the close pass
+# ---------------------------------------------------------------------------
+
+
+def _slot_pipe(wired, *, raises=()):
+    """A fake pipe whose getControllerNodeIds answers from `wired` and records its controls.
+
+    `wired` is {slot: [nodeId, ...]}; a slot it does not name answers []. Each
+    `control(lane, envelope, nodeId=)` is recorded, and a nodeId in `raises`
+    raises instead, as a delivery tool that throws would.
+    """
+    calls = []
+
+    def controller_node_ids(slot):
+        return list(wired.get(slot, []))
+
+    def control(lane, envelope, nodeId=None):
+        calls.append((lane, nodeId, envelope.param.tool_name, envelope.param.input))
+        if nodeId in raises:
+            raise RuntimeError(f'{nodeId} refused the delivery')
+
+    pipe = SimpleNamespace(getControllerNodeIds=controller_node_ids, control=control, calls=calls)
+    return pipe
+
+
+def _slot_binding(pipe, *, failed, param_names=None, cancelled=False):
+    """A binding whose object carries the outcome a delivery reads, and the caller's public-name params."""
+    entry = SimpleNamespace(
+        objectFailed=failed,
+        objectSkipped=False,
+        completionError={'code': 7, 'message': 'a node threw'},
+        response=SimpleNamespace(toDict=lambda: {'answers': ['the brief']}),
+        completionCode=MagicMock(),
+    )
+    return DataConnPipe(
+        pipe_id=1,
+        pipe=pipe,
+        mime_type='text/plain',
+        lane='text',
+        is_open=True,
+        has_failed=False,
+        size=None,
+        written=0,
+        entry=entry,
+        caller={'paramNames': dict(param_names or {})},
+        cancelled=cancelled,
+    )
+
+
+def test_a_pipeline_that_wires_no_delivery_slot_has_none_found():
+    """The answer is what decides whether the close's two passes are split at all: no slot, no split."""
+    conn = _make_conn()
+
+    assert conn._slot_targets(_slot_pipe({})) == {}
+    # A lookup the engine refuses is the same answer: the close stays fused
+    refusing = SimpleNamespace(getControllerNodeIds=MagicMock(side_effect=RuntimeError('no such lookup')))
+    assert conn._slot_targets(refusing) == {}
+
+
+def test_both_delivery_slots_are_found_by_their_own_names():
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1'], 'onError': ['slack_1']})
+
+    assert conn._slot_targets(pipe) == {'onComplete': ['mail_1'], 'onError': ['slack_1']}
+
+
+def test_a_clean_object_is_delivered_to_on_complete_with_the_results():
+    """The envelope's params are the caller's PUBLIC names, so the tool reads the address it was given."""
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1'], 'onError': ['slack_1']})
+    binding = _slot_binding(pipe, failed=False, param_names={'prompt': 'AI trends', 'notifyEmail': 'me@example.com'})
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    # The LANE is the slot: a node is registered under the classType its link names
+    assert pipe.calls == [
+        (
+            'onComplete',
+            'mail_1',
+            'notify',
+            {'params': {'prompt': 'AI trends', 'notifyEmail': 'me@example.com'}, 'results': {'answers': ['the brief']}},
+        )
+    ]
+    assert not binding.has_failed
+
+
+def test_a_failed_object_is_delivered_to_on_error_with_its_completion_error():
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1'], 'onError': ['slack_1']})
+    binding = _slot_binding(pipe, failed=True, param_names={'prompt': 'AI trends'})
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    assert pipe.calls == [
+        (
+            'onError',
+            'slack_1',
+            'notify',
+            {'params': {'prompt': 'AI trends'}, 'error': {'code': 7, 'message': 'a node threw'}},
+        )
+    ]
+
+
+def test_nothing_is_delivered_when_the_outcomes_own_slot_is_unwired():
+    """A pipeline may deliver its answer and leave its failures to the caller."""
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1']})
+    binding = _slot_binding(pipe, failed=True)
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    assert pipe.calls == []
+
+
+def test_a_delivery_that_raises_fails_the_object():
+    """A run whose answer was never delivered is not a run that succeeded."""
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1']}, raises={'mail_1'})
+    binding = _slot_binding(pipe, failed=False)
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    assert binding.has_failed, 'the binding counts as failed'
+    assert binding.entry.completionCode.call_count == 1, 'and the object carries the reason'
+    assert 'onComplete' in binding.entry.completionCode.call_args[0][0]
+
+
+def test_a_cancelled_request_delivers_nothing():
+    """The cancel FAILS the object, so without the guard the outcome would mail someone about a run they stopped."""
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1'], 'onError': ['slack_1']})
+    # A cancel the engine accepted: the object is failed, which is exactly
+    # the state that would otherwise choose onError
+    binding = _slot_binding(pipe, failed=True, cancelled=True)
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    assert pipe.calls == [], 'a cancelled request invoked a delivery slot'
+    assert binding.entry.completionCode.call_count == 0

@@ -341,7 +341,7 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 
 **Raises:** `ValueError` (no pipeline/filepath given), `FileNotFoundError` (bad filepath), `RuntimeError` (server refused to start, refused a spec without `project_id`, or returned no control id).
 
-`use()` answers once the run has started. A source that runs by itself (its service declares `sourceKind` `scan` or `listener`, or none, which is a scan) counts as started when its run already completed cleanly before it was seen running, as a scan of a small folder does: `use()` returns as for any start. A request source whose run completed before it could take data raises with code `TASK_COMPLETED`, and a run that failed raises its own failure.
+`use()` answers once the run has started. A source that runs by itself (its service declares `sourceKind` `scan` or `listener`, or none, which is a scan) counts as started when its run already completed cleanly before it was seen running, as a scan of a small folder does: `use()` returns as for any start. A caller-driven source (`request` or `dispatched`) whose run completed before it could take data raises with code `TASK_COMPLETED`, and a run that failed raises its own failure.
 
 ```python
 # A document pipeline: webhook source -> parse -> text response
@@ -448,14 +448,14 @@ databases = answer['interfaces'].get('acme.docBrain', {}).get('database', [])
 dialect = await client.tool(address='acme.docBrain', node_id=databases[0]['nodeId'], tool='dialect')
 ```
 
-The answer also carries `parameters`: the pipeline's per-call parameters as a caller sees them, in the publisher's order. Each is `{'name', 'default', 'type'?, 'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?}`: `name` is the key a call sets in `params`, `default` is what a call gets when it omits it (the publisher's configured value, else the node's default). The node and field behind a name are not told.
+The answer also carries `parameters`: the pipeline's per-call parameters as a caller sees them, in the publisher's order. Each is `{'name', 'default', 'required'?, 'type'?, 'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?}`: `name` is the key a call sets in `params`, `default` is what a call gets when it omits it (the publisher's configured value, else the node's default). The node and field behind a name are not told. `required` rides a parameter the pipeline declares as required, and only then: a form built from this answer refuses to save without a value, while an unrequired parameter falls back to its default. A publisher declares it in the `parameters` map's object form, `{"notifyEmail": {"target": "mail_1.defaultTo", "required": true}}`, beside the plain `"topic": "agent_1.goal"` of a parameter a run may omit.
 
 ```python
 parameters = (await client.interfaces('acme.docBrain')).get('parameters', [])
 # [{'name': 'maxEdge', 'default': 1024, 'type': 'integer', 'minimum': 256, 'maximum': 4096, 'description': 'Largest input edge'}]
 ```
 
-It also carries `sources`: what each source IS, by the source's own address, from its service's declaration (the classType words cannot tell a Telegram bot from the local file system; both carry `source` alone). Each is `{'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}`: `kind` is the service's `sourceKind` (`request`: every unit arrives as a caller's request; `listener`: it listens on an outside channel; `scan`: it reads a store on its own; a service that declares none is a scan), `entry` is `tool` for a source that hosts tools or is one, else `data`, and `lanes` are the lanes it declares on `_source`. Only a `request` source is sent to.
+It also carries `sources`: what each source IS, by the source's own address, from its service's declaration (the classType words cannot tell a Telegram bot from the local file system; both carry `source` alone). Each is `{'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}`: `kind` is the service's `sourceKind` (`request`: every unit arrives as a caller's request; `listener`: it listens on an outside channel; `scan`: it reads a store on its own; `dispatched`: the start carries the work, so it is both called and scheduled (the Agent source); a service that declares none is a scan), `entry` is `tool` for a source that hosts tools or is one, else `data`, and `lanes` are the lanes it declares on `_source`. A `request` or `dispatched` source is sent to; the other two are not.
 
 ```python
 sources = (await client.interfaces('acme.docBrain')).get('sources', {})
@@ -500,6 +500,56 @@ rows = await client.tool(token=token, tool='search', input={'query': 'invoices'}
 ### `async ping(token: str = None) -> None`
 
 Test connectivity to the RocketRide server. Raises `RuntimeError` if the server does not respond. Time the call to measure round-trip latency.
+
+### The pipeline builder (`PipelineBuilder`)
+
+A pipeline written in code, DERIVED from the workspace's own vendored catalog:
+every component, setting, lane and slot it accepts is one
+`.rocketride/services-catalog.json` and `.rocketride/schema/<provider>.json`
+declare (both written by `rocketride login` / `init`). Nothing about any node
+lives in the SDK, so the builder cannot drift from the nodes the server runs —
+which is why it is derived rather than a hand-written
+`define_agent(model=, prompt=, tools=)` signature that freezes one topology in
+source. Node-only: it reads those files off disk.
+
+```python
+from rocketride import PipelineBuilder
+
+build = PipelineBuilder('brief', name='Research brief')          # workspace='.' by default
+source = build.add('agent_source')                                # numbered agent_source_1
+agent = build.add('agent_rocketride', max_waves=8).reads('questions', source)
+build.add('llm_anthropic', model='claude-opus-5-5').serves('llm', agent)
+build.add('memory_internal').serves('memory', agent)
+mail = build.add('tool_gmail', access='send').serves('onComplete', source)
+build.add('response_answers').reads('answers', agent)
+build.expose('notifyEmail', mail, 'defaultTo', required=True)
+
+await client.use(pipeline=build.build())        # or: open('brief.pipe','w').write(build.to_json())
+```
+
+- `add(provider, *, id=None, **settings)` — a component the catalog lists, with
+  settings it declares. The id is numbered after the provider unless given.
+- `Component.reads(lane, producer)` — an `input` link; refused unless the
+  producer declares that output lane.
+- `Component.serves(slot, controller)` — a `control` link, declared by the
+  SERVED component as a `.pipe` declares it; refused unless the controller
+  offers that `invoke` slot.
+- `Component.set(**settings)` — more settings later.
+- `expose(name, component, key, *, required=False)` — a per-call parameter
+  under a public name; refused unless the leaf is `param`-flagged. `required`
+  writes the map's object form.
+- `start_at(component)` — the source a run starts at (found by itself when the
+  pipeline has exactly one).
+- `build()` / `to_json()` — the pipeline as a dict, or as the text of a `.pipe`.
+- `choices(class_type=None)` — what this workspace offers, for choosing.
+
+Every refusal (`BuilderError`) names what the catalog does declare: an unknown
+component names the nearest listed ones, an unknown setting names what the
+component takes, a wrong lane or slot names what it offers. A workspace
+provisioned by an older CLI carries no settings in its schema files, and the
+builder says so rather than accepting anything — `rocketride login` re-vendors
+them. `rocketride validate` remains the check; this refuses only what the
+catalog can judge.
 
 ## 4. Sending Data
 
@@ -939,7 +989,7 @@ Point an audience at a published version. Promotion (Staging to Production) and 
 
 #### State & Runs
 
-- `async deploy.run(project_id: str, source_id: str, team_id: str) -> dict` — start one deployed source NOW (manual trigger). The run executes as the team and carries no human identity; billing attributes to the org and team, and who fired it is recorded in the audit history. The deployment must be enabled, and the source must not be a request source (a webhook, chat, dropper or tools source is refused: its callers start it). Returns `{'token', 'version'}`; a scan that finishes cleanly before it is seen running (a small folder) has started and returns the same way, and a run that fails raises its failure. A manual run has no run window: it executes until the pipeline finishes or the returned token is terminated (the schedule's `ttl` applies to scheduled fires only), so a long-lived pipeline can keep running and billing until it finishes or is terminated; disabling the deployment refuses new runs but does not stop one already going.
+- `async deploy.run(project_id: str, source_id: str, team_id: str, *, payload: str | None = None, params: dict | None = None) -> dict` — start one deployed source NOW (manual trigger). The run executes as the team and carries no human identity; billing attributes to the org and team, and who fired it is recorded in the audit history. The deployment must be enabled, and the source must not be a request source (a webhook, chat, dropper or tools source is refused: its callers start it). Returns `{'token', 'version'}`; a scan that finishes cleanly before it is seen running (a small folder) has started and returns the same way, and a run that fails raises its failure. A manual run has no run window: it executes until the pipeline finishes or the returned token is terminated (the schedule's `ttl` applies to scheduled fires only), so a long-lived pipeline can keep running and billing until it finishes or is terminated; disabling the deployment refuses new runs but does not stop one already going. `payload` and `params` are what a `dispatched` source's start carries: they are dispatched to the run over the values `set_source_config` stored, params by name, so one deployment answers its own question now with a different topic. The call returns when the run STARTED, not when it answered. Every other kind of source takes neither.
 - `async deploy.disable(project_id: str, team_id: str) -> Deployment` — the kill switch: nothing new runs (schedules stop firing, manual runs are refused) until enabled again. A run already in progress is not stopped; terminate it by token.
 - `async deploy.enable(project_id: str, team_id: str) -> Deployment` — enable a disabled deployment.
 - `async deploy.remove(project_id: str, team_id: str) -> Deployment` — soft-remove one team's deployment. Listings hide it; the audit history and every registry artifact survive. Re-deploying any version revives it.
@@ -950,7 +1000,7 @@ Point an audience at a published version. Promotion (Staging to Production) and 
 - `async deploy.set_schedule(project_id: str, source_id: str, schedule: str | None, team_id: str, *, ttl: int | None = None) -> Deployment` — set (or clear) one source's schedule on any publication of the pipe: a team, `'@me'` or `'@public'`; a scheduled run is billed to the team stamped on the pointer when it was published. `schedule` is a 5-field cron expression; `None` or `'manual'` clears it. `ttl` is **the run-window bound** in seconds — how long each scheduled run may execute before the server ends it; `None` = run each task until the pipeline finishes on its own. Editing cron/ttl preserves the paused flag (a new schedule starts unpaused). A request source is refused (its callers start it), and a listener's schedule needs a `ttl`.
 - `async deploy.pause_schedule(project_id: str, source_id: str, team_id: str) -> Deployment` — pause ONE source's schedule; cron/ttl stay configured, it just stops firing until resumed.
 - `async deploy.resume_schedule(project_id: str, source_id: str, team_id: str) -> Deployment` — resume a paused source schedule.
-- `async deploy.set_source_config(project_id: str, source_id: str, team_id: str, *, trace_level: str | None = None, debug_out: bool = False) -> Deployment` — set one source's execution settings for deploy runs (scheduled and manual alike). `trace_level`: `'none'`|`'metadata'`|`'summary'`|`'full'` (`None` = the deploy default, full); `debug_out`: full task debug output. Editing the schedule never touches these.
+- `async deploy.set_source_config(project_id: str, source_id: str, team_id: str, *, trace_level: str | None = None, debug_out: bool = False, payload: str | None = None, params: dict | None = None) -> Deployment` — set one source's execution settings for deploy runs (scheduled and manual alike), and the dispatch its fires carry. `trace_level`: `'none'`|`'metadata'`|`'summary'`|`'full'` (`None` = the deploy default, full); `debug_out`: full task debug output. Editing the schedule never touches these. `payload` (the question to ask) and `params` (its values by the public name the pipeline exposes) are the work a `dispatched` source's every fire writes to the run; they live on THIS deployment, never in the pipeline artifact, which is what makes one published agent shareable — each subscriber's deployment holds its own brief and its own notification address. Each argument is written only when given, so setting the trace level leaves a stored dispatch alone; `''` and `{}` clear them.
 - `async deploy.preview(schedule: str, count: int | None = None) -> SchedulePreview` — validate a cron expression and return its next occurrences: `{'valid', 'next'}` plus `'error'` when invalid. This is THE single cron evaluator — use it instead of parsing cron client-side, so previews can never disagree with what the scheduler fires.
 
 **Write crons in the shapes the schedule editor understands.** The platform's
@@ -998,7 +1048,7 @@ await client.deploy.set_schedule(
 
 If you omit `ttl`, each scheduled run executes until the pipeline finishes on its own — correct for batch jobs that end naturally, wrong for always-on sources that must only occupy a window.
 
-Only a source that drives itself takes a schedule or a run-now. A request source (`webhook`, `chat`, `dropper`, `tools`) is started by its callers, so `set_schedule`, `resume_schedule` and `deploy.run` refuse it with `"<name>" is a request source: its callers start it, so it takes no schedule or run-now` (clearing or pausing a stored schedule is still allowed). A listener (`telegram`, `discord`) never ends by itself, so its schedule needs a `ttl` (without one it is refused with `"<name>" is a listener source: it runs until its run window closes, so its schedule needs a run window`); its run-now runs until terminated. A scan source (`filesys`, object stores, …) and a provider that declares no kind take both. A scheduled fire or run-now of a scan that completes cleanly before it is seen running counts as a run that started, not a failure.
+Only a source that drives itself takes a schedule or a run-now. A request source (`webhook`, `chat`, `dropper`, `tools`) is started by its callers, so `set_schedule`, `resume_schedule` and `deploy.run` refuse it with `"<name>" is a request source: its callers start it, so it takes no schedule or run-now` (clearing or pausing a stored schedule is still allowed). A listener (`telegram`, `discord`) never ends by itself, so its schedule needs a `ttl` (without one it is refused with `"<name>" is a listener source: it runs until its run window closes, so its schedule needs a run window`); its run-now runs until terminated. A scan source (`filesys`, object stores, …) and a provider that declares no kind take both. A scheduled fire or run-now of a scan that completes cleanly before it is seen running counts as a run that started, not a failure. A `dispatched` source (the Agent source) takes both, and its start CARRIES the work: the deployment stores the payload and parameter values each fire writes to the run (SET_CONFIG), and a run-now may replace them for one fire. Its run is stopped when that round trip ends, so the next firing is never skipped.
 
 ## 10. Apps
 

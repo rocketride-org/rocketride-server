@@ -40,6 +40,7 @@ import { resolveTeamArg } from '../../client/deploy-helpers';
 import { Deployment, DeployFailure, DeployFailureData, DeployHistoryEntry } from '../../client/types';
 import { Output } from '../output';
 import { addDeployConnectionOptions, connectDeploy, promptLine, runCliCommand, formatWhen } from '../common';
+import { askParams } from './agent';
 
 /**
  * A typed `--team` as the wire takes it: passed through, for the server to
@@ -129,15 +130,23 @@ const TRACE_LEVELS = ['none', 'metadata', 'summary', 'full'] as const;
  *
  * @param project - The project id.
  * @param source - The source id.
- * @param options - Parsed options (`--team`, `--trace-level`, `--debug-out`).
+ * @param options - Parsed options (`--team`, `--trace-level`, `--debug-out`,
+ *                  and the stored dispatch: `--payload`, `--param`).
  * @param out - Command output.
  * @returns The exit code.
  */
-export async function executeDeploySourceConfig(project: string, source: string, options: { uri?: string; apikey?: string; team?: string; traceLevel?: string; debugOut?: boolean }, out: Output): Promise<number> {
+export async function executeDeploySourceConfig(project: string, source: string, options: { uri?: string; apikey?: string; team?: string; traceLevel?: string; debugOut?: boolean; payload?: string; param?: string[] }, out: Output): Promise<number> {
 	const traceLevel = options.traceLevel as (typeof TRACE_LEVELS)[number] | undefined;
 	if (traceLevel !== undefined && !TRACE_LEVELS.includes(traceLevel)) {
 		return out.fail(`Unknown trace level '${options.traceLevel}'`, `use one of: ${TRACE_LEVELS.join(', ')}`);
 	}
+	// step: the DISPATCH a dispatched source's every firing carries (the
+	// question, and the parameter values to ask it with). Given means
+	// written; absent leaves what is stored, as every other setting here does
+	const dispatch = askParams(options.param);
+	if ('problem' in dispatch) return out.fail(dispatch.problem);
+	const params = options.param === undefined ? undefined : dispatch.params;
+
 	const client = await connectDeploy(options, out);
 	if (!client) return 1;
 	const teamId = teamArgOf(options.team);
@@ -146,9 +155,15 @@ export async function executeDeploySourceConfig(project: string, source: string,
 	const deployment = await client.deploy.setSourceConfig(project, source, teamId, {
 		traceLevel: traceLevel ?? current?.traceLevel,
 		debugOut: options.debugOut ?? current?.debugOut ?? false,
+		...(options.payload !== undefined ? { payload: options.payload } : {}),
+		...(params !== undefined ? { params } : {}),
 	});
 	const config = deployment.schedules?.[source];
 	out.line(`Source ${project}/${source}: trace ${config?.traceLevel ?? traceLevel ?? 'full'}, debug output ${(config?.debugOut ?? options.debugOut) ? 'on' : 'off'}.`);
+	if (config?.payload !== undefined || config?.params !== undefined) {
+		const names = Object.keys(config?.params ?? {});
+		out.line(`Each firing asks: ${config?.payload ? JSON.stringify(config.payload) : '(nothing stored)'}${names.length ? `, with ${names.join(', ')}` : ''}.`);
+	}
 	out.result({ deployment: withTeamName(deployment) });
 	return 0;
 }
@@ -540,6 +555,8 @@ Examples:
 		.option('--trace-level <level>', 'none, metadata, summary, or full (default: full)')
 		.option('--debug-out', 'Turn full task debug output on')
 		.option('--no-debug-out', 'Turn full task debug output off')
+		.option('--payload <text>', "The question every firing of a dispatched source asks ('' clears it)")
+		.option('--param <name=value...>', 'A parameter value every firing runs with; repeatable (none clears them)')
 		.action(async (project, source, options) => {
 			await runCliCommand(options, (out) => executeDeploySourceConfig(project, source, options, out));
 		});
