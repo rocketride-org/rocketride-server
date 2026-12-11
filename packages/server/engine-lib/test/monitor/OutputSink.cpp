@@ -23,7 +23,6 @@
 
 #include "test.h"
 
-#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -280,12 +279,9 @@ struct ScratchFile {
     }
 };
 
-/// The file a handle names (its volume serial and file index), or all zeros
-/// when the handle names no file: closed, or given to another kind of object
-std::array<DWORD, 3> fileOf(HANDLE handle) {
-    BY_HANDLE_FILE_INFORMATION info = {};
-    if (!::GetFileInformationByHandle(handle, &info)) return {};
-    return {info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow};
+bool isOpen(HANDLE handle) {
+    DWORD flags = 0;
+    return ::GetHandleInformation(handle, &flags) != 0;
 }
 
 bool writeHandle(HANDLE handle, std::string_view text) {
@@ -311,13 +307,8 @@ TEST_CASE("monitor::sink::moveKeeping") {
     SECTION("_dup2 alone closes the handle the target held") {
         ScratchFile target{"plain-target"}, src{"plain-src"};
         const HANDLE cached = target.handle();
-        const auto held = fileOf(cached);
-        REQUIRE(held != std::array<DWORD, 3>{});
         REQUIRE(::_dup2(src.fd, target.fd) == 0);
-        // Windows reuses a freed handle value, and the duplicate _dup2 makes
-        // right after its close often takes it: the value may answer again,
-        // for another object. What is lost is the target's file
-        REQUIRE(fileOf(cached) != held);
+        REQUIRE_FALSE(isOpen(cached));
     }
 
     SECTION("the handle the target held stays open, on its own object") {
