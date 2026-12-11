@@ -301,6 +301,27 @@ def test_a_remote_whose_authority_holds_a_backslash_is_sent_no_probe_and_no_toke
     and the redirect probe sent the connection's user name and token to evil.example. Refused before anything is
     sent.
     """
+    sent, repo = _probing_repo(monkeypatch)
+
+    with pytest.raises(git_repo.GitError):
+        repo._check_redirects('https://evil.example\\@github.com/acme/repo', 'git-upload-pack')
+    assert sent == []
+
+
+def test_a_remote_whose_authority_holds_a_second_at_is_sent_no_probe_and_no_token(monkeypatch):
+    """The probe's own check: ``https://evil@x@github.com/acme/repo`` passes the origin check (its host is read after
+    the last @), and only the plain-authority rule the probe runs first (_url_refused) keeps the connection's token
+    from being sent with an authority the clients may read apart.
+    """
+    sent, repo = _probing_repo(monkeypatch)
+
+    with pytest.raises(git_repo.GitError):
+        repo._check_redirects('https://evil@x@github.com/acme/repo', 'git-upload-pack')
+    assert sent == []
+
+
+def _probing_repo(monkeypatch):
+    """A connection-mode repository whose redirect probe records each request it would send, and sends none."""
     sent = []
 
     class _Answer:
@@ -327,7 +348,4 @@ def test_a_remote_whose_authority_holds_a_backslash_is_sent_no_probe_and_no_toke
     repo = git_repo.GitRepo(
         repo_path='', auth_type='connection', username='bot', token='conn-git-token-9', origin=origin
     )
-
-    with pytest.raises(git_repo.GitError):
-        repo._check_redirects('https://evil.example\\@github.com/acme/repo', 'git-upload-pack')
-    assert sent == []
+    return sent, repo

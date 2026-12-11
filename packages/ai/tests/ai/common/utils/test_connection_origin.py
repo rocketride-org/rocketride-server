@@ -191,6 +191,9 @@ def test_an_origin_with_no_path_takes_every_path_on_its_server():
         ('https://api.example.com/v2/a b', 'control character'),
         ('https://api.example.com/v2/\x0busers', 'control character'),
         ('https://evil.example\x0b@api.example.com/v2', 'control character'),
+        # The C1 control characters, U+0080 to U+009F, as Git's own check refuses them
+        ('https://evil.example\x80@api.example.com/v2', 'control character'),
+        ('https://api.example.com/v2/\x9fusers', 'control character'),
         # Refused before urlsplit, which would drop them: a tab, a carriage return, a line feed
         ('https://evil.example\t@api.example.com/v2', 'line break'),
         ('https://evil.example\r@api.example.com/v2', 'line break'),

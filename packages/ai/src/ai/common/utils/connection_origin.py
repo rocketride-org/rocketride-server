@@ -72,6 +72,7 @@ No engine imports: safe to load standalone in node unit tests.
 from __future__ import annotations
 
 import ipaddress
+import unicodedata
 from typing import Tuple
 from urllib.parse import SplitResult, urlsplit
 
@@ -95,7 +96,9 @@ def _parts(url: object, what: str) -> SplitResult:
     # Read on the raw text, before urlsplit, which drops a tab, a carriage return and a line feed anywhere and
     # strips a leading or trailing space: what the HTTP client is handed is the text as given. requests
     # percent-encodes such a character inside the authority and httpx refuses it; neither may be a key's address
-    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+    # A control character is any of Unicode's (category Cc: U+0000 to U+001F, DEL, and U+0080 to U+009F), as
+    # Git's own check of a remote refuses them
+    if any(ch.isspace() or unicodedata.category(ch) == 'Cc' for ch in url):
         raise ConnectionOriginError(f'{what} holds a space, a tab, a line break or a control character')
     # urlsplit and httpx read the host of https://evil.example\@host after the @, while requests (urllib3) ends
     # the authority at the backslash and connects to evil.example: a backslash is refused wherever it stands

@@ -463,7 +463,8 @@ def preflight(
         http.get(f'{base_url}/healthz', timeout=timeout, verify=verify_tls)
         return
     except requests.RequestException as exc:
-        raise ValueError(_unreachable_message(base_url, exc)) from exc
+        # Chained to nothing, as the request errors are: requests' text can quote the whole URL, a login in it
+        raise ValueError(_unreachable_message(base_url, exc)) from None
 
 
 def _unreachable_message(base_url: str, exc: Exception) -> str:
