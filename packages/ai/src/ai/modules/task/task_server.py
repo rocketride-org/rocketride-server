@@ -1089,6 +1089,10 @@ class TaskServer(DAPBase):
         # Initialize registries for connection and task management
         self._task_control = ControlRegistry()  # Control registry: control id, with the name index inside
         self._engines = EngineRegistry()  # Engine pool: content key -> engine, start lock inside
+        # Every engine whose stop began and has not ended: mid-stop (out of the pool already), or left running by a
+        # stop that gave up, its key kept or taken by a newer engine. Kept here until a stop ends it, so a revoked
+        # connection it was handed still reaches it (_stop_engine_now, connection_changed)
+        self._engines_stopping: Set[TaskEngine] = set()
         self._engine_unavailable: Dict[str, Tuple[str, str]] = {}  # Control key -> (engineKey, reason)
         # Which control each live request tree belongs to, by wire traceId (plan 7.5)
         self.trace_owners = TraceOwners()
@@ -1259,6 +1263,9 @@ class TaskServer(DAPBase):
                 for engine in list(self._engines.values()):
                     if not engine.holds and engine.is_task_complete():
                         self._engines.unregister(engine)
+
+                # An engine left running that has ended by itself since is let go of, not kept until a revocation
+                self._stopping_engines()
 
             except Exception as e:
                 # Log cleanup errors but continue operation to maintain system stability
@@ -3860,7 +3867,9 @@ class TaskServer(DAPBase):
         a new start of its pipeline is refused (``_require_not_left_running``;
         such an engine's key names its control, R199), and
         ``stop_engine(key)`` reaches it to signal it again. A later stop that ends it takes it out. An engine
-        started under the key while the stop still signalled keeps the key.
+        started under the key while the stop still signalled keeps the key. From the start of its stop until a stop
+        ends it, the engine is in ``_engines_stopping``, pooled or not (mid-stop, or left running beside a newer
+        engine of its key), so a revoked connection it was handed still signals its stop (:meth:`connection_changed`).
         Every engine stop comes here: the take-back and the pool removal after
         the stop live only here.
 
@@ -3868,10 +3877,12 @@ class TaskServer(DAPBase):
             engine: The engine to stop.
             reason: Why ('user', 'ttl', 'ops', 'unpublished').
         """
+        self._engines_stopping.add(engine)
         self._drop_engine(engine)
         await engine.stop_task(reason)
         if not engine.left_running:
             self._engines.unregister(engine)
+            self._engines_stopping.discard(engine)
             return
         key = engine.engine_key
         current = self._engines.get(key)
@@ -4499,11 +4510,17 @@ class TaskServer(DAPBase):
         ended them, and its next start fetches the row again. It is not counted. The one exception is a self-driven
         source still starting: it may already have fetched the connection for its own work, and no release reaches
         an engine before it runs, so a revocation stops it (counted in ``stillHeld`` and ``ended``, not
-        ``released``).
+        ``released``). An engine whose stop began is the other: mid-stop, or left running by a stop that gave up
+        (``TaskEngine.left_running``), it takes no release, yet still holds what its nodes were handed
+        (``TaskEngine.handed_rows``), its controls gone or not. On a revocation of a row it was handed, a stop is
+        started for it again, whether it keeps its key or was left beside a newer engine of it; it is counted once in
+        ``stillHeld`` and ``ended``.
 
         A control is also reached by a row another caller's fetch chose (their own row, recorded on the control as
         ``caller_rows`` when it was served): its IGlobals are released the same way, but a revocation of such a row
-        stops nothing, since the control is not that caller's to end; their next fetch is refused.
+        stops no control, since the control is not that caller's to end; their next fetch is refused. An engine
+        whose stop began is another matter: its stop was asked for already, so a revocation of any row it was
+        handed, another caller's included, signals it again.
 
         On a revocation the release is awaited in the background, and an engine that could not be told (its data
         channel failed) has the control stopped instead: nothing else would retire the revoked secret's slots. An
@@ -4521,9 +4538,10 @@ class TaskServer(DAPBase):
 
         Returns:
             ``released`` (controls whose running engine was told to end their IGlobals), ``stillHeld`` (controls on
-            the row with work under way on the old secret), ``ended`` (those of the held ones a revocation started a
-            stop for) and ``controls``: the ids of the controls counted that the caller may see. Never a value, a
-            field or a secret.
+            the row with work under way on the old secret, and engines whose stop began that were handed the row),
+            ``ended`` (those of the held ones a revocation started a stop for, such engines included) and
+            ``controls``: the ids of the controls counted that the caller may see (an engine has none to name).
+            Never a value, a field or a secret.
         """
         released, still_held, ended = 0, 0, 0
         named: List[str] = []
@@ -4568,12 +4586,34 @@ class TaskServer(DAPBase):
                     named.append(control.id)
             except Exception as error:  # noqa: BLE001 - the release went; only this control's counts are short
                 self.debug_message(f'Connection row {row_id}: a control could not be counted ({type(error).__name__})')
-        if released:
+
+        # Step 4: an engine whose stop began (mid-stop, or left running by a stop that gave up) takes no release and
+        # still holds what it was handed; on a revocation of a row it was handed, a stop is started for it again,
+        # which waits for any stop under way and signals once more if that one gives up. Counted as held and ended,
+        # once per engine
+        engines_signalled = 0
+        if revoked:
+            for engine in self._stopping_engines():
+                if row_id in engine.handed_rows:
+                    engines_signalled += 1
+                    still_held += 1
+                    ended += 1
+                    self._in_background(
+                        self._stop_engine_now(engine, 'connection revoked'), f'stop of engine {engine.engine_key}'
+                    )
+        if released or engines_signalled:
             self.debug_message(
                 f'Connection row {row_id} changed: {released} control(s) released, {still_held} still held'
                 + (f', {ended} ended' if ended else '')
+                + (f', {engines_signalled} stopping engine(s) signalled again' if engines_signalled else '')
             )
         return {'released': released, 'stillHeld': still_held, 'ended': ended, 'controls': named}
+
+    def _stopping_engines(self) -> List[TaskEngine]:
+        """The engines whose stop began and has not ended (``_engines_stopping``); those that ended are dropped."""
+        for engine in [engine for engine in self._engines_stopping if engine.state is not EngineState.STOPPING]:
+            self._engines_stopping.discard(engine)
+        return list(self._engines_stopping)
 
     async def _release_or_stop(self, engine: TaskEngine, control: TaskControl) -> None:
         """

@@ -508,6 +508,7 @@ def test_project_status_fills_the_open_tool_notes_node_id_with_the_controls_sour
 @pytest.mark.asyncio
 async def test_the_opener_is_delivered_first_and_skipped_in_the_fan_out():
     ts = TaskServer.__new__(TaskServer)
+    ts._engines_stopping = set()
     ts._task_control = {'k': object()}
     ts.debug_message = MagicMock()
     order = []

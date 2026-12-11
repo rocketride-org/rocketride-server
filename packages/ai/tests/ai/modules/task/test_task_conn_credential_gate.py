@@ -428,6 +428,7 @@ def _team_run(address, task_id):
 async def _monitor_conn(identity):
     """A real TaskConn on a real TaskServer holding an in-scope and an out-of-scope run."""
     server = TaskServer.__new__(TaskServer)
+    server._engines_stopping = set()
     runs = [_team_run(ADDRESS, 'task-in'), _team_run(OTHER_ADDRESS, 'task-out')]
     server._task_control = ControlRegistry({run.key: run for run in runs})
     server._engines = EngineRegistry()
@@ -632,6 +633,7 @@ async def test_wildcard_subscription_ends_with_the_session():
 def _session_conn(identity):
     """An authenticated TaskConn on a TaskServer with no runs, ready to deauth."""
     server = TaskServer.__new__(TaskServer)
+    server._engines_stopping = set()
     server._task_control = ControlRegistry()
     server._engines = EngineRegistry()
     server._engine_unavailable = {}

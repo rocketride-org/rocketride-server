@@ -241,6 +241,7 @@ def clock(monkeypatch):
 def _server() -> TaskServer:
     """A TaskServer shell with the control and engine registries."""
     ts = TaskServer.__new__(TaskServer)
+    ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
     ts._engines = EngineRegistry()
     ts._engine_unavailable = {}
