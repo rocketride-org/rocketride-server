@@ -55,6 +55,7 @@ const TARGETS = [
 	['packages/client-python/scripts/tasks.js', 'client-python:run-pytest', 'py-test-server'],
 	['packages/client-mcp/scripts/tasks.js', 'client-mcp:run-pytest', 'mcp-test-server'],
 	['packages/server/scripts/tasks.js', 'server:run-rocketlib-test'],
+	['packages/client-typescript/scripts/tasks.js', 'client-typescript:cli-parity'],
 ];
 
 for (const [tasksFile, name, bracket] of TARGETS) {

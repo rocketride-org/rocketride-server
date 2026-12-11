@@ -55,6 +55,7 @@ import os
 import re
 import sys
 
+from .utils.common import positive_count
 from .utils.env import (
     ENV_DEPLOY_APIKEY,
     ENV_DEPLOY_URI,
@@ -62,6 +63,13 @@ from .utils.env import (
     ENV_DEV_URI,
     load_dot_env,
 )
+
+
+class _Parser(argparse.ArgumentParser):
+    """A parser that refuses an abbreviated flag (`--ur` is not `--uri`); every subparser gets this class."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **{**kwargs, 'allow_abbrev': False})
 
 
 def _add_connection_args(parser: argparse.ArgumentParser, *, json_arg: bool = True) -> None:
@@ -81,7 +89,7 @@ def _add_connection_args(parser: argparse.ArgumentParser, *, json_arg: bool = Tr
 
     parser.add_argument(
         '--uri',
-        default=os.getenv(ENV_DEV_URI, CONST_DEFAULT_WEB_LOCAL),
+        default=os.getenv(ENV_DEV_URI) or CONST_DEFAULT_WEB_LOCAL,
         help=f'RocketRide server URI (can use {ENV_DEV_URI} in .env or env var)',
     )
     parser.add_argument(
@@ -121,7 +129,7 @@ def _registry_version(text: str) -> int:
 
     ``int()`` would accept ``'0'`` and the TypeScript CLI's ``parseInt`` once
     read ``'3.5'`` as 3: a typo must never address a neighbouring version.
-    Mirrors ``executeDeployDelete`` in the TypeScript CLI (``3`` and ``v3``).
+    Mirrors ``versionArgument`` in the TypeScript CLI (``3`` and ``v3``).
 
     Args:
         text: The argument as typed.
@@ -162,7 +170,7 @@ def setup_parser() -> argparse.ArgumentParser:
     Returns:
         The configured root parser.
     """
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         description='RocketRide Unified Pipeline and File Management CLI',
         epilog='Use "rocketride <command> --help" for command-specific help',
     )
@@ -222,7 +230,9 @@ def setup_parser() -> argparse.ArgumentParser:
             'the run is addressed developerId.<token>.source; not a credential'
         ),
     )
-    start_parser.add_argument('--threads', type=int, default=4, help='Number of threads (default: %(default)s)')
+    start_parser.add_argument(
+        '--threads', type=positive_count, default=4, help='Number of threads (default: %(default)s)'
+    )
     start_parser.add_argument(
         '--args', dest='pipeline_args', nargs=argparse.REMAINDER, help='Additional pipeline arguments'
     )
@@ -250,13 +260,15 @@ def setup_parser() -> argparse.ArgumentParser:
         default=os.getenv('ROCKETRIDE_TOKEN'),
         help='Existing task token to use for uploads (can use ROCKETRIDE_TOKEN in .env or env var)',
     )
-    upload_parser.add_argument('--threads', type=int, default=4, help='Number of threads (default: %(default)s)')
+    upload_parser.add_argument(
+        '--threads', type=positive_count, default=4, help='Number of threads (default: %(default)s)'
+    )
     upload_parser.add_argument(
         '--max-concurrent',
         dest='max_concurrent',
-        type=int,
+        type=positive_count,
         default=5,
-        help='Maximum concurrent uploads (accepted for parity; the Python client parallelizes automatically)',
+        help='Maximum number of concurrent file uploads (default: %(default)s)',
     )
     upload_parser.add_argument(
         '--args', dest='pipeline_args', nargs=argparse.REMAINDER, help='Additional pipeline arguments'
@@ -618,7 +630,7 @@ def setup_parser() -> argparse.ArgumentParser:
     )
     _add_deploy_connection_args(d_publish)
     d_publish.add_argument('project', help='Project id')
-    d_publish.add_argument('version', type=int, help='Registry version number')
+    d_publish.add_argument('version', type=_registry_version, help='Registry version number')
     d_publish.add_argument('--team', default='', help='Team to bind')
 
     d_run = deploy_subparsers.add_parser('run', help="Trigger a deployment's source to run now")
@@ -630,7 +642,7 @@ def setup_parser() -> argparse.ArgumentParser:
     d_artifact = deploy_subparsers.add_parser('artifact', help="Fetch one registry version's artifact JSON")
     _add_deploy_connection_args(d_artifact)
     d_artifact.add_argument('project', help='Project id')
-    d_artifact.add_argument('version', type=int, help='Registry version number')
+    d_artifact.add_argument('version', type=_registry_version, help='Registry version number')
 
     d_interfaces = deploy_subparsers.add_parser(
         'interfaces',
@@ -664,7 +676,7 @@ def setup_parser() -> argparse.ArgumentParser:
     d_log = deploy_subparsers.add_parser('log', help="Read an app version's build log")
     _add_deploy_connection_args(d_log)
     d_log.add_argument('app_id', help='App id')
-    d_log.add_argument('version', type=int, help='Registry version number')
+    d_log.add_argument('version', type=_registry_version, help='Registry version number')
 
     d_schedule = deploy_subparsers.add_parser('schedule', help='Per-source schedule operations')
     schedule_subparsers = d_schedule.add_subparsers(
@@ -677,7 +689,7 @@ def setup_parser() -> argparse.ArgumentParser:
     s_set.add_argument('source', help='Source component id')
     s_set.add_argument('cron', help="5-field cron expression, or 'none'")
     s_set.add_argument('--team', default='', help='Team the deployment belongs to')
-    s_set.add_argument('--ttl', type=int, help='Run window in seconds (fixed window)')
+    s_set.add_argument('--ttl', type=positive_count, help='Run window in seconds (fixed window)')
 
     for verb, help_text in (
         ('pause', "Pause a source's schedule (cron/ttl kept, never fires)"),
@@ -694,7 +706,9 @@ def setup_parser() -> argparse.ArgumentParser:
     )
     _add_deploy_connection_args(s_preview)
     s_preview.add_argument('cron', help='5-field cron expression')
-    s_preview.add_argument('--count', type=int, default=5, help='Number of occurrences to show (default: %(default)s)')
+    s_preview.add_argument(
+        '--count', type=positive_count, default=5, help='Number of occurrences to show (default: %(default)s)'
+    )
 
     return parser
 
@@ -745,22 +759,22 @@ async def _dispatch(args) -> int:
                 'Error: Profile subcommand is required (start, stop, run, status, list, report, threads, tree)',
                 file=sys.stderr,
             )
-            return 1
+            return 2
         return await run_profile(args)
     if args.command == 'store':
         if not getattr(args, 'store_subcommand', None):
             print('Error: Store subcommand is required (dir, type, write, rm, mkdir, stat)', file=sys.stderr)
-            return 1
+            return 2
         return await run_store(args)
     if args.command == 'app':
         if not getattr(args, 'app_subcommand', None):
             print('Error: App subcommand is required (create, deploy, verify)', file=sys.stderr)
-            return 1
+            return 2
         return await run_app(args)
     if args.command == 'pipe':
         if not getattr(args, 'pipe_subcommand', None):
             print('Error: Pipe subcommand is required (new)', file=sys.stderr)
-            return 1
+            return 2
         return await run_pipe(args)
     if args.command == 'deploy':
         if not getattr(args, 'deploy_subcommand', None):
@@ -768,10 +782,10 @@ async def _dispatch(args) -> int:
                 'Error: Deploy subcommand is required (add, list, get, versions, history, failures, publish, run, artifact, enable, disable, remove, delete, log, schedule)',
                 file=sys.stderr,
             )
-            return 1
+            return 2
         if args.deploy_subcommand == 'schedule' and not getattr(args, 'schedule_subcommand', None):
             print('Error: Schedule subcommand is required (set, pause, resume, preview)', file=sys.stderr)
-            return 1
+            return 2
         return await run_deploy(args)
     print(f'Unknown command: {args.command}', file=sys.stderr)
     return 1
@@ -822,8 +836,8 @@ def main() -> None:
     args = parser.parse_args()
 
     if not args.command:
-        parser.print_help()
-        sys.exit(1)
+        parser.print_help(sys.stderr)
+        sys.exit(2)
 
     try:
         exit_code = asyncio.run(_dispatch(args))

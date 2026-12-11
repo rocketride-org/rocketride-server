@@ -63,6 +63,7 @@ import { registerDeployCommands } from './commands/deploy';
 import { registerPipeCommands } from './commands/pipe';
 import { registerProfileCommands } from './commands/profile';
 import { disconnectAll, takeInterrupt } from './common';
+import { Output } from './output';
 import { SDK_VERSION } from '../client/constants';
 
 // The workspace .env must be in process.env before the command groups
@@ -89,6 +90,10 @@ function setupSignalHandlers(): void {
 			return;
 		}
 		shuttingDown = true;
+		// The requests the disconnect cuts off are not the command's errors. Ctrl+C
+		// prints one line, as the Python CLI does; SIGTERM ends silently
+		Output.silenced = true;
+		if (signal === 'SIGINT') console.error('\nOperation interrupted by user');
 		const forceExitTimer = setTimeout(() => process.exit(exitCode), FORCE_EXIT_TIMEOUT_MS);
 		try {
 			await disconnectAll();
@@ -133,6 +138,9 @@ Connections (.env, written by 'rocketride login' / 'init'):
 
 Run 'rocketride <command> --help' for details, e.g. 'rocketride app --help'.`,
 		);
+	// A wrong command line, a stray argument included, exits 2 (--help and --version exit 0); every command created below copies both settings
+	program.exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2));
+	program.allowExcessArguments(false);
 	registerAuthCommands(program);
 	registerTaskCommands(program);
 	registerValidateCommands(program);

@@ -123,10 +123,9 @@ async def run_list(args) -> int:
             out.line('')
             for i, task in enumerate(tasks, 1):
                 out.line(f'Task {i}:')
-                out.line(f'  Name: {task.get("name", "N/A")}')
-                out.line(f'  Token: {task.get("token", "N/A")}')
-                out.line(f'  Source: {task.get("source", "N/A")}')
-                out.line(f'  Status: {task.get("status", "N/A")}')
+                for label in ('Name', 'Token', 'Source', 'Status'):
+                    value = task.get(label.lower())
+                    out.line(f'  {label}: {"N/A" if value is None else value}')
                 description = task.get('description', '')
                 if description and description != 'N/A':
                     out.line(f'  Description: {description}')
@@ -142,7 +141,9 @@ async def run_upload(args) -> int:
     Upload files to a pipeline with plain per-file progress lines.
 
     Args:
-        args: Parsed argparse namespace (files, pipeline, token, threads).
+        args: Parsed argparse namespace (files, pipeline, token, threads,
+            max_concurrent). ``threads`` sizes the pipeline this command may
+            start; ``max_concurrent`` caps how many files upload at once.
 
     Returns:
         Exit code.
@@ -202,7 +203,7 @@ async def run_upload(args) -> int:
         # command started, instead of leaving it alive until its TTL expires
         start_time = time.time()
         try:
-            results = await client.send_files(valid_files, task_token)
+            results = await client.send_files(valid_files, task_token, max_concurrent=args.max_concurrent)
         finally:
             # step: tear down a pipeline this command started
             if manage_pipeline and task_token:

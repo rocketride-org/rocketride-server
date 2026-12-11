@@ -55,7 +55,7 @@ asyncio.run(main())
 
 ## 3. Long-lived app: persist mode, callbacks, and status handling
 
-Lifecycle callbacks are awaited, so pass `async` functions:
+Lifecycle callbacks may be plain or `async` functions; these examples use `async`:
 
 ```python
 import asyncio

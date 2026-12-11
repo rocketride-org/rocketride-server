@@ -1,0 +1,8 @@
+[
+	{
+		"name": "no-abbreviated-flags",
+		"why": "--ur is not --uri: the abbreviation is a wrong command line (exit 2) and nothing is sent.",
+		"argv": ["stop", "--token", "T1", "--ur", "{URI}", "--apikey", "k"],
+		"expect": { "exit": 2, "stdout": "", "sent": [] }
+	}
+]

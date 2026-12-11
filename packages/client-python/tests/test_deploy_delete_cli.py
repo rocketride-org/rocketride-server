@@ -179,6 +179,7 @@ def test_cli_version_must_be_a_whole_registry_number(capsys):
     assert parser.parse_args(['deploy', 'delete', 'docBrain', '3']).version == 3
     assert parser.parse_args(['deploy', 'delete', 'docBrain', 'V3']).version == 3
     for typed in ('latest', '3.5', '3abc', '3e1', '0', '-3', 'v', ''):
-        with pytest.raises(SystemExit):
-            parser.parse_args(['deploy', 'delete', 'docBrain', typed])
+        for verb in ('delete', 'publish', 'artifact', 'log'):
+            with pytest.raises(SystemExit):
+                parser.parse_args(['deploy', verb, 'docBrain', typed])
     assert "invalid version '3.5'" in capsys.readouterr().err

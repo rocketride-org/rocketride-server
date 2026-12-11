@@ -24,7 +24,7 @@ exceptions on [Error Handling](/clients/typescript/errors).
 | `connect` | `connect(credential?: string \| PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult>` | `Promise<ConnectResult>` | Compatibility method that performs attach and login as one foreground operation. |
 | `disconnect` | `disconnect(): Promise<void>` | `Promise<void>` | Best-effort logout/deauthentication, then cancels pending work and detaches. |
 | `isConnected` | `isConnected(): boolean` | `boolean` | Compatibility **alias for `isAttached()`**; it does not imply authentication. |
-| `setEnv` | `setEnv(env: Record<string, string>): void` | `void` | Replaces the client's environment map, read only for the client's own connection: `login()` consults `ROCKETRIDE_APIKEY` when no explicit credential is supplied. Nothing from it is sent to a run. |
+| `setEnv` | `setEnv(env: Record<string, string>): void` | `void` | Replaces the client's environment map, read only for the client's own connection: `login()` consults `ROCKETRIDE_APIKEY` when no credential is passed, ahead of the constructor `auth`. Nothing from it is sent to a run. |
 
 Join/supersede semantics for concurrent logins are described on
 [Connection](/clients/typescript/connection#concurrent-logins). The client also
@@ -107,7 +107,7 @@ Paths are **relative** to the store root; absolute-like paths are rejected. See
 | `fsMkdir` | `fsMkdir(path: string): Promise<void>` | `Promise<void>` | Create a directory. |
 | `fsRmdir` | `fsRmdir(path: string, recursive?: boolean): Promise<void>` | `Promise<void>` | Remove a directory. `recursive` (default `false`) deletes contents. |
 | `fsRename` | `fsRename(oldPath: string, newPath: string): Promise<void>` | `Promise<void>` | Rename or move a file/directory (copy+delete on object stores; recursive for directories). |
-| `fsDelete` | `fsDelete(path: string, options?: { ifVersion?: string }): Promise<void>` | `Promise<void>` | Delete a file. With `ifVersion`, only while the file is at that version (else `STORE_VERSION_MISMATCH`: the refused attempt deleted nothing; a file that is gone is a mismatch too). On S3 the version is checked and then the file deleted, not in one atomic step: a writer that replaces the file between the two can have its file deleted. |
+| `fsDelete` | `fsDelete(path: string, options?: { ifVersion?: string }): Promise<void>` | `Promise<void>` | Delete a file. With `ifVersion`, only while the file is at that version (else `STORE_VERSION_MISMATCH`: the refused attempt deleted nothing; a file that is gone is a mismatch too). On S3 the version is checked and then the file deleted, not in one atomic step: a writer that replaces the file between the two can have its file deleted. An empty `ifVersion` or `null` is refused (`Error`) before anything is sent. |
 | `fsGetUrl` | `fsGetUrl(path: string, expiresIn?: number, downloadName?: string): Promise<string>` | `Promise<string>` | Time-limited HTTP(S) URL for direct browser access; inline by default, `downloadName` forces `Content-Disposition: attachment`. `expiresIn` in seconds (default 3600). |
 | `fsReadMany` | `fsReadMany(paths: string[]): Promise<Array<{ path, ok, data?, error? }>>` | `Promise<Array>` | Batch-read many small files in one round trip (max 256 paths / 32 MiB total). Per-entry failures (`ok: false` + `error`), request order, `data` as `Uint8Array`. |
 

@@ -14,6 +14,7 @@ What the SDK raises, when, and how to catch it.
 | --- | --- |
 | Bad API key / credentials during connect or login | `AuthenticationException` |
 | Connection and transport failures | builtin `ConnectionError` (timeouts: `asyncio.TimeoutError`) |
+| A request before connect or after a disconnect | `RuntimeError('Server is not connected')` |
 | Data-pipe errors (open / write / close) | `PipeException` |
 | `use()` argument problems (neither `filepath` nor `pipeline`; both; bad types) | `ValueError` |
 | `use()` with a missing pipeline file | `FileNotFoundError` |
@@ -22,6 +23,10 @@ What the SDK raises, when, and how to catch it.
 | `get_service('')` / unknown service name | `ValueError` / `RuntimeError` |
 | `send_files` without an API key, or a missing file | `RuntimeError` / `ValueError` |
 | `Answer.getJson()` on non-JSON content | `ValueError` |
+
+With a `request_timeout` on the client or a timeout on the call, a request the server does not answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds. With neither (the default), it waits for an answer.
+
+`disconnect()` waits at most 5 seconds for the server to answer `deauth`, then closes the connection anyway; that timeout does not raise, though a failure while closing the connection still can. The 5 seconds start once `deauth` is sent, so on a stalled connection whose send buffer is full, sending it can take longer.
 
 ```python
 from rocketride import RocketRideClient, AuthenticationException

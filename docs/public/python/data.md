@@ -28,7 +28,7 @@ the transfer.
 
 ## Files: `send_files()`
 
-Uploads a list of files concurrently (all at once via `asyncio.gather`) and returns
+Uploads a list of files concurrently (at most `max_concurrent` at once, default 5) and returns
 one `UPLOAD_RESULT` per file. Each entry is a path `str`, a `(path, objinfo)` tuple,
 or a `(path, objinfo, mimetype)` tuple:
 

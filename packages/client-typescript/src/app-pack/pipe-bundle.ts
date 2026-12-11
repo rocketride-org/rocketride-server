@@ -251,7 +251,7 @@ export function packPipe(pipePath: string): PackedPipe {
  * @param pipeId - The pipeline id: one dot-free segment of letters, digits,
  *   `_` or `-` (the deploying organization's developer id is attached at
  *   deploy, never written into the file).
- * @param options.name - Display name (default: the id).
+ * @param options.name - Display name (default, and when empty: the id).
  * @param options.dir - The pipelines directory, relative to the workspace
  *   (default `pipelines`).
  * @returns The created folder, pipe path and files, workspace-relative.
@@ -273,7 +273,8 @@ export function scaffoldPipe(workspaceRoot: string, pipeId: string, options: { n
 
 	// step: the files — components first (the layout the editor expects),
 	// identity and the listing block after
-	const name = options.name ?? pipeId;
+	// An empty name falls back to the id too, as in the Python scaffold: a blank name would leave the README heading empty
+	const name = options.name || pipeId;
 	const pipe = { components: [], schema: PIPELINE_FORMAT_SCHEMA, project_id: pipeId, name, description: '', store: defaultStoreBlock() };
 	const files: Array<[string, string]> = [
 		[`${pipeId}.pipe`, `${JSON.stringify(pipe, null, 2)}\n`],

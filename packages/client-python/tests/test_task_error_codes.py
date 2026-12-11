@@ -351,3 +351,14 @@ def test_the_credential_refusal_crosses_a_process_boundary():
 
     e = pickle.loads(pickle.dumps(CommandException(_auth_refusal(authUrl=AUTH_URL, pipelineKey='dev:docBrain'))))
     assert e.missing == tuple(MISSING) and e.authUrl == AUTH_URL and e.pipelineKey == 'dev:docBrain'
+
+
+def test_an_empty_or_null_message_keeps_the_default_text(monkeypatch):
+    """DAPException and get_web_response fall back to their default text when the message is empty or null."""
+    import sys
+
+    assert str(DAPException({'message': None, 'command': 'x'})) == 'Unknown DAP error'
+    assert str(DAPException({'message': '', 'command': 'x'})) == 'Unknown DAP error'
+
+    monkeypatch.setitem(sys.modules, 'ai.web', None)
+    assert _Base().get_web_response({'success': False, 'message': ''})['message'] == 'Unknown error'

@@ -32,6 +32,7 @@ import sys
 from datetime import datetime, timezone
 
 from ..utils.common import connect_client, run_cli_command
+from ..utils.formatters import format_when
 from ..utils.output import Output
 
 
@@ -143,8 +144,7 @@ async def run_store(args) -> int:
                 if result.get('size') is not None:
                     details.append(f'size: {result["size"]:,}')
                 if result.get('modified'):
-                    modified = datetime.fromtimestamp(result['modified'], tz=timezone.utc)
-                    details.append(f'modified: {modified.isoformat()}')
+                    details.append(f'modified: {format_when(result["modified"])}')
                 suffix = f' ({", ".join(details)})' if details else ''
                 out.line(f'{args.path}: {result.get("type")}{suffix}')
             out.result({'path': args.path, **result})

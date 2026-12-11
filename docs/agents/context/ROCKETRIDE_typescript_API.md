@@ -164,7 +164,7 @@ new RocketRideClient(config?: RocketRideClientConfig)
 
 **Configuration options (`RocketRideClientConfig`):**
 
-- `auth?: string` — API key/token; fallback credential when `login()` receives none and the environment has no `ROCKETRIDE_APIKEY`
+- `auth?: string` — API key/token; used when `login()` receives none, `setEnv()` gave no key, and no earlier login has stored a credential, and wins over `ROCKETRIDE_APIKEY` in the environment (an empty `auth` falls through to it). See the key order in ROCKETRIDE_CONCEPTS.md
 - `uri?: string` — server URI (default: `https://api.rocketride.ai`; also `ROCKETRIDE_URI`)
 - `env?: Record<string, string>` — environment dictionary; when provided it is copied and used instead of `process.env`
 - `onEvent?: (event: DAPMessage) => Promise<void>` — handler for server events
@@ -185,7 +185,7 @@ new RocketRideClient(config?: RocketRideClientConfig)
 
 ##### `connect(credential?, options?): Promise<ConnectResult>`
 
-Connect and authenticate in a single call — a wrapper around `attach()` + `login()`. `credential` is an API key string, an `rr_` user token, a Zitadel access token, **or** an OAuth PKCE object `{ code, verifier, redirectUri }`; `options` is `{ uri?, timeout? }` per-call overrides. Returns a `ConnectResult` with the full identity payload (user, organization, teams, apps, capabilities); throws `AuthenticationException` when the server rejects the credential. Credential resolution checks the argument, then the configured environment (`ROCKETRIDE_APIKEY`), then stored client state (seeded by `config.auth`, updated after each successful auth).
+Connect and authenticate in a single call — a wrapper around `attach()` + `login()`. `credential` is an API key string, an `rr_` user token, a Zitadel access token, **or** an OAuth PKCE object `{ code, verifier, redirectUri }`; `options` is `{ uri?, timeout? }` per-call overrides. Returns a `ConnectResult` with the full identity payload (user, organization, teams, apps, capabilities); throws `AuthenticationException` when the server rejects the credential. Credential resolution checks the argument, then a key `setEnv()` gave, then stored client state (seeded by `config.auth`, updated after each successful auth), then the configured environment (`ROCKETRIDE_APIKEY`); an empty value counts as not given.
 
 ```typescript
 // API key
@@ -256,7 +256,7 @@ await client.detach();              // close transport
 - `getOrgId(): string | undefined` — the user's organization ID (shortcut for `getAccountInfo()?.organization?.id`)
 - `getConnectionInfo(): { connected: boolean; transport: string; uri: string }` — connection snapshot
 - `getApiKey(): string | undefined` — the current credential. After authentication this holds the server-issued `rr_` session token, which persist-mode reconnects replay
-- `setEnv(env: Record<string, string>): void` — replace the client's environment map (seeded from `config.env` or `process.env`), read only for the client's own connection: `login()` consults its `ROCKETRIDE_APIKEY` when no explicit credential is supplied. Nothing from it is sent to a run. The map is copied — later caller-side mutations have no effect
+- `setEnv(env: Record<string, string>): void` — replace the client's environment map (seeded from `config.env` or `process.env`), read only for the client's own connection: `login()` consults its `ROCKETRIDE_APIKEY` when no credential is passed, ahead of the constructor `auth`. Nothing from it is sent to a run. The map is copied — later caller-side mutations have no effect
 - `ping(token?: string): Promise<void>` — lightweight connectivity test; pass a task token to ping through a task context
 
 With `persist: true`, a dropped connection reconnects automatically and replays all active monitor subscriptions; `onConnected`/`onDisconnected`/`onConnectError` report the lifecycle. Call `disconnect()` to stop reconnection.
@@ -315,8 +315,8 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 
 **Options (all optional, but one of `pipeline`/`filepath` is required):**
 
-- `pipeline?: PipelineConfig` — flat pipeline object (`components`, `source`, `project_id` at top level — do **not** wrap it in `{ pipeline: { ... } }`). `project_id` is REQUIRED: a spec without one is refused with `invalid_argument` (`field: 'project_id'`)
-- `filepath?: string` — path to a `.pipe` or JSON file (Node.js only); `{ "pipeline": { ... } }` wrappers are unwrapped automatically
+- `pipeline?: PipelineConfig` — flat pipeline object (`components`, `source`, `project_id` at top level; an object wrapped as `{ pipeline: { ... } }` is unwrapped, as in the Python client). `project_id` is REQUIRED: a spec without one is refused with `invalid_argument` (`field: 'project_id'`)
+- `filepath?: string` — path to a `.pipe` or JSON file (Node.js only); `{ "pipeline": { ... } }` wrappers are unwrapped automatically; a missing file rejects with Node's `ENOENT` error (`code: 'ENOENT'`, `path`) carrying the Python client's message, `Pipeline file not found: '<path>'. ...`
 - `token?: string` — overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Pass a distinct value per instance to run the same pipeline more than once at a time, and terminate what you start. Not a credential, and not what the result's `token` carries: the developer id and the owner still come from your account
 - `source?: string` — override the pipeline's source component
 - `threads?: number` — number of execution threads. **No client default** — when omitted, the server decides
@@ -751,7 +751,7 @@ Every authenticated account has a private server-side file store. All paths are 
 
 ### Whole-File & Directory Operations
 
-- `fsDelete(path: string, options?: { ifVersion?: string }): Promise<void>` — delete a file; with `ifVersion`, only while the file is at that version (else `STORE_VERSION_MISMATCH`: this request deleted nothing; a file that is gone is a mismatch too). On S3 the version is checked and then the file deleted, not in one atomic step: a writer that replaces the file between the two can have its file deleted
+- `fsDelete(path: string, options?: { ifVersion?: string }): Promise<void>` — delete a file; with `ifVersion`, only while the file is at that version (else `STORE_VERSION_MISMATCH`: this request deleted nothing; a file that is gone is a mismatch too). On S3 the version is checked and then the file deleted, not in one atomic step: a writer that replaces the file between the two can have its file deleted. An empty `ifVersion` or `null` is refused with an `Error` before anything is sent (`null` means "must be absent", a write's condition only)
 - `fsListDir(path?: string): Promise<{ entries: Array<{ name: string; type: 'file' | 'dir'; size?: number; modified?: number }>; count: number }>` — list immediate children (default: account root)
 - `fsMkdir(path: string): Promise<void>` — create a directory
 - `fsRmdir(path: string, recursive?: boolean): Promise<void>` — remove a directory; `recursive: true` deletes contents (default false — non-empty directories fail)

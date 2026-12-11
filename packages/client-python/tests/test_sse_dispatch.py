@@ -168,3 +168,34 @@ def test_the_subscription_still_names_the_slot_and_close_releases_the_tree():
     _run(run())
     assert client.subscriptions == [('tok', ['SSE'], 7), ('tok', [], 7)]
     assert client._sse_pipe_callbacks == {}
+
+
+def test_plain_functions_work_as_the_callers_callbacks():
+    """A plain (non-async) callback is called like an async one: nothing raises and no error is logged."""
+    calls, debug = [], []
+    client = _SseClient(
+        module='TEST',
+        transport=ScriptedTransport([]),
+        on_connected=lambda info: calls.append(('connected', info)),
+        on_connect_error=lambda message: calls.append(('connect_error', message)),
+        on_disconnected=lambda reason, has_error: calls.append(('disconnected', reason, has_error)),
+        on_event=lambda message: calls.append(('event', message['body']['type'])),
+    )
+    client.debug_message = debug.append
+    client._register_sse_pipe('n.e.1', lambda kind, data: calls.append(('sse', kind)))
+
+    async def run():
+        await client.on_connected('info')
+        await client.on_event(_sse(7, 'n.e.1', 'thinking'))
+        await client.on_connect_error(RuntimeError('boom'))
+        await client.on_disconnected('closed', False)
+
+    _run(run())
+    assert calls == [
+        ('connected', 'info'),
+        ('sse', 'thinking'),
+        ('event', 'thinking'),
+        ('connect_error', 'boom'),
+        ('disconnected', 'closed', False),
+    ]
+    assert debug == []

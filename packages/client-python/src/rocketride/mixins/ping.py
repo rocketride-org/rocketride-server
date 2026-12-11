@@ -90,8 +90,7 @@ class PingMixin(DAPClient):
             token: Optional authentication token for authenticated ping
 
         Raises:
-            RuntimeError: If the server doesn't respond or ping fails
-            ConnectionError: If not connected to server
+            RuntimeError: If not connected to server ('Server is not connected'), or if the server doesn't respond or ping fails
             TimeoutError: If ping takes too long
 
         Example:

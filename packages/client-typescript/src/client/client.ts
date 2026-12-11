@@ -625,6 +625,7 @@ export class RocketRideClient extends DAPClient {
 	private _apikey?: string;
 	private _wsPath?: string;
 	private _env: Record<string, string>;
+	private _setEnvKey?: string;
 	private _callerOnEvent?: EventCallback;
 	/** The SDK's own listeners for server events (DVR sessions), heard before the caller's `onEvent`. */
 	private _eventSubscribers = new Set<(message: DAPMessage) => void>();
@@ -768,9 +769,9 @@ export class RocketRideClient extends DAPClient {
 	 * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
 	 * The map is read only for the client's own connection (`ROCKETRIDE_URI`,
 	 * `ROCKETRIDE_APIKEY`); nothing from it is sent to a run. `config.uri` overrides
-	 * `ROCKETRIDE_URI`; `config.auth` supplies the fallback credential used when
-	 * `login()` receives no credential and the configured environment has no
-	 * `ROCKETRIDE_APIKEY`.
+	 * `ROCKETRIDE_URI`; `config.auth` is the credential used when `login()` receives
+	 * none, and wins over `ROCKETRIDE_APIKEY` in the configured environment (an empty
+	 * `auth` falls through to it), as in the Python client.
 	 *
 	 * The client does not load `.env` files; load them into `process.env` before construction
 	 * (for example, start Node with `--env-file=.env`).
@@ -1042,7 +1043,9 @@ export class RocketRideClient extends DAPClient {
 		}
 		const envKey = this._env['ROCKETRIDE_APIKEY'];
 		const envCredential = typeof envKey === 'string' && envKey.trim() !== '' ? envKey : undefined;
-		return credential ?? envCredential ?? this._apikey ?? '';
+		// A key passed in code wins over ROCKETRIDE_APIKEY, as in Python: the login arg, then the key the last
+		// setEnv() gave, then the constructor auth (or the last login's credential), then the configured env.
+		return credential || this._setEnvKey || this._apikey || envCredential || '';
 	}
 
 	private _createLifecycleOperation(endpoint: string, credentialKey: string, priority: LifecyclePriority): LoginLifecycleOperation {
@@ -1538,8 +1541,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options - Optional URI override and/or timeout.
 	 * @returns ConnectResult with user identity on success.
 	 * @throws AuthenticationException when the server rejects authentication. Credential
-	 * resolution checks the argument, configured environment, and stored client state
-	 * (initialized by `config.auth` and updated after authentication). The transport stays attached.
+	 * resolution checks the argument, then stored client state (initialized by `config.auth` and
+	 * updated after authentication), then the configured environment. The transport stays attached.
 	 */
 	async login(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);
@@ -1633,8 +1636,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param credential - API key / Zitadel access_token / rr_ user token / PKCE code object.
 	 * @param options - Optional overrides: uri and/or timeout.
 	 * @throws AuthenticationException when the server rejects authentication. Credential
-	 * resolution checks the argument, configured environment, and stored client state
-	 * (initialized by `config.auth` and updated after authentication).
+	 * resolution checks the argument, then stored client state (initialized by `config.auth` and
+	 * updated after authentication), then the configured environment.
 	 */
 	async connect(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);
@@ -1667,16 +1670,19 @@ export class RocketRideClient extends DAPClient {
 	 * Update the environment variables the client reads for its own connection.
 	 *
 	 * Replaces the client's env dictionary (seeded from `config.env` or, in
-	 * Node, from `process.env`) with a copy of the given map. `login()`
-	 * consults `ROCKETRIDE_APIKEY` from it when no explicit credential is
-	 * supplied. Nothing from it is sent to a run. Mirrors the Python SDK's
-	 * `set_env`.
+	 * Node, from `process.env`) with a copy of the given map. From this call
+	 * on, the map's `ROCKETRIDE_APIKEY` (when set and not blank) is the
+	 * credential the next `login()` sends when it is given none, ahead of the
+	 * constructor `auth`. Nothing from it is sent to a run. Mirrors the Python
+	 * SDK's `set_env`.
 	 *
 	 * @param env - The new environment map; copied, so later caller-side
 	 *   mutations have no effect.
 	 */
 	setEnv(env: Record<string, string>): void {
 		this._env = { ...env };
+		const key = this._env['ROCKETRIDE_APIKEY'];
+		this._setEnvKey = typeof key === 'string' && key.trim() !== '' ? key : undefined;
 	}
 
 	// ============================================================================
@@ -1701,6 +1707,27 @@ export class RocketRideClient extends DAPClient {
 	// ============================================================================
 	// EXECUTION METHODS
 	// ============================================================================
+
+	/** A pipeline wrapped as `{ pipeline: { ... } }` (a `.pipe` file's shape) is unwrapped, as in the Python client. A null is passed through. */
+	private static _unwrapPipeline(spec: PipelineConfig): PipelineConfig {
+		return (spec as { pipeline?: PipelineConfig } | null)?.pipeline ?? spec;
+	}
+
+	/**
+	 * Read a `.pipe` / JSON pipeline file (Node.js only) and unwrap it.
+	 *
+	 * A file that does not exist rejects with Node's own error (`code: 'ENOENT'`, `path`), its message
+	 * replaced by the Python client's. Any other read error is thrown unchanged.
+	 */
+	private async _readPipelineFile(filepath: string): Promise<PipelineConfig> {
+		// Load the file without static fs imports (browser-safe bundle)
+		const fsPromises = await this._loadNodeFsPromises();
+		const fileContent = await fsPromises.readFile(filepath, 'utf-8').catch((err: { code?: string; message: string }) => {
+			if (err?.code === 'ENOENT') err.message = `Pipeline file not found: '${filepath}'. Please provide a valid file path or use inline pipeline configuration.`;
+			throw err;
+		});
+		return RocketRideClient._unwrapPipeline(JSON.parse(fileContent));
+	}
 
 	/**
 	 * Load Node.js fs/promises at runtime without static imports.
@@ -1946,14 +1973,9 @@ export class RocketRideClient extends DAPClient {
 				throw new Error('File loading not available in browser environment. Please provide pipeline object directly.');
 			}
 
-			// Load file in Node.js without static fs imports (browser-safe bundle)
-			const fsPromises = await this._loadNodeFsPromises();
-			const fileContent = await fsPromises.readFile(filepath, 'utf-8');
-			const parsed = JSON.parse(fileContent);
-			// .pipe files wrap the config in { "pipeline": { ... } } — unwrap if present
-			pipelineConfig = parsed.pipeline ?? parsed;
+			pipelineConfig = await this._readPipelineFile(filepath);
 		} else {
-			pipelineConfig = pipeline!;
+			pipelineConfig = RocketRideClient._unwrapPipeline(pipeline!);
 		}
 
 		// Build execution request with all parameters: the pipeline (a deep
@@ -2137,11 +2159,9 @@ export class RocketRideClient extends DAPClient {
 				if (typeof window !== 'undefined') {
 					throw new Error('File loading not available in browser environment. Please provide pipeline object directly.');
 				}
-				const fsPromises = await this._loadNodeFsPromises();
-				const parsed = JSON.parse(await fsPromises.readFile(filepath, 'utf-8'));
-				spec = parsed.pipeline ?? parsed;
+				spec = await this._readPipelineFile(filepath);
 			} else {
-				spec = pipeline!;
+				spec = RocketRideClient._unwrapPipeline(pipeline!);
 			}
 			arguments_.pipeline = JSON.parse(JSON.stringify(spec));
 		}
@@ -3882,14 +3902,22 @@ export class RocketRideClient extends DAPClient {
 	 *   that replaces the file between the two can have its file deleted. The
 	 *   version is an OPAQUE string: compare it for equality only, never parse
 	 *   it. A server that predates versions ignores it and deletes
-	 *   unconditionally.
+	 *   unconditionally. An empty string or `null` is refused before anything
+	 *   is sent: `null` means "only while no file is there" for a write, which
+	 *   a delete cannot mean.
+	 * @throws Error if `ifVersion` is given but is not a non-empty string
+	 *   (nothing is sent)
 	 * @throws CommandException if the file does not exist or the delete fails;
 	 *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
 	 *   or gone (the refused attempt deleted nothing)
 	 */
 	async fsDelete(path: string, options?: { ifVersion?: string }): Promise<void> {
 		this.validateStorePath(path);
-		const ifVersion = options?.ifVersion;
+		const ifVersion: unknown = options?.ifVersion;
+		// Refused here, as the Python SDK does: a server that predates versions ignores ifVersion and would delete unconditionally
+		if (ifVersion !== undefined && (typeof ifVersion !== 'string' || !ifVersion)) {
+			throw new Error('fsDelete: ifVersion is a version string; leave it out for an unconditional delete');
+		}
 		await this.call('rrext_store', ifVersion === undefined ? { subcommand: 'fs_delete', path } : { subcommand: 'fs_delete', path, ifVersion });
 	}
 

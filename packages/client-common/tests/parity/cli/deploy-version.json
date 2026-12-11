@@ -1,0 +1,16 @@
+[
+	{
+		"name": "deploy-publish-version-0-exit-2",
+		"why": "A deploy version that is not a whole number from 1 is a wrong command line: exit 2, nothing on stdout, nothing sent.",
+		"argv": ["deploy", "publish", "p1", "0", "--uri", "{URI}", "--apikey", "k"],
+		"no_connect": true,
+		"expect": { "exit": 2, "stdout": "", "sent": [] }
+	},
+	{
+		"name": "deploy-delete-version-3.5-exit-2",
+		"why": "deploy delete reads the whole version: 3.5 is a wrong command line, never version 3.",
+		"argv": ["deploy", "delete", "p1", "3.5", "--yes", "--uri", "{URI}", "--apikey", "k"],
+		"no_connect": true,
+		"expect": { "exit": 2, "stdout": "", "sent": [] }
+	}
+]

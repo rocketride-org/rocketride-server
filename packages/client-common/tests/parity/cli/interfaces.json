@@ -1,0 +1,11 @@
+[
+	{
+		"name": "interfaces-own-run-human",
+		"why": "deploy interfaces answered by your own live run, which has no registry version, prints (your run) where a publication prints v<N>.",
+		"argv": ["deploy", "interfaces", "acme.p", "--uri", "{URI}", "--apikey", "k"],
+		"server": {
+			"rrext_deploy_pipe:interfaces": { "address": "acme.p", "rung": "spec", "version": null, "interfaces": { "acme.p": { "chat": [{ "nodeId": "chat_1", "name": "chat_1" }] } } }
+		},
+		"expect": { "exit": 0, "stdout": "acme.p  (your run)  @spec\n  acme.p\n    chat: chat_1\n" }
+	}
+]
