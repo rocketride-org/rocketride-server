@@ -193,6 +193,7 @@ from ..task_credentials import (
     MAX_PIPELINE_KEY,
     SHORT_NAME,
     is_dev_key,
+    node_credential,
 )
 from ..types import SessionChanged, TaskError, session_standing
 
@@ -1453,6 +1454,58 @@ def _node_choices(backend: KeyringBackend, reach: _Reach, key: str, node_id: str
     return choices
 
 
+#: The probe pipeline's own components, and the project id its runs are kept under
+_PROBE_SOURCE = 'rr_connection_test_source'
+_PROBE_NODE = 'rr_connection_test_node'
+_PROBE_SINK = 'rr_connection_test_response'
+_PROBE_PROJECT = 'rr-connection-test'
+
+
+def _probe_pipeline(component: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    The pipeline a connection's Test runs: a webhook source, the node under test, a response.
+
+    The source is a webhook because it scans nothing. Starting a run calls
+    every node's ``beginGlobal``, which is where a node signs in to its
+    connection, and the run then waits for a webhook call the Test never
+    makes. So the sign-in is exercised and no work of the node's is: no
+    listing, no read, nothing at the provider but the sign-in itself.
+
+    The node is carried as the form holds it, so it signs in with exactly the
+    configuration being edited. It keeps its own id when it has one, because
+    a node's id is part of what its connection choice is recorded under.
+
+    Args:
+        component: The node under test (``{id, provider, config}``).
+
+    Returns:
+        The pipeline, with its format marker (``schema: 2``) and its own project id.
+    """
+    node_id = component.get('id')
+    if not isinstance(node_id, str) or not node_id:
+        node_id = _PROBE_NODE
+    return {
+        'schema': 2,
+        'name': 'Connection test',
+        'project_id': _PROBE_PROJECT,
+        'source': _PROBE_SOURCE,
+        'components': [
+            {
+                'id': _PROBE_SOURCE,
+                'provider': 'webhook',
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+            },
+            {**component, 'id': node_id, 'input': [{'lane': 'text', 'from': _PROBE_SOURCE}]},
+            {
+                'id': _PROBE_SINK,
+                'provider': 'response',
+                'config': {'lanes': []},
+                'input': [{'lane': 'text', 'from': node_id}],
+            },
+        ],
+    }
+
+
 # =============================================================================
 # CREDENTIALS COMMANDS MIXIN
 # =============================================================================
@@ -1944,25 +1997,124 @@ class CredentialsCommands(DAPConn):
 
     async def _credentials_test(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        ``test``: a connection's Test, which no type has: a node reaches its provider itself with its fields.
+        ``test``: sign in to a connection, as the node that uses it, by running that node for the caller.
+
+        The server does not reach a provider itself. Only the node knows how
+        to sign in to one -- the sign-in is its ``beginGlobal`` -- and a
+        connection's secret reaches node code only with a run behind it
+        (``node_credentials``, whose lookup is a control's). So the Test is an
+        ordinary dev run of the caller's own: a webhook source, the node under
+        test, a response (:func:`_probe_pipeline`). Starting it calls every
+        node's ``beginGlobal``, and the start answers only once the run is
+        running or raises the run's own failure
+        (``TaskServer.start_task(wait_for_running=True)``), so the start IS the
+        verdict. The webhook scans nothing, so nothing else of the node runs,
+        and the run is stopped as soon as it has answered.
+
+        It goes through the ``execute`` and ``terminate`` doors rather than
+        reaching the server itself: those doors own the plans, the attribution,
+        the rung and the session check, and a Test must not be a second way in.
 
         Args:
             request: The DAP request.
-            args: ``credentialId``, an active one of the caller's levels.
+            args: ``credentialId``, an active one of the caller's levels;
+                ``component``, the node the Test is for as the form holds it
+                (``{id, provider, config}``).
 
         Returns:
-            ``{ok: False, available: False, message}``: not a verdict on the connection.
+            ``{ok, available, message}``. ``available`` False means no run
+            could be made (no node named, a node declaring no connection of
+            this type, no server here), and ``ok`` is then no verdict on the
+            connection. With ``available`` True, ``ok`` says whether the node
+            signed in.
 
         Raises:
-            PermissionError: :data:`NOT_YOURS`.
+            PermissionError: :data:`NOT_YOURS`, and whatever the ``execute``
+                door refuses the caller's own run with (``SessionChanged``
+                among them): neither is a verdict on the connection, so
+                neither is answered as one.
         """
         caller = self._credentials_caller()
         row_id = _credential_id(args.get('credentialId'))
         row = await _owned(_backend(), await self._credentials_reach(caller), row_id)
-        return self.build_response(
-            request,
-            body={'ok': False, 'available': False, 'message': f'Testing is not available for {row.provider}'},
-        )
+
+        def answer(ok: bool, available: bool, message: str) -> Dict[str, Any]:
+            return self.build_response(request, body={'ok': ok, 'available': available, 'message': message})
+
+        # Step 1: a Test with no node is no Test. The server cannot sign in for
+        # any type, so without a node there is nothing to run and nothing to say
+        component = args.get('component')
+        provider = component.get('provider') if isinstance(component, Mapping) else None
+        if not isinstance(provider, str) or not provider:
+            return answer(
+                False,
+                False,
+                'Name the node this connection is tested for: a node signs in to a connection, not the server',
+            )
+
+        # Step 2: the node must declare a connection of this row's type, or a
+        # run of it would never read the row and the run would test nothing
+        try:
+            decl = node_credential(provider, component.get('config'))
+        except Exception:  # noqa: BLE001 - a declaration that cannot be read is one the node does not have
+            decl = None
+        if decl is None or decl.type != row.provider:
+            return answer(
+                False,
+                False,
+                f'{provider} declares no {row.provider} connection, so a run of it would not use this one',
+            )
+
+        # Step 3: the run needs the server this connection is served by
+        if getattr(self, '_server', None) is None:
+            return answer(False, False, 'A connection is tested by running its node, which this server cannot do')
+
+        # Step 4: the run, through the execute door, which waits for it to be
+        # running and raises its failure. A failure is a verdict on the
+        # connection; the run's own words are NOT forwarded, because they are
+        # the node's and may quote what it was handed. They are in the run's
+        # log, where they are masked as every run's text is
+        probe = _probe_pipeline(component)
+        try:
+            started = await self.on_execute({'type': 'request', 'command': 'execute', 'arguments': {'pipeline': probe}})
+        except PermissionError:
+            # The caller may not run at all (``SessionChanged`` among these): not a verdict on the connection
+            raise
+        except TaskError:
+            # The probe itself was refused, so no sign-in was ever attempted: a node that is its own source
+            # cannot be fed by the webhook, and nothing here may read that as the connection failing
+            return answer(
+                False,
+                False,
+                f'{provider} cannot be tested on its own: a run of it is not a run the Test can make',
+            )
+        except Exception:  # noqa: BLE001 - every other failure of the start is the sign-in's verdict
+            # Neither failure is logged here. The execute door logs its own ('Failed to execute task'), and the
+            # run's text is the node's: it may quote what the node was handed, so this adds no second copy of it
+            # to the server's log. The detail is in the run's log, masked as every run's text is
+            return answer(
+                False, True, f'{provider} did not sign in with "{row.name}". Its run says why in that run\'s log.'
+            )
+
+        await self._stop_probe(((started or {}).get('body') or {}).get('token'))
+        return answer(True, True, f'{provider} signed in with "{row.name}".')
+
+    async def _stop_probe(self, token: Any) -> None:
+        """
+        Stop the run a Test started, through the ``terminate`` door.
+
+        A stop that fails is logged and never raised: the verdict is already
+        in, and the run is the caller's own, which its ttl ends in any case.
+
+        Args:
+            token: The control id the start answered with, or None.
+        """
+        if not isinstance(token, str) or not token:
+            return
+        try:
+            await self.on_terminate({'type': 'request', 'command': 'terminate', 'arguments': {'token': token}})
+        except Exception as e:  # noqa: BLE001 - best effort: the Test has its answer either way
+            self.debug_message(f'The connection test run {token} did not stop: {e}')
 
     # =========================================================================
     # MANAGING: create, list, get, update, delete

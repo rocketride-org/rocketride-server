@@ -2484,13 +2484,173 @@ async def test_update_parses_no_key_when_the_session_changes_while_the_row_is_lo
 # =============================================================================
 
 
+#: The node a Test is asked for, as the form holds it
+_TESTED_NODE = {'id': 'store_1', 'provider': 'store_qdrant', 'config': {'collection': 'ROCKETRIDE'}}
+
+
+class _Decl:
+    """A node's credentials declaration, as ``node_credential`` answers it: its type is all a Test reads."""
+
+    def __init__(self, type_name: str) -> None:
+        self.type = type_name
+
+
+def _declares(monkeypatch, type_name: Optional[str]) -> None:
+    """
+    The node under test declares a connection of this type, or (None) declares none.
+
+    ``raising=False`` so these cases run on a tree whose Test reads no declaration at all: each then fails on
+    its own assertion about the answer, which is what a red has to show, rather than on a missing name here.
+    """
+    monkeypatch.setattr(
+        cmd_credentials,
+        'node_credential',
+        lambda provider, stored: None if type_name is None else _Decl(type_name),
+        raising=False,
+    )
+
+
+def _runner(conn, *, fails: Optional[Exception] = None) -> List[Tuple[str, Any]]:
+    """
+    Stand in for the execute and terminate doors, recording what a Test runs and stops.
+
+    They are the doors a Test must go through rather than start runs of its own, so standing in for them is
+    what shows it used them: the recorded pipeline is the probe, and the recorded token is the run it stopped.
+    """
+    runs: List[Tuple[str, Any]] = []
+
+    async def execute(request):
+        runs.append(('execute', request['arguments']['pipeline']))
+        if fails is not None:
+            raise fails
+        return {'body': {'token': 'probe-token', 'address': '=task/probe'}}
+
+    async def terminate(request):
+        runs.append(('terminate', request['arguments'].get('token')))
+        return {'body': {}}
+
+    conn.on_execute = execute
+    conn.on_terminate = terminate
+    conn._server = object()
+    return runs
+
+
 @pytest.mark.asyncio
-async def test_testing_a_usable_credential_says_it_is_not_available(keyring):
-    # No type has a Test: a node reaches its provider itself, with its fields
+async def test_a_test_with_no_node_says_a_node_signs_in_and_not_the_server(keyring):
+    """The server never reaches a provider: with no node named there is nothing to run, and nothing is claimed."""
     body = await _call(_conn(), 'test', credentialId='home-team')
 
-    # `available` is False, so `ok` is no verdict on the credential
-    assert body == {'ok': False, 'available': False, 'message': 'Testing is not available for qdrant'}
+    # `available` is False, so `ok` is no verdict on the connection
+    assert body['ok'] is False and body['available'] is False
+    assert body['message'] == (
+        'Name the node this connection is tested for: a node signs in to a connection, not the server'
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_node_that_declares_no_connection_of_that_type_is_not_run(keyring, monkeypatch):
+    """A run of a node that does not declare this type would never read the row, so no run is started."""
+    conn = _conn()
+    runs = _runner(conn)
+    _declares(monkeypatch, 'pinecone')
+
+    body = await _call(conn, 'test', credentialId='home-team', component=_TESTED_NODE)
+
+    assert body['ok'] is False and body['available'] is False
+    assert body['message'] == 'store_qdrant declares no qdrant connection, so a run of it would not use this one'
+    assert runs == [], 'nothing is run for a node that would not use the row'
+
+
+@pytest.mark.asyncio
+async def test_a_test_signs_in_by_running_the_node_on_a_source_that_scans_nothing(keyring, monkeypatch):
+    """
+    The Test is an ordinary run of the caller's own: a webhook source, the node under test, a response. Starting
+    it calls every node's beginGlobal, which is where a node signs in; the webhook scans nothing, so nothing
+    else of the node runs. It goes through the execute door, and the run is stopped once it has answered.
+    """
+    conn = _conn()
+    runs = _runner(conn)
+    _declares(monkeypatch, 'qdrant')
+
+    body = await _call(conn, 'test', credentialId='home-team', component=_TESTED_NODE)
+
+    assert body == {'ok': True, 'available': True, 'message': 'store_qdrant signed in with "home-team".'}
+
+    # Through the execute door, then stopped by its token: no second way to start or stop a run
+    assert [name for name, _ in runs] == ['execute', 'terminate']
+    assert runs[1][1] == 'probe-token'
+
+    # The probe: a webhook source that scans nothing, the node as it was configured, a response
+    pipeline = runs[0][1]
+    assert pipeline['schema'] == 2 and pipeline['source'] == pipeline['components'][0]['id']
+    assert [component['provider'] for component in pipeline['components']] == ['webhook', 'store_qdrant', 'response']
+    assert pipeline['components'][0]['config']['mode'] == 'Source'
+    assert pipeline['components'][1]['config'] == _TESTED_NODE['config']
+    assert pipeline['components'][1]['input'] == [{'lane': 'text', 'from': pipeline['components'][0]['id']}]
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_that_fails_never_carries_the_runs_own_text(keyring, monkeypatch):
+    """
+    A failed sign-in is a verdict, so `available` is True and `ok` is False. The run's own words are not
+    forwarded: they are the node's, they may quote what it was handed, and the run log already masks them.
+    """
+    conn = _conn()
+    refused = RuntimeError('qdrant refused the api key sk-live-9f3c2a7e')
+    runs = _runner(conn, fails=refused)
+    _declares(monkeypatch, 'qdrant')
+
+    body = await _call(conn, 'test', credentialId='home-team', component=_TESTED_NODE)
+
+    assert body['ok'] is False and body['available'] is True
+    assert 'sk-live-9f3c2a7e' not in body['message'] and 'api key' not in body['message']
+    assert body['message'] == ('store_qdrant did not sign in with "home-team". Its run says why in that run\'s log.')
+    assert [name for name, _ in runs] == ['execute']
+
+
+@pytest.mark.asyncio
+async def test_a_probe_the_start_refuses_is_never_read_as_the_connection_failing(keyring, monkeypatch):
+    """
+    A node that is its own source cannot be fed by the webhook, so the start refuses the probe before any
+    sign-in is attempted. That is no verdict: `available` is False, and the answer says the node cannot be
+    tested this way rather than blaming the connection.
+    """
+    conn = _conn()
+    refused = TaskError(TaskError.INVALID_ARGUMENT, "'input' is not valid for a source", field='pipeline')
+    runs = _runner(conn, fails=refused)
+    _declares(monkeypatch, 'qdrant')
+
+    body = await _call(conn, 'test', credentialId='home-team', component=_TESTED_NODE)
+
+    assert body['available'] is False and body['ok'] is False
+    assert body['message'] == 'store_qdrant cannot be tested on its own: a run of it is not a run the Test can make'
+    assert 'home-team' not in body['message'], 'the connection is not named, because it was never tried'
+    assert [name for name, _ in runs] == ['execute']
+
+
+@pytest.mark.asyncio
+async def test_a_run_the_caller_may_not_make_is_raised_and_not_answered_as_a_verdict(keyring, monkeypatch):
+    """
+    The execute door refuses the caller's own run (a replaced session among its refusals). That says nothing
+    about the connection, so it is not turned into one of the Test's answers.
+    """
+    conn = _conn()
+    _runner(conn, fails=SessionChanged('The session changed while the run was prepared: run it again'))
+    _declares(monkeypatch, 'qdrant')
+
+    with pytest.raises(PermissionError):
+        await _call(conn, 'test', credentialId='home-team', component=_TESTED_NODE)
+
+
+@pytest.mark.asyncio
+async def test_a_test_needs_the_server_its_run_would_start_on(keyring, monkeypatch):
+    """With no server on this connection there is no run to make, and the Test says so rather than guessing."""
+    _declares(monkeypatch, 'qdrant')
+
+    body = await _call(_conn(), 'test', credentialId='home-team', component=_TESTED_NODE)
+
+    assert body['ok'] is False and body['available'] is False
+    assert body['message'] == 'A connection is tested by running its node, which this server cannot do'
 
 
 @pytest.mark.asyncio
