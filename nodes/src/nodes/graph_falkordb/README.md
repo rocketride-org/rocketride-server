@@ -53,7 +53,7 @@ Select Manual configuration for host and port fields, or the URL profile for a c
 
 ### Connection and credentials
 
-The manual profile passes host, port, optional username/password, and TLS to the FalkorDB client. The URL profile requires a `falkor://`, `falkors://`, `redis://`, `rediss://`, or `unix://` URL. If a Password field is set with a URL, the node removes an embedded password and uses the field value, so the two cannot silently disagree.
+The manual profile passes host, port, optional username/password, and TLS to the FalkorDB client. Over TLS (the TLS field, or a `falkors://` or `rediss://` URL), the client also trusts the CA in the engine's `RR_OUTBOUND_CA_FILE`, beside the system's roots. The URL profile requires a `falkor://`, `falkors://`, `redis://`, `rediss://`, or `unix://` URL. If a Password field is set with a URL, the node removes an embedded password and uses the field value, so the two cannot silently disagree.
 
 ### Graph description and retries
 

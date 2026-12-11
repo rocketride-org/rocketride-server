@@ -751,6 +751,90 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
     assert response['body']['tasks'][0]['description'] == 'RocketRide DTC MCP Tool'
 
 
+def _visible_run(address, owner_kind, caller_id, *, team_id='team-1', org_id='org-1', run_kind=None):
+    """A running control as the task list reads it, for the visibility cases below."""
+    from rocketride import TASK_STATE
+
+    status = SimpleNamespace(state=TASK_STATE.RUNNING.value, status='running')
+    owner_id = {'user': caller_id, 'team': team_id, 'org': org_id}[owner_kind]
+    return SimpleNamespace(
+        address=address,
+        control_id=f'{abs(hash(address)):032x}'[:32],
+        userId=caller_id,
+        teamId=team_id if owner_kind != 'org' else '',
+        orgId=org_id,
+        caller_id=caller_id,
+        run_kind=run_kind or ('dev' if owner_kind == 'user' else 'deploy'),
+        owner_kind=owner_kind,
+        owner_id=owner_id,
+        owner=f'={owner_kind}/{owner_id}',
+        pinned_version=None,
+        run_identity=lambda: {'address': address, 'rung': owner_kind},
+        audience='',
+        source='src',
+        pipeline={'name': address},
+        deployment=None,
+        task=MagicMock(),
+        engine_state='running',
+        status_view=lambda: vars(status),
+        dormant=False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'team_perms, org_admin, expected',
+    [
+        # own: a plain member lists only their own runs, their call of an org publication included
+        (['task.data'], False, {'acme.p.own_org_call'}),
+        # team: task.monitor or team.admin on team-1 adds the team's other callers, never a personal run
+        (['task.monitor'], False, {'acme.p.own_org_call', 'acme.p.teammate_team_run'}),
+        (['team.admin'], False, {'acme.p.own_org_call', 'acme.p.teammate_team_run'}),
+        # org: an org admin lists every run of org-1, a member's @me run included, never a member's personal dev
+        # run and never org-2's (failing first: the member's dev run was listed)
+        (
+            [],
+            True,
+            {'acme.p.own_org_call', 'acme.p.teammate_team_run', 'acme.p.teammate_me', 'acme.p.teammate_org_call'},
+        ),
+    ],
+)
+async def test_on_rrext_get_tasks_lists_what_run_view_sees(team_perms, org_admin, expected):
+    """The task list asks run_view: own, team and org views each list what they see, and nothing else."""
+    runs = [
+        _visible_run('acme.p.own_org_call', 'org', 'user-1'),
+        _visible_run('acme.p.teammate_team_run', 'team', 'user-2'),
+        _visible_run('acme.p.teammate_personal', 'user', 'user-2'),
+        _visible_run('acme.p.teammate_me', 'user', 'user-2', run_kind='deploy'),
+        _visible_run('acme.p.teammate_org_call', 'org', 'user-2'),
+        _visible_run('acme.p.other_org_personal', 'user', 'user-3', team_id='team-9', org_id='org-2'),
+    ]
+    server = MagicMock()
+    server._task_control = {run.address: run for run in runs}
+    organization = {
+        'id': 'org-1',
+        'permissions': ['org.admin'] if org_admin else [],
+        'teams': [{'id': 'team-1', 'permissions': team_perms}],
+    }
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=organization), server=server)
+
+    response = await TaskCommands.on_rrext_get_tasks(conn, {})
+
+    assert {task['address'] for task in response['body']['tasks']} == expected
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_get_tasks_lists_nothing_to_a_person_who_sees_nothing():
+    """A member of another org, its admin included, lists none of these runs."""
+    runs = [_visible_run('acme.p.org_call', 'org', 'user-2'), _visible_run('acme.p.team_run', 'team', 'user-2')]
+    server = MagicMock()
+    server._task_control = {run.address: run for run in runs}
+    organization = {'id': 'org-7', 'permissions': ['org.admin'], 'teams': []}
+    conn = _make_conn(account_info=_account_info(user_id='user-8', organization=organization), server=server)
+
+    assert (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks'] == []
+
+
 # ---------------------------------------------------------------------------
 # A published pipeline's source is its publisher's (R176)
 # ---------------------------------------------------------------------------
@@ -813,6 +897,87 @@ async def test_a_pipeline_is_read_by_its_spec_owner_or_its_publishers_org_only(p
     else:
         with pytest.raises(PermissionError, match='published by another organization'):
             await TaskCommands.on_rrext_get_pipeline(conn, {'arguments': {'token': CONTROL_ID}})
+
+
+@pytest.mark.asyncio
+async def test_the_caller_of_an_org_run_sees_it_and_never_reads_its_pipeline():
+    """Seeing a run is not reading its source: an @org run's caller, who holds task.data on it, is refused its
+    pipeline and lists the run without it; an org admin reads both.
+    """
+    # Failing first: run_view answered 'own' for the caller, and the pipeline read asked nothing more
+    control = _published_control('org-1')
+    control.owner_kind, control.owner_id, control.owner = 'org', 'org-1', '=org/org-1'
+    control.caller_id, control.teamId = 'user-1', ''
+    server = MagicMock()
+    server._task_control = {'org-run': control}
+    caller = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG), server=server)
+    caller.get_control = MagicMock(return_value=control)
+
+    with pytest.raises(PermissionError, match="'task.monitor' denied"):
+        await TaskCommands.on_rrext_get_pipeline(caller, {'arguments': {'token': CONTROL_ID}})
+    [row] = (await TaskCommands.on_rrext_get_tasks(caller, {}))['body']['tasks']
+    assert row['pipeline'] is None
+
+    admin = _make_conn(
+        account_info=_account_info(user_id='user-9', organization={**_ORG, 'permissions': ['org.admin']}), server=server
+    )
+    admin.get_control = MagicMock(return_value=control)
+    response = await TaskCommands.on_rrext_get_pipeline(admin, {'arguments': {'token': CONTROL_ID}})
+    assert response['body']['pipeline'] is control.pipeline
+    [row] = (await TaskCommands.on_rrext_get_tasks(admin, {}))['body']['tasks']
+    assert row['pipeline'] is control.pipeline
+
+
+@pytest.mark.asyncio
+async def test_a_key_holding_neither_monitor_nor_data_gets_no_status_or_row_of_its_owners_run():
+    """A key's own scope binds it on its owner's own run: without task.monitor or task.data, no status and no row."""
+    # Failing first: run_view answered 'own' for the run's caller, and neither read asked the credential
+    control = _published_control(None)
+    control.owner_kind, control.owner_id, control.owner = 'team', 'team-1', '=team/team-1'
+    control.caller_id = 'user-1'
+    server = MagicMock()
+    server._task_control = {'own': control}
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG), server=server)
+    conn.get_control = MagicMock(return_value=control)
+
+    def store_only(perm):
+        if perm != 'task.store':
+            raise PermissionError(f'Permission {perm!r} denied')
+
+    conn.verify_permission = MagicMock(side_effect=store_only)
+    with pytest.raises(PermissionError):
+        await TaskCommands.on_rrext_get_task_status(conn, {'arguments': {'token': CONTROL_ID}})
+    assert (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks'] == []
+
+    # The same caller's key holding task.data reads both
+    conn.verify_permission = MagicMock()
+    await TaskCommands.on_rrext_get_task_status(conn, {'arguments': {'token': CONTROL_ID}})
+    assert len((await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks']) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('held', [(), ('task.data',)], ids=['neither', 'data-only'])
+async def test_a_key_without_monitor_reads_no_pipeline_of_its_owners_own_run(held):
+    """
+    The pipeline source needs task.monitor on the key too: the owner's own dev run included, which grants its
+    owner everything by identity.
+    """
+    # Failing first: the source gates asked the run's permissions only, which the owner holds in full
+    control = _published_control(None)
+    server = MagicMock()
+    server._task_control = {'own': control}
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG), server=server)
+    conn.get_control = MagicMock(return_value=control)
+
+    def scoped(perm):
+        if perm not in held:
+            raise PermissionError(f'Permission {perm!r} denied')
+
+    conn.verify_permission = MagicMock(side_effect=scoped)
+    with pytest.raises(PermissionError):
+        await TaskCommands.on_rrext_get_pipeline(conn, {'arguments': {'token': CONTROL_ID}})
+    rows = (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks']
+    assert all(row['pipeline'] is None for row in rows)
 
 
 @pytest.mark.asyncio

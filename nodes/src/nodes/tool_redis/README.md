@@ -62,7 +62,7 @@ Can reduce the 64 KiB UTF-8 cap; cannot increase it. Serialize structured values
 
 ### Use TLS
 
-Requires certificate and hostname verification against the Python/OpenSSL trust store. No insecure bypass is exposed. For a private CA, set `SSL_CERT_FILE` to a PEM CA bundle in the engine process environment before starting it. Include any other roots the engine needs in that bundle.
+Requires certificate and hostname verification against the Python/OpenSSL trust store. No insecure bypass is exposed. For a private CA, name it in the engine's `RR_OUTBOUND_CA_FILE`: the node trusts it beside the trust store, never in its place. Alternatively, set `SSL_CERT_FILE` to a PEM CA bundle in the engine process environment before starting it. Include any other roots the engine needs in that bundle.
 
 A single owned connection pool is reused per node of a running pipeline, by all of its calls: connect timeout 3 seconds, socket timeout 5 seconds, max_connections 10. Timeouts are per socket operation, not a total wall-clock deadline. An exhausted pool fails rather than waiting indefinitely. A PING checks connectivity when the pool is built; saving the node in the editor installs nothing and never connects. Both client and pool are closed when the pipeline's node shuts down or fails to start.
 

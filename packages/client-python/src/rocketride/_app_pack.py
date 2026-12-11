@@ -130,6 +130,11 @@ def app_asset_file(app_abs: str, declared: str) -> tuple[Optional[str], str]:
     # publishes without the icon its manifest promises -- the one failure a verify is for.
     # Resolving first hid two of these: ``abspath`` collapses ``missing/../icon.png`` into a file
     # that does exist, and an absolute path pointing INSIDE the folder resolves to itself.
+    # ``strip()`` here IS the server's normalization, which is why this side needed no change: the
+    # server calls the same ``str.strip()`` in ``_safe_asset_rel``. The TypeScript twin cannot say
+    # it that briefly -- JavaScript's ``trim()`` removes U+FEFF, which python does not, and leaves
+    # U+001C-U+001F and U+0085, which python strips -- so it spells the set out in
+    # SERVER_STRIP_CHARS (scan.ts). Anything changed here has to move with it.
     spelled = declared.replace('\\', '/').strip()
     segments = [part for part in spelled.split('/') if part not in ('', '.')]
     if spelled.startswith('/') or ':' in spelled:
@@ -1005,6 +1010,12 @@ def read_include_entries(
             raise ValueError(
                 f'appManifest.include entry "{item}" must be a plain workspace-relative path (no absolute paths, drive letters, "." or "..").'
             )
+        # An interior ``//`` is not a segment: the filesystem reads "apps//clock" as "apps/clock",
+        # and so does the deploy, but the pack used the entry's own TEXT as the zip name, so the
+        # zip carried "apps//clock/..." and verify -- comparing the clean path -- reported the
+        # asset missing from an app that deploys correctly. Dropped HERE, after the checks above,
+        # so a leading slash is still refused as the absolute path it is rather than filtered away.
+        entry = '/'.join(part for part in parts if part)
         abs_path = os.path.join(workspace_root, entry)
         if not os.path.exists(abs_path):
             if on_progress:
@@ -1056,6 +1067,34 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
 
     ws_abs, app_abs, app_root_rel = _resolve_app_root(workspace_root, app_root)
 
+    # The files the pack would carry, taken once, and only when an asset is actually declared. The
+    # roots are the PACK'S OWN: the app folder and the manifest's ``include`` entries. The app
+    # folder alone is not enough, because a named root WINS over a rule that would exclude it
+    # (``collect_packed_files``, "the named root wins over rules that would exclude it"), so an
+    # asset inside an ignored folder that an include entry names IS packed -- and asking the app
+    # root alone called it left out and failed an app that deploys correctly. Taken separately from
+    # the pack dry run below rather than sharing its call, so a broken include entry -- which makes
+    # the whole selection throw -- leaves these checks SILENT about selection (``pack_carries``
+    # answers None) instead of taking them down with it. That costs one extra read of the app's
+    # package.json, which is the price of the asset checks surviving a selection that cannot run.
+    packed: Optional[set] = None
+    packed_failed = False
+
+    def pack_zip_path(root_abs: str, abs_path: str) -> str:
+        return os.path.relpath(abs_path, root_abs).replace(os.sep, '/')
+
+    def pack_carries(abs_path: str) -> Optional[bool]:
+        nonlocal packed, packed_failed
+        if packed is None and not packed_failed:
+            try:
+                roots = [app_root_rel, *read_include_entries(app_abs, ws_abs)]
+                packed = {zip_path for zip_path, _ in collect_packed_files(ws_abs, roots)}
+            except (OSError, ValueError):
+                packed_failed = True
+        if packed_failed or packed is None:
+            return None
+        return pack_zip_path(ws_abs, abs_path) in packed
+
     # step: manifest readable + shaped
     manifest: Optional[dict] = None
     try:
@@ -1101,18 +1140,31 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
         )
 
         # step: a declared asset must be a FILE INSIDE the app folder (app-folder-relative
-        # paths); existence alone passed a path that the pack would leave behind
+        # paths) that the PACK WILL CARRY; existence alone passed a path the pack leaves behind
         for key in ('icon', 'readme'):
             declared = manifest.get(key) if isinstance(manifest.get(key), str) else ''
             if not declared:
                 add(key, True, f'no {key} declared (optional; the store listing benefits from one)')
             else:
                 resolved, refusal = app_asset_file(app_abs, declared)
-                add(
-                    key,
-                    resolved is not None,
-                    f'{key} "{declared}" exists' if resolved is not None else f'{key} "{declared}" {refusal}',
-                )
+                if resolved is None:
+                    add(key, False, f'{key} "{declared}" {refusal}')
+                else:
+                    zip_path = pack_zip_path(ws_abs, resolved)
+                    selected = pack_carries(resolved)
+                    # False is the only answer that refuses. None means the selection could not be
+                    # taken at all, and a check that cannot see the pack's files must not fail an
+                    # app over what it did not see.
+                    add(
+                        key,
+                        selected is not False,
+                        f'{key} "{declared}" exists'
+                        if selected is not False
+                        else (
+                            f'{key} "{declared}" exists but the pack leaves it out, so the app would '
+                            f'deploy without it: nothing the pack carries is named "{zip_path}"'
+                        ),
+                    )
 
     # step: include entries + the layout rule
     includes: list[str] = []

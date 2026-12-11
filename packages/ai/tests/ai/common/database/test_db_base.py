@@ -1460,6 +1460,28 @@ def test_create_table_from_data_handles_widening_int_to_float(base):
     assert 'value' in created
 
 
+@pytest.mark.parametrize(
+    'rows, expected',
+    [
+        # A real string first: the column is text, whatever integers follow
+        ([{'a': 'abc'}, {'a': 5}], 'VARCHAR(255)'),
+        ([{'a': 'abc'}, {'a': 5}, {'a': 6}], 'VARCHAR(255)'),
+        # A string after the null default: text again, a later integer never narrows it back
+        ([{'a': None}, {'a': 'abc'}, {'a': 5}], 'VARCHAR(255)'),
+        # The control: only the null default is narrowed by the first value
+        ([{'a': None}, {'a': 5}], 'INTEGER'),
+        ([{'a': None}, {'a': None}, {'a': 5}, {'a': 2.5}], 'FLOAT'),
+    ],
+    ids=['string then int', 'string then ints', 'none string int', 'none then int', 'none then int then float'],
+)
+def test_table_from_data_never_narrows_a_column_once_a_value_was_seen(rows, expected):
+    """A first-row string followed by integers stays text (was: INTEGER, which PostgreSQL refused for 'abc')."""
+    from ai.common.database.db_global_base import table_from_data
+
+    _, columns = table_from_data('t', rows)
+    assert columns['a'][0] == expected
+
+
 def test_create_table_from_data_empty_input_returns_none(base):
     """An empty sample list yields None (no table created)."""
     with base.engine.begin() as conn:

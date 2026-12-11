@@ -180,6 +180,7 @@ from ai.egress.keyring import (
     ScopeEdit,
     SecretEdit,
     StoredRow,
+    is_internal_type,
     keyring_backend,
     secret_fields,
 )
@@ -1205,7 +1206,8 @@ async def _owned(backend: KeyringBackend, reach: _Reach, row_id: str) -> Account
 
     def find() -> Optional[AccountRef]:
         row = backend.get(row_id)
-        if row is None:
+        # A row of the server's own internal type is never a caller's, even named by its id
+        if row is None or is_internal_type(row.provider):
             return None
         for team in reach.teams or ('',):
             usable = backend.usable(
@@ -1305,6 +1307,8 @@ async def _visible(
         if not owner or (scope_kind is not None and kind != scope_kind):
             continue
         rows = await asyncio.to_thread(backend.list, org_id=org_id, scope_kind=kind, scope_id=owner, provider=provider)
+        # A row of the server's own internal type (an org's run-log key) is never a caller's: never listed, so never
+        # shown, changed, allowed, tested or deleted either (they reach rows through this listing)
         layer = [
             row
             for row in rows
@@ -1312,6 +1316,7 @@ async def _visible(
             and row.scope_kind == kind
             and row.scope_id == owner
             and (provider is None or row.provider == provider)
+            and not is_internal_type(row.provider)
         ]
         found.extend(sorted(layer, key=lambda row: (row.provider, row.name)))
     return found
@@ -1816,7 +1821,10 @@ class CredentialsCommands(DAPConn):
                 if chosen is None:
                     continue
                 row = backend.get(chosen)
-                if row is None or row.scope != kind or needs.get(node_id, row.provider) != row.provider:
+                # A row of the server's own internal type is no caller's to choose, whatever a node declares
+                if row is None or is_internal_type(row.provider):
+                    raise PermissionError(NOT_YOURS)
+                if row.scope != kind or needs.get(node_id, row.provider) != row.provider:
                     raise PermissionError(NOT_YOURS)
                 # The level's own active rows of the type, in the caller's org: only that layer is asked for
                 own = backend.usable(
@@ -2000,8 +2008,11 @@ class CredentialsCommands(DAPConn):
         """
         caller = self._credentials_caller()
 
-        # Step 1: the arguments, each checked before anything is stored
+        # Step 1: the arguments, each checked before anything is stored. The server's own internal type is refused
+        # first, whatever a node declares: no caller may make a row the run-log writer could take for an org's key
         kind = _credential_type(args.get('type'))
+        if is_internal_type(kind):
+            raise _refuse('type', f'{kind} is no connection type')
         scope_kind = args.get('scope')
         if scope_kind not in SCOPE_KINDS:
             raise _refuse('scope', 'scope is user, team or org')

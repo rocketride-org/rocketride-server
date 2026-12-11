@@ -45,7 +45,8 @@ inherit the engine's full environment, only an allowlist:
   `HUGGINGFACE_HUB_TOKEN`, `HF_API_TOKEN`), which pass only when you opt them
   in with `RR_SUBPROCESS_ENV`
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
-  `RR_PROC_PRIVATE`, `RR_DUMPABLE` and `RR_MOCK` (test servers only), and
+  `RR_PROC_PRIVATE`, `RR_TRUSTED_MODEL_CODE`, `RR_DUMPABLE` and `RR_MOCK` (test
+  servers only), and
   the engine's crash-reporting overrides on Linux, `RR_CRASHPAD_HANDLER` and
   `RR_CRASHDB_DIR`. A bare
   provider variable (such as `OPENAI_API_KEY`) is not on the list: on a
@@ -112,13 +113,18 @@ whatever `RR_SUBPROCESS_ENV` says:
   `--runtime=spawn` gets a fresh, empty home folder of its own in the system
   temp folder instead, with `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` (and on Windows
-  `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`) pointing into it. When
-  the launch ends the engine tries to remove the folder; a removal that fails
-  is logged, naming the folder, and the folder stays until a later server
-  start removes it (once it is a day unchanged and its server is gone). Until
-  then, what the task wrote there stays on disk. A task in a container or a
-  pod keeps the image's own home, new with each one, and gets none of the
-  cache paths below (see [Tasks in containers](/operate/self-hosting/task-containers)).
+  `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`) pointing into it, and
+  `TMPDIR`, `TMP` and `TEMP` naming a `tmp` folder inside it, on every
+  platform, so a temporary file the task makes is its own, not beside other
+  launches' in the engine's temporary folder; being inside the home, the
+  `tmp` folder and what the task wrote there go with it in both removals
+  below. When the launch ends the
+  engine tries to remove the folder; a removal that fails is logged, naming
+  the folder, and the folder stays until a later server start removes it
+  (once it is a day unchanged and its server is gone). Until then, what the
+  task wrote there stays on disk. A task in a container or a pod keeps the
+  image's own home and `/tmp`, new with each one, and gets none of the cache
+  paths below (see [Tasks in containers](/operate/self-hosting/task-containers)).
   The model and package caches keep the engine's locations, so a task
   finds the models and wheels earlier launches downloaded: `HF_HOME`,
   `TORCH_HOME`, `NLTK_DATA`, `EASYOCR_MODULE_PATH`, `DOCTR_CACHE_DIR`,
@@ -274,6 +280,35 @@ Limits of `RR_PROC_PRIVATE`:
 For strict separation between pipelines, run them under different OS users or
 in separate containers: `--runtime=docker` starts every task in a container of
 its own (see [Tasks in containers](/operate/self-hosting/task-containers)).
+
+### A model's own repository code
+
+The embedding (sentence-transformers) and named-entity (transformers) nodes
+load Hugging Face models without running any code from the model's own
+repository: `trust_remote_code` is off. None of their shipped models needs
+it. A model that does (its `config.json` names classes of its own in
+`auto_map`), chosen in a node's custom Model setting, is refused when it
+loads, naming the model and the setting. On a self-hosted engine you can
+allow such a model by naming its exact id in `RR_TRUSTED_MODEL_CODE`, a
+comma-separated list (no wildcard, no prefix): the task's loaders and the
+model server read it from their own environment. A hosted engine, or one
+whose tasks share its host, refuses to start with `RR_TRUSTED_MODEL_CODE`
+set, and so does each task: there, the embedding and named-entity nodes run
+no model's repository code.
+
+Not covered yet: the background removal (`background_removal`) and image
+caption (`caption`) nodes load the model their profile names (BiRefNet,
+Florence-2) with `trust_remote_code` on, at the revision the profile pins.
+They run that model's
+repository code on every engine, a hosted one included, and
+`RR_TRUSTED_MODEL_CODE` does not change it.
+
+The default is in the task's own code (its model loaders), not in the
+server. A task the server starts as a process runs the server's own code, so
+it has the default at once. A task in a container or a pod runs the code of
+its image: it has the default only when the image was built from a release
+that has it, and an image built before that still runs every model's
+repository code. Rebuild the task image when you upgrade.
 
 ## Network exposure
 

@@ -266,6 +266,38 @@ def test_a_node_rule_reads_a_config_that_still_carries_the_engine_written_type(m
     ]
 
 
+def test_a_response_lane_remapped_from_a_reserved_key_passes_the_reached_node_check(monkeypatch):
+    # Failing first: the rule judged every entry of the response node's lanes, while the node keeps the last
+    # complete entry per lane, so a lane remapped from a reserved key to an ordinary one was refused at publish.
+    # The real response services file (lanes keyed by laneId) is read here; only the walk is a stand-in
+    from ai.modules.task import component_checks, engine_key
+
+    monkeypatch.setattr(engine_key, 'pipeline_stack', _walk)
+
+    def pipeline(lanes):
+        return {
+            'schema': 2,
+            'components': [
+                {'id': 'hook1', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
+                {
+                    'id': 'r1',
+                    'provider': 'response',
+                    'config': {'lanes': lanes},
+                    'input': [{'lane': 'text', 'from': 'hook1'}],
+                },
+            ],
+        }
+
+    def problems(lanes):
+        built = pipeline(lanes)
+        reached = component_checks.reached_ids(built, ['hook1'])
+        return component_checks.node_rule_problems(built['components'], reached)
+
+    assert problems([{'laneId': 'text', 'laneName': 'metadata'}, {'laneId': 'text', 'laneName': 'my_text'}]) == []
+    [refused] = problems([{'laneId': 'text', 'laneName': 'my_text'}, {'laneId': 'text', 'laneName': 'metadata'}])
+    assert refused['id'] == 'r1' and "'metadata' is reserved" in refused['message']
+
+
 def test_a_walk_that_cannot_resolve_gives_no_node_rules_and_raises_nothing(monkeypatch):
     from ai.modules.task import component_checks, engine_key
 

@@ -552,8 +552,15 @@ async def test_a_direct_delivery_needs_no_subscription_but_still_the_permission(
 
     await conn.send_task_event(EVENT_TYPE.SSE, 'k', {'event': 'apaevt_sse', 'body': {'x': 1}}, direct=True)
 
-    conn.verify_permission.assert_called_with('task.data')
+    # The opener's own run reaches a credential holding task.monitor or task.data (run_view 'own')
+    conn.verify_permission.assert_called_with('task.monitor')
     conn.send_event.assert_awaited_once()
+
+    # A credential holding neither is sent nothing, direct or not
+    conn.verify_permission = MagicMock(side_effect=PermissionError('denied'))
+    conn.send_event.reset_mock()
+    await conn.send_task_event(EVENT_TYPE.SSE, 'k', {'event': 'apaevt_sse', 'body': {'x': 1}}, direct=True)
+    conn.send_event.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -711,10 +718,15 @@ def _forms(value):
 
 
 def _logged(engine):
-    """A run-log writer stand-in per holder, recording each appended record (the run log is no store here)."""
+    """
+    A run-log writer stand-in per holder, recording each appended record (the run log is no store here).
+
+    Its runs resolve under no org (``seal_scope``), so there is no run-log key: what it stores is the masked copy.
+    """
     engine._run_log_failed = set()
     engine._run_logs = {
-        key: MagicMock(name=f'run-log {key}', last_offered_seq=0, chapter_begin_seq=0) for key in engine.holds
+        key: MagicMock(name=f'run-log {key}', last_offered_seq=0, chapter_begin_seq=0, seal_scope=('', ''))
+        for key in engine.holds
     }
     return list(engine._run_logs.values())
 
@@ -759,6 +771,43 @@ async def test_a_log_trace_or_error_from_the_engine_is_masked_before_anything_ke
 
 
 @pytest.mark.asyncio
+async def test_a_run_log_key_that_cannot_be_read_masks_the_event_and_loses_nothing(catalog, engines, monkeypatch):
+    """Failing first: a failed read of the org's run-log key raised out of the forward, so the event was lost."""
+    from ai.modules.task import credential_scrub, run_log_seal
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, server_events = _capture(ts)
+    logs = _logged(control.task)
+    for log in logs:
+        log.seal_scope = ('org-1', 'stream')
+
+    asked = []
+
+    def unreadable(org_id):
+        asked.append(org_id)
+        raise RuntimeError('the keyring cannot be read')
+
+    monkeypatch.setattr(run_log_seal.KEYS, 'for_sealing', unreadable)
+    monkeypatch.setattr(run_log_seal.KEYS, 'cached', lambda org_id: None)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    try:
+        await control.task.on_event({'event': 'apaevt_status_message', 'body': {'message': f'using key {HANDED_OUT}'}})
+    finally:
+        credential_scrub.release_control(control.key)
+
+    # Delivered masked, and stored masked: each checked on its own, so losing either fails
+    delivered = _everything_sent(task_events, server_events)
+    stored = '\n'.join(repr(call) for log in logs for call in log.append.call_args_list)
+    for form in _forms(HANDED_OUT):
+        assert form not in delivered and form not in stored, form
+    assert 'using key ***' in delivered
+    assert 'using key ***' in stored
+    # The key read was asked, and failed: the case proves the forward survives it, not that it was skipped
+    assert asked and set(asked) == {'org-1'}
+
+
+@pytest.mark.asyncio
 async def test_a_trace_over_its_cap_is_capped_before_it_is_masked(catalog, engines, monkeypatch):
     """The scan never walks more than a reader can be shown: a 3 MB trace reaches the mask already capped."""
     import json
@@ -793,8 +842,8 @@ async def test_a_trace_over_its_cap_is_capped_before_it_is_masked(catalog, engin
 
 
 @pytest.mark.asyncio
-async def test_status_info_is_consumed_not_shown_and_is_delivered_unaltered(catalog, engines):
-    """Info values are read by what consumes them (a port, an address); masking could change them."""
+async def test_status_info_is_kept_as_it_is_by_the_server_and_reaches_clients_masked(catalog, engines):
+    """The server reads an info value as the node set it; a client receives pipeline data with a held value masked."""
     from ai.modules.task import credential_scrub
 
     ts = _server()
@@ -808,12 +857,13 @@ async def test_status_info_is_consumed_not_shown_and_is_delivered_unaltered(cata
         credential_scrub.release_control(control.key)
 
     assert control.task.info == {'value': HANDED_OUT}
-    assert HANDED_OUT in _everything_sent(task_events, server_events)
+    sent = _everything_sent(task_events, server_events)
+    assert HANDED_OUT not in sent and '***' in sent
 
 
 @pytest.mark.asyncio
-async def test_a_data_event_holding_a_handed_out_credential_is_delivered_unaltered(catalog, engines):
-    """The negative control: masking never alters pipeline data, where a value equal to a secret may be legitimate."""
+async def test_a_data_event_holding_a_handed_out_credential_reaches_clients_masked(catalog, engines):
+    """Pipeline data crosses the server-to-client boundary with every value the control holds read as ***."""
     from ai.modules.task import credential_scrub
 
     ts = _server()
@@ -826,7 +876,8 @@ async def test_a_data_event_holding_a_handed_out_credential_is_delivered_unalter
     finally:
         credential_scrub.release_control(control.key)
 
-    assert HANDED_OUT in _everything_sent(task_events, server_events)
+    sent = _everything_sent(task_events, server_events)
+    assert HANDED_OUT not in sent and '***' in sent
 
 
 @pytest.mark.asyncio
@@ -913,10 +964,13 @@ async def test_a_trees_event_is_masked_with_its_owners_values_only_never_another
 
 
 @pytest.mark.asyncio
-async def test_a_data_reply_masks_its_error_text_with_the_frames_own_controls_values_and_never_its_answer(
+async def test_a_data_reply_masks_its_error_text_and_its_whole_answer_with_the_frames_own_controls_values(
     catalog, engines
 ):
-    """The error a caller receives is masked; the answer a request returns is pipeline data and is not."""
+    """
+    The error a caller receives is masked, and so is the answer a request returns: it is never stored, so the
+    server-to-client boundary for it is here, and every held value of the frame's control reads ``***``.
+    """
     from ai.modules.task import credential_scrub
 
     ts = _server()
@@ -924,7 +978,7 @@ async def test_a_data_reply_masks_its_error_text_with_the_frames_own_controls_va
     engine = control.task
     credential_scrub.register_values(control.key, [HANDED_OUT])
     stamp = {'_caller': {'controlId': control.key}}
-    # The answer holds a field named "error" as data: it is the pipeline's output and arrives as written
+    # The answer holds the value as data too, under a field named "error": it is masked like the rest
     answers = [
         {
             'success': True,
@@ -946,7 +1000,7 @@ async def test_a_data_reply_masks_its_error_text_with_the_frames_own_controls_va
     finally:
         credential_scrub.release_control(control.key)
 
-    assert ok['body'] == {'answer': {'error': HANDED_OUT}, 'error': 'tool said ***'}
+    assert ok['body'] == {'answer': {'error': '***'}, 'error': 'tool said ***'}
     assert str(failed.value) == 'the API refused ***'
 
 

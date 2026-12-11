@@ -569,11 +569,43 @@ def _collect_reserved(
     if not isinstance(item, dict):
         return
     fields = _group_fields(item)
-    for element in value:
+    for element in _used_items(value, descriptor.get('itemKey'), fields):
         if fields is None:
             _collect_reserved(element, item, found)
         elif isinstance(element, dict):
             _collect_reserved_object(element, fields, found)
+
+
+def _used_items(value: Any, item_key: Any, fields: Optional[List[Dict[str, Any]]]) -> List[Any]:
+    """
+    The elements of an array a node uses: every element, or for a keyed array (``itemKey``) one per key.
+
+    A keyed array's element is used only when every member of its item is set (a non-empty value), and of the used
+    elements naming one key only the last counts: the node reads the array as a mapping, last entry wins, and an
+    incomplete entry neither counts nor replaces an earlier one (the response node's ``configured_keys``). A rule on
+    the items then judges what the node will use, never an entry it ignores.
+
+    Args:
+        value: The array as configured.
+        item_key: The field's ``itemKey`` declaration (the member that names an element), or None.
+        fields: The item's member declarations, or None when the item is a single value.
+
+    Returns:
+        The elements to judge, in their order.
+    """
+    if not isinstance(item_key, str) or not item_key or fields is None:
+        return list(value)
+    names = [str(child.get('name')) for child in fields if child.get('name')]
+    last: Dict[str, Any] = {}
+    for element in value:
+        if not isinstance(element, dict):
+            continue
+        if any(element.get(name) in (None, '') for name in names):
+            continue
+        ident = str(element.get(item_key))
+        last.pop(ident, None)
+        last[ident] = element
+    return list(last.values())
 
 
 def _collect_reserved_object(

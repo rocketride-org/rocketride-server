@@ -33,6 +33,7 @@ from disk with ``rocketlib`` and the ``neo4j`` driver stubbed, mirroring
 from __future__ import annotations
 
 import importlib.util
+import ssl
 import sys
 import types
 
@@ -42,6 +43,8 @@ from typing import Iterator
 
 import pytest
 import rocketlib as _real_rocketlib
+
+from ._operator_ca import common_names, private_ca
 
 _REPO = Path(__file__).resolve().parents[2]
 _GRAPH_PKG = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'graph'
@@ -937,3 +940,37 @@ def test_a_failed_schema_reflection_logs_neo4js_status_code(monkeypatch):
         f'Neo4J schema reflection failed: {_StubNeo4jError.__name__} (Neo.ClientError.Security.Forbidden)'
     ]
     assert _leaks(warnings[0]) == []
+
+
+def test_a_verifying_uri_trusts_the_operator_ca_through_a_context_of_its_own(monkeypatch):
+    # Proves the driver the node opens on a +s URI gets the plain scheme with a host-checking context holding the
+    # operator's CA, and only then: the URI and settings neo4j's driver() is handed are recorded
+    from ai.common.utils import outbound
+
+    opened = []
+
+    def driver(uri, **settings):
+        opened.append((uri, settings))
+        return _StartDriver()
+
+    monkeypatch.setattr(_glb_mod.neo4j.GraphDatabase, 'driver', driver)
+
+    def open_on(uri):
+        opened.clear()
+        _FakeGlobal(None)._open_driver({'uri': uri, 'password': _NEO_PASSWORD})
+        ((given_uri, settings),) = opened
+        return given_uri, {name: value for name, value in settings.items() if name != 'auth'}
+
+    # The node bound roots_pem and connection_context from this module when it loaded, so the CA is set there
+    monkeypatch.setattr(outbound, '_current', None)
+    assert open_on('neo4j+s://h:7687') == ('neo4j+s://h:7687', {})
+
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=private_ca('Neo4J test operator CA')))
+    uri, trust = open_on('neo4j+s://h:7687')
+    assert uri == 'neo4j://h:7687'
+    assert trust['encrypted'] is True
+    assert isinstance(trust['ssl_context'], ssl.SSLContext)
+    assert trust['ssl_context'].check_hostname is True
+    assert 'Neo4J test operator CA' in common_names(trust['ssl_context'])
+    # +ssc verifies nothing, so the operator's CA has nothing to add to it
+    assert open_on('neo4j+ssc://h:7687') == ('neo4j+ssc://h:7687', {})

@@ -5389,3 +5389,38 @@ async def test_the_retired_verify_switch_is_refused_by_name_and_the_forms_next_s
     # The form sends the fields it declares; that moves no key, and the retired one goes with the save
     await _call(_conn(), 'update', credentialId='own-s3', fields=_S3)
     assert keyring.rows['own-s3'].fields == _S3
+
+
+# =============================================================================
+# A REVOCATION REACHES THE LIVE CONTROLS WHATEVER WAS READ, AND BEFORE THE RECEIPT
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_disabling_a_row_read_as_disabled_still_reaches_its_controls_as_a_revocation(keyring):
+    """The status read before the write may be stale (enabled and built on meanwhile): the write's own says."""
+    server = _LiveServer(keyring)
+
+    await _call(_egress_conn(server), 'update', credentialId='own-disabled', status='disabled')
+
+    assert [(change['row_id'], change['revoked']) for change in server.changes] == [('own-disabled', True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('subcommand', 'change'),
+    [('update', {'status': 'disabled'}), ('delete', {})],
+    ids=['disable', 'delete'],
+)
+async def test_a_receipt_that_fails_still_reaches_the_live_controls(keyring, monkeypatch, subcommand, change):
+    """The reach goes before the receipt is awaited: a receipt that fails never leaves a revoked connection in use."""
+    server = _LiveServer(keyring)
+
+    async def unrecorded(caller, action, data):
+        raise RuntimeError('the audit log cannot be written')
+
+    monkeypatch.setattr(cmd_credentials, '_audit', unrecorded)
+    with pytest.raises(RuntimeError):
+        await _call(_egress_conn(server), subcommand, credentialId='own', **change)
+
+    assert [(told['row_id'], told['revoked']) for told in server.changes] == [('own', True)]
