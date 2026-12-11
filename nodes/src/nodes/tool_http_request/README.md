@@ -90,7 +90,7 @@ on, switch its type, or move an API key into another header, and a call that pas
 is refused. A missing type is `none`.
 
 Three rules apply as soon as the type is not `none`. The selected fields must be complete:
-an empty token, or a `${...}` placeholder (which no pipeline takes), fails the node at
+an empty token, or `<REDACTED>` in place of a value, fails the node at
 startup, naming the setting, instead of sending an anonymous request. The URL whitelist must be
 non-empty, and every pattern must pin one exact `https://` host. Per-call credentials
 (`bearer_token`, `basic_auth`, `auth` other than `none`, and `Authorization` /
@@ -108,13 +108,13 @@ with the same name (matched case-insensitively) replaces the default. `Authoriza
 Authentication is `api_key`; credentials belong in the Authentication fields, and body
 headers are derived from the request body. Configuring any default header
 requires the same pinned https whitelist as Authentication. Blank rows are ignored. A
-value without a name, a duplicate name, or a `${...}` placeholder fails startup, naming
+value without a name, a duplicate name, or `<REDACTED>` in place of a value fails startup, naming
 the Default headers setting.
 
 Default headers are the one guardrail a call keeps: a pipeline can expose them so each
 call sets its own, and an agent cannot set them. They can widen nothing a call could not
-already do with its own `headers` input: a call's values are literal, so a
-`${...}` placeholder in one is refused, no credential
+already do with its own `headers` input: a call's values are literal (a
+`${...}` in one is sent as its text), no credential
 header can be named, and the hosts they reach are the node's whitelist.
 
 ### Network boundary
@@ -165,8 +165,8 @@ With Authentication set to **HTTP API connection**, the node holds no credential
 one an **Agent Connections** connection of the HTTP API type holds (Settings → Agent Connections → Add connection →
 HTTP API, then choose it for the node, for yourself, your team or the workspace). The connection names:
 
-- **API URL**: the API's `https://` URL, its server and optionally the path every request stays under, such as
-  `https://api.example.com/v2`;
+- **API URL**: the API's URL, `http://` or `https://`, its server and optionally the path every request stays under,
+  such as `https://api.example.com/v2`;
 - **Credential type**: a bearer token, a user name and password (Basic), or an API key in a header of the API's
   choosing (any header but `Host`, a connection-level header such as `Connection` or `Transfer-Encoding`, or
   `Content-Length` / `Content-Type`);
@@ -174,10 +174,13 @@ HTTP API, then choose it for the node, for yourself, your team or the workspace)
 
 The node fetches the connection when the pipeline starts and keeps it, for that caller only, until the pipeline
 ends. Before every call it holds the call's final URL, every path and query parameter applied, to the connection:
-`https` only, the same host (compared as a DNS name, so a look-alike in another script or a subdomain is another
-host), the same port, and under the API URL's path segment by segment (`/v2` admits `/v2/users`, never `/v20` or
-`/v1`). A URL that fails any of these is refused before anything is resolved or sent, and the credential is never
-attached to it. The node's network boundary still applies: a connection whose host resolves to a private or
+the API URL's own scheme (a credential saved for an `https` API is never sent over `http`, and one saved for an
+`http` API goes over `http` only), the same host (compared as a DNS name, so a look-alike in another script or a
+subdomain is another host), the same port (443 for `https` and 80 for `http` when the URL writes none), and under the
+API URL's path segment by segment (`/v2` admits `/v2/users`, never `/v20` or `/v1`). A URL that fails any of these is
+refused before anything is resolved or sent, and the credential is never attached to it. A user name and password
+written before the host in the API URL are no part of the comparison and are never shown; a call's own URL may not
+carry one, in any mode. The node's network boundary still applies: a connection whose host resolves to a private or
 link-local address is refused, as every call of this tool is. A redirect is never followed.
 
 A connection may also give its API's own CA certificate (a private CA or a self-signed certificate): the node then

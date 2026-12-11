@@ -67,10 +67,6 @@ class IGlobal(IGlobalBase):
     def beginGlobal(self):
         """
         Install the dependencies and fetch the node's LlamaParse connection; the clients are built per configuration.
-
-        Raises:
-            CleartextCredentialError: The connection's key would go over plain http:// to a server that is not this
-                machine.
         """
         debug('LlamaParse Global: Starting global initialization')
         from depends import depends
@@ -78,22 +74,11 @@ class IGlobal(IGlobalBase):
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
-        from ai.common.utils import refuse_key_in_clear
-
         from .parser import api_base, api_ca
 
         creds = self.server.credentials('llamaparse')
-        apikey = creds.fields['apikey']
-        base_url = api_base(creds.fields)
-        if str(apikey or '').strip():
-            # Every client the calls build (parser_for, and each request's copy of one) sends the key to this one
-            # address: refused here, before any of them exists, when it would cross a network unencrypted, a
-            # LlamaCloud on this machine excepted
-            refuse_key_in_clear(
-                base_url, sender='This LlamaParse connection', secret='its API key', field='custom endpoint'
-            )
-        self._apikey = apikey
-        self._base_url = base_url
+        self._apikey = creds.fields['apikey']
+        self._base_url = api_base(creds.fields)
         # The CA of a custom endpoint's server, which each request's client trusts beside the usual roots
         self._ca_pem = api_ca(creds.fields)
 

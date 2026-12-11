@@ -31,12 +31,9 @@ from ai.common.store import StoreGlobalBase
 
 class IGlobal(StoreGlobalBase):
     serverName: str = 'pinecone'
-    credential_fields = ('apikey',)
 
     def _build_client(self, creds: Any) -> Any:
         """Refuse a blank key, then build the caller's one Pinecone client; the base closes it at the end.
-
-        The base has already refused a key that is a ${...} placeholder.
 
         Raises:
             ValueError: The key is blank; no Pinecone client is built with it.

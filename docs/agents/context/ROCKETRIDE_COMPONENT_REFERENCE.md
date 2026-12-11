@@ -476,7 +476,7 @@ Agent config is flat: `instructions` and `max_waves` go directly in `config`:
 
 ### No Placeholders: Where Values Go
 
-No pipeline takes a `${ROCKETRIDE_<NAME>}` placeholder. Validate and every start refuse a pipeline holding one, with "<component>: <field> holds a ${...} placeholder, which would be read from the environment the run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in the node's setting." A published version holding one is refused at its start (the sentence ends ", and publish it again."), and the engine's `$ENV[...]` macro is refused too. Nothing is rewritten: change the pipeline. The org, team and user variables are still stored and shown on their settings page, but no pipeline reads them. Write every value in one of three places:
+Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder. A `${...}` in a pipeline is ordinary text: validate, publish and every start accept it, neither the server, the engine nor a client fills it, and it reaches the node exactly as written. The engine's `$ENV[...]` macro is refused at validate and every start. The org, team and user variables are still stored and shown on their settings page, but no pipeline reads them. Write every value in one of three places:
 
 ```json
 "config": {
@@ -500,7 +500,7 @@ node; the `config` takes no key for it. A node that takes its secret in its own
 setting reports `set on the node`, and its `setup.settings` names each secret
 setting by `title` and `path`: the secret is written in the node's config.
 `list_integrations` returns no secret value, and no reply proposes a
-placeholder: a pipeline takes no `${...}`.
+placeholder: nothing fills a `${...}` in a pipeline.
 
 ---
 

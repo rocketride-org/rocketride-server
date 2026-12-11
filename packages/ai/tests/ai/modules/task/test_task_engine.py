@@ -3161,7 +3161,7 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
 
 
 def test_an_engine_has_no_values_for_placeholders():
-    """No pipeline takes a ``${...}`` placeholder, so an engine loads, keeps and fills none: it has nothing for one."""
+    """Nothing fills a ``${...}`` in a pipeline: an engine loads, keeps and fills no values, so it has nothing for one."""
     task = TaskEngine(
         server=MagicMock(),
         id='t-1',

@@ -8,8 +8,8 @@ tool_git on a Git connection: the user name and token the server holds, given on
 
 ``authType`` "connection" asks the server for the node's ``git`` connection when the control starts, keeps its user
 name, token and origin on the IGlobal, and gives the credentials to libgit2 only in its own credential call, for a
-URL on the connection's https server and port and under its path. Every other ``authType``, and every stored
-configuration from before, asks for no connection and runs as before.
+URL on the connection's scheme (http or https), server and port and under its path. Every other ``authType``, and
+every stored configuration from before, asks for no connection and runs as before.
 
 The node's modules are the ones test_tools loads against its stand-ins (pygit2 stubbed); the origin check is the
 real ``ai.common.utils.connection_origin``, loaded from its file.
@@ -34,8 +34,6 @@ _ORIGIN_SOURCE = (
 )
 _origin_module = runpy.run_path(str(_ORIGIN_SOURCE))
 ConnectionOrigin = _origin_module['ConnectionOrigin']
-#: The clear-text rule the token mode's start and credential call import alongside the origin check
-_cleartext_module = runpy.run_path(str(_ORIGIN_SOURCE.parent / 'cleartext.py'))
 
 git_repo = _tool_git.git_repo
 IGlobal = _tool_git.IGlobal.IGlobal
@@ -52,11 +50,10 @@ _USERPASS = git_repo._GIT_CREDENTIAL_USERPASS_PLAINTEXT
 
 @pytest.fixture(autouse=True)
 def _real_origin(monkeypatch):
-    """The node's deferred ``from ai.common.utils import ...`` finds the real origin and clear-text checks."""
+    """The node's deferred ``from ai.common.utils import ConnectionOrigin`` finds the real check."""
     utils = ModuleType('ai.common.utils')
     utils.ConnectionOrigin = ConnectionOrigin
     utils.ConnectionOriginError = _origin_module['ConnectionOriginError']
-    utils.refuse_key_in_clear = _cleartext_module['refuse_key_in_clear']
     monkeypatch.setitem(sys.modules, 'ai', sys.modules.get('ai') or ModuleType('ai'))
     monkeypatch.setitem(sys.modules, 'ai.common', sys.modules.get('ai.common') or ModuleType('ai.common'))
     monkeypatch.setitem(sys.modules, 'ai.common.utils', utils)
@@ -160,9 +157,9 @@ def test_a_local_repository_runs_on_the_connection_in_place():
     [
         ('https://github.com/other-org/tools.git', "connection's path"),
         ('https://gitlab.com/acme/tools.git', "connection's server"),
-        ('http://github.com/acme/tools.git', 'https'),
-        ('git@github.com:acme/tools.git', 'https'),
-        ('ssh://git@github.com/acme/tools.git', 'https'),
+        ('http://github.com/acme/tools.git', "connection's server"),
+        ('git@github.com:acme/tools.git', 'http or https'),
+        ('ssh://git@github.com/acme/tools.git', 'http or https'),
     ],
 )
 def test_a_configured_repository_off_the_connections_origin_fails_the_start(repo_path, why):
@@ -181,7 +178,7 @@ def test_no_connection_is_refused_naming_what_to_do():
     'fields, why',
     [
         ({**CONNECTION, 'connectionToken': ''}, 'token is empty'),
-        ({**CONNECTION, 'connectionUrl': 'http://github.com/acme'}, 'https'),
+        ({**CONNECTION, 'connectionUrl': 'ssh://github.com/acme'}, 'http or https'),
         ({**CONNECTION, 'connectionUrl': ''}, 'not a URL'),
     ],
 )
@@ -211,8 +208,8 @@ def test_a_url_on_the_connections_origin_gets_its_user_name_and_token():
         ('https://gitlab.com/acme/tools.git/info/refs', "connection's server"),
         ('https://github.com.evil.test/acme/tools.git', "connection's server"),
         ('https://github.com:8443/acme/tools.git', "connection's server"),
-        ('http://github.com/acme/tools.git', 'https'),
-        ('ssh://git@github.com/acme/tools.git', 'https'),
+        ('http://github.com/acme/tools.git', "connection's server"),
+        ('ssh://git@github.com/acme/tools.git', 'http or https'),
     ],
 )
 def test_a_url_off_the_connections_origin_gets_no_credential(url, why):
@@ -233,6 +230,47 @@ def test_a_url_off_the_connections_origin_gets_no_credential(url, why):
         with patch.object(_pygit2_stub, 'UserPass') as user_pass:
             token_mode.credentials(url, None, _USERPASS)
         user_pass.assert_called_once_with('bot', 'conn-git-token-9')
+
+
+def test_an_http_connections_token_goes_only_to_its_http_origin():
+    http_connection = {**CONNECTION, 'connectionUrl': 'http://git.internal.example:8080/acme'}
+    glb = _global(
+        _server(http_connection), authType='connection', repoPath='http://git.internal.example:8080/acme/tools.git'
+    )
+    assert glb.origin.url == 'http://git.internal.example:8080/acme'
+    callbacks = _guarded(git_repo._ConnectionCallbacks('bot', 'conn-git-token-9', glb.origin))
+    with patch.object(_pygit2_stub, 'UserPass') as user_pass:
+        callbacks.credentials('http://git.internal.example:8080/acme/tools.git/info/refs', None, _USERPASS)
+    user_pass.assert_called_once_with('bot', 'conn-git-token-9')
+    # The same host and port over https, and http on its own port 80, are other origins: no credential
+    for url in (
+        'https://git.internal.example:8080/acme/tools.git/info/refs',
+        'http://git.internal.example/acme/tools.git/info/refs',
+    ):
+        with patch.object(_pygit2_stub, 'UserPass') as user_pass:
+            with pytest.raises(git_repo.GitError, match="connection's server"):
+                callbacks.credentials(url, None, _USERPASS)
+        user_pass.assert_not_called()
+    # A configured repository on the same host over https fails the start
+    with pytest.raises(ValueError, match="connection's server"):
+        _global(
+            _server(http_connection), authType='connection', repoPath='https://git.internal.example:8080/acme/tools.git'
+        )
+
+
+def test_a_login_in_the_connections_url_or_the_repository_url_is_accepted_and_never_shown():
+    with_login = {**CONNECTION, 'connectionUrl': 'https://svc:hunter2-login@github.com/acme'}
+    glb = _global(
+        _server(with_login), authType='connection', repoPath='https://alice:hunter2-repo@github.com/acme/t.git'
+    )
+    assert glb.origin.url == 'https://github.com/acme'
+    # A refusal names the origin, never a login
+    with pytest.raises(ValueError, match="connection's path") as refused:
+        _global(
+            _server(with_login), authType='connection', repoPath='https://alice:hunter2-repo@github.com/other/t.git'
+        )
+    assert 'https://github.com/acme' in str(refused.value)
+    assert 'hunter2' not in str(refused.value) and 'svc' not in str(refused.value) and 'alice' not in str(refused.value)
 
 
 def test_a_call_whose_redirects_are_not_turned_off_gets_no_credential():

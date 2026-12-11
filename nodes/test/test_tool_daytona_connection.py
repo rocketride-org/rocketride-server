@@ -44,7 +44,6 @@ from types import SimpleNamespace
 import pytest
 from rocketlib.testing.credentials import StandInServer
 
-from ._real_utils import real_utils
 from .test_tool_daytona import _CFG, _NODE_DIR, _FakeClient, _FakeToolbox, glb_mod
 
 #: The node's services file as written (comments stripped: the file is JSON with // comment lines)
@@ -85,9 +84,6 @@ def _global(monkeypatch, cfg):
         '_TOOLBOXES',
         {name: (lambda n=name: _FakeToolbox(n)) for name in ('python', 'javascript', 'typescript')},
     )
-    # The real http rule, whatever stands in for ai.common.utils in this session
-    monkeypatch.setattr(glb_mod, 'refuse_key_in_clear', real_utils('cleartext').refuse_key_in_clear)
-    monkeypatch.setattr(glb_mod, 'refuse_url_userinfo', real_utils('cleartext').refuse_url_userinfo)
     glb = type('_Global', (glb_mod.IGlobal,), {'config': None})()
     glb.config = SimpleNamespace(**{**_CFG, 'apikey': '', **cfg})
     return glb, built
@@ -277,44 +273,12 @@ def test_a_whitespace_only_key_is_no_key_and_asks_for_the_connection(monkeypatch
     assert served.fetches == [('daytona', ())] and built[0]['api_key'] == CONNECTION_KEY
 
 
-# ==== The http rule on the connection path ===============================================
-
-
-@pytest.mark.parametrize('api_url', ['http://daytona.example:3000/api', 'http://0.0.0.0:3000/api'])
-def test_the_connections_key_over_http_to_another_machine_is_refused_in_words(monkeypatch, api_url):
-    """http:// to another machine is refused naming the setting, before the SDK is handed the key."""
-    _served(monkeypatch, {**CONNECTION, 'api_url': api_url})
-    glb, built = _global(monkeypatch, {})
-
-    with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
-
-    message = str(refused.value)
-    assert 'This Daytona connection' in message and 'clear text' in message and 'API URL' in message
-    assert CONNECTION_KEY not in message
-    assert 'daytona.example' not in message and '0.0.0.0' not in message
-    assert built == [] and glb.client is None
-
-
-@pytest.mark.parametrize('api_url', ['http://localhost:3000/api', 'http://127.0.0.1:3000/api', 'http://[::1]:3000/api'])
-def test_the_connections_key_over_http_to_this_machine_is_sent(monkeypatch, api_url):
-    """A Daytona on this machine (how the node runs in development) still gets the connection's key over http://."""
-    _served(monkeypatch, {**CONNECTION, 'api_url': api_url})
-    glb, built = _global(monkeypatch, {})
-
-    glb.beginGlobal()
-
-    assert built == [{'api_key': CONNECTION_KEY, 'api_url': api_url}]
-    glb.endGlobal()
-
-
 # ==== No error names a secret ===========================================================
 
 
 @pytest.mark.parametrize(
     ('fields', 'node'),
     [
-        ({**CONNECTION, 'api_url': 'http://daytona.example/api'}, {}),
         ({**CONNECTION, 'target': 'eu'}, {'target': 'us'}),
         (CONNECTION, {'api_url': 'https://daytona.self.example/api'}),
         ({'apikey': ''}, {}),
@@ -340,39 +304,3 @@ def test_a_refused_fetch_never_quotes_the_nodes_settings(monkeypatch):
         glb.beginGlobal()
 
     assert CONNECTION_KEY not in str(refused.value) and _CFG['apikey'] not in str(refused.value)
-
-
-# ==== A login written into the API URL ==================================================
-
-#: A user name and password written into an API URL, which no refusal may quote
-URL_USER, URL_PASSWORD = 'url-user-not-for-the-message', 'url-password-not-for-the-message'
-
-
-@pytest.mark.parametrize(
-    ('fields', 'node', 'words'),
-    [
-        (
-            {**CONNECTION, 'api_url': f'https://{URL_USER}:{URL_PASSWORD}@daytona.corp.example/api'},
-            {},
-            "This Daytona connection's API URL",
-        ),
-        (
-            CONNECTION,
-            {'apikey': _CFG['apikey'], 'api_url': f'https://{URL_USER}:{URL_PASSWORD}@daytona.self.example/api'},
-            "The Daytona node's API URL",
-        ),
-    ],
-    ids=['connection', 'own settings'],
-)
-def test_an_api_url_with_a_login_before_its_host_is_refused_naming_neither(monkeypatch, fields, node, words):
-    """Red on the node before the check: the SDK was handed the API URL, its login included."""
-    _served(monkeypatch, fields)
-    glb, built = _global(monkeypatch, node)
-
-    with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
-
-    message = str(refused.value)
-    assert message.startswith(words) and 'user name or password' in message, message
-    assert URL_USER not in message and URL_PASSWORD not in message and 'example' not in message
-    assert built == []

@@ -30,14 +30,14 @@
 		"tenki_connection.base_url": {
 			"type": "string",
 			"title": "API URL",
-			"description": "The Luxor Sandbox API: its https URL. Empty, Luxor's public API (https://api.luxor.ai); https://api.tenki.cloud is read as https://api.luxor.ai. The node sends the key only to this API and its sandbox gateway.",
+			"description": "The Luxor Sandbox API URL. Empty, Luxor's public API (https://api.luxor.ai); https://api.tenki.cloud is read as https://api.luxor.ai. The node sends the key only to this API and its sandbox gateway.",
 			"format": "url",
 			"default": "https://api.luxor.ai"
 		},
 		"tenki_connection.gateway_url": {
 			"type": "string",
 			"title": "Sandbox gateway URL",
-			"description": "A sandbox gateway of your own: its wss:// URL. Empty, the one Luxor's SDK derives from the API URL, such as wss://sandbox-gateway.luxor.ai for https://api.luxor.ai. The SDK sends the key to the gateway when it opens one.",
+			"description": "A sandbox gateway of your own: its wss:// (or ws://) URL. Empty, the one Luxor's SDK derives from the API URL, such as wss://sandbox-gateway.luxor.ai for https://api.luxor.ai. The SDK sends the key to the gateway when it opens one.",
 			"format": "url"
 		},
 		"tenki.base_url": {

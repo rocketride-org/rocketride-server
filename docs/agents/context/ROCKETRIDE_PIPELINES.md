@@ -81,7 +81,7 @@ or `-`, which also names the file (`pipelines/<id>/<id>.pipe`; `rocketride pipe 
 writes both). The deploying organization attaches its developer id. Never reuse one.
 
 > **Pitfall 3 — placeholder in `project_id`.** `project_id` is written as a literal: tooling
-> reads it straight from the file, and validate refuses a `${...}` placeholder anywhere in a pipeline.
+> reads it straight from the file, and nothing fills a `${...}` placeholder anywhere in a pipeline.
 
 **Wrapper note:** some existing files wrap the pipeline as `{ "pipeline": { ... } }`; the
 client unwraps this on load. Author the flat form.
@@ -213,7 +213,7 @@ with `missing 'config' object`. Common shapes:
 - Source nodes: `{ "hideForm": true, "mode": "Source", "type": "<provider>" }`
 - Tool nodes: `{ "type": "<provider>" }`; `memory_internal`: `{}`
 
-String values are written as they are; no pipeline takes a `${...}` placeholder (see Profiles & Config).
+String values are written as they are; nothing fills a `${...}` placeholder (see Profiles & Config).
 
 ### `input` (array; required on non-source, non-invoked components)
 
@@ -397,17 +397,12 @@ stored and for `questions` being searched.
 
 ### No placeholders: where values go
 
-No pipeline takes a `${ROCKETRIDE_<NAME>}` placeholder. Validate and every start refuse a
-pipeline holding one, naming the node and the field:
-
-```text
-<component>: <field> holds a ${...} placeholder, which would be read from the environment the run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in the node's setting.
-```
-
-A published version holding one is refused at its start, the sentence ending ", and publish it
-again." Nothing is rewritten for you: change the pipeline. The engine's `$ENV[...]` macro is
-refused the same way, its sentence ending "Put the value in the node's settings or its
-connection." A `${...}` of any other name is never filled from the environment either. The
+Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder, or a `${...}` of any other name. In a
+pipeline it is ordinary text: validate, publish and every start accept it, neither the server,
+the engine nor a client fills it, and it reaches the node exactly as written. A node that reads
+it as a key or a URL gets those characters, not a value. The engine's `$ENV[...]` macro is
+refused at validate and every start, naming the node and the field, its sentence ending "Put
+the value in the node's settings or its connection." The
 org, team and user variables on their settings page are still stored and shown, but no pipeline
 reads them.
 
@@ -447,7 +442,8 @@ the connection chosen for it in Settings > Agent Connections (point 1), and vali
 `credentials[]` says, per node, whether that connection is `bound`, `unbound` or `insufficient`.
 
 > **Pitfall 6 — a placeholder for a prompt.** `"instructions": ["${ROCKETRIDE_SUPPORT_PROMPT}"]`
-> is refused at validate. Write the prompt itself in `instructions`.
+> is not filled: the agent gets those characters as its prompt. Write the prompt itself in
+> `instructions`.
 
 ---
 
@@ -1427,7 +1423,7 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
       `apikey` on a node that runs on a connection; `memory_internal` config is `{}`
 - [ ] No key in any config or file: every node with a `credentials` block has a connection
       chosen in Settings > Agent Connections (validate's `credentials[]` reports it `bound`);
-      no `${...}` placeholder anywhere (validate refuses one)
+      no `${...}` placeholder anywhere (nothing fills one)
 - [ ] Ingestion-only pipelines end in a store; response nodes only where results return to the client
 - [ ] Media-lane smoke tests use CONTENT-BEARING fixtures — an image with
       visible text, audio with speech. A blank/1×1 file proves the branch

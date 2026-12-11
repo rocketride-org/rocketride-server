@@ -100,7 +100,7 @@ def test_names_match_case_insensitively_and_keep_their_spelling():
     'name', ['ROCKETRIDE_URI', 'ROCKETRIDE_APIKEY', 'ROCKETRIDE_OPENAI_KEY', 'ROCKETRIDE_DB_DSNS', 'rocketride_uri']
 )
 def test_no_name_of_the_clients_namespace_passes_from_the_engine(name):
-    # ROCKETRIDE_* is what a client reads; no pipeline takes a ${...} placeholder, so no node reads one of its values
+    # ROCKETRIDE_* is what a client reads; nothing fills a ${...} in a pipeline, so no node reads one of its values
     assert name not in child_environment(environ={**ENGINE, name: 'from-the-engine'})
 
 

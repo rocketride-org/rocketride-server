@@ -99,8 +99,8 @@ pipeline without the marker is refused. `project_id` (a literal GUID), `viewport
 managed by the editor; omit it when hand-writing.
 
 ## Freshness notes (reconcile against the live engine / docs)
-- **No placeholders:** no pipeline takes a `${ROCKETRIDE_...}` placeholder; validate and every
-  start refuse one (and the engine's `$ENV[...]` macro), and nothing is rewritten. A secret is the
+- **No placeholders:** nothing fills a `${ROCKETRIDE_...}` placeholder: it reaches the node as
+  written text. Validate and every start refuse the engine's `$ENV[...]` macro. A secret is the
   connection chosen for the node (Settings > Agent Connections); any other value (model, URL,
   collection, prompt) is written in the node's setting; a value that varies per request is a
   pipeline parameter, only for a field the node marks `"param": true`, never a secret.

@@ -514,14 +514,6 @@ class IGlobal(IGlobalBase):
             # key is never empty past here: given one the SDK would fall back to LUXORAI_API_KEY, TENKI_API_KEY and
             # the like, letting the engine host's environment decide which workspace is billed
             apikey, base_url, gateway_url = self._fetch_connection(base_url, gateway_url)
-        # A login written into either address (https://user:pass@host) would be sent, and printed wherever the
-        # address is (the retired-host warning below quotes the API URL): refused first, on either path. Imported
-        # here as refuse_key_in_clear is, below
-        from ai.common.utils import refuse_url_userinfo
-
-        sender = 'This Luxor Sandbox connection' if on_connection else 'The Luxor Sandbox node'
-        refuse_url_userinfo(base_url, sender=sender, field='API URL')
-        refuse_url_userinfo(gateway_url, sender=sender, field='sandbox gateway URL')
         if not apikey.startswith(('lx_', 'tk_')):
             warning('tool_tenki: apikey must be a Luxor workspace API key, which starts with lx_')
 
@@ -566,17 +558,6 @@ class IGlobal(IGlobalBase):
             # Warned, not refused, as the editor does: luxor-ai 1.5.2 dials the gateway only for SSH, which this
             # node never opens, so a malformed value stops nothing the node does
             warning(f'tool_tenki: {problem}')
-
-        # Step 4b: the key crossing a network unencrypted is refused before the connection that carries it is built;
-        # a Luxor on this machine (how the node is run in development) is excepted: the rule every node keeps. The
-        # gateway is checked only when it is configured: the one derived from an http:// API URL is ws://, and the
-        # API URL's own check covers it. A connection's addresses are checked as the node's own are. Imported here so
-        # the node's tests that stand in for the utils still load it
-        from ai.common.utils import refuse_key_in_clear
-
-        refuse_key_in_clear(base_url, sender=sender, secret='its API key', field='API URL')
-        if gateway_url:
-            refuse_key_in_clear(gateway_url, sender=sender, secret='its API key', field='sandbox gateway URL')
 
         # Step 5: the client, and the name a caller's session of this configuration is kept under, hashed so
         # no key appears in the caller's state. The control-plane connection, which carries the key, is built by

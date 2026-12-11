@@ -86,10 +86,10 @@ export interface EnvironmentViewProps {
 
 /**
  * What the page's variables are for: they are stored, but no pipeline reads
- * them. A pipeline takes no `${...}` placeholder; a secret is a node's
+ * them. Nothing fills a `${...}` in a pipeline; a secret is a node's
  * connection and any other value is written in the node's setting.
  */
-const PAGE_SUBTITLE = 'Key–value variables stored on the server. No pipeline reads them: a pipeline takes no ${...} placeholder. A node takes a secret from its connection (Settings › Agent Connections), and any other value is written in the node\'s setting.';
+const PAGE_SUBTITLE = 'Key–value variables stored on the server. No pipeline reads them: nothing fills a ${...} in a pipeline. A node takes a secret from its connection (Settings › Agent Connections), and any other value is written in the node\'s setting.';
 
 // =============================================================================
 // STYLES

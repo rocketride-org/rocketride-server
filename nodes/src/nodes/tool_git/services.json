@@ -35,7 +35,7 @@
 		"git.connectionUrl": {
 			"type": "string",
 			"title": "Server URL",
-			"description": "The Git server's https URL: its host, and optionally the path every repository stays under (https://github.com, or https://github.com/acme to reach acme's repositories only). The token is given only to repositories there.",
+			"description": "The Git server's URL, http or https: its host, and optionally the path every repository stays under (https://github.com, or https://github.com/acme to reach acme's repositories only). The token is given only to repositories there, over the same scheme.",
 			"format": "url",
 			"required": true
 		},
@@ -104,7 +104,7 @@
 			"name": "authType",
 			"type": "string",
 			"title": "Authentication Type",
-			"description": "How to authenticate with remote repositories. With a Git connection the user name and token are the connection's (Settings > Agent Connections), given only to repositories on its https server and port, under its path; a configured remote URL must be there, and SSH is not used.",
+			"description": "How to authenticate with remote repositories. With a Git connection the user name and token are the connection's (Settings > Agent Connections), given only to repositories on its server and port, over its scheme (http or https), under its path; a configured remote URL must be there, and SSH is not used.",
 			"default": "none",
 			"enum": {
 				"none": {
@@ -119,7 +119,7 @@
 					"properties": ["git.sshKey", "git.sshPassphrase"]
 				},
 				"connection": {
-					"title": "Git connection (HTTPS, Settings > Agent Connections)"
+					"title": "Git connection (Settings > Agent Connections)"
 				}
 			}
 		},
@@ -130,15 +130,15 @@
 	// Optional:
 	//		The connection mode (authType "connection" only): a Git connection the
 	//		server holds. The node fetches it when it starts and gives its user name
-	//		and token to libgit2 only for a URL on the connection's https server and
-	//		port, under its path (ai.common.utils.ConnectionOrigin), checked in
-	//		libgit2's own credential call; SSH is not used. Every other authType,
-	//		the default included, asks for no connection and runs as before.
+	//		and token to libgit2 only for a URL on the connection's server and port,
+	//		over its scheme (http or https), under its path (ai.common.utils.ConnectionOrigin),
+	//		checked in libgit2's own credential call; SSH is not used. Every other
+	//		authType, the default included, asks for no connection and runs as before.
 	//
 	"credentials": {
 		"type": "git",
-		"label": "Git server (HTTPS)",
-		"description": "A Git server reached over HTTPS: its https URL (the host, and optionally the path every repository stays under, such as an organization), a user name and a token. The Git tool gives the token only to repositories on that server and port, under that path.",
+		"label": "Git server",
+		"description": "A Git server reached over HTTP or HTTPS: its URL (the host, and optionally the path every repository stays under, such as an organization), a user name and a token. The Git tool gives the token only to repositories on that server and port, over the same scheme, under that path.",
 		"properties": ["git.connectionUrl", "git.connectionUsername", "git.connectionToken"],
 		"when": { "authType": ["connection"] }
 	}

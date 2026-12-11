@@ -30,8 +30,8 @@ more than one provider. The pipeline names no key:
 A node's key belongs in its connection. A node that still declares its own
 key field holds what is written in that field, in the pipeline itself, so
 treat such a pipeline file as a secret (see [Pipeline file security](#pipeline-file-security)).
-No pipeline holds a `${...}` placeholder: a value is never filled in from an
-environment at run time (see the placeholder rule under
+A `${...}` placeholder in a pipeline is never filled in from an environment
+at run time: it reaches the node as written (see the placeholder rule under
 [Pipeline process isolation](#pipeline-process-isolation)). See [Best Practices: Credential management](/guides/best-practices#credential-management).
 
 ## Pipeline process isolation
@@ -57,7 +57,7 @@ No `ROCKETRIDE_` variable reaches a task, on any engine, whatever
 `RR_SUBPROCESS_ENV` names (a bare `*` included). `ROCKETRIDE_` is the clients'
 namespace: the address and key an SDK, the CLI or the extension reads, and
 values a client may write (a request's `env`, the account's environment).
-Those values do not reach a pipeline either: no pipeline holds a `${...}`
+Those values do not reach a pipeline either: nothing fills a `${...}`
 placeholder (the placeholder rule below), and a pipeline may not read the
 engine's environment itself (the `$ENV[...]` rule below). A node's value is
 its connection, or what its setting holds. A program a
@@ -203,34 +203,17 @@ refuse the run in the same way: `The pipeline argument <option> holds $ENV[...],
 which the engine would read from its own environment; no engine takes one.
 Remove it from the arguments.`
 
-On every engine, hosted or self-hosted, a pipeline may not hold a `${...}`
-placeholder either, whatever its name (`${ROCKETRIDE_OPENAI_KEY}`, `${HOME}`)
+On every engine, hosted or self-hosted, a `${...}` placeholder in a pipeline
+is ordinary text, whatever its name (`${ROCKETRIDE_OPENAI_KEY}`, `${HOME}`)
 and wherever it sits: in any key or value of the components, their
 configuration or the pipeline's own fields, alone or inside a longer string.
-A placeholder would be read from the environment the run happens in, so the
-same pipeline would do one thing for one caller and another for the next. A
-secret belongs in the node's connection, and any other value is written in
-the node's setting. Validate reports each field that holds one, publish
-refuses the pipeline, and every start refuses the run before an engine
-starts, with:
-
-> `<component>: <field> holds a ${...} placeholder, which would be read from the environment the run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in the node's setting.`
-
-It names the component and the field, never the value. Any string or key
-that holds `${` followed anywhere later by `}` is refused, whatever it is
-meant to be (a prompt that shows `${name}`, shell code, a canvas note, a
-regular expression), and `\${` and `$${` are refused as well: there is no
-escape.
-
-A published version holding one is refused at its start with the same
-sentence, ending `..., and publish it again.`: write the value, publish the
-pipeline again, and the new version starts. Nothing is rewritten for you. A
-pipeline's own argument holding one, and the `trace` parameter of
-`POST /task`, refuse the run too: `The pipeline argument <option> holds a
-${...} placeholder, which would be read from the environment the run happens
-in; no pipeline takes one. Remove it from the arguments.` The values kept as your
-organisation's, team's or user's variables stay where they are; no pipeline
-reads them.
+Nothing fills it: not the server, not the engine, not a client, and the
+server takes no environment from a client to fill it from. Validate, publish
+and every start accept it, and it reaches the node exactly as written, so the
+same pipeline does the same thing for every caller. A secret belongs in the
+node's connection, and any other value is written in the node's setting. The
+values kept as your organisation's, team's or user's variables stay where
+they are; no pipeline reads them.
 
 On every engine, a pipeline's own copy of an option the engine sets on a
 task's command line is not passed to the task: `--autoterm`, `--monitor`,
@@ -418,8 +401,8 @@ A `.pipe` file is plain JSON, and what a node's setting holds is stored in it
 in plain text. Keep keys out of it: choose a connection for the node, and the
 pipeline names no key at all. A key written into a node's own setting (for
 quick local testing) is stored in plain text — treat that file as a secret.
-A pipeline holds no `${...}` placeholder, so nothing in it is filled in from an
-environment at run time.
+Nothing in a pipeline is filled in from an environment at run time: a `${...}`
+placeholder stays as written.
 
 Do not commit `.pipe` files containing embedded credentials to version control.
 Add them to `.gitignore`:

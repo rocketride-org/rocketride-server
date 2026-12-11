@@ -21,7 +21,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from rocketlib import IGlobalBase
 
-from ai.common.utils import no_cookie_session, refuse_key_in_clear, refuse_url_userinfo
+from ai.common.utils import no_cookie_session
 
 #: The credential type a node with no API key of its own asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'mem0'
@@ -116,15 +116,6 @@ class IGlobal(IGlobalBase):
         # Optional override for self-hosted / enterprise deployments; the
         # default is the hosted endpoint (https://api.mem0.ai). On a connection it is the connection's.
         self.base_url = base_url.strip().rstrip('/')
-
-        # Every request carries the key as a Token header, readable in transit on plain http://: refused before the
-        # session that sends it is opened, a Mem0 server on this machine excepted. A connection's base URL is
-        # checked as the node's own is
-        sender = 'This Mem0 connection' if on_connection else 'The Mem0 node'
-        # A login written into the base URL (https://user:pass@host) would be sent as Basic auth beside the key and
-        # printed wherever the URL is: refused, on either path
-        refuse_url_userinfo(self.base_url, sender=sender, field='base URL')
-        refuse_key_in_clear(self.base_url, sender=sender, secret='its API key', field='base URL')
 
         # The one HTTP session every request of this configuration goes through;
         # the engine's environment never decides where the key is sent

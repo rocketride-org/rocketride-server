@@ -98,7 +98,7 @@
 			"title": "Connection endpoint",
 			"default": "http://localhost:8529",
 			"minLength": 1,
-			"description": "HTTP(S) endpoint for the ArangoDB server: http://localhost:8529 for a server on this machine, https://<host>:8529 for a self-hosted server elsewhere (a password or token is never sent over plain http:// to another machine), or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud."
+			"description": "HTTP(S) endpoint for the ArangoDB server. Use http://host:8529 for self-host/Docker, or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud (TLS)."
 		},
 		"arangodb.user": {
 			"type": "string",
@@ -129,7 +129,7 @@
 		"arangodb_connection.endpoint": {
 			"type": "string",
 			"title": "Endpoint",
-			"description": "HTTP(S) endpoint of the ArangoDB server, e.g. https://<host>:8529, or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud. Several servers of one cluster are separated by commas. The node sends the password or token only to this endpoint, and over plain http:// only to a server on this machine.",
+			"description": "HTTP(S) endpoint of the ArangoDB server, e.g. http://host:8529 for self-host/Docker, or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud (TLS). Several servers of one cluster are separated by commas. The node sends the password or token only to this endpoint.",
 			"format": "url",
 			"required": true
 		},

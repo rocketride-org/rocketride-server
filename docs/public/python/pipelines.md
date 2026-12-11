@@ -40,8 +40,8 @@ Beyond `filepath`/`pipeline`, `use()` accepts `source`, `threads`, `use_existing
 `app_id` (the app the pipeline is run for, below),
 and `token`, which overrides the pipeline-id segment
 of the address (the pipeline's `project_id`). Pass the pipeline config **as-is** —
-the client sends it to the server with no environment values. No pipeline takes a
-`${...}` placeholder: validate and every start refuse one. A secret is the node's
+the client sends it to the server with no environment values. Nothing fills a
+`${...}` placeholder: it reaches the node as written text. A secret is the node's
 connection (Settings > Agent Connections), any other value is written in the node's
 setting, and a per-request value is a pipeline parameter (`params` on `submit()`
 and `send()`). A node that still declares its own key field (`llm_bedrock`'s

@@ -24,9 +24,8 @@
 """
 ``ROCKETRIDE_*`` is the clients' namespace: no task subprocess gets a name of it, and no pipeline reads one.
 
-No pipeline takes a ``${...}`` placeholder (``pipeline.validate_placeholders``), so a ``ROCKETRIDE_*`` value has
-no road into a run: an engine takes no values to fill one with, and a pipeline holding one is refused. None of
-them reaches the task's process environment either: not from the server's own environment (where the account's
+Nothing fills a ``${...}`` in a pipeline, so a ``ROCKETRIDE_*`` value has no road into a run: an engine takes no
+values to fill one with, and the text reaches the node as written. None of them reaches the task's process environment either: not from the server's own environment (where the account's
 set_env writes them on a self-hosted server), not by any operator opt-in, on any engine. The account's stored
 variables and the commands that read and write them stay. The server's ``RR_*`` settings reach a task as they did,
 the engine's crash-reporting overrides among them.
@@ -41,7 +40,6 @@ import pytest
 import ai.modules.task.task_engine as engine
 from ai.account.base import ENV_MASK, AccountBase
 from ai.account.oss import Account as OssAccount
-from ai.modules.task.pipeline import ENV_PLACEHOLDER_REFUSED, validate_placeholders
 from ai.modules.task.task_engine import TaskEngine, filter_subprocess_env
 
 #: A client's value, as the server's environment holds it once a client has written it
@@ -82,8 +80,8 @@ def _only(monkeypatch, **values: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('hosted', [False, True])
-async def test_no_client_value_reaches_the_child_and_a_placeholder_is_refused(monkeypatch, hosted):
-    """The engine has no values to fill a placeholder with, the child gets none, and a pipeline holding one is refused."""
+async def test_no_client_value_reaches_the_child(monkeypatch, hosted):
+    """The engine has no values to fill a placeholder with, and the child gets none."""
     # Only this test's inputs: a runner's own variables (a credentialed index URL, a crash-reporting override)
     # would decide the result instead
     _only(monkeypatch, **{REQUEST_NAME: REQUEST_VALUE, 'ROCKETRIDE_URI': 'http://client.example', 'PATH': '/usr/bin'})
@@ -100,15 +98,6 @@ async def test_no_client_value_reaches_the_child_and_a_placeholder_is_refused(mo
     assert not [name for name in env if name.upper().startswith('ROCKETRIDE_')]
     assert REQUEST_VALUE not in env.values()
     assert env['PATH'] == '/usr/bin'
-
-    # A pipeline holding the placeholder is refused, naming the field and the placeholder, never a value
-    pipeline = {
-        'schema': 2,
-        'components': [{'id': 'c', 'provider': 'prompt', 'config': {'instructions': ['${' + REQUEST_NAME + '}']}}],
-    }
-    assert validate_placeholders(pipeline) == [
-        {'id': 'c', 'message': ENV_PLACEHOLDER_REFUSED.format(where='c: config.instructions[0]', name=REQUEST_NAME)}
-    ]
 
 
 async def _nothing() -> None:

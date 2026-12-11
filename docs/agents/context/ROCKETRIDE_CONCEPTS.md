@@ -55,8 +55,8 @@ file-download URLs handed out by the platform are plain HTTP redirects.)
   providers, database credentials and other secrets are connections
   (Settings > Agent Connections), chosen for each node that uses one. Every
   other value is written in the node's settings, or passed per call as a
-  pipeline parameter where the node marks the field as one. No pipeline takes
-  a `${ROCKETRIDE_...}` placeholder: validate and every start refuse one.
+  pipeline parameter where the node marks the field as one. Nothing fills
+  a `${ROCKETRIDE_...}` placeholder: it reaches the node as written text.
   A pipeline can therefore run with no local secrets at all.
 
 ### Credentials and the two-pair contract

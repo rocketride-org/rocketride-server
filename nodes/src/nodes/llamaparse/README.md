@@ -108,13 +108,11 @@ with your LlamaCloud API key and the region that issued it, then choose it for
 the node. The region is **North America** (`https://api.cloud.llamaindex.ai`,
 the default, where every pipe that set no `base_url` parsed) or **Europe (EU)**
 (`https://api.cloud.eu.llamaindex.ai`); a key works only in its own region. A
-self-hosted or BYOC LlamaCloud is the connection's **Custom endpoint**. Since
-the key goes with every request, an `http://` Custom endpoint is accepted only
-for a LlamaCloud on this machine (`localhost`, `127.0.0.1` or `::1`); use
-`https://` for any other. One behind a private CA, or with a self-signed
-certificate, takes that CA's PEM certificate in the connection's **CA
-certificate**, trusted beside the usual roots and the server's outbound CA,
-never instead of them, and used only with a Custom endpoint.
+self-hosted or BYOC LlamaCloud is the connection's **Custom endpoint**; one
+behind a private CA, or with a self-signed certificate, takes that CA's PEM
+certificate in the connection's **CA certificate**, trusted beside the usual
+roots and the server's outbound CA, never instead of them, and used only with a
+Custom endpoint.
 
 The node reads no environment variable. `LLAMA_CLOUD_BASE_URL` and
 `LLAMA_CLOUD_API_KEY`, which once chose the host and the key when the node

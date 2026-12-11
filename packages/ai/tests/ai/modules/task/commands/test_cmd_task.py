@@ -1392,7 +1392,7 @@ def test_store_commands_init_builds_subcommand_dispatch_table():
 async def test_on_execute_never_exposes_server_settings_to_sys_admin(monkeypatch):
     """A run is handed no environment at all, even a sys.admin's: no server RR_* setting rides into it.
 
-    No pipeline takes a ``${...}`` placeholder, so there is no layer of values for a setting to reach a node
+    Nothing fills a ``${...}`` in a pipeline, so there is no layer of values for a setting to reach a node
     config through.
     """
     monkeypatch.setenv('RR_TEST_INTERNAL_SECRET', 'must-not-leak')

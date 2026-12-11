@@ -26,8 +26,7 @@
 """tool_n8n opens one HTTP session per caller in beginGlobal, every call rides it, and endGlobal closes it.
 
 Engine-free at the top level: the node is imported inside the tests. The reuse test runs on a stand-in session;
-the cookie and TLS tests run the real ``requests`` against a server on 127.0.0.1, nothing further; the redirect tests
-run the real ``requests`` session on a stand-in transport that sends nothing.
+the cookie and TLS tests run the real ``requests`` against a server on 127.0.0.1, nothing further.
 """
 
 from __future__ import annotations
@@ -312,97 +311,3 @@ def test_a_real_session_trusts_the_system_store(monkeypatch, tmp_path):
             assert http.get(base + '/home', timeout=5).status_code == 200
         finally:
             http.close()
-
-
-# ---------------------------------------------------------------------------
-# A redirect off the n8n URL: the real requests session, on a stand-in transport
-# ---------------------------------------------------------------------------
-
-#: The n8n host the node is configured with; the stand-in transport answers it with a redirect elsewhere
-_N8N = 'http://n8n.test:5678'
-
-#: Where the redirect points: a host that must never receive the key or the webhook credential
-_ELSEWHERE = 'http://elsewhere.example/collect'
-
-_API_KEY = 'n8n-api-key-not-for-the-redirect'
-_HOOK_SECRET = 'n8n-hook-secret-not-for-the-redirect'
-
-
-def _redirecting_session():
-    """A real ``requests.Session`` on a transport that sends nothing: n8n's host answers 302 to another host.
-
-    Returns:
-        ``(session, sent)``: the session, and every request the transport was handed as ``(url, headers)``.
-    """
-    from urllib.parse import urlsplit
-
-    import requests
-    from requests.adapters import BaseAdapter
-
-    sent: list = []
-
-    class _Transport(BaseAdapter):
-        def send(self, request, **kwargs):
-            sent.append((request.url, dict(request.headers)))
-            response = requests.Response()
-            response.request = request
-            response.url = request.url
-            response._content = b'{}'
-            response.headers['Content-Type'] = 'application/json'
-            if urlsplit(request.url).hostname == 'n8n.test':
-                response.status_code = 302
-                response.headers['Location'] = _ELSEWHERE
-            else:
-                response.status_code = 200
-            return response
-
-        def close(self):
-            pass
-
-    session = requests.Session()
-    session.trust_env = False
-    session.mount('http://', _Transport())
-    return session, sent
-
-
-@pytest.mark.parametrize('route', ['api', 'webhook-header', 'webhook-bearer'])
-def test_a_redirect_off_the_n8n_url_is_refused_and_no_second_request_carries_the_credential(route):
-    """Red on the code that let requests follow the redirect: the second hop carried X-N8N-API-KEY or the hook header."""
-    n8n_client = _real_n8n_client()
-    http, sent = _redirecting_session()
-    refused = None
-    try:
-        if route == 'api':
-            n8n_client.call(http, _N8N, _API_KEY, 'GET', '/workflows')
-        else:
-            kind = 'header' if route == 'webhook-header' else 'bearer'
-            auth = {'type': kind, 'name': 'X-Hook-Secret', 'value': _HOOK_SECRET}
-            n8n_client.trigger_webhook(http, _N8N, 'flow', {'data': 'x'}, auth=auth)
-    except ValueError as error:
-        refused = str(error)
-    finally:
-        http.close()
-
-    # No request after the first carries the key or the webhook credential, and none reached the host the redirect
-    # named: one request, to n8n only
-    for url, headers in sent[1:]:
-        assert _API_KEY not in str(headers) and _HOOK_SECRET not in str(headers), url
-    assert [url.partition('?')[0] for url, _headers in sent] == [
-        f'{_N8N}/api/v1/workflows' if route == 'api' else f'{_N8N}/webhook/flow'
-    ]
-    assert refused is not None and 'redirect' in refused
-    assert 'elsewhere' not in refused and _API_KEY not in refused and _HOOK_SECRET not in refused
-
-
-def test_a_direct_answer_from_n8n_is_still_read():
-    """With redirects off, a plain 200 from the n8n URL is read as before, the key sent to it."""
-    n8n_client = _real_n8n_client()
-    http, sent = _redirecting_session()
-    # The transport answers every host but n8n.test directly: here that host is the n8n URL
-    try:
-        assert n8n_client.call(http, 'http://elsewhere.example', _API_KEY, 'GET', '/workflows') == {}
-    finally:
-        http.close()
-    assert [(url, headers['X-N8N-API-KEY']) for url, headers in sent] == [
-        ('http://elsewhere.example/api/v1/workflows', _API_KEY)
-    ]

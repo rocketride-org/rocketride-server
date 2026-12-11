@@ -24,7 +24,6 @@ from types import SimpleNamespace
 import pytest
 from rocketlib.config import ConfigError
 
-from ai.common.config import UnresolvedCredentialError
 from ai.common.schema import Doc, DocMetadata
 from ai.common.store.store_global_base import StoreGlobalBase
 from ai.common.targets import TargetRefused
@@ -399,59 +398,27 @@ def test_a_switch_the_definition_does_not_declare_is_a_config_error():
 
 
 # ---------------------------------------------------------------------------
-# 6. A credential written as a ${...} placeholder
+# 6. A credential is sent as written, a ${...} in it included
 # ---------------------------------------------------------------------------
-
-
-class _KeyedGlobal(_TestableGlobal):
-    """A driver that sends ``apikey`` to its server."""
-
-    credential_fields = ('apikey',)
 
 
 def _cloud(apikey):
     return {'profile': 'cloud', 'cloud': {'host': 'search.example.com', 'apikey': apikey}}
 
 
-def _keyed(conn_config, cls=_KeyedGlobal):
+def _keyed(conn_config):
     """A global on the weaviate node, whose key is still its own config (on its cloud branch)."""
-    return _make(conn_config, logical_type='weaviate', cls=cls)
+    return _make(conn_config, logical_type='weaviate', cls=_TestableGlobal)
 
 
-def test_a_placeholder_key_stops_the_store_before_it_opens():
-    g = _keyed(_cloud('${ROCKETRIDE_WEAVIATE_KEY}'))
-
-    with pytest.raises(UnresolvedCredentialError, match='a placeholder that is never filled'):
-        g.beginGlobal()
-    assert not g.opened, 'the driver opened a connection with the placeholder as its key'
-
-
-def test_a_written_key_opens_the_store():
-    g = _keyed(_cloud('a-real-key'))
+@pytest.mark.parametrize('apikey', ['a-real-key', '${ROCKETRIDE_WEAVIATE_KEY}'])
+def test_a_written_key_opens_the_store_as_written(apikey):
+    g = _keyed(_cloud(apikey))
 
     g.beginGlobal()
     g.store_for(_call(g))
 
-    assert g.opened and g.opened_with[1]['apikey'] == 'a-real-key'
-
-
-def test_a_branch_without_the_credential_is_not_checked():
-    """The local branch has no key; ``_credentials`` reads nothing and the store opens."""
-    g = _keyed({'profile': 'local'})
-
-    g.beginGlobal()
-    g.store_for(_call(g))
-
-    assert g.opened
-
-
-def test_a_driver_without_credential_fields_is_not_checked():
-    g = _keyed(_cloud('${ROCKETRIDE_NOT_SENT}'), cls=_TestableGlobal)
-
-    g.beginGlobal()
-    g.store_for(_call(g))
-
-    assert g.opened
+    assert g.opened and g.opened_with[1]['apikey'] == apikey
 
 
 # ---------------------------------------------------------------------------

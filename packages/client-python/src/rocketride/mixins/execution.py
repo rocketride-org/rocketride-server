@@ -395,8 +395,8 @@ class ExecutionMixin(DAPClient):
         it in ``{ "pipeline": { ... } }``. ``project_id`` is REQUIRED: a spec
         without one is refused with ``invalid_argument`` naming the field.
 
-        No environment values go with the pipeline: no pipeline takes a
-        ``${...}`` placeholder (validate and every start refuse one).
+        No environment values go with the pipeline: nothing fills a ``${...}``
+        in a pipeline, which reaches its node as the text written.
 
         A spec call addresses your own ``@spec`` rung. The server looks for
         your live control with the same ``project_id`` and the same resolved
@@ -454,8 +454,9 @@ class ExecutionMixin(DAPClient):
                 'full'). When set to anything but 'none', the run emits flow events
                 and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log
                 trace calls. The result has no '_trace' field.
-            env: Accepted and not sent: a pipeline takes no environment from its
-                client. Kept so code written for earlier releases still runs.
+            env: Deprecated and ignored, never sent: a pipeline reads no
+                environment, so a value is typed into the node or comes from
+                an Agent Connection.
             app_id: The app this pipeline is run for: its registry name
                 ``developerId.slug`` (sent as ``appId``). Omit it outside an app
             app: An app's own pipe, by reference, in place of ``pipeline``/

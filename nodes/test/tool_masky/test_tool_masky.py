@@ -731,9 +731,14 @@ def test_config_warnings_clean_config_is_silent():
     assert _config_warnings({'apikey': KEY}) == []
 
 
-def test_config_warnings_unfilled_key_placeholder():
-    msgs = _config_warnings({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
-    assert any("the node's API Key setting holds a placeholder no pipeline takes" in m for m in msgs)
+def test_config_warnings_say_nothing_of_a_key_holding_dollar_brace():
+    # Nothing fills a ${...} and nothing refuses one: Masky's own reply is what the author sees
+    assert _config_warnings({'apikey': '${ROCKETRIDE_MASKY_KEY}'}) == []
+
+
+def test_config_warnings_name_a_redacted_key():
+    msgs = _config_warnings({'apikey': '<REDACTED>'})
+    assert any("the node's API Key setting holds <REDACTED> in place of a key" in m for m in msgs)
 
 
 @pytest.mark.parametrize(
@@ -918,26 +923,29 @@ def test_services_every_setting_read_settings_reads_has_a_default_or_is_optional
         assert 'default' in field or field.get('optional'), name
 
 
-def test_begin_global_rejects_a_key_placeholder(stubs, http, monkeypatch):
-    """A ${...} placeholder, which no pipeline takes, must stop the node, not reach Masky as the key."""
+def test_begin_global_takes_a_key_holding_dollar_brace_as_written(stubs, http, monkeypatch):
+    """A ${...} in the key is its text: the node starts, and Masky's own reply is what the author sees."""
     ig = _iglobal({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
-    with pytest.raises(ValueError, match="the node's API Key setting holds a placeholder no pipeline takes"):
+    try:
         ig.beginGlobal()
-    assert ig.driver is None and http['calls'] == []
+    except ValueError as refused:
+        pytest.fail(f'the key was refused: {refused}')
+    assert isinstance(ig.driver, MaskyDriver)
 
 
-def test_a_key_placeholder_names_the_setting_never_a_variable(stubs, http, monkeypatch):
-    """The refusal says where the key is written (the API Key setting, or a connection), never a variable."""
-    ig = _iglobal({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
+def test_a_redacted_key_names_the_setting_never_the_key(stubs, http, monkeypatch):
+    """The refusal says where the key is written (the API Key setting, or a connection)."""
+    ig = _iglobal({'apikey': '<REDACTED>'})
     with pytest.raises(ValueError) as refused:
         ig.beginGlobal()
     message = str(refused.value)
-    assert "the node's API Key setting" in message and 'Masky connection' in message
-    assert 'ROCKETRIDE_' not in message and 'variable' not in message.lower()
+    assert "the node's API Key setting holds <REDACTED> in place of a key" in message
+    assert 'Masky connection' in message
+    assert ig.driver is None and http['calls'] == []
 
 
 # ---------------------------------------------------------------------------
-# baseUrl: https only, plain http only for a parsed loopback hostname
+# baseUrl: an http:// or https:// address with a host
 # ---------------------------------------------------------------------------
 
 
@@ -947,8 +955,9 @@ def test_a_key_placeholder_names_the_setting_never_a_variable(stubs, http, monke
         'https://masky.ai/api',
         'HTTPS://masky.ai/api',
         'https://staging.example.com/api',
+        'http://masky.ai/api',
+        'http://staging.example.com/api',
         'http://localhost:8080/api',
-        'http://LOCALHOST/api',
         'http://127.0.0.1:9000',
         'http://[::1]:9000/api',
     ],
@@ -960,14 +969,10 @@ def test_base_url_accepted(url):
 @pytest.mark.parametrize(
     'url',
     [
-        'http://masky.ai/api',
-        'http://localhost.evil.com/api',
-        'http://127.0.0.1.evil.com/api',
-        'http://localhost@evil.com/api',
-        'http://evil.com/?h=localhost',
         'ftp://localhost/api',
         'localhost/api',
         'https://',
+        'http://',
         'http://[::1',
     ],
 )

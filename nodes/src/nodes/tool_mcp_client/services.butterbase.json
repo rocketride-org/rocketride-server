@@ -39,7 +39,7 @@
 		"butterbase.customEndpoint": {
 			"type": "string",
 			"title": "Custom endpoint (optional)",
-			"description": "A Butterbase server at another address, such as a private deployment: its https URL. Empty, the production server (https://api.butterbase.ai). The node sends the key only to this server, and its endpoint must be there.",
+			"description": "A Butterbase server at another address, such as a private deployment: its URL, http or https. Empty, the production server (https://api.butterbase.ai). The node sends the key only to this server, over the same scheme, and its endpoint must be there.",
 			"format": "url"
 		},
 		"butterbase.caCertificate": {
