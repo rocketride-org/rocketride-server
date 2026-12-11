@@ -89,9 +89,8 @@ class IGlobal(IGlobalBase):
         """Read the resolved config and build the client; no sandbox is created here."""
         cfg = self.config
 
-        # Step 1: the key reaches the node through its config (a
-        # ${ROCKETRIDE_DAYTONA_APIKEY} reference resolved per call); the schema
-        # marks it required
+        # Step 1: the key reaches the node through its config (written in its API
+        # Key setting); the schema marks it required
         apikey = str(cfg.apikey or '').strip()
         if not apikey:
             raise Exception("Daytona: no API key: set the node's API key.")

@@ -56,7 +56,6 @@
 			"title": "Token / Password",
 			"description": "Personal access token or password for HTTPS authentication.",
 			"secret": true,
-			"env": "ROCKETRIDE_GIT_TOKEN",
 			"required": true
 		},
 		"git.sshKey": {
@@ -64,7 +63,6 @@
 			"title": "SSH Private Key",
 			"description": "PEM-encoded SSH private key content (starts with -----BEGIN ...).",
 			"secret": true,
-			"env": "ROCKETRIDE_GIT_SSH_KEY",
 			"required": true
 		},
 		"git.sshPassphrase": {
@@ -72,7 +70,6 @@
 			"title": "SSH Key Passphrase",
 			"description": "Passphrase for the SSH private key, if encrypted. Leave empty for unencrypted keys.",
 			"secret": true,
-			"env": "ROCKETRIDE_GIT_SSH_PASSPHRASE",
 			"optional": true
 		},
 		"git.safeMode": {

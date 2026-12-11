@@ -27,7 +27,6 @@
 			"title": "API Key",
 			"description": "Daytona API key (app.daytona.io -> Keys).",
 			"secret": true,
-			"env": "ROCKETRIDE_DAYTONA_APIKEY",
 			"required": true
 		},
 		"tool_daytona.api_url": {
@@ -35,16 +34,14 @@
 			"title": "API URL",
 			"description": "Daytona API endpoint. Leave empty for the default cloud (https://app.daytona.io/api); set for self-hosted Daytona.",
 			"default": "",
-			"optional": true,
-			"env": "ROCKETRIDE_DAYTONA_API_URL"
+			"optional": true
 		},
 		"tool_daytona.target": {
 			"type": "string",
 			"title": "Target Region",
 			"description": "Sandbox region, e.g. \"us\" or \"eu\". Leave empty for the organization default.",
 			"default": "",
-			"optional": true,
-			"env": "ROCKETRIDE_DAYTONA_TARGET"
+			"optional": true
 		},
 		"tool_daytona.snapshot": {
 			"type": "string",

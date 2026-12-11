@@ -14,8 +14,8 @@ This node provides one controlled HTTP client for an agent and has no pipeline l
 it when the agent must call a public API endpoint directly; use a product-specific tool when
 that service already has a dedicated node and richer operations. Method switches, URL
 patterns, the network boundary, and rate limits are enforced before every request.
-Credentials come either per call or from the node configuration, where `${ROCKETRIDE_*}`
-placeholders resolve on the engine so the secret never reaches the caller.
+Credentials come per call, from the node configuration, or from an HTTP API connection the
+node holds, so a configured secret never reaches the caller.
 
 ## As a tool
 
@@ -80,18 +80,18 @@ whitelist rule applies when any default header is configured.
 `Authentication` selects the credential sent with every request: `none` (default; the
 caller supplies auth per call), `bearer` (`Bearer token`, sent as `Authorization: Bearer
 ...`), `basic` (`Basic auth username` and `Basic auth password`), or `api_key` (`API key
-header name` and `API key value`, for example `X-API-Key`). Put a `${ROCKETRIDE_*}`
-placeholder in the secret field, such as `${ROCKETRIDE_GITHUB_TOKEN}`, and set that
-variable in the org, team, or user environment; the engine substitutes it when the
-pipeline is resolved, so the value never reaches the browser or the agent.
+header name` and `API key value`, for example `X-API-Key`), or `connection` (an HTTP API
+connection, see [Agent Connections](#agent-connections)). Write the secret in its field,
+which is a secure setting; to keep it out of the node's settings, use an HTTP API
+connection instead. Either way the value never reaches the agent.
 `Authentication` and every credential field under it, `API key header name` included,
 are the node's configuration, not per-call parameters: a call cannot turn a credential
 on, switch its type, or move an API key into another header, and a call that passes one
 is refused. A missing type is `none`.
 
 Three rules apply as soon as the type is not `none`. The selected fields must be complete:
-an empty token or a placeholder that did not resolve fails the node at startup, naming
-the variable, instead of sending an anonymous request. The URL whitelist must be
+an empty token, or a `${...}` placeholder (which no pipeline takes), fails the node at
+startup, naming the setting, instead of sending an anonymous request. The URL whitelist must be
 non-empty, and every pattern must pin one exact `https://` host. Per-call credentials
 (`bearer_token`, `basic_auth`, `auth` other than `none`, and `Authorization` /
 `Proxy-Authorization` / `Cookie` / `Host` headers) are rejected. Fields that
@@ -108,13 +108,13 @@ with the same name (matched case-insensitively) replaces the default. `Authoriza
 Authentication is `api_key`; credentials belong in the Authentication fields, and body
 headers are derived from the request body. Configuring any default header
 requires the same pinned https whitelist as Authentication. Blank rows are ignored. A
-value without a name, a duplicate name, or an unresolved `${ROCKETRIDE_*}` placeholder
-fails startup.
+value without a name, a duplicate name, or a `${...}` placeholder fails startup, naming
+the Default headers setting.
 
 Default headers are the one guardrail a call keeps: a pipeline can expose them so each
 call sets its own, and an agent cannot set them. They can widen nothing a call could not
 already do with its own `headers` input: a call's values are literal, so a
-`${ROCKETRIDE_*}` placeholder in one is refused rather than resolved, no credential
+`${...}` placeholder in one is refused, no credential
 header can be named, and the hosts they reach are the node's whitelist.
 
 ### Network boundary
@@ -150,9 +150,9 @@ rather than a rate-limit error.
 
 The node needs whatever the target API accepts: a bearer token (for GitHub, a fine-grained
 personal access token carrying only the permissions the agent's calls need), a Basic
-username and password, or an API key header. Store the secret as a `ROCKETRIDE_*` variable
-in the org, team, or user environment and reference it from the matching Authentication
-field as `${ROCKETRIDE_NAME}`; never paste the value into the pipeline itself.
+username and password, or an API key header. Keep the secret in an HTTP API connection
+(Authentication: HTTP API connection, below), or write it in the matching Authentication
+field, a secure setting of the node.
 
 Per-call credentials remain available while Authentication is `none`. The simple shortcuts
 set bearer or Basic authentication when the equivalent advanced object is absent, and the
@@ -230,8 +230,8 @@ Four security guardrails are enforced before every request:
   the node's state so every engine replica serving the pipeline shares them. On by
   default (10/s, 100/min, 5 concurrent).
 
-A credential configured on the node (bearer, Basic, or API key header; `${ROCKETRIDE_*}`
-placeholders resolve on the engine) is applied to every request. It makes the whitelist
+A credential configured on the node (bearer, Basic, or API key header, written in its
+settings) is applied to every request. It makes the whitelist
 mandatory and turns per-call credentials into an error.
 
 ---
@@ -252,7 +252,7 @@ mandatory and turns per-call credentials into an error.
 | `whitelistPattern` | string | Default empty.  |
 | `urlWhitelist` | array | Regex patterns for allowed public URLs. A request URL must match at least one pattern. If empty, all public URLs are allowed; non-public network destinations remain blocked. Mandatory and every pattern must pin one exact https host while `authType` is not `none` or any default header is set. |
 | `authType` | string | Default "none". Credential sent with every request: `none`, `bearer`, `basic`, or `api_key`. |
-| `authToken` | string | Bearer token for `authType: bearer`. Secure; use a `${ROCKETRIDE_*}` placeholder. |
+| `authToken` | string | Bearer token for `authType: bearer`. Secure; written here, or held in an HTTP API connection instead. |
 | `authUsername` | string | Username for `authType: basic`. |
 | `authPassword` | string | Password for `authType: basic`. Secure. |
 | `authHeaderName` | string | Header carrying the key for `authType: api_key`, e.g. `X-API-Key`. |
@@ -346,9 +346,11 @@ For the common cases, the `bearer_token` and `basic_auth` shortcuts are simpler 
 expand to the same thing.
 
 The same three types (API key as a header only) can be fixed in the node config via
-`authType` and the matching `auth*` fields, with `${ROCKETRIDE_*}` placeholders resolved
-on the engine. A configured credential replaces per-call auth entirely and requires an
-exact-host https whitelist.
+`authType` and the matching `auth*` fields, written in the node's settings (or held in an
+HTTP API connection). A configured credential replaces per-call auth entirely. One written in
+the node's own settings requires an exact-host https whitelist; on an HTTP API connection the
+connection's origin restricts where requests go, so the whitelist is optional there (see
+[Agent Connections](#agent-connections)).
 
 ---
 
@@ -410,10 +412,10 @@ non-zero value is clamped to a minimum of `1`.
 | `http_request.allowPOST` | `boolean` | **POST** | `true` |
 | `http_request.allowPUT` | `boolean` | **PUT** | `true` |
 | `http_request.authHeaderName` | `string` | **API key header name**<br/>Header that carries the key when Authentication is API key header, e.g. X-API-Key. | `""` |
-| `http_request.authHeaderValue` | `string` | **API key value**<br/>Value sent in the API key header. A ${ROCKETRIDE_*} placeholder keeps it on the engine. | `""` |
-| `http_request.authPassword` | `string` | **Basic auth password**<br/>Used when Authentication is Basic. A ${ROCKETRIDE_*} placeholder keeps it on the engine. | `""` |
-| `http_request.authToken` | `string` | **Bearer token**<br/>Sent as "Authorization: Bearer <token>" when Authentication is Bearer token. Use a placeholder such as ${ROCKETRIDE_GITHUB_TOKEN} so the secret never leaves the engine. | `""` |
-| `http_request.authType` | `string` | **Authentication**<br/>Credential applied to every request this node sends. Set it here with a ${ROCKETRIDE_*} placeholder (resolved on the engine from the org, team, and user environment) instead of passing tokens per call. When set, the URL whitelist must be non-empty and every pattern must pin one exact https host, and per-call auth is rejected. | `"none"` |
+| `http_request.authHeaderValue` | `string` | **API key value**<br/>Value sent in the API key header. Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings. | `""` |
+| `http_request.authPassword` | `string` | **Basic auth password**<br/>Used when Authentication is Basic. Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings. | `""` |
+| `http_request.authToken` | `string` | **Bearer token**<br/>Sent as "Authorization: Bearer <token>" when Authentication is Bearer token. Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings. | `""` |
+| `http_request.authType` | `string` | **Authentication**<br/>Credential applied to every request this node sends, instead of passing tokens per call: written in this node's settings, or held in an HTTP API connection. When set in the node's settings, the URL whitelist must be non-empty and every pattern must pin one exact https host, and per-call auth is rejected. | `"none"` |
 | `http_request.authUsername` | `string` | **Basic auth username**<br/>Used when Authentication is Basic. | `""` |
 | `http_request.defaultHeaders` | `array` | **Default headers**<br/>Headers sent with every request, e.g. Accept or X-GitHub-Api-Version. A per-call header with the same name (case-insensitive) replaces the default. Authorization, Proxy-Authorization, Cookie, Host, Content-Type, Content-Length, and Transfer-Encoding are not allowed here; credentials belong in the Authentication fields. Non-empty default headers require the same pinned https whitelist as Authentication. Blank rows are ignored. |  |
 | `http_request.headerName` | `string` | **Header name** | `""` |

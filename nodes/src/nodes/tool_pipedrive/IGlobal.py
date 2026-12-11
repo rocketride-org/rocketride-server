@@ -73,8 +73,8 @@ class IGlobal(IGlobalBase):
         Raises:
             Exception: If the token is blank, or the tool groups are not a list of groups this node implements.
         """
-        # The resolved config: the token a required secret (a ${ROCKETRIDE_PIPEDRIVE_TOKEN}
-        # reference resolved per call)
+        # The resolved config: the token a secret written in the node's API Token setting
+        # or, left empty, its Pipedrive connection's
         cfg = self.config
 
         # The write gate, the tool groups and the raw-request switch are the node's settings: a call

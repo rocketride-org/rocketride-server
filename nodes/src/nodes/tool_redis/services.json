@@ -44,9 +44,8 @@
 			"type": "string",
 			"title": "Password",
 			"default": "",
-			"description": "Redis password or a RocketRide secret reference. Stored as a secure credential field.",
+			"description": "The Redis password, written in this setting.",
 			"secret": true,
-			"env": "ROCKETRIDE_REDIS_PASSWORD",
 			"required": false
 		},
 		"tool_redis.use_tls": {

@@ -29,7 +29,6 @@
 			"title": "API Key",
 			"description": "Masky API key (mky_...). Get one at https://masky.ai/developer. Leave it empty to use a Masky connection (Settings > Agent Connections) instead.",
 			"secret": true,
-			"env": "ROCKETRIDE_MASKY_KEY",
 			"optional": true
 		},
 		"tool_masky_connection.apikey": {
@@ -53,7 +52,6 @@
 		},
 		"tool_masky.baseUrl": {
 			"hidden": true,
-			"env": "ROCKETRIDE_MASKY_BASE_URL",
 			"type": "string",
 			"title": "API base URL",
 			"description": "Masky API root. Change only to point at a staging environment.",

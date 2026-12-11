@@ -26,7 +26,7 @@ Pinecone save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no provider: the key is
-not an unfilled ${...} nor blank, and the collection (index) name follows
+not a ${...} placeholder nor blank, and the collection (index) name follows
 Pinecone's rules. A save runs on the server's event loop, so nothing here calls
 Pinecone: a wrong key or an index of the other type is reported by the
 store's first call (``pinecone.Store._doesCollectionExist``).

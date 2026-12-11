@@ -314,7 +314,7 @@ def test_coerce_top_k_rejects_out_of_range_strings(value):
 
 @pytest.mark.parametrize('value', ['${ROCKETRIDE_TOP_K}', '  ${ROCKETRIDE_TOP_K}  ', '${SOME_OTHER_VAR}'])
 def test_coerce_top_k_unresolved_placeholder_falls_back_to_caller_limit(value, monkeypatch):
-    """An unresolved placeholder yields None (no override), not a hardcoded number.
+    """A placeholder yields None (no override), not a hardcoded number.
 
     None is the right fallback precisely because "unset" already means "use the
     caller's DocFilter.limit" -- substituting 25 here would hardcode the data
@@ -325,8 +325,20 @@ def test_coerce_top_k_unresolved_placeholder_falls_back_to_caller_limit(value, m
 
     assert Store._coerceTopK(value) is None
 
-    assert messages, 'an unresolved placeholder should be reported via debug()'
-    assert 'unresolved env var' in messages[0]
+    assert messages, 'a placeholder should be reported via debug()'
+    assert 'the Top K setting holds a placeholder no pipeline takes' in messages[0]
+
+
+def test_a_top_k_placeholder_is_reported_naming_the_setting_never_a_variable(monkeypatch):
+    """The debug line names the Top K setting, never an environment variable."""
+    messages: list[str] = []
+    monkeypatch.setattr(_CHROMA, 'debug', lambda message, *a, **k: messages.append(str(message)))
+
+    Store._coerceTopK('${ROCKETRIDE_TOP_K}')
+
+    assert len(messages) == 1
+    assert 'the Top K setting' in messages[0]
+    assert 'ROCKETRIDE_' not in messages[0] and 'env var' not in messages[0]
 
 
 def test_unresolved_placeholder_leaves_caller_limit_in_effect():

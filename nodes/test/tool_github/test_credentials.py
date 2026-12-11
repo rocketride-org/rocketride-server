@@ -286,20 +286,35 @@ def test_map_that_is_not_an_object_fails_at_start(raw):
     assert SENTINEL not in message
 
 
+#: What every placeholder in a credentialMap is refused with, after the entry it sits in
+HOLDS = "holds a placeholder no pipeline takes; write the credential itself in the node's Credential map setting"
+
+
 @pytest.mark.parametrize(
-    ('raw', 'expected'),
+    ('raw', 'where'),
     [
-        ('${ROCKETRIDE_GITHUB_MAP}', 'credentialMap is set to ${ROCKETRIDE_GITHUB_MAP}, but no variable'),
-        ({'acme/*': '${ROCKETRIDE_ACME_TOKEN}'}, 'entry for owner acme is set to ${ROCKETRIDE_ACME_TOKEN}, but no'),
-        ({'acme/*': {'appId': '1', 'privateKey': '${ROCKETRIDE_KEY}'}}, 'entry for owner acme: privateKey is set to'),
-        ({'*': 'pre-${ROCKETRIDE_TOKEN}'}, 'default entry uses the placeholder ${ROCKETRIDE_TOKEN}, but no'),
-        ({'acme/*': '<REDACTED>'}, 'does not start with ROCKETRIDE_'),
+        ('${ROCKETRIDE_GITHUB_MAP}', 'credentialMap'),
+        ({'acme/*': '${ROCKETRIDE_ACME_TOKEN}'}, 'the credentialMap entry for owner acme'),
+        (
+            {'acme/*': {'appId': '1', 'privateKey': '${ROCKETRIDE_KEY}'}},
+            'the credentialMap entry for owner acme: privateKey',
+        ),
+        ({'*': 'pre-${ROCKETRIDE_TOKEN}'}, 'the credentialMap default entry'),
+        ({'acme/*': '<REDACTED>'}, 'the credentialMap entry for owner acme'),
     ],
 )
-def test_unfilled_placeholders_fail_at_start_naming_the_variable(raw, expected):
+def test_placeholders_fail_at_start_naming_the_entry_and_the_setting(raw, where):
     message = _begin_error({'credentialMap': raw})
-    assert expected in message
-    assert 'user-owned run' in message or 'ROCKETRIDE_<name>' in message
+    assert message == f'tool_github: {where} {HOLDS}'
+
+
+def test_a_placeholder_in_the_credential_map_names_the_setting_never_a_variable():
+    # No pipeline takes a placeholder: the message says where the credential is written, not what to set
+    message, warnings = _begin_and_warning({'credentialMap': {'acme/*': '${ROCKETRIDE_ACME_TOKEN}'}})
+    assert "the node's Credential map setting" in message
+    assert 'no pipeline takes' in message
+    assert 'ROCKETRIDE_' not in message and 'variable' not in message
+    assert warnings == [message]
 
 
 @pytest.mark.parametrize(
@@ -349,9 +364,6 @@ def _begin_and_warning(cfg) -> tuple[str, list[str]]:
     return _begin_error(cfg), _validate_warnings(cfg)
 
 
-INCOMPLETE = 'has a "${" that does not start a complete ${ROCKETRIDE_<name>} placeholder'
-
-
 @pytest.mark.parametrize('form', ['object', 'json-text'])
 @pytest.mark.parametrize('after', ['token', 'pem'])
 def test_an_unterminated_placeholder_never_prints_what_follows(rsa_private_key_pem, form, after):
@@ -359,10 +371,7 @@ def test_an_unterminated_placeholder_never_prints_what_follows(rsa_private_key_p
     credential_map = {'acme/*': '${ROCKETRIDE_A', **following}
     raw = credential_map if form == 'object' else json.dumps(credential_map)
     message, warnings = _begin_and_warning({'credentialMap': raw})
-    assert (
-        message
-        == f'tool_github: the credentialMap entry for owner acme {INCOMPLETE} (only ROCKETRIDE_ variables resolve); check the braces and the variable name'
-    )
+    assert message == f'tool_github: the credentialMap entry for owner acme {HOLDS}'
     assert warnings == [message]
     body = rsa_private_key_pem.split('\n')[1]
     for text in (message, *warnings):
@@ -376,7 +385,7 @@ def test_an_unterminated_placeholder_never_prints_what_follows(rsa_private_key_p
 )
 def test_any_other_dollar_brace_is_refused_without_the_value(value):
     message, warnings = _begin_and_warning({'credentialMap': {'*': value, 'x/y': SENTINEL}})
-    assert message.startswith(f'tool_github: the credentialMap default entry {INCOMPLETE}')
+    assert message == f'tool_github: the credentialMap default entry {HOLDS}'
     assert warnings == [message]
     assert SENTINEL not in message
     assert 'ghp_secret_look' not in message
@@ -385,7 +394,7 @@ def test_any_other_dollar_brace_is_refused_without_the_value(value):
 def test_an_unterminated_placeholder_in_an_app_field_is_refused(rsa_private_key_pem):
     entry = {'appId': '${ROCKETRIDE_APP', 'privateKey': rsa_private_key_pem}
     message, _ = _begin_and_warning({'credentialMap': {'acme/api': entry}})
-    assert message.startswith(f'tool_github: the credentialMap entry for acme/api: appId {INCOMPLETE}')
+    assert message == f'tool_github: the credentialMap entry for acme/api: appId {HOLDS}'
     assert 'BEGIN' not in message
 
 
@@ -395,14 +404,10 @@ def test_a_whole_map_text_that_is_not_json_names_only_a_line_and_column():
     assert warnings == [message]
 
 
-def test_placeholders_inside_a_map_given_as_json_text_say_they_are_not_resolved():
-    # The variable held the whole map; its own placeholders were never scanned again.
+def test_a_placeholder_inside_a_map_given_as_json_text_is_refused_as_in_an_object():
     raw = json.dumps({'acme/*': '${ROCKETRIDE_PAYMENTS}', '*': 'literal-token'})
     message, _ = _begin_and_warning({'credentialMap': raw})
-    assert message.startswith(
-        'tool_github: the credentialMap entry for owner acme still holds the placeholder ${ROCKETRIDE_PAYMENTS}. '
-        'Placeholders inside a credentialMap given as JSON text'
-    )
+    assert message == f'tool_github: the credentialMap entry for owner acme {HOLDS}'
     assert 'literal-token' not in message
 
 

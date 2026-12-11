@@ -35,7 +35,6 @@
 			"title": "Password",
 			"type": "string",
 			"secret": true,
-			"env": "ROCKETRIDE_OPENSEARCH_PASSWORD",
 			"required": true
 		},
 		"opensearch_connection.url": {

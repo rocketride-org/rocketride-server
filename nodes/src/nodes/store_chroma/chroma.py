@@ -134,12 +134,12 @@ class Store(DocumentStoreBase):
         Validate the configured top_k and coerce it to a positive int, or None.
 
         Accepts an int, a whole-number float, or an integer string, rejecting
-        bool. The schema accepts both a number and a string because env-var
-        interpolation always yields a string (e.g. '${ROCKETRIDE_TOP_K}').
+        bool. A stored config may hold the value as text, a '${...}'
+        placeholder included, which no pipeline takes.
 
         Returns None -- meaning "no override", so retrieval falls back to the
-        incoming DocFilter limit -- for an unset/blank value and for a still
-        unresolved '${...}' placeholder. Falling back to the *absence of an
+        incoming DocFilter limit -- for an unset/blank value and for a
+        '${...}' placeholder. Falling back to the *absence of an
         override* is the correct answer here rather than a hardcoded 25: the
         whole design is that an unset top_k means "use the caller's limit".
 
@@ -175,11 +175,14 @@ class Store(DocumentStoreBase):
             text = value.strip()
             if not text:
                 return None
-            # An unresolved '${...}' placeholder is not a limit the author
-            # chose, so it falls back to the caller's limit rather than
-            # failing the node.
+            # A '${...}' placeholder, which no pipeline takes, is not a limit
+            # the author chose, so it falls back to the caller's limit rather
+            # than failing the node.
             if re.fullmatch(r'\$\{[^{}]+\}', text):
-                debug("chroma: top_k contains an unresolved env var; using the caller's DocFilter.limit")
+                debug(
+                    "chroma: the Top K setting holds a placeholder no pipeline takes; using the caller's "
+                    'DocFilter.limit (write a whole number in Top K to override it)'
+                )
                 return None
             try:
                 parsed = int(text)

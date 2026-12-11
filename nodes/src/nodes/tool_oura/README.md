@@ -56,8 +56,8 @@ rather than wiring it into a data-flow branch.
 
 ### Access Token
 
-Supply an Oura API bearer token in the secure field, typically as a
-`${ROCKETRIDE_OURA_TOKEN}` reference resolved per call. A missing token
+Write an Oura API bearer token in the secure field, or leave it empty to use
+an Oura connection. A missing token
 prevents the node from starting, while an expired or insufficiently scoped
 token produces a descriptive tool error.
 
@@ -65,7 +65,7 @@ token produces a descriptive tool error.
 
 ## Authentication
 
-The token comes only from the node config's `token` field, usually as a `${ROCKETRIDE_OURA_TOKEN}` reference resolved per call. The node does not read the engine host's environment: a pipeline that left the field empty and relied on `ROCKETRIDE_OURA_TOKEN` being set on the host must now put the `${ROCKETRIDE_OURA_TOKEN}` reference in the field.
+The token comes from the node config's `token` field (the Access Token setting, written there) or, with the field empty, from the Oura connection chosen for the node. The node does not read the engine host's environment: `ROCKETRIDE_OURA_TOKEN` set on the host is never read.
 
 The node sends the token as a standard `Authorization: Bearer` header, so any valid Oura API v2 bearer token works. Oura deprecated personal access tokens in December 2025 (previously issued ones still work); new tokens come from the OAuth2 flow of a registered API application:
 
@@ -108,7 +108,7 @@ Oura HTTP errors are mapped to descriptive failures the agent can act on:
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `oura.token` | `string` | **Access Token**<br/>Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data. Falls back to the ROCKETRIDE_OURA_TOKEN environment variable when empty. | `""` |
+| `token` | `string` | **Access Token**<br/>Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data. Leave it empty to use an Oura connection (Settings > Agent Connections) instead. |  |
 
 ## Dependencies
 

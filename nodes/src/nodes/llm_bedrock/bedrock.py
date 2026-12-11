@@ -383,7 +383,7 @@ class Chat(ChatBase):
         # Get the AWS secret Key
         self._secret_key = config.get('secretKey')
 
-        # ChatBase checks apikey only: an AWS key left as ${ROCKETRIDE_...} would sign requests.
+        # ChatBase checks apikey only: an AWS key that holds a ${...} placeholder would sign requests.
         check_credential_resolved(provider, 'accessKey', self._access_key)
         check_credential_resolved(provider, 'secretKey', self._secret_key)
 

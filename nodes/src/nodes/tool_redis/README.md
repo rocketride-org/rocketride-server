@@ -68,7 +68,7 @@ A single owned connection pool is reused per node of a running pipeline, by all 
 
 ## Authentication
 
-Supply an optional Redis ACL username and the password in the secure configuration field, optionally using `${ROCKETRIDE_REDIS_PASSWORD}` as a RocketRide secret reference. The node does not read credential environment variables directly. Resolve secrets through the platform. Test harness environment variables are separate from runtime credential handling.
+Write an optional Redis ACL username, and the password in the secure configuration field. The node does not read credential environment variables. Test harness environment variables are separate from runtime credential handling.
 
 Grant PING for startup; SELECT (`+select`) when Database is not 0, since redis-py selects that database on every new connection; GETRANGE, TTL, MULTI and EXEC for GET; SCAN for discovery; SET, EXPIRE, INCRBY and DEL only for the mutations the account needs. Restrict key access to the intended namespace and avoid broad administrator permissions. SCAN visibility is not a replacement for server-level access policy. Passwords are excluded from settings repr and sanitized errors.
 
@@ -114,7 +114,7 @@ with the current node sources and test dependencies installed.
 | `tool_redis.key_prefix` | `string` | **Key prefix**<br/>Required literal app/environment namespace ending in a colon, using letters, digits, colon, underscore or hyphen. Always prepended; not per-user authorization. | `"rr:"` |
 | `tool_redis.max_connections` | `integer` | **Maximum connections**<br/>Finite pool size per node/pipeline; exhausted pools return an error rather than waiting indefinitely. | `10` |
 | `tool_redis.max_value_bytes` | `integer` | **Maximum value bytes**<br/>UTF-8 payload cap, at most 64 KiB. Serialized results are additionally capped at 128 KiB. | `65536` |
-| `tool_redis.password` | `string` | **Password**<br/>Redis password or a RocketRide secret reference. Stored as a secure credential field. | `""` |
+| `tool_redis.password` | `string` | **Password**<br/>The Redis password, written in this setting. | `""` |
 | `tool_redis.port` | `integer` | **Port**<br/>Redis endpoint port. | `6379` |
 | `tool_redis.socket_connect_timeout` | `number` | **Connect timeout (seconds)**<br/>Maximum time for a connection attempt. | `3` |
 | `tool_redis.socket_timeout` | `number` | **Socket timeout (seconds)**<br/>Maximum socket wait per command. No automatic command retries. | `5` |

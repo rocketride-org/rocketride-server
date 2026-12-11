@@ -1282,16 +1282,16 @@ class TestIGlobal:
         ):
             iglobal.beginGlobal()
         assert str(raised.value) == (
-            'tool_slack: webhookUrl is saved empty (or its variable is empty), so this pipe was given no connection: '
-            'clear the variable reference to use a Slack connection (bot mode) or give the variable a webhook URL; '
-            'a webhookUrl saved empty is fixed by saving the pipe again'
+            'tool_slack: the Incoming Webhook URL setting (webhookUrl) is saved empty, so this pipe was given no '
+            'connection: save the pipe again to run as a bot on a Slack connection, or write a webhook URL in that '
+            'setting'
         )
         assert iglobal._web is None
 
     def test_begin_global_bot_mode_refused_as_not_declared_says_the_webhook_url_was_saved_empty(self):
         """
-        A ``${...}`` webhook reference whose variable is empty: the server counts it as set, so the node's stored
-        config declares no slack credential and the fetch is refused as ``not_declared``. The sentence says what to do.
+        A webhook URL the server read as set and the node reads empty: the node's stored config declares no slack
+        credential and the fetch is refused as ``not_declared``. The sentence says what to do.
         """
         no_connection = importlib.import_module('rocketlib.gateway').NoConnectionError
         server = _server(TEST_TOKEN)
@@ -1300,8 +1300,21 @@ class TestIGlobal:
         with pytest.raises(no_connection) as raised:
             self._begin({'webhookUrl': ''}, server=server)
 
-        assert 'webhookUrl is saved empty (or its variable is empty)' in str(raised.value)
+        assert 'the Incoming Webhook URL setting (webhookUrl) is saved empty' in str(raised.value)
         assert isinstance(raised.value.__cause__, CredentialRefused)
+
+    def test_a_webhook_url_saved_empty_names_the_setting_never_a_variable(self):
+        """The refusal names the node's Incoming Webhook URL setting and the Slack connection, never a variable."""
+        no_connection = importlib.import_module('rocketlib.gateway').NoConnectionError
+        server = _server(TEST_TOKEN)
+        server.refuse('slack', 'not_declared', 'the node does not declare this credential type')
+
+        with pytest.raises(no_connection) as raised:
+            self._begin({'webhookUrl': ''}, server=server)
+
+        message = str(raised.value)
+        assert 'Incoming Webhook URL setting' in message and 'Slack connection' in message
+        assert 'variable' not in message and 'ROCKETRIDE_' not in message
 
     def test_begin_global_bot_mode_any_other_refusal_keeps_its_code(self):
         server = _server(TEST_TOKEN)

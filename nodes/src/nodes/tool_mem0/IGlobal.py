@@ -74,17 +74,15 @@ class IGlobal(IGlobalBase):
     def beginGlobal(self) -> None:
         """Load the Mem0 connection config (once per pipe)."""
         # The resolved config: defaults applied, bounds validated, the key a
-        # required secret (a ${ROCKETRIDE_MEM0_APIKEY} reference resolved per
-        # call, no process-env fallback)
+        # required secret written in the node's API Key setting (no
+        # process-env fallback)
         cfg = self.config
 
         # Required by the schema, but a whitespace-only value passes `required` and
         # would only fail later on the first remember/recall call: refuse it here.
         self.api_key = str(cfg.api_key or '').strip()
         if not self.api_key:
-            raise ValueError(
-                'tool_mem0: api_key is required - set it in the node config (a ${ROCKETRIDE_MEM0_APIKEY} reference)'
-            )
+            raise ValueError("tool_mem0: api_key is required - write the key in the node's API Key setting")
         # Optional override for self-hosted / enterprise deployments; the
         # default is the hosted endpoint (https://api.mem0.ai).
         self.base_url = cfg.base_url.strip().rstrip('/')

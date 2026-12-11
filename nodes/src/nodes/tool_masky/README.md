@@ -260,7 +260,7 @@ Live only: an existing conversation slug (`c-..`); every record of every caller 
 
 ## Authentication
 
-Provide a Masky API key (`mky_...`) from <https://masky.ai/developer> in **API Key**. The node reads no environment variable for it; in a pipeline file you can write `"apikey": "${ROCKETRIDE_MASKY_KEY}"`, which the server fills in from your stored values (and, on a self-hosted install, the server's own `ROCKETRIDE_*` environment). Leave the field blank to use a Masky connection instead (below). The node never logs the key, and clears it when the pipeline ends.
+Provide a Masky API key (`mky_...`) from <https://masky.ai/developer> in **API Key**. The node reads no environment variable for it: the key is written in the field (a secure setting), or kept in a Masky connection. Leave the field blank to use a Masky connection instead (below). The node never logs the key, and clears it when the pipeline ends.
 
 ### Agent Connections
 

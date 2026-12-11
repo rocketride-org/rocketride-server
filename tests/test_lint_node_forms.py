@@ -765,3 +765,93 @@ def test_every_catalog_form_passes_the_lint():
     found = LINT.lint(ROOT)
 
     assert not found, '\n'.join(f'  {finding}' for finding in found)
+
+
+# =============================================================================
+# No field declares a variable
+# =============================================================================
+
+
+def test_a_field_that_declares_a_variable_is_refused_wherever_it_sits(tmp_path):
+    """An "env" on a field, at the top, in a definition or inside a branch, is reported with where and which."""
+    service = form()
+    service['propertyDefinitions']['thing.key']['env'] = 'ROCKETRIDE_THING_KEY'
+    service['propertyDefinitions']['thing.mode'] = {
+        'type': 'string',
+        'enum': {'cloud': {'properties': [{'name': 'token', 'type': 'string', 'env': 'ROCKETRIDE_THING_TOKEN'}]}},
+    }
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    found = [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable']
+
+    assert [(finding.file, finding.detail.split(' declares ')[0]) for finding in found] == [
+        ('a_node/services.json', 'propertyDefinitions.thing.key'),
+        ('a_node/services.json', 'propertyDefinitions.thing.mode.enum.cloud.properties[0]'),
+    ]
+    assert 'ROCKETRIDE_THING_KEY' in found[0].detail and "the node's connection" in found[0].detail
+
+
+def test_a_member_named_env_that_holds_no_variable_name_is_not_a_declaration(tmp_path):
+    """A default holding an environment map (an MCP server's, say) is a value, not a variable declaration."""
+    service = form()
+    service['propertyDefinitions']['thing.servers'] = {'type': 'object', 'default': {'env': {'PATH': '/usr/bin'}}}
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    assert [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable'] == []
+
+
+def test_a_default_whose_value_names_env_is_not_a_declaration(tmp_path):
+    """A default is the node's value, not field metadata: {"env": "production"} in it is a subprocess environment."""
+    service = form()
+    service['propertyDefinitions']['thing.environment'] = {'type': 'object', 'default': {'env': 'production'}}
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    assert [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable'] == []
+
+
+def test_a_selector_branch_named_default_is_still_searched(tmp_path):
+    """Skipping a field's default value must not skip a selector branch that happens to be called "default"."""
+    service = form()
+    service['propertyDefinitions']['thing.mode'] = {
+        'type': 'string',
+        'enum': {'default': {'properties': [{'name': 'token', 'type': 'string', 'env': 'ROCKETRIDE_THING_TOKEN'}]}},
+    }
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    found = [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable']
+
+    assert [finding.detail.split(' declares ')[0] for finding in found] == [
+        'propertyDefinitions.thing.mode.enum.default.properties[0]'
+    ]
+
+
+def test_a_property_definition_named_default_is_still_searched(tmp_path):
+    """A definition's name is a key of propertyDefinitions, not a field's default value: one called "default" is read."""
+    service = form()
+    service['propertyDefinitions']['default'] = {'type': 'string', 'env': 'ROCKETRIDE_THING_TOKEN'}
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    found = [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable']
+
+    assert [finding.detail.split(' declares ')[0] for finding in found] == ['propertyDefinitions.default']
+
+
+def test_the_finding_says_where_a_secret_goes_with_and_without_a_connection(tmp_path):
+    """A node with no credentials block has no connection: the finding names a secret setting too."""
+    service = form()
+    service['propertyDefinitions']['thing.key']['env'] = 'ROCKETRIDE_THING_KEY'
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    [found] = [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable']
+
+    assert "the node's connection" in found.detail and '"secret": true' in found.detail
+
+
+def test_no_service_file_in_the_tree_declares_a_variable():
+    """Before: 59 declarations in 31 files. A pipeline takes no ${ROCKETRIDE_...}, so no field offers one."""
+    found = sorted(
+        f'{finding.file}: {finding.detail.split(" declares ")[0]}'
+        for finding in LINT.env_declarations(LINT.parse_all(ROOT))
+    )
+
+    assert found == []

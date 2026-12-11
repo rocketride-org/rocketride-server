@@ -58,9 +58,10 @@ def test_the_service_declares_a_masky_connection_for_a_node_with_no_key_only():
     assert definitions['tool_masky_connection.apikey']['secret'] is True
     assert definitions['tool_masky_connection.apikey']['required'] is True
     assert 'required' not in definitions['tool_masky_connection.endpoint']
-    # The node keeps its own key, secret, with its environment name, and its hidden base URL with its default
+    # The node keeps its own key, secret, declaring no variable it is filled from, and its hidden base URL with
+    # its default
     own = definitions['tool_masky.apikey']
-    assert own['secret'] is True and own['env'] == 'ROCKETRIDE_MASKY_KEY' and own.get('optional') is True
+    assert own['secret'] is True and 'env' not in own and own.get('optional') is True
     assert definitions['tool_masky.baseUrl']['default'] == 'https://masky.ai/api'
 
 
@@ -139,7 +140,7 @@ def test_no_connection_is_refused_naming_the_remedy(stubs, http, monkeypatch):  
     'fields, refused',
     [
         ({'apikey': ' '}, 'not configured'),
-        ({'apikey': '${ROCKETRIDE_MASKY_KEY}'}, 'unfilled placeholder'),
+        ({'apikey': '${ROCKETRIDE_MASKY_KEY}'}, "the Masky connection's API key holds a placeholder no pipeline takes"),
         ({**CONNECTION, 'endpoint': 'http://masky.example/api'}, 'https://'),
     ],
 )
@@ -149,6 +150,16 @@ def test_an_unusable_connection_is_refused_without_quoting_its_key(stubs, http, 
     with pytest.raises(ValueError, match=refused) as caught:
         ig.beginGlobal()
     assert CONNECTION['apikey'] not in str(caught.value)
+
+
+def test_a_connection_key_placeholder_names_the_connection_never_a_variable(stubs, http, monkeypatch):  # noqa: F811
+    _server(monkeypatch, {'apikey': '${ROCKETRIDE_MASKY_KEY}'})
+    ig = _iglobal({})
+    with pytest.raises(ValueError) as refused:
+        ig.beginGlobal()
+    message = str(refused.value)
+    assert "the Masky connection's API key" in message and 'Settings > Agent Connections' in message
+    assert 'ROCKETRIDE_' not in message and 'variable' not in message.lower()
 
 
 def test_config_warnings_are_silent_on_an_empty_key():

@@ -31,7 +31,6 @@
 			"title": "Incoming Webhook URL",
 			"description": "Slack incoming-webhook URL for zero-scope setups. Enables ONLY message_post, and messages always go to the channel the webhook was created for. Leave empty to run as a bot on the node's Slack connection (Settings > Agent Connections).",
 			"secret": true,
-			"env": "ROCKETRIDE_SLACK_WEBHOOK_URL",
 			"optional": true
 		}
 	},
