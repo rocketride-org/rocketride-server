@@ -347,8 +347,10 @@ expand to the same thing.
 
 The same three types (API key as a header only) can be fixed in the node config via
 `authType` and the matching `auth*` fields, written in the node's settings (or held in an
-HTTP API connection). A configured credential replaces per-call auth entirely and requires an
-exact-host https whitelist.
+HTTP API connection). A configured credential replaces per-call auth entirely. One written in
+the node's own settings requires an exact-host https whitelist; on an HTTP API connection the
+connection's origin restricts where requests go, so the whitelist is optional there (see
+[Agent Connections](#agent-connections)).
 
 ---
 
