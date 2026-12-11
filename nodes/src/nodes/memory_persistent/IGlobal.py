@@ -23,6 +23,8 @@ from typing import Any, Dict, Optional
 
 from rocketlib import IGlobalBase
 
+from ai.common.utils import parse_bool
+
 from .memory_store import RedisBackend
 
 #: The credential type the connection backend asks the server for (services.json "credentials")
@@ -140,7 +142,8 @@ class IGlobal(IGlobalBase):
             'port': port,
             'password': str(fields.get('password') or '') or None,
             'username': str(fields.get('username') or '').strip() or None,
-            'ssl': bool(fields.get('tls')),
+            # A row saved by an API or CLI client may hold the flag as a string, and "false" or "0" is truthy
+            'ssl': parse_bool(fields.get('tls')),
         }
 
     def endGlobal(self) -> None:
