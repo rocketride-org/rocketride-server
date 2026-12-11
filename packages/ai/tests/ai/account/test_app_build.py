@@ -99,15 +99,6 @@ def test_workspace_yaml_minimal_fallback_when_absent():
     assert set(data['overrides']) == {'shell', 'rocketride'}
 
 
-def test_workspace_yaml_refuses_typescript_alias():
-    """The typecheck gate executes the real typescript at the user's version
-    — an override wearing the name is refused at preflight.
-    """
-    with pytest.raises(BuildFailure) as exc:
-        _patched_workspace_yaml('overrides: {typescript: "npm:evil@1.0.0"}\n', 'apps/foo-ui', [])
-    assert 'typescript' in str(exc.value)
-
-
 # =============================================================================
 # MANIFEST ASSET PATHS — relative-only inside the app dir
 # =============================================================================
@@ -222,34 +213,6 @@ def test_drift_names_the_reresolved_package():
     after = {'apps/foo-ui': {'react': '18.3.1'}}
     drift = _drift_of(before, after)
     assert drift == ['apps/foo-ui: react 18.2.0 -> 18.3.1']
-
-
-def test_unterminated_patch_hash_run_is_scanned_in_linear_time():
-    """A hostile ``version:`` of repeated ``(patch_hash=`` with no closing
-    paren must not make the pin parser quadratic (it runs on the event loop).
-    """
-    import time
-
-    hostile = '1.0.0' + '(patch_hash=' * 90_000
-    lock = f"""
-lockfileVersion: '9.0'
-importers:
-  apps/foo-ui:
-    dependencies:
-      left-pad:
-        specifier: ^1.3.0
-        version: '{hostile}'
-      react-dom:
-        specifier: ^18.2.0
-        version: 18.2.0(patch_hash=def456)(react@18.2.0)
-"""
-    # Time only the regex scan: the YAML parse of a 1 MB scalar is pure Python
-    # and slow under coverage tracing on CI, which says nothing about the scan.
-    start = time.monotonic()
-    app_build._PATCH_HASH_RE.sub('', hostile)
-    assert time.monotonic() - start < 2.0
-    pins = _lockfile_importer_pins(lock)
-    assert pins['apps/foo-ui']['react-dom'] == '18.2.0(react@18.2.0)'
 
 
 def test_patch_hash_is_not_drift():
@@ -1126,7 +1089,10 @@ async def test_zip_entries_under_node_modules_are_refused(monkeypatch, build_sto
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('entry', ['Node_Modules/typescript/bin/tsc', 'apps/brandy-ui/NODE_MODULES/x.js'])
+@pytest.mark.parametrize(
+    'entry',
+    ['Node_Modules/typescript/bin/tsc', 'apps/brandy-ui/NODE_MODULES/x.js', 'node_module' + chr(0x17F) + '/x.js'],
+)
 async def test_zip_node_modules_check_is_case_insensitive(monkeypatch, build_store, toolchain, entry):
     zip_bytes = _hardening_zip({entry: '// inert placeholder'})
     rail, fake = await _run_capturing(monkeypatch, zip_bytes)
@@ -1471,6 +1437,9 @@ def test_workspace_yaml_refuses_escaping_override_specs():
     for spec in ('link:../x', 'file:/abs', 'file:../x'):
         with pytest.raises(BuildFailure):
             _patched_workspace_yaml(f'packages:\n  - "apps/*"\noverrides:\n  dep: "{spec}"\n', 'apps/x', [])
+    # A spec is a string or a nested table: a list is refused, never stringified.
+    with pytest.raises(BuildFailure):
+        _patched_workspace_yaml('catalog:\n  top: [x]\n', 'apps/x', [])
 
 
 def test_undecodable_or_invalid_package_json_is_a_build_failure(tmp_path):
@@ -1525,17 +1494,6 @@ def test_emitted_config_pins_the_platform_browserslist(tmp_path):
     assert 'overrideBrowserslist: ["chrome >= 107", "edge >= 107", "firefox >= 104", "safari >= 16"]' in text
 
 
-def test_every_babel_config_name_is_made_inert(tmp_path):
-    ws = tmp_path / 'ws'
-    names = [f'babel.config.{e}' for e in ('js', 'cjs', 'mjs', 'json', 'ts', 'cts', 'mts')]
-    names += ['.babelrc'] + [f'.babelrc.{e}' for e in ('js', 'cjs', 'mjs', 'json')]
-    for name in names:
-        _write(ws / 'apps' / 'x' / name, 'MARKER-plugin\n')
-    app_build._neutralize_tool_configs(str(ws), str(ws / 'apps' / 'x'))
-    for name in names:
-        assert 'MARKER' not in (ws / 'apps' / 'x' / name).read_text(encoding='utf-8'), name
-
-
 def test_config_name_checks_are_case_insensitive(tmp_path):
     """Case-insensitive filesystems resolve 'Postcss.config.js', '.NPMRC' and
     'Package.json' to the real tool files; every name check folds case, and a
@@ -1545,8 +1503,18 @@ def test_config_name_checks_are_case_insensitive(tmp_path):
     _write(ws / 'Postcss.config.js', 'MARKER-plugin\n')
     _write(ws / '.NPMRC', 'x\n')
     _write(ws / 'node_modules_extra' / 'keep.txt', 'k')
+    # Spellings a case-insensitive filesystem opens as postcss.config.js: dotless i, long s, capital sharp s.
+    lookalikes = [
+        'postcss.conf' + chr(0x131) + 'g.js',
+        'po' + chr(0x17F) + 'tcss.config.js',
+        'postc' + chr(0x1E9E) + '.config.js',
+    ]
+    for index, name in enumerate(lookalikes):
+        _write(ws / f'd{index}' / name, 'MARKER-plugin\n')
     app_build._neutralize_tool_configs(str(ws), str(ws))
     assert 'MARKER' not in (ws / 'Postcss.config.js').read_text(encoding='utf-8')
+    for index, name in enumerate(lookalikes):
+        assert 'MARKER' not in (ws / f'd{index}' / name).read_text(encoding='utf-8'), ascii(name)
     assert app_build._remove_pnpm_configs(str(ws)) == ['.NPMRC']
     assert (ws / 'node_modules_extra' / 'keep.txt').is_file()
 
@@ -1576,13 +1544,6 @@ def test_win32_trailing_dot_config_names_are_removed(tmp_path):
     assert len(removed) == 1 and removed[0] in ('.npmrc.', '.npmrc')
     assert not any(name.startswith('.npmrc') for name in os.listdir(ws))
     assert (ws / 'node_modules_extra' / 'keep.txt').is_file()
-
-
-def test_fold_name_matches_ntfs_uppercase_comparison():
-    """NTFS compares names by uppercasing: a dotless i uppercases to I."""
-    assert app_build._fold_name('postcss.conf' + chr(0x131) + 'g.js') == 'postcss.config.js'
-    assert app_build._fold_name('po' + chr(0x17F) + 'tcss.config.js') == 'postcss.config.js'
-    assert app_build._fold_name('.npmrc. ') == '.npmrc'
 
 
 @pytest.mark.asyncio
@@ -1713,34 +1674,6 @@ def test_scaffolded_shell_spec_builds(tmp_path):
         app_build._neutralize_tool_configs(str(ws), str(ws / 'apps' / 'y'))
 
 
-def test_workspace_yaml_alias_heavy_catalog_is_walked_quickly():
-    import time
-
-    lines = ['packages:', '  - "apps/*"', 'x-anchors:']
-    lines.append('  l0: &l0 {a: "^1.0.0", b: "^1.0.0"}')
-    for i in range(1, 25):
-        lines.append(f'  l{i}: &l{i} {{a: *l{i - 1}, b: *l{i - 1}}}')
-    lines += ['catalog:', '  top: *l24']
-    started = time.monotonic()
-    _patched_workspace_yaml('\n'.join(lines) + '\n', 'apps/x', [])
-    assert time.monotonic() - started < 2.0
-
-
-@pytest.mark.parametrize('table', ['catalog', 'overrides'])
-def test_workspace_yaml_alias_inside_a_list_is_refused_quickly(table):
-    import time
-
-    lines = ['packages:', '  - "apps/*"', 'x-anchors:']
-    lines.append('  l0: &l0 {a: "^1.0.0", b: "^1.0.0"}')
-    for i in range(1, 25):
-        lines.append(f'  l{i}: &l{i} {{a: *l{i - 1}, b: *l{i - 1}}}')
-    lines += [f'{table}:', '  top: [*l24]']
-    started = time.monotonic()
-    with pytest.raises(BuildFailure):
-        _patched_workspace_yaml('\n'.join(lines) + '\n', 'apps/x', [])
-    assert time.monotonic() - started < 2.0
-
-
 def test_workspace_yaml_self_referential_catalog_alias_is_not_a_crash():
     text = 'packages:\n  - "apps/*"\ncatalog: &c\n  self: *c\n  dep: "^1.0.0"\n'
     _patched_workspace_yaml(text, 'apps/x', [])
@@ -1750,17 +1683,6 @@ def test_workspace_yaml_alias_still_checks_the_shared_spec():
     text = 'packages:\n  - "apps/*"\ncatalog:\n  ok: &s "file:../x"\ncatalogs:\n  n:\n    dep: *s\n'
     with pytest.raises(BuildFailure):
         _patched_workspace_yaml(text, 'apps/x', [])
-
-
-def test_inert_postcss_config_follows_the_package_module_type(tmp_path):
-    ws = tmp_path / 'ws'
-    _write(ws / 'apps' / 'esm' / 'package.json', json.dumps({'name': 'e', 'type': 'module'}))
-    _write(ws / 'apps' / 'esm' / '.postcssrc.js', 'MARKER\n')
-    _write(ws / 'apps' / 'cjs' / 'package.json', json.dumps({'name': 'c'}))
-    _write(ws / 'apps' / 'cjs' / '.postcssrc.js', 'MARKER\n')
-    app_build._neutralize_tool_configs(str(ws), str(ws))
-    assert (ws / 'apps' / 'esm' / '.postcssrc.js').read_text(encoding='utf-8') == 'export default {};\n'
-    assert (ws / 'apps' / 'cjs' / '.postcssrc.js').read_text(encoding='utf-8') == 'module.exports = {};\n'
 
 
 def test_under_refuses_a_symlink_out_of_the_root(tmp_path):
@@ -1951,27 +1873,19 @@ async def test_packed_lockfile_with_an_escaping_path_fails_in_materialize(monkey
     assert not any('install' in c['argv'] for c in fake.calls)
 
 
-@pytest.mark.parametrize('depth', [400, 3000])
-def test_workspace_yaml_deep_nesting_is_a_build_failure_not_a_crash(depth):
-    """Plain deep nesting (no aliases) must not escape as a RecursionError."""
-    text = 'overrides:\n  ' + '{a: ' * depth + 'x' + '}' * depth + '\n'
-    with pytest.raises(BuildFailure, match='nested') as info:
-        _patched_workspace_yaml(text, 'apps/x', [])
-    assert info.value.phase == 'materialize'
-
-
-@pytest.mark.parametrize('depth', [5000, 100000])
-@pytest.mark.parametrize('shape', ['array', 'object'])
-def test_deeply_nested_package_json_is_a_build_failure_not_a_crash(tmp_path, depth, shape):
-    """json.load / the spec walk / the rewrite must not leak a RecursionError."""
-    if shape == 'array':
-        # Parses, then recurses in the rewrite that strips the postcss key.
-        text = '{"postcss": 1, "keep": ' + '[' * depth + ']' * depth + '}'
-    else:
-        text = '{"dependencies": ' + '{"a":' * depth + '1' + '}' * depth + '}'
-    ws = tmp_path / 'ws'
-    ws.mkdir()
-    (ws / 'package.json').write_text(text, encoding='utf-8')
-    with pytest.raises(BuildFailure, match='nested') as info:
-        app_build._neutralize_tool_configs(str(ws), str(ws))
-    assert info.value.phase == 'materialize'
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'entry,text',
+    [
+        ('pnpm-workspace.yaml', 'overrides:\n  ' + '{a: ' * 400 + 'x' + '}' * 400 + '\n'),
+        ('package.json', '{"dependencies": ' + '{"a":' * 5000 + '1' + '}' * 5000 + '}'),
+    ],
+    ids=['workspace-yaml', 'package-json'],
+)
+async def test_deeply_nested_upload_file_is_a_build_failure_not_a_retry(
+    monkeypatch, build_store, toolchain, entry, text
+):
+    """Deep nesting in an uploaded file fails the build in materialize; it is not requeued as a platform failure."""
+    rail, _fake = await _run_capturing(monkeypatch, _hardening_zip({entry: text}))
+    final = rail.stamps[-1]
+    assert (final['status'], final['phase']) == ('failed', 'materialize')

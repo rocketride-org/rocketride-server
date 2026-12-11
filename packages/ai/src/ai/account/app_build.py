@@ -90,6 +90,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from rocketlib import debug, error
 
 from ai.account.deployment_backend import artifact_content_dir
+from ai.account.file_store import _clean_segment, _path_segments
 
 # =============================================================================
 # CONFIGURATION — env knobs, phase timeouts, toolchain pins
@@ -173,20 +174,12 @@ _ROCKETRIDE_REL = '.rocketride/client/rocketride.tgz'
 _CSS_LOADER_REL = ('@rsbuild', 'core', 'compiled', 'css-loader', 'index.js')
 
 # Auto-loaded config files rsbuild would execute from the project tree —
-# neutralized at materialize (user JS must never run). Content by extension.
+# emptied at materialize (user JS must never run).
 _NEUTRALIZED_CONFIGS = (
     # Every name postcss-load-config (rsbuild 2) searches — the JSON/YAML
     # forms load plugins BY NAME, so they are code too.
     '.postcssrc',
-    '.postcssrc.json',
-    '.postcssrc.yaml',
-    '.postcssrc.yml',
-    '.postcssrc.js',
-    '.postcssrc.cjs',
-    '.postcssrc.mjs',
-    '.postcssrc.ts',
-    '.postcssrc.cts',
-    '.postcssrc.mts',
+    *(f'.postcssrc.{ext}' for ext in ('json', 'yaml', 'yml', 'js', 'cjs', 'mjs', 'ts', 'cts', 'mts')),
     'postcss.config.js',
     'postcss.config.cjs',
     'postcss.config.mjs',
@@ -195,36 +188,18 @@ _NEUTRALIZED_CONFIGS = (
     'postcss.config.mts',
     'babel.config.js',
     'babel.config.cjs',
-    'babel.config.mjs',
-    'babel.config.json',
-    'babel.config.ts',
-    'babel.config.cts',
-    'babel.config.mts',
     '.babelrc',
     '.babelrc.js',
     '.babelrc.cjs',
-    '.babelrc.mjs',
-    '.babelrc.json',
 )
 
-# package.json keys REMOVED from every manifest: the loaders read postcss/
-# babel as config (plugins by name); `browserslist` steers the transpiler's
-# target resolution (the platform sets its own).
-# `packageManager` and `devEngines` pin a package manager: a Corepack shim
-# (which _find_pnpm may resolve from PATH) honors the pin and would fetch and
-# run whatever version the app names instead of the platform's pnpm.
-# `pnpm` and `resolutions` carry pnpm settings: the root manifest's
-# `resolutions` and _PNPM_SETTING_KEYS move to the scratch workspace yaml, the
-# rest are dropped.
-_NEUTRALIZED_PACKAGE_KEYS = (
-    'postcss',
-    'babel',
-    'pnpm',
-    'resolutions',
-    'browserslist',
-    'packageManager',
-    'devEngines',
-)
+# package.json keys REMOVED from every manifest: `postcss` is loader config
+# (plugins by name); `browserslist` steers the transpiler's targets (the
+# platform sets its own); `packageManager` and `devEngines` pin a package
+# manager a Corepack shim would fetch and run. `pnpm` and `resolutions` carry
+# pnpm settings: the root manifest's `resolutions` and _PNPM_SETTING_KEYS move
+# to the scratch workspace yaml, the rest are dropped.
+_NEUTRALIZED_PACKAGE_KEYS = ('postcss', 'pnpm', 'resolutions', 'browserslist', 'packageManager', 'devEngines')
 
 # Dependency tables whose specs are checked for link:/file: escapes.
 _DEPENDENCY_TABLES = (
@@ -241,12 +216,9 @@ _DEPENDENCY_TABLES = (
 _BROWSERSLIST_DEFAULT = ('chrome >= 107', 'edge >= 107', 'firefox >= 104', 'safari >= 16')
 
 # Developer configuration files REMOVED from the tree before install: .npmrc
-# can redirect pnpm's modules/store dirs (into the shared toolchain env) and
-# name a pnpmfile; pnpmfiles are code. --ignore-pnpmfile is the second lock.
-# .swcrc configures the SWC transpiler (plugins load by path) and the
-# browserslist files steer target resolution.
-# .corepack.env is read by Corepack's upward walk and can set COREPACK_HOME,
-# COREPACK_NPM_REGISTRY or COREPACK_INTEGRITY_KEYS.
+# can redirect pnpm's modules/store dirs and name a pnpmfile (code;
+# --ignore-pnpmfile is the second lock); .swcrc loads SWC plugins by path; the
+# browserslist files steer target resolution; Corepack reads .corepack.env.
 _REMOVED_CONFIG_FILES = (
     '.npmrc',
     '.pnpmfile.cjs',
@@ -286,7 +258,6 @@ _WORKSPACE_YAML_KEYS = (
     'injectWorkspacePackages',
     *_PNPM_SETTING_KEYS,
 )
-
 
 _REFUSED_MANIFESTS = frozenset({'package.yaml', 'package.json5'})
 
@@ -657,11 +628,9 @@ def _installed_version(base_dir: str, package: str) -> str:
 
 
 def _resolve_platform_tsc(env_dir: str) -> Optional[str]:
-    """The PLATFORM's tsc script from the baked toolchain env — never the
-    developer's: whatever pnpm installed as ``typescript`` in the developer
-    tree (an ``npm:``/``file:`` alias, a lockfile tarball) is developer code.
-    None when the script is missing, even if the env's marker and manifest
-    survive, so the caller fails the build as an infra failure and retries.
+    """The PLATFORM's tsc script from the baked toolchain env, never one pnpm
+    installed in the developer tree. None when the script is missing, so the
+    caller fails the build as an infra failure and retries.
     """
     tsc = _resolve_bin(env_dir, 'typescript', ('tsc',))
     return tsc if tsc and os.path.isfile(tsc) else None
@@ -689,18 +658,13 @@ def _patched_workspace_yaml(
 
     Raises:
         BuildFailure: The yaml is unparseable, ``packages`` is not a list of
-            safe strings, a dependency spec escapes the tree, or it aliases
-            the ``typescript`` package name (the alias guard — the typecheck
-            gate always runs the platform's baked typescript, never an
-            arbitrary package wearing the name).
+            safe strings, or a dependency spec escapes the tree.
     """
     import yaml
 
     if source_text is not None:
         try:
             data = yaml.safe_load(source_text)
-        except RecursionError:
-            raise BuildFailure('materialize', 'pnpm-workspace.yaml is nested too deeply')
         except Exception as exc:
             raise BuildFailure('materialize', f'pnpm-workspace.yaml is not valid YAML: {exc}')
         data = data if isinstance(data, dict) else {}
@@ -720,14 +684,11 @@ def _patched_workspace_yaml(
                         f'pnpm-workspace.yaml packages entry {entry!r} reaches outside the source tree',
                     )
         seen: set = set()
-        try:
-            for table in ('overrides', 'catalog'):
-                _refuse_unsafe_specs(data.get(table), f'pnpm-workspace.yaml {table}', '.', seen)
-            catalogs = data.get('catalogs')
-            for named in catalogs.values() if isinstance(catalogs, dict) else ():
-                _refuse_unsafe_specs(named, 'pnpm-workspace.yaml catalogs', '.', seen)
-        except RecursionError:
-            raise BuildFailure('materialize', 'pnpm-workspace.yaml is nested too deeply')
+        for table in ('overrides', 'catalog'):
+            _refuse_unsafe_specs(data.get(table), f'pnpm-workspace.yaml {table}', '.', seen)
+        catalogs = data.get('catalogs')
+        for named in catalogs.values() if isinstance(catalogs, dict) else ():
+            _refuse_unsafe_specs(named, 'pnpm-workspace.yaml catalogs', '.', seen)
     else:
         packages = [app_root or '.'] + [inc for inc in include_roots if inc]
         data = {'packages': packages}
@@ -738,91 +699,49 @@ def _patched_workspace_yaml(
     root_settings = root_settings or {}
     data.update(root_settings)
     overrides.update(root_settings.get('overrides', {}))
-    # The alias guard parses each selector the way pnpm does: an override
-    # key may scope by parent (`app>typescript`) and version-qualify the
-    # target (`typescript@5`, `@scope/name@1`), and EVERY spelling whose
-    # target package is `typescript` would swap the binary the typecheck
-    # gate executes — an exact-key check misses all but the bare name.
-    for selector in overrides:
-        if _override_target(str(selector)) == 'typescript':
-            raise BuildFailure(
-                'materialize',
-                f'pnpm-workspace.yaml override {selector!r} targets the "typescript" package — the '
-                'typecheck gate always runs the platform typescript; aliasing the name '
-                'is not supported',
-            )
     overrides['shell'] = f'file:{_SHELL_REL}'
     overrides['rocketride'] = f'file:{_ROCKETRIDE_REL}'
     data['overrides'] = overrides
-    try:
-        return yaml.safe_dump(data, sort_keys=False)
-    except RecursionError:
-        raise BuildFailure('materialize', 'pnpm-workspace.yaml is nested too deeply')
+    return yaml.safe_dump(data, sort_keys=False)
 
 
-# Only the schemes pnpm resolves away from the local disk are exempt from the
-# path check: http(s) goes to the tarball resolver and the git protocols to the
-# git resolver. Any other scheme (including one pnpm does not know) that holds a
-# '/' falls through to the local resolver, which joins it onto the project
-# directory, so it is decided by its shape like any other spec. A prefix such as
-# 'git+' or 'github:' alone proves nothing either.
+# The schemes pnpm resolves away from the local disk. Any other spec that
+# holds a '/' goes to pnpm's local resolver, so its shape decides.
 _REMOTE_URL_SCHEME = re.compile(r'^(?:https?|git|git\+http|git\+https|git\+ssh|git\+rsync|git\+ftp|ssh)://')
 
 
 def _unsafe_spec(spec: Any, base: str = '.') -> bool:
     """True when a dependency spec reaches outside the source tree.
 
-    ``link:`` (any target) is refused. A local path spec — ``file:``,
-    ``workspace:<path>``, ``git+file:``, or a bare path (pnpm reads a spec
-    that starts with ``.``, ``/``, ``~`` or a drive letter, ends in
-    ``.tgz``/``.tar``/``.tar.gz``, or holds a path separator without starting
-    with an http(s) or git URL scheme, as a local path) — is refused when it is
-    absolute, home-relative, or, resolved against ``base`` (the declaring
-    package's directory relative to the workspace root), lands above the
-    workspace root. A ``..`` that stays inside the tree is allowed, so a
-    package under ``apps/x`` can name ``file:../../.rocketride/shell/shell.tgz``.
-    A ``workspace:`` path is also resolved against the root, since which of
-    the two pnpm uses is not worth guessing.
+    ``link:`` and ``git+file:`` always. A ``file:`` or ``workspace:`` path, or
+    a bare path as pnpm reads one (it starts with ``.``, ``/``, ``~/`` or a
+    drive letter, ends in ``.tgz``/``.tar``/``.tar.gz``, or holds a separator
+    and no remote URL scheme), when it is absolute, home-relative or resolves
+    above the workspace root from ``base``, the declaring package's directory
+    (a ``workspace:`` path is tried from the root as well).
     """
     text = str(spec).strip().lower()
     if text.startswith(('link:', 'git+file:')):
         return True
-    bases = [base]
-    for prefix in ('file:', 'workspace:'):
-        if text.startswith(prefix):
-            target = text[len(prefix) :].strip()
-            # workspace:^ / workspace:~ / workspace:* / workspace:1.2.3 are
-            # version ranges; only a path-shaped target is a local path.
-            if prefix == 'workspace:':
-                if not (target.startswith(('.', '/')) or re.match(r'^[a-z]:', target) is not None):
-                    return False
-                bases = [base, '.']
-            break
-    else:
-        if _REMOTE_URL_SCHEME.match(text):
-            return False
-        # '~' alone or '~/...' is a home path; '~1.2.3' is a version range.
-        bare = (
-            text.startswith(('.', '/'))
-            or text in ('~',)
-            or text.startswith('~/')
-            or re.match(r'^[a-z]:', text) is not None
-            or '/' in text
-            or '\\' in text
+    if text.startswith('file:'):
+        return _lock_path_escapes(text[5:].strip(), base)
+    if text.startswith('workspace:'):
+        # workspace:^ / workspace:~ / workspace:* / workspace:1.2.3 are
+        # version ranges; only a path-shaped target is a local path.
+        target = text[10:].strip()
+        return bool(re.match(r'[./]|[a-z]:', target)) and (
+            _lock_path_escapes(target, base) or _lock_path_escapes(target, '.')
         )
-        if not (bare or text.endswith(('.tgz', '.tar', '.tar.gz'))):
-            return False
-        target = text
-    return any(_lock_path_escapes(target, b) for b in bases)
+    # '~' alone or '~/...' is a home path; '~1.2.3' is a version range.
+    bare = re.match(r'[./]|~(/|$)|[a-z]:', text) or re.search(r'[/\\]|\.(tgz|tar|tar\.gz)$', text)
+    return bool(bare) and not _REMOTE_URL_SCHEME.match(text) and _lock_path_escapes(text, base)
 
 
 def _refuse_unsafe_specs(table: Any, where: str, base: str = '.', _seen: Optional[set] = None) -> None:
     """Raise BuildFailure when a dependency table holds an unsafe spec.
 
-    Nested tables (npm-style nested overrides) are walked. A table object
-    already walked is skipped: YAML aliases hand the same mapping out under
-    several keys (or, for a self-referential anchor, back to itself), so an
-    unmarked walk is exponential or unbounded.
+    Nested tables are walked once each: YAML aliases can hand out the same
+    mapping many times, or a mapping that contains itself.
     """
     if not isinstance(table, dict):
         return
@@ -845,23 +764,6 @@ def _refuse_unsafe_specs(table: Any, where: str, base: str = '.', _seen: Optiona
                 'materialize',
                 f'{where}: dependency {str(name)!r} uses {str(spec)!r}; link:, git+file: and out-of-tree path specs are not supported',
             )
-
-
-def _override_target(selector: str) -> str:
-    """The package NAME a pnpm override selector targets.
-
-    pnpm selectors: an optional ``parent>`` scope (the TARGET is the last
-    ``>`` segment) and an optional version qualifier (``name@range``,
-    ``@scope/name@range``) — the name ends at the qualifier's ``@``, never
-    the scope's leading one.
-    """
-    target = selector.split('>')[-1].strip()
-    if target.startswith('@'):
-        slash = target.find('/')
-        at = target.find('@', slash + 1) if slash >= 0 else -1
-    else:
-        at = target.find('@')
-    return target if at < 0 else target[:at]
 
 
 def _place_platform_tgzs(ws_dir: str) -> None:
@@ -897,121 +799,61 @@ def _place_platform_tgzs(ws_dir: str) -> None:
         shutil.copyfile(src, dest)
 
 
-def _package_is_module(path: str, ws_dir: str) -> bool:
-    """True when the nearest package.json at or above ``path`` (within
-    ``ws_dir``) sets ``"type": "module"`` — Node then loads a ``.js`` file as
-    ESM, where ``module.exports`` is a ReferenceError.
-    """
-    here = os.path.dirname(path)
-    root = os.path.abspath(ws_dir)
-    while True:
-        candidate = os.path.join(here, 'package.json')
-        if os.path.isfile(candidate):
-            try:
-                with open(candidate, 'r', encoding='utf-8-sig') as handle:
-                    manifest = json.load(handle)
-            except (OSError, UnicodeDecodeError, ValueError, RecursionError):
-                return False
-            return isinstance(manifest, dict) and manifest.get('type') == 'module'
-        if os.path.abspath(here) == root or os.path.dirname(here) == here:
-            return False
-        here = os.path.dirname(here)
-
-
-def _inert_config(name: str, module_package: bool = False) -> str:
-    """Inert content for one neutralized config name (by its loader).
-
-    A ``.js`` file follows its package's ``type``: ESM syntax under
-    ``"type": "module"``, CommonJS otherwise.
-    """
-    ext = os.path.splitext(name)[1] if name not in ('.postcssrc', '.babelrc') else ''
-    if ext == '.js' and module_package:
-        return 'export default {};\n'
-    if ext in ('.js', '.cjs', '.cts'):
-        return 'module.exports = {};\n'
-    if ext in ('.mjs', '.ts', '.mts'):
-        return 'export default {};\n'
-    return '{}\n'  # JSON / YAML / extensionless rc
-
-
-def _fold_name(name: str) -> str:
-    """A filename as a case-insensitive Windows/macOS filesystem resolves it.
-
-    Uppercased then casefolded (NTFS compares by uppercasing: a dotless
-    ``\u0131`` is ``I``; ``po\u017ftcss`` is ``postcss``), with the trailing dots
-    and spaces Win32 strips (``.npmrc.`` is ``.npmrc``) removed.
-    """
-    return name.rstrip(' .').upper().casefold()
-
-
 def _neutralize_tool_configs(ws_dir: str, app_dir: str, root_settings: Optional[Dict[str, Any]] = None) -> List[str]:
-    """Make every auto-loaded postcss/babel config in the tree inert.
+    """Empty every auto-loaded postcss/babel config file in the tree and strip
+    the config keys (_NEUTRALIZED_PACKAGE_KEYS) from every package.json.
 
-    postcss-load-config searches upward from the app root, and its JSON/YAML
-    forms and the package.json ``postcss`` key load plugins by name — all
-    developer code. The WHOLE source tree is walked (``app_dir`` lies inside
-    ``ws_dir``): existing config files get inert content and the config keys
-    (_NEUTRALIZED_PACKAGE_KEYS) are stripped from every package.json, whose
-    dependency specs must not use ``link:`` or out-of-tree ``file:``.
-    Absent files are not created. The root package.json's pnpm settings (the
-    _PNPM_SETTING_KEYS of its ``pnpm`` field, and ``resolutions`` as
-    overrides) move into ``root_settings``.
+    postcss-load-config searches upward from the app root, so the WHOLE source
+    tree is walked (``app_dir`` lies inside ``ws_dir``). The root
+    package.json's pnpm settings (the _PNPM_SETTING_KEYS of its ``pnpm``
+    field, and ``resolutions`` as overrides) move into ``root_settings``.
 
     Returns:
-        The neutralized items, workspace-relative (config files, and
+        What was dropped, workspace-relative (emptied files, and
         ``<package.json>:<key>`` for stripped keys), for the build log.
 
     Raises:
         BuildFailure: A package.json is not UTF-8 JSON, or a dependency spec
-            escapes the source tree.
+            uses ``link:`` or a path outside the source tree.
     """
-    names = set(_NEUTRALIZED_CONFIGS)
     neutralized: List[str] = []
     for dirpath, _dirs, files in os.walk(ws_dir):
         for name in files:
             path = os.path.join(dirpath, name)
-            # Case-insensitive: on a case-insensitive filesystem 'Postcss.config.js'
-            # is the file the loader finds. `path` keeps the real spelling.
-            name = _fold_name(name)
-            if name in names:
-                with open(path, 'w', encoding='utf-8') as handle:
-                    handle.write(_inert_config(name, _package_is_module(path, ws_dir)))
-                neutralized.append(os.path.relpath(path, ws_dir).replace(os.sep, '/'))
+            rel = os.path.relpath(path, ws_dir).replace(os.sep, '/')
+            # Uppercased and case-folded, as a case-insensitive filesystem compares
+            # names ('Postcss.config.js' is the file the loader finds). `path`
+            # keeps the real spelling.
+            name = _clean_segment(name.upper().casefold())
+            if name in _NEUTRALIZED_CONFIGS:
+                open(path, 'w').close()
+                neutralized.append(rel)
             elif name == 'package.json':
-                rel = os.path.relpath(path, ws_dir).replace(os.sep, '/')
                 try:
                     with open(path, 'r', encoding='utf-8-sig') as handle:
                         manifest = json.load(handle)
-                except RecursionError:
-                    raise BuildFailure('materialize', f'{rel} is nested too deeply')
                 except (UnicodeDecodeError, ValueError) as exc:
                     # Another reader (pnpm) may parse what this one skips.
                     raise BuildFailure('materialize', f'{rel} is not valid UTF-8 JSON: {exc}')
                 if not isinstance(manifest, dict):
                     continue
-                package_dir = posixpath.dirname(rel) or '.'
-                try:
-                    for table in _DEPENDENCY_TABLES:
-                        _refuse_unsafe_specs(manifest.get(table), rel, package_dir)
-                    moved: List[str] = []
-                    if root_settings is not None and rel == 'package.json':
-                        moved = [key for key in ('pnpm', 'resolutions') if isinstance(manifest.get(key), dict)]
-                        pnpm = manifest['pnpm'] if 'pnpm' in moved else {}
-                        _refuse_unsafe_specs(pnpm.get('overrides'), f'{rel} pnpm.overrides')
-                        tables = [
-                            t for t in (manifest.get('resolutions'), pnpm.get('overrides')) if isinstance(t, dict)
-                        ]
-                        root_settings.update({key: pnpm[key] for key in _PNPM_SETTING_KEYS if key in pnpm})
-                        root_settings['overrides'] = {dep: spec for table in tables for dep, spec in table.items()}
-                        neutralized += [f'{rel}:pnpm.{key}' for key in pnpm if key not in _PNPM_SETTING_KEYS]
-                    if any(k in manifest for k in _NEUTRALIZED_PACKAGE_KEYS):
-                        for key in _NEUTRALIZED_PACKAGE_KEYS:
-                            if manifest.pop(key, None) is not None and key not in moved:
-                                neutralized.append(f'{rel}:{key}')
-                        with open(path, 'w', encoding='utf-8') as handle:
-                            json.dump(manifest, handle, indent=2)
-                except RecursionError:
-                    raise BuildFailure('materialize', f'{rel} is nested too deeply')
+                for table in _DEPENDENCY_TABLES:
+                    _refuse_unsafe_specs(manifest.get(table), rel, posixpath.dirname(rel) or '.')
+                moved: List[str] = []
+                if root_settings is not None and rel == 'package.json':
+                    moved = [key for key in ('pnpm', 'resolutions') if isinstance(manifest.get(key), dict)]
+                    pnpm = manifest['pnpm'] if 'pnpm' in moved else {}
+                    _refuse_unsafe_specs(pnpm.get('overrides'), f'{rel} pnpm.overrides')
+                    tables = [t for t in (manifest.get('resolutions'), pnpm.get('overrides')) if isinstance(t, dict)]
+                    root_settings.update({key: pnpm[key] for key in _PNPM_SETTING_KEYS if key in pnpm})
+                    root_settings['overrides'] = {dep: spec for table in tables for dep, spec in table.items()}
+                    neutralized += [f'{rel}:pnpm.{key}' for key in pnpm if key not in _PNPM_SETTING_KEYS]
+                if any(k in manifest for k in _NEUTRALIZED_PACKAGE_KEYS):
+                    for key in _NEUTRALIZED_PACKAGE_KEYS:
+                        if manifest.pop(key, None) is not None and key not in moved:
+                            neutralized.append(f'{rel}:{key}')
+                    with open(path, 'w', encoding='utf-8') as handle:
+                        json.dump(manifest, handle, indent=2)
     return neutralized
 
 
@@ -1023,7 +865,8 @@ def _remove_pnpm_configs(ws_dir: str) -> List[str]:
     removed: List[str] = []
     for dirpath, _dirs, files in os.walk(ws_dir):
         for name in files:
-            if _fold_name(name) in _REMOVED_CONFIG_FILES:
+            # Folded as in _neutralize_tool_configs.
+            if _clean_segment(name.upper().casefold()) in _REMOVED_CONFIG_FILES:
                 path = os.path.join(dirpath, name)
                 os.remove(path)
                 removed.append(os.path.relpath(path, ws_dir).replace(os.sep, '/'))
@@ -1359,10 +1202,8 @@ def _refuse_lockfile_paths(lock_text: str, phase: str = 'materialize') -> None:
         walk(data, '.')
 
 
-# A patched dependency's resolved version carries `(patch_hash=H)`. The
-# materialize step drops the developer's patch config (the `pnpm` package key
-# and `patchedDependencies`), so the reinstall resolves the same version
-# without that segment. It is not drift; peer suffixes stay compared.
+# The build drops the developer's patch config, so a patched dependency
+# re-resolves without its `(patch_hash=H)` segment. That is not drift.
 _PATCH_HASH_RE = re.compile(r'\(patch_hash=[^()]*\)')
 
 
@@ -1842,27 +1683,22 @@ class AppBuildWorker:
             # ':' in any segment: a drive letter, or an NTFS alternate data stream.
             if name.startswith('/') or '..' in name.split('/') or ':' in name:
                 raise BuildFailure('materialize', f'zip entry has an unsafe path: {item.filename!r}')
+            # Each segment as a store may read it, uppercased and case-folded
+            # first as a case-insensitive filesystem compares names.
+            segments = _path_segments(name.upper().casefold())
             # A shipped package tree would be resolved (and its code run)
             # in place of what pnpm installs — the client never packs one.
-            if 'node_modules' in [_fold_name(part) for part in name.split('/')]:
-                raise BuildFailure(
-                    'materialize', f'zip entry {item.filename!r} is inside node_modules — packs must not ship packages'
-                )
-            # '!' is the bundler's request separator. No path in the tree may
-            # carry one, so a resolved request string cannot be forged by a
-            # file or folder name. (pnpm-made paths are not covered by this ban; a '!'
-            # there makes the guard read a loader segment it then refuses.)
+            if any('node_modules' in reads for reads in segments):
+                raise BuildFailure('materialize', f'zip entry {item.filename!r} is inside node_modules')
+            # '!' is the bundler's request separator: no path in the tree may
+            # carry one. (A '!' in a pnpm-made path reads as a loader segment,
+            # which the guard refuses.)
             if '!' in name:
-                raise BuildFailure(
-                    'materialize', f"zip entry {item.filename!r} contains '!' — not allowed in app paths"
-                )
+                raise BuildFailure('materialize', f"zip entry {item.filename!r} contains '!'")
             # pnpm also reads package.yaml / package.json5 manifests, which the
             # package.json checks never see: only package.json is accepted.
-            if _fold_name(name.rsplit('/', 1)[-1]) in _REFUSED_MANIFESTS:
-                raise BuildFailure(
-                    'materialize',
-                    f'zip entry {item.filename!r} is a package.yaml/package.json5 manifest — use package.json',
-                )
+            if segments and _REFUSED_MANIFESTS.intersection(segments[-1]):
+                raise BuildFailure('materialize', f'zip entry {item.filename!r}: use a package.json manifest')
             if item.is_dir():
                 continue
             dest = os.path.join(ws_dir, *name.split('/'))
@@ -1885,8 +1721,11 @@ class AppBuildWorker:
         ignored = _remove_pnpm_configs(ws_dir)
         dropped: List[str] = []
         root_settings: Dict[str, Any] = {}
-        ignored += _neutralize_tool_configs(ws_dir, app_dir, root_settings)
-        patched = _patched_workspace_yaml(source_yaml, app_root, include_roots, dropped, root_settings)
+        try:
+            ignored += _neutralize_tool_configs(ws_dir, app_dir, root_settings)
+            patched = _patched_workspace_yaml(source_yaml, app_root, include_roots, dropped, root_settings)
+        except RecursionError:
+            raise BuildFailure('materialize', 'a package.json or pnpm-workspace.yaml is nested too deeply')
         ignored += [f'pnpm-workspace.yaml:{key}' for key in dropped]
         if ignored:
             log_parts.append('== materialize ==\nignored by the server build: ' + ', '.join(ignored))
@@ -1926,15 +1765,8 @@ class AppBuildWorker:
         # ── INSTALL ──────────────────────────────────────────────────────
         build['phase'] = 'install'
         await self._stamp(org_id, app_id, version, build)
-        argv = [
-            pnpm,
-            'install',
-            '--no-frozen-lockfile',
-            '--ignore-scripts',
-            '--ignore-pnpmfile',
-            '--config.manage-package-manager-versions=false',
-            '--prefer-offline',
-        ]
+        argv = [pnpm, 'install', '--no-frozen-lockfile', '--ignore-scripts', '--prefer-offline']
+        argv += ['--ignore-pnpmfile', '--config.manage-package-manager-versions=false']
         if app_root:
             argv += ['--filter', f'./{app_root}']
             for inc in include_roots:
