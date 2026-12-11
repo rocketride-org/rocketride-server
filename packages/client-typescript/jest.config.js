@@ -44,7 +44,8 @@ module.exports = {
 			tsconfig: 'tsconfig.json'
 		}],
 	},
-	setupFilesAfterEnv: ['../../scripts/lib/jestreport.js'],
+	// transport-trace.js: a dropped test socket says when and why (tests only; the client runs as before)
+	setupFilesAfterEnv: ['../../scripts/lib/jestreport.js', '<rootDir>/tests/transport-trace.js'],
 	collectCoverageFrom: [
 		'src/**/*.{ts,tsx}',
 		'!src/**/*.d.ts',

@@ -664,6 +664,8 @@ def _medians(*cases):
     return [median(sample) for sample in samples]
 
 
+# A bound on speed: the slow-test step runs it in a process of its own, without the coverage tracer
+@pytest.mark.slow
 def test_masking_a_line_costs_a_bounded_ratio_of_a_plain_pass_over_the_same_forms(control):
     """
     The scan runs on every text line a node writes, so its cost is bounded against the least any value scan does:

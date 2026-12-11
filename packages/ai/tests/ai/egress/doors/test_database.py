@@ -6383,6 +6383,8 @@ def test_live_postgres_where_current_of_works_on_a_limited_cursor(live_pg_backen
     _call(backend, 'rollback')
 
 
+# A bound on wall-clock speed: the slow-test step runs it in a process of its own, without the coverage tracer
+@pytest.mark.slow
 def test_live_postgres_the_guards_cost_at_most_twice_the_raw_read(live_pg_backend, live_pg_admin):
     # Failing first: the paging lookahead was about 100x the raw read on 25,000 rows (a max frame recomputed per row);
     # the sum frame slides in constant time. Target: within 2x of raw on a 25,000-row, 5-column read
@@ -6638,8 +6640,10 @@ def _temp_written(admin):
         return cur.fetchone()
 
 
-# Counts the process's byte pool or the database's backends: one worker at a time under --dist loadgroup
+# Counts the process's byte pool or the database's backends: one worker at a time under --dist loadgroup. Its first
+# page has a wall-clock bound: the slow-test step runs it in a process of its own, without the coverage tracer
 @pytest.mark.xdist_group('doors-live-shared')
+@pytest.mark.slow
 def test_live_postgres_the_cursor_paths_hold_no_row_ahead_and_their_fetches_stay_under_work_mem(
     live_pg_backend, live_pg_admin
 ):

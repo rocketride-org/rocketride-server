@@ -37,6 +37,7 @@ const {
 	runPytest,
 	capXdistArgs,
 	pytestPatternArgs,
+	withoutXdistArgs,
 	syncDir,
 	formatSyncStats,
 	DIST_ROOT,
@@ -116,6 +117,9 @@ function makeRunPytestAction(options = {}) {
 			// --cov to the absolute source directory bypasses the import-time
 			// package resolution and tracks the directory we actually run.
 			const HTMLCOV_DIR = path.join(SERVER_DIR, 'htmlcov', 'ai');
+			const given = options.pytest || [];
+			// A marker expression given through --pytest is the caller's own selection: it runs as given, in one pass
+			const ownMarkers = given.some((arg) => arg === '-m' || arg.startsWith('-m'));
 			const extraArgs = [
 				'-v',
 				'--rootdir',
@@ -125,6 +129,8 @@ function makeRunPytestAction(options = {}) {
 				SRC_DIR,
 				'--cov-report=term-missing',
 				`--cov-report=html:${HTMLCOV_DIR}`,
+				// The slow tests run after this pass, each in a process of its own
+				...(ownMarkers ? [] : ['-m', 'not slow']),
 			];
 			// --pytest values pass through as given, one argument each
 			if (options.pytest) {
@@ -139,14 +145,212 @@ function makeRunPytestAction(options = {}) {
 			// tests/ai/egress/prerequisite.py; R357). The nodetest is not built here (an
 			// engine that was downloaded cannot build it): a test needing it skips when none
 			// is staged, and fails only when the one staged predates its case
-			await runPytest({
-				engine: ENGINE,
-				testsDir: TESTS_DIR,
-				extraArgs,
-				execOpts: { task, cwd: SERVER_DIR, env: { ...process.env, RR_TEST_STRICT: '1' } },
-			});
+			const execOpts = { task, cwd: SERVER_DIR, env: { ...process.env, RR_TEST_STRICT: '1' } };
+			if (ownMarkers) {
+				await runPytest({ engine: ENGINE, testsDir: TESTS_DIR, extraArgs, execOpts });
+				return;
+			}
+			// Both passes run whatever the other did, so one run shows every red; the step then fails naming each
+			let mainFailure = null;
+			let mainEmpty = false;
+			try {
+				await runPytest({ engine: ENGINE, testsDir: TESTS_DIR, extraArgs, execOpts });
+			} catch (error) {
+				// pytest's exit 5, "no tests collected": every case the selection names may be slow, and runs below
+				if (pytestRanNothing(error && error.message)) mainEmpty = true;
+				else mainFailure = error;
+			}
+			let slowFailure = null;
+			let slowRan = 0;
+			try {
+				slowRan = await runSlowTests(options, execOpts);
+			} catch (error) {
+				slowFailure = error;
+			}
+			// A selection that matches nothing in either phase ran no test: that is a failure, as pytest's own exit 5
+			if (mainEmpty && !slowFailure && slowRan === 0) {
+				throw new Error('the selection matched no test, in the main pass or among the slow tests');
+			}
+			if (mainFailure || slowFailure) {
+				const parts = [];
+				if (mainFailure) parts.push(`the main pass failed: ${firstLine(mainFailure)}`);
+				if (slowFailure) parts.push(`the slow phase failed: ${slowFailure.message}`);
+				throw new Error(parts.join('\n'));
+			}
 		},
 	};
+}
+
+/**
+ * Whether pytest's output says it ran no test (its exit 5; the engine exits 1 for any Python error, so the code
+ * itself is not the witness): decided by its own final summary line alone (the last
+ * "[=== ]... in N.NNs[ (...)][ ===]" line), never by text a test may print. It ran nothing when that line is
+ * "no tests ran", "no tests collected ...", or only counts of deselected cases and warnings. Any count of passed,
+ * failed, errors, skipped, xfailed or xpassed, or no summary line at all (a crash before it), is a run.
+ *
+ * @param {string} output  The command's output, as its failure carries it.
+ * @returns {boolean}
+ */
+function pytestRanNothing(output) {
+	// eslint-disable-next-line no-control-regex -- colour codes, as a terminal run prints them
+	const lines = String(output || '').replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/);
+	const summary = /^(?:[>›]\s*)?=*\s*(.+?) in \d+(?:\.\d+)?s(?: \([^)]*\))?\s*=*$/;
+	let body = null;
+	for (const line of lines) {
+		const match = summary.exec(line.trim());
+		if (match) body = match[1].trim();
+	}
+	if (body === null) return false;
+	if (/\b\d+ (passed|failed|errors?|skipped|xfailed|xpassed)\b/.test(body)) return false;
+	if (/^no tests (ran|collected)\b/.test(body)) return true;
+	return body.split(/,\s*/).every((part) => /^\d+ (deselected|warnings?)$/.test(part));
+}
+
+/** The first line of an error's message. */
+function firstLine(error) {
+	return String((error && error.message) || error).split('\n')[0];
+}
+
+/** Pytest options that take their value as the next argument (the rest are flags, or carry `=value`). */
+const VALUE_OPTIONS = new Set([
+	'-k',
+	'-m',
+	'-p',
+	'-o',
+	'-W',
+	'-c',
+	'--rootdir',
+	'--timeout',
+	'--maxfail',
+	'--tb',
+	'--basetemp',
+	'--deselect',
+	'--ignore',
+	'--ignore-glob',
+	'--confcutdir',
+]);
+
+/** A verbosity option: it changes what pytest prints, so the listing never takes one. */
+function isVerbosity(token) {
+	return /^-(v+|q+)$/.test(token) || token === '--verbose' || token === '--quiet';
+}
+
+/**
+ * The caller's --pytest arguments as the slow tests' listing takes them: the same selection (paths, -k), without
+ * workers or verbosity.
+ *
+ * @param {string[]} given  The caller's --pytest arguments.
+ * @returns {string[]}
+ */
+function slowListingSelection(given) {
+	return withoutXdistArgs(given).filter((token) => !isVerbosity(token));
+}
+
+/**
+ * The caller's --pytest options that apply to a slow test's own process: its options and their values, without
+ * paths or -k (each process runs one id the listing chose), workers, coverage or verbosity, and without a -m (a
+ * caller who gives one has no slow phase).
+ *
+ * @param {string[]} given  The caller's --pytest arguments.
+ * @returns {string[]}
+ */
+function slowProcessOptions(given) {
+	const out = [];
+	const tokens = withoutXdistArgs(given);
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i];
+		if (!token.startsWith('-')) continue;
+		if (isVerbosity(token)) continue;
+		if (token === '-k') {
+			i++;
+			continue;
+		}
+		if (token.startsWith('-k')) continue;
+		if (/^--(no-)?cov(\b|-|=|$)/.test(token)) {
+			// --cov takes an optional source: drop it too when one follows
+			if (token === '--cov' && i + 1 < tokens.length && !tokens[i + 1].startsWith('-')) i++;
+			continue;
+		}
+		if (VALUE_OPTIONS.has(token)) {
+			if (i + 1 < tokens.length) out.push(token, tokens[++i]);
+			continue;
+		}
+		out.push(token);
+	}
+	return out;
+}
+
+/**
+ * Run the tests marked ``slow``, the same selection as the main pass, each in a process of its own.
+ *
+ * A slow test reads the whole process's memory or time (the doors' memory audits), so another test's
+ * memory in the same process would move what it measures: their files say each runs alone. The main
+ * pass leaves them out by the marker; this runs every one of them, without coverage or workers.
+ *
+ * @param {object} options   Builder options, as the main pass took them.
+ * @param {object} execOpts  The main pass's execCommand options.
+ * @returns {Promise<number>} How many slow tests ran (0 when the selection names none).
+ */
+async function runSlowTests(options, execOpts) {
+	const given = options.pytest || [];
+	const own = slowProcessOptions(given);
+	// No coverage in this phase: it must not replace the main pass's coverage data or report with its own
+	const base = ['-m', 'pytest', '--rootdir', PACKAGE_DIR, '-p', 'no:cacheprovider', '--no-cov', '-m', 'slow'];
+	// Options from the environment (PYTEST_ADDOPTS) would change the listing's format or turn coverage back on, so
+	// this phase runs without them; the main pass keeps them
+	const env = { ...execOpts.env };
+	delete env.PYTEST_ADDOPTS;
+	const slowOpts = { ...execOpts, env };
+	// The listing must print one node id a line: the repository's addopts carry -v and a caller's -v or -q would
+	// change the format, so the listing clears addopts and takes no verbosity of anyone's but its own -q
+	const listing = [
+		...base,
+		'-o',
+		'addopts=',
+		TESTS_DIR,
+		'--collect-only',
+		'-q',
+		...slowListingSelection(given),
+		...pytestPatternArgs(options),
+	];
+	let listed = '';
+	try {
+		listed = await execCommand(ENGINE, listing, { ...slowOpts, collect: true });
+	} catch (error) {
+		// pytest's exit 5 is "no tests collected": nothing slow in this selection
+		if (pytestRanNothing(error && error.message)) return 0;
+		throw error;
+	}
+	// One node id a line, relative to the rootdir (packages/ai); a warnings summary may name one again, so each is
+	// taken once
+	const lines = listed.split(/\r?\n/).map((line) => line.trim());
+	const ids = new Set(lines.filter((line) => /^\S+\.py::\S/.test(line)));
+	// pytest's own count ("N tests collected" or "N/M tests collected (K deselected)"): the ids must be all of them,
+	// so a listing in another format fails here instead of running nothing
+	const counted = lines.map((line) => /^(\d+)(?:\/\d+)? tests? collected/.exec(line)).find(Boolean);
+	if (!counted || Number(counted[1]) !== ids.size) {
+		const said = counted ? `${counted[1]} collected` : 'no count';
+		throw new Error(`the slow tests' listing could not be read: ${ids.size} ids parsed, pytest said ${said}`);
+	}
+	// Each one runs whatever the others did, so one run names every slow test that fails. A process that exits
+	// non-zero is a failure, an id that is no longer collected (pytest's exit 5) included
+	const failed = [];
+	for (const id of ids) {
+		execOpts.task.output = `slow test, in a process of its own: ${id}`;
+		// The process runs in dist/server, as the main pass does, so the id's file is given from the package
+		const split = id.indexOf('::');
+		const target = path.join(PACKAGE_DIR, id.slice(0, split)) + id.slice(split);
+		try {
+			await execCommand(ENGINE, [...base, '-v', ...own, target], slowOpts);
+		} catch (error) {
+			// pytest's 4 (no such file) and 5 (nothing collected) mean the id was not found, not that it failed
+			const missing = pytestRanNothing(error && error.message);
+			const how = missing ? ' (not collected)' : '';
+			failed.push(`${id}${how}`);
+		}
+	}
+	if (failed.length) throw new Error(`${failed.length} of ${ids.size} slow tests failed:\n${failed.join('\n')}`);
+	return ids.size;
 }
 
 // ============================================================================
