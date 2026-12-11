@@ -124,7 +124,7 @@ def _make_chat(response: _Response, sent: Optional[list] = None):
 
     chat = _node.Chat.__new__(_node.Chat)
     chat._client = type('_Client', (), {'models': _Models()})()
-    # The node's name on its usage counters, as __init__ sets it from the provider name 'llm_gemini' (R520)
+    # The node's name on its usage counters, as __init__ sets it from the provider name 'llm_gemini'
     chat.usage_provider = 'gemini'
     # Built without __init__: its one call, as a node whose model is config has
     chat._control_call = chat.resolve_call({'model': _MODEL, 'modelTotalTokens': 100000})
@@ -141,7 +141,7 @@ def test_chat_reports_the_four_counters():
     assert c['llm_input_tokens'] == 200
     assert c['llm_output_tokens'] == 40
     assert c['llm_cache_read_tokens'] == 800
-    # The same counts per provider and model, for the request's own status (R520)
+    # The same counts per provider and model, for the request's own status
     assert c[f'llm.input:gemini:{_MODEL}'] == 200
     assert c[f'llm.cache_read:gemini:{_MODEL}'] == 800
     # Gemini bills cache creation through a separate caches.create call, not this response.
@@ -273,7 +273,7 @@ def test_a_text_free_response_is_asked_once_not_retried():
 
     chat = _make_chat(blocked)
     chat._client = type('_Client', (), {'models': _Models()})()
-    # The node's name on its usage counters, as __init__ sets it from the provider name 'llm_gemini' (R520)
+    # The node's name on its usage counters, as __init__ sets it from the provider name 'llm_gemini'
     chat.usage_provider = 'gemini'
 
     with pytest.raises(_node.GeminiNoTextError):

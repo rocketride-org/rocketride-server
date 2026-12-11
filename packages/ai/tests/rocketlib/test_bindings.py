@@ -128,7 +128,7 @@ def test_a_released_parent_is_refused(endpoint):
     pipe = endpoint.getPipe('full')
     endpoint.putPipe(pipe)
 
-    # The pipe handle itself acts for no caller once put back (R351, item 4a)
+    # The pipe handle itself acts for no caller once put back
     with pytest.raises(Exception, match='Trace is not live|belongs to a call that has finished'):
         endpoint.getPipe('none', parent=pipe)
 
@@ -208,7 +208,7 @@ def test_instance_getpipe_sets_the_caller_on_the_sub_pipe(endpoint):
             node.putPipe(sub)
 
         # The caller died with the binding: the slot's next binding has none,
-        # and the kept handle reads nothing at all (R351, item 4a)
+        # and the kept handle reads nothing at all
         with pytest.raises(RuntimeError):
             sub.caller
         again = endpoint.getPipe('none')

@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-The launch line, the engine's half (R293, R294): a real engine child started with ``--launch-line``.
+The launch line, the engine's half: a real engine child started with ``--launch-line``.
 
 The engine reads one line from its stdin in ``engine::init``, before the
 monitor, Python, the stdin monitor or any node: bounded in size and in time,
