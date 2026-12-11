@@ -459,6 +459,12 @@ def test_a_per_call_collection_holding_a_placeholder_is_refused_too():
     ]
 
 
+@pytest.mark.parametrize('relpath', [path for path in _bundled() if path.startswith('apps/')])
+def test_no_app_pipe_holds_a_placeholder(relpath):
+    """An app starts its own pipe as written, so it holds no ``${...}``: its servers and keys are connections."""
+    assert validate_placeholders(_pipeline(relpath)) == []
+
+
 @pytest.mark.parametrize('relpath', [path for path in _bundled() if path.endswith('.pipe')])
 def test_no_shipped_pipe_has_a_placeholder_anywhere_in_a_qdrant_config(relpath):
     """The text itself: a Qdrant node's config holds no ``${...}`` at all; its collection is written in, its server is a connection."""

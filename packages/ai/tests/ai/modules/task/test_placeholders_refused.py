@@ -124,6 +124,26 @@ def test_two_placeholders_in_one_field_make_one_entry_and_two_fields_make_two():
     ]
 
 
+def test_an_empty_placeholder_is_refused_as_any_other():
+    """``${}`` is a placeholder too, as the node's credential check reads one (``check_credential_resolved``)."""
+    assert validate_placeholders(_pipeline(instructions=['${}'])) == [
+        {'id': 'prompt_1', 'message': ENV_PLACEHOLDER_REFUSED.format(where='prompt_1: config.instructions[0]', name='')}
+    ]
+
+
+def test_a_long_run_of_unclosed_openings_is_read_in_linear_time():
+    """A field or an argument of ``${`` openings with no ``}`` holds no placeholder, and is read at once."""
+    import time
+
+    from ai.modules.task.task_engine import pipeline_args_macro_refusal
+
+    text = '${' * 50000
+    start = time.perf_counter()
+    assert validate_placeholders(_pipeline(instructions=[text])) == []
+    assert pipeline_args_macro_refusal(['--trace=' + text]) is None
+    assert time.perf_counter() - start < 1.0
+
+
 def test_a_published_version_is_told_to_publish_again():
     errors = validate_placeholders(_pipeline(instructions=['${ROCKETRIDE_TONE}']), version=True)
     assert errors[0]['message'].endswith(', and publish it again.')
@@ -159,18 +179,34 @@ async def test_validate_names_every_field_holding_a_placeholder(monkeypatch):
 # =============================================================================
 
 
+@pytest.fixture
+def starts(engines, monkeypatch):
+    """The engines fixture's engines, each start recorded; returns the start log."""
+    from ai.modules.task.task_engine import TaskEngine
+
+    started: list = []
+    start = TaskEngine.start_task
+
+    async def recorded(self):
+        started.append(self)
+        await start(self)
+
+    monkeypatch.setattr(TaskEngine, 'start_task', recorded)
+    return started
+
+
 @pytest.mark.asyncio
-async def test_start_refuses_a_pipeline_holding_a_placeholder_in_the_sentence(catalog, engines):
+async def test_start_refuses_a_pipeline_holding_a_placeholder_in_the_sentence(catalog, engines, starts):
     ts = _server()
     with pytest.raises(TaskError) as err:
         await _start(ts, _pipeline(instructions=['${ROCKETRIDE_TONE}']))
     assert err.value.code == TaskError.INVALID_ARGUMENT and err.value.field == 'pipeline'
     assert str(err.value) == f'placeholders: {TONE_IN_PROMPT}'
-    assert engines == []
+    assert starts == [] and engines == []
 
 
 @pytest.mark.asyncio
-async def test_a_published_versions_start_is_refused_and_told_to_publish_again(catalog, engines):
+async def test_a_published_versions_start_is_refused_and_told_to_publish_again(catalog, engines, starts):
     from .test_restart_in_place import _team_run
 
     ts = _server()
@@ -178,7 +214,7 @@ async def test_a_published_versions_start_is_refused_and_told_to_publish_again(c
         await _team_run(ts, _pipeline(instructions=['${ROCKETRIDE_TONE}']))
     assert str(err.value).startswith('placeholders: prompt_1: config.instructions[0] holds ${ROCKETRIDE_TONE}')
     assert str(err.value).endswith(', and publish it again.')
-    assert engines == []
+    assert starts == [] and engines == []
 
 
 @pytest.mark.asyncio
@@ -215,7 +251,7 @@ def test_every_engine_refuses_a_spec_holding_a_placeholder_before_launch(monkeyp
 
 
 @pytest.mark.parametrize('saas', [True, False])
-@pytest.mark.parametrize('arg', ['--trace=${ROCKETRIDE_LEVEL}', '${ROCKETRIDE_TASK}'])
+@pytest.mark.parametrize('arg', ['--trace=${ROCKETRIDE_LEVEL}', '${ROCKETRIDE_TASK}', '--trace=${}'])
 def test_every_engine_refuses_a_pipeline_argument_holding_a_placeholder(arg, saas):
     from ai.modules.task.task_engine import hosted_pipeline_args_refusal, pipeline_args_macro_refusal
 
