@@ -79,21 +79,15 @@ const client2 = new RocketRideClient({ auth: 'your-api-key', uri: 'https://api.r
 
 // Fully self-contained environment (no process.env involvement)
 const client3 = new RocketRideClient({
-	env: { ROCKETRIDE_APIKEY: 'your-api-key', ROCKETRIDE_URI: 'https://api.rocketride.ai', ROCKETRIDE_SUPPORT_PROMPT: 'You answer questions about our product.' },
+	env: { ROCKETRIDE_APIKEY: 'your-api-key', ROCKETRIDE_URI: 'https://api.rocketride.ai' },
 });
 ```
 
-### Environment Variable Substitution in Pipelines
+### No Placeholders in Pipelines
 
-Pipeline configurations may reference `${ROCKETRIDE_*}` placeholders. When you call `use()`, the client sends the pipeline **unresolved** together with its `ROCKETRIDE_*`-filtered environment map (plus any per-call `env` overrides); the **server** performs the substitution, and `getTaskPipeline()` returns the stored pipeline with placeholders intact.
+No pipeline takes a `${...}` placeholder. Validate and every start refuse a pipeline holding one, and the server fills nothing from an environment: an `env` passed to `use()` fills nothing. A secret is the node's connection; any other value is written in the node's setting.
 
-**Example environment:**
-
-```env
-ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
-```
-
-**A provider key is a connection, not a placeholder.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections (all but `llm_bedrock`, whose AWS `accessKey` and `secretKey` are still fields of its own config); their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
+**A provider key is a connection, not a placeholder.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections (all but `llm_bedrock`, whose AWS `accessKey` and `secretKey` are still fields of its own config); their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare. A node with no connection (no `credentials` block, such as `store_pinecone` or `llm_bedrock`) takes its key written in its own setting.
 
 **A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list. The service's server and key are the connection's, chosen in Settings > Agent Connections.
 
@@ -117,12 +111,9 @@ const pipeline = {
 	],
 };
 
-// The pipeline plus the ROCKETRIDE_* environment map are sent to the server,
-// which resolves the placeholders before execution.
+// The pipeline runs as written: every value is in the configuration.
 const result = await client.use({ pipeline });
 ```
-
-**Key behaviors:** only `ROCKETRIDE_*` keys from the client environment ride along with the pipeline; per-call overrides via `use({ env: { ... } })` merge over them (unfiltered); substitution happens server-side, so the stored pipeline keeps its placeholders (no secret leakage); `setEnv()` replaces the client's environment map at runtime.
 
 ---
 

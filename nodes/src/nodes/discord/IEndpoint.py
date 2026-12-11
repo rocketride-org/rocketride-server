@@ -167,8 +167,8 @@ class ShuttingDown(Exception):
 # A ``${NAME}`` the engine could not resolve reaches the node as literal text.
 _UNRESOLVED_VARIABLE = re.compile(r'^\$\{([A-Za-z0-9_]+)\}$')
 
-# The engine resolves only ``ROCKETRIDE_*`` variables; any other ``${NAME}``
-# is replaced with this literal (see ``resolve_pipeline_env``).
+# What the engine once wrote in place of a ``${NAME}`` it did not fill; no pipeline takes a placeholder now, but a
+# stored value may still hold it.
 _REDACTED_VARIABLE = '<REDACTED>'
 
 

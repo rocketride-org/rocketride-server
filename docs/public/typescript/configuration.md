@@ -80,8 +80,9 @@ Authentication failures are **not** retried automatically — fix credentials an
 | `ROCKETRIDE_APIKEY` | API key, consulted by `login()` when no explicit credential is supplied |
 | `ROCKETRIDE_TOKEN` | User token, accepted by the [CLI](/connect/cli) as an alternative credential |
 
-The same map drives `${ROCKETRIDE_*}` substitution inside pipeline configs passed to
-`use()` (`validate()` does not substitute). Replace it at runtime with `setEnv()`.
+No pipeline reads a value from this map: a pipeline takes no `${...}` placeholder,
+and the server refuses one at validate and every start. Replace the map at runtime
+with `setEnv()`.
 
 ## Timeouts
 

@@ -86,19 +86,11 @@ You can override `.env` settings by passing parameters directly to the construct
 client = RocketRideClient(uri='https://api.rocketride.ai', auth='your-api-key')
 ```
 
-### Environment Variable Substitution in Pipelines
+### No Placeholders in Pipelines
 
-Pipeline configurations may contain `${ROCKETRIDE_*}` template variables. Any string containing `${ROCKETRIDE_*}` is replaced with the corresponding value when the pipeline starts: the client sends the `ROCKETRIDE_*` values from your `.env` (plus any `env=` override passed to `use()`) alongside the pipeline, and the server resolves the placeholders at execution time.
+No pipeline takes a `${...}` placeholder. Validate and every start refuse a pipeline holding one, and the server fills nothing from an environment: an `env=` passed to `use()` fills nothing. A secret is the node's connection; any other value is written in the node's setting. The `.env` above configures the client's own connection only.
 
-**Example `.env` file:**
-
-```env
-ROCKETRIDE_APIKEY=your-api-key
-ROCKETRIDE_URI=https://api.rocketride.ai
-ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
-```
-
-**A provider key is a connection, not a variable.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections (all but `llm_bedrock`, whose AWS `accessKey` and `secretKey` are still fields of its own config); their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
+**A provider key is a connection, not a variable.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections (all but `llm_bedrock`, whose AWS `accessKey` and `secretKey` are still fields of its own config); their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare. A node with no connection (no `credentials` block, such as `store_pinecone` or `llm_bedrock`) takes its key written in its own setting.
 
 **A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list. The service's server and key are the connection's, chosen in Settings > Agent Connections:
 
@@ -114,21 +106,9 @@ ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 **Using the pipeline:**
 
 ```python
-# Variables are resolved when the pipeline starts
+# The pipeline runs as written: every value is in the file
 result = await client.use(filepath='pipeline.pipe')
 ```
-
-**Key features:**
-
-- Only variables starting with `ROCKETRIDE_` are substituted (for security)
-- Unknown variables are left unchanged (e.g., `${ROCKETRIDE_UNKNOWN}` stays as-is)
-- Works with nested objects and arrays
-- Preserves the original pipeline configuration object
-- Supports quoted and unquoted values in `.env` file
-- Ignores comments and empty lines in `.env` file
-- Per-call overrides: `use(..., env={'ROCKETRIDE_SUPPORT_PROMPT': 'Answer in French.'})` merges over the `.env` values
-- Never in a field a credential scope reads (a collection): there the value is written in
-- The stored pipeline keeps its placeholders: `get_task_pipeline()` returns the UNRESOLVED pipeline, so secrets never come back over the wire
 
 **Security Note:** The `.env` file is parsed separately and does not modify your system environment variables.
 
@@ -1133,7 +1113,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 - `async update_team_member_perms(org_id: str, *, team_id: str, user_id: str, permissions: list[str]) -> None`
 - `async remove_team_member(org_id: str, *, team_id: str, user_id: str) -> None`
 
-**Server-side environment layers** (`ROCKETRIDE_*` secrets stored per scope and merged org -> team -> user for pipeline resolution):
+**Server-side environment layers** (`ROCKETRIDE_*` secrets stored per scope and merged org -> team -> user):
 
 - `async get_environment_keys() -> list[str]` — merged list of key NAMES across all scopes (no values).
 - `async get_env(scope: str, scope_id: str | None = None) -> dict[str, str]` — the names stored at one scope, each mapped to the mask `CONST_ENV_MASK` (exported by `rocketride`); values are never returned. `scope` is `'org'`, `'team'`, or `'user'`; `scope_id` is the orgId/teamId (omit for user).
@@ -1141,9 +1121,9 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 ```python
 new_key = await client.account.create_key(name='ci-runner')
-# a node that still takes its own key
-await client.account.set_env('team', {'ROCKETRIDE_MASKY_KEY': 'mky_...'}, scope_id=team_id)
 ```
+
+No pipeline reads a value from these layers: a pipeline takes no `${...}` placeholder (validate and every start refuse one). A node's key is its connection, chosen in Settings > Agent Connections.
 
 #### What members can do vs admins
 
@@ -1493,4 +1473,4 @@ except RuntimeError as e:
 8. **Stream large datasets with pipes** instead of one giant `send()` to bound memory usage.
 9. **Enable `persist=True`** for long-running applications so the client reconnects without your intervention.
 10. **Validate before you deploy**: `client.validate()` for pipeline configs, `client.deploy.preview()` for cron — both use the server's own evaluators, so they can never disagree with execution.
-11. **Keep secrets in the environment layers** (`.env` locally, `client.account.set_env` server-side) and reference them as `${ROCKETRIDE_*}` in pipeline configs — deployed artifacts are immutable and auditable, so never hard-code keys.
+11. **Keep secrets in connections**: a node's key is the connection chosen for it in Settings > Agent Connections; only a node with no connection takes its key in its own setting. No pipeline takes a `${...}` placeholder: validate and every start refuse one.

@@ -40,8 +40,8 @@ Beyond `filepath`/`pipeline`, `use()` accepts `source`, `threads`, `use_existing
 (per-run variable overrides), `app_id` (the app the pipeline is run for, below),
 and `token`, which overrides the pipeline-id segment
 of the address (the pipeline's `project_id`). Pass the pipeline config **as-is** —
-the client sends it to the server, which resolves `${ROCKETRIDE_*}` variables from
-its merged environment. The config's `project_id` is **required**: a spec without
+the client sends it to the server, which runs it as written; a `${...}`
+placeholder in it is refused. The config's `project_id` is **required**: a spec without
 one is refused with `invalid_argument` naming the field.
 
 `use()` returns once the run has started. A source that runs by itself (a scan,

@@ -474,33 +474,33 @@ Agent config is flat: `instructions` and `max_waves` go directly in `config`:
 
 **Only wire memory to `agent_rocketride`.** `agent_crewai` and `agent_langchain` do not have a memory port and cannot accept memory connections.
 
-### Environment Variable Substitution
+### No Placeholders: Where Values Go
 
-Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject a non-secret value from the variables set server-side at runtime:
+No pipeline takes a `${ROCKETRIDE_<NAME>}` placeholder. Validate and every start refuse a pipeline holding one, with "<component>: <field> holds a ${...} placeholder, which would be read from the environment the run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in the node's setting." A published version holding one is refused at its start (the sentence ends ", and publish it again."), and the engine's `$ENV[...]` macro is refused too. Nothing is rewritten: change the pipeline. The org, team and user variables are still stored and shown on their settings page, but no pipeline reads them. Write every value in one of three places:
 
 ```json
 "config": {
-  "instructions": ["${ROCKETRIDE_SUPPORT_PROMPT}"]
+  "instructions": ["Answer questions about our refund policy."]
 }
 ```
 
-A node that takes its credentials from a connection (its schema has no key field: the LLM, embedding and store nodes, among others) gets its API key or password from the connection chosen for it in Settings > Agent Connections, never from a variable; a field its credential scope reads (such as Qdrant's `collection`) must be written in. A node that still declares its own key field (`tool_masky`'s `apikey`, `tool_n8n`'s `apiKey`, `telegram`'s `botToken`) takes it as a `${ROCKETRIDE_*}` reference, never a literal.
+- **A secret (API key, token, password) is the node's connection.** A node that takes its credentials from a connection (one with a `credentials` block: most LLM, embedding and store nodes, and `telegram`, `tool_masky`, `mcp_client` and `http_request` in their connection mode) gets its API key or password from the connection chosen for it in Settings > Agent Connections; the node's own secret setting (`telegram`'s `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such as `store_pinecone` or `llm_bedrock`, has no connection: its secret is written in its own setting. Google nodes sign in with the node's own "Login with Google", which writes the token into its `userAuth` field.
+- **Any other value is written in the node's setting:** model name, URL, collection, ids, paths, prompts.
+- **A value that should vary per request is a pipeline parameter:** a field the node marks `"param": true`, mapped in the pipeline's `parameters` and passed per call with `submit`/`pipe`/`send` params. Only a param field can be one, never a secret.
 
-**When creating a pipeline with environment variables, you MUST** make sure each name has a value before the pipeline runs: `account.getEnvironmentKeys()` lists the names already set server-side; ask the user to add any that are missing. Never put a key in `.env` or any other file: a node with a `credentials` block takes its key from the connection chosen for it in Settings > Agent Connections, and validate's `credentials[]` reports, per node, whether that connection is `bound`, `unbound` or `insufficient`.
+Never put a key in `.env` or any other file: validate's `credentials[]` reports, per node, whether the connection chosen for it is `bound`, `unbound` or `insufficient`.
 
-Only variables prefixed with `ROCKETRIDE_` are substituted; any other `${VAR}` reference becomes `<REDACTED>`. A `${ROCKETRIDE_*}` reference with no value stays as literal text.
+**A field a credential scope reads is always written in.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in. A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the node checks each call's collection against that list instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
 
-**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in: start, restart and validate refuse `${...}` there (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"). A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the node checks each call's collection against that list instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
-
-**For MCP callers**: the `list_integrations` tool reports per-integration
-credential readiness (`configured`/`unconfirmed`/`available`) plus which
-`ROCKETRIDE_*` variables a node still needs. `list_components`' `wiring`
-field gives the exact `${...}` placeholders to copy into `config` for
-components that are already configured. A node that runs on a connection
-(a `credentials` block) reports `connected`/`available`/`unconfirmed`/
-`unavailable here` instead, with its `connection` type: the user adds one in
-Settings > Agent Connections and chooses it for the node; the `config` takes
-no key and no `${...}` for it.
+**For MCP callers**: the `list_integrations` tool reports per-node credential
+readiness. A node that runs on a connection (a `credentials` block) reports
+`connected`/`available`/`unconfirmed`/`unavailable here` with its `connection`
+type: the user adds one in Settings > Agent Connections and chooses it for the
+node; the `config` takes no key for it. A node that takes its secret in its own
+setting reports `set on the node`, and its `setup.settings` names each secret
+setting by `title` and `path`: the secret is written in the node's config.
+`list_integrations` returns no secret value, and no reply proposes a
+placeholder: a pipeline takes no `${...}`.
 
 ---
 
