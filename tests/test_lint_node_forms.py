@@ -904,6 +904,28 @@ def test_a_selector_branch_named_default_is_still_searched(tmp_path):
     ]
 
 
+def test_a_property_definition_named_default_is_still_searched(tmp_path):
+    """A definition's name is a key of propertyDefinitions, not a field's default value: one called "default" is read."""
+    service = form()
+    service['propertyDefinitions']['default'] = {'type': 'string', 'env': 'ROCKETRIDE_THING_TOKEN'}
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    found = [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable']
+
+    assert [finding.detail.split(' declares ')[0] for finding in found] == ['propertyDefinitions.default']
+
+
+def test_the_finding_says_where_a_secret_goes_with_and_without_a_connection(tmp_path):
+    """A node with no credentials block has no connection: the finding names a secret setting too."""
+    service = form()
+    service['propertyDefinitions']['thing.key']['env'] = 'ROCKETRIDE_THING_KEY'
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    [found] = [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable']
+
+    assert "the node's connection" in found.detail and '"secret": true' in found.detail
+
+
 def test_no_service_file_in_the_tree_declares_a_variable():
     """Before: 59 declarations in 31 files. A pipeline takes no ${ROCKETRIDE_...}, so no field offers one."""
     found = sorted(
