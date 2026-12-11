@@ -355,3 +355,10 @@ class TestValidateCli:
         out = capsys.readouterr().out
         assert 'boom' in out
         assert 'Summary: 2 file(s), 1 valid, 1 invalid' in out
+
+
+def test_empty_rocketride_uri_counts_as_unset(monkeypatch):
+    """With ROCKETRIDE_URI set to '', --uri defaults to the local server, as in the TypeScript CLI."""
+    monkeypatch.setenv('ROCKETRIDE_URI', '')
+    args = cli_main.setup_parser().parse_args(['validate', 'p.pipe'])
+    assert args.uri == 'http://localhost:5565'
