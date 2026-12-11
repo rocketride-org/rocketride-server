@@ -196,7 +196,8 @@ Each entry is one of:
 - **`env`** — never declared: no field names a variable its value would be
   filled from (no pipeline takes a `${...}` placeholder), and the forms lint's
   `env-variable` rule refuses one. A secret belongs in the node's connection
-  (`credentials`); any other value is written in the setting.
+  when its services file has a `credentials` block, and otherwise in a
+  setting marked `"secret": true`; any other value is written in the setting.
 - **`param`** — `"param": true` makes the property a per-call parameter: a
   pipeline may expose it in its `parameters` map, and each call may then send
   its own value, which the node reads from `self.settings` (never
