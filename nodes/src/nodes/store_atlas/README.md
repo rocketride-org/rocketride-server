@@ -122,7 +122,11 @@ The agent `search` function performs semantic retrieval and the agent `upsert` f
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `atlas.provider` | `string` |  | const: `"atlas"` |
+<<<<<<< Updated upstream
 | `atlas.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names atlas.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"atlas"` |
+=======
+| `atlas.serverName` | `string` | **Tool Server Name**<br/>Namespace for agent-facing tool names, e.g. 'atlas' exposes tools as atlas.search / atlas.upsert / atlas.delete. Change this when running multiple Atlas nodes in the same pipeline so their tool names do not collide. | `"atlas"` |
+>>>>>>> Stashed changes
 | `vector.cloud.host` |  | Enter the server IP address e.g. <your-instance-name>.<region>.atlas.io |  |
 | `vector.database` |  |  | `"rocketride_db"` |
 

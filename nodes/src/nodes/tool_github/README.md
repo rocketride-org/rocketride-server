@@ -861,8 +861,11 @@ pytest nodes/test/tool_github/test_app_auth_live.py -v
 
 - `requests` `>=2.34.2`
 - `tenacity`
+<<<<<<< Updated upstream
 - `cryptography`
 - `pyjwt`
+=======
+>>>>>>> Stashed changes
 
 ## Source
 
