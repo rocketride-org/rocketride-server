@@ -259,3 +259,140 @@ def test_repeated_audio_begin_is_rejected_not_deadlocked():
 
 def test_repeated_video_begin_is_rejected_not_deadlocked():
     _assert_repeated_begin_is_rejected_not_deadlocked('video')
+
+
+def test_ending_an_instance_mid_stream_frees_the_shared_lock(tmp_path, monkeypatch):
+    """
+    A stream dropped before its END (#3852) left the lock every player of the
+    node shares held, so the next stream's BEGIN waited forever. The running
+    decoder's threads keep the player alive, so nothing else releases it.
+    """
+    import sys as _sys
+
+    import pytest
+    from rocketlib import AVI_ACTION
+
+    if _sys.platform == 'win32':
+        pytest.skip('the stand-in decoder is a shell script')
+
+    inst = _fresh_instance()
+    from ai.common.avi import reader
+    from audio_player.player import Player
+
+    decoder = tmp_path / 'ffmpeg'
+    decoder.write_text('#!/bin/sh\nexec sleep 30\n')
+    decoder.chmod(0o755)
+    monkeypatch.setattr(reader.ffmpeg, 'get_ffmpeg_exe', lambda: str(decoder))
+    monkeypatch.setattr(reader.AVIReader, '_detect_media_format_and_stdin_compat', lambda self, data: ('mpegts', True))
+    monkeypatch.setattr(Player, 'STOP_TIMEOUT', 0.2)
+    lock = inst.IGlobal.lock
+
+    inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
+    inst.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'\x47' * 188)
+    inst.endInstance()
+
+    assert lock.acquire(timeout=2), 'endInstance left the shared player lock held'
+    lock.release()
+
+
+def test_ending_an_instance_mid_stream_does_not_play_what_was_cached(monkeypatch):
+    """The END that endInstance sends must not start ffmpeg on the cached part of a dropped stream."""
+    from rocketlib import AVI_ACTION
+
+    inst = _fresh_instance()
+    from ai.common.avi import reader
+
+    started = []
+    monkeypatch.setattr(reader.AVIReader, '_start_decoder', lambda self: started.append(self))
+
+    inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
+    inst.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'not a stream ffmpeg reads from stdin')
+    inst.endInstance()
+
+    assert not started
+    assert inst.IGlobal.lock.acquire(timeout=2)
+    inst.IGlobal.lock.release()
+
+
+def test_ending_an_instance_before_any_write_stops_a_running_callback(monkeypatch):
+    """
+    With BEGIN and no WRITE the device callback waits on the empty queue, and
+    stopping the stream waits for that callback (ALSA joins its thread).
+    """
+    import numpy as np
+    from rocketlib import AVI_ACTION
+
+    inst = _fresh_instance()
+    sd = sys.modules['sounddevice']
+    entered = threading.Event()
+
+    class _JoiningOutputStream:
+        """Runs the callback on its own thread; stop() joins it like PortAudio's ALSA backend."""
+
+        def __init__(self, callback, **kwargs):
+            self._callback = callback
+            self._halt = threading.Event()
+
+        def _run(self):
+            out = np.zeros((1024, 2), dtype=np.int16)
+            while not self._halt.is_set():
+                # Past the halt check: the callback is entered even if stop() comes now
+                entered.set()
+                try:
+                    self._callback(out, 1024, None, None)
+                except sd.CallbackStop:
+                    return
+
+        def start(self):
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+
+        def stop(self):
+            self._halt.set()
+            self._thread.join()
+
+        abort = stop
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sd, 'OutputStream', _JoiningOutputStream)
+    inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
+    assert entered.wait(timeout=5), 'the device thread never reached the callback'
+
+    t = threading.Thread(target=inst.endInstance, daemon=True)
+    t.start()
+    t.join(timeout=5)
+
+    assert not t.is_alive(), 'endInstance hung stopping a stream whose callback waits for data'
+    assert inst.IGlobal.lock.acquire(timeout=2)
+    inst.IGlobal.lock.release()
+
+
+def test_a_stalled_end_still_closes_the_audio_stream(tmp_path, monkeypatch):
+    """The stall error raised at END must not skip closing the output stream."""
+    import pytest
+    from rocketlib import AVI_ACTION
+
+    if sys.platform == 'win32':
+        pytest.skip('the stand-in decoder is a shell script')
+
+    inst = _fresh_instance()
+    from ai.common.avi import reader
+    from audio_player.player import Player
+
+    decoder = tmp_path / 'ffmpeg'
+    decoder.write_text('#!/bin/sh\nexec sleep 30\n')
+    decoder.chmod(0o755)
+    monkeypatch.setattr(reader.ffmpeg, 'get_ffmpeg_exe', lambda: str(decoder))
+    monkeypatch.setattr(reader.AVIReader, '_detect_media_format_and_stdin_compat', lambda self, data: ('mpegts', True))
+    monkeypatch.setattr(reader.AVIReader, 'STALL_TIMEOUT', 0.3)
+    monkeypatch.setattr(Player, 'STOP_TIMEOUT', 0.2)
+    player = inst._audio
+
+    inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
+    inst.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'\x47' * 188)
+    with pytest.raises(RuntimeError, match='produced no output'):
+        inst.writeAudio(AVI_ACTION.END, 'audio/wav', b'')
+
+    assert player._stream is None, 'the stall left the output stream open'
