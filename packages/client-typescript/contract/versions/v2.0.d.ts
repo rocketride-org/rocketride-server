@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: d3baaabb2e2317ea6d8a49fa37b2d1c57e590b92
+// Source commit: f0d35fc7a68053fa535032fc4352a7593fcb4081
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -7608,7 +7608,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * This method loads a pipeline configuration and sends it to the server. No
      * environment values go with it: nothing fills a `${...}` in a pipeline,
-     * which reaches its node as the text written.
+     * which is text like any other in its setting.
      *
      * When loading from a file via `filepath`, the client automatically unwraps `.pipe` files
      * that use the `{ "pipeline": { ... } }` wrapper format. If the file contains a top-level
