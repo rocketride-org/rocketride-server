@@ -42,7 +42,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from '@jest/globals';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import { RocketRideClient } from '../src/client';
 import { getEchoPipeline } from './echo.pipeline';
 import { getToolPipeline } from './tool.pipeline';
@@ -51,8 +51,11 @@ import { getToolPipeline } from './tool.pipeline';
 const TEST_CONFIG = {
 	uri: process.env.ROCKETRIDE_URI || 'http://localhost:5565',
 	auth: process.env.ROCKETRIDE_APIKEY || 'MYAPIKEY',
-	timeout: 120000, // 120 second timeout for integration tests (CI runners can be slow)
+	// A hang guard, not a speed bound: on a shared CI runner a pipeline's engine has taken about 110 s to come up
+	timeout: 300000,
 };
+// The CLI helper's own timer (TEST_CONFIG.timeout) ends a hung CLI first, so its output is in the failure
+jest.setTimeout(TEST_CONFIG.timeout + 10_000);
 
 // The CLI as it is published: the compiled entry point named by package.json bin
 const CLI_PATH = path.join(__dirname, '..', 'dist', 'cli', 'packages', 'client-typescript', 'src', 'cli', 'rocketride.js');
