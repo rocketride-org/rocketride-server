@@ -333,21 +333,21 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 				}
 			} catch (err) {
 				// step: the pending changes could not be read; the view must not open as if
-				// nothing were pending (its first save would write over them, R450)
+				// nothing were pending (its first save would write over them)
 				console.log('[workspace] staging rehydrate failed:', err);
 				this.restoreError = err instanceof Error ? err : new Error(String(err));
 			}
 		})();
 	}
 
-	/** Why rehydrating the persisted layers failed, if it did (R450); whenReady() rejects with it. */
+	/** Why rehydrating the persisted layers failed, if it did; whenReady() rejects with it. */
 	private restoreError: Error | null = null;
 
 	/**
 	 * Resolves once persisted staged layers are rehydrated. The composition
 	 * root awaits this before the first consumer read, so a reloaded page
 	 * never briefly shows un-staged base state. Rejects when they could not be
-	 * read (R450): the workspace then shows an error, never an empty view whose
+	 * read: the workspace then shows an error, never an empty view whose
 	 * first save would write over the pending changes.
 	 *
 	 * @returns The rehydration promise (already-resolved when no store).
@@ -1532,7 +1532,7 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 	discard(path?: string): Promise<void> {
 		if (path !== undefined) return this.discardPath(path);
 		// step: the discard takes its turn now, so a write called after it is never dropped by it; an
-		// unverified store (R450) checks inside the turn, and a refusal puts every layer back
+		// unverified store checks inside the turn, and a refusal puts every layer back
 		return this.discardAll();
 	}
 
@@ -1553,7 +1553,7 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 					dropped: this.entriesOf(dropped),
 					settle: async () => {
 						// step: until the store has deleted or saved without them, the mode guards still see
-						// these layers as pending (the discard may yet be refused, R450)
+						// these layers as pending (the discard may yet be refused)
 						this.discarding = dropped;
 						try {
 							if (this.layerStack.length === 0 && this.staging) {
@@ -1590,7 +1590,7 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 	}
 
 	/**
-	 * Puts back layers a discard dropped when the store refused to delete or save (R450): above the
+	 * Puts back layers a discard dropped when the store refused to delete or save: above the
 	 * committed history and below any pending layer a later write added meanwhile.
 	 *
 	 * @param dropped - The layers the discard removed.

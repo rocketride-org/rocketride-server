@@ -251,7 +251,7 @@ class IGlobal(IGlobalBase):
         per-call parameter: the tools read it from the instance's settings
         when the caller names none.
 
-        Saving the node never contacts Google (R418), so this is where a key
+        Saving the node never contacts Google, so this is where a key
         or sign-in Google refuses or a database that does not exist is named,
         in one sentence (see :func:`say`); the SDK's text goes to the debug log
         sanitized (see :func:`logged`) and stays on the raised error's cause.

@@ -61,7 +61,7 @@ export interface SqlOps extends ToolOpMap {
 	// ── Saves (the controller realm owns the list) ──────────────────────────
 	/** Commit an editor document's save: answers once the store write landed,
 	 *  and rejects with the write's error when it failed, so the editor
-	 *  reports a save only once it is durable (R313). */
+	 *  reports a save only once it is durable. */
 	'sql.saveConnection': ToolOpSpec<{ conn: SavedSqlConnection }, void>;
 }
 

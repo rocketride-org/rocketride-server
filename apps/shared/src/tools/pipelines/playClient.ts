@@ -36,7 +36,7 @@
  * Code extension's Play does.
  *
  * An organization that has claimed NO developer id has no name to run
- * under, so it cannot Play: it registers first (Rod's ruling, item 54), on
+ * under, so it cannot Play: it registers first, on
  * the developer-id gate RocketRide opens with. A Play there starts nothing
  * and fails with one plain sentence (`DEVELOPER_REQUIRED_MESSAGE`), the
  * same sentence the server's refusal becomes when the host could not tell
