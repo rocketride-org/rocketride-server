@@ -149,9 +149,9 @@ RocketRideClient(uri: str = '', auth: str = '', **kwargs)
 
 - `uri` (str): Server URI (default: `ROCKETRIDE_URI` from env/`.env`, else `https://api.rocketride.ai`). Accepts bare `host:port`, `http(s)://`, or `ws(s)://` forms; non-cloud hosts without a port default to port 5565.
 - `auth` (str): API key or access token (default: `ROCKETRIDE_APIKEY` from env/`.env`)
-- `on_event` (callable, optional): Async handler for server events (see [Events & Monitoring](#8-events--monitoring))
-- `on_connected` / `on_disconnected` (callable, optional): Async callbacks `on_connected(info: str)` / `on_disconnected(reason: str, has_error: bool)`
-- `on_connect_error` (callable, optional): Async callback `on_connect_error(message: str)` on each failed connection attempt in persist mode
+- `on_event` (callable, optional): Handler (plain or async) for server events (see [Events & Monitoring](#8-events--monitoring))
+- `on_connected` / `on_disconnected` (callable, optional): Callbacks (plain or async) `on_connected(info: str)` / `on_disconnected(reason: str, has_error: bool)`
+- `on_connect_error` (callable, optional): Callback (plain or async) `on_connect_error(message: str)` on each failed connection attempt in persist mode
 - `persist` (bool, optional): Enable automatic reconnection (default: False)
 - `max_retry_time` (float, optional): **Deprecated** — accepted but ignored. Reconnection uses linear backoff and never gives up (see below).
 - `env` (dict, optional): Environment dict to use instead of process env + `.env`, read only for the client's own connection; nothing from it is sent to a run
@@ -555,9 +555,9 @@ async with await client.pipe(token, mime_type='application/json') as pipe:
 
 ### Streaming Callback (`on_sse`)
 
-`send()`, `pipe()`, and `chat()` each accept an optional `on_sse` keyword argument: an async callback invoked for every Server-Sent Event emitted by the pipeline node for that specific call. Use it to stream incremental output (e.g. token-by-token LLM responses) before the final result resolves.
+`send()`, `pipe()`, and `chat()` each accept an optional `on_sse` keyword argument: a callback (plain or async) invoked for every Server-Sent Event emitted by the pipeline node for that specific call. Use it to stream incremental output (e.g. token-by-token LLM responses) before the final result resolves.
 
-**Callback signature:** `async def on_sse(type: str, data: dict) -> None` — `type` is the SSE event type, `data` the event payload.
+**Callback signature:** `[async] def on_sse(type: str, data: dict) -> None` — `type` is the SSE event type, `data` the event payload.
 
 ```python
 async def handle_sse(type: str, data: dict) -> None:
@@ -824,7 +824,7 @@ await session.show('live', 0, on_item)  # or an epoch-seconds float
 
 ### Receiving Events
 
-Provide an `on_event` async callback at construction. Every server event arrives as a dict: `{'event': <type>, 'body': <event data>, 'seq': <int>, 'type': 'event'}`. Common event types include `apaevt_status_upload` (file upload progress), `apaevt_status_update` (task status), `apaevt_task` (task lifecycle), `output` (console output), `apaevt_flow` (trace/flow begin-end), and `apaevt_sse` (per-pipe SSE, dispatched automatically to `on_sse` callbacks). Errors raised inside your handler are logged and do not break the connection.
+Provide an `on_event` callback (plain or async) at construction. Every server event arrives as a dict: `{'event': <type>, 'body': <event data>, 'seq': <int>, 'type': 'event'}`. Common event types include `apaevt_status_upload` (file upload progress), `apaevt_status_update` (task status), `apaevt_task` (task lifecycle), `output` (console output), `apaevt_flow` (trace/flow begin-end), and `apaevt_sse` (per-pipe SSE, dispatched automatically to `on_sse` callbacks). Errors raised inside your handler are logged and do not break the connection.
 
 `apaevt_task` (the `task` event class; `TASK_EVENT` in `rocketride.types`) carries a `running` snapshot when you subscribe, then a `begin` when a control's run begins and an `end` when it ends, each with `name`, `projectId`, `source` and `controlId`, the control it is about (`controlId` is optional in `TASK_EVENT`: a server that predates it sends none). A `restart` says a restart put a new spec on a control that runs on, on the engine it was running on: its run goes on, so a list of running pipelines keeps its entry; a restart that moves the control to another engine sends an `end` instead, and a restart of a control whose run already ended sends nothing. An `end` carries `reason` when the run ended for one: `'restart'` when a restart moved the control off its engine (no run of it is live until its next request, which sends `begin`) or let an engine go, otherwise the stop's reason, such as `'user'` or `'ttl'` (a control terminated, expired or unpublished while its engine goes on serving other controls gets its own `end` with that reason). Key a list of running pipelines by `controlId`, since several controls of one `projectId` + `source` can run at once: add the entry on `begin` and drop the one whose `controlId` an `end` names, whatever its reason. The `running` snapshot lists each active task by `id` (the control's address) with `projectId`, `source` and `controlId`, so a list seeded from it keeps up with later events; a server that predates the row's `controlId` sends none, and then the way to bring the list up to date is to remove the `task` monitor and add it again, which sends a new snapshot.
 
