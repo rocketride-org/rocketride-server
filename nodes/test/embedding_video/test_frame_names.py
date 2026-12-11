@@ -25,7 +25,7 @@ import ai.common.image
 import ai.common.opencv
 import pytest
 from rocketlib import AVI_ACTION
-from ai.common.avi.descriptor import build_stream_descriptor, descriptor_to_payload
+from ai.common.avi.descriptor import description_to_payload
 
 NODES_SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes'
 # Move to the front rather than "insert only if absent": another test dir already on
@@ -140,19 +140,12 @@ class _FakeGlobal:
 
 def _descriptor_payload():
     """A video descriptor whose stem is the same for every stream of this object."""
-    doc = build_stream_descriptor(
-        None,
-        'video',
-        objectId='v1',
-        parent='/inbox/clip.mp4',
-        permissionId=0,
-        signature='s',
-        nodeId='n',
+    doc = description_to_payload(
         source_mime='video/mp4',
         size=1024,
         stream_index=0,
     )
-    return descriptor_to_payload(doc)
+    return doc
 
 
 @pytest.fixture

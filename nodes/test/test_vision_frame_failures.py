@@ -137,14 +137,20 @@ def _forwarded_index(owner, lane, description):
 
 
 def _inbound_descriptor(data):
-    """The descriptor a node reads off the inbound BEGIN, shaped as the real parser returns it.
+    """The description a node reads off the inbound BEGIN, in the shape the real parser returns.
+
+    One flat dict, which is what ``description_from_payload`` answers: this used to be an
+    object with a ``metadata`` holding the same two keys, and it kept passing after the
+    shape changed only because ``index_after_forwarded`` is stood in below and never looks
+    at it. A stand-in that lies about the shape is still a lie, and the next reader would
+    build on it.
 
     It names a stream NUMBER, because these six nodes number what they emit after the
     stream the engine forwards on (they suppress the default forwarding on END only, so the
-    inbound stream goes out too). An object with no metadata would exercise only the
+    inbound stream goes out too). A description naming no number would exercise only the
     fallback and say nothing about that.
     """
-    return types.SimpleNamespace(metadata=types.SimpleNamespace(stream_index=0, size=len(data or b'')))
+    return {'stream_index': 0, 'size': len(data or b'')}
 
 
 def _decode(data):
@@ -218,7 +224,7 @@ def _stubs(package):
         # when it does every case in this file dies at import on a name, which says
         # nothing about the node under test (36 cases did, on index_after_forwarded)
         'ai.common.avi.descriptor': avi_descriptor_stub(
-            descriptor_from_payload=_inbound_descriptor,
+            description_from_payload=_inbound_descriptor,
             forward_enriched_image=_forward_enriched_image,
             # A number no other path produces, so the success case below can tell the
             # helper's answer from a 0 the node invented or got from a different helper.

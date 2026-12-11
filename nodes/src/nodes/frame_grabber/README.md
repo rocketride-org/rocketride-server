@@ -147,6 +147,27 @@ name without extension and `N` counts the object's frames — the same number as
 `chunkId`, so an object carrying several videos is numbered straight through
 and no two frames share a name. Omitted when the source has no name.
 
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On the `image` lane, for each frame it extracts:
+
+- `source_mime` — the emitted stream's own mime type; always `image/png`
+- `size` — the stream's byte length; always known: the frame is encoded before it is sent
+- `origin` — how the stream came about; always `extracted`
+- `stream_index` — which stream of this object, on this lane, counting from 0; the lane's own count, so it keeps counting if this node ever sends anything else
+- `width` — pixel width; best-effort: absent when the frame cannot be read
+- `height` — pixel height; best-effort: absent when the frame cannot be read
+- `name` — a name for this output; `<stem>.frame<N>.png`, where the stem is the video's `resource_name` or else this object's own path — never the inbound `name`, which is an upstream hop's output name. Absent when neither names the source
+
+A description this node received is nested under `source`, exactly as its producer sent
+it: nothing is filtered out of it. The chain goes as deep as the pipeline is long, and
+a key in there is that producer's statement about its own stream, not this node's. A
+stream that arrived with no description, or with an empty one, gets no `source` key at all.
+
 ## Upstream docs
 
 - [Pillow documentation](https://pillow.readthedocs.io/)

@@ -74,8 +74,7 @@ class Output:
             # The BEGIN carries {type, metadata}: the producer builds the whole
             # descriptor, where the engine used to wrap the node's fields in one
             sent = json.loads(bytes(data))
-            assert sent['type'] in ('ImageStream', 'AudioStream', 'VideoStream'), sent
-            descriptor = sent['metadata']
+            descriptor = sent
             self.active[lane] = descriptor
             self.files[descriptor['name']] = bytearray()
         elif action == AVI_ACTION.WRITE:

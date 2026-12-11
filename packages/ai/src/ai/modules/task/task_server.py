@@ -3630,49 +3630,6 @@ class TaskServer(DAPBase):
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
 
-    def release_served_row(self, row_id: str, why: str) -> List[str]:
-        """
-        A connection was disabled or deleted: end the IGlobals built on it, on every engine of this server.
-
-        A node builds its client from its connection once, when its IGlobal is built, so a connection disabled or
-        deleted would go on serving every IGlobal already built on it. Each engine records the rows its nodes
-        were handed and for which controls (``TaskEngine.note_served_row``); each such control's IGlobals on that
-        engine are released (``_release_control_globals``), every caller's, as a configuration change releases
-        them. A call already running through such a node finishes with the client it had; the node's next build
-        fetches its connection again and is refused, so that call fails with the node's error. The run goes on,
-        and the other callers' IGlobals are built again from their own rows.
-
-        Best effort and quick: the frames go in the background (``_release_control_globals``), a control that is
-        gone is skipped, and nothing here raises, so the change that called it answers as fast as before. Only
-        this server's engines are reached. The log line names the row and the controls, never a value.
-
-        Args:
-            row_id: The keyring row disabled or deleted.
-            why: ``disabled`` or ``deleted``, for the log line.
-
-        Returns:
-            The keys of the controls whose IGlobals were released, sorted.
-        """
-        released: List[str] = []
-        try:
-            for key in list(self._engines):
-                engine = self._engines[key]
-                for control_key in engine.controls_served_row(row_id):
-                    try:
-                        control = self.control_by_key(control_key)
-                    except TaskError:
-                        engine.forget_served_control(control_key)
-                        continue
-                    self._release_control_globals(engine, control)
-                    released.append(control_key)
-        except Exception as e:  # noqa: BLE001 - best effort: the change already stands
-            self.debug_message(f'Connection {row_id} {why}: releasing the nodes built on it failed: {e}')
-        if released:
-            self.debug_message(
-                f'Connection {row_id} {why}: released the nodes built on it for controls {", ".join(sorted(released))}'
-            )
-        return sorted(released)
-
     def global_key_changed(
         self, control: TaskControl, old_key: str, caller_keys: Sequence[str] = (), config_changed: bool = False
     ) -> None:
@@ -4642,6 +4599,127 @@ class TaskServer(DAPBase):
                 f'(their next request is refused): ' + '; '.join(failures)
             )
         return released
+
+    def connection_changed(
+        self, row_id: str, *, revoked: bool, may_see: Callable[[TaskControl], bool]
+    ) -> Dict[str, Any]:
+        """
+        Make a connection's write reach every live control whose resolved credentials name its row.
+
+        The engine running such a control is told to end every IGlobal of it, every caller's
+        (:meth:`_release_control_globals`): a slot no binding holds ends now, and the control's next request builds
+        a fresh one, whose credential fetch reads the row as it is now (refused in words once it is disabled or
+        deleted). Nothing is compared: whether the keyring keeps a revision or not, the release goes.
+
+        A slot a binding holds ends at that binding's release, so the control keeps the old secret while that work
+        runs: a request or a streamed pipe until it ends, and a self-driven source (a listener, a scan) for its whole
+        life, since its own work runs on the engine's default slot, which no release ends. Such a control is counted
+        in ``stillHeld``. On a disable or a delete, whose point is that the key stops being used, a stop of each one
+        is started (:meth:`stop_task`), in the background so the reply is not held: the control goes, so no later
+        request runs on it, and on an engine other controls share, a request already running finishes first.
+
+        A control whose engine is not running (stopping, stopped, failed, or none yet) holds no IGlobal: its engine
+        ended them, and its next start fetches the row again. It is not counted. The one exception is a self-driven
+        source still starting: it may already have fetched the connection for its own work, and no release reaches
+        an engine before it runs, so a revocation stops it (counted in ``stillHeld`` and ``ended``, not
+        ``released``).
+
+        A control is also reached by a row another caller's fetch chose (their own row, recorded on the control as
+        ``caller_rows`` when it was served): its IGlobals are released the same way, but a revocation of such a row
+        stops nothing, since the control is not that caller's to end; their next fetch is refused.
+
+        On a revocation the release is awaited in the background, and an engine that could not be told (its data
+        channel failed) has the control stopped instead: nothing else would retire the revoked secret's slots. An
+        edit's failed release is logged, and the slots go at the engine's idle sweep or the control's end.
+
+        Only this server's controls are reached: a control another server process runs learns of the write at its
+        next start, through the revision in its resolved value (a keyring that keeps none gives it no revision, and
+        such a control then keeps the old value until it restarts).
+
+        Args:
+            row_id: The keyring row that was written.
+            revoked: True for a disable or a delete.
+            may_see: Whether the caller may see a control (its id is named in the reply only then).
+
+        Returns:
+            ``released`` (controls whose running engine was told to end their IGlobals), ``stillHeld`` (controls on
+            the row with work under way on the old secret), ``ended`` (those of the held ones a revocation started a
+            stop for) and ``controls``: the ids of the controls counted that the caller may see. Never a value, a
+            field or a secret.
+        """
+        released, still_held, ended = 0, 0, 0
+        named: List[str] = []
+        for control in list(self._task_control.values()):
+            own_row = any(cred.account.row_id == row_id for cred in (control.credentials or {}).values())
+            if not own_row and row_id not in control.caller_rows:
+                continue
+            # A row another caller's fetch chose (their own) is released with the rest, never a stop: the control
+            # is not theirs to end
+            stops = revoked and own_row
+            # Step 1: only a running engine holds IGlobals; a control whose spec moved runs on no engine of it yet.
+            # A self-driven source still starting may already hold what it fetched for its own work: a revocation
+            # reaches it too
+            engine = control.task
+            if control.moved or engine is None:
+                continue
+            running = engine.state is EngineState.RUNNING
+            starting_source = engine.state is EngineState.STARTING and bool(getattr(engine, 'self_driven', False))
+            if not running and not (stops and starting_source):
+                continue
+
+            # Step 2: every slot of the control on a running engine, every caller's: nothing to compare. A
+            # revocation's release that cannot be sent stops the control instead
+            if running:
+                if stops:
+                    self._in_background(self._release_or_stop(engine, control), f'release of {control.key}')
+                else:
+                    self._release_control_globals(engine, control)
+                released += 1
+
+            # Step 3: work under way keeps the old global until it ends; a revocation ends it. Each control is
+            # counted on its own: one that cannot be read leaves the others counted, its release already sent
+            try:
+                if starting_source or self._holds_old_global(control):
+                    still_held += 1
+                    if stops:
+                        ended += 1
+                        self._in_background(
+                            self.stop_task(control.key, reason='connection revoked'), f'stop of {control.key}'
+                        )
+                if may_see(control):
+                    named.append(control.id)
+            except Exception as error:  # noqa: BLE001 - the release went; only this control's counts are short
+                self.debug_message(f'Connection row {row_id}: a control could not be counted ({type(error).__name__})')
+        if released:
+            self.debug_message(
+                f'Connection row {row_id} changed: {released} control(s) released, {still_held} still held'
+                + (f', {ended} ended' if ended else '')
+            )
+        return {'released': released, 'stillHeld': still_held, 'ended': ended, 'controls': named}
+
+    async def _release_or_stop(self, engine: TaskEngine, control: TaskControl) -> None:
+        """
+        A revoked connection's release: every slot of the control, and the control stopped when the engine was not told.
+
+        A release that was not sent (the data channel failed, or the engine left the running state meanwhile)
+        leaves nothing else to retire the slots built on the revoked secret, so the control goes instead.
+
+        Args:
+            engine: The running engine the control was on.
+            control: The control on the revoked connection.
+        """
+        if not await engine.release_globals(control.key):
+            await self.stop_task(control.key, reason='connection revoked')
+
+    @staticmethod
+    def _holds_old_global(control: TaskControl) -> bool:
+        """Whether work under way keeps the control's old IGlobal: a self-driven source, or an open binding or pipe."""
+        engine = control.task
+        if engine is None:
+            return False
+        if getattr(engine, 'self_driven', False):
+            return True
+        return bool(control.inflight) or any(control.open_pipes.values()) or engine.bindings_of(control.key) > 0
 
     async def release_team_holds(self, org_id: str, team_id: str) -> int:
         """

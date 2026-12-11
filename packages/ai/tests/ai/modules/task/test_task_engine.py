@@ -5531,18 +5531,3 @@ async def test_an_engine_running_a_published_node_passes_exact_names_only(monkey
     # The engine's scan loads the version the run resolved, never one the operator's environment names
     assert 'RR_PUBLISHED_NODES' not in shared
     assert json.loads(published['RR_PUBLISHED_NODES']) == {'acme__echo': 'sha-1'}
-
-
-def test_a_controls_served_rows_go_with_its_hold_and_another_controls_stay():
-    """The record of rows handed out holds no more than the holders: a control's entries go at its release."""
-    t = _task()
-    t._holds = {'=control/' + 'a' * 32: True, '=control/' + 'b' * 32: True}
-    TaskEngine.note_served_row(t, 'row-1', '=control/' + 'a' * 32)
-    TaskEngine.note_served_row(t, 'row-1', '=control/' + 'b' * 32)
-    TaskEngine.note_served_row(t, 'row-2', '=control/' + 'a' * 32)
-
-    TaskEngine.release(t, '=control/' + 'a' * 32)
-
-    assert TaskEngine.controls_served_row(t, 'row-1') == ['=control/' + 'b' * 32]
-    assert TaskEngine.controls_served_row(t, 'row-2') == []
-    assert t._served == {'row-1': {'=control/' + 'b' * 32}}

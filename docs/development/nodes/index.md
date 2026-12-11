@@ -109,8 +109,10 @@ release only what is left.
 Producers are the other half of the contract: **declare the stream's byte count
 on `BEGIN`**, because that is the only signal telling a complete stream from a
 truncated one. Use the helpers in `ai.common.avi.descriptor` —
-`image_begin_payload`, `audio_begin_payload`, `video_begin_payload`, or the
-`forward_enriched_*` wrappers when you hold the whole payload in memory. A stream
+`description_to_payload(size=..., source_mime=..., ...)`, which writes whatever keys
+you pass it as one flat JSON object, or the `forward_enriched_*` wrappers when you
+hold the whole payload in memory. Nothing requires a key of you but the byte count is
+worth sending, and whatever you do send belongs in your node's README. A stream
 that declares nothing still completes on its own `END`, and several of them in a
 row are fine as long as each one ends. What the base cannot rescue is the one whose
 `END` never comes: with no byte count to check it against, it stays open until the

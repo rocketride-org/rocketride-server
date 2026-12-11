@@ -2602,6 +2602,32 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     return None if missing else key
 
 
+def with_connection(value: Mapping[str, Any], connection: str, account: AccountRef) -> Dict[str, Any]:
+    """
+    A node's resolved credential value with its connection's id and, when the keyring keeps one, the row's revision.
+
+    The revision moves on every write of the row (a rotation, a field edit, a scope edit, a status change) and is
+    never a secret. The value is part of what the global key hashes (``TaskControl.resolved_caller_config``), so a
+    start after a write builds its IGlobals under a new key, whose credential fetch reads the row as it is now. A
+    control already running is reached by the release on edit instead (``TaskServer.connection_changed``).
+
+    Args:
+        value: The value as resolved (``node``, ``control``, ``type``, ``scopes``).
+        connection: The connection's id.
+        account: The row; its ``revision`` is read.
+
+    Returns:
+        A new dict. A backend that keeps no revision (``AccountRef.revision`` empty) adds none, and the value is the
+        one it was before revisions existed: the connection's edits then reach its nodes through the release on edit
+        alone.
+    """
+    marked = {**value, 'connection': connection}
+    revision = getattr(account, 'revision', '') or ''
+    if revision:
+        marked['revision'] = revision
+    return marked
+
+
 async def connection_id_of(row_id: str) -> Optional[str]:
     """
     The id of the connection a node runs on, as its resolved value carries it (R377); None with no keyring able to say.
@@ -2850,7 +2876,7 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
     for node_id, resolved in list(credentials.items()):
         connection = await connection_id_of(resolved.account.row_id)
         if connection is not None:
-            value = {**resolved.value, 'connection': connection}
+            value = with_connection(resolved.value, connection, resolved.account)
             credentials[node_id] = NodeCredential(resolved.account, resolved.scopes, value)
 
     # Step 8: every node's record at once, as a new dict. Each node's scopes

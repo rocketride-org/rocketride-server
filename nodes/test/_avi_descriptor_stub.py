@@ -42,8 +42,8 @@ WHAT A STUBBED FUNCTION DOES. Nothing a test should rely on. Each default return
 emptiest thing of the right shape, so a node that calls it gets something usable rather
 than a ``MagicMock`` that silently passes an assertion later:
 
-- ``*_begin_payload`` -> ``b''`` (an empty BEGIN, which is what the lane reads as "no
-  descriptor");
+- anything that builds a payload -> ``b''`` (an empty BEGIN, which a receiver reads as a
+  stream that came with no description);
 - ``forward_enriched_*`` -> a no-op;
 - ``next_stream_index`` / ``index_after_forwarded`` -> ``0``;
 - everything else -> ``None``.
@@ -106,7 +106,7 @@ def _default_for(name: str) -> Callable:
     Returns:
         Callable: A callable answering the emptiest value of that name's shape.
     """
-    if name.endswith('_begin_payload'):
+    if name.endswith('_payload') and not name.startswith('description_from'):
         answer = _EMPTY_BY_SHAPE['payload']
     elif name in ('next_stream_index', 'index_after_forwarded'):
         answer = _EMPTY_BY_SHAPE['index']

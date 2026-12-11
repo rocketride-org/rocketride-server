@@ -54,6 +54,19 @@ Only the first answer in the pipeline response is sent back. Replies longer than
 
 Webhook delivery uses the pipeline’s shared web server and requires the process entry point to provide it. The implementation notes that a multi-tenant cloud engine cannot expose an individual pipeline subprocess port to Telegram, so use polling there; the local POST route can still be used by a self-hosted deployment that forwards it publicly.
 
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On `image`, `audio` or `video`, for each file it ingests:
+
+- `source_mime` — the emitted stream's own mime type; the file's type as Telegram sends it, else this node's default for that kind of file (`audio/ogg` for a voice message, `image/jpeg` for a photo, and so on)
+- `size` — the stream's byte length; always known: the file is downloaded before it is sent
+- `origin` — how the stream came about; always `ingested`
+- `stream_index` — which stream of this object, on this lane, counting from 0; always 0: each file is its own object, so it is that object's only stream
+
 ## Upstream docs
 
 - [Telegram Bot API](https://core.telegram.org/bots/api)

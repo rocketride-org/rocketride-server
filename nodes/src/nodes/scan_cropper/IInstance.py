@@ -31,9 +31,10 @@ from rocketlib import AVI_ACTION, Entry, IInstanceBase, error
 from ai.common.avi.descriptor import (
     current_object_path,
     derived_name,
-    descriptor_from_payload,
+    description_from_payload,
     forward_enriched_image,
-    image_begin_payload,
+    description_to_payload,
+    nested_source,
     next_stream_index,
 )
 
@@ -110,7 +111,7 @@ class IInstance(IInstanceBase):
         """
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the source stream descriptor, not image bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self.image_data = bytearray()
 
         elif action == AVI_ACTION.WRITE:
@@ -181,10 +182,12 @@ class IInstance(IInstanceBase):
             ext='jpg',
             fallback_path=current_object_path(self),
         )
-        payload = image_begin_payload(
-            self._source_descriptor,
+        payload = description_to_payload(
             size=len(crop['data']),
             source_mime=_OUTPUT_MIME,
+            origin='extracted',
+            # The scan this crop came from, nested: the chain goes as deep as the pipeline
+            source=nested_source(self._source_descriptor) or None,
             # The LANE's count, not the crop's: this node also forwards the untouched
             # scan on this same lane (_emit_original), so a crop ordinal would number
             # two different streams the same

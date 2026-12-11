@@ -27,10 +27,7 @@ The server side of a node's credential fetch (``credential.get``).
 A node asks for its connection once, when its IGlobal is built. The engine sends the request on its data
 channel, naming the binding by its ``correlationId``, the node by its component id and the credential type the
 node declares. The reply is ``{type, fields}``: every field the connection holds, secrets included, as stored.
-A connection changed later reaches the node when its IGlobal is next built. A connection disabled or deleted
-ends the IGlobals built on it: every row handed out is recorded on the engine against its control
-(``TaskEngine.note_served_row``), and the change releases those controls' IGlobals there
-(``TaskServer.release_served_row``), so the node's next build asks again and is refused.
+A connection changed later reaches the node when its IGlobal is next built.
 
 Nothing in the request is trusted for identity:
 
@@ -437,9 +434,12 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # Step 4: the row's fields as stored, read now; the hosted server's TLS rule for a login applied
     from .task_engine import _is_saas_engine
 
-    # Recorded before the read: a disable or delete that lands while the row is read finds this control and ends
-    # the node built on it. A read that is then refused leaves a record whose release does nothing
-    task.note_served_row(account.row_id, control.key)
+    # Another caller's own row is recorded on the control BEFORE the read, so a write of it that lands while the row
+    # is read still reaches the IGlobal built here (TaskServer.connection_changed); a read that is then refused leaves
+    # a record whose release does nothing. The control's own row is its start-time choice, which that reaches anyway.
+    # A control that keeps no such record is served the same
+    if not own and isinstance(getattr(control, 'caller_rows', None), set):
+        control.caller_rows.add(account.row_id)
     read = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
     if read is None:
         raise _refused('unavailable', 'the connection is gone, inactive or of another type now')

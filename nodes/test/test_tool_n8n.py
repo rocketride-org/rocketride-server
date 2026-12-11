@@ -1212,9 +1212,9 @@ def test_pipeline_flush_keeps_a_stream_still_arriving_for_the_next_flush():
 def test_binary_from_a_workflow_describes_its_stream_on_begin(mime, lane):
     """Whatever a workflow returns describes itself: this BEGIN carried no payload at all.
 
-    The engine used to build a descriptor for an empty BEGIN out of the object being read.
-    It forwards what the producer sends now, and ``descriptor_from_payload`` answers None
-    for an absent payload, so a receiver got no ``metadata`` for anything n8n returned.
+    The engine used to build a description for an empty BEGIN out of the object being
+    read. It forwards what the producer sends now, and ``description_from_payload`` answers
+    None for an absent payload, so a receiver got nothing for anything n8n returned.
     Everything here is known before the first byte - the bytes are complete - so the size
     is declared, and ``origin`` is ``generated`` because a workflow made them.
     """
@@ -1230,9 +1230,10 @@ def test_binary_from_a_workflow_describes_its_stream_on_begin(mime, lane):
     assert begin[0] == lane and begin[2] == mime
     assert len(begin) == 4, f'the BEGIN carries no payload argument: {begin!r}'
 
+    # The description IS the payload: these four keys and nothing around them. The lane
+    # it went out on, asserted above, is what says whether these bytes are image or audio
     sent = json.loads(bytes(begin[3]).decode('utf-8'))
-    assert sent['type'] == {'image': 'ImageStream', 'audio': 'AudioStream', 'video': 'VideoStream'}[lane]
-    assert sent['metadata'] == {
+    assert sent == {
         'origin': 'generated',
         'size': 4,
         'source_mime': mime,
@@ -1253,8 +1254,6 @@ def test_two_streams_on_one_lane_are_numbered_in_turn():
     inst._emit_binary('image/png', b'second-one')
 
     numbers = [
-        json.loads(bytes(call[3]).decode('utf-8'))['metadata']['stream_index']
-        for call in inst.instance.calls
-        if call[1] == A.BEGIN
+        json.loads(bytes(call[3]).decode('utf-8'))['stream_index'] for call in inst.instance.calls if call[1] == A.BEGIN
     ]
     assert numbers == [0, 1], inst.instance.calls

@@ -23,7 +23,7 @@
 
 from rocketlib import IInstanceBase
 from rocketlib import AVI_ACTION
-from ai.common.avi.descriptor import descriptor_from_payload, forward_enriched_image, next_stream_index
+from ai.common.avi.descriptor import description_from_payload, forward_enriched_image, next_stream_index
 from .IGlobal import IGlobal
 
 
@@ -51,7 +51,7 @@ class IInstance(IInstanceBase):
         # Handle AVI_BEGIN action
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the source stream descriptor, not image bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self.image_data = bytearray()
 
         # Handle AVI_WRITE action (appending chunks of the image)

@@ -574,6 +574,27 @@ async def test_two_callers_of_one_control_each_get_their_own_row(keyring):
     assert second['fields']['apikey'] == 'placeholder-b-personal-key'
 
 
+@pytest.mark.asyncio
+async def test_another_callers_own_row_is_recorded_on_the_control_and_the_controls_own_is_not(keyring):
+    """The row a fetch chose for another caller is kept on the control, so a write of it can reach the IGlobal.
+
+    The control's own row is in its credentials already; only the rows its other callers' fetches chose are not.
+    """
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    control = _control('row-a')
+    control.caller_rows = set()
+    engine = _engine(control)
+    engine.admit_binding('cid-a', control.key, _caller('user-a'))
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+
+    await _fetch(engine, 'cid-a')
+    assert control.caller_rows == set()
+
+    await _fetch(engine, 'cid-b')
+    assert control.caller_rows == {'row-b'}
+
+
 # ==== Another caller's row is held to the checks the start made of the control's own ===================
 
 
@@ -841,36 +862,26 @@ def test_the_handler_is_registered_on_the_data_channel():
     assert 'credential.get' in task_channel._commands
 
 
-# ==== What was handed out is recorded, for a connection disabled or deleted later ======================
+# ==== Another caller's row is recorded before it is read, for a write of it that lands meanwhile ==========
 
 
 @pytest.mark.asyncio
-async def test_a_served_fetch_records_its_row_against_its_control_on_the_engine(keyring):
-    """The engine records the row it handed out and for which control, so a disable or delete can end it."""
-    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+async def test_another_callers_row_is_recorded_on_the_control_before_it_is_read(keyring, monkeypatch):
+    """A write of the row that lands while it is read still finds the control: it is recorded before the read."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
     control = _control('row-a')
-    engine = _bound(control)
-
-    await _fetch(engine, 'cid-1')
-
-    assert engine.controls_served_row('row-a') == [control.key]
-    assert engine.controls_served_row('row-b') == []
-
-
-@pytest.mark.asyncio
-async def test_a_fetch_records_its_row_before_reading_it(keyring, monkeypatch):
-    """A disable or delete that lands while the row is read finds the control: it is recorded before the read."""
-    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
-    control = _control('row-a')
-    engine = _bound(control)
+    control.caller_rows = set()
+    engine = _engine(control)
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
     seen = []
     read = node_credentials._read_row
 
     def reading(*args, **kwargs):
-        seen.append(engine.controls_served_row('row-a'))
+        seen.append(set(control.caller_rows))
         return read(*args, **kwargs)
 
     monkeypatch.setattr(node_credentials, '_read_row', reading)
-    await _fetch(engine, 'cid-1')
+    await _fetch(engine, 'cid-b')
 
-    assert seen == [[control.key]]
+    assert seen == [{'row-b'}]

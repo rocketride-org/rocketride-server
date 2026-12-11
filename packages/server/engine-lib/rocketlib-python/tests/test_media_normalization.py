@@ -26,20 +26,32 @@ from rocketlib.filters import _overrides
 IMAGE = 'image/png'
 
 
-def _descriptor(size, kind='ImageStream'):
-    """A media BEGIN payload declaring `size` bytes, shaped as the engine delivers it."""
-    return json.dumps({'type': kind, 'metadata': {'objectId': 'o1', 'size': size}}).encode('utf-8')
+def _descriptor(size):
+    """A description declaring `size` bytes, as a producer sends it: one flat JSON object.
 
+    Args:
+        size (int): The byte count the producer declares.
 
-def _enrichment(size):
-    """Bytes that carry a size but no `type`: not a descriptor, whatever is inside.
-
-    A producer that writes its own JSON on BEGIN without the marker, or anything else
-    that lands in that slot, reaches a receiver like this. It used to be the shape the
-    engine forwarded with its descriptor hook turned off; the hook and its switch are
-    gone, and what remains is the simpler rule - no marker, no promise.
+    Returns:
+        bytes: The payload for the BEGIN slot.
     """
     return json.dumps({'origin': 'extracted', 'size': size}).encode('utf-8')
+
+
+def _not_an_object(size):
+    """A BEGIN slot holding JSON that is not an object, so it declares nothing.
+
+    A producer may put anything in that slot. A list, a number or raw bytes are not a
+    description, and a size "found" inside such a thing is not a declaration this lane
+    may hold a stream to.
+
+    Args:
+        size (int): The number to put there, as the sole content.
+
+    Returns:
+        bytes: The payload for the BEGIN slot.
+    """
+    return json.dumps([{'size': size}]).encode('utf-8')
 
 
 class _Obj:
@@ -181,16 +193,15 @@ def test_undeclared_stream_gets_no_end_and_is_reported(warnings):
     assert 'declared=None' in warnings[0]
 
 
-def test_a_payload_without_a_type_marker_is_not_read_as_a_descriptor(warnings):
-    """A real size, but no `type`: the lane holds nobody to a promise it cannot read.
+def test_a_payload_that_is_not_an_object_declares_nothing(warnings):
+    """A size inside something that is not a JSON object is not a declaration.
 
-    The marker is the whole test of whether BEGIN bytes describe a stream. A producer
-    builds the descriptor itself now, so anything in that slot without the marker is
-    something else - raw bytes, a node's own JSON - and a `size` found inside it is
-    not a declaration this lane may check a stream against.
+    A producer may put anything in the BEGIN slot, and only a JSON object is a
+    description. A list, a number or raw bytes leave the stream unchecked rather than
+    half-checked against a number this lane only thinks it found.
     """
     node = _Node()
-    _stream(node, 4, payload=_enrichment(4), data=b'AAAA')
+    _stream(node, 4, payload=_not_an_object(4), data=b'AAAA')
     _stream(node, 4, data=b'BBBB')
 
     assert AVI_ACTION.END not in node.actions()
@@ -239,7 +250,7 @@ def test_lanes_settle_independently(warnings):
     """A BEGIN on audio must not touch a stream open on image."""
     node = _Node()
     _stream(node, 4, data=b'ABCD')
-    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(2, kind='AudioStream'))
+    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(2))
     node.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'ZZ')
     node.writeAudio(AVI_ACTION.END, 'audio/wav', b'')
 
@@ -478,7 +489,7 @@ def test_a_media_node_with_no_hook_of_its_own_is_given_the_ones_the_engine_calls
     # The engine's flush pass ends the whole stream and leaves the short one to its close, which reports it
     node = _Node()
     _stream(node, 4, data=b'ABCD')
-    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(8, kind='AudioStream'))
+    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(8))
     node.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'ZZ')
     getattr(node, _engine_hooks(_Node)[1])()
     assert node.actions('image') == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END]
@@ -720,7 +731,7 @@ def test_flush_ends_each_complete_lane_and_leaves_the_short_one(warnings):
     # A whole image stream, and an audio stream short of its declared size
     node = _FlushNode()
     _stream(node, 4, data=b'ABCD')
-    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(8, kind='AudioStream'))
+    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(8))
     node.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'ZZ')
     node.flush()
 
