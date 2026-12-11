@@ -68,9 +68,24 @@ _VEC = base64.b64encode(struct.pack('<4f', 0.1, 0.2, 0.3, 0.4)).decode('ascii')
 
 
 def _private() -> int:
+    """
+    What this process alone holds: Windows' private bytes, or elsewhere its unique set (USS).
+
+    The virtual size it read before on POSIX never comes back down: glibc keeps freed blocks in its arenas, so a
+    buffer let go read as kept. On glibc the free arenas are first given back (malloc_trim), so what is left is held.
+    """
     psutil = pytest.importorskip('psutil')
-    info = psutil.Process().memory_info()
-    return getattr(info, 'private', 0) or info.vms
+    process = psutil.Process()
+    private = getattr(process.memory_info(), 'private', 0)
+    if private:
+        return private
+    try:
+        import ctypes
+
+        ctypes.CDLL('libc.so.6').malloc_trim(0)
+    except (OSError, AttributeError):
+        pass  # not glibc (macOS): its allocator gives large blocks back itself
+    return process.memory_full_info().uss
 
 
 def _settled() -> int:

@@ -37,6 +37,7 @@ const {
 	runPytest,
 	capXdistArgs,
 	pytestPatternArgs,
+	withoutXdistArgs,
 	syncDir,
 	formatSyncStats,
 	DIST_ROOT,
@@ -116,6 +117,9 @@ function makeRunPytestAction(options = {}) {
 			// --cov to the absolute source directory bypasses the import-time
 			// package resolution and tracks the directory we actually run.
 			const HTMLCOV_DIR = path.join(SERVER_DIR, 'htmlcov', 'ai');
+			const given = options.pytest || [];
+			// A marker expression given through --pytest is the caller's own selection: it runs as given, in one pass
+			const ownMarkers = given.some((arg) => arg === '-m' || arg.startsWith('-m'));
 			const extraArgs = [
 				'-v',
 				'--rootdir',
@@ -125,6 +129,8 @@ function makeRunPytestAction(options = {}) {
 				SRC_DIR,
 				'--cov-report=term-missing',
 				`--cov-report=html:${HTMLCOV_DIR}`,
+				// The slow tests run after this pass, each in a process of its own
+				...(ownMarkers ? [] : ['-m', 'not slow']),
 			];
 			// --pytest values pass through as given, one argument each
 			if (options.pytest) {
@@ -139,14 +145,55 @@ function makeRunPytestAction(options = {}) {
 			// tests/ai/egress/prerequisite.py; R357). The nodetest is not built here (an
 			// engine that was downloaded cannot build it): a test needing it skips when none
 			// is staged, and fails only when the one staged predates its case
-			await runPytest({
-				engine: ENGINE,
-				testsDir: TESTS_DIR,
-				extraArgs,
-				execOpts: { task, cwd: SERVER_DIR, env: { ...process.env, RR_TEST_STRICT: '1' } },
-			});
+			const execOpts = { task, cwd: SERVER_DIR, env: { ...process.env, RR_TEST_STRICT: '1' } };
+			await runPytest({ engine: ENGINE, testsDir: TESTS_DIR, extraArgs, execOpts });
+			if (!ownMarkers) await runSlowTests(options, execOpts);
 		},
 	};
+}
+
+/**
+ * Run the tests marked ``slow``, the same selection as the main pass, each in a process of its own.
+ *
+ * A slow test reads the whole process's memory or time (the doors' memory audits), so another test's
+ * memory in the same process would move what it measures: their files say each runs alone. The main
+ * pass leaves them out by the marker; this runs every one of them, without coverage or workers.
+ *
+ * @param {object} options   Builder options, as the main pass took them.
+ * @param {object} execOpts  The main pass's execCommand options.
+ */
+async function runSlowTests(options, execOpts) {
+	const selection = [...withoutXdistArgs(options.pytest || []), ...pytestPatternArgs(options)];
+	const base = ['-m', 'pytest', '--rootdir', PACKAGE_DIR, '-p', 'no:cacheprovider', '-m', 'slow'];
+	let listed = '';
+	try {
+		const listing = [...base, TESTS_DIR, '--collect-only', '-q', ...selection];
+		listed = await execCommand(ENGINE, listing, { ...execOpts, collect: true });
+	} catch (error) {
+		// pytest's exit 5 is "no tests collected": nothing slow in this selection
+		if (/exit 5\b/.test(String(error && error.message))) return;
+		throw error;
+	}
+	// One node id a line, relative to the directory pytest runs in (the same one below)
+	// (a warnings summary may name one again, so each is taken once)
+	const ids = new Set(
+		listed
+			.split(/\r?\n/)
+			.map((line) => line.trim())
+			.filter((line) => /^\S+\.py::\S/.test(line))
+	);
+	// Each one runs whatever the others did, so one run names every slow test that fails
+	const failed = [];
+	for (const id of ids) {
+		execOpts.task.output = `slow test, in a process of its own: ${id}`;
+		try {
+			await execCommand(ENGINE, [...base, '-v', id], execOpts);
+		} catch {
+			// The test's own output has said why; the step fails once all have run
+			failed.push(id);
+		}
+	}
+	if (failed.length) throw new Error(`${failed.length} of ${ids.size} slow tests failed:\n${failed.join('\n')}`);
 }
 
 // ============================================================================
