@@ -12,7 +12,7 @@ store. Runs with the built engine and RR_TEST_PG_DSN like
 test_vector_store_writes_live.py, whose fixture it shares; set
 RR_REQUIRE_DB_TESTS=1 to fail instead of skip. Each test uses a unique table.
 
-rocketride_vector's listing SQL runs in the server's vector backend now (R7),
+rocketride_vector's listing SQL runs in the server's vector backend now,
 which carries these cases; the node's side is its door tests.
 """
 

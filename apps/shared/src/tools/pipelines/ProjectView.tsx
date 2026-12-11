@@ -42,7 +42,6 @@ import { AppStateProvider, type IAppStateApi } from 'shell';
 import { commonStyles } from 'shell';
 import { OAUTH_ROOT_URL } from 'shell';
 
-import { extractPipelineEnvVars } from 'shared/tools/pipelines/panels/design/canvas';
 import { SourcePanel } from './panels/development/SourcePanel';
 // Direct file imports (not the deploy-panel barrel): the barrel pulls
 // DeploymentView, which imports SourcePanel back from this module — file
@@ -172,10 +171,6 @@ export interface IProjectViewProps {
 	 * Defaults to true (ungated) when not provided.
 	 */
 	isSubscribed?: boolean;
-	/** Available ROCKETRIDE_* environment variable key names for autocomplete in config fields. */
-	envKeys?: string[];
-	/** Called when the pipeline references ROCKETRIDE_* vars not present in envKeys. */
-	onMissingEnvVars?: (missingKeys: string[]) => void;
 	/**
 	 * Raw STAMPED live events (header eventTime + seq) as received from the
 	 * server subscription — the host appends, sections absorb increments
@@ -311,7 +306,7 @@ function migrateViewMode(mode: string | undefined): ProjectViewMode {
 /** The prefs key behind the Cloud prompt's "Don't show again". */
 const CLOUD_CANVAS_PROMPT_DISMISSED_KEY = 'cloudCanvasPromptDismissed';
 
-const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, isSubscribed = true, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, envKeys, onMissingEnvVars, liveLogEvents = [], runningBySource, openEventStream, fetchTimeline, deploy, review }) => {
+const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, isSubscribed = true, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, liveLogEvents = [], runningBySource, openEventStream, fetchTimeline, deploy, review }) => {
 	// --- Local view state (initialized from props, managed locally) -----------
 
 	const [viewState, setViewState] = useState<ViewState>(() => ({
@@ -505,20 +500,8 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	);
 
 	const handleRunPipeline = useCallback(
-		(source: string, pipelineProject: any): void | Promise<boolean> => {
-			// Check for missing ROCKETRIDE_* env vars before running
-			if (onMissingEnvVars && envKeys) {
-				const referenced = extractPipelineEnvVars(pipelineProject);
-				const missing = referenced.filter((v) => !envKeys.includes(v));
-				if (missing.length > 0) {
-					onMissingEnvVars(missing);
-					// No run: the prompt asks for the variables first
-					return Promise.resolve(false);
-				}
-			}
-			return onPipelineAction?.('run', source);
-		},
-		[onPipelineAction, onMissingEnvVars, envKeys]
+		(source: string): void | Promise<boolean> => onPipelineAction?.('run', source),
+		[onPipelineAction]
 	);
 
 	const handleStopPipeline = useCallback(
@@ -719,7 +702,6 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 								onSave={isReadonly ? undefined : handleSave}
 								onExport={isReadonly ? undefined : onExport}
 								isReadonly={isReadonly}
-								envKeys={envKeys}
 							/>
 						)}
 						</AppStateProvider>

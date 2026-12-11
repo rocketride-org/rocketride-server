@@ -331,7 +331,7 @@ export interface TASK_STATUS {
 	tokens: TASK_TOKENS;
 
 	/**
-	 * Counts measured for this caller and not charged, by counter name (R520): the LLM tokens its requests'
+	 * Counts measured for this caller and not charged, by counter name: the LLM tokens its requests'
 	 * model calls reported, `llm.<kind>:<provider>:<model>` (kind: `input`, `output`, `cache_read`,
 	 * `cache_write`; provider: the node that made the call). A caller who does not own the pipe (a shared
 	 * agent) gets `llm.<kind>:<provider>`, the model folded away. A request adds its counts when it ends;
@@ -455,6 +455,16 @@ export interface TASK_METRICS {
 
 	/** Current GPU memory (VRAM) usage in megabytes (per-process) */
 	gpu_memory_mb: number;
+
+	/**
+	 * Current GPU utilization percentage (0-100), or absent.
+	 *
+	 * It is the utilization of the GPU the task was found running on, which is what NVML
+	 * reports: a percentage belongs to the device, not to one process. Absent (or null) when
+	 * the host has no GPU, when nothing of this task is on a GPU, or when the driver reports
+	 * no utilization -- never 0, which would read as an idle GPU.
+	 */
+	gpu_percent?: number | null;
 
 	// Peak values
 	/** Peak CPU utilization percentage during task execution */

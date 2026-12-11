@@ -6,17 +6,14 @@
 """No message text the node supplies contains '*': the engine splits error text on it.
 
 The engine writes an error as ``code*message*location`` (engLib/monitor/App.hpp) and the
-shell splits it with ``split('*')``, so an asterisk in a message cuts it short in the UI
-(the rule in ai/common/config.py, checked by test_credential_resolved.py). Every message
-the credential, configuration and new-tool paths actually produce is checked, for inputs
-full of asterisks (wildcard map keys, ``tools: ["*"]``, ``authType: "*"``).
+shell splits it with ``split('*')``, so an asterisk in a message cuts it short in the UI.
+Every message the credential, configuration and new-tool paths actually produce is
+checked, for inputs full of asterisks (wildcard map keys, ``tools: ["*"]``, ``authType: "*"``).
 
 GitHub's own error text is passed on as GitHub sent it and is not the node's to change.
 Neither is the caller's input that two legacy messages repeat (``file_get`` and
 ``file_list`` name the path they were given), which is develop's code.
 """
-
-import json
 
 import pytest
 
@@ -59,9 +56,6 @@ START_CONFIGS = [
     {'credentialMap': {'*': {'appId': '1', 'privateKey': 'not a pem'}}},
     {'credentialMap': {'*': {'appId': '1', 'privateKey': 'x', '*': 1}}},
     {'credentialMap': {'*': {'appId': '1', 'privateKey': 'x', 'installationId': '1*2'}}},
-    {'credentialMap': {'acme/*': '${ROCKETRIDE_A'}},
-    {'credentialMap': {'acme/*': '${ROCKETRIDE_MISSING}'}},
-    {'credentialMap': json.dumps({'acme/*': '${ROCKETRIDE_MISSING}'})},
     {'credentialMap': {'acme/*': '<REDACTED>'}},
     {'credentialMap': '${ROCKETRIDE_MAP}'},
     {'credentialMap': '{"acme/*": '},

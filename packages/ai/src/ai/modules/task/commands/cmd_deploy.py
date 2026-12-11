@@ -98,19 +98,19 @@ from ..types import SessionChanged, require_standing, session_standing, standing
 #: pointed a team at a project, for the artifact read (``_may_read_artifact``)
 _POINTER_SETTING_ACTIONS = frozenset({'deploy', 'rollback'})
 
-#: The refusal of a deploy request whose session was replaced while it awaited, before it changed anything (R314)
+#: The refusal of a deploy request whose session was replaced while it awaited, before it changed anything
 _DEPLOY_SESSION_CHANGED = 'The session changed while the request ran, so nothing was changed: send it again'
 
-#: The refusal of a deploy request whose session was replaced after its change was made (R324): sending it again
+#: The refusal of a deploy request whose session was replaced after its change was made: sending it again
 #: would make the change twice, so the caller is pointed at what stands
 _DEPLOY_DONE_SESSION_CHANGED = (
     'The session changed after the change was made, so its answer was not sent: read the deployment to see it'
 )
 
-#: The refusal of a run whose session was replaced after it started (R324): the run is the previous session's
+#: The refusal of a run whose session was replaced after it started: the run is the previous session's
 _RUN_SESSION_CHANGED = "The session changed after the run started: it is the previous session's"
 
-#: The refusal of an answer whose session was replaced while it was read (R324): one session's rows, described
+#: The refusal of an answer whose session was replaced while it was read: one session's rows, described
 #: with the next session's identity, never reach it
 _DEPLOY_READ_SESSION_CHANGED = 'The session changed while the request ran, so its answer was not sent: send it again'
 
@@ -190,7 +190,7 @@ class _DeployBase(DAPConn):
 
     def _session_snapshot(self) -> Tuple[Tuple[Any, ...], Dict[str, str]]:
         """
-        The session a mutating deploy handler acts for, read before its first await (R314).
+        The session a mutating deploy handler acts for, read before its first await.
 
         A second ``auth`` on the connection replaces ``_account_info`` while a
         handler may be suspended: one that reads its org before an await and
@@ -198,7 +198,7 @@ class _DeployBase(DAPConn):
         actor. A handler takes this snapshot with its org (no await between),
         writes every audit identity from it, and calls
         ``_require_same_session`` before each effect and its reply. What it
-        holds is the session's standing (``session_standing``, R324): a
+        holds is the session's standing (``session_standing``): a
         refresh of the same person's token with the same rights is no change,
         so a deploy that spans one is made and answered.
 
@@ -209,13 +209,13 @@ class _DeployBase(DAPConn):
 
     def _require_same_session(self, standing: Tuple[Any, ...], done: str = '') -> None:
         """
-        Refuse once another principal holds the session a deploy handler snapshotted (R314, R324).
+        Refuse once another principal holds the session a deploy handler snapshotted.
 
         Args:
             standing: The standing ``_session_snapshot`` returned.
             done: The refusal once the handler's change was made ('' before
                 it): it says what stands, never "send it again", which would
-                make the change twice (R324).
+                make the change twice.
 
         Raises:
             SessionChanged: The session changed: nothing more is written and
@@ -605,14 +605,14 @@ class _DeployBase(DAPConn):
         checks live in each handler because they differ per subcommand and per
         addressed team.
 
-        A handler's failure goes back only to the session that asked (R314):
+        A handler's failure goes back only to the session that asked:
         the session's standing is read before the handler runs, and a failure
         raised after another principal took the connection (a content write,
         the store gate, any registry call) reaches the replacing session as
         ``SessionChanged``, never as the error, whose text names the previous
         session's versions, states and storage. What the handler did before
         it failed stands (a version it marked failed stays so). So does its
-        answer (R324): a read that awaited the registry and then described
+        answer: a read that awaited the registry and then described
         its rows with the connection's identity (``_describe``, the audience
         handles) would describe one session's rows with the next session's
         teams; once another principal holds the connection, no answer is
@@ -740,7 +740,7 @@ class DeployCommands(_DeployBase):
         version's review state, runs after the write.
 
         Every write names the org and actor of one session snapshot, taken
-        before the first await (R314). A session replaced on the connection
+        before the first await. A session replaced on the connection
         while the version was stored is refused (``SessionChanged``) after
         the version's audit row: no one-step deploy and no reply.
         """
@@ -867,7 +867,7 @@ class DeployCommands(_DeployBase):
         full_name = project_id
 
         # ONE snapshot of the session, with no await before it or before the
-        # registry write (R314): every write below (the registry row, its
+        # registry write: every write below (the registry row, its
         # content, its state, the audit row, the one-step deploy) names this
         # session's org and actor, never the next one's, and once a second
         # `auth` replaced the session the one-step deploy and the reply are
@@ -941,10 +941,10 @@ class DeployCommands(_DeployBase):
         # The version, its content, its state and its audit row are behind,
         # all under the snapshot's org and actor: the version exists and its
         # audit row says who added it. A second `auth` that replaced the
-        # session meanwhile is refused the rest (R314): the one-step deploy
+        # session meanwhile is refused the rest: the one-step deploy
         # is not made on the previous session's authority, and the reply
         # (the artifact, the org) never goes to the next session
-        # The refusals say what stands (R324): sending the request again would add another version
+        # The refusals say what stands: sending the request again would add another version
         session_changed = (
             'The session changed after the version was added, so it was not deployed and its answer was '
             'not sent: deploy that version from the deployment rail'
@@ -983,7 +983,7 @@ class DeployCommands(_DeployBase):
             new_version: The version just added.
             actor: The deploying session's audit identity (``_actor``), read
                 with its snapshot: every withdrawal names who deployed, never
-                a session that replaced theirs meanwhile (R314).
+                a session that replaced theirs meanwhile.
         """
         try:
             rail = await account.deployments_versions(org_id, project_id)
@@ -1031,7 +1031,7 @@ class DeployCommands(_DeployBase):
         if not self._teams_with('task.control'):
             raise PermissionError("Permission 'task.control' denied")
         org_id = self._org_id()
-        # The org and the actor of one session (R314): the delete is the first
+        # The org and the actor of one session: the delete is the first
         # await, so the audit row names who deleted, never a session that
         # replaced theirs meanwhile, and that session gets no reply
         standing, actor = self._session_snapshot()

@@ -1219,6 +1219,32 @@ def test_clone_names_its_folder_after_the_repository() -> None:
     inst.endInstance()
 
 
+@pytest.mark.usefixtures('areas_in_tmp_path')
+@pytest.mark.parametrize(
+    'url, shown, folder',
+    [
+        (
+            'https://alice:hunter2-pw@github.com/acme/tools.git',
+            'https://github.com/acme/tools.git',
+            'tools',
+        ),
+        # No path: the folder was named after the URL's last part, the password and host before
+        ('http://alice:hunter2-pw@git.example.com', 'http://git.example.com', 'git.example.com'),
+    ],
+)
+def test_a_clone_result_never_shows_a_login_written_in_the_url(url: str, shown: str, folder: str) -> None:
+    """A user name and password written in the clone URL appear neither in the result's URL nor in its folder."""
+    clones: list = []
+    inst = _request(_git_global())
+    with patch.object(_pygit2_stub, 'clone_repository', side_effect=_cloned(clones)):
+        result = _ok(_invoke(inst, 'git.clone', {'url': url}))
+    # libgit2 is given the URL as written; the result names it without the login
+    assert clones[0][0] == url
+    assert result['url'] == shown and os.path.basename(result['path']) == folder
+    assert 'hunter2-pw' not in str(result) and 'alice' not in result['url']
+    inst.endInstance()
+
+
 def test_a_configured_local_path_is_opened_in_place_and_never_deleted(tmp_path: Path) -> None:
     """A local repoPath is not a working area: each request opens it, and no request's end deletes it."""
     (tmp_path / '.git').mkdir()
@@ -1468,6 +1494,27 @@ def test_the_token_is_not_given_to_a_clone_url_on_another_host(url: str) -> None
     assert user_pass.call_count == 0
     assert len(given) == 1 and isinstance(given[0], GitError)
     assert 'only to the configured repository' in _err(result) and _TOKEN not in _err(result)
+
+
+@pytest.mark.usefixtures('areas_in_tmp_path')
+def test_a_token_configured_for_a_sharp_s_host_is_never_given_to_the_ss_host() -> None:
+    # Failing first: Python's IDNA 2003 codec maps 'ß' to 'ss', so faß.de and fass.de were one endpoint and the token
+    # configured for one went to the other. The HTTP clients and libgit2 send faß.de as xn--fa-hia.de
+    configured = 'https://faß.de/acme/tools.git'
+    result, given, user_pass, _keypair = _clone_with(_auth_global(configured, 'token'), 'https://fass.de/acme/x.git')
+    assert user_pass.call_count == 0
+    assert len(given) == 1 and isinstance(given[0], GitError)
+    assert _TOKEN not in _err(result)
+
+
+@pytest.mark.usefixtures('areas_in_tmp_path')
+def test_a_token_configured_for_a_sharp_s_host_is_given_to_its_punycode_spelling() -> None:
+    configured = 'https://faß.de/acme/tools.git'
+    result, given, user_pass, _keypair = _clone_with(
+        _auth_global(configured, 'token'), 'https://xn--fa-hia.de/acme/other.git'
+    )
+    _ok(result)
+    user_pass.assert_called_once_with('alice', _TOKEN)
 
 
 @pytest.mark.usefixtures('areas_in_tmp_path')
@@ -1898,6 +1945,8 @@ def test_a_repository_url_whose_host_part_is_not_plain_is_refused(url: str) -> N
         ('https://alice:t0ken@Git.Example.COM.:8443/acme/tools.git', ('https', 'git.example.com', 8443)),
         ('https://[::1]:8443/acme/tools.git', ('https', '::1', 8443)),
         ('git@git.example.com:acme/to@ols.git', ('ssh', 'git.example.com', 22)),
+        # As the clients send it (IDNA 2008, UTS 46), never Python's IDNA 2003 'fass.de' (red on the codec)
+        ('https://Faß.De/acme/tools.git', ('https', 'xn--fa-hia.de', 443)),
     ],
 )
 def test_the_endpoint_of_a_plain_host_part(url: str, endpoint: tuple) -> None:

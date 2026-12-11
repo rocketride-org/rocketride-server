@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-A published agent's requirements are a function of the versions actually served (R76 gap 1, R301).
+A published agent's requirements are a function of the versions actually served.
 
 The registry (publish rows, artifacts, an app's recorded pipes) and the
 keyring are stand-ins; a stored pipeline's needs are written into it as

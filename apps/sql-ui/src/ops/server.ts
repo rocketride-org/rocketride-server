@@ -54,7 +54,7 @@ export function serveSqlOps(channel: ToolChannel): () => void {
 	// An editor document's save, committed in this (the owner) realm: the
 	// reply waits for the store write, and a failed write is the caller's
 	// rejection (its message crosses the channel), so the editor closes only
-	// on a save that landed (R313)
+	// on a save that landed
 	ops.serve('sql.saveConnection', async ({ conn }) => {
 		await upsertSavedConnection(conn);
 	});

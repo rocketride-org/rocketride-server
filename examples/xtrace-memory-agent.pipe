@@ -72,7 +72,6 @@
       "name": "xTrace Memory",
       "config": {
         "type": "tool_xtrace_memory",
-        "user_id": "demo-user",
         "agent_id": "assistant",
         "group_ids": "",
         "search_mode": "compose"

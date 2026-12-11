@@ -1,0 +1,272 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""
+Sealed spans in the run log: the token, the escape, the client's view and the org's run-log keys.
+
+A sealed record keeps each held value as a token a client always reads as ``***`` (no key) and replay opens (the
+org's key of the token's generation, bound to the org and the stream). Node data that holds the private-use
+characters, or a whole forged token, is stored escaped and reads back exactly as written. The org's keys are
+internal keyring rows (the OSS file keyring here): made on the first seal, one per generation, kept when a new one is
+made, and opened again after a restart.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import threading
+from pathlib import Path
+
+import pytest
+
+from ai.egress.credentials_file import FileKeyringBackend
+from ai.egress.keyring import RUN_LOG_KEY_TYPE, keyring_backend, set_keyring_backend
+from ai.modules.task import run_log_seal as seal
+
+ORG = 'org-1'
+SECRET = 'sk-placeholder-0123456789abcdef'  # gitleaks:allow (a fixture)
+FORMS = [SECRET]
+
+
+def _sealer(key: bytes, aad: bytes, generation: int = 1):
+    return lambda text: seal.seal_token(generation, key, aad, text)
+
+
+def _replay(value, key: bytes, aad: bytes, unopened=None):
+    unopened = [] if unopened is None else unopened
+    return seal._walk(value, lambda text: seal.open_text(text, lambda m: seal.open_token(m, key, aad), unopened))
+
+
+# ==== The token and the two copies ============================================
+
+
+def test_one_scan_makes_the_clients_masked_copy_and_the_stored_sealed_copy_that_replay_opens_exactly():
+    key, aad = os.urandom(32), seal.associated_data(ORG, 'stream-a')
+    body = {'msg': f'key={SECRET} and {SECRET}{SECRET}', 'n': 3, 'items': [SECRET, 'plain'], 'none': None}
+    client, stored = seal.seal_copies(body, FORMS, _sealer(key, aad))
+    assert client == {'msg': 'key=*** and ***', 'n': 3, 'items': ['***', 'plain'], 'none': None}
+    assert SECRET not in json.dumps(stored)
+    assert seal.TOKEN.search(stored['msg'])
+    assert _replay(stored, key, aad) == body
+    # A client read of the stored copy needs no key and reads exactly the client's copy
+    assert seal._walk(stored, seal.client_text) == client
+
+
+def test_a_held_value_used_as_a_key_is_masked_in_both_copies():
+    # Failing first: keys were left as they were, so the client's copy and the stored copy both held the value
+    key, aad = os.urandom(32), seal.associated_data(ORG, 'stream-a')
+    client, stored = seal.seal_copies({SECRET: 'ok', 'plain': SECRET}, FORMS, _sealer(key, aad))
+    assert SECRET not in json.dumps(client) and SECRET not in json.dumps(stored)
+    assert client == {'***': 'ok', 'plain': '***'} and list(stored) == ['***', 'plain']
+
+
+@pytest.mark.parametrize('other', [('org-2', 'stream-a'), (ORG, 'stream-b')], ids=['another org', 'another stream'])
+def test_a_token_opens_only_in_its_own_org_and_stream(other):
+    key = os.urandom(32)
+    _client, stored = seal.seal_copies({'v': SECRET}, FORMS, _sealer(key, seal.associated_data(ORG, 'stream-a')))
+    unopened: list = []
+    assert _replay(stored, key, seal.associated_data(*other), unopened) == {'v': '***'}
+    assert unopened == [1]
+
+
+def test_a_tampered_token_does_not_open_and_reads_as_the_mask():
+    key, aad = os.urandom(32), seal.associated_data(ORG, 's')
+    _client, stored = seal.seal_copies({'v': SECRET}, FORMS, _sealer(key, aad))
+    match = seal.TOKEN.search(stored['v'])
+    # The second-last character of the base64url text: always whole data bits (the last may hold unused ones,
+    # which a lenient decoder ignores, so flipping it could leave the token opening)
+    flipped = (
+        stored['v'][: match.end() - 3]
+        + ('A' if stored['v'][match.end() - 3] != 'A' else 'B')
+        + stored['v'][match.end() - 2 :]
+    )
+    unopened: list = []
+    assert _replay({'v': flipped}, key, aad, unopened) == {'v': '***'} and unopened == [1]
+    assert seal.client_text(flipped) == '***'
+
+
+# ==== The private-use code points, and forged tokens (condition 3) ===========
+
+
+@pytest.mark.parametrize(
+    'data',
+    [
+        '',
+        '',
+        '',
+        'x',
+        'arr2.1.AAAAAAAAAAAAAAAA.' + 'B' * 30 + '',
+    ],
+)
+def test_node_data_holding_the_private_use_characters_reads_back_exactly_as_written(data):
+    key, aad = os.urandom(32), seal.associated_data(ORG, 's')
+    client, stored = seal.seal_copies({'v': data}, FORMS, _sealer(key, aad))
+    assert client == {'v': data}
+    assert seal._walk(stored, seal.client_text) == {'v': data}
+    assert _replay(stored, key, aad) == {'v': data}
+
+
+def test_a_forged_token_in_node_data_is_stored_escaped_never_opened_never_masked():
+    key, aad = os.urandom(32), seal.associated_data(ORG, 's')
+    forged = seal.seal_token(1, key, aad, 'node output that looks sealed')
+    client, stored = seal.seal_copies({'v': forged}, FORMS, _sealer(key, aad))
+    # Stored escaped: no well-formed token is left in the stored string, so nothing reads it as one
+    assert not seal.TOKEN.search(stored['v'].replace(seal.ESCAPE + seal.TOKEN_START, ''))
+    assert seal._walk(stored, seal.client_text) == {'v': forged} == client
+    unopened: list = []
+    assert _replay(stored, key, aad, unopened) == {'v': forged} and unopened == []
+
+
+@pytest.mark.parametrize('junk', ['rr2.zz', 'x', '', 'rr2.1.short.x'])
+def test_a_corrupted_string_reads_without_raising_kept_as_it_is(junk):
+    assert seal.client_text(junk) == junk
+    unopened: list = []
+    assert seal.open_text(junk, lambda m: None, unopened) == junk and unopened == []
+
+
+def test_escape_then_read_is_the_identity_on_any_text_of_the_private_use_characters():
+    random.seed(7)
+    alphabet = 'ab'
+    for _ in range(5000):
+        text = ''.join(random.choice(alphabet) for _ in range(random.randint(0, 12)))
+        assert seal.client_text(seal.escape(text)) == text
+
+
+# ==== Records and chunks: old served whole, new served masked (condition 1) ==
+
+
+def test_a_record_without_the_seal_stamp_is_served_exactly_as_stored():
+    old = {'event': 'apaevt_sse', 'body': {'data': f'written before: {SECRET} '}}
+    assert seal.client_record(old) is old
+
+
+def test_a_sealed_record_is_served_masked_and_a_chunk_masks_only_its_sealed_lines():
+    key, aad = os.urandom(32), seal.associated_data(ORG, 's')
+    _client, stored_body = seal.seal_copies({'data': f'value {SECRET}'}, FORMS, _sealer(key, aad))
+    record = {'event': 'apaevt_sse', 'body': stored_body, 'seal': 1}
+    assert seal.client_record(record) == {'event': 'apaevt_sse', 'body': {'data': 'value ***'}, 'seal': 1}
+
+    new_line = json.dumps(record, separators=(',', ':')) + '\n'
+    old_line = json.dumps({'event': 'apaevt_sse', 'body': {'data': f'old {SECRET}'}}) + '\n'
+    plain_line = json.dumps({'event': 'output', 'seal': 1, 'body': {'output': 'nothing held'}}) + '\n'
+    first, second, third = seal.client_chunk(new_line + old_line + plain_line).splitlines(keepends=True)
+    assert json.loads(first)['body']['data'] == 'value ***'
+    # Old lines and lines with nothing sealed are served byte for byte
+    assert second == old_line and third == plain_line
+
+
+def test_a_record_with_nothing_held_is_stored_escaped_and_stamped():
+    stored = seal.escape_record({'event': 'output', 'body': {'output': 'xy'}})
+    assert stored['seal'] == 1 and stored['body']['output'] == 'xy'
+    assert seal.client_record(stored)['body']['output'] == 'xy'
+
+
+# ==== The org's run-log keys: internal keyring rows (condition 2) ============
+
+
+@pytest.fixture
+def file_keyring(tmp_path: Path):
+    """The OSS file keyring, registered for the test, and the key cache emptied around it."""
+    ring = FileKeyringBackend(str(tmp_path / 'credentials.json'))
+    before = keyring_backend()
+    set_keyring_backend(ring)
+    seal.KEYS.forget()
+    yield ring
+    seal.KEYS.forget()
+    set_keyring_backend(before)
+
+
+def test_the_first_seal_makes_generation_one_as_an_internal_org_row(file_keyring):
+    generation, key = seal.KEYS.for_sealing(ORG)
+    assert generation == 1 and len(key) == 32
+    [row] = file_keyring.list(org_id=ORG, scope_kind='org', scope_id=ORG, provider=RUN_LOG_KEY_TYPE)
+    assert (row.provider, row.name, dict(row.fields)) == (RUN_LOG_KEY_TYPE, 'run-log-key-g1', {'generation': 1})
+    # The key is the row's secret, sealed like any credential: never in the row's fields
+    assert key.hex() not in json.dumps(dict(row.fields))
+
+
+def test_a_restart_reads_the_same_key_back_so_replay_opens_what_was_sealed(file_keyring, tmp_path):
+    generation, key = seal.KEYS.for_sealing(ORG)
+    aad = seal.associated_data(ORG, 's')
+    _client, stored = seal.seal_copies({'v': SECRET}, FORMS, _sealer(key, aad, generation))
+    # A new server: a new keyring object on the same file, an empty cache
+    set_keyring_backend(FileKeyringBackend(str(tmp_path / 'credentials.json')))
+    seal.KEYS.forget()
+    again = seal.KEYS.key(ORG, generation)
+    assert again == key and _replay(stored, again, aad) == {'v': SECRET}
+
+
+def test_a_new_generation_seals_new_runs_and_keeps_every_old_one_openable(file_keyring):
+    first, key_one = seal.KEYS.for_sealing(ORG)
+    aad = seal.associated_data(ORG, 's')
+    _c, old = seal.seal_copies({'v': SECRET}, FORMS, _sealer(key_one, aad, first))
+    assert seal.KEYS.new_generation(ORG) == 2
+    second, key_two = seal.KEYS.for_sealing(ORG)
+    assert second == 2 and key_two != key_one
+    seal.KEYS.forget()
+    assert _replay(old, seal.KEYS.key(ORG, 1), aad) == {'v': SECRET}
+
+
+def test_a_deleted_generation_reads_as_unopened_never_as_a_failure(file_keyring):
+    generation, key = seal.KEYS.for_sealing(ORG)
+    aad = seal.associated_data(ORG, 's')
+    _c, stored = seal.seal_copies({'v': SECRET}, FORMS, _sealer(key, aad, generation))
+    [row] = file_keyring.list(org_id=ORG, scope_kind='org', scope_id=ORG, provider=RUN_LOG_KEY_TYPE)
+    file_keyring.delete(row.id, org_id=ORG)
+    seal.KEYS.forget()
+    assert seal.KEYS.key(ORG, generation) is None
+    unopened: list = []
+    assert seal.open_text(stored['v'], lambda m: None, unopened) == '***' and unopened == [1]
+    # A client read never needed the key
+    assert seal.client_text(stored['v']) == '***'
+
+
+def test_two_writers_sealing_an_orgs_first_span_at_once_make_one_generation(file_keyring):
+    results: list = []
+
+    def first_seal():
+        keys = seal.RunLogKeys()
+        results.append(keys.for_sealing(ORG))
+
+    threads = [threading.Thread(target=first_seal) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    rows = file_keyring.list(org_id=ORG, scope_kind='org', scope_id=ORG, provider=RUN_LOG_KEY_TYPE)
+    assert [row.name for row in rows] == ['run-log-key-g1']
+    assert len({result for result in results}) == 1
+
+
+def test_no_keyring_means_no_key_and_the_caller_masks_instead():
+    before = keyring_backend()
+    set_keyring_backend(None)
+    seal.KEYS.forget()
+    try:
+        assert seal.KEYS.for_sealing(ORG) is None
+    finally:
+        set_keyring_backend(before)
+
+
+# ==== Only the server's own reader touches the internal rows =================
+
+
+def test_every_keyring_row_reader_refuses_or_skips_the_internal_type():
+    """
+    A static walk: every module that reads keyring rows (secret, list, usable, get) refuses or skips the internal
+    type, or is the run-log seal module itself. A new reader fails here until it does.
+    """
+    src = Path(__file__).resolve().parents[4] / 'src' / 'ai'
+    reader = re.compile(r'backend\.(secret|list|usable|get)\b')
+    found = {}
+    for path in src.rglob('*.py'):
+        text = path.read_text(encoding='utf-8')
+        if reader.search(text):
+            found[path.relative_to(src).as_posix()] = 'is_internal_type' in text or path.name == 'run_log_seal.py'
+    assert found, 'no keyring reader found: the walk is broken'
+    assert all(found.values()), {name: ok for name, ok in found.items() if not ok}

@@ -1658,7 +1658,17 @@ def _imports_outbound(sub: ast.AST, name: str) -> Optional[bool]:
             return sub.level == 0 and sub.module == OUTBOUND_MODULE.rsplit('.', 1)[0] and alias.name == 'outbound'
     elif isinstance(sub, ast.Import):
         for alias in sub.names:
-            if (alias.asname or alias.name.split('.')[0]) == name:
+            if alias.asname is None and '.' in alias.name:
+                root = alias.name.split('.')[0]
+                if root != name:
+                    continue
+                if root == OUTBOUND_MODULE.split('.')[0]:
+                    # ``import ai.common.utils`` binds the package ``ai`` itself: the same object every other import
+                    # of it binds, the outbound one included, so it does not decide what the name is
+                    continue
+                # ``import outbound.other`` binds ``outbound`` to another package, whatever the file aliased
+                return False
+            if (alias.asname or alias.name) == name:
                 return alias.name == OUTBOUND_MODULE
     return None
 

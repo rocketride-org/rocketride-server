@@ -54,7 +54,10 @@ def configured_keys(config: Mapping[str, Any]) -> Tuple[Optional[str], Dict[str,
 
     Returns:
         The top-level ``laneName`` (None when not set), and the ``lanes`` mapping
-        of lane type to result key, keeping only the entries that name both.
+        of lane type to result key, keeping only the entries that name both; a
+        later entry for a lane replaces an earlier one. The services file declares
+        ``lanes`` with ``itemKey: laneId`` so the reserved-key rule judges these
+        same entries (rocketlib ``_used_items``).
     """
     lanes = {}
     # The lanes specifier of the generic service

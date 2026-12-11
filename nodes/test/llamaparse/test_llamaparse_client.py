@@ -553,6 +553,40 @@ def test_each_request_client_takes_the_operators_outbound_proxy_and_ca(parser_mo
     assert 'LlamaParse test operator CA' in common_names(kwargs['verify'])
 
 
+def test_each_request_client_trusts_a_custom_endpoints_ca_beside_the_usual_roots_and_is_built_as_before_without_one(
+    parser_module, monkeypatch
+):
+    """A custom endpoint's CA reaches each request's client beside certifi's roots; LlamaParse's own region uses none."""
+    from .._operator_ca import common_names, no_operator_ca, private_ca
+
+    ca = private_ca('LlamaParse connection test CA')
+    # The CA counts only with a custom endpoint: LlamaParse's own regions hold public certificates
+    assert parser_module.api_ca({'customEndpoint': 'https://llama.corp.example', 'caCertificate': ca}) == ca.strip()
+    assert parser_module.api_ca({'region': 'eu', 'caCertificate': ca}) == ''
+
+    # No operator CA, so a client with no connection CA is built with httpx's own roots, as before
+    no_operator_ca(monkeypatch)
+    built = []
+    real = httpx.AsyncClient
+
+    def recording(**kwargs):
+        if 'cookies' in kwargs:
+            built.append(kwargs)
+            kwargs = {key: value for key, value in kwargs.items() if key != 'verify'}
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, 'AsyncClient', recording)
+    with _Upstream() as upstream:
+        client = _LlamaParse(**parser_module.llama_parse_args({}, _KEY, upstream.url(_BASE)))
+        parser_module.Parser('llamaparse', {}, client, _process(), ca).parse(b'%PDF-1.7 a', 'a.pdf')
+        parser_module.Parser('llamaparse', {}, client, _process()).parse(b'%PDF-1.7 b', 'b.pdf')
+
+    with_ca, without = built
+    trusted = common_names(with_ca['verify'])
+    assert 'LlamaParse connection test CA' in trusted and len(trusted) > 1
+    assert 'verify' not in without and without['trust_env'] is False
+
+
 def test_a_key_llamaparse_refuses_fails_the_parse_naming_the_connection(parser_module, sdk):
     with _Upstream() as upstream:
         upstream.answers['upload'] = (401, {}, {'detail': 'Invalid API key llx-...'})
@@ -765,6 +799,7 @@ def test_no_log_line_or_lane_holds_a_value_of_the_blocks_secrets(parser_module, 
         owner = SimpleNamespace(
             _apikey=_KEY,
             _base_url=upstream.url(_BASE),
+            _ca_pem='',
             _cacheLock=threading.Lock(),
             _parsers=OrderedDict(),
             process=_process(),

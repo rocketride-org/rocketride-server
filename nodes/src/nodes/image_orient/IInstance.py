@@ -24,9 +24,10 @@
 import json
 
 from ai.common.avi.descriptor import (
-    descriptor_from_payload,
+    description_from_payload,
     forward_enriched_image,
-    image_begin_payload,
+    description_to_payload,
+    nested_source,
     current_object_path,
     inherited_or_derived_name,
     next_stream_index,
@@ -79,7 +80,7 @@ class IInstance(IInstanceBase):
         """
         if aviAction == AVI_ACTION.BEGIN:
             self._buffer = bytearray()
-            self._descriptor = descriptor_from_payload(buffer)
+            self._descriptor = description_from_payload(buffer)
             self._mime = mimeType
         elif aviAction == AVI_ACTION.WRITE:
             if buffer:
@@ -124,16 +125,17 @@ class IInstance(IInstanceBase):
         """
         if not wants_image:
             return
-        # Taken from the incoming descriptor, never derived: image_begin_payload's fallback is
-        # PIL-based and this node has no Pillow. Absent, they are omitted — sinks tolerate that.
-        meta = getattr(self._descriptor, 'metadata', None)
+        # Taken from the incoming description, never derived: the dimension fallback is
+        # PIL-based and this node has no Pillow. Absent, they are omitted — sinks tolerate
+        # that, and a producer need not have said them
+        inbound = self._descriptor if isinstance(self._descriptor, dict) else {}
         forward_enriched_image(
             self.instance,
             self._descriptor,
             self._mime,
             source,
-            width=getattr(meta, 'width', None),
-            height=getattr(meta, 'height', None),
+            width=inbound.get('width'),
+            height=inbound.get('height'),
             stream_index=next_stream_index(self, 'image'),
         )
 
@@ -148,10 +150,12 @@ class IInstance(IInstanceBase):
             data: The rotated, re-encoded image.
             record: The decision record, carrying the rotated dimensions.
         """
-        payload = image_begin_payload(
-            self._descriptor,
+        payload = description_to_payload(
             size=len(data),
             source_mime=self._mime,
+            origin='extracted',
+            # The image this one was turned from, nested under `source`
+            source=nested_source(self._descriptor) or None,
             stream_index=next_stream_index(self, 'image'),
             width=record.get('width'),
             height=record.get('height'),

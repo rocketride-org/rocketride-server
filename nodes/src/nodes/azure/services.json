@@ -49,8 +49,8 @@
 	// key is the one the node keyed by before it keyed by its connection, byte for byte (blob.cpp:102-109
 	// @ a4a7e1e2c2: the account name, "/", the endpoint suffix, its default when unset; a target adds
 	// "/<storePath>" in the node): it named every object URL, so a pin the rule makes holds while the
-	// run's connection is for that account. A pin set from a ${ROCKETRIDE_*} variable has no store: a run
-	// fills it as it fills every node's config, and the store comes from that key
+	// run's connection is for that account. A pin with no store takes the store the rule makes from its
+	// key, which must still be exactly the rule's
 	//
 	"stateKeyRule": {
 		"requires": ["parameters.accountName"],

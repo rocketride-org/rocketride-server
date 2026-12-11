@@ -27,12 +27,12 @@ more than one provider. The pipeline names no key:
 }
 ```
 
-A few nodes still declare their own key field (such as `tool_n8n`'s `apiKey`
-or `telegram`'s `botToken`). That field holds a `${ROCKETRIDE_...}` reference,
-never the key, and the value comes from the environment the run is started
-from. Otherwise `${ENV_VAR}` substitution is for non-secret configuration. Only
-`ROCKETRIDE_`-prefixed variables are substituted — a reference to any other
-variable is replaced with `<REDACTED>`. See [Best Practices: Credential management](/guides/best-practices#credential-management).
+A node's key belongs in its connection. A node that still declares its own
+key field holds what is written in that field, in the pipeline itself, so
+treat such a pipeline file as a secret (see [Pipeline file security](#pipeline-file-security)).
+A `${...}` placeholder in a pipeline is never filled in from an environment
+at run time: it is text like any other in its setting (see the placeholder rule under
+[Pipeline process isolation](#pipeline-process-isolation)). See [Best Practices: Credential management](/guides/best-practices#credential-management).
 
 ## Pipeline process isolation
 
@@ -45,7 +45,8 @@ inherit the engine's full environment, only an allowlist:
   `HUGGINGFACE_HUB_TOKEN`, `HF_API_TOKEN`), which pass only when you opt them
   in with `RR_SUBPROCESS_ENV`
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
-  `RR_PROC_PRIVATE`, `RR_DUMPABLE` and `RR_MOCK` (test servers only), and
+  `RR_PROC_PRIVATE`, `RR_TRUSTED_MODEL_CODE`, `RR_DUMPABLE` and `RR_MOCK` (test
+  servers only), and
   the engine's crash-reporting overrides on Linux, `RR_CRASHPAD_HANDLER` and
   `RR_CRASHDB_DIR`. A bare
   provider variable (such as `OPENAI_API_KEY`) is not on the list: on a
@@ -55,15 +56,11 @@ inherit the engine's full environment, only an allowlist:
 No `ROCKETRIDE_` variable reaches a task, on any engine, whatever
 `RR_SUBPROCESS_ENV` names (a bare `*` included). `ROCKETRIDE_` is the clients'
 namespace: the address and key an SDK, the CLI or the extension reads, and
-values a client may write (a request's `env`, the account's environment). A
-pipeline still uses those values: a `${ROCKETRIDE_OPENAI_KEY}` in a node's
-configuration is filled in by the server, before the task reads its
-configuration, from the run's environment chain (your organisation's, team's
-and user's values, or the server's own `ROCKETRIDE_` environment on a
-self-hosted install); values sent with a single call fill it only on the
-caller's own dev run. The value reaches the node as configuration, never as a
-variable of the task's process (and a pipeline may not read the engine's
-environment itself: see the `$ENV[...]` rule below). A program a
+values a client may write (a request's `env`, the account's environment).
+Those values do not reach a pipeline either: nothing fills a `${...}`
+placeholder (the placeholder rule below), and a pipeline may not read the
+engine's environment itself (the `$ENV[...]` rule below). A node's value is
+its connection, or what its setting holds. A program a
 node starts (a stdio MCP server, say) gets no `ROCKETRIDE_` variable from the
 engine either; one it needs goes in that node's own environment setting. The
 engine's own settings are `RR_` names, which a task does not get unless listed
@@ -112,13 +109,18 @@ whatever `RR_SUBPROCESS_ENV` says:
   `--runtime=spawn` gets a fresh, empty home folder of its own in the system
   temp folder instead, with `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` (and on Windows
-  `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`) pointing into it. When
-  the launch ends the engine tries to remove the folder; a removal that fails
-  is logged, naming the folder, and the folder stays until a later server
-  start removes it (once it is a day unchanged and its server is gone). Until
-  then, what the task wrote there stays on disk. A task in a container or a
-  pod keeps the image's own home, new with each one, and gets none of the
-  cache paths below (see [Tasks in containers](/operate/self-hosting/task-containers)).
+  `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`) pointing into it, and
+  `TMPDIR`, `TMP` and `TEMP` naming a `tmp` folder inside it, on every
+  platform, so a temporary file the task makes is its own, not beside other
+  launches' in the engine's temporary folder; being inside the home, the
+  `tmp` folder and what the task wrote there go with it in both removals
+  below. When the launch ends the
+  engine tries to remove the folder; a removal that fails is logged, naming
+  the folder, and the folder stays until a later server start removes it
+  (once it is a day unchanged and its server is gone). Until then, what the
+  task wrote there stays on disk. A task in a container or a pod keeps the
+  image's own home and `/tmp`, new with each one, and gets none of the cache
+  paths below (see [Tasks in containers](/operate/self-hosting/task-containers)).
   The model and package caches keep the engine's locations, so a task
   finds the models and wheels earlier launches downloaded: `HF_HOME`,
   `TORCH_HOME`, `NLTK_DATA`, `EASYOCR_MODULE_PATH`, `DOCTR_CACHE_DIR`,
@@ -189,19 +191,29 @@ the platform left in a task's environment on a hosted engine, the operator's
 on a self-hosted one. The check is wider than the engine's own trigger: any
 case, with each `%name%` able to stand for any text, anywhere in a key or a
 value, at any depth, in the components, their configuration and the
-pipeline's own fields, as written and once its `${ROCKETRIDE_*}` references
-are filled in (so a stored setting whose value holds `$ENV[`, or fills a
-placeholder whose value does, counts like any other value; nothing is
-decrypted first). Validate reports each place, and every start refuses the
-run before an engine starts, with:
+pipeline's own fields (a stored setting's value counts like any other value;
+nothing is decrypted first). Validate reports each place, and every start
+refuses the run before an engine starts, with:
 
-> `<component>: <field> holds $ENV[...], which the engine would read from its own environment; no engine takes one. Put the value in the node’s settings or its connection, or name a ROCKETRIDE_ variable of your org, team or user as ${ROCKETRIDE_NAME}.`
+> `<component>: <field> holds $ENV[...], which the engine would read from its own environment; no engine takes one. Put the value in the node’s settings or its connection.`
 
 It names the component and the field, never the value. A pipeline's own
 argument that could spell `$ENV[`, and the `trace` parameter of `POST /task`,
 refuse the run in the same way: `The pipeline argument <option> holds $ENV[...],
 which the engine would read from its own environment; no engine takes one.
 Remove it from the arguments.`
+
+On every engine, hosted or self-hosted, a `${...}` placeholder in a pipeline
+is ordinary text, whatever its name (`${ROCKETRIDE_OPENAI_KEY}`, `${HOME}`)
+and wherever it sits: in any key or value of the components, their
+configuration or the pipeline's own fields, alone or inside a longer string.
+Nothing fills it: not the server, not the engine, not a client, and the
+server takes no environment from a client to fill it from. Its setting takes it
+as it takes any other text (a setting that must be a number refuses it), so the
+placeholder reads the same for every caller. A secret belongs in the
+node's connection, and any other value is written in the node's setting. The
+values kept as your organisation's, team's or user's variables stay where
+they are; no pipeline reads them.
 
 On every engine, a pipeline's own copy of an option the engine sets on a
 task's command line is not passed to the task: `--autoterm`, `--monitor`,
@@ -274,6 +286,35 @@ Limits of `RR_PROC_PRIVATE`:
 For strict separation between pipelines, run them under different OS users or
 in separate containers: `--runtime=docker` starts every task in a container of
 its own (see [Tasks in containers](/operate/self-hosting/task-containers)).
+
+### A model's own repository code
+
+The embedding (sentence-transformers) and named-entity (transformers) nodes
+load Hugging Face models without running any code from the model's own
+repository: `trust_remote_code` is off. None of their shipped models needs
+it. A model that does (its `config.json` names classes of its own in
+`auto_map`), chosen in a node's custom Model setting, is refused when it
+loads, naming the model and the setting. On a self-hosted engine you can
+allow such a model by naming its exact id in `RR_TRUSTED_MODEL_CODE`, a
+comma-separated list (no wildcard, no prefix): the task's loaders and the
+model server read it from their own environment. A hosted engine, or one
+whose tasks share its host, refuses to start with `RR_TRUSTED_MODEL_CODE`
+set, and so does each task: there, the embedding and named-entity nodes run
+no model's repository code.
+
+Not covered yet: the background removal (`background_removal`) and image
+caption (`caption`) nodes load the model their profile names (BiRefNet,
+Florence-2) with `trust_remote_code` on, at the revision the profile pins.
+They run that model's
+repository code on every engine, a hosted one included, and
+`RR_TRUSTED_MODEL_CODE` does not change it.
+
+The default is in the task's own code (its model loaders), not in the
+server. A task the server starts as a process runs the server's own code, so
+it has the default at once. A task in a container or a pod runs the code of
+its image: it has the default only when the image was built from a release
+that has it, and an image built before that still runs every model's
+repository code. Rebuild the task image when you upgrade.
 
 ## Network exposure
 
@@ -356,10 +397,12 @@ tokens until `MCP_EXPECTED_AUDIENCE` is set; see
 
 ## Pipeline file security
 
-A `.pipe` file is plain JSON. When you use `${ENV_VAR}` substitution, the key
-stays in the environment and never touches disk in the pipeline file. When you
-embed a key directly (for quick local testing), it is stored in plain text —
-treat the file as a secret.
+A `.pipe` file is plain JSON, and what a node's setting holds is stored in it
+in plain text. Keep keys out of it: choose a connection for the node, and the
+pipeline names no key at all. A key written into a node's own setting (for
+quick local testing) is stored in plain text — treat that file as a secret.
+Nothing in a pipeline is filled in from an environment at run time: a `${...}`
+placeholder stays as written.
 
 Do not commit `.pipe` files containing embedded credentials to version control.
 Add them to `.gitignore`:
@@ -368,9 +411,8 @@ Add them to `.gitignore`:
 *.pipe
 ```
 
-In CI/CD, pass the pipeline file through a secrets-expansion step before
-passing it to `rocketride start`, or inject keys via environment variables and
-use `${...}` references.
+In CI/CD, keep keys in connections on the server the pipeline runs on; the
+pipeline file then holds none.
 
 ## Dependency scanning
 

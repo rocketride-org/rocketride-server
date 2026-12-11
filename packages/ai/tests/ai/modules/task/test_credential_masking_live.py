@@ -332,9 +332,9 @@ async def test_a_value_a_node_fetched_reaches_no_reader_and_its_data_arrives_as_
     errors = [reply['error'] for reply in replies if 'error' in reply]
     texts = [json.dumps(event, default=str) for event in events]
 
-    # No reader's text holds the secret in any form: replies other than the output, statuses, events, files, log.
-    # Searched first, so it runs whatever the checks below find
-    places = {'error replies': '\n'.join(errors), 'statuses': json.dumps(statuses, default=str)}
+    # No reader's text holds the secret in any form: every reply (the output's included, which reaches the caller
+    # masked), statuses, events, files, log. Searched first, so it runs whatever the checks below find
+    places = {'replies': json.dumps(replies, default=str), 'statuses': json.dumps(statuses, default=str)}
     places['events'] = json.dumps(events, default=str)
     places['server log'] = server['log'].read_bytes().decode('utf-8', 'replace')
     for path, text in _files_text(server['root'] / 'store').items():
@@ -345,9 +345,10 @@ async def test_a_value_a_node_fetched_reaches_no_reader_and_its_data_arrives_as_
     assert leaks == {}, leaks
     assert any(name.startswith(('store', 'spool')) for name in places), 'no run log was written'
 
-    # The negative control: the node's output text is pipeline data and arrives exactly as written, on both engines
+    # The node's output text is pipeline data: its answer reaches the caller masked, on both engines (the stored
+    # run log keeps it sealed for replay, which the search above proves holds no value in the open)
     outputs = [text for reply in replies for text in (reply.get('text') or [])]
-    assert sum(f'test_credentials data {SECRET}' in text for text in outputs) == 3, replies
+    assert sum('test_credentials data ***' in text for text in outputs) == 3, replies
 
     # The node's text reached the readers, masked: the search above looked at text that was there
     assert len(errors) == 2 and all('test_credentials raise ***' in error for error in errors), errors

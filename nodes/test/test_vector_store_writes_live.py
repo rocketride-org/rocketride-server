@@ -11,7 +11,7 @@ a pgvector database. Each test uses a unique table; no existing data is
 modified. The Doc models and DocumentStoreBase are real, including their
 schema row.
 
-rocketride_vector has no SQL in the engine any more (R7): its write paths
+rocketride_vector has no SQL in the engine any more: its write paths
 (#1986, the tool page caps) are the server's vector backend, tested in
 packages/ai/tests/ai/egress/doors/test_vector.py.
 

@@ -4,14 +4,22 @@
 `describe_pipeline`.
 """
 
+import json
+
 import pytest
 
+from ai.modules.mcp import credentials as credentials_mod
 from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import introspection
 
 
-# A credentialed node declares its variables on the properties themselves, so
-# the readiness catalog comes straight out of these definitions.
+#: The account variables the Qdrant definition below still names.
+_VARIABLES = ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY']
+
+# A credentialed node declares its secret on the properties themselves, so the
+# readiness catalog comes straight out of these definitions. Each setting still
+# names an account variable ("env"), as definitions did before the variable
+# path was removed: no tool reads the caller's variables or wires one.
 _QDRANT_PROPERTIES = [
     {'name': 'url', 'title': 'Cluster URL', 'type': 'string', 'env': 'ROCKETRIDE_QDRANT_URL'},
     {'name': 'apikey', 'title': 'API key', 'type': 'string', 'secret': True, 'env': 'ROCKETRIDE_QDRANT_APIKEY'},
@@ -65,13 +73,17 @@ async def test_list_components_slims_services(fake_engine):
 
 
 @pytest.mark.asyncio
-async def test_list_components_configured_catalog_node_carries_wiring(monkeypatch):
+@pytest.mark.parametrize(
+    'env_keys', [_VARIABLES, [], RuntimeError('scope denied')], ids=['variables_set', 'none_set', 'read_fails']
+)
+async def test_list_components_lists_a_secret_only_node_without_a_wiring(env_keys):
+    """A node that takes its secret in its own setting is listed like any other:
+    its secret is written in its config. Whatever the caller's variables hold,
+    they are not read, and no entry wires one as a ${NAME} placeholder.
+    """
     from .conftest import FakeEngineClient
 
-    engine = FakeEngineClient(
-        services=_services_with_catalog_node(),
-        env_keys=['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY'],
-    )
+    engine = FakeEngineClient(services=_services_with_catalog_node(), env_keys=env_keys)
     registry = ToolRegistry()
     introspection.register(registry)
 
@@ -79,58 +91,10 @@ async def test_list_components_configured_catalog_node_carries_wiring(monkeypatc
 
     assert result['ok'] is True
     assert 'note' not in result
-    assert engine.get_environment_keys_calls == 1
+    assert engine.get_environment_keys_calls == 0
     by_name = {c['name']: c for c in result['components']}
-    assert by_name['store_qdrant']['wiring'] == {
-        'url': '${ROCKETRIDE_QDRANT_URL}',
-        'apikey': '${ROCKETRIDE_QDRANT_APIKEY}',
-    }
-    # Zero-config entry stays unchanged -- no `wiring` key at all.
-    assert 'wiring' not in by_name['ocr']
-
-
-@pytest.mark.asyncio
-async def test_list_components_unconfigured_catalog_node_omitted_with_note(monkeypatch):
-    from .conftest import FakeEngineClient
-
-    engine = FakeEngineClient(
-        services=_services_with_catalog_node(),
-        env_keys=[],  # nothing set -> 'available', not 'configured'
-    )
-    registry = ToolRegistry()
-    introspection.register(registry)
-
-    result = await registry.handler('list_components')(engine, None, {})
-
-    assert result['ok'] is True
-    names = {c['name'] for c in result['components']}
-    assert 'store_qdrant' not in names
-    assert 'ocr' in names
-    assert result['note'] == '1 integrations need setup - call list_integrations.'
-
-
-@pytest.mark.asyncio
-async def test_list_components_env_read_error_omits_catalog_node_not_zero_config(monkeypatch):
-    """CRITICAL: an env-keys read failure must degrade credentialed nodes to
-    'not configured' (omitted) -- it must never crash the tool, and it must
-    never suppress a zero-config node.
-    """
-    from .conftest import FakeEngineClient
-
-    engine = FakeEngineClient(
-        services=_services_with_catalog_node(),
-        env_keys=RuntimeError('scope denied'),
-    )
-    registry = ToolRegistry()
-    introspection.register(registry)
-
-    result = await registry.handler('list_components')(engine, None, {})
-
-    assert result['ok'] is True
-    names = {c['name'] for c in result['components']}
-    assert 'store_qdrant' not in names
-    assert 'ocr' in names
-    assert result['note'] == '1 integrations need setup - call list_integrations.'
+    assert by_name['store_qdrant'] == {'name': 'store_qdrant', 'category': ['store'], 'summary': 'Vector store'}
+    assert '${' not in json.dumps(result)
 
 
 # --- describe_component ---------------------------------------------------
@@ -177,13 +141,12 @@ async def test_describe_component_unknown_name_returns_bad(fake_engine):
 
 
 @pytest.mark.asyncio
-async def test_describe_component_configured_catalog_node_has_credentials_with_wiring(monkeypatch):
+async def test_describe_component_of_a_secret_only_node_is_set_on_the_node_with_no_wiring():
     from .conftest import FakeEngineClient
 
-    engine = FakeEngineClient(
-        services=_services_with_catalog_node(),
-        env_keys=['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY'],
-    )
+    # The caller has every variable the definition names: a catalog that still
+    # wired variables would answer ${ROCKETRIDE_...} here
+    engine = FakeEngineClient(services=_services_with_catalog_node(), env_keys=_VARIABLES)
     registry = ToolRegistry()
     introspection.register(registry)
 
@@ -191,22 +154,22 @@ async def test_describe_component_configured_catalog_node_has_credentials_with_w
 
     assert result['ok'] is True
     assert result['credentials'] == {
-        'status': 'configured',
-        'missing': [],
-        'candidates': [],
-        'wiring': {
-            'url': '${ROCKETRIDE_QDRANT_URL}',
-            'apikey': '${ROCKETRIDE_QDRANT_APIKEY}',
+        'status': 'set on the node',
+        'setup': {
+            'settings': [{'title': 'API key', 'path': 'apikey', 'required': True}],
+            'how': credentials_mod.SECRET_SETUP_HOW,
+            'docs': 'https://qdrant.tech/documentation/',
         },
     }
-    assert 'setup' not in result['credentials']
+    assert '${' not in json.dumps(result)
+    assert engine.get_environment_keys_calls == 0
 
 
 # --- nodes that run on a keyring connection (R276) ------------------------
 
 
 def _services_with_connection_node():
-    """The env node, a zero-config node and a converted llm_openai: a `credentials` block, no `env`."""
+    """The secret-only node, a zero-config node and llm_openai, which has a `credentials` block."""
     services = _services_with_catalog_node()
     services['services']['llm_openai'] = {
         'title': 'OpenAI',
@@ -229,7 +192,6 @@ def _connection_engine(records):
 
     return FakeEngineClient(
         services=_services_with_connection_node(),
-        env_keys=[],
         credential_types=[{'type': 'openai', 'label': 'OpenAI'}],
         credential_records=records,
     )
@@ -263,9 +225,10 @@ async def test_list_components_omits_a_connection_node_without_a_connection():
 
     names = {c['name'] for c in result['components']}
     assert 'llm_openai' not in names
-    assert 'ocr' in names
-    # store_qdrant (no variables set) and llm_openai
-    assert result['note'] == '2 integrations need setup - call list_integrations.'
+    # The secret-only node is listed: its secret is set on the node
+    assert {'ocr', 'store_qdrant'} <= names
+    # llm_openai alone
+    assert result['note'] == '1 integrations need setup - call list_integrations.'
 
 
 @pytest.mark.asyncio
@@ -415,7 +378,6 @@ async def test_resolve_config_passes_provider_and_config_through(fake_engine):
         'paths': {'model': 'model'},
         'params': [],
         'paramKeys': [],
-        'envKeys': [],
     }
     registry = ToolRegistry()
     introspection.register(registry)
@@ -439,7 +401,6 @@ async def test_resolve_config_explains_per_call_parameters(fake_engine):
         'paths': {'maxEdge': 'maxEdge', 'model': 'model'},
         'params': [{'name': 'maxEdge', 'path': 'maxEdge', 'type': 'integer'}],
         'paramKeys': ['maxEdge'],
-        'envKeys': [],
     }
     registry = ToolRegistry()
     introspection.register(registry)

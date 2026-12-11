@@ -58,12 +58,14 @@ yet is one passing row, :data:`NOT_CREATED`: the decision passed, a SQLite
 file needs no extension (C25), and the first run that uses the door creates
 it, so the door is usable and a failing row would tell a new person
 otherwise (the graph door, which refuses SQLite whatever the file, answers
-its refusal as always). With a broker, the provisioner's one call
-(``resolve_db_dsn``, ``/provision``) creates the database when it is not
-there, and it has none that only looks, so the probe never asks it: a target
-whose DSN the listener has not cached (:data:`~.targets.DSN_TTL`) is one
-passing row, :data:`NOT_CHECKED`, which says it was not reached and why
-(whether that database exists cannot be told without creating it). The
+its refusal as always). With a broker, ``/provision`` (``resolve_db_dsn``)
+creates the database when it is not there, so the probe never calls it: a
+target whose DSN the listener has not cached (:data:`~.targets.DSN_TTL`) is
+asked of the provisioner's look-only call (``lookup_db_dsn``, ``/lookup``),
+which creates nothing. A database it has is checked as a cached one is; one it
+does not have is :data:`NOT_CREATED`, as an OSS file not made yet; and when it
+cannot say (an older provisioner has no such call, or it did not answer) the
+row is :data:`NOT_CHECKED`, which says it was not reached and why. The
 checks' backends are built on the target marked as a probe's
 (``Target.probe``): a SQLite file is opened only if it is there (``mode=rw``)
 and its journal mode is left as it is, so a file removed after the resolver
@@ -211,11 +213,12 @@ TOO_MANY_PROBES = (
 #: The passing row of an OSS scope whose SQLite file is not there yet: the probe creates nothing.
 NOT_CREATED = 'not created yet: the first run that uses this door creates it'
 
-#: The passing row of a broker target whose DSN is not cached: asking the provisioner would create it.
+#: The passing row of a broker target whose DSN is not cached and that the provisioner could not look up.
 NOT_CHECKED = (
-    'not reached: a connection test never asks the provisioner for this database, since asking creates it when '
-    'it is not created yet, and no door has opened it on this server in the last few minutes; the first run that '
-    'uses this door opens it (creating it if it is new), and a test after that run checks it'
+    'not reached: the provisioner could not say whether this database exists (it refused or did not answer, or it '
+    'has no look-only call), and a connection test never asks it to create one; a run that uses this door asks the '
+    'provisioner for it (creating it if it is new), and a test within a few minutes of such a run succeeding can '
+    'check it, while the server still holds the address that run was given'
 )
 
 #: The name of the thread a probe runs on once the doors' worker pool has stopped.

@@ -66,6 +66,8 @@ from ai.account.app_deploy import (
 )
 from ai.account.store import Store
 
+from ..linear_time import assert_linear_time
+
 
 # =============================================================================
 # FAKES — conn + in-memory deployments registry
@@ -554,7 +556,7 @@ def test_pipes_of_zip_lists_every_runnable_pipe_at_its_zip_path():
 
 @pytest.mark.asyncio
 async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stands(registry, content_store):
-    """metadata.pipes is the server's, listed from the zip, written after the caller's metadata (R252)."""
+    """metadata.pipes is the server's, listed from the zip, written after the caller's metadata."""
     from ai.account.app_deploy import recorded_pipes
 
     conn = _FakeConn()
@@ -637,8 +639,8 @@ async def test_add_rejects_unsafe_zip_entries(registry, content_store):
     assert _written(content_store) == {}
 
 
-#: Entries the door refuses by name: a .env file, one under a path and a .env folder (R456), and the
-#: credentials files beside them (R469). Every other spelling is a row of the shared table below.
+#: Entries the door refuses by name: a .env file, one under a path and a .env folder, and the
+#: credentials files beside them. Every other spelling is a row of the shared table below.
 _ENV_FILES = (
     '.env',
     'apps/brandy-ui/.env.local',
@@ -649,7 +651,7 @@ _ENV_FILES = (
 
 
 # The one table every env-file predicate is tested against (both SDK packers, the agent's predicate and this
-# door), so the copies cannot drift: NTFS stream suffixes and 8.3 short names included (R464)
+# door), so the copies cannot drift: NTFS stream suffixes and 8.3 short names included
 _ENV_FILE_CASES = json.loads(
     (Path(__file__).resolve().parents[5] / 'testdata' / 'contracts' / 'env_file_cases.json').read_text(encoding='utf-8')
 )['cases']
@@ -657,7 +659,7 @@ _ENV_FILE_CASES = json.loads(
 
 @pytest.mark.parametrize('case', _ENV_FILE_CASES, ids=lambda case: repr(case['path']))
 def test_is_env_file_answers_the_shared_table(case):
-    """is_env_file and is_credentials_file give the table's answer for every path (R464)."""
+    """is_env_file and is_credentials_file give the table's answer for every path."""
     from ai.account.file_store import is_credentials_file, is_env_file
 
     assert is_env_file(case['path']) is case['refused']
@@ -665,9 +667,9 @@ def test_is_env_file_answers_the_shared_table(case):
 
 
 def _env_refusal(entry):
-    """The refusal every door and packer words for an upload carrying a .env file (R456).
+    """The refusal every door and packer words for an upload carrying a .env file.
 
-    A credentials file (``.dev.vars``, ``.netrc``) gets its own wording (R469).
+    A credentials file (``.dev.vars``, ``.netrc``) gets its own wording.
     """
     if re.split(r'[\\/]', entry)[-1].rstrip('. ').lower() in ('.dev.vars', '.netrc'):
         return (
@@ -717,7 +719,7 @@ def _entry_as_read(data, name):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('entry', _ENV_FILES)
 async def test_add_refuses_an_upload_carrying_a_env_file(registry, content_store, entry):
-    """A zip carrying a .env file is refused whole, naming the entry, before any row or byte is stored (R456).
+    """A zip carrying a .env file is refused whole, naming the entry, before any row or byte is stored.
 
     Backslash names are written verbatim (``_raw_zip``), so the door sees
     them as a hand-made zip carries them on every platform.
@@ -747,7 +749,7 @@ async def test_add_refuses_an_upload_carrying_a_env_file(registry, content_store
     ],
 )
 async def test_add_refuses_a_env_file_in_any_entry_shape(registry, content_store, entries, named):
-    """Directory entries, backslash names and duplicate entries are all read by the one rule (R456)."""
+    """Directory entries, backslash names and duplicate entries are all read by the one rule."""
     conn = _FakeConn()
     data = _raw_zip(entries)
     result = await handle_app_add(conn, _add_request(data=data))
@@ -810,16 +812,17 @@ def test_npmrc_holds_token_answers_the_shared_table(case):
     assert npmrc_holds_token(case['content'].encode('utf-8')) is case['refused']
 
 
-def test_npmrc_holds_token_reads_a_4_mb_line_of_comment_markers_in_linear_time():
-    """Text behind any number of comment markers is read in one pass: 4 MB lines take well under the bound."""
-    import time
-
+@pytest.mark.parametrize(
+    'make, holds',
+    [(lambda size: b';' * size, False), (lambda size: b'x;' * (size // 2) + b'_authToken=npm_old', True)],
+    ids=['markers only', 'a credential behind them'],
+)
+def test_npmrc_holds_token_reads_a_4_mb_line_of_comment_markers_in_linear_time(make, holds):
+    """Text behind any number of comment markers is read in one pass (linear_time.py); a 4 MB line gets its answer."""
     from ai.account.file_store import npmrc_holds_token
 
-    started = time.perf_counter()
-    assert npmrc_holds_token(b';' * 4_000_000) is False
-    assert npmrc_holds_token(b'x;' * 2_000_000 + b'_authToken=npm_old') is True
-    assert time.perf_counter() - started < 2
+    assert_linear_time(npmrc_holds_token, make(25_000), make(100_000))
+    assert npmrc_holds_token(make(4_000_000)) is holds
 
 
 @pytest.mark.parametrize(
@@ -2670,7 +2673,7 @@ async def test_public_pages_gate_fails_closed_without_an_artifact_path(registry,
 
 
 # =============================================================================
-# ONE SESSION PER VERB (R324)
+# ONE SESSION PER VERB
 # =============================================================================
 
 

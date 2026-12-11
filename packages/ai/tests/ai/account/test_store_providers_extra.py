@@ -575,7 +575,7 @@ def test_s3_is_no_such_key_error(exc, expected):
 # ---------------------------------------------------------------------------
 
 
-#: Each retried AzureBlobStore method (R463), the SDK call it makes first (on the blob or the container client),
+#: Each retried AzureBlobStore method, the SDK call it makes first (on the blob or the container client),
 #: what that call answers when it succeeds, and the method's arguments.
 _RETRIED = [
     ('write_object', 'blob', 'upload_blob', None, ('a.bin', b'x')),

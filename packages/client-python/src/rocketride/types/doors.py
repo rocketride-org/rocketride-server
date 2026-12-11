@@ -21,7 +21,7 @@
 # SOFTWARE.
 
 """
-Type definitions of the doors' on-demand Test (``rrext_doors_probe``, R7 B17).
+Type definitions of the doors' on-demand Test (``rrext_doors_probe``).
 
 The RocketRide cloud database nodes hold no connection: the server reaches
 each scope's database for them through its doors. A probe tests one door for

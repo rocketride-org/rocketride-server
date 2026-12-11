@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""The connection a node runs on (R377), asked of the keyring only once no node is missing a credential.
+"""The connection a node runs on, asked of the keyring only once no node is missing a credential.
 
 A file keyring whose key cannot be read cannot say a row's connection id.
 That is the run's own failure, and never hides the refusal that names the

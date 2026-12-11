@@ -49,7 +49,7 @@ import tarfile
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -79,8 +79,7 @@ from ai.modules.task.launcher.k8s import (
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
 
-from . import test_task_engine as engine_tests
-from .test_launch_line import EGRESS, ENV, _secrets_in
+from .test_launch_line import EGRESS, _secrets_in
 from .test_launcher_docker import _LAUNCH_HOME_NAMES, _running_engine
 
 TOKEN_SHA = 'a' * 64
@@ -932,6 +931,36 @@ def test_env_file_keeps_every_value_literal():
 def test_env_file_leaves_out_a_name_the_shell_cannot_hold():
     text = env_file({'GOOD_1': 'a', 'ProgramFiles(x86)': 'b', '1BAD': 'c', 'A B': 'd', 'X;rm -rf /': 'e'}).decode()
     assert text == 'export GOOD_1=a\n'
+
+
+def test_k8s_mounts_refuses_a_host_only_name_in_any_spelling(tmp_path):
+    """
+    A variable that describes the engine's host is refused for k8s.mounts in any spelling.
+
+    The refusal is what stops a host directory being copied into every task pod
+    with the variable pointed at it. A spelling must not get round it: an
+    operator who writes the name in lower case means the same variable.
+    """
+    launcher = _launcher(mounts='hf_home')
+    spec = _spec(env={'hf_home': str(tmp_path)})
+
+    with pytest.raises(K8sError, match='describes the engine host') as refused:
+        launcher.mounted_directories(spec)
+
+    # Named as the operator wrote it, so they can find it in their own settings
+    assert 'hf_home' in str(refused.value)
+
+
+def test_a_host_only_name_in_another_spelling_stays_out_of_a_pod(tmp_path):
+    """The pod's environment leaves it out too: one rule, both launchers."""
+    launcher = _launcher()
+    spec = _spec(env={'hf_home': str(tmp_path), 'Xdg_Cache_Home': str(tmp_path), 'LANG': 'C.UTF-8'})
+
+    env = launcher.task_env(spec, {})
+
+    assert 'hf_home' not in env
+    assert 'Xdg_Cache_Home' not in env
+    assert env['LANG'] == 'C.UTF-8'
 
 
 def test_payload_carries_the_mounted_directories(tmp_path):
@@ -1961,7 +1990,7 @@ async def test_a_start_that_is_cancelled_deletes_the_job():
 
 
 # ---------------------------------------------------------------------------
-# The launch line (R293, R294)
+# The launch line
 # ---------------------------------------------------------------------------
 
 
@@ -1984,7 +2013,7 @@ async def test_the_launch_line_follows_the_start_stream_on_the_attach_stdin_once
     Before: k8s said nothing of the line, so every launch with one (any env value) was refused.
     """
     cli = FakeKubectl()
-    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    line = LaunchLine(egress=dict(EGRESS)).encode()
     launch = await _launcher(cli).start(_spec(launch_line=line))
     try:
         assert cli.log == ['delete', 'watch', 'create', 'attach', 'write', 'drain', 'port-forward']
@@ -2004,7 +2033,7 @@ async def test_a_launch_line_over_its_cap_is_refused_before_any_kubectl_command(
     """The runtime's own check, as spawn's: no Job, no watch and no port, so nothing to give back."""
     cli = FakeKubectl()
     server = _server()
-    over = LaunchLine(env={'ROCKETRIDE_PROMPT': 'q' * (CONST_LAUNCH_LINE_MAX_BYTES + 1)}).encode()
+    over = LaunchLine(egress={**EGRESS, 'token': 'q' * (CONST_LAUNCH_LINE_MAX_BYTES + 1)}).encode()
 
     with pytest.raises(RuntimeError, match=f'over its cap of {CONST_LAUNCH_LINE_MAX_BYTES}$'):
         await _launcher(cli, server=server).start(_spec(launch_line=over))
@@ -2019,7 +2048,7 @@ async def test_the_launch_line_reaches_the_attach_stdin_and_nothing_else(monkeyp
     monkeypatch.setattr(k8, 'debug', said.append)
     monkeypatch.setattr(spawn, 'debug', said.append)
     cli = FakeKubectl()
-    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    line = LaunchLine(egress=dict(EGRESS)).encode()
     launch = await _launcher(cli).start(_spec(launch_line=line))
     try:
         await asyncio.wait_for(launch._delivery, timeout=5)
@@ -2046,7 +2075,7 @@ async def test_cleanup_stops_a_launch_line_write_the_engine_never_took():
     cli = FakeKubectl()
     gate = asyncio.Event()
     _line_drain(cli, gate.wait)
-    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(env=dict(ENV)).encode()))
+    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS)).encode()))
     delivery = launch._delivery
     try:
         await asyncio.sleep(0)
@@ -2068,35 +2097,12 @@ async def test_an_engine_that_ends_before_reading_the_launch_line_is_logged_by_t
         raise BrokenPipeError(32, 'Broken pipe')
 
     _line_drain(cli, broken)
-    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()))
+    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS)).encode()))
     try:
         await asyncio.wait_for(launch._delivery, timeout=5)
         assert said == ['The launch line was not delivered to the engine: BrokenPipeError']
     finally:
         await launch.cleanup()
-
-
-async def test_start_task_under_k8s_takes_a_private_engines_line_and_its_values_stay_out_of_the_cluster(monkeypatch):
-    """The engine's own check lets the launch through; the Job and the start stream hold no value.
-
-    Before: start_task refused every k8s launch of a private engine whose pipeline references an env value.
-    """
-    t, _ = engine_tests._startable_task(monkeypatch)
-    del t._task_file_bytes  # the real writer
-    t._default_env = AsyncMock(return_value=dict(ENV))
-    # Stopped at the forward's port, the first thing taken after the start stream was sent
-    t._server.assign_port = MagicMock(side_effect=engine_tests._LaunchStop())
-    cli = FakeKubectl()
-    t._launcher = _launcher(cli, server=t._server)
-
-    with pytest.raises(engine_tests._LaunchStop):
-        await TaskEngine.start_task(t)
-
-    task_file = cli.payload().extractfile('task.json').read()
-    assert json.loads(task_file)['launchLine'] == 1
-    assert CONST_LAUNCH_LINE_FLAG in cli.container()['args']
-    assert _secrets_in(cli.attach_process.stdin.written) == []
-    assert _secrets_in(cli.call('create').stdin) == []
 
 
 # ---------------------------------------------------------------------------
@@ -2571,6 +2577,7 @@ def test_task_server_runs_k8s_when_told_to(monkeypatch, _no_k8s_environment):
 
     monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
     server = ts.TaskServer.__new__(ts.TaskServer)
+    server._engines_stopping = set()
     server._config = {'port': 5565, 'runtime': 'k8s'}
     server._launcher = None
     assert server.launcher().name == 'k8s'

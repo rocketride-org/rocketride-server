@@ -50,6 +50,7 @@ def make_status():
             cpu_percent=0.0,
             cpu_memory_mb=0.0,
             gpu_memory_mb=0.0,
+            gpu_percent=None,
             peak_cpu_percent=0.0,
             peak_cpu_memory_mb=0.0,
             peak_gpu_memory_mb=0.0,
@@ -469,6 +470,121 @@ def test_sample_gpu_swallows_sampling_errors(monkeypatch, fake_psutil):
     tm._sample_gpu()
     # The per-GPU loop swallows the exception (continue), so total stays 0.0.
     assert status.metrics.gpu_memory_mb == pytest.approx(0.0)
+
+
+def _one_gpu(monkeypatch, fake_psutil, *, rate=None, raises=False, pid=1234, our_memory=300):
+    """
+    One NVIDIA GPU with our process on it, a controllable utilization reading, and a TaskMetrics.
+
+    Args:
+        monkeypatch: pytest's monkeypatch fixture.
+        fake_psutil: the fake_psutil fixture.
+        rate: what ``nvmlDeviceGetUtilizationRates`` reports as ``gpu``, or None for no object.
+        raises: when True that call raises, as a driver that does not answer.
+        pid: our pid, which the fake GPU process carries too.
+        our_memory: the per-process GPU memory to report, in megabytes.
+
+    Returns:
+        tuple: the TaskMetrics and the status namespace.
+    """
+    pynvml = MagicMock()
+    pynvml.nvmlDeviceGetCount.return_value = 1
+    pynvml.nvmlDeviceGetHandleByIndex.return_value = MagicMock()
+    pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(used=0)
+    pynvml.nvmlSystemGetDriverVersion.return_value = '535.0'
+    pynvml.nvmlDeviceGetComputeRunningProcesses.return_value = [
+        SimpleNamespace(pid=pid, usedGpuMemory=our_memory * 1024 * 1024)
+    ]
+    if raises:
+        pynvml.nvmlDeviceGetUtilizationRates.side_effect = RuntimeError('not supported')
+    elif rate is None:
+        pynvml.nvmlDeviceGetUtilizationRates.side_effect = RuntimeError('no rates')
+    else:
+        pynvml.nvmlDeviceGetUtilizationRates.return_value = SimpleNamespace(gpu=rate, memory=0)
+    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
+
+    proc = MagicMock()
+    proc.children.return_value = []
+    fake_psutil.Process.return_value = proc
+    return _make_metrics(fake_psutil, pid=pid)
+
+
+def test_sample_gpu_reports_the_utilisation_of_the_gpu_our_tree_runs_on(monkeypatch, fake_psutil):
+    """The device percent of a GPU our process was found on is what the status carries."""
+    tm, status = _one_gpu(monkeypatch, fake_psutil, rate=42)
+    tm._sample_gpu()
+    assert status.metrics.gpu_percent == pytest.approx(42.0)
+
+
+def test_sample_gpu_reports_a_busy_gpus_zero_as_zero(monkeypatch, fake_psutil):
+    """0% is a reading, not an absence: an idle GPU our task holds reports 0.0, never None."""
+    tm, status = _one_gpu(monkeypatch, fake_psutil, rate=0)
+    tm._sample_gpu()
+    assert status.metrics.gpu_percent == pytest.approx(0.0)
+
+
+def test_sample_gpu_takes_the_highest_utilisation_of_the_gpus_our_tree_is_on(monkeypatch, fake_psutil):
+    """Two GPUs, our tree on both: one figure stands for the task, and it is the higher."""
+    pynvml = MagicMock()
+    pynvml.nvmlDeviceGetCount.return_value = 2
+    handles = [MagicMock(), MagicMock()]
+    pynvml.nvmlDeviceGetHandleByIndex.side_effect = lambda index: handles[index]
+    pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(used=0)
+    pynvml.nvmlSystemGetDriverVersion.return_value = '535.0'
+    pynvml.nvmlDeviceGetComputeRunningProcesses.return_value = [
+        SimpleNamespace(pid=1234, usedGpuMemory=100 * 1024 * 1024)
+    ]
+    rates = {id(handles[0]): 17, id(handles[1]): 63}
+    pynvml.nvmlDeviceGetUtilizationRates.side_effect = lambda handle: SimpleNamespace(gpu=rates[id(handle)], memory=0)
+    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
+
+    proc = MagicMock()
+    proc.children.return_value = []
+    fake_psutil.Process.return_value = proc
+
+    tm, status = _make_metrics(fake_psutil, pid=1234)
+    tm._sample_gpu()
+    assert status.metrics.gpu_percent == pytest.approx(63.0)
+
+
+def test_sample_gpu_leaves_the_utilisation_absent_when_our_tree_is_on_no_gpu(monkeypatch, fake_psutil):
+    """A GPU that runs nothing of ours says nothing about this task: the field is absent."""
+    pynvml = MagicMock()
+    pynvml.nvmlDeviceGetCount.return_value = 1
+    pynvml.nvmlDeviceGetHandleByIndex.return_value = MagicMock()
+    pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(used=0)
+    pynvml.nvmlSystemGetDriverVersion.return_value = '535.0'
+    pynvml.nvmlDeviceGetComputeRunningProcesses.return_value = [
+        SimpleNamespace(pid=9999, usedGpuMemory=500 * 1024 * 1024)
+    ]
+    pynvml.nvmlDeviceGetUtilizationRates.return_value = SimpleNamespace(gpu=88, memory=0)
+    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
+
+    proc = MagicMock()
+    proc.children.return_value = []
+    fake_psutil.Process.return_value = proc
+
+    tm, status = _make_metrics(fake_psutil, pid=1234)
+    status.metrics.gpu_percent = 99.0  # poison: the sample must clear it
+    tm._sample_gpu()
+    assert status.metrics.gpu_percent is None
+
+
+def test_sample_gpu_leaves_the_utilisation_absent_when_the_driver_does_not_answer(monkeypatch, fake_psutil):
+    """A driver without utilization reporting leaves the field absent, and the memory still lands."""
+    tm, status = _one_gpu(monkeypatch, fake_psutil, raises=True)
+    status.metrics.gpu_percent = 99.0  # poison
+    tm._sample_gpu()
+    assert status.metrics.gpu_percent is None
+    assert status.metrics.gpu_memory_mb == pytest.approx(300.0)
+
+
+def test_sample_gpu_leaves_the_utilisation_absent_without_pynvml(fake_psutil, no_gpu):
+    """No pynvml at all: nothing is known about a GPU, so the field is absent and not 0."""
+    tm, status = _make_metrics(fake_psutil)
+    status.metrics.gpu_percent = 99.0  # poison
+    tm._sample_gpu()
+    assert status.metrics.gpu_percent is None
 
 
 # ---------------------------------------------------------------------------
@@ -5015,38 +5131,6 @@ def test_only_a_private_scan_engine_runs_its_own_source(monkeypatch, self_driven
     )
 
     assert engine._runs_own_source(engine._pipeline) is expected
-
-
-def test_a_listener_named_through_a_variable_is_billed_as_the_literal_listener(monkeypatch):
-    """CodeRabbit (#3750, AQ8D2): a Discord source written ``${ROCKETRIDE_SOURCE}`` is the same listener as the literal one.
-
-    On the code before, the kind was read from the stored spec, which keeps
-    the variable: it named no definition, so the listener was judged a scan
-    and its owner billed its idle CPU. That start_task hands the metrics the
-    launched pipeline's kind is test_task_engine's
-    test_a_private_engines_metrics_get_its_launched_sources_kind.
-    """
-    from ai.modules.task import task_engine
-    from ai.modules.task.pipeline import resolve_pipeline_env
-    from ai.modules.task.task_engine import TaskEngine
-
-    engine = TaskEngine.__new__(TaskEngine)
-    engine.self_driven, engine.shared, engine.source = True, False, 'src'
-    engine.debug_message = MagicMock()
-    import rocketlib
-
-    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: None, raising=False)
-    monkeypatch.setattr(
-        task_engine.node_store, 'served', lambda provider: {'sourceKind': 'listener'} if provider == 'discord' else None
-    )
-    literal = {'schema': 2, 'components': [{'id': 'src', 'provider': 'discord'}]}
-    named = {'schema': 2, 'components': [{'id': 'src', 'provider': '${ROCKETRIDE_SOURCE}'}]}
-    engine._pipeline = named  # the stored spec keeps the variable
-
-    assert engine._runs_own_source(literal) is False
-    assert engine._runs_own_source(resolve_pipeline_env(named, {'ROCKETRIDE_SOURCE': 'discord'})) is False
-    # The stored spec, read as the code before did, names no definition: judged a scan
-    assert engine._runs_own_source(named) is True
 
 
 # ---------------------------------------------------------------------------

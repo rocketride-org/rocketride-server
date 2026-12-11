@@ -266,7 +266,7 @@ class IInstance(IInstanceBase):
         # in its package __init__, which imports rocketlib's own names, and this node is
         # loaded against a stubbed rocketlib by its tests. discord and media_inspect
         # import these helpers inside their methods for the same reason
-        from ai.common.avi.descriptor import next_stream_index, video_begin_payload
+        from ai.common.avi.descriptor import description_to_payload, next_stream_index
 
         chunk_size = 48 * 1024
         total_chunks = (len(video_data) + chunk_size - 1) // chunk_size
@@ -274,14 +274,13 @@ class IInstance(IInstanceBase):
         # THE WHOLE DESCRIPTOR, because this node knows all of it before the first byte
         # goes out: it holds the encoded video. It sent `b''` while the engine built a
         # descriptor from the object being read, and with that injection gone an empty
-        # BEGIN reaches a receiver as no metadata at all (`descriptor_from_payload`
+        # BEGIN reaches a receiver as no metadata at all (`description_from_payload`
         # answers None), so a composed video arrived in the response describing nothing.
         # `origin` is `generated`: this video is made here, not extracted from anything
         self.instance.writeVideo(
             AVI_ACTION.BEGIN,
             'video/mp4',
-            video_begin_payload(
-                None,
+            description_to_payload(
                 size=len(video_data),
                 source_mime='video/mp4',
                 origin='generated',

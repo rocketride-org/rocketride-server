@@ -23,7 +23,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Tests for rocketride_graph on the graph door (plan R7 §7.6).
+"""Tests for rocketride_graph on the graph door.
 
 The node runs over a fake ``NodeGraph`` whose methods copy the interface's
 signatures (the doors interface §1.6), so a call the interface

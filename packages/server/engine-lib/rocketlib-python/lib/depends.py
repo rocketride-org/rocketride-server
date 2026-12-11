@@ -74,7 +74,7 @@ OVERRIDES_GLOBS = [
 # ai's files are globbed under the root of the `ai` package this interpreter
 # imports (_ai_root), not under the engine's folder: a dev tree imports ai from
 # packages/ai/src while dist/server/ai may be absent or half-copied, and a compile
-# without ai's pins and overrides poisons every later install (R309). On a
+# without ai's pins and overrides poisons every later install. On a
 # deployed server ai ships beside the engine, so this is the same folder.
 AI_REQUIREMENTS_GLOBS = ['**/requirement*.txt']
 AI_OVERRIDES_GLOBS = ['**/overrides.txt']
@@ -1254,7 +1254,7 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
     so the constraints always cover what is installed against them. A set that
     holds no ai requirements is refused: ai's pins and overrides (mcp>=2 over
     crewai's cap) would be missing, and the lock compiled from it would fail
-    every later install of ai's requirements (R309).
+    every later install of ai's requirements.
 
     Args:
         requirements: Absolute path of the file being installed, or None.

@@ -57,11 +57,11 @@ async function openAndCatch(response: Record<string, unknown>): Promise<PipeExce
 const notRunning = { success: false, message: 'Your pipeline is not running', code: 'TASK_NOT_REGISTERED' };
 
 describe('task error codes', () => {
-	it('reads names as an empty list when the packet lists none', () => {
-		// Absent, not a list, or a list with no strings: every exception still has the field
-		expect(new DAPException({ message: 'boom' }).names).toEqual([]);
-		expect(new DAPException({ message: 'boom', names: 'ROCKETRIDE_A' }).names).toEqual([]);
-		expect(new DAPException({ message: 'boom', names: ['ROCKETRIDE_A', 7, null] }).names).toEqual(['ROCKETRIDE_A']);
+	it('reads no names field from the packet: a names list stays in dapResult only', () => {
+		const e = new CommandException({ message: 'refused', code: 'TASK_STOPPED', names: ['ROCKETRIDE_A'] });
+
+		expect(Object.keys(e)).not.toContain('names');
+		expect(e.dapResult.names).toEqual(['ROCKETRIDE_A']);
 	});
 
 	it('names the argument an invalid-argument refusal names (R307), and nothing else', () => {
@@ -230,18 +230,6 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect(caught).toBeInstanceOf(CommandException);
 		expect((caught as CommandException).code).toBe('NODE_NOT_ENTITLED');
 		expect((caught as CommandException).message).toBe('Pipeline validation failed: acme.echo is not published to you');
-	});
-
-	it('use() refused for other environment values carries the variable names', async () => {
-		const client = new RocketRideClient({ env: {} });
-		const message = 'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE, ROCKETRIDE_MODEL: restart the task to apply the new ones, or pass useExisting to use it as it runs';
-		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message, code: 'TASK_ENV_CHANGED', names: ['ROCKETRIDE_MODEL', 'ROCKETRIDE_TONE'] });
-
-		const caught = await client.use({ pipeline: { schema: 2, project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
-
-		expect(caught).toBeInstanceOf(CommandException);
-		expect((caught as CommandException).code).toBe('TASK_ENV_CHANGED');
-		expect((caught as CommandException).names).toEqual(['ROCKETRIDE_MODEL', 'ROCKETRIDE_TONE']);
 	});
 
 	it('use() refused for credentials carries the nodes, the page and the agent', async () => {

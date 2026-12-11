@@ -760,7 +760,7 @@ json::Value redactedConfig(const json::Value &config) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		The binding current on this thread (R396), one per thread: set by
+///		The binding current on this thread, one per thread: set by
 ///		BindingScope where the engine dispatches a binding's call
 //-------------------------------------------------------------------------
 namespace {

@@ -53,13 +53,15 @@ function statusReply(status: IFake['status'], timeoutMs: number | undefined): Pr
 	});
 }
 
-/** A fake connection plus a log of the server calls it received. */
-function fake(opts: IFake): { connection: IDeveloperConnection; calls: string[] } {
+/** A fake connection plus a log of the server calls (and status time limits) it received. */
+function fake(opts: IFake): { connection: IDeveloperConnection; calls: string[]; timeouts: (number | undefined)[] } {
 	const calls: string[] = [];
+	const timeouts: (number | undefined)[] = [];
 	const client: IDeveloperClient = {
 		getAccountInfo: () => ({ organization: opts.loginId ? { developerId: opts.loginId } : {} }),
 		developerStatus: async (options?: { timeout?: number }) => {
 			calls.push('status');
+			timeouts.push(options?.timeout);
 			return statusReply(opts.status, options?.timeout);
 		},
 	};
@@ -67,7 +69,7 @@ function fake(opts: IFake): { connection: IDeveloperConnection; calls: string[] 
 		getClient: () => (opts.connected === false ? undefined : client),
 		isConnected: () => opts.connected !== false,
 	};
-	return { connection, calls };
+	return { connection, calls, timeouts };
 }
 
 // ── resolve() ────────────────────────────────────────────────────────────────
@@ -86,17 +88,16 @@ test('resolve: disconnected shows no id, without a lookup', async () => {
 	assert.deepEqual(calls, []);
 });
 
-test('resolve: status hangs, so the lookup times out', async () => {
-	const { connection } = fake({ status: new Promise<string | null>(() => {}) });
+test('resolve: status hangs, so the lookup times out', { timeout: 10_000 }, async () => {
+	const { connection, timeouts } = fake({ status: new Promise<string | null>(() => {}) });
 	const lines: string[] = [];
-	const started = Date.now();
 	const r = await new DeveloperIdentity(connection, 20, (line) => {
 		lines.push(line);
 	}).resolve();
 	assert.deepEqual(r, { developerId: '', source: 'default', developerIdMissing: false, lookupFailed: true });
 	assert.equal(lines.length, 1);
 	assert.match(lines[0], /timed out/);
-	assert.ok(Date.now() - started < 1000);
+	assert.deepEqual(timeouts, [20]);
 });
 
 // ── P18: the newest identity always wins ───────────────────────────────────

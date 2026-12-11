@@ -92,7 +92,7 @@ async def test_summary_drops_schema_and_paths(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_summary_carries_a_sources_kind_and_a_nodes_door_probe(monkeypatch, tmp_path):
-    """How work reaches a source and a node's on-demand door Test (R7 B17) ride the summary; none declared, none carried."""
+    """How work reaches a source and a node's on-demand door Test ride the summary; none declared, none carried."""
     raw = _fake_definitions(tmp_path)
     raw['services']['ocr']['sourceKind'] = 'request'
     raw['services']['ocr']['probe'] = {'door': 'graph', 'scope': 'scope', 'graph': 'graph'}

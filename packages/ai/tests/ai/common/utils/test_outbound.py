@@ -604,9 +604,9 @@ def _der(pem):
 
 @pytest.fixture
 def operator_ca(tmp_path):
-    """A second self-signed certificate, the operator's here, and its PEM text."""
+    """A second self-signed certificate, the operator's here, and its PEM text; named for itself (``public_ca``)."""
     (tmp_path / 'operator').mkdir()
-    cert, _ = tls_test_server.make_cert(tmp_path / 'operator')
+    cert, _ = tls_test_server.make_cert(tmp_path / 'operator', 'Operator CA')
     return Path(cert).read_text(encoding='ascii')
 
 
@@ -629,7 +629,12 @@ def test_an_unpinned_connection_adds_its_ca_and_the_operators_to_its_base(ca, op
     assert {_der(own), _der(operator_ca)} <= on_certifi and len(on_certifi) >= certifi_count
     on_system = connection_context(own, base='system')
     on_system.load_default_certs()
-    assert {_der(own), _der(operator_ca)} <= _ders(on_system) and len(_ders(on_system)) > 2
+    assert {_der(own), _der(operator_ca)} <= _ders(on_system)
+    # The machine's roots are listed when its store is a file; a store kept as a directory (Debian, Ubuntu) is read
+    # as each certificate is needed, so a context lists none of it
+    paths = ssl.get_default_verify_paths()
+    in_directory = any(d and Path(d).is_dir() and any(Path(d).iterdir()) for d in (paths.capath, paths.openssl_capath))
+    assert len(_ders(on_system)) > 2 or in_directory
 
 
 def test_pinned_with_no_ca_given_is_the_base(operator_ca):
@@ -659,6 +664,80 @@ def test_the_file_text_is_the_base_the_operators_and_the_connections_or_pinned_t
     on_system = connection_roots_pem(own, base='system')
     assert on_system.endswith(roots_pem(extra_pem=own, public=False))
     assert on_system.count('BEGIN CERTIFICATE') > 2
+
+
+def _system_text(monkeypatch, paths, own):
+    """``connection_roots_pem(own, base='system')`` as a POSIX host reads OpenSSL's ``paths``."""
+    monkeypatch.setattr(outbound.ssl, 'get_default_verify_paths', lambda: paths)
+    # On Windows the base is the ROOT store, not OpenSSL's paths
+    monkeypatch.setattr(outbound.os, 'name', 'posix')
+    outbound._system_roots_pem.cache_clear()
+    try:
+        return connection_roots_pem(own, base='system')
+    finally:
+        outbound._system_roots_pem.cache_clear()
+
+
+def _roots(tmp_path, *names):
+    """A self-signed certificate's PEM text for each name, each certificate named for itself (``public_ca``)."""
+    texts = []
+    for name in names:
+        (tmp_path / name).mkdir()
+        cert, _ = tls_test_server.make_cert(tmp_path / name, f'Root {name}')
+        texts.append(Path(cert).read_text(encoding='ascii'))
+    return texts
+
+
+def test_a_machine_store_kept_as_a_directory_is_the_system_base_of_the_file_text(tmp_path, monkeypatch, ca):
+    """Debian and Ubuntu keep the store as a directory: each root under its subject hash, the same twice over."""
+    _, _, own = ca
+    one, two, other = _roots(tmp_path, 'one', 'two', 'other')
+    store = tmp_path / 'certs'
+    store.mkdir()
+    (store / '0a1b2c3d.0').write_text(one, encoding='ascii')
+    (store / '0a1b2c3d.1').write_text(two, encoding='ascii')
+    (store / '9f8e7d6c.0').write_text(one, encoding='ascii')
+    # OpenSSL finds a root by its hashed name alone: a file under any other name is not in the store
+    (store / 'disabled.pem').write_text(other, encoding='ascii')
+    (store / '12345678.0.bak').write_text(other, encoding='ascii')
+    (store / 'nested').mkdir()
+    paths = types.SimpleNamespace(
+        cafile=None,
+        capath=str(store),
+        openssl_cafile=str(tmp_path / 'no-such-cert.pem'),
+        openssl_capath=str(store),
+    )
+    on_system = _system_text(monkeypatch, paths, own)
+    # Each root of the store once, then the connection's own CA
+    found = [_der(block) for block in outbound._CERTIFICATE.findall(on_system)]
+    assert sorted(found) == sorted([_der(one), _der(two), _der(own)])
+    assert on_system.endswith(roots_pem(extra_pem=own, public=False))
+
+
+def test_a_store_directory_that_cannot_be_listed_is_passed_over(tmp_path, monkeypatch, ca):
+    """A directory that is there but refuses its listing gives nothing; the next one is still read."""
+    _, _, own = ca
+    (root,) = _roots(tmp_path, 'one')
+    refused, store = tmp_path / 'refused', tmp_path / 'certs'
+    refused.mkdir()
+    store.mkdir()
+    (store / '0a1b2c3d.0').write_text(root, encoding='ascii')
+    listdir = outbound.os.listdir
+    refused_name = str(refused)
+
+    def listing(path):
+        # Compared as text: with os.name set to posix for the call, Path() here would build a PosixPath, never equal
+        if str(path) == refused_name:
+            raise PermissionError(13, 'Permission denied', str(path))
+        return listdir(path)
+
+    monkeypatch.setattr(outbound.os, 'listdir', listing)
+    paths = types.SimpleNamespace(cafile=None, capath=str(refused), openssl_cafile=None, openssl_capath=str(store))
+    found = [_der(block) for block in outbound._CERTIFICATE.findall(_system_text(monkeypatch, paths, own))]
+    assert sorted(found) == sorted([_der(root), _der(own)])
+    # Nothing readable at all: the system part is empty, the connection's CA is still there
+    paths = types.SimpleNamespace(cafile=None, capath=str(refused), openssl_cafile=None, openssl_capath=None)
+    assert _system_text(monkeypatch, paths, own).strip() == roots_pem(extra_pem=own, public=False).strip()
 
 
 def test_an_unknown_base_is_refused():
@@ -824,16 +903,44 @@ def test_no_ca_given_is_never_the_pinned_refusal():
 
 @pytest.fixture
 def public_ca(tmp_path, monkeypatch):
-    """A certificate standing in for a public one: put in a copy of certifi's bundle, as a public root is there."""
+    """
+    A certificate standing in for a public one: put in a copy of certifi's bundle, as a public root is there.
+
+    Its own name, because the cases using it trust it beside the connection's CA from ``ca``, and a trust
+    store finds an issuer by name: two authorities of one name are one issuer to it, and which of them the
+    lookup returns is the order they went in, which nothing guarantees (``make_cert``).
+    """
     import certifi
 
     (tmp_path / 'public').mkdir()
-    cert, key = tls_test_server.make_cert(tmp_path / 'public')
+    cert, key = tls_test_server.make_cert(tmp_path / 'public', 'Public CA')
     bundle = tmp_path / 'certifi.pem'
     with open(certifi.where(), encoding='ascii') as f:
         bundle.write_text(f.read() + '\n' + Path(cert).read_text(encoding='ascii'), encoding='ascii')
     monkeypatch.setattr(certifi, 'where', lambda: str(bundle))
     return cert, key
+
+
+def test_the_authorities_one_case_trusts_at_once_are_named_for_themselves(ca, operator_ca, public_ca):
+    """
+    A trust store finds an issuer by its NAME, so two authorities of one name are one issuer to it and which
+    one a lookup returns is the order they were loaded in -- which nothing guarantees (``make_cert``).
+
+    Measured, with two self-signed authorities both named ``127.0.0.1`` in one store: loading the server's
+    own authority FIRST and the other second leaves OpenSSL reporting the server's certificate as
+    self-signed (verify code 18), while the other order accepts it. Giving each a name of its own accepts it
+    either way. So a case that trusts two at once must name them apart, and this is where that is kept.
+    """
+    _, _, own = ca
+    public_cert, _ = public_ca
+    pems = [own, operator_ca, Path(public_cert).read_text(encoding='ascii')]
+
+    store = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    for pem in pems:
+        store.load_verify_locations(cadata=pem)
+    subjects = {certificate['subject'] for certificate in store.get_ca_certs()}
+
+    assert len(subjects) == len(pems), f'two of these authorities are one issuer to a store: {sorted(subjects)}'
 
 
 @pytest.mark.parametrize(
@@ -889,6 +996,21 @@ def test_a_pinned_client_still_sends_through_the_operators_proxy(ca):
     kwargs = connection_httpx_kwargs(own, base='certifi', pinned=True)
     assert set(kwargs) == {'trust_env', 'transport'} and kwargs['trust_env'] is False
     assert kwargs['transport']._pool._proxy_url.host == b'proxy.corp.example'
+
+
+def test_a_pinned_transport_takes_the_callers_pool_limits_and_httpxs_default_without_them(ca):
+    import sys
+
+    # A client given a transport ignores its own limits, so the pinned transport's pool must carry the caller's
+    _, _, own = ca
+    unlimited = httpx.Limits(max_connections=None, max_keepalive_connections=None)
+    pool = connection_httpx_kwargs(own, base='certifi', pinned=True, limits=unlimited)['transport']._pool
+    assert pool._max_connections == sys.maxsize and pool._max_keepalive_connections == sys.maxsize
+    # No limits given: httpx's default pool, as before (100 connections, 20 kept alive)
+    pool = connection_httpx_kwargs(own, base='certifi', pinned=True)['transport']._pool
+    assert (pool._max_connections, pool._max_keepalive_connections) == (100, 20)
+    # Unpinned, no transport is built and the keywords carry no limits: the client's own apply
+    assert 'limits' not in connection_httpx_kwargs(own, base='certifi', limits=unlimited)
 
 
 # ==== A connection's CA field: at most 64 KB, PEM that loads ==================

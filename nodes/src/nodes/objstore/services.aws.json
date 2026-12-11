@@ -52,8 +52,8 @@
 	// "/<storePath>" in the node). The access key was a secret of the pipe, so the server fills it from
 	// the run's S3 connection, whose accessKeyId is a plain field. The key named every object URL and
 	// the delta state, so a pin the rule makes holds while the run's connection is for that store (an
-	// unset url was AWS). A pin set from a ${ROCKETRIDE_*} variable has no store: a run fills it as it
-	// fills every node's config, and the store comes from that key
+	// unset url was AWS). A pin with no store takes the store the rule makes from its key, which must
+	// still be exactly the rule's
 	//
 	"stateKeyRule": {
 		"key": "{parameters.url}/{=accessKeyId}",

@@ -66,10 +66,9 @@ def test_the_clip_describes_itself_on_begin():
     # The payload is the whole descriptor now - {type, metadata} - built by this node;
     # the engine used to wrap a node's bare fields in one of its own
     said = json.loads(bytes(payload).decode('utf-8'))
-    assert said['type'] == 'AudioStream', 'the BEGIN carries no audio descriptor'
     # `source_mime` is the stream's own mime, which the engine used to fill in from the
     # BEGIN mime; the producer states it now, and it matches the mime above
-    assert said['metadata'] == {
+    assert said == {
         'origin': 'generated',
         'size': 6,
         'source_mime': 'audio/mpeg',
@@ -94,7 +93,7 @@ def test_each_clip_of_one_object_is_numbered_in_turn():
         node.writeText(text)
 
     numbers = [
-        json.loads(bytes(payload).decode('utf-8'))['metadata']['stream_index']
+        json.loads(bytes(payload).decode('utf-8'))['stream_index']
         for action, _, payload in capture.audio
         if action == 0
     ]

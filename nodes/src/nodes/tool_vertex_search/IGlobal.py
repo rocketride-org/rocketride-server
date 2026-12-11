@@ -71,7 +71,7 @@ class IGlobal(IGlobalBase):
     def beginGlobal(self) -> None:
         """Connect to the configured Vertex Matching Engine index endpoint.
 
-        Saving the node no longer contacts Google (R418), so this is where a
+        Saving the node no longer contacts Google, so this is where a
         key Google refuses, missing credentials, an index endpoint that does
         not exist or a deployed index that is not on it is named, in one
         sentence (see ``google_errors``); the SDK's text goes to the debug log

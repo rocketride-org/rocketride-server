@@ -77,7 +77,7 @@
 		"test_doors.label": {
 			"type": "string",
 			"title": "Label",
-			"description": "A value of the control, read once by the IGlobal; the env test fills it from a ${ROCKETRIDE_*} path",
+			"description": "A value of the control, read once by the IGlobal and written in the setting",
 			"default": "probe",
 			"minLength": 1,
 			"maxLength": 1024

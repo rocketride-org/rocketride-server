@@ -31,7 +31,7 @@
 			"id": "chroma_1",
 			"provider": "chroma",
 			"config": {
-				"collection": "${ROCKETRIDE_COLLECTION_NAME}"
+				"collection": "documents"
 			},
 			"input": [{ "lane": "documents", "from": "embedding_transformer_1" }],
 			"ui": { "position": { "x": 900, "y": 200 }, "measured": { "width": 150, "height": 135 }, "nodeType": "default", "formDataValid": true }
@@ -53,7 +53,7 @@
 			"id": "chroma_2",
 			"provider": "chroma",
 			"config": {
-				"collection": "${ROCKETRIDE_COLLECTION_NAME}",
+				"collection": "documents",
 				"top_k": 50
 			},
 			"input": [{ "lane": "questions", "from": "embedding_transformer_2" }],

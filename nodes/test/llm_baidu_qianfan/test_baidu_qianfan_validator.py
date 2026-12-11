@@ -23,6 +23,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from rocketlib.config import ConfigError
 
 NODES_SRC = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 while str(NODES_SRC) in sys.path:
@@ -83,12 +84,13 @@ def test_syntax_only_skips_the_local_checks(warnings):
     assert warnings == []
 
 
-def test_a_token_limit_left_as_an_unfilled_variable_is_a_warning(warnings):
-    # A ${...} passes the schema untyped; it is no limit, and int() of it is caught
+def test_a_token_limit_holding_a_placeholder_is_refused_by_the_schema(warnings):
+    # A value holding ${...} is type-checked as written: text where the limit is a number is refused
     config = {'model': 'custom', 'custom': {'customModel': 'ernie-x', 'modelTotalTokens': '${ROCKETRIDE_QF_TOKENS}'}}
-    _validator(config).validateConfig(syntaxOnly=False)
+    with pytest.raises(ConfigError, match='"custom.modelTotalTokens" expects number, got str'):
+        _validator(config).validateConfig(syntaxOnly=False)
 
-    assert warnings == ['Token limit must be greater than 0']
+    assert warnings == []
 
 
 class _View(dict):

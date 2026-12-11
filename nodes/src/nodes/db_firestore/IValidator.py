@@ -27,7 +27,7 @@ The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no Google service: a
 collection is recommended. A blank Project ID is valid: the start takes the
 project the connection's service account key names. Nothing here leaves
-the process (R418). The node holds no key: it fetches its Firestore
+the process. The node holds no key: it fetches its Firestore
 connection's service account key when the pipeline starts, and a run whose
 node has no connection is refused at start, naming the node.
 """

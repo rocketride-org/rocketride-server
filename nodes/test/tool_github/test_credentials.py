@@ -259,20 +259,37 @@ def test_map_that_is_not_an_object_fails_at_start(raw):
     assert SENTINEL not in message
 
 
-@pytest.mark.parametrize(
-    ('raw', 'expected'),
-    [
-        ('${ROCKETRIDE_GITHUB_MAP}', 'credentialMap is set to ${ROCKETRIDE_GITHUB_MAP}, but no variable'),
-        ({'acme/*': '${ROCKETRIDE_ACME_TOKEN}'}, 'entry for owner acme is set to ${ROCKETRIDE_ACME_TOKEN}, but no'),
-        ({'acme/*': {'appId': '1', 'privateKey': '${ROCKETRIDE_KEY}'}}, 'entry for owner acme: privateKey is set to'),
-        ({'*': 'pre-${ROCKETRIDE_TOKEN}'}, 'default entry uses the placeholder ${ROCKETRIDE_TOKEN}, but no'),
-        ({'acme/*': '<REDACTED>'}, 'does not start with ROCKETRIDE_'),
-    ],
-)
-def test_unfilled_placeholders_fail_at_start_naming_the_variable(raw, expected):
+#: What a credentialMap value holding <REDACTED> is refused with, after the entry it sits in
+HOLDS = "holds <REDACTED> in place of a credential; write the credential itself in the node's Credential map setting"
+
+
+def _read_map(raw):
+    """The CredentialMap the node reads from ``raw``."""
+    with scoped_stubs({'credentialMap': raw}):
+        from tool_github import node_config
+
+        return node_config.read_credential_map(raw)
+
+
+@pytest.mark.parametrize('raw', ['<REDACTED>', {'acme/*': '<REDACTED>'}])
+def test_redacted_fails_at_start_naming_the_entry_and_the_setting(raw):
+    where = 'credentialMap' if isinstance(raw, str) else 'the credentialMap entry for owner acme'
     message = _begin_error({'credentialMap': raw})
-    assert expected in message
-    assert 'user-owned run' in message or 'ROCKETRIDE_<name>' in message
+    assert message == f'tool_github: {where} {HOLDS}'
+
+
+@pytest.mark.parametrize('form', ['object', 'json-text'])
+@pytest.mark.parametrize('token', ['${ROCKETRIDE_ACME_TOKEN}', 'pre-${ROCKETRIDE_TOKEN}', '${ROCKETRIDE_A', '${}'])
+def test_a_token_holding_dollar_brace_is_a_token_as_written(form, token):
+    # Nothing fills a ${...} and nothing refuses one: GitHub's own reply is what the author sees
+    credential_map = {'acme/*': token, '*': 'literal-token'}
+    raw = credential_map if form == 'object' else json.dumps(credential_map)
+    try:
+        read = _read_map(raw)
+    except ValueError as refused:
+        pytest.fail(f'the map was refused: {refused}')
+    assert read.match('acme/api').token('acme/api') == token
+    assert read.match('beta/web').token('beta/web') == 'literal-token'
 
 
 @pytest.mark.parametrize(
@@ -310,61 +327,29 @@ def _begin_and_warning(cfg) -> tuple[str, list[str]]:
     return _begin_error(cfg), _validate_warnings(cfg)
 
 
-INCOMPLETE = 'has a "${" that does not start a complete ${ROCKETRIDE_<name>} placeholder'
-
-
-@pytest.mark.parametrize('form', ['object', 'json-text'])
-@pytest.mark.parametrize('after', ['token', 'pem'])
-def test_an_unterminated_placeholder_never_prints_what_follows(rsa_private_key_pem, form, after):
-    following = {'*': SENTINEL} if after == 'token' else {'beta/*': app(rsa_private_key_pem, '1', '5')}
-    credential_map = {'acme/*': '${ROCKETRIDE_A', **following}
-    raw = credential_map if form == 'object' else json.dumps(credential_map)
-    message, warnings = _begin_and_warning({'credentialMap': raw})
+def test_a_token_with_a_space_is_refused_as_any_such_token_without_the_value():
+    message, warnings = _begin_and_warning({'credentialMap': {'*': '${not a name}', 'x/y': SENTINEL}})
     assert (
         message
-        == f'tool_github: the credentialMap entry for owner acme {INCOMPLETE} (only ROCKETRIDE_ variables resolve); check the braces and the variable name'
+        == 'tool_github: the credentialMap default entry must be a non-empty token without spaces or line breaks'
     )
     assert warnings == [message]
-    body = rsa_private_key_pem.split('\n')[1]
-    for text in (message, *warnings):
-        assert SENTINEL not in text
-        assert body not in text
-        assert 'BEGIN' not in text
+    assert SENTINEL not in message and 'not a name' not in message
 
 
-@pytest.mark.parametrize(
-    'value', ['${ROCKETRIDE_A', '${not a name}', '${ROCKETRIDE-X}', '${}', f'{SENTINEL}${{', '${ghp_secret_look}']
-)
-def test_any_other_dollar_brace_is_refused_without_the_value(value):
-    message, warnings = _begin_and_warning({'credentialMap': {'*': value, 'x/y': SENTINEL}})
-    assert message.startswith(f'tool_github: the credentialMap default entry {INCOMPLETE}')
-    assert warnings == [message]
-    assert SENTINEL not in message
-    assert 'ghp_secret_look' not in message
-
-
-def test_an_unterminated_placeholder_in_an_app_field_is_refused(rsa_private_key_pem):
-    entry = {'appId': '${ROCKETRIDE_APP', 'privateKey': rsa_private_key_pem}
+def test_a_private_key_holding_dollar_brace_is_read_as_its_text_and_never_printed():
+    # Not a PEM: refused as any malformed key is, naming the entry, never the text
+    entry = {'appId': '1', 'privateKey': '${ROCKETRIDE_KEY}'}
     message, _ = _begin_and_warning({'credentialMap': {'acme/api': entry}})
-    assert message.startswith(f'tool_github: the credentialMap entry for acme/api: appId {INCOMPLETE}')
-    assert 'BEGIN' not in message
+    assert message.startswith('tool_github: the credentialMap entry for acme/api: ')
+    assert 'placeholder' not in message and 'ROCKETRIDE_KEY' not in message
 
 
-def test_a_whole_map_text_that_is_not_json_names_only_a_line_and_column():
-    message, warnings = _begin_and_warning({'credentialMap': '${ROCKETRIDE_A {"*": "' + SENTINEL + '"}'})
+@pytest.mark.parametrize('raw', ['${ROCKETRIDE_GITHUB_MAP}', '${ROCKETRIDE_A {"*": "' + SENTINEL + '"}'])
+def test_a_whole_map_text_that_is_not_json_names_only_a_line_and_column(raw):
+    message, warnings = _begin_and_warning({'credentialMap': raw})
     assert message == 'tool_github: credentialMap is not valid JSON (line 1, column 1)'
     assert warnings == [message]
-
-
-def test_placeholders_inside_a_map_given_as_json_text_say_they_are_not_resolved():
-    # The variable held the whole map; its own placeholders were never scanned again.
-    raw = json.dumps({'acme/*': '${ROCKETRIDE_PAYMENTS}', '*': 'literal-token'})
-    message, _ = _begin_and_warning({'credentialMap': raw})
-    assert message.startswith(
-        'tool_github: the credentialMap entry for owner acme still holds the placeholder ${ROCKETRIDE_PAYMENTS}. '
-        'Placeholders inside a credentialMap given as JSON text'
-    )
-    assert 'literal-token' not in message
 
 
 @pytest.mark.parametrize('token', [f'{SENTINEL}\nsecond-half'])
@@ -550,7 +535,7 @@ def test_map_app_entries_find_installations_with_their_own_app(github, rsa_priva
 @pytest.mark.parametrize('line_breaks', ['escaped', 'raw'])
 def test_map_app_entries_given_as_json_text_work_like_objects(github, rsa_private_key_pem, line_breaks):
     # The canvas form edits every value as text, so an App entry arrives as its JSON text. A
-    # placeholder resolved into it puts the PEM's line breaks in the string as they are.
+    # value pasted into it may hold the PEM's line breaks in the string as they are.
     github.installations = {'beta/web': 22}
     text = json.dumps(app(rsa_private_key_pem, '222'))
     if line_breaks == 'raw':

@@ -36,7 +36,7 @@
 import type { ServiceProperty } from 'rocketride';
 
 import { credentialFieldPaths, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
-import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, hasPlaceholder, isFlagged, isGroup, isReachable, isSelector, splitPath } from './model';
+import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, isFlagged, isGroup, isReachable, isSelector, splitPath } from './model';
 
 // =============================================================================
 // Types
@@ -82,7 +82,7 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 		if (isFlagged(descriptor, 'required') && !UNCHECKED_TYPES.has(kind)) return 'is required';
 		return null;
 	}
-	if (UNCHECKED_TYPES.has(kind) || hasPlaceholder(value)) return null;
+	if (UNCHECKED_TYPES.has(kind)) return null;
 
 	const mismatch = typeMismatch(kind, value);
 	if (mismatch) return mismatch;

@@ -41,7 +41,9 @@ wins over ``STORAGE_EMULATOR_HOST`` and ``API_ENDPOINT_OVERRIDE``.
 
 The client sends on a session of the node's own (:func:`own_session`), which
 takes no proxy, certificate bundle or ``.netrc`` login from the engine's
-environment and keeps no cookie, and so does the token refresh under it.
+environment and keeps no cookie, and so does the token refresh under it. A
+Custom endpoint's CA, when the connection names one, is trusted by both beside
+the usual roots and the operator's CA; with no Custom endpoint it is not used.
 """
 
 from __future__ import annotations
@@ -116,7 +118,7 @@ GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token'
 REFRESH_TIMEOUT = 300
 
 
-def own_session(credentials: Any) -> Any:
+def own_session(credentials: Any, ca_file: str = '') -> Any:
     """
     The session the storage client sends every request on: the node's own, reading nothing from the environment.
 
@@ -137,6 +139,8 @@ def own_session(credentials: Any) -> Any:
 
     Args:
         credentials: The service account's credentials.
+        ca_file: A file of the roots both sessions verify with in place of requests' own: certifi's, the
+            operator's CA and the connection's own (``connection_roots_pem``); '' to keep what they verify with.
 
     Returns:
         The session, for the client's ``_http``.
@@ -179,7 +183,12 @@ def own_session(credentials: Any) -> Any:
     session.cookies.set_policy(cookies_refused())
     # Nothing from the environment, and the operator's outbound proxy and CA bundle, as the refresh session
     # takes them (no_cookie_session), so the bucket calls and the token refresh go the same way
-    return outbound_session(session)
+    # With a custom endpoint's CA, both verify against its roots file: that CA with certifi's roots and the
+    # operator's (requests takes its roots as one file)
+    outbound_session(session, ca_file)
+    if ca_file:
+        outbound_session(refresh, ca_file)
+    return session
 
 
 def project_of(config: Any) -> Optional[str]:
@@ -225,23 +234,63 @@ class IGlobal(IGlobalBase):
         if isinstance(info, dict) and not info.get('token_uri'):
             info['token_uri'] = GOOGLE_TOKEN_URI
         credentials = service_account.Credentials.from_service_account_info(info, scopes=_GCS_SCOPES)
-        # Every request the client makes goes on _http: its JSON calls (google/cloud/_http/__init__.py:167, :394)
-        # and its downloads (google/cloud/storage/blob.py:890), and its close closes it (storage/client.py:324)
-        session = own_session(credentials)
+        # A Custom endpoint's own CA; Cloud Storage's API holds a public certificate, so with none it is not used
+        custom = str(creds.fields.get('customEndpoint') or '').strip()
+        ca = str(creds.fields.get('caCertificate') or '').strip() if custom else ''
         try:
-            self.client = storage.Client(
-                project=project_of(self.config),
-                credentials=credentials,
-                client_options=ClientOptions(api_endpoint=creds.fields.get('customEndpoint') or GCS_API),
-                _http=session,
-            )
+            # Every request the client makes goes on _http: its JSON calls (google/cloud/_http/__init__.py:167, :394)
+            # and its downloads (google/cloud/storage/blob.py:890), and its close closes it (storage/client.py:324)
+            session = own_session(credentials, self._ca_file_for(ca))
+            try:
+                self.client = storage.Client(
+                    project=project_of(self.config),
+                    credentials=credentials,
+                    client_options=ClientOptions(api_endpoint=creds.fields.get('customEndpoint') or GCS_API),
+                    _http=session,
+                )
+            except BaseException:
+                # The engine calls no endGlobal for a start that fails, so the session is closed here
+                session.close()
+                raise
         except BaseException:
-            # The engine calls no endGlobal for a start that fails, so the session is closed here
-            session.close()
+            # ...and the CA file written for it removed
+            self._remove_ca_file()
             raise
         self.session = session
 
         debug(f'tool_gcs: connected to project {self.client.project}')
+
+    def _ca_file_for(self, ca: str) -> str:
+        """
+        Write the roots the sessions verify with when the connection names a CA, for requests, which takes a file.
+
+        The file holds certifi's roots (what requests verifies with), the operator's CA and the connection's
+        own, so the CA is trusted beside them, never instead. endGlobal removes it.
+
+        Args:
+            ca: The connection's CA (PEM text), used with a Custom endpoint only; '' for none.
+
+        Returns:
+            The file's path; '' when there is no CA, and no file is written.
+        """
+        if not ca:
+            return ''
+        # deferred: engine-path imports
+        from ai.common.database.tls import pem_file
+        from ai.common.utils.outbound import connection_roots_pem
+
+        self._ca_file = pem_file(connection_roots_pem(ca, base='certifi'), prefix='rr-gcs-ca-')
+        return self._ca_file
+
+    def _remove_ca_file(self) -> None:
+        """Remove the CA file written for the sessions, if one was."""
+        path = self.__dict__.pop('_ca_file', None)
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                # A file already gone is gone; nothing else can be done with it
+                pass
 
     def may_read(self, bucket: str) -> bool:
         """
@@ -276,10 +325,11 @@ class IGlobal(IGlobalBase):
 
     def endGlobal(self) -> None:
         """
-        Close the storage client and the node's session under it.
+        Close the storage client and the node's session under it, then remove the CA file written for them.
 
         Both are let go first, so a close that raises leaves neither behind; the session is
-        closed even when the client's own close raises (closing it twice is harmless).
+        closed even when the client's own close raises (closing it twice is harmless), and the
+        CA file is removed even when a close raises.
         """
         client, self.client = self.client, None
         session, self.session = self.session, None
@@ -287,5 +337,8 @@ class IGlobal(IGlobalBase):
             if client is not None:
                 client.close()
         finally:
-            if session is not None:
-                session.close()
+            try:
+                if session is not None:
+                    session.close()
+            finally:
+                self._remove_ca_file()

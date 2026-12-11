@@ -63,6 +63,7 @@ from ai.modules.task.trace_owner import TraceOwners
 def _server() -> TaskServer:
     """A TaskServer shell holding only the registries the resolver reads."""
     ts = TaskServer.__new__(TaskServer)
+    ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
     ts._engines = EngineRegistry()
     ts._engine_unavailable = {}
@@ -780,6 +781,7 @@ async def test_s10_scoped_key_receives_no_events_from_runs_outside_its_scope():
     )
     # The real admission behind send_task_event, bound to the stand-in
     conn._deliver_task_event = MethodType(MonitorCommands._deliver_task_event, conn)
+    conn._credential_admits = MethodType(MonitorCommands._credential_admits, conn)
     event = {'event': 'apaevt_task', 'body': {}}
 
     await MonitorCommands.send_task_event(conn, EVENT_TYPE.TASK, outside.key, event)

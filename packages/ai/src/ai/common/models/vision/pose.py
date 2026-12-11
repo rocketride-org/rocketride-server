@@ -42,7 +42,7 @@ import logging
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name
 from ai.common.utils.image_utils import image_to_bytes
 from ..base import BaseLoader, get_model_server_address, ModelClient
 from ..shared import NO_LOCK, SharedModel, acquire

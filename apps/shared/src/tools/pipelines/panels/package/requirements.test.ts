@@ -25,7 +25,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { callerNeedsOf, deployRequirements, requirementsLead, storeLadder } from './requirements';
+import { deployRequirements, requirementsLead, storeLadder } from './requirements';
 import type { IRequirementsProject, IRequirementsVersion } from './requirements';
 
 /** A complete, listable document: every deploy row passes. */
@@ -45,19 +45,6 @@ function row(items: ReturnType<typeof deployRequirements>, id: string): ReturnTy
 	assert.ok(found, `row ${id} present`);
 	return found;
 }
-
-describe('callerNeedsOf', () => {
-	it('lists every ${ROCKETRIDE_*} placeholder once, wherever it sits in the document', () => {
-		const project = {
-			...COMPLETE,
-			components: [
-				{ id: 'llm_1', config: { apiKey: '${ROCKETRIDE_ANTHROPIC_KEY}', nested: { again: '${ROCKETRIDE_ANTHROPIC_KEY}' } } },
-				{ id: 'db_1', config: { url: 'postgres://${ROCKETRIDE_DB_USER}:${ROCKETRIDE_DB_PASS}@host' } },
-			],
-		} as IRequirementsProject;
-		assert.deepEqual(callerNeedsOf(project), ['ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_DB_USER', 'ROCKETRIDE_DB_PASS']);
-	});
-});
 
 describe('deployRequirements', () => {
 	it('passes every row on a complete, listable document', () => {

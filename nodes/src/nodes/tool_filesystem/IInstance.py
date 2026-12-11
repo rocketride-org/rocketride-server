@@ -63,7 +63,7 @@ if TYPE_CHECKING:
 
     from .IGlobal import IGlobal
 
-from ai.common.avi.descriptor import descriptor_from_payload
+from ai.common.avi.descriptor import description_from_payload
 from ai.common.utils import optional_str, register_debugger_thread, require_dict, require_str
 
 from .policy import NodePolicy, OnConflict
@@ -696,7 +696,9 @@ class IInstance(IInstanceBase):
         leaves ``..\\..\\x`` untouched, and the store's own ``..`` rejection is a
         second wall, not the only one.
         """
-        name = getattr(getattr(descriptor, 'metadata', None), 'name', None) if descriptor else None
+        # Read with a default, like every other read of a description: its producer need
+        # not have named the stream, and this node names it itself when nobody did
+        name = descriptor.get('name') if isinstance(descriptor, dict) else None
         if name:
             name = os.path.basename(str(name).replace('\\', '/'))
         if not name or '/' in name or '\\' in name:
@@ -733,7 +735,7 @@ class IInstance(IInstanceBase):
                 'handle': None,
                 'path': None,
                 'mime': mimeType,
-                'descriptor': descriptor_from_payload(data),
+                'descriptor': description_from_payload(data),
             }
         elif aviAction == AVI_ACTION.WRITE:
             st = streams.get(kind)

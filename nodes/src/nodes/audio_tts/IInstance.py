@@ -7,7 +7,7 @@ import os
 from typing import Optional
 
 from rocketlib import IInstanceBase, AVI_ACTION, warning
-from ai.common.avi.descriptor import audio_begin_payload, next_stream_index
+from ai.common.avi.descriptor import description_to_payload, next_stream_index
 from .IGlobal import IGlobal
 
 
@@ -51,8 +51,7 @@ class IInstance(IInstanceBase):
             self.instance.writeAudio(
                 AVI_ACTION.BEGIN,
                 mime,
-                audio_begin_payload(
-                    None,
+                description_to_payload(
                     size=len(raw),
                     source_mime=mime,
                     format=(mime.rsplit('/', 1)[-1] or None),

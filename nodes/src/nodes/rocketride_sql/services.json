@@ -56,7 +56,7 @@
 	"documentation": "https://docs.rocketride.ai/nodes/rocketride_sql",
 	//
 	// Optional:
-	//		The on-demand door Test (R7 B17): the configuration panel offers a
+	//		The on-demand door Test: the configuration panel offers a
 	//		Test that asks the server whether this scope's database can be
 	//		reached, as the signed-in person. Never run at save or validate
 	//

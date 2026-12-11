@@ -39,7 +39,7 @@
  * never a silent fallback; inline validation comes from the leaf descriptor
  * through the same rules the server runs (validate.ts). `name` stays
  * editor-owned (the container renders it). Flags drive affordances only:
- * `secret` masks, `env` autocompletes, `readonly` disables, `hidden` skips,
+ * `secret` masks, `readonly` disables, `hidden` skips,
  * and a property present in `params` shows the expose chip (plan §5.5).
  *
  * The form is context-free: everything arrives through props and the
@@ -110,12 +110,6 @@ const styles = {
 		marginTop: 4,
 	} as CSSProperties,
 
-	// Env-var autocomplete hint under the form.
-	envHint: {
-		...commonStyles.textMuted,
-		marginTop: 12,
-	} as CSSProperties,
-
 	// One line per problem the fields cannot carry, inside the banner above
 	// them. A div because this is the text layout of a message, not a control:
 	// the shell has the Banner that holds it and nothing smaller for a line
@@ -167,8 +161,6 @@ export interface INodeConfigFormProps {
 	onSubmit: (config: IConfigTree) => void;
 	/** Fired with the problems on a failed submit. Optional. */
 	onError?: (problems: IConfigProblem[]) => void;
-	/** Env-var names for the `${}` autocomplete (and the hint line). Optional. */
-	envKeys?: string[];
 	/** Disables every field (e.g. while the container saves). Optional. */
 	disabled?: boolean;
 	/** The node's logical type (OAuth scope lookup). Optional. */
@@ -224,7 +216,7 @@ const NO_HELD_SECRETS: readonly string[] = [];
  * @param props - {@link INodeConfigFormProps}.
  * @returns The form element.
  */
-const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(function NodeConfigForm({ schema, config: given, onChange, onSubmit, onError, envKeys = [], disabled = false, provider, nodeId, nodeName, exposure, notes, heldSecrets = NO_HELD_SECRETS, onHeldSecretsChange, removableSecrets = NO_HELD_SECRETS }, ref) {
+const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(function NodeConfigForm({ schema, config: given, onChange, onSubmit, onError, disabled = false, provider, nodeId, nodeName, exposure, notes, heldSecrets = NO_HELD_SECRETS, onHeldSecretsChange, removableSecrets = NO_HELD_SECRETS }, ref) {
 	// Required-empty messages stay quiet until the leaf was touched or a submit
 	// was attempted; every other problem (type, enum, bounds, stale selector)
 	// shows at once.
@@ -382,8 +374,7 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 			const readonly = disabled || isFlagged(property, 'readonly');
 			const required = isFlagged(property, 'required');
 			const title = String(property.title ?? property.name ?? path);
-			const envName = typeof property.env === 'string' ? property.env : undefined;
-			const description = [typeof property.description === 'string' ? property.description : '', envName ? `Environment variable: \${${envName}}` : ''].filter(Boolean).join(' ');
+			const description = typeof property.description === 'string' ? property.description : '';
 			const message = messageFor(path);
 			const id = elementId(path);
 			// Reset is an edit: it goes with the control when the field is read-only
@@ -428,7 +419,7 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 					control = <BooleanWidget id={id} value={value === true} ghost={ghost} onChange={(next) => set(path, next)} disabled={readonly} required={required} invalid={Boolean(message)} describedBy={describedBy(message)} />;
 					break;
 				case 'array':
-					control = <ArrayWidget id={id} property={property} stored={stored} value={Array.isArray(value) ? value : []} ghost={ghost} onChange={(next) => set(path, next)} envKeys={envKeys} disabled={readonly} required={required} describedBy={describedBy(message)} />;
+					control = <ArrayWidget id={id} property={property} stored={stored} value={Array.isArray(value) ? value : []} ghost={ghost} onChange={(next) => set(path, next)} disabled={readonly} required={required} describedBy={describedBy(message)} />;
 					break;
 				case 'upload':
 					control = <UploadWidget id={id} stored={stored} storedSecurely={isStoredSecurely(held, path)} accept={typeof (property.options as Record<string, unknown> | undefined)?.accept === 'string' ? ((property.options as Record<string, unknown>).accept as string) : undefined} onChange={(next) => (next === undefined ? reset(path) : set(path, next))} disabled={readonly} required={required} invalid={Boolean(message)} describedBy={describedBy(message)} />;
@@ -459,7 +450,6 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 							storedSecurely={isStoredSecurely(held, path)}
 							onRemove={!readonly && removableSecrets.includes(path) && isStoredSecurely(held, path) ? () => reset(path) : undefined}
 							placeholder={typeof property.placeholder === 'string' ? property.placeholder : undefined}
-							envKeys={envKeys}
 							minimum={typeof property.minimum === 'number' ? property.minimum : undefined}
 							maximum={typeof property.maximum === 'number' ? property.maximum : undefined}
 							disabled={readonly}
@@ -530,9 +520,6 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 			)}
 
 			{fields}
-
-			{/* Env-var autocomplete hint. */}
-			{envKeys.length > 0 && <div style={styles.envHint}>Type $&#123; in a field to pick from your variables</div>}
 
 			{exposing && exposure && exposingPath && (
 				<ExposeNameDialog

@@ -6,7 +6,7 @@
 /**
  * AppWebview — the VS Code App Builder screen (page-app webview).
  *
- * THIN by design (decision D7): the entire App Builder surface — the
+ * THIN by design: the entire App Builder surface — the
  * DEVELOP | DEPLOY | STORE views, their panes, forms, and state — lives in
  * shared's `modules/appdev`. This webview is a BUS REALM: its identity is
  * stamped into the served HTML (`data-rr-app`), boot state rides

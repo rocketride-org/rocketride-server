@@ -4,7 +4,7 @@
 # =============================================================================
 
 """
-The per-model LLM token names shown as usage that is not charged (R520).
+The per-model LLM token names shown as usage that is not charged.
 
 ``ai.common.llm_adapter.report_llm_tokens`` books each count a request's model
 calls report as ``llm.<kind>:<provider>:<model>`` (the provider is the node

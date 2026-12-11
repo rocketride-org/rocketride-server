@@ -246,7 +246,7 @@ json::Value redacted(const json::Value &task) noexcept;
 json::Value redactedConfig(const json::Value &config) noexcept;
 
 //-------------------------------------------------------------------------
-// THE BINDING (R396)
+// THE BINDING
 //
 // Which control's work is running on this thread, as the server minted it:
 // the correlationId of the request the work is for. The engine makes a

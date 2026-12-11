@@ -31,9 +31,9 @@ that every catalog and function in REFUSED is refused with SQLSTATE 42501, that 
 monitoring and maintenance roles, and that another tenant's database refuses it CONNECT. The list is the one in
 docs/development/doors/tenant-isolation-postgres.md.
 
-Live: ``RR_TEST_PG_DSN`` (a tenant role on its own database). ``RR_AUDIT_PG_DSN_OTHER_ORG`` (another tenant's role
-on its own database) names the database the CONNECT check uses, and the names a failed refusal is checked for; without
-it the CONNECT check skips. No test output carries another tenant's name or any row read: a failure says which query
+Live: ``RR_TEST_PG_TENANT_DSN`` (a tenant role on its own database, never a superuser; ``tenant_provision.sql`` beside
+this file makes one on a test server). ``RR_AUDIT_PG_DSN_OTHER_ORG`` (another tenant's role on its own database) names
+the database the CONNECT check uses, and the names a failed refusal is checked for; without it the CONNECT check skips. No test output carries another tenant's name or any row read: a failure says which query
 failed and how many rows named another tenant. Read-only: every statement runs in a savepoint of one transaction that
 is rolled back.
 """
@@ -157,9 +157,9 @@ def tenant():
     Nothing the fixture or a test holds as a local is another tenant's name or a DSN, so not even ``pytest -l`` shows
     one: the other tenant's names stay inside the helpers that read them.
     """
-    dsn = os.environ.get('RR_TEST_PG_DSN')
+    dsn = os.environ.get('RR_TEST_PG_TENANT_DSN')
     if not dsn:
-        pytest.skip('Set RR_TEST_PG_DSN (a tenant role) to check what it is refused')
+        pytest.skip('Set RR_TEST_PG_TENANT_DSN (a tenant role) to check what it is refused')
     own_db = _dsn_names(dsn)[1]
     conn = psycopg2.connect(dsn)
     del dsn
@@ -213,7 +213,7 @@ def _other_database_connect_code(own_db: str) -> Optional[str]:
     other_db = _other_tenant()[1]
     if not other_db or other_db == own_db or other_db in _BUILT_IN:
         return None
-    url = make_url(os.environ['RR_TEST_PG_DSN']).set(database=other_db)
+    url = make_url(os.environ['RR_TEST_PG_TENANT_DSN']).set(database=other_db)
     try:
         other = psycopg2.connect(url.render_as_string(hide_password=False), connect_timeout=5)
     except psycopg2.Error as error:

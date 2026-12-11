@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-llm_vision_mistral never reads a local file named in its image input (R277).
+llm_vision_mistral never reads a local file named in its image input.
 
 The driver used to accept, beside an http(s) URL and a ``data:`` URI, any
 string naming an existing local file of up to 10 MB: it opened the file,

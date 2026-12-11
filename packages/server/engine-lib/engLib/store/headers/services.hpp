@@ -233,6 +233,18 @@ public:
 
     //-----------------------------------------------------------------
     ///	@details
+    ///		The nodes tree init() serves. In a dev build (projectDir
+    ///		set): the server's own source tree's nodes/src/nodes, which
+    ///		is the rocketride-server submodule's in a project that holds
+    ///		the server as one (application::serverSourceDir), when that
+    ///		folder exists. Otherwise execDir/nodes, the packaged nodes.
+    ///		Public so a test can give it a fixture layout
+    //-----------------------------------------------------------------
+    static Path nodesRoot(const Path &projectDir,
+                          const Path &execDir) noexcept;
+
+    //-----------------------------------------------------------------
+    ///	@details
     ///		Walks one directory of service definitions: every
     ///		services.*json under it (recursively) is parsed and refused
     ///		if still in the old format. Once the walk is done the

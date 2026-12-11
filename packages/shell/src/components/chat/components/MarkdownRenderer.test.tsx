@@ -157,7 +157,7 @@ test('untrusted: an html block shows as code, not a live frame', () => {
 });
 
 // =============================================================================
-// README MODE (R259): a third party's published document
+// README MODE: a third party's published document
 // =============================================================================
 
 test('readmeImageAllowed: our artifact store or an inline data:image, nothing else', () => {

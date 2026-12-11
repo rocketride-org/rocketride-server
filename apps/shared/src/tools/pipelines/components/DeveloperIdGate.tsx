@@ -11,7 +11,7 @@
  * id is the organization's: an org admin claims it once and it cannot be
  * changed afterwards. Until it is set the server refuses every run, deploy
  * and publish, so Rocket Builder and the VS Code views that edit or run
- * open on this page instead (Rod 2026-12-05). It is the ONE place the id is
+ * open on this page instead. It is the ONE place the id is
  * registered in those surfaces.
  *
  * - An org admin (or a viewer the host cannot place) gets the claim form:

@@ -15,7 +15,7 @@
  *
  * Below them, "Usage (not charged)" lists what was measured for this caller
  * and is in no total: the LLM tokens each provider's model read and wrote
- * for this caller's requests (the status's `advisoryUsage`, R520). Counts
+ * for this caller's requests (the status's `advisoryUsage`). Counts
  * only, never tokens charged.
  *
  * Plain React + inline styles using --rr-* theme tokens. No MUI.

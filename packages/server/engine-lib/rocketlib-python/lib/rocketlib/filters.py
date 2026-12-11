@@ -352,8 +352,7 @@ class IFilterGlobal(IServiceGlobal, Protocol):
 
     """
     The node configuration, as the server delivered it with the open of the
-    IGlobal's first binding: env-expanded, a tree addressed by the schema's
-    paths, an OWNED dict built by the engine at slot build (never a view
+    IGlobal's first binding: a tree addressed by the schema's paths, an OWNED dict built by the engine at slot build (never a view
     into engine memory). One IGlobal, one resolved configuration: every
     control sharing it carries exactly this config.
     """
@@ -583,9 +582,8 @@ class IGlobalBase:
         """
         The control's resolved configuration: defaults + connConfig, flattened to the active branch.
 
-        The values are the control's, already expanded from its environment by
-        the server, so a client built from them in ``beginGlobal`` is that
-        control's client. Reading a ``param``-flagged key here raises
+        The values are the control's, so a client built from them in
+        ``beginGlobal`` is that control's client. Reading a ``param``-flagged key here raises
         ``ConfigError``: a parameter is per call and belongs in
         ``self.settings`` on the instance.
         """
@@ -1040,36 +1038,30 @@ class IFilterInstance(IServiceFilterInstance, Protocol):
 # need no bookkeeping of their own.
 # =========================================================================
 
-#: Doc.type values marking a media BEGIN payload as a stream descriptor. Mirrors
-#: ai.common.avi.descriptor.STREAM_TYPES and testdata/contracts/descriptor_keys.json;
-#: kept as a literal because rocketlib must not import ai at runtime.
-_AVI_STREAM_TYPES = ('VideoStream', 'AudioStream', 'ImageStream')
-
 #: Media handlers wrapped on every subclass, mapped to the lane they serve.
 _AVI_MEDIA_METHODS = {'writeImage': 'image', 'writeAudio': 'audio', 'writeVideo': 'video'}
 
 
 def _avi_declared_size(payload: Any) -> Optional[int]:
     """
-    Read the byte count a media BEGIN payload declares.
+    Read the byte count a media BEGIN payload declares, if it declares one.
 
-    Only the size is wanted, and the two readers of a media BEGIN now agree on what
-    a descriptor is: the ``type`` marker alone. There is no identity key to demand -
-    the producer describes its stream and nothing of the object it came from - and
-    ``descriptor_from_payload`` dropped its ``metadata.objectId`` requirement with
-    the engine's own builder.
+    A producer describes its stream in whatever JSON it chooses, or not at all, so this
+    asks one question of that JSON - does it name a ``size``? - and answers None to
+    everything else: no payload, bytes that are not JSON, JSON that is not an object, no
+    ``size`` key, or a ``size`` that is not a non-negative whole number. A stream whose
+    size is unknown is simply not checked, which is the whole of the rule: this lane may
+    hold a producer to a number it declared and to nothing else.
 
-    A ``type`` marker is still required. A producer that sends raw bytes on BEGIN, or
-    media on a lane with no descriptor, leaves something there that is not a
-    descriptor, and a ``size`` found inside it is not a promise this lane may hold
-    anyone to.
+    No key is required of a producer here and none is inferred. There is no marker to
+    recognise a description by and nothing to recognise: the LANE already says whether
+    these bytes are audio, video or an image.
 
     Args:
         payload (Any): The raw BEGIN byte slot.
 
     Returns:
-        Optional[int]: The declared size, or None when the payload is not a stream
-        descriptor or declares no usable size.
+        Optional[int]: The declared size, or None when none was declared.
     """
     if not payload:
         return None
@@ -1077,12 +1069,9 @@ def _avi_declared_size(payload: Any) -> Optional[int]:
         data = json.loads(bytes(payload).decode('utf-8'))
     except (UnicodeDecodeError, ValueError):
         return None
-    if not isinstance(data, dict) or data.get('type') not in _AVI_STREAM_TYPES:
+    if not isinstance(data, dict):
         return None
-    metadata = data.get('metadata')
-    if not isinstance(metadata, dict):
-        return None
-    size = metadata.get('size')
+    size = data.get('size')
     if isinstance(size, bool) or not isinstance(size, int) or size < 0:
         return None
     return size
@@ -1330,8 +1319,8 @@ class Caller(NamedTuple):
     """
     Who a binding serves: the server-set caller context, frozen (plan 4.1 rule 7).
 
-    Read-only: assigning a field raises, and ``params``/``env`` are read-only
-    mapping views (``params`` is per node id, each a read-only view of that
+    Read-only: assigning a field raises, and ``params`` is a read-only
+    mapping view (per node id, each a read-only view of that
     node's values by leaf path, read-only at every depth: an object value is
     a read-only view and an array value a tuple).
     """
@@ -1343,14 +1332,13 @@ class Caller(NamedTuple):
     #: configuration this binding's IGlobal was built from.
     globalKey: str
     userId: str  #: The calling user.
-    teamId: str  #: The team whose environment the control runs with.
+    teamId: str  #: The team the control runs under.
     orgId: str  #: The caller's organization.
     address: str  #: The pipe address the call resolved (developerId.pipelineId[.source]).
     rung: str  #: The rung that answered: spec, me, team or public.
     traceLevel: str  #: The binding's trace level ('' = the engine default).
     correlationId: str  #: The server-minted request id.
     params: Mapping  #: Node id -> the call's admitted parameters for that node, by leaf path.
-    env: Mapping  #: The ROCKETRIDE_* values the control's spec references.
 
 
 #: The caller of a binding that has none (a scan source's own binding, a test).
@@ -1365,7 +1353,6 @@ NO_CALLER = Caller(
     traceLevel='',
     correlationId='',
     params=MappingProxyType({}),
-    env=MappingProxyType({}),
 )
 
 
@@ -1392,8 +1379,8 @@ def freeze_caller(envelope: Any) -> Caller:
         envelope: The dict the server stamped (or a ``Caller`` already frozen).
 
     Returns:
-        Caller: Strings for the identity fields, read-only views over private
-        copies for ``params`` and ``env``.
+        Caller: Strings for the identity fields, and a read-only view over a
+        private copy of ``params``.
 
     Raises:
         TypeError: ``envelope`` is not a mapping.
@@ -1408,7 +1395,6 @@ def freeze_caller(envelope: Any) -> Caller:
         return '' if value is None else str(value)
 
     params = envelope.get('params') if isinstance(envelope.get('params'), Mapping) else {}
-    env = envelope.get('env') if isinstance(envelope.get('env'), Mapping) else {}
     return Caller(
         controlId=text('controlId'),
         globalKey=text('globalKey'),
@@ -1422,7 +1408,6 @@ def freeze_caller(envelope: Any) -> Caller:
         params=MappingProxyType(
             {str(node): _frozen(values) for node, values in params.items() if isinstance(values, Mapping)}
         ),
-        env=MappingProxyType({str(name): '' if value is None else str(value) for name, value in env.items()}),
     )
 
 

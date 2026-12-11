@@ -84,7 +84,7 @@ def test_use_sends_app_in_place_of_a_pipeline():
     assert command == 'execute'
     assert arguments['app'] == APP and 'pipeline' not in arguments
     assert (arguments['source'], arguments['useExisting'], arguments['name']) == ('webhook_1', True, 'doc')
-    assert arguments['env'] == {'ROCKETRIDE_X': '1'}
+    assert 'env' not in arguments
 
 
 def test_submit_sends_app_as_its_fourth_exactly_one_choice():
@@ -93,7 +93,7 @@ def test_submit_sends_app_as_its_fourth_exactly_one_choice():
     [(command, arguments)] = client.calls
     assert command == 'rrext_submit'
     assert arguments['app'] == APP and 'pipeline' not in arguments and 'name' not in arguments
-    assert arguments['env'] == {'ROCKETRIDE_X': '1'}
+    assert 'env' not in arguments
 
 
 def test_validate_sends_app_in_place_of_a_pipeline():

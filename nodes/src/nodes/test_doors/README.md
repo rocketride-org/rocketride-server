@@ -38,7 +38,7 @@ internal, and refused on a hosted server (`nosaas`): it runs whatever a
 script names on any door and scope word, with none of the guards the
 managed database nodes put in front of theirs.
 
-The three database doors (R7) have one operation per method:
+The three database doors have one operation per method:
 `self.database` (`db.dialect`, `db.execute`, `db.read`, `db.explain`,
 `db.schema`, `db.begin`, `db.commit`, `db.rollback`, `db.inTransaction`,
 `db.close`), `self.vector` (`vector.ensure`, `vector.info`, `vector.count`,

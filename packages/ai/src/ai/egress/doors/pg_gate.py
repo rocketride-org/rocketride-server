@@ -1665,6 +1665,9 @@ class Gate:
         self._pooler_wait_ended = False
         self._flag_rows = 0
         self._message: Optional[_Message] = None
+        # The largest message libpq received through the gate since it opened, in wire bytes (largest_message):
+        # libpq's input buffer grew to fit it and keeps that size while the connection lives
+        self._largest = 0
         runner.add(self)
 
     def __repr__(self) -> str:
@@ -1793,6 +1796,32 @@ class Gate:
             Rows, 0 or more.
         """
         return self._flag_rows
+
+    def largest_message(self) -> int:
+        """
+        The largest backend message libpq has received through this gate since it opened, in wire bytes.
+
+        Every message the gate writes to libpq is counted at its exact length
+        as written: one forwarded whole by its header's length (read before
+        libpq sees a byte of it), one the gate rewrote (a NULLed row, a pass
+        row, a notice cut short) by what it became. libpq's input buffer
+        doubles to fit the largest message and never shrinks while the
+        connection lives, so this, not a door's estimate of the rows it read,
+        is what decides whether a connection's buffer is dropped or counted
+        (:func:`gate_largest`): rows past a cut, rows of a flagged batch, a
+        plain cursor's rows nobody fetched and a COPY's data included, and a
+        value of any type at its wire size. Written on the gate's thread,
+        read by the door's after its statement returns; never goes down.
+
+        Returns:
+            Bytes, 0 before any message.
+        """
+        return self._largest
+
+    def _sent(self, size: int) -> None:
+        """Note a message of ``size`` wire bytes written to libpq (:meth:`largest_message`)."""
+        if size > self._largest:
+            self._largest = size
 
     def memory_limit(self) -> str:
         """
@@ -2007,6 +2036,28 @@ class Gate:
         if self._loop_gone():
             # Stopped between the check and the queue: the _let_go queued never runs
             self._die()
+
+    def sever(self) -> None:
+        """
+        End the gate for a cancel past its grace: both sides closed, what it holds kept counted; returns at once.
+
+        The cancel's last step (``graph.sever``) runs on the canceller's
+        thread while the door's worker may still be shaping a row it read:
+        the operation's reservation is what counts that row. So the gate ends
+        as when the database closes its side (:meth:`_end`: its holder ended
+        in the pool, nothing granted to it again, what it holds kept), and
+        the worker gives the bytes back in its own ``finally``
+        (:meth:`release`, then :meth:`close`), once it has let the row go.
+
+        A loop that cannot take it ends the gate from here, the holder's
+        bytes kept the same way.
+        """
+        if self._loop_gone() or not self._soon(lambda: self._end('severed by a cancel')):
+            self._die(keep=True)
+            return
+        if self._loop_gone():
+            # Stopped between the check and the queue: the _end queued never runs
+            self._die(keep=True)
 
     def _loop_gone(self) -> bool:
         """Whether the gate thread's loop no longer runs (it died, or stopped unclosed): nothing queued on it runs."""
@@ -2612,6 +2663,8 @@ class Gate:
                 ncols = struct.unpack_from('!H', view, pos + 5)[0]
             message = await self._decide(kind, length - 4, lambda: flush(pos), ncols)
             if message.action == _FORWARD:
+                # Its type byte and its length (which counts itself): what libpq's buffer must hold of it
+                self._sent(1 + length)
                 if run is None:
                     run = pos
             else:
@@ -2790,7 +2843,9 @@ class Gate:
             if message.action == _PASSROW:
                 message.action = await self._reserve_pass(message)
             if message.action == _NULLROW:
-                writer.write(_null_row(message.ncols))
+                stub = _null_row(message.ncols)
+                writer.write(stub)
+                self._sent(len(stub))
                 message.emitted = True
         if message.action == _PASSROW:
             self._feed_pass(message, part[index:])
@@ -2891,6 +2946,7 @@ class Gate:
             found = _TAG_COUNT.search(tag.rstrip(b'\x00'))
             self._flag_count = int(found.group(1)) if found else None
             writer.write(message.kind + struct.pack('!I', 4 + len(tag)) + tag)
+            self._sent(5 + len(tag))
         elif message.action == _NULLROW and not message.emitted:
             # A row too short to carry its column count: a row of none
             writer.write(_null_row(0))
@@ -2898,6 +2954,7 @@ class Gate:
             columns = message.columns + [b'\xff\xff\xff\xff'] * max(0, message.ncols - len(message.columns))
             row = struct.pack('!H', max(0, message.ncols)) + b''.join(columns)
             writer.write(b'D' + struct.pack('!I', 4 + len(row)) + row)
+            self._sent(5 + len(row))
         elif message.action == _NOTICE:
             rewritten = message.kind + struct.pack('!I', 4 + len(message.out) + 1) + bytes(message.out) + b'\x00'
             if message.kind == b'E':
@@ -2905,10 +2962,12 @@ class Gate:
                 if POOLER_WAIT_ENDED in b'\x00' + bytes(message.out):
                     self._pooler_wait_ended = True
                 writer.write(rewritten)
+                self._sent(len(rewritten))
             elif cycle.notice_bytes + len(rewritten) <= MAX_CYCLE_NOTICE_BYTES:
                 cycle.notices += 1
                 cycle.notice_bytes += len(rewritten)
                 writer.write(rewritten)
+                self._sent(len(rewritten))
             else:
                 cycle.notice_bytes = MAX_CYCLE_NOTICE_BYTES
 
@@ -3168,6 +3227,24 @@ def libpq_timeout(gate: Gate) -> int:
     return int(math.ceil(gate.connect_seconds)) + 1
 
 
+def gate_largest(gate: Any) -> int:
+    """
+    The largest message libpq received through a connection's gate (:meth:`Gate.largest_message`), in wire bytes.
+
+    Args:
+        gate: The gate; None, or a connection's stand-in with no such method, received nothing it counted.
+
+    Returns:
+        Bytes, 0 or more.
+    """
+    read = getattr(gate, 'largest_message', None)
+    try:
+        largest = read() if callable(read) else 0
+    except Exception:  # noqa: BLE001 - a count the gate cannot give leaves the door's own
+        largest = 0
+    return largest if isinstance(largest, int) and not isinstance(largest, bool) and largest > 0 else 0
+
+
 __all__ = [
     'CANCEL_SECONDS',
     'CHUNK',
@@ -3209,6 +3286,7 @@ __all__ = [
     'WIRE_FACTOR',
     'Gate',
     'GateRefusal',
+    'gate_largest',
     'is_bare_begin',
     'libpq_timeout',
     'memory_words',

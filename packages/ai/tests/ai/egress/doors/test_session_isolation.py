@@ -32,7 +32,7 @@ its own (READ COMMITTED, NOT DEFERRABLE, read-write or READ ONLY as it is), the
 three defaults are bound and pinned, and a read's message commits its reset
 before the read's own transaction begins, so the read's rollback cannot undo it.
 
-The live tests (``RR_TEST_PG_DSN``) leave serializable, deferrable and read-only defaults on a session
+The live tests (``RR_TEST_PG_TENANT_DSN``) leave serializable, deferrable and read-only defaults on a session
 and show the next unit and read run READ COMMITTED, read-write where they
 write, and that the defaults are gone from the server connection after a read.
 """
@@ -107,9 +107,10 @@ def test_values_with_no_object_pass_as_before():
 
 
 def _dsn():
-    dsn = os.environ.get('RR_TEST_PG_DSN')
+    """The tenant's DSN: a tenant role on its own database; never a superuser's."""
+    dsn = os.environ.get('RR_TEST_PG_TENANT_DSN')
     if not dsn:
-        pytest.skip('Set RR_TEST_PG_DSN')
+        pytest.skip('Set RR_TEST_PG_TENANT_DSN')
     return dsn
 
 
@@ -193,6 +194,36 @@ def _door(dsn, key):
 
 def _rows(body):
     return [json.loads(row) if isinstance(row, (bytes, bytearray)) else row for row in body['rows']]
+
+
+# ==== The hosted tenant role holds no way to the host =============================
+
+
+@pytest.mark.live_pg
+def test_live_the_tenant_role_is_no_superuser_and_holds_no_server_file_or_program_role():
+    """
+    COPY to or from a PROGRAM or a server file is the database role's own privilege, left to it: so the
+    tenant role must hold none of it. R417's lockdown, asserted on the test server's tenant role.
+    """
+    from sqlalchemy.engine import make_url
+
+    dsn = _dsn()
+    conn = _connect(dsn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT current_user, pg_catalog.current_setting('is_superuser'), "
+                "pg_catalog.pg_has_role(current_user, 'pg_execute_server_program', 'MEMBER'), "
+                "pg_catalog.pg_has_role(current_user, 'pg_read_server_files', 'MEMBER'), "
+                "pg_catalog.pg_has_role(current_user, 'pg_write_server_files', 'MEMBER')"
+            )
+            role, superuser, program, read_files, write_files = cur.fetchone()
+        conn.rollback()
+    finally:
+        conn.close()
+    print(f'\n{role}: superuser {superuser}, program {program}, read files {read_files}, write files {write_files}')
+    assert role == make_url(dsn).username
+    assert superuser == 'off' and not program and not read_files and not write_files
 
 
 # ==== A value Python cannot hold, in the door's words ============
@@ -303,6 +334,56 @@ def test_live_inside_the_nodes_transaction_the_memory_settings_are_put_back_befo
 # ==== The tenant's account is the database owner's ================================
 
 _ACCOUNT = "changes the tenant's account for every later session; the database's owner does that, not a node"
+
+
+@pytest.mark.parametrize(
+    'sql, code',
+    [
+        ('CREATE ROLE rr_acct_role', '42501'),
+        ('DROP ROLE IF EXISTS rr_acct_none', '42501'),
+        ('GRANT doors_audit_t1_rw TO doors_audit_t3_rw', '42501'),
+        ('REVOKE doors_audit_t1_rw FROM doors_audit_t3_rw', '42501'),
+        ('REASSIGN OWNED BY CURRENT_USER TO doors_audit_t3_rw', None),
+        ('ALTER DEFAULT PRIVILEGES FOR ROLE doors_audit_t3_rw GRANT SELECT ON TABLES TO doors_audit_t1_rw', '42501'),
+        ("COMMENT ON ROLE doors_audit_t1_rw IS 'x'", '42501'),
+        ("COMMENT ON DATABASE doors_audit_t1 IS 'x'", '42501'),
+        ("SECURITY LABEL ON ROLE doors_audit_t1_rw IS 'x'", '22023'),
+        ("ALTER SYSTEM SET work_mem = '1MB'", None),
+        ('DROP DATABASE doors_audit_t1', '25001'),
+    ],
+)
+@pytest.mark.live_pg
+def test_live_the_neighbours_the_tenant_role_cannot_run_are_refused_by_the_server(sql, code):
+    """No door rule is needed for these: the server refuses the tenant role (or the door refuses one of its family)."""
+    from ai.egress.doors.backend import DoorQueryFailure
+
+    door = _door(_dsn(), 'account:neighbours')
+    try:
+        with pytest.raises((DoorQueryFailure, StatementError)) as refused:
+            door.call('execute', {'sql': sql}, None)
+    finally:
+        door.close()
+    words = str(refused.value)
+    print(f'\n{sql}: {words}')
+    if code is not None:
+        assert f'Error {code}' in words, words
+    else:
+        # REASSIGN OWNED is refused at the door (its self-to-self form runs); ALTER SYSTEM of a bound setting too
+        assert isinstance(refused.value, StatementError), words
+
+
+@pytest.mark.live_pg
+def test_live_object_grants_on_the_tenants_own_table_stay_the_nodes():
+    door = _door(_dsn(), 'account:grant')
+    table = f'rr_acct_{uuid4().hex[:6]}'
+    try:
+        door.call('execute', {'sql': f'CREATE TABLE {table} (a int)'}, None)
+        door.call('execute', {'sql': f'GRANT SELECT ON {table} TO doors_audit_t3_rw'}, None)
+        door.call('execute', {'sql': f'REVOKE SELECT ON {table} FROM doors_audit_t3_rw'}, None)
+        door.call('execute', {'sql': 'ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM doors_audit_t3_rw'}, None)
+    finally:
+        door.call('execute', {'sql': f'DROP TABLE IF EXISTS {table}'}, None)
+        door.close()
 
 
 # ==== What raised a bound past the scanner, and two misread forms =========

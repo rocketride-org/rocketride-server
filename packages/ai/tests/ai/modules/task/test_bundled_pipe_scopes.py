@@ -30,8 +30,7 @@ resolves against its node's current schema with no member it does not know,
 and each component whose service declares a
 ``credentials`` block must resolve against its node's current schema and give
 its scopes from literals, the way a start, a restart and a validation read
-them. A scope field set from the environment would be refused at every one of
-them ("a scope field must be a literal").
+them. Nothing fills a ``${...}``, so a scope is the text as written.
 """
 
 import json
@@ -40,6 +39,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+import pytest
 from rocketlib import ConfigError, IJson, resolveConfig
 
 from ai.common.node_config import node_schema
@@ -177,7 +177,7 @@ def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
 
     Returns:
         One line per problem: a credentialed node whose config does not fit
-        its schema or whose scope field is not a literal.
+        its schema, or whose scopes cannot be read from it.
     """
     # Step 1: the credentialed nodes, by id
     components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
@@ -199,7 +199,7 @@ def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
 
 
 def test_every_credentialed_node_of_a_shipped_pipeline_reads_its_scopes_from_literals():
-    """Read as a start reads it, its config fits its node's schema and each field a scope reads holds a literal."""
+    """Read as a start reads it, its config fits its node's schema and its scopes read from the file as written."""
     problems = []
     for name, pipeline in _shipped():
         problems.extend(_scope_problems(name, pipeline))
@@ -209,9 +209,6 @@ def test_every_credentialed_node_of_a_shipped_pipeline_reads_its_scopes_from_lit
 def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
     """
     What the current format refuses in a pipeline: no format marker, or a component config its node's schema refuses.
-
-    A config holding a ``${...}`` reference is resolved with each reference taken as the text a run fills in, so
-    only its shape is judged.
 
     Args:
         name: What the problems are named by (the file, or the doc and its block).
@@ -252,13 +249,7 @@ def _component_problems(name: str, component: Any) -> List[str]:
     try:
         resolveConfig(schema, IJson.toDict(config))
     except (ConfigError, ValueError) as error:
-        # A ${ROCKETRIDE_*} value is checked when a run fills it, so the complaint about that one setting is
-        # set aside; every other complaint (another setting's value, an unknown or misplaced key) is a problem
-        filled = _filled_later(config)
         for part in str(error).split('; '):
-            named = re.match(r'"([^"]+)"', part)
-            if named and named.group(1).split('[')[0] in filled and 'unknown config key' not in part:
-                continue
             problems.append(f'{name} {component.get("id")}: {part}')
     return problems
 
@@ -285,19 +276,6 @@ def _doc_fragments() -> List[Tuple[str, Dict[str, Any]]]:
             for item in parsed if isinstance(parsed, list) else [parsed]:
                 if isinstance(item, dict) and isinstance(item.get('config'), dict):
                     found.append((f'{path.relative_to(REPO_ROOT).as_posix()}#{index}', item))
-    return found
-
-
-def _filled_later(config: Any, prefix: str = '') -> set:
-    """The settings of a config whose value holds a ``${ROCKETRIDE_*}`` reference, by dotted path and short name."""
-    found = set()
-    if isinstance(config, dict):
-        for key, value in config.items():
-            path = f'{prefix}{key}'
-            if isinstance(value, dict):
-                found |= _filled_later(value, f'{path}.')
-            elif '${ROCKETRIDE_' in json.dumps(value):
-                found |= {path, key}
     return found
 
 
@@ -334,3 +312,42 @@ def test_every_doc_example_that_carries_the_marker_parses():
         if not isinstance(pipeline, dict) or not isinstance(pipeline.get('components'), list):
             broken.append(f'{name}: carries the format marker but no components list')
     assert broken == []
+
+
+#: What each rewritten component ran with before the rewrite into the current format.
+RAN = REPO_ROOT / 'testdata' / 'contracts' / 'shipped_pipelines_ran.json'
+
+
+def test_every_rewritten_component_resolves_to_what_it_ran_with():
+    """The rewrite kept each node's meaning: its config resolves to every value the old file ran with."""
+    problems = []
+    for case in json.loads(RAN.read_text(encoding='utf-8'))['cases']:
+        components = {c.get('id'): c for c in _components(case['file'])}
+        component = components.get(case['id'])
+        if component is None:
+            problems.append(f'{case["file"]} {case["id"]}: the component is gone')
+            continue
+        if component.get('provider') != case['provider']:
+            problems.append(
+                f'{case["file"]} {case["id"]}: provider {component.get("provider")!r}, not {case["provider"]!r}'
+            )
+            continue
+        view = resolveConfig(node_schema(case['provider']), IJson.toDict(component.get('config') or {}))
+        now = dict(view.to_dict())
+        for key, value in case['ran'].items():
+            if now.get(key) != value:
+                problems.append(f'{case["file"]} {case["id"]} {key}: ran with {value!r}, resolves to {now.get(key)!r}')
+        for key, change in (case.get('equivalent') or {}).items():
+            if now.get(key) != change['now']:
+                problems.append(
+                    f'{case["file"]} {case["id"]} {key}: resolves to {now.get(key)!r}, not {change["now"]!r}'
+                )
+    assert problems == []
+
+
+@pytest.mark.parametrize('relpath', [path for path in _bundled() if path.startswith('apps/')])
+def test_no_app_pipe_holds_a_placeholder(relpath):
+    """An app starts its own pipe as written and nothing fills a ``${...}``, so it holds none: its servers and keys
+    are connections.
+    """
+    assert '${' not in json.dumps(_pipeline(relpath))

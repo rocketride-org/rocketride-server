@@ -86,6 +86,11 @@ class _Instance(IInstanceBase):
 class TestGlobalConfig:
     """Lazy, cached, flattened, the control's own values; refusing a per-call key with a teaching message."""
 
+    def test_a_placeholder_is_validated_as_written(self):
+        # Nothing fills a ${...} value: in an integer field it is a string, refused like any other
+        with pytest.raises(ConfigError, match='"maxEdge" expects integer, got str'):
+            _Global(conn_config={'maxEdge': '${ROCKETRIDE_EDGE}'}).config
+
     def test_two_controls_two_globals_two_configs(self):
         a = _Global(conn_config={'model': 'tiny', 'apikey': 'sk-a'}, control_id='control-a')
         b = _Global(conn_config={'model': 'base', 'apikey': 'sk-b'}, control_id='control-b')
@@ -145,7 +150,7 @@ class TestInstanceSettings:
     def test_no_context_is_the_controls_config(self):
         inst = _Instance(_Global(conn_config={'maxEdge': 128}))
         assert inst.settings.maxEdge == 128
-        assert inst.settings.apikey == '${ROCKETRIDE_DEPTH_APIKEY}'
+        assert inst.settings.apikey == 'sk-depth-default'
 
     def test_instances_of_two_controls_read_their_own_global(self):
         a = _Global(conn_config={'model': 'tiny'}, control_id='control-a')
@@ -188,7 +193,6 @@ class TestCaller:
         'traceLevel': 'none',
         'correlationId': 'r' * 32,
         'params': {'depth_estimate_1': {'maxEdge': 1024}, 'chunker_1': {'tags': ['a']}},
-        'env': {'ROCKETRIDE_DEPTH_APIKEY': 'sk-1'},
         'config': [{'model': 'tiny'}],
     }
 
@@ -206,9 +210,16 @@ class TestCaller:
         assert (caller.controlId, caller.globalKey) == ('=control/' + 'c' * 32, 'g' * 64)
         assert NO_CALLER.globalKey == ''
         assert caller.params['depth_estimate_1']['maxEdge'] == 1024
-        assert caller.env['ROCKETRIDE_DEPTH_APIKEY'] == 'sk-1'
         # The engine's config list is the engine's: it is not part of the caller
         assert not hasattr(caller, 'config')
+        # Nothing is filled from an environment, so a caller carries none
+        assert not hasattr(caller, 'env')
+
+    def test_an_env_in_the_envelope_is_not_carried(self):
+        # An envelope that still holds env (an older server) freezes without it
+        caller = freeze_caller({**self.ENVELOPE, 'env': {'ROCKETRIDE_DEPTH_APIKEY': 'sk-1'}})
+        assert not hasattr(caller, 'env')
+        assert caller == freeze_caller(self.ENVELOPE)
 
     def test_a_second_write_raises(self):
         inst = self._bound()
@@ -226,8 +237,6 @@ class TestCaller:
             caller.params['depth_estimate_1'] = {}
         with pytest.raises(TypeError):
             caller.params['depth_estimate_1']['maxEdge'] = 1
-        with pytest.raises(TypeError):
-            caller.env['ROCKETRIDE_DEPTH_APIKEY'] = 'stolen'
         with pytest.raises(AttributeError):
             del self._bound()._caller
 

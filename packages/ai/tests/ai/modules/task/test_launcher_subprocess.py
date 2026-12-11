@@ -133,7 +133,7 @@ async def test_cleanup_removes_the_file_and_gives_the_port_back_once(launches):
 
 
 # ---------------------------------------------------------------------------
-# The server's settings a task needs, as flags (R427)
+# The server's settings a task needs, as flags
 # ---------------------------------------------------------------------------
 
 _SETTING_FLAGS = ('--oauth-broker=', '--media-ffmpeg=', '--media-ffmpeg-timeout=')

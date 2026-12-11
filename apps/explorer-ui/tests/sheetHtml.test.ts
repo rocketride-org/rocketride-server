@@ -22,7 +22,7 @@
 // =============================================================================
 
 // The spreadsheet viewer's sanitizer, run by DOMPurify over a real DOM (jsdom):
-// what a stored workbook's table may keep, and that nothing in it can fetch (R267).
+// what a stored workbook's table may keep, and that nothing in it can fetch.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';

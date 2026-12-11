@@ -112,7 +112,7 @@ static thread_local InChain *t_innermostChain = nullptr;
 InChain::InChain(const ServicePipe &pipe, Kind kind) noexcept
     : m_pipe(pipe.get()), m_outer(t_innermostChain) {
     // A driver counts the thread in on the pipe only as its outermost mark
-    // of it (R392): nested in a call through a handle, the call is counted
+    // of it: nested in a call through a handle, the call is counted
     // in flight already; nested in another driver's mark, the thread is in
     if (pipe && kind == Kind::Driver && !isInside(pipe.get())) {
         pipe->driving.fetch_add(1);
@@ -228,7 +228,7 @@ Error Binder::callMethods(
     auto &pipe = pThis->m_pInstance->pipe;
 
     // The binding this call runs for is current on this thread while it
-    // runs (R396): the C++ egress clients (the S3 and Azure blob signers,
+    // runs: the C++ egress clients (the S3 and Azure blob signers,
     // the CONNECT tunnel) name it on every request the call's nodes make,
     // so the proxy uses a label only inside its own control's request. A
     // nested call on the same pipe makes the same binding current again
@@ -241,7 +241,7 @@ Error Binder::callMethods(
     BindDepthGuard depth{pipe->bindDepth};
 
     // This thread is inside the pipe's chain until the lane returns: a node
-    // called from here that puts the pipe back is refused (R367)
+    // called from here that puts the pipe back is refused
     InChain inChain{pipe, InChain::Kind::Driver};
 
     // A lane that came in after a put claimed the binding runs nothing: the
@@ -292,7 +292,7 @@ Error Binder::callMethods(
     auto traceLevel = pipe->traceLevel;
 
     // The close lane runs on every node, whatever an earlier node's close
-    // answered, so each releases what it holds (R223): its first error is
+    // answered, so each releases what it holds: its first error is
     // kept and answered once every node has closed. A real error is kept
     // over a skip (PreventDefault) that came before it
     Error firstError;

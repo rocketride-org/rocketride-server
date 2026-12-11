@@ -102,17 +102,34 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. Every setting is stored under the
+	//		Local property definitions. Every bot setting is stored under the
 	//		"parameters" group, flat under its short name; the bot token is a
-	//		required secret an account variable can supply.
+	//		secret, or a Discord connection's (authMode). authMode is a root
+	//		setting, as a credentials block's "when" names root settings only.
 	//
 	"propertyDefinitions": {
+		"discord.authMode": {
+			"type": "string",
+			"title": "Sign in with",
+			"description": "Where the bot token comes from: the Bot Token below, or a Discord connection (Settings > Agent Connections). On a connection the Bot Token must be left empty.",
+			"default": "settings",
+			"enum": [
+				["settings", "The bot token in these settings"],
+				["connection", "A Discord connection (Settings > Agent Connections)"]
+			]
+		},
 		"discord.botToken": {
 			"type": "string",
 			"title": "Bot Token",
-			"description": "Discord bot token from the Developer Portal (keep this secret - do not share)",
+			"description": "Discord bot token from the Developer Portal (keep this secret - do not share). Leave it empty when signing in with a Discord connection.",
 			"secret": true,
-			"env": "ROCKETRIDE_DISCORD_BOTTOKEN",
+			"optional": true
+		},
+		"discord_connection.botToken": {
+			"type": "string",
+			"title": "Bot Token",
+			"description": "Discord bot token from the Developer Portal (Applications > your application > Bot > Reset Token).",
+			"secret": true,
 			"required": true
 		},
 		"discord.guildIds": {
@@ -464,6 +481,7 @@
 	//
 	"properties": [
 		"type",
+		"discord.authMode",
 		{
 			"name": "parameters",
 			"title": "Discord Bot Configuration",
@@ -512,5 +530,22 @@
 				"discord.pipelineTimeoutSeconds"
 			]
 		}
-	]
+	],
+	//
+	// Optional:
+	//		The connection mode (authMode "connection"): a Discord connection the
+	//		server holds, its bot token. The endpoint fetches it in beginEndpoint,
+	//		with self.server.credentials('discord'), the control's own work for a
+	//		self-driven source, and sends the token only to Discord's API and
+	//		Gateway (discord.com, fixed https and wss addresses). Every other
+	//		mode, and a stored pipeline with no authMode, asks for no connection
+	//		and runs as before.
+	//
+	"credentials": {
+		"type": "discord",
+		"label": "Discord",
+		"description": "The Discord API and Gateway (discord.com), as one bot: the bot token from the Discord Developer Portal. The node sends the token only to Discord's API and Gateway.",
+		"properties": ["discord_connection.botToken"],
+		"when": { "authMode": ["connection"] }
+	}
 }

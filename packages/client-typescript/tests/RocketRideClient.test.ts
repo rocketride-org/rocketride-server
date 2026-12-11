@@ -50,8 +50,11 @@ const describeIfLLM = hasLLMKey ? describe : describe.skip;
 const TEST_CONFIG = {
 	uri: process.env.ROCKETRIDE_URI || 'http://localhost:5565',
 	auth: process.env.ROCKETRIDE_APIKEY || 'MYAPIKEY',
-	timeout: 120000, // 120 second timeout for integration tests (CI runners can be slow)
+	// A hang guard, not a speed bound: on a shared CI runner a pipeline's engine has taken about 110 s to come up
+	timeout: 300000,
 };
+// Every case of this file, the ones that name no limit of their own included
+jest.setTimeout(TEST_CONFIG.timeout);
 
 async function ensureCleanPipeline(client: RocketRideClient, token: string): Promise<void> {
 	try {
@@ -599,19 +602,14 @@ describe('RocketRideClient Integration Tests', () => {
 		});
 
 		afterEach(async () => {
-			// Clean up all pipelines with a bounded timeout so teardown never hangs
-			await withTimeoutGuard(
-				Promise.all(
-					pipelineTokens.map(async (token) => {
-						try {
-							await client.terminate(token);
-						} catch {
-							// Ignore cleanup errors
-						}
-					})
-				),
-				15000,
-				'pipeline cleanup'
+			await Promise.all(
+				pipelineTokens.map(async (token) => {
+					try {
+						await client.terminate(token);
+					} catch {
+						// Ignore cleanup errors
+					}
+				})
 			);
 			pipelineTokens = [];
 		});
@@ -1624,11 +1622,10 @@ describe('RocketRideClient lifecycle operations', () => {
 		expect(JSON.stringify(traceMessages)).not.toContain('nested-do-not-log-this-key');
 		expect(JSON.stringify(traceMessages)).not.toContain('task-do-not-log-this-token');
 		expect(JSON.stringify(traceMessages)).not.toContain('logging-task');
-		expect(traceMessages).toContainEqual(expect.objectContaining({
-			arguments: expect.objectContaining({
-				env: expect.objectContaining({ ROCKETRIDE_APIKEY: '<redacted>' }),
-			}),
-		}));
+		// The client's environment is for its own connection: the execute carries none of it
+		const execute = traceMessages.find((message) => message.command === 'execute' && message.type === 'request');
+		expect(execute).toBeDefined();
+		expect(execute?.arguments).not.toHaveProperty('env');
 	});
 
 	it('traces fsRead binary data by byte count while returning the original response data', async () => {

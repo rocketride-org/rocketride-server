@@ -52,7 +52,7 @@ rocketlib does not import ``ai``: the engine's metrics module registers a
 ``ProcessMeter`` (``_set_meter``) when it loads. Until one is registered,
 everything here works and nothing is charged.
 
-The metering is the engine's (R389): registering the meter, running work as
+The metering is the engine's: registering the meter, running work as
 the engine's (``_engine_work``), work charged to no request
 (``MeteredExecutor._submit_detached``), and the engine's tables of linked
 children, held pool items and engine pools (``_CHILDREN``, ``_HELD``,
@@ -104,7 +104,7 @@ CONST_POOL_ITEM_STOP_SECONDS = 5.0
 CONST_BASELINE_READS = 3
 
 #: Seconds after which a pool item's ``create()`` still running is NAMED: logged
-#: once per pool and counted (``pool_create_overruns``), never failed (R389).
+#: once per pool and counted (``pool_create_overruns``), never failed.
 #: A legitimate ``create()`` can run for minutes (a model's first load on a
 #: cold cache downloads its weights; a slow disk or a busy GPU), so failing it
 #: would be a loss; and with ``define_pool`` confined to a node global's
@@ -112,11 +112,11 @@ CONST_BASELINE_READS = 3
 #: per request for a cap to bound. The take simply waits for the item.
 CONST_POOL_CREATE_SECONDS = 60.0
 
-#: How many pool ``create()`` calls ran past ``CONST_POOL_CREATE_SECONDS`` in this process (R389)
+#: How many pool ``create()`` calls ran past ``CONST_POOL_CREATE_SECONDS`` in this process
 pool_create_overruns = 0
 
-#: The operator-tier switch that bills a pool item's start-up (R389). The
-#: billing decision is Rod's (his page, item 58), so its default is today's
+#: The operator-tier switch that bills a pool item's start-up. The
+#: billing decision is the owner's, so its default is today's
 #: billing: unset, a ``create()`` runs charged to no request and its processes
 #: are charged only what they use while a request holds them. Set to '1', the
 #: ``create()`` a take ran is charged to that take's request, its processes
@@ -205,7 +205,7 @@ def _set_meter(meter: Optional[ProcessMeter]) -> None:
     """
     Register what charges requests (the engine's metrics module does, when it loads).
 
-    The engine's alone (R389): ``ai.web.metrics`` registers its meter once,
+    The engine's alone: ``ai.web.metrics`` registers its meter once,
     when the engine imports it. Set by node code, the meter could switch
     charging off for every request on the engine (None) or charge through
     anything.
@@ -218,7 +218,7 @@ def _set_meter(meter: Optional[ProcessMeter]) -> None:
 
 
 #: The window of the block running now, open while a node global's ``beginGlobal`` runs (rocketlib.filters): the
-#: only place a pool is defined (R389). A one-item list the block closes as it ends, so a thread or executor work
+#: only place a pool is defined. A one-item list the block closes as it ends, so a thread or executor work
 #: that copied this context while the block ran (``self.process.thread``) is refused once it has ended
 _IN_BEGIN_GLOBAL: contextvars.ContextVar[Optional[List[bool]]] = contextvars.ContextVar(
     'rr_in_begin_global', default=None
@@ -230,7 +230,7 @@ def _defining_pools(allowed: bool = True) -> Iterator[None]:
     """
     Run a block where pools may be defined (``allowed``) or may not.
 
-    rocketlib's alone (R389): ``rocketlib.filters`` runs a node global's
+    rocketlib's alone: ``rocketlib.filters`` runs a node global's
     ``beginGlobal`` in it, and its ``endGlobal`` with ``allowed`` False.
     Tests that define pools outside a node global enter it themselves. Node
     code shares the process, so this private name stays reachable; node
@@ -262,12 +262,12 @@ def _engine_work() -> Iterator[None]:
     total: the owner's on a private engine, part of the rest a shared engine
     splits by share.
 
-    The engine's alone (R389): rocketlib runs a node global's
+    The engine's alone: rocketlib runs a node global's
     ``beginGlobal``, ``endGlobal`` and pool close in it. Node code that ran
     its own request's work in it would move that CPU onto the other callers
     of a shared engine.
     """
-    # ONE meter for both halves (R579). The module global can be rebound
+    # ONE meter for both halves. The module global can be rebound
     # while this block is open - ai.web.metrics registers the real meter when
     # it first loads, and what runs in here is beginGlobal, which is where a
     # node does its first imports and asks for its credential. Reading the
@@ -511,7 +511,7 @@ class _ChildTable:
         """
         # Step 0: the children dropped before they were reaped: reaped here, their CPU booked.
         # Through this class's own poll, never an override a node's subclass gave its
-        # child (R389): this runs in the snapshot's path, so one that blocked or raised
+        # child: this runs in the snapshot's path, so one that blocked or raised
         # would hang or skip every snapshot. One that fails anyway is let go, logged
         for _ in range(len(_DROPPED)):
             dropped = _DROPPED.popleft()
@@ -733,7 +733,7 @@ class MeteredExecutor(ThreadPoolExecutor):
         """
         Submit work that belongs to no request: nothing it does is charged to one.
 
-        The engine's alone (R389): node code reaches this executor as
+        The engine's alone: node code reaches this executor as
         ``self.process.executor``, and its own request's work submitted here
         would move its CPU onto the other callers of a shared engine.
         """
@@ -783,7 +783,7 @@ class _EngineExecutor(MeteredExecutor):
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         """
-        Does nothing (R389): a node that shut the shared pool down would stop every other node's work on the engine.
+        Does nothing: a node that shut the shared pool down would stop every other node's work on the engine.
 
         Its threads end with the engine. A node that needs a pool it can
         shut down, or whose queued work it cancels, takes its own
@@ -796,7 +796,7 @@ METERED_EXECUTOR = _EngineExecutor(thread_name_prefix='rr-process')
 
 #: The engine's own reference, taken at import: what self.process and the
 #: loops' default executor submit to. Rebinding the public name redirects
-#: none of it (R389)
+#: none of it
 _EXECUTOR = METERED_EXECUTOR
 
 
@@ -1050,7 +1050,7 @@ class ProcessPool:
         Take an item; its processes are charged to the current request until ``put``.
 
         An item made for this take (none was idle) is charged as the
-        operator's switch says (R389, ``RR_POOL_STARTUP_BILLED``). Unset (the
+        operator's switch says (``RR_POOL_STARTUP_BILLED``). Unset (the
         default, today's billing): its start-up is unpaid, ``create()`` runs
         charged to no request and its processes are charged only what they
         use from this take on. Set: ``create()`` runs charged to this take's
@@ -1219,7 +1219,7 @@ class ProcessPool:
         A ``create()`` still running after ``CONST_POOL_CREATE_SECONDS`` is
         named (logged once per pool, counted in ``pool_create_overruns``) and
         waited for: a slow legitimate load (a cold model download) is never
-        failed (R389). The item is handed over only once the CPU ``create()``
+        failed. The item is handed over only once the CPU ``create()``
         used is booked, so the take's request carries it before the take
         returns.
 
@@ -1248,7 +1248,7 @@ class ProcessPool:
         # Start-up unpaid (``request`` None): an empty context, no request is
         # current while the item is made. Billed: the taker's own context, so
         # what create() books (a model's GPU) is the taker's request's too,
-        # and the thread's CPU is booked to it (R389, Rod's item 58)
+        # and the thread's CPU is booked to it
         context = contextvars.copy_context() if request is not None else contextvars.Context()
         metered = _metered(make, request, context)
 
@@ -1409,7 +1409,7 @@ class PoolScope:
         validate: Optional[Callable[[Any], bool]] = None,
     ) -> None:
         """
-        Define a named pool, in ``beginGlobal`` and nowhere else (R389).
+        Define a named pool, in ``beginGlobal`` and nowhere else.
 
         A pool's items are made with their start-up unpaid (unless
         ``RR_POOL_STARTUP_BILLED`` is set), so a pool defined anywhere else (in
@@ -1512,7 +1512,7 @@ class _NodePools:
 
     def _key(self, name: str) -> str:
         """
-        The engine-pool key for one of this node type's pool names (R389).
+        The engine-pool key for one of this node type's pool names.
 
         A pool name holds no ':' (the separator), so no name of one node type
         reads as another's key; an API with no node type reaches no engine
@@ -1558,8 +1558,8 @@ class ProcessApi:
 
         A node global's own API comes from ``_process_api_of``, which names
         its node type (``nodes.<node>``) from the global's own module, so
-        its engine pool names are its own. The name is never an argument
-        (R389): an API made for another node type's name would take that
+        its engine pool names are its own. The name is never an argument:
+        an API made for another node type's name would take that
         node type's engine-pool items.
         """
         self._iglobal = PoolScope(shared=False)
@@ -1577,7 +1577,7 @@ class ProcessApi:
 
         Raises:
             RuntimeError: This API names no node type (made directly, not a
-                node global's ``self.process``): it reaches no engine pool (R389).
+                node global's ``self.process``): it reaches no engine pool.
         """
         if not self._namespace:
             raise RuntimeError(
@@ -1706,7 +1706,7 @@ def _process_api_of(owner: Any) -> ProcessApi:
     """
     The ``ProcessApi`` of a node global, made on first use.
 
-    rocketlib's alone (R389): the node bases' ``self.process`` calls it, and
+    rocketlib's alone: the node bases' ``self.process`` calls it, and
     it names the API's node type from the global's own module, so a node's
     engine pools are its own type's.
 

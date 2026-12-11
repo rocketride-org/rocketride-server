@@ -627,18 +627,8 @@ class IInstance(IInstanceBase):
             # Imported here, not at module scope: `ai.common.avi` pulls its frame
             # extractor in its package __init__, which imports rocketlib's own names, and
             # this node is loaded against a stubbed rocketlib by its tests
-            from ai.common.avi.descriptor import (
-                audio_begin_payload,
-                image_begin_payload,
-                next_stream_index,
-                video_begin_payload,
-            )
+            from ai.common.avi.descriptor import description_to_payload, next_stream_index
 
-            builder = {
-                'image': image_begin_payload,
-                'audio': audio_begin_payload,
-                'video': video_begin_payload,
-            }[lane]
             writer = getattr(self.instance, 'write' + lane.capitalize())
             # THE WHOLE DESCRIPTOR: this sent the BEGIN with no payload at all, and the
             # engine built one from the object being read. With that gone, a receiver got
@@ -649,8 +639,7 @@ class IInstance(IInstanceBase):
             writer(
                 AVI_ACTION.BEGIN,
                 mime,
-                builder(
-                    None,
+                description_to_payload(
                     size=len(data),
                     source_mime=mime,
                     origin='generated',

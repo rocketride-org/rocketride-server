@@ -21,7 +21,7 @@
 # SOFTWARE.
 
 # =============================================================================
-# CMD DOORS — rrext_doors_probe, the doors' on-demand probe (R7 B17)
+# CMD DOORS — rrext_doors_probe, the doors' on-demand probe
 #
 # One command: can the connection's own user reach the database, vector or
 # graph door of a scope, and has that database what the door needs? Answered
@@ -30,7 +30,7 @@
 # =============================================================================
 
 """
-DoorsCommands: ``rrext_doors_probe``, the doors' on-demand probe (R7 B17).
+DoorsCommands: ``rrext_doors_probe``, the doors' on-demand probe.
 
 ``rrext_doors_probe {door, scope?, graph?}`` probes one door of one scope for
 the CONNECTION'S OWN USER, read from the session alone: the arguments name no

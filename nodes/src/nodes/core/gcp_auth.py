@@ -153,7 +153,7 @@ def get_gcp_credentials(config: dict, scopes: Optional[list[str]] = None) -> Tup
 
     # Step 3: otherwise Application Default Credentials, the host's own Google Cloud identity. On a hosted
     # engine, or in a task on the engine's host, that identity is the platform's, never a pipe's: refused
-    # there (the GCP twin of R436; flags, never an environment variable)
+    # there (flags, never an environment variable)
     if _on_a_platform_host():
         raise GCPAuthError(ADC_REFUSED_ON_A_SHARED_HOST)
     try:

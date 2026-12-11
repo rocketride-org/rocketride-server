@@ -6,7 +6,7 @@
 	"types": "./src/index.ts",
 	"exports": {
 		".": "./src/index.ts",
-		"./src/*": "./src/*",
+		"./core": "./src/core.ts",
 		"./themes/rocketride-default.css": "./src/themes/rocketride-default.css"
 	},
 	"description": "RocketRide Shell \u2014 Module Federation host with dynamic app loading",

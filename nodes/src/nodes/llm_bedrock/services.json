@@ -84,8 +84,8 @@
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
-		"llm_bedrock.accessKey": { "base": "aws.accessKey", "env": "ROCKETRIDE_LLM_BEDROCK_ACCESS_KEY", "required": true },
-		"llm_bedrock.secretKey": { "base": "aws.secretKey", "env": "ROCKETRIDE_LLM_BEDROCK_SECRET_KEY", "required": true },
+		"llm_bedrock.accessKey": { "base": "aws.accessKey", "required": true },
+		"llm_bedrock.secretKey": { "base": "aws.secretKey", "required": true },
 		"llm_bedrock.region": { "base": "aws.region", "default": "us-east-1", "required": true },
 		"llm_bedrock.customModel": {
 			"param": true,

@@ -8,7 +8,7 @@
 // =============================================================================
 //
 // Everything the pipeline editor does identically in every host lives HERE:
-// the services catalog, env-key autocomplete, monitor registration, server
+// the services catalog, monitor registration, server
 // event folding (status map, live DVR feed, deploy-run badges), validation
 // and node schemas, the deploy capability closures and record drawers, the
 // run-log DVR sessions, and the editor's preference partition. All of it
@@ -186,14 +186,6 @@ export interface IPipelineEditorHost {
 	pendingOAuthTokens?: { tokens: string; state: string };
 	/** Consumes {@link pendingOAuthTokens}. */
 	clearPendingOAuthTokens?(): void;
-	/** The canvas found config fields referencing unset env vars. */
-	onMissingEnvVars?(keys: string[]): void;
-	/**
-	 * Optional env-key push feed. The frame always fetches the realm
-	 * client's key list on connect; a host that can see keys CHANGE (the
-	 * Variables page saved) delivers fresh lists here. Returns unsubscribe.
-	 */
-	envKeysFeed?(apply: (keys: string[]) => void): () => void;
 }
 
 /** Props for {@link PipelineEditor}. */
@@ -269,7 +261,6 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	// this project run, by source, from EVERY apaevt_task lifecycle event,
 	// stamped or the server's own, seeded by the running snapshot
 	const [runningBySource, setRunningBySource] = useState<RunningBySource>(() => new Map());
-	const [envKeys, setEnvKeys] = useState<string[]>([]);
 
 	const projectIdRef = useRef(projectId);
 	useEffect(() => {
@@ -340,24 +331,6 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			catalogue
 		);
 	}, [servicesJson, isConnected, connectionStatus, catalogue]);
-
-	// --- Env-variable keys (the config widgets' ${...} autocomplete) ----------
-	// Always fetched from the realm client on connect; the host's feed pushes
-	// CHANGES (a saved Variables page) on top.
-
-	useEffect(() => {
-		if (!isConnected) {
-			setEnvKeys([]);
-			return;
-		}
-		const client = ConnectionManager.getInstance().getClient();
-		client?.account
-			.getEnvironmentKeys()
-			.then((keys) => setEnvKeys(keys ?? []))
-			.catch(() => setEnvKeys([]));
-	}, [isConnected]);
-	const envKeysFeed = host.envKeysFeed;
-	useEffect(() => (envKeysFeed ? envKeysFeed(setEnvKeys) : undefined), [envKeysFeed]);
 
 	// --- Monitoring (realm-owned; the realm client forwards to the broker) ----
 	// summary/flow feed the canvas + status map; output/task feed the live
@@ -838,8 +811,6 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				{...(host.revert ? { onRevert: host.revert } : {})}
 				{...(host.exportDocument ? { onExport: host.exportDocument } : {})}
 				{...(assetsHost ? { assetsHost } : {})}
-				envKeys={envKeys}
-				{...(host.onMissingEnvVars ? { onMissingEnvVars: host.onMissingEnvVars } : {})}
 				openEventStream={isConnected ? openEventStream : undefined}
 				fetchTimeline={fetchTimeline}
 				{...(!isReadonly && projectId

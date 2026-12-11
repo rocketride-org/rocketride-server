@@ -41,7 +41,7 @@ import os
 import sys
 import tarfile
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from rocketride import TASK_STATE
@@ -68,8 +68,7 @@ from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_home import CONST_MODEL_CACHE_NAMES, CONST_TASK_HOME_NAMES, CONST_TASK_HOME_PREFIXES
 from ai.modules.task.types import EngineState
 
-from . import test_task_engine as engine_tests
-from .test_launch_line import EGRESS, ENV, _secrets_in, _Stdin
+from .test_launch_line import EGRESS, _secrets_in, _Stdin
 
 LINUX_ENGINE = {'OSType': 'linux', 'OperatingSystem': 'Ubuntu 22.04.4 LTS'}
 DOCKER_DESKTOP = {'OSType': 'linux', 'OperatingSystem': 'Docker Desktop (containerized)'}
@@ -577,6 +576,32 @@ async def test_host_only_variables_stay_out_and_the_cli_keeps_its_own():
     assert create.env['HOME'] == '/home/eas'
     assert create.env['DOCKER_API_VERSION'] == '1.43'
     assert create.env['DOCKER_TLS'] == '1'
+
+
+async def test_a_cli_name_in_another_spelling_stays_out_of_the_container():
+    """A name the CLI takes its own value of stays out of the container in any spelling.
+
+    The engine loads its ``.env`` into its own environment and a ``.env``'s names are often written
+    in lower case; the task's environment filter passes such a name on under the spelling it was
+    written in. The CLI reads ``DOCKER_CONFIG`` exactly, so the other spelling is no use to it, and
+    in the container it names a directory of the engine's host: a docker config directory holds
+    registry credentials. The upper-cased spelling has always stayed out.
+    """
+    cli = FakeCli()
+    spec = _spec()
+    spec.env.update({'docker_config': '/home/eas/.docker', 'Docker_Host': 'tcp://10.0.0.2:2375'})
+    environ = {'PATH': '/usr/bin', 'HOME': '/home/eas', 'DOCKER_CONFIG': '/etc/docker-engine'}
+
+    await _launcher(cli, environ=environ).start(spec)
+
+    create = cli.call('create')
+    names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
+    assert 'docker_config' not in names
+    assert 'Docker_Host' not in names
+    # The task's own variables still reach it, so the filter has not widened
+    assert 'LANG' in names
+    # And the CLI still runs with the engine's own value, under the name it reads
+    assert create.env['DOCKER_CONFIG'] == '/etc/docker-engine'
 
 
 async def test_models_volume_and_hf_home_only_when_configured(tmp_path):
@@ -1303,11 +1328,25 @@ async def test_a_mount_whose_directory_is_missing_stops_the_task(tmp_path):
     assert 'create' not in cli.commands()
 
 
-@pytest.mark.parametrize('name', ['HOME', 'PATH', 'DOCKER_CONFIG', 'USERPROFILE', 'EASYOCR_MODULE_PATH'])
+@pytest.mark.parametrize(
+    'name',
+    ['HOME', 'PATH', 'DOCKER_CONFIG', 'USERPROFILE', 'EASYOCR_MODULE_PATH', 'hf_home', 'docker_config'],
+)
 async def test_a_mount_cannot_name_a_variable_of_the_engine_host(name):
     """The docker CLI keeps its own value of these, which the task would get instead of the mount.
 
     EASYOCR_MODULE_PATH is no CLI name: it is refused as host-only, a path the image does not have.
+
+    Every one of them is refused from the NAME as configured, before the variable is looked up: five of
+    the seven are not in this spec's environment at all (DOCKER_CONFIG, USERPROFILE,
+    EASYOCR_MODULE_PATH, hf_home and docker_config), and an unset one is refused just the same. That
+    ordering is why a lower-case spelling is refused on every platform, Windows included, where it
+    used to be skipped in silence.
+
+    The last one is the same variable as the third, written the way a ``.env`` file often writes it
+    (and it is a VARIABLE name, not this module's ``docker_config()`` config builder). A docker
+    config directory holds registry credentials, which is why naming it here is refused at all, and
+    a refusal that one spelling walks around is no refusal.
     """
     cli = FakeCli()
     with pytest.raises(DockerError, match=f'{name} cannot be mounted'):
@@ -1347,7 +1386,7 @@ async def test_a_mount_whose_variable_is_unset_is_skipped():
 
 
 # ---------------------------------------------------------------------------
-# The launch line (R293, R294)
+# The launch line
 # ---------------------------------------------------------------------------
 
 
@@ -1360,7 +1399,7 @@ async def test_the_launch_line_goes_to_the_attached_stdin_once_after_the_contain
     cli = FakeCli()
     # The first look finds the container only created: the start gives the loop a turn before it runs
     cli.states = ['created', 'running']
-    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    line = LaunchLine(egress=dict(EGRESS)).encode()
     launch = await _launcher(cli).start(_spec(launch_line=line))
     try:
         assert cli.attached == [['start', '-a', '-i', 'c0ffee']]
@@ -1377,7 +1416,7 @@ async def test_a_launch_line_over_its_cap_is_refused_before_any_docker_command()
     """The runtime's own check, as spawn's: no container and no port, so nothing to give back."""
     cli = FakeCli()
     server = _server()
-    over = LaunchLine(env={'ROCKETRIDE_PROMPT': 'q' * (CONST_LAUNCH_LINE_MAX_BYTES + 1)}).encode()
+    over = LaunchLine(egress={**EGRESS, 'token': 'q' * (CONST_LAUNCH_LINE_MAX_BYTES + 1)}).encode()
 
     with pytest.raises(RuntimeError, match=f'over its cap of {CONST_LAUNCH_LINE_MAX_BYTES}$'):
         await _launcher(cli, server=server, publish='true').start(_spec(launch_line=over))
@@ -1392,7 +1431,7 @@ async def test_the_launch_line_reaches_the_attached_stdin_and_nothing_else(monke
     monkeypatch.setattr(dk, 'debug', said.append)
     monkeypatch.setattr(spawn, 'debug', said.append)
     cli = FakeCli()
-    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    line = LaunchLine(egress=dict(EGRESS)).encode()
     launch = await _launcher(cli, publish='true').start(_spec(launch_line=line))
     try:
         await asyncio.wait_for(launch._delivery, timeout=5)
@@ -1413,7 +1452,7 @@ async def test_cleanup_stops_a_launch_line_write_the_engine_never_took():
     cli = FakeCli()
     gate = asyncio.Event()
     cli.stdin = _Stdin(gate=gate)
-    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(env=dict(ENV)).encode()))
+    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS)).encode()))
     delivery = launch._delivery
     try:
         await asyncio.sleep(0)
@@ -1431,38 +1470,12 @@ async def test_an_engine_that_ends_before_reading_the_launch_line_is_logged_by_t
     monkeypatch.setattr(spawn, 'debug', said.append)
     cli = FakeCli()
     cli.stdin = _Stdin(fail=BrokenPipeError(32, 'Broken pipe'))
-    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()))
+    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS)).encode()))
     try:
         await asyncio.wait_for(launch._delivery, timeout=5)
         assert said == ['The launch line was not delivered to the engine: BrokenPipeError']
     finally:
         await launch.cleanup()
-
-
-async def test_start_task_under_docker_takes_a_private_engines_line_and_its_values_stay_out_of_the_container(
-    monkeypatch,
-):
-    """The engine's own check lets the launch through; the task file, the argv and the environment hold no value.
-
-    Before: start_task refused every docker launch of a private engine whose pipeline references an env value.
-    """
-    t, _ = engine_tests._startable_task(monkeypatch)
-    del t._task_file_bytes  # the real writer
-    t._default_env = AsyncMock(return_value=dict(ENV))
-    cli = FakeCli()
-    # Stopped at docker start: the task file is in the container by then
-    cli.attach_error = engine_tests._LaunchStop()
-    t._launcher = _launcher(cli, server=t._server)
-
-    with pytest.raises(engine_tests._LaunchStop):
-        await TaskEngine.start_task(t)
-
-    task_file = tarfile.open(fileobj=io.BytesIO(cli.call('cp').stdin)).extractfile('task.json').read()
-    create = cli.call('create')
-    assert json.loads(task_file)['launchLine'] == 1
-    assert CONST_LAUNCH_LINE_FLAG in create.args
-    assert _secrets_in(task_file) == []
-    assert _secrets_in(json.dumps([create.args, create.env]).encode('utf-8')) == []
 
 
 # ---------------------------------------------------------------------------
@@ -1647,6 +1660,52 @@ def test_task_names_pass(name):
     assert not is_host_only(name)
 
 
+@pytest.mark.parametrize(
+    'name',
+    [
+        # A .env is loaded into the engine's environment and its names are often
+        # written in lower case. The task's environment filter matches a name
+        # upper-cased but keeps the spelling it was written in, so this is the
+        # spelling a launcher is handed
+        'hf_home',
+        'path',
+        'ssl_cert_file',
+        'cuda_home',
+        # And the prefixes, in a spelling that is neither upper nor lower
+        'Xdg_Cache_Home',
+        'xdg_data_home',
+        'Cuda_Path_V12_4',
+    ],
+)
+def test_a_host_only_name_describes_the_host_in_any_spelling(name):
+    """
+    A variable describes the engine's host whatever case it is written in.
+
+    The name describes the engine's host either way: a container that is handed
+    ``hf_home=/home/eas/.cache/huggingface`` is told a path of the operator's
+    that is not in the image, and their home folder and user name with it. It
+    does not take the image's own ``HF_HOME``, which a library reads under that
+    exact name; keeping the value out is the point, as it is for ``k8s.mounts``.
+    """
+    assert is_host_only(name)
+
+
+async def test_a_host_only_name_in_another_spelling_stays_out_of_the_container():
+    """The container's environment leaves it out, as it leaves out the upper-cased spelling."""
+    cli = FakeCli()
+    spec = _spec()
+    spec.env.update({'hf_home': '/home/eas/.cache/huggingface', 'Xdg_Cache_Home': '/home/eas/.cache'})
+
+    await _launcher(cli).start(spec)
+
+    create = cli.call('create')
+    names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
+    assert 'hf_home' not in names
+    assert 'Xdg_Cache_Home' not in names
+    # The task's own variables still reach it, so the filter has not widened
+    assert 'LANG' in names
+
+
 async def test_stats_sampler_reads_cpu_and_memory():
     """One docker stats call gives the CPU percentage and the memory in bytes."""
     row = {'CPUPerc': '150.25%', 'MemUsage': '256MiB / 2GiB'}
@@ -1696,6 +1755,7 @@ def test_task_server_runtime_is_spawn_unless_given(monkeypatch, _no_docker_envir
     monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
     monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: hosted)
     server = ts.TaskServer.__new__(ts.TaskServer)
+    server._engines_stopping = set()
     server._config = {'port': 5565} if runtime is None else {'port': 5565, 'runtime': runtime}
     server._launcher = None
     launcher = server.launcher()

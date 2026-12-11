@@ -39,7 +39,7 @@ which is the point of keeping the vendor logic in its own module.
 from __future__ import annotations
 
 import importlib.util
-
+import json
 import sys
 import types
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -49,6 +49,7 @@ import pytest
 
 _NODE_DIR = Path(__file__).resolve().parent.parent / 'src' / 'nodes' / 'tool_guild'
 _CLIENT_PATH = _NODE_DIR / 'guild_client.py'
+_SERVICES_PATH = _NODE_DIR / 'services.json'
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +211,27 @@ def _reset_requests():
 
 
 # ---------------------------------------------------------------------------
+# services.json invariants
+# ---------------------------------------------------------------------------
+
+
+def _services():
+    return json.loads(_SERVICES_PATH.read_text(encoding='utf-8'))
+
+
+def test_services_properties_list_only_declared_definitions():
+    svc = _services()
+    declared = set(svc['propertyDefinitions'])
+    for prop in svc['properties']:
+        if prop != 'type':
+            assert prop in declared, f'{prop} in properties but not in propertyDefinitions'
+    # The Guild connection's own fields are its form's (the credentials block), never the node's settings
+    connection = set(svc['credentials']['properties'])
+    assert connection.isdisjoint(svc['properties']), 'a connection field is not a node setting'
+    assert declared - connection <= set(svc['properties']), 'every node definition is shown'
+
+
+# ---------------------------------------------------------------------------
 # safe_segment — agent-supplied values must not escape the path
 # ---------------------------------------------------------------------------
 
@@ -325,7 +347,9 @@ def test_extract_output_preserves_content_byte_exact():
 
 def test_call_requires_both_halves_of_the_key():
     for kid, secret in (('', 's'), ('k', ''), ('', '')):
-        with pytest.raises(ValueError, match="API key is required. Set the node's API Key ID and API Key Secret") as e:
+        with pytest.raises(
+            ValueError, match='API key is required. Set the API Key ID and API Key Secret in the node'
+        ) as e:
             gc.call(_http(kid, secret), 'https://app.guild.ai', 'GET', '/api/sessions/x')
         # The node's fields, never a variable: no ROCKETRIDE_* name reaches a task
         assert 'ROCKETRIDE_' not in str(e.value)
@@ -924,7 +948,7 @@ def test_begin_global_reads_config():
 
 
 def test_begin_global_has_no_process_env_fallback(monkeypatch):
-    """The credentials arrive through the node config only (a ${ROCKETRIDE_GUILD_*} reference per call)."""
+    """The credentials arrive through the node config (written in its settings) or a connection."""
     from rocketlib.config import ConfigError
 
     for name, val in [
@@ -934,8 +958,17 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
         ('ROCKETRIDE_GUILD_WORKSPACE', 'envws'),
     ]:
         monkeypatch.setenv(name, val)
-    with pytest.raises(ConfigError, match='"apiKeyId" is required'):
+    with pytest.raises(ConfigError, match='"owner" is required'):
         _run_begin_global({})
+
+    # No key in the node: it asks for its Guild connection, never the environment's key
+    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
+        raise RuntimeError('this node has no connection chosen')
+
+    monkeypatch.setattr(_gmod.IGlobal, 'server', types.SimpleNamespace(credentials=credentials), raising=False)
+    with pytest.raises(ValueError, match='no Guild connection could be had') as refused:
+        _run_begin_global({'owner': 'acme', 'workspace': 'ws'})
+    assert 'envid' not in str(refused.value) and 'envsecret' not in str(refused.value)
 
 
 def test_a_call_cannot_raise_the_session_cap(monkeypatch):
@@ -981,6 +1014,24 @@ def test_begin_global_refuses_a_blank_owner_or_workspace():
     for field in ('owner', 'workspace'):
         with pytest.raises(ValueError, match=f'tool_guild: {field} must not be blank'):
             _run_begin_global({**_FULL_CONFIG, field: '   '})
+
+
+def test_begin_global_requires_both_key_halves_owner_and_workspace():
+    """
+    Guild authenticates with HTTP Basic and addresses /api/workspaces/<owner>/<workspace>: owner and workspace are
+    required by the schema, and a key needs both halves (both empty is the connection mode; one alone fails the start).
+    """
+    from rocketlib.config import ConfigError
+
+    with pytest.raises(ConfigError) as raised:
+        _run_begin_global({'apiKeyId': 'x'})
+    message = str(raised.value)
+    for key in ('owner', 'workspace'):
+        assert f'"{key}" is required' in message
+    for half in ({'apiKeyId': 'kid'}, {'apiKeySecret': 'ksec'}):
+        with pytest.raises(ValueError, match='set both the API Key ID and the API Key Secret') as refused:
+            _run_begin_global({'owner': 'acme', 'workspace': 'ws', **half})
+        assert 'ksec' not in str(refused.value)
 
 
 # ---------------------------------------------------------------------------

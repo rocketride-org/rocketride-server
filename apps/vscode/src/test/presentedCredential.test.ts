@@ -23,7 +23,7 @@
 
 /**
  * The credential the host answers is the one its live connection presented,
- * held with the attempt that presented it (R495): answered only while that
+ * held with the attempt that presented it: answered only while that
  * attempt's connection is up, replaced by the next attempt, none otherwise.
  * The host-level sequence (a switch in flight) is in previewSessions.test.ts.
  */

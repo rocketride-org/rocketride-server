@@ -633,8 +633,16 @@ def pinned_refusal(error: BaseException, ca_pem: str) -> Optional[str]:
     return PINNED_REFUSAL if ca_pem.strip() and chain_untrusted(error) else None
 
 
-def _pinned_transport(context: ssl.SSLContext, proxy: Any) -> Any:
-    """An httpx transport on a pinned context that says :data:`PINNED_REFUSAL` for a chain it does not trust."""
+def _pinned_transport(context: ssl.SSLContext, proxy: Any, *, limits: Any = None) -> Any:
+    """
+    An httpx transport on a pinned context that says :data:`PINNED_REFUSAL` for a chain it does not trust.
+
+    Args:
+        context: The pinned context the transport verifies against.
+        proxy: The operator's proxy, or None.
+        limits: The ``httpx.Limits`` of the transport's pool; None is httpx's default. A client given a transport
+            ignores its own ``limits``, so a caller that needs other limits gives them here.
+    """
     import httpx
 
     # Through an https:// proxy two TLS sessions open: the proxy's own, then the target's inside the tunnel
@@ -671,7 +679,8 @@ def _pinned_transport(context: ssl.SSLContext, proxy: Any) -> Any:
                     raise httpx.ConnectError(PINNED_REFUSAL, request=request) from error
                 raise
 
-    return _PinnedTransport(verify=context, proxy=proxy, trust_env=False)
+    pool = {} if limits is None else {'limits': limits}
+    return _PinnedTransport(verify=context, proxy=proxy, trust_env=False, **pool)
 
 
 def connection_httpx_kwargs(
@@ -682,6 +691,7 @@ def connection_httpx_kwargs(
     verify: Optional[bool] = None,
     proxy_type: Any = None,
     field: str = 'caCertificate',
+    limits: Any = None,
 ) -> Dict[str, Any]:
     """
     :func:`httpx_kwargs` for a connection's server, its trust built as :func:`connection_context` builds it.
@@ -694,6 +704,9 @@ def connection_httpx_kwargs(
             that always passed it.
         proxy_type: As :func:`httpx_kwargs`.
         field: As :func:`connection_context`.
+        limits: The ``httpx.Limits`` of the pinned transport's pool (None is httpx's default). Used only when the
+            keywords carry a pinned transport, which the client's own ``limits`` would not reach; otherwise the
+            caller's ``limits`` on the client applies as before.
 
     Returns:
         ``trust_env``, and ``proxy`` and ``verify`` when they are set.
@@ -704,10 +717,12 @@ def connection_httpx_kwargs(
     _within_limit(ca_pem, field)
     kwargs = httpx_kwargs(system_store=base == 'system', extra_pem=ca_pem, verify=verify, proxy_type=proxy_type)
     if pinned and ca_pem.strip() and kwargs.get('verify') is not False:
-        # One transport carries the pinned context and the operator's proxy (a client given a transport takes
-        # neither from its own keywords), and says PINNED_REFUSAL for a server its CA does not sign
+        # One transport carries the pinned context, the operator's proxy and the caller's pool limits (a client
+        # given a transport takes none of them from its own keywords), and says PINNED_REFUSAL for a server its CA
+        # does not sign
         context = connection_context(ca_pem, base=base, pinned=True, field=field)
-        return {'trust_env': False, 'transport': _pinned_transport(context, kwargs.get('proxy'))}
+        transport = _pinned_transport(context, kwargs.get('proxy'), limits=limits)
+        return {'trust_env': False, 'transport': transport}
     return kwargs
 
 
@@ -787,11 +802,46 @@ def _system_roots_pem() -> str:
             if encoding == 'x509_asn' and (trust is True or '1.3.6.1.5.5.7.3.1' in trust)
         ]
         return ''.join(pems)
-    paths = ssl.get_default_verify_paths()
+    return _store_roots_pem(ssl.get_default_verify_paths())
+
+
+#: A certificate's name in an OpenSSL store directory: its subject hash and a sequence number (a CRL's ends in .rN).
+#: OpenSSL looks a root up by this name alone, so no other file of the directory is in the store
+_HASHED_NAME = re.compile(r'[0-9a-f]{8}\.[0-9]+')
+
+
+def _store_roots_pem(paths: Any) -> str:
+    """
+    The roots of OpenSSL's default store as PEM text: its file, or the certificates of its directory (Debian and
+    Ubuntu keep the store as a directory, one root per file under its subject hash); each root once. Empty when
+    neither holds one or can be read.
+
+    Args:
+        paths: ``ssl.get_default_verify_paths()``.
+    """
     for candidate in (paths.cafile, paths.openssl_cafile):
         if candidate and os.path.isfile(candidate):
             with open(candidate, 'r', encoding='ascii', errors='replace') as f:
                 return f.read()
+    for directory in (paths.capath, paths.openssl_capath):
+        if not directory or not os.path.isdir(directory):
+            continue
+        try:
+            names = sorted(name for name in os.listdir(directory) if _HASHED_NAME.fullmatch(name))
+        except OSError:
+            # A directory that is there but cannot be listed holds nothing this process can read
+            continue
+        roots: Dict[str, None] = {}
+        for name in names:
+            try:
+                with open(os.path.join(directory, name), 'r', encoding='ascii', errors='replace') as f:
+                    text = f.read()
+            except OSError:
+                continue
+            for block in _CERTIFICATE.findall(text):
+                roots.setdefault(block.replace('\r\n', '\n'), None)
+        if roots:
+            return '\n'.join(roots) + '\n'
     return ''
 
 
@@ -841,7 +891,7 @@ def requests_kwargs() -> Dict[str, Any]:
     return kwargs
 
 
-def outbound_session(session: Any) -> Any:
+def outbound_session(session: Any, ca_file: str = '') -> Any:
     """
     Give a ``requests`` session another library built the outbound setting a node's own session has.
 
@@ -853,6 +903,8 @@ def outbound_session(session: Any) -> Any:
 
     Args:
         session: The ``requests.Session`` (or a subclass) to configure.
+        ca_file: A roots file a connection's CA was written into (its CA with the base's roots and the operator's,
+            :func:`connection_roots_pem`), verified against in place of the operator's bundle; '' for none.
 
     Returns:
         The same session.
@@ -861,9 +913,31 @@ def outbound_session(session: Any) -> Any:
     outbound = requests_kwargs()
     if 'proxies' in outbound:
         session.proxies.update(outbound['proxies'])
-    if 'verify' in outbound:
+    if ca_file:
+        session.verify = ca_file
+    elif 'verify' in outbound:
         session.verify = outbound['verify']
     return session
+
+
+def connection_requests_kwargs(ca_file: str) -> Dict[str, Any]:
+    """
+    A ``requests`` call's keywords for a connection that gives its own CA: the certificate check, and nothing else.
+
+    For a connection that gives its server's CA (``connection_roots_pem(ca, pinned=True)`` written to a file): the
+    call then verifies against that CA and the operator's only. Given per call rather than set on the session,
+    because a call's own ``verify`` is the one thing requests does not let an environment CA variable replace.
+    The session's proxies are left as they are, so a session that connects only to addresses it has already
+    checked (``pinned_session``) keeps doing so; :func:`outbound_session` is the one that gives a session the
+    operator's proxy.
+
+    Args:
+        ca_file: The file the call verifies against; empty for none.
+
+    Returns:
+        ``{'verify': ca_file}``, or ``{}`` when there is no file: the call's check is then the session's.
+    """
+    return {'verify': ca_file} if ca_file else {}
 
 
 #: Why an https:// proxy's TLS was refused: its certificate is one neither the machine's store nor the operator's CA

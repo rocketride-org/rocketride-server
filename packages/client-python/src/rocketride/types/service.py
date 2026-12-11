@@ -145,8 +145,8 @@ class VALIDATION_ERROR(TypedDict, total=False):
 #: per call; with level and connection).
 #: Not looked up:
 #: ``no_project_id``, ``single_component``, ``signed_out``, ``keyring_silent``, ``session_changed``,
-#: ``scope_from_environment``, ``pipeline_key_too_long``, ``node_error`` (the node's own credential
-#: settings are refused in ``errors``).
+#: ``pipeline_key_too_long``, ``node_error`` (the node's own credential settings are refused in
+#: ``errors``).
 CREDENTIAL_BINDING_REASON = Literal[
     'none_chosen',
     'no_connection_of_type',
@@ -160,7 +160,6 @@ CREDENTIAL_BINDING_REASON = Literal[
     'signed_out',
     'keyring_silent',
     'session_changed',
-    'scope_from_environment',
     'pipeline_key_too_long',
     'node_error',
 ]

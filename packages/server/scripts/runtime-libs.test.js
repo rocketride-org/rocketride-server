@@ -22,7 +22,7 @@
 // =============================================================================
 
 /**
- * Tests for the C++ runtime check's pure parts (R361): reading nm's output, the
+ * Tests for the C++ runtime check's pure parts: reading nm's output, the
  * host's multiarch lib dir, and finding the real compiler behind a ccache link.
  * Run with: node --test packages/server/scripts/runtime-libs.test.js
  */

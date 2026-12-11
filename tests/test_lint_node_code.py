@@ -1729,6 +1729,18 @@ def test_another_nodes_code_is_refused_and_nodes_core_and_the_own_package_are_no
 #: below fails as soon as the finding is gone and the entry is not.
 IDENTITY_PERSISTERS: dict = {}
 
+#: Nodes whose VENDOR keeps memory per person and is sent the caller's user id
+#: as that person's scope, each with its findings. The vendor's store is not
+#: the server's, so self.state / self.files cannot key it: xTrace Memory
+#: stores and recalls each caller's memory under their own user id by design
+#: (it replaced a configured User id that pooled every caller under one user).
+#: The node reads the id once, in IInstance._call_options, where both findings
+#: sit (passed to SimpleNamespace, stored on ._call); an identity read anywhere
+#: else in the node is a finding the entry does not list, and fails the test.
+VENDOR_USER_SCOPES = {
+    'tool_xtrace_memory': ['tool_xtrace_memory/IInstance.py: identity-persist'] * 2,
+}
+
 #: Test-only nodes that break a rule ON PURPOSE, each with the findings it
 #: exists to make: the doors probe writes into its own caller, and forges the
 #: caller of a sub-pipe it opens, so the rung test can show the runtime refuses
@@ -1837,6 +1849,7 @@ def test_every_catalog_node_is_clean(node):
     findings = LINT.lint_node(node)
     expected = (
         IDENTITY_PERSISTERS.get(node.name, [])
+        + VENDOR_USER_SCOPES.get(node.name, [])
         + BOUNDARY_PROBES.get(node.name, [])
         + STATE_KEY_UNPREFIXED.get(node.name, [])
         + SESSIONS_WITH_THEIR_OWN_POLICY.get(node.name, [])
@@ -3280,6 +3293,83 @@ def test_the_outbound_module_imported_inside_a_function_gives_its_helpers(tmp_pa
         },
     )
     assert rules(node) == []
+
+
+@pytest.mark.parametrize(
+    'call',
+    [
+        'httpx.Client(**ai.common.utils.outbound.httpx_kwargs(), cookies=no_cookies())',
+        'aiohttp.ClientSession().get(url, **ai.common.utils.outbound.aiohttp_kwargs())',
+    ],
+    ids=['httpx', 'aiohttp'],
+)
+def test_an_unaliased_package_import_beside_the_outbound_one_is_the_same_package(tmp_path, call):
+    # Failing first: `import ai.common.utils` binds the same package `ai` as `import ai.common.utils.outbound`, but
+    # was read as another binding of `ai`, so the outbound helper's call through it was refused
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': f"""
+                import aiohttp
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+
+                def open_client(url):
+                    import ai.common.utils.outbound
+                    import ai.common.utils
+
+                    return {call}
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_dotted_import_that_rebinds_the_outbound_alias_is_not_the_outbound_module(tmp_path):
+    # Failing first: with the module imported as `outbound`, a function's `import outbound.other` binds `outbound` to
+    # another package, but every unaliased dotted import was skipped, so its httpx_kwargs passed for the helper
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                import ai.common.utils.outbound as outbound
+                from ai.common.utils import no_cookies
+
+
+                def open_client():
+                    import outbound.other
+
+                    return httpx.Client(**outbound.httpx_kwargs(), cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_an_aliased_import_spelled_as_the_package_is_not_the_outbound_one(tmp_path):
+    # Still refused: `import json as ai` makes `ai` another module in that function, whatever the file imports
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                import ai.common.utils.outbound
+                from ai.common.utils import no_cookies
+
+
+                def open_client():
+                    import json as ai
+
+                    return httpx.Client(**ai.common.utils.outbound.httpx_kwargs(), cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
 
 
 def test_a_parameter_spelled_as_the_aiohttp_connection_helper_is_not_the_helper(tmp_path):

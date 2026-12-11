@@ -169,7 +169,8 @@ def call(
                 attempt += 1
                 time.sleep(min(2.0**attempt, _MAX_BACKOFF))
                 continue
-            raise ValueError(f'n8n API request failed: {exc}') from exc
+            # The type only: requests' InvalidSchema and InvalidURL quote the whole URL, a login in it included
+            raise ValueError(f'n8n API request failed: {type(exc).__name__}') from None
         if resp.status_code in _RETRY_STATUSES and method_u == 'GET' and attempt < _MAX_GET_RETRIES:
             attempt += 1
             time.sleep(_retry_delay(resp, attempt))
@@ -243,11 +244,12 @@ def trigger_webhook(
     try:
         resp = http.request(method.upper(), url, **kwargs)
     except requests.RequestException as exc:
-        raise ValueError(f'n8n webhook request failed: {exc}') from exc
+        # The type only: requests' InvalidSchema and InvalidURL quote the whole URL, a login in it included
+        raise ValueError(f'n8n webhook request failed: {type(exc).__name__}') from None
 
     if resp.status_code == 404:
         raise ValueError(
-            f'n8n webhook not found at {url}. A production webhook only exists once the '
+            f'n8n webhook not found at {_without_login(url)}. A production webhook only exists once the '
             'workflow is activated/published in n8n — activate it, or enable test mode while '
             'editing the workflow.'
         )
@@ -461,12 +463,13 @@ def preflight(
         http.get(f'{base_url}/healthz', timeout=timeout, verify=verify_tls)
         return
     except requests.RequestException as exc:
-        raise ValueError(_unreachable_message(base_url, exc)) from exc
+        # Chained to nothing, as the request errors are: requests' text can quote the whole URL, a login in it
+        raise ValueError(_unreachable_message(base_url, exc)) from None
 
 
 def _unreachable_message(base_url: str, exc: Exception) -> str:
     host = (urlparse(base_url).hostname or '').lower()
-    base = f'Could not reach n8n at {base_url} ({type(exc).__name__}).'
+    base = f'Could not reach n8n at {_without_login(base_url)} ({type(exc).__name__}).'
     if host in _LOCAL_HOSTS and _in_container():
         return (
             f'{base} RocketRide appears to be running in a container, so "{host}" points at the '
@@ -475,6 +478,30 @@ def _unreachable_message(base_url: str, exc: Exception) -> str:
             'put n8n on the same Docker network and use http://n8n:5678.'
         )
     return f'{base} Is n8n running and is the Base URL correct?'
+
+
+def _without_login(url: str) -> str:
+    """The URL as a message or a returned link shows it: a login written before its host left out.
+
+    A base URL may carry ``user:pass@`` before its host; the address is printed in the unreachable and 404 messages
+    and in an execution's link, none of which may quote that password.
+
+    Args:
+        url: The URL to show.
+
+    Returns:
+        The URL with any ``user:pass@`` (or ``user@``) before its host removed; any other URL unchanged.
+    """
+    # Split by hand, not with urlsplit: a malformed address (an unclosed IPv6 bracket) makes urlsplit raise, and this
+    # builds an error message, which must not fail in turn
+    scheme, sep, rest = url.partition('://')
+    if not sep:
+        scheme, rest = '', url
+    end = min((i for i in (rest.find(c) for c in '/?#') if i >= 0), default=len(rest))
+    authority = rest[:end]
+    if '@' not in authority:
+        return url
+    return f'{scheme}{sep}{authority.rpartition("@")[2]}{rest[end:]}'
 
 
 def _in_container() -> bool:
@@ -577,7 +604,8 @@ def clean_execution(e: Dict[str, Any], base_url: Optional[str] = None) -> Dict[s
     if 'data' in e:
         shaped['data'] = e.get('data')
     if base_url and shaped.get('id') and shaped.get('workflowId'):
-        shaped['url'] = f'{base_url.rstrip("/")}/workflow/{shaped["workflowId"]}/executions/{shaped["id"]}'
+        shown = _without_login(base_url).rstrip('/')
+        shaped['url'] = f'{shown}/workflow/{shaped["workflowId"]}/executions/{shaped["id"]}'
     return shaped
 
 

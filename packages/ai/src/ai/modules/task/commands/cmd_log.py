@@ -37,15 +37,16 @@
 # =============================================================================
 
 import asyncio
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ai.account import Store
 from ai.account.audience import compose_owner, deploy_scope_of, parse_audience, parse_owner
-from ai.account.models import resolve_org_permissions, resolve_task_permissions
+from ai.account.models import resolve_org_permissions, resolve_task_permissions, run_view
 from ai.account.roots import KIND_ORG, KIND_TEAM, KIND_USER
 from ai.common.dap import DAPConn, TransportBase
 from ai.modules.task.run_log import RunLogReader
-from ai.modules.task.run_log_view import reader_view, reader_view_segment
+from ai.modules.task.run_log_view import VIEW_FULL, VIEW_OWN_LINES, reader_view, reader_view_segment, visible_line
 
 from ..address import in_endpoint_scope
 
@@ -67,8 +68,10 @@ class LogCommands(DAPConn):
     (``task.monitor`` for reads, ``task.control`` for the destructive
     delete), so each handler verifies its own permission. Unscoped requests
     serve the caller their OWN streams; ``owner`` (or a deployment's
-    audience in ``teamId``) targets another owner's tree, gated by the
-    watchers of plan 8.3 (``_verify_log_access``).
+    audience in ``teamId``) targets another owner's tree. Who reads a tree,
+    and whether every line or only their own, follows the one rule every
+    surface asks (``run_view``, through ``_log_view``); delete keeps its
+    ``task.control`` gate (``_verify_log_access``).
     """
 
     def __init__(
@@ -180,9 +183,149 @@ class LogCommands(DAPConn):
             raise PermissionError('Not authenticated')
         return compose_owner(KIND_USER, caller), run_kind
 
+    async def _tree_view(self, owner: str) -> Optional[str]:
+        """
+        This reader's view of one owner's tree: every line, only their own, or nothing.
+
+        A tree holds the runs of one owner, so the reader's view of it is
+        ``run_view`` of a run with no caller that the tree's owner owns (THE
+        one rule, the same every other surface asks):
+
+        - ``=user/<uid>/``: its owner (``own``) reads every line; nobody else reads
+          any of it, an org or team admin included (a personal run is the
+          person's, and the tree holds the person's runs in every org they
+          ran in).
+        - ``=team/<tid>/``: the team view (``team.admin`` or ``task.monitor``
+          on the team) and the org's admins read every line; any other
+          member of the team only the lines stamped with their own user id.
+        - ``=org/<oid>/``: the org's admins read every line; any other member
+          of the org only their own lines. Another org: nothing.
+
+        Args:
+            owner: The tree's owner string (``=user/<uid>``, ``=team/<tid>``
+                or ``=org/<oid>``).
+
+        Returns:
+            ``VIEW_FULL``, ``VIEW_OWN_LINES`` or None.
+        """
+        decoded = parse_owner(owner)
+        info = self._account_info
+        org = info.organization or {}
+        org_id = str(org.get('id') or '')
+        teams = [str(team.get('id') or '') for team in org.get('teams') or []]
+
+        # Step 1: the tree's run with no caller, as run_view is asked it. A personal tree is no org's: it holds
+        # the person's runs from every org they ran in, so only its owner reads it
+        run_org = ''
+        if decoded.kind == KIND_TEAM:
+            run_org = org_id if decoded.id in teams else ''
+        elif decoded.kind == KIND_ORG:
+            run_org = decoded.id
+        tree_run = SimpleNamespace(
+            owner_kind=decoded.kind,
+            owner_id=decoded.id,
+            run_kind='deploy' if decoded.kind != KIND_USER else 'dev',
+            caller_id='',
+            teamId=decoded.id if decoded.kind == KIND_TEAM else '',
+            orgId=run_org,
+        )
+        if run_view(info, tree_run) is not None:
+            return VIEW_FULL
+
+        # Step 2: a member who holds no view of the tree's runs reads only their own lines in it
+        if decoded.kind == KIND_TEAM and resolve_task_permissions(info, decoded.id):
+            return VIEW_OWN_LINES
+        if decoded.kind == KIND_ORG and org_id and decoded.id == org_id:
+            return VIEW_OWN_LINES
+        return None
+
+    def _credential_admits_own(self) -> None:
+        """
+        The credential's own scope for reading a person's own lines: ``task.monitor`` or ``task.data``.
+
+        ``verify_permission`` is the union over the person's teams, so it
+        never decides which logs are read, only what the key may carry; a data
+        key reads its own runs' logs, as it receives their live events.
+
+        Raises:
+            PermissionError: The credential holds neither.
+        """
+        try:
+            self.verify_permission('task.monitor')
+        except PermissionError:
+            self.verify_permission('task.data')
+
+    async def _log_view(self, args: Dict[str, Any]) -> str:
+        """
+        The read gate of ``chapters``, ``read`` and ``segment``: this reader's view of the stream, once per request.
+
+        Args:
+            args: The subcommand arguments (``owner``, ``teamId``, ``runKind``).
+
+        Returns:
+            ``VIEW_FULL`` (the reader's own tree, the team view, an org admin)
+            or ``VIEW_OWN_LINES`` (a member served only their own lines).
+
+        Raises:
+            PermissionError: The reader has no view of the tree (uniform: a
+                foreign or unknown owner reads the same as a permission
+                miss), the credential does not reach it, or the key's
+                endpoints scope excludes the stream's address.
+        """
+        # Step 1: the owner the request addresses, and the reader's view of its tree
+        owner, _ = self._scope_for(args)
+        decoded = parse_owner(owner)
+        view = await self._tree_view(owner)
+        if view is None:
+            if decoded.kind == KIND_TEAM:
+                raise PermissionError(f'Access denied: no permissions for team {decoded.id!r}')
+            if decoded.kind == KIND_ORG:
+                raise PermissionError("Access denied: the org's run logs are its members'")
+            raise PermissionError("Access denied: a personal run log is its owner's")
+
+        # Step 2: the credential's own scope for what is read as the reader's own (their tree, their lines);
+        # a team or org view was granted by the permissions it holds there
+        if view == VIEW_OWN_LINES or (decoded.kind == KIND_USER and decoded.id == self._account_info.userId):
+            self._credential_admits_own()
+
+        # Step 3: a key with an endpoints scope reaches only the streams of the addresses inside it
+        self._verify_log_endpoint_scope(args)
+        return view
+
+    async def _holds_own_line(self, reader: RunLogReader) -> bool:
+        """
+        Whether a stream holds a line stamped with this reader's user id (an own-lines reader's listing).
+
+        Args:
+            reader: The stream's reader.
+
+        Returns:
+            True at the first such line; False when the stream has none (or
+            was never logged).
+        """
+        # COST: measured before done (plan section 10). Every page of the stream is read and decoded until
+        # the first line of the reader's; a stream without one is read whole.
+        user_id = str(self._account_info.userId or '')
+        cursor: Optional[int] = None
+        while True:
+            try:
+                page = await reader.read(cursor=cursor)
+            except FileNotFoundError:
+                return False
+            if any(visible_line(event, user_id, VIEW_OWN_LINES) for event in page.get('events') or []):
+                return True
+            next_seq = page.get('nextSeq')
+            if next_seq is None:
+                return False
+            # A page that holds nothing (one event above the byte limit) moves past that event
+            cursor = next_seq if next_seq != cursor else next_seq + 1
+
     def _verify_log_access(self, args: Dict[str, Any], perm: str) -> None:
         """
-        The permission gate for every log subcommand: the watchers of plan 8.3.
+        The permission gate of ``delete``: the watchers of plan 8.3.
+
+        Reading follows the one rule (``_log_view``); deleting a log is
+        acting on it and keeps this gate.
 
         A user-owned run's log is its owner's alone (sys.admin and internal
         identities pass); a team-owned run's is read with ``perm`` on THAT
@@ -288,7 +431,7 @@ class LogCommands(DAPConn):
         # identity — so the reader acts through an INTERNAL identity; the
         # reader's scope helper turns the owner into its '=<kind>/<id>/'
         # prefix, the same one the writer wrote under. The DOMAIN permission
-        # gate is _verify_log_access above.
+        # gate is _log_view above (reads), _verify_log_access (delete).
         from ai.account import RequestContext
 
         return RunLogReader(
@@ -328,26 +471,30 @@ class LogCommands(DAPConn):
         scope the published version's continuum comes first, then each pinned version's (C.36), ascending,
         carrying its ``version`` (the value a reader opens it with). Never-logged streams are left out.
         """
-        self.verify_permission('task.monitor')
+        self._credential_admits_own()
         self._verify_log_endpoint_scope(args)
 
-        # Own tree first (dev run, @me deploy), then the deploy stream of each team the caller can monitor.
+        # Own tree first (dev run, @me deploy), then the deploy stream of each team, then the org's, each in
+        # the view a direct read would get (_tree_view: nothing listed here could be denied on a direct read).
+        # A member who reads only their own lines in a tree sees its stream listed only when it holds one.
         org = self._account_info.organization or {}
-        scopes = [self._scope(kind) for kind in ('dev', 'deploy')]
-        scopes += [
-            self._scope('deploy', team)
-            for team in org.get('teams', [])
-            # Same resolver as verify_team_permission: nothing listed here could be denied on a direct read.
-            if 'task.monitor' in resolve_task_permissions(self._account_info, team['id'])
-        ]
-        if org.get('id') and resolve_org_permissions(self._account_info):
-            scopes.append(self._scope('deploy', org=str(org['id'])))
+        scopes: List[Tuple[Dict[str, Any], str]] = [(self._scope(kind), VIEW_FULL) for kind in ('dev', 'deploy')]
+        for team in org.get('teams', []):
+            view = await self._tree_view(compose_owner(KIND_TEAM, str(team['id'])))
+            if view is not None:
+                scopes.append((self._scope('deploy', team), view))
+        if org.get('id'):
+            view = await self._tree_view(compose_owner(KIND_ORG, str(org['id'])))
+            if view is not None:
+                scopes.append((self._scope('deploy', org=str(org['id'])), view))
 
         identity = {'projectId': args.get('projectId'), 'source': args.get('source')}
         # One control-file read per scope, a few at a time: an org admin can monitor every team.
         limit = asyncio.Semaphore(8)
 
-        async def chapters_of(scope: Dict[str, Any], version: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        async def chapters_of(
+            scope: Dict[str, Any], view: str, version: Optional[int] = None
+        ) -> Optional[Dict[str, Any]]:
             async with limit:
                 try:
                     reader = self._reader_for(
@@ -356,18 +503,22 @@ class LogCommands(DAPConn):
                     body = await reader.chapters()
                 except FileNotFoundError:
                     return None
+                if view == VIEW_OWN_LINES and not await self._holds_own_line(reader):
+                    return None
             return body if version is None else {**body, 'version': version}
 
-        async def streams_of(scope: Dict[str, Any]) -> List[Dict[str, Any]]:
+        async def streams_of(scope: Dict[str, Any], view: str) -> List[Dict[str, Any]]:
             # The published version's continuum, then each pinned version's the scope logged
             async with limit:
                 versions = await self._reader_for(
                     {**identity, 'owner': scope['owner'], 'runKind': scope['runKind']}
                 ).pinned_versions()
-            bodies = await asyncio.gather(chapters_of(scope), *(chapters_of(scope, version) for version in versions))
+            bodies = await asyncio.gather(
+                chapters_of(scope, view), *(chapters_of(scope, view, version) for version in versions)
+            )
             return [{**scope, **body} for body in bodies if body is not None]
 
-        per_scope = await asyncio.gather(*(streams_of(scope) for scope in scopes))
+        per_scope = await asyncio.gather(*(streams_of(scope, view) for scope, view in scopes))
         streams = [stream for scope_streams in per_scope for stream in scope_streams]
         return self.build_response(request, body={'streams': streams})
 
@@ -380,12 +531,17 @@ class LogCommands(DAPConn):
         Each chapter carries begin date/time, end date/time, and the starting
         seq (+ outcome); segments contribute the activity spans; stream
         start/end + horizon complete the timeline — everything the UI needs
-        from ONE small read, no segment access.
+        from ONE small read, no segment access. A reader served only their
+        own lines of a team or org stream sees its timeline only when it
+        holds a line of theirs; otherwise it reads as a never-logged stream.
         """
-        self._verify_log_access(args, 'task.monitor')
+        view = await self._log_view(args)
 
         try:
-            body = await self._reader_for(args).chapters()
+            reader = self._reader_for(args)
+            body = await reader.chapters()
+            if view == VIEW_OWN_LINES and not await self._holds_own_line(reader):
+                raise FileNotFoundError(args.get('projectId'))
         except FileNotFoundError:
             # A never-logged stream is an empty timeline, not an error.
             body = {
@@ -408,9 +564,10 @@ class LogCommands(DAPConn):
         upper bound for "to now"), ``fromTime``→``toSegment``. ``cursor``
         continues a previous page. ``types`` filters server-side. Responses
         carry ``nextSeq`` when paged and ``truncatedAtSeq`` when the request
-        reached below the retention horizon.
+        reached below the retention horizon. A reader served only their own
+        lines gets those of the page (``nextSeq`` still continues it).
         """
-        self._verify_log_access(args, 'task.monitor')
+        view = await self._log_view(args)
 
         reader = self._reader_for(args)
         try:
@@ -427,10 +584,12 @@ class LogCommands(DAPConn):
             )
         except FileNotFoundError:
             body = {'events': []}
-        # Each status record as this reader may be served it: another user's per-control figures removed (F74)
+        # Each record this reader is served (their view: visibility first), each status record without
+        # another user's per-control figures (F74)
         reader = str(self._account_info.userId or '')
         if isinstance(body.get('events'), list):
-            body = {**body, 'events': [reader_view(event, reader) for event in body['events']]}
+            served = (reader_view(event, reader, view=view) for event in body['events'])
+            body = {**body, 'events': [event for event in served if event is not None]}
         return self.build_response(request, body=body)
 
     # ── segment ──────────────────────────────────────────────────────────────
@@ -445,22 +604,24 @@ class LogCommands(DAPConn):
         client parses every chunk standalone). Repeat with the returned
         ``nextOffset`` until ``final``. The active segment is served up to
         its current length; the live subscription covers growth past that.
+        A reader served only their own lines gets those of each chunk.
         """
-        self._verify_log_access(args, 'task.monitor')
+        view = await self._log_view(args)
 
         segment = args.get('segment')
         if segment is None:
             raise ValueError('segment is required')
 
         try:
-            # The chunk as this reader may be served it (F74): another user's figures removed from the status
-            # records, the stored offsets kept (the client follows nextOffset, never the length it received)
+            # The chunk as this reader may be served it: the lines of their view, another user's figures
+            # removed from the status records (F74), the stored offsets kept (the client follows nextOffset,
+            # never the length it received)
             reader = str(self._account_info.userId or '')
             body = await self._reader_for(args).segment_raw(
                 int(segment),
                 offset=int(args.get('offset') or 0),
                 max_bytes=int(args.get('maxBytes') or 0),
-                view=lambda raw, start, end: reader_view_segment(raw, start, end, reader),
+                view=lambda raw, start, end: reader_view_segment(raw, start, end, reader, view=view),
             )
         except FileNotFoundError:
             # A missing segment (evicted / never existed) is an empty final

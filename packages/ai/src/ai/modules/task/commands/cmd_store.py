@@ -39,13 +39,13 @@ from ai.account.store import VersionMismatchError
 from ai.common.dap import DAPConn, TransportBase
 from ..types import SessionChanged, TaskError, require_session, require_standing, session_standing, standing_holds
 
-#: The store subcommands that change storage: once the session changed, what they changed stands (R324)
+#: The store subcommands that change storage: once the session changed, what they changed stands
 _STORE_CHANGES = frozenset({'fs_write', 'fs_close', 'fs_delete', 'fs_mkdir', 'fs_rmdir', 'fs_rename', 'fs_put_json'})
 
 
 def _store_session_changed(subcommand: str, args: Dict[str, Any]) -> str:
     """
-    The refusal of a store request whose session was replaced while it ran (R324).
+    The refusal of a store request whose session was replaced while it ran.
 
     A write open counts as a change: an open that spans a session change
     closes its write handle, which can commit an empty file
@@ -202,7 +202,7 @@ class StoreCommands(DAPConn):
             # bound to the session as it began (_get_file_store, before the
             # handler's first await), so what it read or wrote was that
             # session's, and its answer (the bytes, the entries, a path in an
-            # error) goes only to that session (R324): once another principal
+            # error) goes only to that session: once another principal
             # holds the connection (session_standing: another person, org, or
             # fewer rights; a plain token refresh is not one), it gets a
             # refusal saying what stands
@@ -652,7 +652,7 @@ class StoreCommands(DAPConn):
 
         # The store and the filter's permissions are one session's, read
         # before the listing awaits, and the listing goes back only to that
-        # session (R314): a second `auth` meanwhile never filters this tree by
+        # session: a second `auth` meanwhile never filters this tree by
         # the next session's sys.admin, nor receives it
         epoch = getattr(self, '_session_epoch', 0)
         sys_perms = getattr(self._account_info, 'sysPermissions', None) or []

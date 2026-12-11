@@ -80,7 +80,6 @@
 			"type": "string",
 			"title": "Database",
 			"description": "HydraDB database - the space that stores your context. Create one in the HydraDB dashboard.",
-			"env": "ROCKETRIDE_GRAPH_HYDRADB_DATABASE",
 			"required": true
 		},
 		"hydradb.collection": {

@@ -26,7 +26,7 @@ The subprocess runtime: the task is a child process of the engine.
 This is the launch block ``TaskEngine.start_task`` used to hold: the task file in a
 ``mkstemp`` 0600 file, a data port from the server's pool, and the python shim
 for VS Code subprocess debugging. The launch line, when the launch has one,
-goes to the child's stdin right after it starts (R293, R294).
+goes to the child's stdin right after it starts.
 """
 
 from __future__ import annotations

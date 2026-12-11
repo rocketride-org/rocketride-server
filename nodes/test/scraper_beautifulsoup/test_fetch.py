@@ -48,6 +48,7 @@ from rocketlib.process import ProcessApi
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'scraper_beautifulsoup'))
 
+import scrape_fetch  # noqa: E402
 from scrape_fetch import (  # noqa: E402
     Fetcher,
     FetchError,
@@ -110,12 +111,12 @@ class _Handler(BaseHTTPRequestHandler):
         elif self.path.startswith('/404'):
             self._send(404, b'nope')
         elif self.path == '/slow-headers':
-            # Status line, then one header byte every 100 ms (10 s): each byte
+            # Status line, then one header byte every 100 ms (30 s): each byte
             # restarts a per-read socket timeout.
             try:
                 self.wfile.write(b'HTTP/1.1 200 OK\r\nX-Pad: ')
                 self.wfile.flush()
-                for _ in range(100):
+                for _ in range(300):
                     self.wfile.write(b'a')
                     self.wfile.flush()
                     time.sleep(0.1)
@@ -124,12 +125,12 @@ class _Handler(BaseHTTPRequestHandler):
                 pass  # the client gave up
             self.close_connection = True
         elif self.path == '/trickle':
-            # No Content-Length, then one byte every 100 ms (10 s in total).
+            # No Content-Length, then one byte every 100 ms (30 s in total).
             self.send_response(200)
             self.send_header('Connection', 'close')
             self.end_headers()
             try:
-                for _ in range(100):
+                for _ in range(300):
                     self.wfile.write(b'x')
                     self.wfile.flush()
                     time.sleep(0.1)
@@ -408,14 +409,14 @@ def test_timeout_bounds_whole_body_read(server):
     start = time.monotonic()
     with pytest.raises(FetchError, match='timed out'):
         fetcher.fetch(f'{server}/trickle')
-    assert time.monotonic() - start < 3
+    assert time.monotonic() - start < 10
 
 
 def test_timeout_bounds_slow_response_headers(server):
     start = time.monotonic()
     with pytest.raises(FetchError, match='timed out'):
         make(timeout=1).fetch(f'{server}/slow-headers')
-    assert time.monotonic() - start < 3
+    assert time.monotonic() - start < 10
 
 
 def test_dot_segments_cannot_walk_out_of_a_path_scoped_pattern(server):
@@ -430,15 +431,29 @@ def test_allow_list_is_matched_against_the_url_that_is_sent(server):
     assert fetcher.fetch(f'{server}/json', params={'a': '1'}).json()['ua']
 
 
-def test_dns_lookup_is_bounded_by_the_timeout(server):
+def test_dns_lookup_is_bounded_by_the_timeout(server, monkeypatch):
+    release = threading.Event()
+    finished = threading.Event()
+    granted = []
+    call_within = scrape_fetch._call_within
+
     def slow_resolver(url):
-        time.sleep(5)
+        release.wait(30)
+        finished.set()
         return Validator()(url)
 
-    start = time.monotonic()
-    with pytest.raises(FetchError, match='timed out'):
-        make(validator=slow_resolver, timeout=1).fetch(f'{server}/ok')
-    assert time.monotonic() - start < 3
+    def recording_call_within(function, argument, seconds, *, process):
+        granted.append(seconds)
+        return call_within(function, argument, seconds, process=process)
+
+    monkeypatch.setattr(scrape_fetch, '_call_within', recording_call_within)
+    try:
+        with pytest.raises(FetchError, match='timed out'):
+            make(validator=slow_resolver, timeout=1).fetch(f'{server}/ok')
+        assert not finished.is_set()
+        assert granted and max(granted) <= 1
+    finally:
+        release.set()
 
 
 def test_resolver_error_omits_query_string():

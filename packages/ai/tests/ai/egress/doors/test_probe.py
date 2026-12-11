@@ -127,17 +127,26 @@ class FakeAccount:
         reason: str = 'single_tenant',
         limits: Any = None,
         dsn: str = 'postgresql://t_role:s3cret@pg-tenant.internal:6432/t_org',
+        lookup: Any = None,
     ) -> None:
         self.allowed = allowed
         self.reason = reason
         self.limits = {'kind': 'session'} if limits is None else limits
         self.dsn = dsn
+        # The provisioner's look-only call: by default an older provisioner's, which has no such route
+        no_route = RuntimeError('DB broker rejected provision for this account (HTTP 404)')
+        self.lookup = no_route if lookup is None else lookup
         self.limit_calls: List[Tuple[str, bool]] = []
         self.targets: List[Dict[str, Any]] = []
         self.audits: List[Dict[str, Any]] = []
 
     async def resolve_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> str:
         return self.dsn
+
+    async def lookup_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> Optional[str]:
+        if isinstance(self.lookup, Exception):
+            raise self.lookup
+        return self.lookup or None
 
     async def credential_limits(self, info: AccountInfo, *, deploy: bool) -> Dict[str, Any]:
         self.limit_calls.append((info.userId, deploy))
@@ -406,9 +415,9 @@ def test_a_probe_of_a_wal_file_reads_it_and_leaves_no_wal_or_shm_file_behind(tmp
 
 
 def test_with_a_broker_an_uncached_target_is_never_provisioned_and_is_not_checked(tmp_path):
-    # The provisioner's one call (/provision) creates a database that is not there, and it has none
-    # that only looks, so the probe never asks it; a target no run cached is one passing row saying it was not
-    # reached (whether it exists cannot be told without creating it)
+    # The provisioner's /provision creates a database that is not there, so the probe never calls it; an older
+    # provisioner has no look-only call, so a target no run cached is one passing row saying it was not reached
+    # (whether it exists cannot be told without creating it)
     class Recording(FakeAccount):
         def __init__(self) -> None:
             super().__init__()
@@ -424,7 +433,7 @@ def test_with_a_broker_an_uncached_target_is_never_provisioned_and_is_not_checke
     probed = _probe(tmp_path, 'database', account=account, backends=backends, environ=BROKER, opened=False)
     assert account.dsn_calls == 0 and made == []
     assert _rows(probed.answer) == [(True, NOT_CHECKED)]
-    assert probed.answer['ok'] is True and 'never asks the provisioner' in probed.answer['message']
+    assert probed.answer['ok'] is True and 'could not say whether this database exists' in probed.answer['message']
     assert len(account.targets) == 1
 
     # The pair: once a run opened it (its DSN cached), the probe reaches it, and still never asks the provisioner
@@ -432,6 +441,36 @@ def test_with_a_broker_an_uncached_target_is_never_provisioned_and_is_not_checke
     probed = _probe(tmp_path, 'database', account=account, backends=backends, environ=BROKER)
     assert account.dsn_calls == 1
     assert _rows(probed.answer) == [(True, 'reached (postgresql): SELECT 1 answered')]
+
+
+def test_with_a_broker_an_uncached_target_the_provisioner_looks_up_is_reached_and_never_provisioned(tmp_path):
+    # The provisioner's look-only call answers the DSN of a database that exists, creating nothing: the probe
+    # checks it as it checks a cached one, and /provision is never called
+    class Recording(FakeAccount):
+        def __init__(self) -> None:
+            super().__init__(lookup='postgresql://t_role:s3cret@pg-tenant.internal:6432/t_org')
+            self.dsn_calls = 0
+
+        async def resolve_db_dsn(self, client_id, scope='org', owner_id=''):
+            self.dsn_calls += 1
+            return await super().resolve_db_dsn(client_id, scope, owner_id)
+
+    made: List[FakeBackend] = []
+    backends = _fakes(made, database={'read': {'rows': [{'x': 1}]}})
+    account = Recording()
+    probed = _probe(tmp_path, 'database', account=account, backends=backends, environ=BROKER, opened=False)
+    assert account.dsn_calls == 0
+    assert _rows(probed.answer) == [(True, 'reached (postgresql): SELECT 1 answered')]
+
+
+def test_with_a_broker_an_uncached_target_the_provisioner_does_not_have_is_not_created_yet(tmp_path):
+    # The look-only call says the database is not there: the row says so, as it does for an OSS file not made yet
+    made: List[FakeBackend] = []
+    backends = _fakes(made, database={'read': {'rows': [{'x': 1}]}})
+    account = FakeAccount(lookup='')
+    probed = _probe(tmp_path, 'database', account=account, backends=backends, environ=BROKER, opened=False)
+    assert made == []
+    assert _rows(probed.answer) == [(True, NOT_CREATED)]
 
 
 # ==== The decision: one row, in the refusal's own words ===========================

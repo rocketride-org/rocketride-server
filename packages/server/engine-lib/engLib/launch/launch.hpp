@@ -24,14 +24,15 @@
 #pragma once
 
 //-----------------------------------------------------------------------------
-// LAUNCH: the launch line (R293, R294)
+// LAUNCH: the launch line
 //
 // The server keeps a launch's secrets out of the task file on disk: the
-// egress token and a private engine's env values. It writes them as ONE JSON
-// line on the engine's stdin right after spawn, and puts --launch-line on the
-// command line and "launchLine": 1 in the task:
+// egress token. It writes them as ONE JSON line on the engine's stdin right
+// after spawn, and puts --launch-line on the command line and
+// "launchLine": 1 in the task. The server's line carries the egress section
+// only; the engine still reads an "env" section if a line holds one:
 //
-//     {"v":1,"env":{"<NAME>":"<value>",...},"egress":{<the egress section>}}\n
+//     {"v":1,"egress":{<the egress section>}}\n
 //
 //  - read(): engine::init reads the line before the monitor, Python, the
 //    stdin monitor or any node, so a child a node starts later inherits a

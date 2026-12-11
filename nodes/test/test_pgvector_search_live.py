@@ -11,7 +11,7 @@ documents than HNSW's default candidate budget. EXPLAIN checks the executed
 query, so a sequential scan cannot accidentally make the regression pass.
 
 rocketride_vector shares this search SQL no longer in the engine: the server's
-vector backend runs it (R7) and carries these cases.
+vector backend runs it and carries these cases.
 """
 
 from concurrent.futures import ThreadPoolExecutor

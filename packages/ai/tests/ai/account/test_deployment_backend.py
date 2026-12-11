@@ -200,6 +200,33 @@ class TestPublish:
         assert await backend.versions('org-1', 'acme.proj-1') == []
 
     @pytest.mark.asyncio
+    async def test_a_pipe_holding_dollar_brace_text_is_published_as_written(self, backend):
+        """A ``${...}`` in a setting is text: the publish takes it, and the stored version holds it unchanged."""
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'source': 'webhook_1',
+            'components': [
+                {'id': 'webhook_1', 'provider': 'webhook', 'config': {}},
+                {
+                    'id': 'prompt_1',
+                    'provider': 'prompt',
+                    'config': {'instructions': ['${ROCKETRIDE_X}']},
+                    'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+                },
+            ],
+        }
+
+        try:
+            entry = await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+        except ValueError as refused:
+            pytest.fail(f'the publish was refused: {refused}')
+
+        artifact = await backend.artifact('org-1', 'acme.proj-1', entry['version'])
+        assert artifact['components'][1]['config'] == {'instructions': ['${ROCKETRIDE_X}']}
+
+    @pytest.mark.asyncio
     async def test_a_component_with_no_config_is_published_as_a_start_takes_it(self, backend):
         """A start gives a component with no config an empty one, so publish takes it too, and stores it as sent."""
         pipe = {

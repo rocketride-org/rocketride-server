@@ -4,7 +4,7 @@
 # =============================================================================
 
 """
-Saving a Pinecone node checks its shape and the collection name, and calls nothing (R418).
+Saving a Pinecone node checks its shape and the collection name, and calls nothing.
 
 ``IValidator.validateConfig`` runs on the server's event loop, so it keeps the
 schema check (a config that does not fit is a hard ``ConfigError``) and the

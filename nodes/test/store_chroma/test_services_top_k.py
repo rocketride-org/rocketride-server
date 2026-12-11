@@ -94,3 +94,9 @@ def test_top_k_bounds_match_the_runtime_bounds():
         _resolve({'top_k': 0})
     with pytest.raises(ConfigError, match='top_k'):
         _resolve({'top_k': _runtime_max_top_k() + 1})
+
+
+def test_a_placeholder_fails_the_schema_check():
+    """Nothing fills a ${...} value, so it is typed as written: text where an integer belongs is refused."""
+    with pytest.raises(ConfigError, match='"top_k" expects integer, got str'):
+        _resolve({'top_k': '${ROCKETRIDE_TOP_K}'})

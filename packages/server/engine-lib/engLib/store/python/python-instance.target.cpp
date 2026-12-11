@@ -170,7 +170,7 @@ Error IPythonInstanceBase::close() noexcept {
     if (prevented) return ccode;
 
     // A close that failed still lets the nodes below close, so each
-    // releases what it holds (R223); this node's error, the first, is the
+    // releases what it holds; this node's error, the first, is the
     // answer
     (void)Parent::close();
     return ccode;

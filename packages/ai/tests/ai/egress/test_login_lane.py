@@ -74,7 +74,7 @@ PRIVATE = (ipaddress.ip_address('10.0.0.7'),)
         (PUBLIC, 'disable', True, 'verify-full'),  # hosted: a public host is verify-full, whatever it says
         (PRIVATE, 'disable', True, 'disable'),  # hosted: a private host takes the connection's sslmode
         (PRIVATE, None, True, 'prefer'),
-        (PUBLIC, 'require', False, 'require'),  # OSS: the connection's sslmode for any host (D5)
+        (PUBLIC, 'require', False, 'require'),  # OSS: the connection's sslmode for any host
     ],
 )
 def test_the_tls_policy_follows_hosted_public_and_the_connections_sslmode(addresses, sslmode, hosted, mode):
@@ -211,7 +211,7 @@ async def test_buffered_counts_what_a_stream_has_read_and_not_handed_out():
     assert buffered(reader) == 3
 
 
-# ==== A client certificate (R121 store_postgres item 6: libpq's sslcert, sslkey, sslpassword) ====
+# ==== A client certificate (libpq's sslcert, sslkey, sslpassword) ====
 
 
 def _client_pair(password: str = ''):
@@ -382,7 +382,7 @@ def test_a_client_key_over_32_kb_or_a_chain_over_64_kb_is_refused_before_any_fil
     assert lane_module.load_client_cert(context, big_chain) == 'sslcert is over 64 KB'
 
 
-# ==== A host list (R121 store_postgres item 10: libpq's host list and target_session_attrs) ====
+# ==== A host list (libpq's host list and target_session_attrs) ====
 
 
 @pytest.mark.parametrize(

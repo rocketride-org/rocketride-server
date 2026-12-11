@@ -22,7 +22,7 @@
 			"id": "agent_llm_1",
 			"provider": "llm_openai_api",
 			"config": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			},
 			"control": [{ "classType": "llm", "from": "agent_1" }]
@@ -79,7 +79,7 @@
 			"id": "sub_llm_1",
 			"provider": "llm_openai_api",
 			"config": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			},
 			"input": [{ "lane": "questions", "from": "join_1" }]

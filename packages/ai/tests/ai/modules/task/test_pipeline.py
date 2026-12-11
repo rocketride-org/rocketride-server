@@ -6,17 +6,17 @@ omits an explicit ``source`` field. It scans every component, returns the id
 of the single ``config.mode == 'Source'`` component, and refuses to guess
 when the pipeline contains more than one.
 
-``substituted_env`` identifies the submitted references used in validation.
+No helper here fills a ``${...}``: it is text, passed on as written (``test_placeholders_as_text.py``).
 """
 
 import pytest
 
+import ai.modules.task.pipeline as pipeline_module
 from ai.modules.task.pipeline import (
     FORMAT_MARKER_MISSING,
     FORMAT_MARKER_MISSING_VERSION,
     format_marker_problem,
     resolve_implied_source,
-    substituted_env,
 )
 
 
@@ -136,15 +136,14 @@ def test_mode_match_is_case_sensitive_and_exact():
 
 
 # ---------------------------------------------------------------------------
-# substituted_env
+# No placeholder is filled
 # ---------------------------------------------------------------------------
 
 
-def test_substituted_env_lists_only_the_references_that_resolve():
-    """Missing, non-ROCKETRIDE_ and unreferenced variables are not substitutions."""
-    pipeline = {'a': '${ROCKETRIDE_ONE}', 'b': 'x ${ROCKETRIDE_MISSING} ${OTHER}', '${ROCKETRIDE_TWO}': 1}
-    env = {'ROCKETRIDE_ONE': 'v1', 'ROCKETRIDE_TWO': 'v2', 'OTHER': 'v3', 'ROCKETRIDE_UNUSED': 'v4'}
-    assert substituted_env(pipeline, env) == {'ROCKETRIDE_ONE': 'v1', 'ROCKETRIDE_TWO': 'v2'}
+def test_no_helper_fills_a_placeholder_from_an_environment():
+    """The fillers and the prefix that let a ``ROCKETRIDE_`` placeholder through are gone: a ``${...}`` stays text."""
+    for name in ('resolve_pipeline_env', 'references_env', 'substituted_env', 'ALLOWED_ENV_PREFIX'):
+        assert not hasattr(pipeline_module, name), name
 
 
 # ---------------------------------------------------------------------------

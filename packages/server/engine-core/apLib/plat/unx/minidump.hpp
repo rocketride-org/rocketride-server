@@ -386,7 +386,7 @@ inline bool onCrashDumped(int, siginfo_t *, ucontext_t *) noexcept {
 }
 
 // A fatality handler, registered before the monitor's, so it runs before the
-// crash frame is written (R348). A fatality no signal raised (an assertion,
+// crash frame is written. A fatality no signal raised (an assertion,
 // _fatality) has had no dump yet: Crashpad takes it now and it is reported,
 // so the dump comes before the frame, as on Windows and as for a signal.
 // Before, the abort() that ends every fatality had Crashpad dump it after the

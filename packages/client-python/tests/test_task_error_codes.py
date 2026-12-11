@@ -25,10 +25,8 @@
 
 ``build_exception`` copies an exception's ``code`` onto the DAP error packet,
 and ``DAPException`` exposes ``code`` / ``hint`` so a caller classifies a
-failure without matching the English message, and ``names`` (the variables a
-``TASK_ENV_CHANGED`` refusal lists) so it names them without parsing it; a
-``TASK_AUTH_REQUIRED`` refusal's ``missing`` nodes, ``authUrl`` and
-``pipelineKey`` likewise.
+failure without matching the English message; a ``TASK_AUTH_REQUIRED``
+refusal's ``missing`` nodes, ``authUrl`` and ``pipelineKey`` likewise.
 """
 
 import inspect
@@ -89,11 +87,14 @@ def test_exception_exposes_code_and_hint():
     assert e.hint.startswith('Common causes:')
 
 
-def test_exception_names_default_to_an_empty_tuple():
-    """Absent, not a list, or a list with no strings: the field reads empty, never None."""
-    assert DAPException({'message': 'boom'}).names == ()
-    assert DAPException({'message': 'boom', 'names': 'ROCKETRIDE_A'}).names == ()
-    assert DAPException({'message': 'boom', 'names': ['ROCKETRIDE_A', 7, None]}).names == ('ROCKETRIDE_A',)
+def test_exception_reads_no_names_from_the_packet():
+    """A ``names`` list in a packet stays in ``dap_result`` only: the exception has no field for it."""
+    from rocketride.core.exceptions import CommandException
+
+    e = CommandException({'message': 'refused', 'code': 'TASK_STOPPED', 'names': ['ROCKETRIDE_A']})
+
+    assert not hasattr(e, 'names')
+    assert e.dap_result['names'] == ['ROCKETRIDE_A']
 
 
 async def test_a_refused_command_keeps_the_servers_code():

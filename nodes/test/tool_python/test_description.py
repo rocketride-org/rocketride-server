@@ -7,8 +7,8 @@
 
 The sandbox withholds some names of its default modules (see
 ``ai.common.sandbox._WITHHELD``); the tool description the model reads lists
-them and says that a name a default module does not offer raises an error
-naming what to use instead.
+them and says that a name a default module does not offer raises an error,
+naming what to use instead when the sandbox has an alternative.
 """
 
 import sys
@@ -33,7 +33,7 @@ def test_description_lists_every_withheld_name(monkeypatch):
 
 def test_description_says_an_unoffered_name_raises(monkeypatch):
     text = _description(monkeypatch)
-    assert 'raises an error that says what to use instead' in text
+    assert 'raises an error; when the sandbox has an alternative, the error also says what to use instead' in text
 
 
 def test_description_advises_deepcopy_for_a_module_value(monkeypatch):
@@ -49,3 +49,8 @@ def test_description_says_type_takes_one_argument(monkeypatch):
     text = _description(monkeypatch)
     assert 'type() takes one argument' in text
     assert 'class statement' in text
+
+
+def test_description_says_how_to_compare_a_library_type(monkeypatch):
+    text = _description(monkeypatch)
+    assert 'test it with issubclass(origin, list), which is true for a subclass too, not with == or is' in text

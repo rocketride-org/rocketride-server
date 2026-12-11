@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import os
 import threading
-from typing import Any, Dict, Mapping
+from typing import Any, Dict, Mapping, Tuple
 
 from rocketlib import IGlobalBase, warning
 
@@ -62,6 +62,21 @@ class GoogleToolGlobalBase(IGlobalBase):
 
     def _after_begin(self, cfg: Mapping) -> None:
         """Hook for service-specific post-build state (default: none)."""
+
+    def _credential(self, cfg: Mapping) -> Tuple[str, Mapping]:
+        """
+        The auth type and the settings a service is built from: the control's own config (the default).
+
+        A service whose credential can come from elsewhere (Sheets, from its connection) overrides this;
+        the other services build from their own settings, as before.
+
+        Args:
+            cfg: The control's resolved config.
+
+        Returns:
+            ``(auth type, settings)`` for :func:`build_service`.
+        """
+        return cfg['authType'], cfg
 
     def beginGlobal(self) -> None:
         from depends import depends  # type: ignore
@@ -90,8 +105,8 @@ class GoogleToolGlobalBase(IGlobalBase):
         with self._services_lock:
             service = self._services.get(tier)
             if service is None:
-                cfg = self.config
-                service = build_service(self.SERVICE, cfg['authType'], cfg, self.spec.scopes[tier])
+                auth_type, cfg = self._credential(self.config)
+                service = build_service(self.SERVICE, auth_type, cfg, self.spec.scopes[tier])
                 self._services[tier] = self._transports.adopt(service)
             return service
 
