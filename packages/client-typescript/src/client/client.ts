@@ -3923,14 +3923,22 @@ export class RocketRideClient extends DAPClient {
 	 *   that replaces the file between the two can have its file deleted. The
 	 *   version is an OPAQUE string: compare it for equality only, never parse
 	 *   it. A server that predates versions ignores it and deletes
-	 *   unconditionally.
+	 *   unconditionally. An empty string or `null` is refused before anything
+	 *   is sent: `null` means "only while no file is there" for a write, which
+	 *   a delete cannot mean.
+	 * @throws Error if `ifVersion` is given but is not a non-empty string
+	 *   (nothing is sent)
 	 * @throws CommandException if the file does not exist or the delete fails;
 	 *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
 	 *   or gone (the refused attempt deleted nothing)
 	 */
 	async fsDelete(path: string, options?: { ifVersion?: string }): Promise<void> {
 		this.validateStorePath(path);
-		const ifVersion = options?.ifVersion;
+		const ifVersion: unknown = options?.ifVersion;
+		// Refused here, as the Python SDK does: a server that predates versions ignores ifVersion and would delete unconditionally
+		if (ifVersion !== undefined && (typeof ifVersion !== 'string' || !ifVersion)) {
+			throw new Error('fsDelete: ifVersion is a version string; leave it out for an unconditional delete');
+		}
 		await this.call('rrext_store', ifVersion === undefined ? { subcommand: 'fs_delete', path } : { subcommand: 'fs_delete', path, ifVersion });
 	}
 

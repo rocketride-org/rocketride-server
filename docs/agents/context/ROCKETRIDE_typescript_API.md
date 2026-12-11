@@ -758,7 +758,7 @@ Every authenticated account has a private server-side file store. All paths are 
 
 ### Whole-File & Directory Operations
 
-- `fsDelete(path: string, options?: { ifVersion?: string }): Promise<void>` — delete a file; with `ifVersion`, only while the file is at that version (else `STORE_VERSION_MISMATCH`: this request deleted nothing; a file that is gone is a mismatch too). On S3 the version is checked and then the file deleted, not in one atomic step: a writer that replaces the file between the two can have its file deleted
+- `fsDelete(path: string, options?: { ifVersion?: string }): Promise<void>` — delete a file; with `ifVersion`, only while the file is at that version (else `STORE_VERSION_MISMATCH`: this request deleted nothing; a file that is gone is a mismatch too). On S3 the version is checked and then the file deleted, not in one atomic step: a writer that replaces the file between the two can have its file deleted. An empty `ifVersion` or `null` is refused with an `Error` before anything is sent (`null` means "must be absent", a write's condition only)
 - `fsListDir(path?: string): Promise<{ entries: Array<{ name: string; type: 'file' | 'dir'; size?: number; modified?: number }>; count: number }>` — list immediate children (default: account root)
 - `fsMkdir(path: string): Promise<void>` — create a directory
 - `fsRmdir(path: string, recursive?: boolean): Promise<void>` — remove a directory; `recursive: true` deletes contents (default false — non-empty directories fail)
