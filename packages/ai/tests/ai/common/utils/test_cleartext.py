@@ -82,7 +82,12 @@ def test_plain_http_to_another_machine_is_refused_in_words(url):
     with pytest.raises(CleartextCredentialError) as raised:
         refuse_key_in_clear(url, sender='This Qdrant connection', secret='its API key', field='URL')
     message = str(raised.value)
-    assert message.startswith('This Qdrant connection would send its API key in clear text: its URL is http://')
+    # The sentence names the URL's own scheme and its TLS form: a WebSocket URL is told wss://, not https://
+    plain, secure = ('ws://', 'wss://') if url.lower().startswith('ws:') else ('http://', 'https://')
+    assert message.startswith(
+        f'This Qdrant connection would send its API key in clear text: its URL is {plain}, not {secure}, to a server'
+    )
+    assert f'Use {secure}, or a server on this machine' in message
     assert 'localhost, 127.0.0.1 or ::1' in message
     # The address is the person's own setting, but the sentence names the setting, never its value
     assert 'example.com' not in message and '10.0.0.5' not in message

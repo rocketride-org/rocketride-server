@@ -148,10 +148,14 @@ def refuse_key_in_clear(url: str, *, sender: str, secret: str = 'its key', field
 
     Raises:
         CleartextCredentialError: The URL is http:// (or ws://) to another machine. The sentence names the
-            setting and never the URL or the credential.
+            setting and its scheme (ws:// and wss:// for a WebSocket URL, http:// and https:// otherwise), never
+            the URL or the credential.
     """
     if key_in_clear(url):
+        # key_in_clear answers True only for a clear scheme, which urlsplit has already read without raising
+        websocket = urlsplit(str(url or '').strip()).scheme.lower() == 'ws'
+        plain, secure = ('ws://', 'wss://') if websocket else ('http://', 'https://')
         raise CleartextCredentialError(
-            f'{sender} would send {secret} in clear text: its {field} is http://, not https://, to a server that is '
-            'not this machine. Use https://, or a server on this machine (localhost, 127.0.0.1 or ::1).'
+            f'{sender} would send {secret} in clear text: its {field} is {plain}, not {secure}, to a server that is '
+            f'not this machine. Use {secure}, or a server on this machine (localhost, 127.0.0.1 or ::1).'
         )
