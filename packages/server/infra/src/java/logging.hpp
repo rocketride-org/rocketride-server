@@ -121,9 +121,9 @@ inline void logCallback(JNIEnv *env, jclass clazz, jstring string) noexcept {
 inline void logRegisterCallbacks() noexcept(false) {
     // Register native callbacks
     JNINativeMethod nativeMethodTable[] = {
-        {_constCast<char *>("logCallback"),
-         _constCast<char *>("(Ljava/lang/String;)V"),
-         _reCast<void *>(&logCallback)}};
+        {const_cast<char *>("logCallback"),
+         const_cast<char *>("(Ljava/lang/String;)V"),
+         reinterpret_cast<void *>(&logCallback)}};
     registerNativeCallbacks("com/rocketride/Logging", nativeMethodTable,
                             std::size(nativeMethodTable));
 }

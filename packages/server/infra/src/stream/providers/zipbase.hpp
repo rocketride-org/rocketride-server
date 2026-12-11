@@ -41,7 +41,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = LvlT;
+    static constexpr auto LogLevel = LvlT;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -218,7 +218,7 @@ protected:
     ///		This is an unused error code in minizip that signals
     ///		that we have set pending error
     //-------------------------------------------------------------
-    _const int32_t MZ_ENGINE_FAILURE = -1024;
+    static constexpr int32_t MZ_ENGINE_FAILURE = -1024;
 
     //-------------------------------------------------------------
     /// @details

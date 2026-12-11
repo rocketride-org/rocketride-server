@@ -29,7 +29,7 @@
 namespace rocketride::string {
 
 // Forward declare the no position type into our namespace
-_const auto npos = std::string::npos;
+inline constexpr auto npos = std::string::npos;
 
 // Here is rocketride's specialization of std::basic_string_view, we
 // allow implicit casting to and form Str's, and our views can
@@ -328,7 +328,7 @@ public:
     template <typename StrTypeT>
     auto extractEnclosed(CharacterType leadingDelim,
                          CharacterType trailingDelim = '\0',
-                         Opt<bool> caseAware = {}) const noexcept {
+                         std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::template extractEnclosed<StrTypeT>(
@@ -346,7 +346,7 @@ public:
     StrTypeT trim(std::initializer_list<CharacterType> charSet = {'\t', '\n',
                                                                   '\r', ' ',
                                                                   '\0'},
-                  Opt<bool> caseAware = {}) const noexcept {
+                  std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::template trim<StrTypeT>(*this, charSet);
@@ -361,7 +361,7 @@ public:
     auto trimLeading(std::initializer_list<CharacterType> charSet = {'\t', '\n',
                                                                      '\r', ' ',
                                                                      '\0'},
-                     Opt<bool> caseAware = {}) const noexcept {
+                     std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return NoCaseApi::template trimLeading<StrTypeT>(*this,
@@ -374,7 +374,7 @@ public:
     }
 
     decltype(auto) trimLeading(ThisType leading,
-                               Opt<bool> caseAware = {}) noexcept {
+                               std::optional<bool> caseAware = {}) noexcept {
         while (startsWith(leading, caseAware)) *this = substr(leading.size());
         return *this;
     }
@@ -383,7 +383,7 @@ public:
     template <typename StrTypeT>
     StrTypeT trimTrailing(std::initializer_list<CharacterType> charSet =
                               {'\t', '\n', '\r', ' ', '\0'},
-                          Opt<bool> caseAware = {}) const noexcept {
+                          std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::template trimTrailing<StrTypeT>(*this, charSet);
@@ -395,7 +395,7 @@ public:
     }
 
     decltype(auto) trimTrailing(ThisType trailing,
-                                Opt<bool> caseAware = {}) noexcept {
+                                std::optional<bool> caseAware = {}) noexcept {
         while (endsWith(trailing, caseAware))
             *this = substr(0, size() - trailing.size());
         return *this;
@@ -403,7 +403,7 @@ public:
 
     // Count occurrences of a char/string in this string
     template <typename TokenT>
-    auto count(TokenT &&token, Opt<bool> caseAware = {}) const noexcept {
+    auto count(TokenT &&token, std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::count(*this, std::forward<TokenT>(token));
@@ -415,8 +415,8 @@ public:
 
     // Split this string up into components based on a delimiter
     template <typename ContainerT, typename DelimT>
-    auto split(DelimT &&delim, bool includeEmpty = false, Opt<size_t> max = {},
-               Opt<bool> caseAware = {}) const noexcept {
+    auto split(DelimT &&delim, bool includeEmpty = false, std::optional<size_t> max = {},
+               std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::template split<ContainerT>(*this, delim,
@@ -429,15 +429,15 @@ public:
     }
 
     // Splits the string in two at a position
-    constexpr Pair<ThisType, ThisType> splitAt(int pos) const noexcept {
+    constexpr std::pair<ThisType, ThisType> splitAt(int pos) const noexcept {
         if (pos < 0) return {substr(0, size() + pos), substr(-pos)};
         return {substr(0, size() - pos), substr(pos)};
     }
 
     // Slices this view into two views, at a delimiter
     template <typename DelimT>
-    constexpr Pair<ThisType, ThisType> slice(
-        DelimT &&delim, Opt<bool> caseAware = {},
+    constexpr std::pair<ThisType, ThisType> slice(
+        DelimT &&delim, std::optional<bool> caseAware = {},
         bool retainDelimInFirst = false) const noexcept {
         if (caseAware) {
             if (caseAware.value())
@@ -454,7 +454,7 @@ public:
     // Check if this string ends with another string/char
     template <typename TrailingT>
     auto endsWith(TrailingT &&trailing,
-                  Opt<bool> caseAware = {}) const noexcept {
+                  std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::endsWith(*this,
@@ -469,7 +469,7 @@ public:
     // Check if this string starts with another string
     template <typename LeadingT>
     auto startsWith(LeadingT &&leading,
-                    Opt<bool> caseAware = {}) const noexcept {
+                    std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::startsWith(*this, leading);
@@ -482,7 +482,7 @@ public:
 
     // Check if this string contains another
     template <typename InnerT>
-    auto contains(InnerT &&inner, Opt<bool> caseAware = {}) const noexcept {
+    auto contains(InnerT &&inner, std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::contains(*this, std::forward<InnerT>(inner));
@@ -494,7 +494,7 @@ public:
 
     // Checks if this string is equal to another
     template <typename EqualsT>
-    bool equals(EqualsT &&other, Opt<bool> caseAware = {}) const noexcept {
+    bool equals(EqualsT &&other, std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::equals(*this, std::forward<EqualsT>(other));
@@ -514,7 +514,7 @@ public:
     template <typename StrTypeT>
     StrTypeT replace(std::basic_string_view<CharacterType> token,
                      std::basic_string_view<CharacterType> replacement,
-                     Opt<bool> caseAware = {}) const noexcept {
+                     std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::template replace<StrTypeT>(*this, token,

@@ -221,7 +221,7 @@ public:
         else if (opts.logging())
             buff << toString(true);
         else {
-            if (m_byteValue == MaxValue<ValueType>)
+            if (m_byteValue == std::numeric_limits<ValueType>::max())
                 buff << "{max}";
             else
                 buff << toString();
@@ -235,7 +235,7 @@ public:
         // Copy the numeric portion up to the first non numeric/punctutation
         auto value = buf.toString();
         if (value.equals("{max}", false)) {
-            result = MaxValue<ValueType>;
+            result = std::numeric_limits<ValueType>::max();
             return {};
         }
 
@@ -270,7 +270,7 @@ public:
                 do {
                     if (postfixPortion.startsWith(iter->first, false)) {
                         auto res = _fsc<long double>(value, opts);
-                        if (!res) return _mv(res.ccode());
+                        if (!res) return std::move(res.ccode());
 
                         result = iter->second(*res);
                         return {};
@@ -282,8 +282,8 @@ public:
 
         // Bytes can't be sliced so fetch as an integer size
         auto res = _fsc<ValueType>(value, opts);
-        if (!res) return _mv(res.ccode());
-        result = {_mv(*res)};
+        if (!res) return std::move(res.ccode());
+        result = {std::move(*res)};
         return {};
     }
 
@@ -308,10 +308,10 @@ template <>
 class numeric_limits<::rocketride::Size> {
 public:
     static constexpr ::rocketride::Size min() noexcept {
-        return {::rocketride::MinValue<::rocketride::Size::ValueType>};
+        return {std::numeric_limits<::rocketride::Size::ValueType>::lowest()};
     }
     static constexpr ::rocketride::Size max() noexcept {
-        return {::rocketride::MaxValue<::rocketride::Size::ValueType>};
+        return {std::numeric_limits<::rocketride::Size::ValueType>::max()};
     }
 };
 }  // namespace std

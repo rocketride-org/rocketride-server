@@ -34,11 +34,11 @@ struct LockTraits<SharedMutex> {
     using UniqueGuard = std::unique_lock<SharedMutex>;
     using SharedGuard = std::shared_lock<SharedMutex>;
 
-    _const auto Owner = false;
-    _const auto Count = false;
-    _const auto Shared = true;
-    _const auto Timeout = true;
-    _const auto Try = true;
+    static constexpr auto Owner = false;
+    static constexpr auto Count = false;
+    static constexpr auto Shared = true;
+    static constexpr auto Timeout = true;
+    static constexpr auto Try = true;
 };
 
 }  // namespace rocketride::async

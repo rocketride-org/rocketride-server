@@ -38,8 +38,8 @@ TEST_CASE("file::UnxPath") {
         REQUIRE(path != "/John/smith");
         REQUIRE(path.plat(true) == "/john/smith");
         REQUIRE(path.plat(false) == "/john/smith");
-        REQUIRE(_cast<Text>(path) == "/john/smith");
-        REQUIRE(_cast<TextView>(path) == "/john/smith");
+        REQUIRE(static_cast<Text>(path) == "/john/smith");
+        REQUIRE(static_cast<TextView>(path) == "/john/smith");
         REQUIRE(path.prefix() == "/");
         auto res = path.parent();
         REQUIRE(res == "/john");

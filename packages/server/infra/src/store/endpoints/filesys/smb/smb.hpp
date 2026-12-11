@@ -44,13 +44,13 @@ class IFilterInstance;
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceSmb;
+inline constexpr auto Level = Lvl::ServiceSmb;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = IBaseEndpoint<Level>::Type;
+inline constexpr auto Type = IBaseEndpoint<Level>::Type;
 
 //-------------------------------------------------------------------------
 ///	@details
@@ -73,7 +73,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 };
 
 //-------------------------------------------------------------------------
@@ -89,7 +89,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -450,7 +450,7 @@ public:
             MONERR(warning, Ec::Warning, "Could not get effective permissions");
 
         // Add the permissions and get a set number
-        auto permSetId = m_endpoint.permissionInfo.add(_mv(permSet));
+        auto permSetId = m_endpoint.permissionInfo.add(std::move(permSet));
 
         // Save them into the entry
         entry.permissionId(permSetId);
@@ -503,7 +503,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Public API

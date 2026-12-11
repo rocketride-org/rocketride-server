@@ -41,7 +41,7 @@ TEST_CASE("store::Services") {
         ASSERT_MSG(true, "getServiceSchemas Failed");
     }
 
-    auto schema{_mv(*_res)};
+    auto schema{std::move(*_res)};
 
     SECTION("version") {
         REQUIRE(schema.isMember("version"));

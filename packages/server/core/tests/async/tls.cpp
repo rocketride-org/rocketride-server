@@ -36,14 +36,14 @@ struct MyObj {
 };
 
 static MyObj &myObj() noexcept {
-    _thread_local Tls<MyObj> obj(_location);
+    static thread_local Tls<MyObj> obj(_location);
     return *obj;
 }
 
 TEST_CASE("async::Tls") {
     SECTION("Basic") {
         auto thread = Thread{_location, "MyThread"};
-        Atomic<bool> verified = {false};
+        std::atomic<bool> verified = {false};
         REQUIRE(myObj().getStuff() == 5);
         auto callback = [&]() noexcept {
             ASSERTD(myObj().getStuff() == 5);

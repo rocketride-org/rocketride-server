@@ -40,8 +40,8 @@ public:
         uint64_t size = {};
     };
 
-    _const auto LogLevel = Lvl::FileStream;
-    _const auto MaxIOSize = 500_mb;
+    static constexpr auto LogLevel = Lvl::FileStream;
+    static constexpr auto MaxIOSize = 500_mb;
 
     File() = default;
 
@@ -55,11 +55,11 @@ public:
 
     File(const File &) = delete;
 
-    File(File &&file) noexcept { move(_mv(file)); }
+    File(File &&file) noexcept { move(std::move(file)); }
 
     File &operator=(const File &) = delete;
 
-    File &operator=(File &&file) noexcept { return move(_mv(file)); }
+    File &operator=(File &&file) noexcept { return move(std::move(file)); }
 
     Error close(bool flush = false) noexcept {
         if (flush && m_hFile != -1) {
@@ -67,10 +67,10 @@ public:
         }
 
         unmap();
-        if (auto locked = _exch(m_locked, false); locked)
+        if (auto locked = std::exchange(m_locked, false); locked)
             ::flock(m_hFile, LOCK_UN | LOCK_NB);
 
-        if (auto h = _exch(m_hFile, -1); h != -1) {
+        if (auto h = std::exchange(m_hFile, -1); h != -1) {
             if (::close(h))
                 return APERRT(errno, "Received error while closing file");
         }
@@ -151,7 +151,7 @@ public:
     ErrorOr<size_t> seek(uint64_t offset, int whence) const noexcept {
         auto res = ::lseek(m_hFile, offset, whence);
         if (res == -1) return APERRT(errno, "Seek offset", offset);
-        return _cast<size_t>(res);
+        return static_cast<size_t>(res);
     }
 
     ErrorOr<size_t> readAt(uint64_t offset, OutputData data) const noexcept {
@@ -159,7 +159,7 @@ public:
 
         auto res = ::pread(m_hFile, data, data.size(), offset);
         if (res == -1) return APERRT(errno, "Read offset", offset, data.size());
-        return _cast<size_t>(res);
+        return static_cast<size_t>(res);
     }
 
     ErrorOr<size_t> read(OutputData data) const noexcept {
@@ -167,7 +167,7 @@ public:
 
         auto res = ::read(m_hFile, data, data.size());
         if (res == -1) return APERRT(errno, "Read", data.size());
-        return _cast<size_t>(res);
+        return static_cast<size_t>(res);
     }
 
     Error write(InputData data) noexcept {
@@ -197,7 +197,7 @@ public:
 
     ErrorOr<uint64_t> size() const noexcept {
         auto res = stat();
-        if (res) return _cast<uint64_t>(res->st_size);
+        if (res) return static_cast<uint64_t>(res->st_size);
         return res.ccode();
     }
 
@@ -214,13 +214,13 @@ public:
     }
 
     Error mapInit(Mode mode, uint64_t requestedSize,
-                  Opt<Ref<uint64_t>> adjustedMapSize = {}) noexcept {
+                  std::optional<std::reference_wrapper<uint64_t>> adjustedMapSize = {}) noexcept {
         if (requestedSize == 0) return {};
 
         if (m_map)
             return APERRT(Ec::InvalidParam, "Mapping already established");
 
-        auto mapSize = alignUp(requestedSize, plat::pageSize());
+        auto mapSize = memory::alignUp(requestedSize, plat::pageSize());
 
         if (isReadMode(mode)) {
             auto length = size();
@@ -267,8 +267,8 @@ public:
         auto offset = requestedOffset;
         auto size = requestedSize;
         if (isWriteMode(mode)) {
-            offset = alignUp(requestedOffset, plat::pageSize());
-            size = alignUp(requestedSize, plat::pageSize());
+            offset = memory::alignUp(requestedOffset, plat::pageSize());
+            size = memory::alignUp(requestedSize, plat::pageSize());
         }
 
         // Slice off a chunk
@@ -283,7 +283,7 @@ public:
         return MappedCtx{mode, chunk, offset, size};
     }
 
-    void unmap(Opt<Ref<MappedCtx>> ctx = {}) noexcept {
+    void unmap(std::optional<std::reference_wrapper<MappedCtx>> ctx = {}) noexcept {
         if (m_map) {
             ::munmap(m_map, 1 << 10);
             m_map.reset();
@@ -298,9 +298,9 @@ private:
         if (this == &file) return *this;
 
         close();
-        m_hFile = _exch(file.m_hFile, -1);
-        m_map = _exch(file.m_map, {});
-        m_mapMode = _exch(file.m_mapMode, Mode::NONE);
+        m_hFile = std::exchange(file.m_hFile, -1);
+        m_map = std::exchange(file.m_map, {});
+        m_mapMode = std::exchange(file.m_mapMode, Mode::NONE);
         return *this;
     }
 

@@ -32,7 +32,7 @@ public:
 
     friend class Options;
 
-    explicit operator bool() const noexcept { return _cast<bool>(m_val); }
+    explicit operator bool() const noexcept { return static_cast<bool>(m_val); }
 
     auto &val() noexcept { return m_val; }
     auto &val() const noexcept { return m_val; }

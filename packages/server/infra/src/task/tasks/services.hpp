@@ -38,13 +38,13 @@ public:
     ///	@details
     ///		Define our log level
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobTokenize;
+    static constexpr auto LogLevel = Lvl::JobTokenize;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>("services");
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>("services");
 
 protected:
     //-----------------------------------------------------------------

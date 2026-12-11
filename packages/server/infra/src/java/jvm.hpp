@@ -36,7 +36,7 @@ bool hasDebugArg() noexcept;
 ///------------------------------------------------------------------------
 class Jvm {
 public:
-    _const auto LogLevel = Lvl::Jvm;
+    static constexpr auto LogLevel = Lvl::Jvm;
 
     //-----------------------------------------------------------------
     /// @details
@@ -134,7 +134,7 @@ public:
         // because of exit's [[noreturn]] attribute, so typedef the C functions
         using jvmVfprintf = int (*)(FILE *, const char *, va_list);
         addOption("vfprintf",
-                  _reCast<void *>(_cast<jvmVfprintf>(
+                  reinterpret_cast<void *>(static_cast<jvmVfprintf>(
                       [](FILE *fp, const char *format, va_list args) noexcept {
                           char buffer[1_kb] = {'\0'};
                           auto retval =
@@ -144,7 +144,7 @@ public:
                       })));
 
         using jvmAbort = void (*)(void);
-        addOption("abort", _reCast<void *>(_cast<jvmAbort>([]() noexcept {
+        addOption("abort", reinterpret_cast<void *>(static_cast<jvmAbort>([]() noexcept {
                       const auto reason = string::format(
                           "JVM called abort on thread {}", async::threadId());
                       java::onJvmCrash(reason);
@@ -153,7 +153,7 @@ public:
 
         using jvmExit = void (*)(int);
         addOption("exit",
-                  _reCast<void *>(_cast<jvmExit>([](int status) noexcept {
+                  reinterpret_cast<void *>(static_cast<jvmExit>([](int status) noexcept {
                       const auto reason = string::format(
                           "JVM called exit with status {} on thread {}", status,
                           async::threadId());
@@ -174,7 +174,7 @@ public:
         // Under Visual Studio, this stops the debugger when running, but under
         // VS Code, it continues on without stopping.
         if (auto result =
-                ::JNI_CreateJavaVM(&m_jvm, _reCast<void **>(&m_env), &vm_args);
+                ::JNI_CreateJavaVM(&m_jvm, reinterpret_cast<void **>(&m_env), &vm_args);
             result != JNI_OK)
             APERRT_THROW(Ec::Java, "Failed to initialize JVM",
                          renderJniError(result));
@@ -242,13 +242,13 @@ public:
         // thread or normal thread
         if (detachable) {
             if (auto result =
-                    m_jvm->AttachCurrentThread(_reCast<void **>(&env), nullptr);
+                    m_jvm->AttachCurrentThread(reinterpret_cast<void **>(&env), nullptr);
                 result != JNI_OK)
                 APERRT_THROW(Ec::Java, "Failed to attach thread to JVM",
                              renderJniError(result));
         } else {
             if (auto result = m_jvm->AttachCurrentThreadAsDaemon(
-                    _reCast<void **>(&env), nullptr);
+                    reinterpret_cast<void **>(&env), nullptr);
                 result != JNI_OK)
                 APERRT_THROW(Ec::Java, "Failed to attach thread to JVM",
                              renderJniError(result));
@@ -348,7 +348,7 @@ public:
     ///----------------------------------------------------------------
     typedef std::function<void(Jni &)> DeinitCallback;
     void addDeinitCallback(DeinitCallback callback) noexcept {
-        m_deinitCallbacks.emplace_back(_mv(callback));
+        m_deinitCallbacks.emplace_back(std::move(callback));
     }
 
 protected:

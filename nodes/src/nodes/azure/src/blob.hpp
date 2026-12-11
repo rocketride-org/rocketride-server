@@ -36,13 +36,13 @@ namespace rocketride::store::filter::azure {
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "azure"_itv;
+inline constexpr auto Type = "azure"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceAzureBlob;
+inline constexpr auto Level = Lvl::ServiceAzureBlob;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -55,7 +55,7 @@ APUTIL_DEFINE_ENUM(PATH_PROCESSING_TYPE, 0, 3, NONE = _begin, CONTAINER_ONLY,
 // Define our configuration info
 //-------------------------------------------------------------------------
 struct BlobConfig {
-    _const auto DefaultEndpointSuffix = "blob.core.windows.net"_tv;
+    static constexpr auto DefaultEndpointSuffix = "blob.core.windows.net"_tv;
 
     Text accountName;
     Text accountKey;
@@ -170,7 +170,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -183,7 +183,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
 
     //-----------------------------------------------------------------
     /// Get blob configuration info
@@ -267,13 +267,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 };
 
 //-------------------------------------------------------------------------
@@ -289,7 +289,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -304,7 +304,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Public API
@@ -425,13 +425,13 @@ private:
     ///	@details
     ///		Default size of the single part at multipart upload
     //-----------------------------------------------------------------
-    _const auto m_azureDefaultPartSize = 8_mb;
+    static constexpr auto m_azureDefaultPartSize = 8_mb;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Max number of parts at multipart upload
     //-----------------------------------------------------------------
-    _const auto m_azureMaxPartNumber = 10000;
+    static constexpr auto m_azureMaxPartNumber = 10000;
 
     //-----------------------------------------------------------------
     /// @details

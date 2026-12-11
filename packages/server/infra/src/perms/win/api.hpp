@@ -25,15 +25,15 @@
 
 namespace rocketride::perms {
 
-_const SID_IDENTIFIER_AUTHORITY AzureAdSidAuthority = {0, 0, 0, 0, 0, 12};
+inline constexpr SID_IDENTIFIER_AUTHORITY AzureAdSidAuthority = {0, 0, 0, 0, 0, 12};
 
 inline ErrorOr<Sid> getSid(const wchar_t *username) noexcept {
     ASSERTD(username);
 
     uint8_t sid[SECURITY_MAX_SID_SIZE];
-    auto sidLength = _cast<DWORD>(std::size(sid));
+    auto sidLength = static_cast<DWORD>(std::size(sid));
     wchar_t domain[256];
-    auto domainLength = _cast<DWORD>(std::size(domain));
+    auto domainLength = static_cast<DWORD>(std::size(domain));
     SID_NAME_USE sidUse;
     if (!::LookupAccountNameW(nullptr, username, sid, &sidLength, domain,
                               &domainLength, &sidUse))
@@ -45,7 +45,7 @@ inline ErrorOr<Sid> getSid(const wchar_t *username) noexcept {
 // Get this machine's SID
 inline ErrorOr<Sid> getMachineSid() noexcept {
     wchar_t machineName[MAX_COMPUTERNAME_LENGTH + 1];
-    auto machineNameLength = _cast<DWORD>(std::size(machineName));
+    auto machineNameLength = static_cast<DWORD>(std::size(machineName));
     if (!::GetComputerNameExW(ComputerNameNetBIOS, machineName,
                               &machineNameLength))
         return APERRL(Permissions, ::GetLastError());
@@ -141,7 +141,7 @@ inline WindowsIdentity::Type getIdentityType(const Sid &sid) noexcept {
     if (isLocalSid(sid)) {
         if (compareSidAuthorities(
                 ::GetSidIdentifierAuthority(sid.ptr()),
-                _constCast<PSID_IDENTIFIER_AUTHORITY>(&AzureAdSidAuthority)))
+                const_cast<PSID_IDENTIFIER_AUTHORITY>(&AzureAdSidAuthority)))
             return WindowsIdentity::Type::typeAzureAD;
         else
             return WindowsIdentity::Type::typeLocal;
@@ -155,9 +155,9 @@ inline ErrorOr<WindowsIdentity> sidToWindowsIdentity(
     // Lookup the SID
     ASSERT(sid);
     wchar_t username[1_kb];
-    auto usernameLength = _cast<DWORD>(std::size(username));
+    auto usernameLength = static_cast<DWORD>(std::size(username));
     wchar_t domain[1_kb];
-    auto domainLength = _cast<DWORD>(std::size(domain));
+    auto domainLength = static_cast<DWORD>(std::size(domain));
     SID_NAME_USE sidUse;
 
     if (!::LookupAccountSidW(nullptr, sid.ptr(), username, &usernameLength,
@@ -213,7 +213,7 @@ inline Sid ownerGid(Text &parentPath) noexcept {
 
     for (decltype(dacl->AceCount) i = 0; i < dacl->AceCount; ++i) {
         PACE_HEADER header;
-        if (!::GetAce(dacl, i, _reCast<LPVOID *>(&header))) return {};
+        if (!::GetAce(dacl, i, reinterpret_cast<LPVOID *>(&header))) return {};
 
         switch (header->AceType) {
             case ACCESS_ALLOWED_ACE_TYPE: {
@@ -242,7 +242,7 @@ ErrorOr<memory::Data<uint8_t, AllocT>> fileSecurityDescriptor(
     memory::Data<uint8_t, AllocT> sdBuffer(allocator);
     sdBuffer.resize(512);
 
-    _const SECURITY_INFORMATION si = OWNER_SECURITY_INFORMATION |
+    static constexpr SECURITY_INFORMATION si = OWNER_SECURITY_INFORMATION |
                                      GROUP_SECURITY_INFORMATION |
                                      DACL_SECURITY_INFORMATION;
     DWORD lengthNeeded = {};
@@ -285,7 +285,7 @@ Error expandLocalGroup(const WindowsIdentity &group,
         bool useDomain = !group.sid.builtinSecurityGroup();
         status = ::NetLocalGroupGetMembers(
             useDomain ? group.domain.c_str() : nullptr, group.username, 0,
-            _reCast<LPBYTE *>(&members), MAX_PREFERRED_LENGTH, &entriesRead,
+            reinterpret_cast<LPBYTE *>(&members), MAX_PREFERRED_LENGTH, &entriesRead,
             &totalEntries, &resumeHandle);
         switch (status) {
             case NERR_Success:
@@ -375,7 +375,7 @@ Error expandDomainGroup(const WindowsIdentity &group,
     // The "Domain Users" group is a computed group with no actual members and
     // must be expanded differently [APPLAT-805]
     if (group.sid.relativeId() == DOMAIN_GROUP_RID_USERS)
-        return expandDomainUsersGroup(group.sid.domainSid(), _mv(callback));
+        return expandDomainUsersGroup(group.sid.domainSid(), std::move(callback));
 
     // ADSI requires COM; COM must be initialized (and uninitialized) from the
     // worker thread ComInit::init will initialize COM once and store the result
@@ -397,7 +397,7 @@ Error expandDomainGroup(const WindowsIdentity &group,
             try {
                 perms::adsi::DirectoryObject member(memberDn);
                 if (auto memberSid = member.sid())
-                    memberSids.emplace_back(_mv(memberSid));
+                    memberSids.emplace_back(std::move(memberSid));
             } catch (const Error &ccode) {
                 // Log the member that failed
                 LOG(Permissions, "Failed to map group member", ccode, memberDn);
@@ -419,12 +419,12 @@ template <typename Callback>
 Error expandGroup(const WindowsIdentity &group, Callback &&callback) noexcept {
     switch (group.type) {
         case perms::WindowsIdentity::Type::typeLocal:
-            return expandLocalGroup(group, _mv(callback));
+            return expandLocalGroup(group, std::move(callback));
 
         case perms::WindowsIdentity::Type::typeDomain: {
-            auto eDomain = expandDomainGroup(group, _mv(callback));
+            auto eDomain = expandDomainGroup(group, std::move(callback));
             if (eDomain) {
-                auto eLocal = expandLocalGroup(group, _mv(callback));
+                auto eLocal = expandLocalGroup(group, std::move(callback));
                 if (!eLocal) return eLocal;
             }
             return eDomain;

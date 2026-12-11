@@ -41,7 +41,7 @@ public:
     KeyStatusMap(KeyStatusMap &&) = default;
     KeyStatusMap &operator=(KeyStatusMap &&) = default;
 
-    Opt<StatusT> lookupStatus(const KeyT &key) const noexcept {
+    std::optional<StatusT> lookupStatus(const KeyT &key) const noexcept {
         auto lock = m_lock.readLock();
         auto it = m_map.find(key);
         if (it != m_map.end())

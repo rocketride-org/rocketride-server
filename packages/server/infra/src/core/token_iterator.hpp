@@ -118,7 +118,7 @@ public:
 
             // The tokenized word or break
             const Utf16View sequence{&m_buff[start],
-                                     _cast<size_t>(end - start)};
+                                     static_cast<size_t>(end - start)};
 
             // If we found a break, test whether it's whitespace or a symbol
             if (m_iter->getRuleStatus() == RuleSet::STATUS_NONE) {
@@ -154,7 +154,7 @@ public:
                     m_collapsingWhitespaceMode =
                         CollapsingWhitespaceMode::HORIZONTAL;
                     if (keepSymbolsAndWhitespace()) {
-                        _const ChrT spaceChar = ' ';
+                        static constexpr ChrT spaceChar = ' ';
                         m_word = ViewType{&spaceChar, 1};
                         LOGT(
                             "Parsed horizontal whitespace: ' ' status: {} ({})",
@@ -177,7 +177,7 @@ public:
                     m_collapsingWhitespaceMode =
                         CollapsingWhitespaceMode::VERTICAL;
                     if (keepSymbolsAndWhitespace()) {
-                        _const ChrT linefeedChar = '\n';
+                        static constexpr ChrT linefeedChar = '\n';
                         m_word = ViewType{&linefeedChar, 1};
                         LOGT("Parsed vertical whitespace: ' ' status: {} ({})",
                              RuleSet::renderStatus(m_iter->getRuleStatus()),
@@ -277,7 +277,7 @@ public:
                         parseWords(remaining, keepSymbolsAndWhitespace(),
                                    m_word.get_allocator());
                     if (subtokens) {
-                        m_subtokens = _mv(subtokens);
+                        m_subtokens = std::move(subtokens);
                         m_subtokenIndex = 0;
                     } else
                         LOGT(
@@ -354,7 +354,7 @@ public:
         bool keepSymbolsAndWhitespace = true,
         const AllocT &alloc = {}) noexcept {
         return _call([&] {
-            _thread_local async::Tls<ThisType> iter(_location);
+            static thread_local async::Tls<ThisType> iter(_location);
             iter->setText(input,
                           keepSymbolsAndWhitespace
                               ? SymbolAndWhitespaceMode::KEEP

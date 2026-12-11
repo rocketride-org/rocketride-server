@@ -34,7 +34,7 @@ public:
     /// @details
     ///		Define the constant ID
     //-----------------------------------------------------------------
-    _const auto ID = TAG_ID::OBEG;
+    static constexpr auto ID = TAG_ID::OBEG;
 
     //-----------------------------------------------------------------
     /// @details

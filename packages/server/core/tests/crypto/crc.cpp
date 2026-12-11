@@ -26,7 +26,7 @@
 namespace rocketride::crypto {
 
 TEST_CASE("crypto::crc") {
-    _const auto string = "shamalamadingdong"_tv;
+    static constexpr auto string = "shamalamadingdong"_tv;
     const auto data = memory::viewCast<uint8_t>(string);
 
     SUBSECTION("CRC-32") { REQUIRE(crypto::crc32(data) == 0xf8135aedul); }

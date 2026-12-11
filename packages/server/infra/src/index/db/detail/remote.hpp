@@ -32,7 +32,7 @@ using PaginatedVector = memory::PaginatedVector<Type>;
 // on demand
 class Remote {
 public:
-    _const auto LogLevel = Lvl::WordDb;
+    static constexpr auto LogLevel = Lvl::WordDb;
 
     // Formalize each section in the word index hdr offset table as enum types
     // if KEEP_CASE_INDEX is not defined and we don`t store the index itself
@@ -52,7 +52,7 @@ public:
     // Declare a container definition for one of the index sections above
     template <typename T, Section SecT>
     struct Container {
-        _const auto Section = SecT;
+        static constexpr auto Section = SecT;
 
         explicit operator bool() const noexcept { return loaded; }
 
@@ -84,15 +84,15 @@ public:
         }
 
         // Destruction order matters here
-        Opt<T> container;
-        Opt<memory::ViewAllocatorArena> arena;
-        Opt<Buffer> data;
-        Atomic<bool> loaded{false};
+        std::optional<T> container;
+        std::optional<memory::ViewAllocatorArena> arena;
+        std::optional<Buffer> data;
+        std::atomic<bool> loaded{false};
     };
 
-    Remote() noexcept(false) : m_mutex{makeShared<async::MutexLock>()} {}
+    Remote() noexcept(false) : m_mutex{std::make_shared<async::MutexLock>()} {}
 
-    Remote(StreamPtr stream) noexcept(false) : Remote() { *open(_mv(stream)); }
+    Remote(StreamPtr stream) noexcept(false) : Remote() { *open(std::move(stream)); }
 
     ~Remote() noexcept { close(); }
 
@@ -169,11 +169,11 @@ public:
         return {};
     }
 
-    Opt<DocHash> lookupDocHash(DocId docId) const noexcept {
+    std::optional<DocHash> lookupDocHash(DocId docId) const noexcept {
         *loadContainer(m_docIdIndex);
         if (auto iter = m_docIdIndex->find(docId); iter != m_docIdIndex->end())
             return iter->second;
-        return NullOpt;
+        return std::nullopt;
     }
 
     bool hasDocId(DocId docId) const noexcept {
@@ -373,7 +373,7 @@ public:
         if (m_stream)
             return APERRT(Ec::InvalidParam, "Already opened", m_stream);
 
-        m_stream = _mv(stream);
+        m_stream = std::move(stream);
 
         if (auto res = _call([&] { load(); }); res.check()) {
             m_stream->close();
@@ -426,7 +426,7 @@ private:
         if (isDoc && iter->second.size ==
                          0)  // looking into document structure which is chunked
         {
-            _const auto chunkLeadingBlockSize =
+            static constexpr auto chunkLeadingBlockSize =
                 2;  // {compressedSize, decompressedSize}
             auto currentOffset = &ids.at(iter->second.offset);
 
@@ -442,7 +442,7 @@ private:
             std::vector<WordId> fullDocStruct;
             fullDocStruct.resize(iter->second.count);
 
-            _forever() {
+            while (true) {
                 compressedSize = chunkLeadingBlock[0] / sizeof(WordId);
                 uncompressedSize = chunkLeadingBlock[1] / sizeof(WordId);
                 LOGT("Found chunk: compressed={}, uncompressed={}",
@@ -546,17 +546,17 @@ private:
 
         if (!size)  // looking into document structure which is chunked
         {
-            _const auto chunkLeadingBlockSize =
+            static constexpr auto chunkLeadingBlockSize =
                 2;  // {compressedSize, decompressedSize}
 
             WordIds<> chunkLeadingBlock;
             chunkLeadingBlock.resize(chunkLeadingBlockSize);
 
             auto outView =
-                OutputData{_reCast<uint8_t *>(chunkLeadingBlock.data()),
+                OutputData{reinterpret_cast<uint8_t *>(chunkLeadingBlock.data()),
                            chunkLeadingBlock.size() * sizeof(WordId)};
 
-            _forever() {
+            while (true) {
                 // jump right to needed offset in the worddb file and read the
                 // chunk leading block
                 if (auto res =
@@ -624,7 +624,7 @@ private:
 
         return PaginatedVector<Type>(
             pageSize,
-            makeShared<DataSupplier, Pages>(_mv(pages), m_stream, m_mutex));
+            std::make_shared<DataSupplier, Pages>(std::move(pages), m_stream, m_mutex));
     }
 
     void load() noexcept(false) {

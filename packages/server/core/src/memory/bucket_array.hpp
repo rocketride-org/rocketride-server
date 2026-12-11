@@ -214,7 +214,7 @@ public:
         //---------------------------------------------------------
         std::pair<IndexType, const SecondaryBlock *> get() const noexcept {
             IndexType index =
-                _cast<IndexType>(m_i * BUCKET_ELEMENTS_COUNT + m_j);
+                static_cast<IndexType>(m_i * BUCKET_ELEMENTS_COUNT + m_j);
 
             if (!(*this)) return {index, nullptr};
 

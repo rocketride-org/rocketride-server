@@ -168,13 +168,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory =
+    static constexpr auto Factory =
         Factory::makeFactory<GenericFileStream<Type, Level>, iStream>(Type);
 
     //-----------------------------------------------------------------

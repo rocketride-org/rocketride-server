@@ -48,7 +48,7 @@ struct StrApi {
         std::basic_string_view<CharacterType, CompareTraitsType>;
     using StringType =
         std::basic_string<CharacterType, TraitsType, AllocatorType>;
-    _const auto npos = StringType::npos;
+    static constexpr auto npos = StringType::npos;
 
     // Convert a string view to a lower case string object
     template <typename StrTypeT = StringType>
@@ -348,8 +348,8 @@ struct StrApi {
         if (_str.empty()) return result;
 
         auto removeField = [&](const auto &field) noexcept {
-            Opt<size_t> fieldSize;
-            _forever() {
+            std::optional<size_t> fieldSize;
+            while (true) {
                 // Bootstrap to the comparison trait they requested
                 auto str = CompareViewType{result.data(), result.size()};
 
@@ -401,7 +401,7 @@ struct StrApi {
     // Split a string into a series of components
     template <typename ContainerT>
     static auto split(ViewType _str, ViewType delim, bool includeEmpty = false,
-                      Opt<size_t> max = {},
+                      std::optional<size_t> max = {},
                       const AllocatorType &allocator = {}) noexcept {
         // Bootstrap to the comparison trait they requested
         auto str = CompareViewType{_str.data(), _str.size()};
@@ -434,7 +434,7 @@ struct StrApi {
 
     template <typename ContainerT>
     static auto split(ViewType str, CharacterType delim,
-                      bool includeEmpty = false, Opt<size_t> max = {},
+                      bool includeEmpty = false, std::optional<size_t> max = {},
                       const AllocatorType &allocator = {}) noexcept {
         return split<ContainerT>(str, {&delim, 1}, includeEmpty, max,
                                  allocator);
@@ -450,7 +450,7 @@ struct StrApi {
         // with the string value, and an empty second
         auto pos = str.find({delim.data(), delim.size()}, 0);
         if (pos == npos)
-            return Pair<ViewType, ViewType>{{str.data(), str.size()}, {}};
+            return std::pair<ViewType, ViewType>{{str.data(), str.size()}, {}};
 
         // Chop the string in two and account for the delimiter length
         auto first =
@@ -459,7 +459,7 @@ struct StrApi {
 
         // Coax c++ into constructing the resulting pair from our comparison
         // view types
-        return Pair<ViewType, ViewType>{{first.data(), first.size()},
+        return std::pair<ViewType, ViewType>{{first.data(), first.size()},
                                         {second.data(), second.size()}};
     }
 
@@ -482,7 +482,7 @@ struct StrApi {
 
         size_t pos = 0, offset = 0;
         int total = 0;
-        _forever() {
+        while (true) {
             pos = str.find({token.data(), token.size()}, pos);
             if (pos == npos) break;
 

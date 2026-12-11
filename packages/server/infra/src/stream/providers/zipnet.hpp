@@ -28,13 +28,13 @@ namespace rocketride::stream::zipnet {
 ///	@details
 ///		The trace flag for this component
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::StreamZipnet;
+inline constexpr auto Level = Lvl::StreamZipnet;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The type of this stream
 //-------------------------------------------------------------------------
-_const auto Type = "zipnet"_itv;
+inline constexpr auto Type = "zipnet"_itv;
 
 //-------------------------------------------------------------------------
 // Register the protocol config with the Url system. This
@@ -117,19 +117,19 @@ class ZipNet : public stream::zipbase::ZipBase<Level> {
 public:
     using Parent = stream::zipbase::ZipBase<Level>;
     using Parent::Parent;
-    using ConnPtr = SharedPtr<net::rpc::Connection>;
+    using ConnPtr = std::shared_ptr<net::rpc::Connection>;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<ZipNet, iStream>(Type);
+    static constexpr auto Factory = Factory::makeFactory<ZipNet, iStream>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -195,7 +195,7 @@ private:
         }
 
         // Allocate the connection
-        auto conn = makeShared<net::rpc::Connection>();
+        auto conn = std::make_shared<net::rpc::Connection>();
         if (!conn)
             return APERR(Ec::InvalidRpc, "Unable to create a connection");
 
@@ -301,7 +301,7 @@ private:
         if (!conn) return streamSetVoidPtrError(self, conn.ccode());
 
         // Grab the connection
-        self->m_conn = _mv(*conn);
+        self->m_conn = std::move(*conn);
 
         // Get the target handle to write to
         file::Path path;
@@ -385,7 +385,7 @@ private:
     /// @details
     ///		Shared connection ptr that we write the zip it
     //-------------------------------------------------------------
-    SharedPtr<net::rpc::Connection> m_conn{};
+    std::shared_ptr<net::rpc::Connection> m_conn{};
 
     //-------------------------------------------------------------
     /// @details

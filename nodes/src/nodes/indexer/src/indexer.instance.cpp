@@ -208,7 +208,7 @@ Error IFilterInstance::renderObject(ServicePipe &target,
         }
 
         auto releaseWordDbFcn = localfcn { global.releaseWordDb(); };
-        util::Guard releaseWordDb{_mv(releaseWordDbFcn)};
+        util::Guard releaseWordDb{std::move(releaseWordDbFcn)};
 
         // Get the reference
         auto &db = dbRef->get();

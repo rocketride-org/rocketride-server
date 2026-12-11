@@ -31,11 +31,11 @@ inline void __transform(StatInfo &info, const ::WIN32_FIND_DATAW &platInfo,
 
     // Fill in the generic stuff
     info.changeTime =
-        NullOpt;  // Windows doesn't have a direct mapping to changeTime
+        std::nullopt;  // Windows doesn't have a direct mapping to changeTime
     info.createTime = _tr<time::SystemStamp>(info.plat.ftCreationTime);
     info.accessTime = _tr<time::SystemStamp>(info.plat.ftLastAccessTime);
     info.modifyTime = _tr<time::SystemStamp>(info.plat.ftLastWriteTime);
-    info.size = (_cast<uint64_t>(info.plat.nFileSizeHigh) << 32) +
+    info.size = (static_cast<uint64_t>(info.plat.nFileSizeHigh) << 32) +
                 info.plat.nFileSizeLow;
     info.inode = 0;
     info.isRegular = true;
@@ -78,7 +78,7 @@ inline void __transform(StatInfo &info,
     __transform(info, findInfo, path);
 
     // Extract what is unique to the by handle info, getting the file inode
-    info.inode = (_cast<uint64_t>(platInfo.nFileIndexHigh) << 32) +
+    info.inode = (static_cast<uint64_t>(platInfo.nFileIndexHigh) << 32) +
                  platInfo.nFileIndexLow;
     info.volumeId = platInfo.dwVolumeSerialNumber;
 }

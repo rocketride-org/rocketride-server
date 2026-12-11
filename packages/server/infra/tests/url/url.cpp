@@ -83,7 +83,7 @@ TEST_CASE("url::url") {
 
         SECTION("Move") {
             auto url = Url{"bobo://john/smith?hi there!"};
-            auto url2 = _mv(url);
+            auto url2 = std::move(url);
             REQUIRE(url2.protocol() == "bobo");
             REQUIRE(url2.protocol() == "BOBO");
             REQUIRE(url2.fullpath() == "john/smith");
@@ -181,7 +181,7 @@ TEST_CASE("url::url") {
 
         SECTION("Move") {
             auto url = Url{"bobo://john/smith?hi there!"};
-            auto url2 = _mv(url);
+            auto url2 = std::move(url);
             REQUIRE(url2.protocol() == "bobo");
             REQUIRE(url2.protocol() == "BOBO");
             REQUIRE(url2.fullpath() == "john/smith");

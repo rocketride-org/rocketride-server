@@ -38,13 +38,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobUpdateScan;
+    static constexpr auto LogLevel = Lvl::JobUpdateScan;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory =
+    static constexpr auto Factory =
         Factory::makeFactory<Task, IPipeTask<Lvl::JobInstance>>(
             "updateObjects");
 

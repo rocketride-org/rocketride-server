@@ -41,22 +41,22 @@ public:
     using element_type = bool;
 
     decltype(auto) ccode() const & noexcept(false) {
-        if (!holds<Error>(*this))
+        if (!std::holds_alternative<Error>(*this))
             throw APERR(Ec::Bug, "Access of ccode when no ccode present");
         return std::get<Error>(*this);
     }
 
     decltype(auto) ccode() && noexcept(false) {
-        if (!holds<Error>(*this))
+        if (!std::holds_alternative<Error>(*this))
             throw APERR(Ec::Bug, "Access of ccode when no ccode present");
-        return _mv(std::get<Error>(*this));
+        return std::move(std::get<Error>(*this));
     }
 
     bool hasCcode() const noexcept {
-        return holds<Error>(*this) && ccode().isSet();
+        return std::holds_alternative<Error>(*this) && ccode().isSet();
     }
 
-    bool hasValue() const noexcept { return holds<bool>(*this); }
+    bool hasValue() const noexcept { return std::holds_alternative<bool>(*this); }
 
     // Returns the ccode if set or the global singleton
     const Error &check() const noexcept {
@@ -80,7 +80,7 @@ public:
     // Explicitly declare an assignment to an error, we do this so we can
     // return a ref to our derived self and not the base variant.
     decltype(auto) operator=(Error &&error) {
-        Parent::operator=(_mv(error));
+        Parent::operator=(std::move(error));
         return *this;
     }
 

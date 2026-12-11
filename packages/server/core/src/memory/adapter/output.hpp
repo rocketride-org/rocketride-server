@@ -37,10 +37,10 @@ public:
     using value_type = ElemType;
     static_assert(sizeof(value_type) == sizeof(uint8_t));
 
-    _const auto HasResize = Traits::HasResize;
+    static constexpr auto HasResize = Traits::HasResize;
 
-    Output(BackingT &backing, Opt<file::Path> path = {}) noexcept
-        : m_backing(backing), m_path(_mv(path)) {}
+    Output(BackingT &backing, std::optional<file::Path> path = {}) noexcept
+        : m_backing(backing), m_path(std::move(path)) {}
 
     void setOffset(uint64_t offset) const noexcept(false) {
         if (size() < offset)
@@ -83,9 +83,9 @@ public:
     decltype(auto) operator*() noexcept { return m_backing.get(); }
 
 private:
-    Ref<BackingT> m_backing;
+    std::reference_wrapper<BackingT> m_backing;
     mutable uint64_t m_offset = {};
-    Opt<file::Path> m_path;
+    std::optional<file::Path> m_path;
 };
 
 }  // namespace rocketride::memory::adapter

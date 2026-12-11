@@ -38,7 +38,7 @@ TEST_CASE("async::Buffers") {
         buff.cursor.copy<char>(input);
         buff.cursor += input.size();
         REQUIRE(buff.writerSizeUsed() == input.size());
-        buffers.writerPush(_mv(buff));
+        buffers.writerPush(std::move(buff));
 
         // Flush as we did not fully consume a buffer and it will have it staged
         buffers.flush(false);
@@ -50,7 +50,7 @@ TEST_CASE("async::Buffers") {
             buff = *buffers.readerPop();
             REQUIRE(buff.readerSizeAvail() == input.size() - output.size());
             output += *buff.cursor++;
-            buffers.readerPush(_mv(buff));
+            buffers.readerPush(std::move(buff));
         }
         REQUIRE(output == input);
     }
@@ -71,7 +71,7 @@ TEST_CASE("async::Buffers") {
                 ASSERTD_MSG(buff->ctx == next, buff->ctx, "!=", next);
                 output.resize(buff->readerSizeAvail());
                 _copyTo(output, buff->cursor);
-                buffers.readerPush(_mv(buff), true);
+                buffers.readerPush(std::move(buff), true);
                 next++;
                 ASSERTD_MSG(output == input, output, "!=", input);
             }
@@ -84,7 +84,7 @@ TEST_CASE("async::Buffers") {
             buff.cursor.copy<char>(input);
             buff.cursor += input.size();
             REQUIRE(buff.writerSizeUsed() == input.size());
-            buffers.writerPush(_mv(buff), true);
+            buffers.writerPush(std::move(buff), true);
         }
 
         // Mark the writer operation completed and wait for the reader to finish

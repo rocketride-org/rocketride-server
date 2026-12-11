@@ -52,7 +52,7 @@ public:
     /// @details
     ///		Define the constant ID
     //-----------------------------------------------------------------
-    _const auto ID = TAG_ID::OEND;
+    static constexpr auto ID = TAG_ID::OEND;
 
     //-----------------------------------------------------------------
     /// @details

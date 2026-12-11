@@ -28,13 +28,13 @@ namespace rocketride::stream::datafile {
 ///	@details
 ///		The trace flag for this component
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::StreamDatafile;
+inline constexpr auto Level = Lvl::StreamDatafile;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The type of this stream
 //-------------------------------------------------------------------------
-_const auto Type = "datafile"_itv;
+inline constexpr auto Type = "datafile"_itv;
 
 //-------------------------------------------------------------------------
 // Register the protocol config with the Url system. This

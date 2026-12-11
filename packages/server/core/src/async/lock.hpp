@@ -64,9 +64,9 @@ public:
     // Fundamental api
     Guard lock() noexcept {
         ASSERT(!m_destructed);
-        return _visit(
+        return std::visit(
             overloaded{
-                [this](Ref<Lock> &lock) noexcept { return lock.get().lock(); },
+                [this](std::reference_wrapper<Lock> &lock) noexcept { return lock.get().lock(); },
                 [this](LockType &lock) noexcept { return Guard{lock}; },
                 [this](std::monostate) noexcept { return Guard{}; }},
             m_lock);
@@ -77,8 +77,8 @@ public:
     template <typename T = LockType, typename = EnableIfTracksOwnerId<T>>
     auto ownedByMe() noexcept {
         ASSERT(!m_destructed);
-        return _visit(
-            overloaded{[this](const Ref<Lock> &lock) noexcept {
+        return std::visit(
+            overloaded{[this](const std::reference_wrapper<Lock> &lock) noexcept {
                            return lock.get().ownerId() == threadId();
                        },
                        [this](const LockType &lock) noexcept {
@@ -91,8 +91,8 @@ public:
     template <typename T = LockType, typename = EnableIfTracksOwnerId<T>>
     Tid ownerId() const noexcept {
         ASSERT(!m_destructed);
-        return _visit(
-            overloaded{[this](const Ref<Lock> &lock) noexcept {
+        return std::visit(
+            overloaded{[this](const std::reference_wrapper<Lock> &lock) noexcept {
                            return lock.get().ownerId();
                        },
                        [this](const LockType &lock) noexcept {
@@ -105,8 +105,8 @@ public:
     template <typename T = LockType, typename = EnableIfTracksCounts<T>>
     size_t count() const noexcept {
         ASSERT(!m_destructed);
-        return _visit(
-            overloaded{[this](const Ref<Lock> &lock) noexcept -> size_t {
+        return std::visit(
+            overloaded{[this](const std::reference_wrapper<Lock> &lock) noexcept -> size_t {
                            return lock.get().count();
                        },
                        [this](const LockType &lock) noexcept -> size_t {
@@ -119,7 +119,7 @@ public:
 protected:
     // The internally held lock instance, or a reference to the peer
     // lock
-    Variant<std::monostate, Ref<Lock>, LockType> m_lock;
+    std::variant<std::monostate, std::reference_wrapper<Lock>, LockType> m_lock;
     bool m_destructed = false;
 };
 

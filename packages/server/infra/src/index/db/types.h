@@ -57,10 +57,10 @@ struct Stats {
     }
 
     auto __toJson(json::Value& val) const noexcept {
-        val["docCount"] = _cast<int64_t>(docCount);
-        val["docWords"] = _cast<int64_t>(docWords);
-        val["uniqueWords"] = _cast<int64_t>(uniqueWords);
-        val["totalWords"] = _cast<int64_t>(totalWords);
+        val["docCount"] = static_cast<int64_t>(docCount);
+        val["docWords"] = static_cast<int64_t>(docWords);
+        val["uniqueWords"] = static_cast<int64_t>(uniqueWords);
+        val["totalWords"] = static_cast<int64_t>(totalWords);
         val["stringsSize"] = _ts(stringsSize);
         val["physicalSize"] = _ts(physicalSize);
     }
@@ -71,27 +71,27 @@ struct Stats {
 ///		First 129 ids are reserved for single character words (symbols) and
 ///		formatting codes
 //-------------------------------------------------------------------------
-_const WordId FirstWordId = 129;
+inline constexpr WordId FirstWordId = 129;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Reserve the last 10 valid word ID's for custom semantics (e.g.
 ///		metadata delimiters)
 //-------------------------------------------------------------------------
-_const size_t ReservedWordIdCount = 10;
+inline constexpr size_t ReservedWordIdCount = 10;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Determine the maximum word id we can allocate
 //-------------------------------------------------------------------------
-_const WordId MaxWordId = MaxValue<WordId> - ReservedWordIdCount;
+inline constexpr WordId MaxWordId = std::numeric_limits<WordId>::max() - ReservedWordIdCount;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Define the first word reserved word id. This is where
 ///		metadata starts
 //-------------------------------------------------------------------------
-_const WordId FirstReservedWordId = MaxWordId + 1;
+inline constexpr WordId FirstReservedWordId = MaxWordId + 1;
 
 //-------------------------------------------------------------------------
 ///	@details
@@ -162,7 +162,7 @@ inline WordId parseSymbol(TextView word) noexcept {
     // It must be exactly 1 bytes
     if (word.size() == 1) {
         // Convert that byte to a word id
-        auto wordId = _cast<WordId>(word[0]);
+        auto wordId = static_cast<WordId>(word[0]);
 
         // See if it is a symbol
         if (isSymbol(wordId)) return wordId;
@@ -208,10 +208,10 @@ inline constexpr bool isSpace(WordId wordId) noexcept {
 //-------------------------------------------------------------------------
 inline constexpr WordId normalizeSymbol(WordId wordId) noexcept {
     if (isSymbol(wordId)) {
-        if (string::isHorizontalSpace(_cast<char>(wordId)))
-            return _cast<WordId>(' ');
-        else if (string::isVerticalSpace(_cast<char>(wordId)))
-            return _cast<WordId>('\n');
+        if (string::isHorizontalSpace(static_cast<char>(wordId)))
+            return static_cast<WordId>(' ');
+        else if (string::isVerticalSpace(static_cast<char>(wordId)))
+            return static_cast<WordId>('\n');
     }
     return wordId;
 }
@@ -249,7 +249,7 @@ enum class ReservedWordId : WordId {
 ///		The word id to render
 //-------------------------------------------------------------------------
 inline Text renderSymbol(WordId wordId) {
-    if (isSymbol(wordId)) return Text{_reCast<const char*>(&wordId), 1};
+    if (isSymbol(wordId)) return Text{reinterpret_cast<const char*>(&wordId), 1};
     return {};
 }
 
@@ -275,7 +275,7 @@ constexpr TextView renderReservedWordId(ReservedWordId wordId) noexcept {
 //-------------------------------------------------------------------------
 constexpr TextView renderReservedWordId(WordId wordId) noexcept {
     if (isReservedWordId(wordId))
-        return renderReservedWordId(_cast<ReservedWordId>(wordId));
+        return renderReservedWordId(static_cast<ReservedWordId>(wordId));
     return {};
 }
 
@@ -284,27 +284,27 @@ constexpr TextView renderReservedWordId(WordId wordId) noexcept {
 ///		Define the starting document id. No special considerations for
 ///		the first docId, other then the fact that a docId of 0 is invalid
 //-------------------------------------------------------------------------
-_const DocId FirstDocId = 1;
+inline constexpr DocId FirstDocId = 1;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Reserved number of ids at the end of a document to make sure
 ///		we have enough room to write the metadata bonudary
 //-------------------------------------------------------------------------
-_const size_t ReservedDocWordCount = 1024;
+inline constexpr size_t ReservedDocWordCount = 1024;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Hard-cap the number of document words at Max - 1
 //-------------------------------------------------------------------------
-_const size_t DocWordCountHardCap = MaxValue<uint32_t>;
+inline constexpr size_t DocWordCountHardCap = std::numeric_limits<uint32_t>::max();
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Soft-cap the number of document words at hard cap - 1024 so
 ///		that we have room to write the metadata
 //-------------------------------------------------------------------------
-_const size_t DocWordCountSoftCap = DocWordCountHardCap - ReservedDocWordCount;
+inline constexpr size_t DocWordCountSoftCap = DocWordCountHardCap - ReservedDocWordCount;
 
 //-------------------------------------------------------------------------
 ///	@details
@@ -339,14 +339,14 @@ public:
     // Whether we can still append document words
     bool capped() const noexcept {
         static_assert(DocWordCountSoftCap < DocWordCountHardCap);
-        static_assert(DocWordCountHardCap <= MaxValue<uint32_t>);
+        static_assert(DocWordCountHardCap <= std::numeric_limits<uint32_t>::max());
 
         return wordCount() >= DocWordCountSoftCap;
     }
 
     // Useful when writing to iStream
     operator InputData() const noexcept {
-        return {_reCast<const uint8_t*>(m_wordIds.data()),
+        return {reinterpret_cast<const uint8_t*>(m_wordIds.data()),
                 m_wordIds.size() * sizeof(WordId)};
     }
 
@@ -364,7 +364,7 @@ public:
 
     auto getMetadataOffset() const noexcept { return m_metadataOffset; }
 
-    Opt<WordId> addReservedWordId(ReservedWordId wordId) noexcept {
+    std::optional<WordId> addReservedWordId(ReservedWordId wordId) noexcept {
         // Allow reserved words to be written even if we're soft-capped
         if (hardCapped()) return {};
 
@@ -376,14 +376,14 @@ protected:
     // Whether we can still append anything
     bool hardCapped() const noexcept {
         static_assert(DocWordCountHardCap > DocWordCountSoftCap);
-        static_assert(DocWordCountHardCap <= MaxValue<uint32_t>);
+        static_assert(DocWordCountHardCap <= std::numeric_limits<uint32_t>::max());
 
         return wordCount() >= DocWordCountHardCap;
     }
 
 protected:
     DocId m_id = {};
-    Opt<size_t> m_metadataOffset;
+    std::optional<size_t> m_metadataOffset;
     WordIdList m_wordIds;
 };
 
@@ -505,42 +505,42 @@ using PolyProxyNoCaseCollator =
 // Declare the primary indexes
 template <template <typename... Arg> typename AllocT = memory::ViewAllocator>
 using FlatWordDocIdSetIndex = FlatMap<WordId, ProxyDocIdSet, std::less<WordId>,
-                                      AllocT<Pair<WordId, ProxyDocIdSet>>>;
+                                      AllocT<std::pair<WordId, ProxyDocIdSet>>>;
 
 template <template <typename... Arg> typename AllocT = memory::ViewAllocator>
 using FlatDocWordIdListIndex = FlatMap<DocId, ProxyWordIdList, std::less<DocId>,
-                                       AllocT<Pair<DocId, ProxyWordIdList>>>;
+                                       AllocT<std::pair<DocId, ProxyWordIdList>>>;
 
 template <template <typename... AllocArgs> typename AllocT =
               memory::ViewAllocator>
 using FlatDocHashIndex =
-    FlatMap<DocHash, DocId, std::less<DocHash>, AllocT<Pair<DocHash, DocId>>>;
+    FlatMap<DocHash, DocId, std::less<DocHash>, AllocT<std::pair<DocHash, DocId>>>;
 
 template <template <typename... AllocArgs> typename AllocT =
               memory::ViewAllocator>
 using FlatDocIdIndex =
-    FlatMap<DocId, DocHash, std::less<DocId>, AllocT<Pair<DocId, DocHash>>>;
+    FlatMap<DocId, DocHash, std::less<DocId>, AllocT<std::pair<DocId, DocHash>>>;
 
 template <template <typename... AllocArgs> typename AllocT =
               memory::ViewAllocator>
 using FlatWordIdIndex = FlatMap<WordId, ProxyWord, std::less<WordId>,
-                                AllocT<Pair<WordId, ProxyWord>>>;
+                                AllocT<std::pair<WordId, ProxyWord>>>;
 
 template <template <typename... Args> typename AllocT = memory::ViewAllocator>
 using FlatWordCaseIndex =
     FlatMap<ProxyWord, WordId, ProxyCaseCollator<AllocT<char>>,
-            AllocT<Pair<ProxyWord, WordId>>>;
+            AllocT<std::pair<ProxyWord, WordId>>>;
 
 template <template <typename... Args> typename AllocT = memory::ViewAllocator>
 using FlatWordNoCaseIndex =
     FlatMultiMap<ProxyWord, WordId, ProxyNoCaseCollator<AllocT<char>>,
-                 AllocT<Pair<ProxyWord, WordId>>>;
+                 AllocT<std::pair<ProxyWord, WordId>>>;
 
 using DocMetadataIndex = std::map<DocId, std::vector<WordId>>;
 using WordDocIdSetIndex = std::map<WordId, FlatSet<DocId>>;
 using DocWordIdListIndex = std::map<DocId, ProxyWordIdList>;
 using DocHashIndex = std::map<DocHash, DocId>;
-using DocIdIndex = std::map<DocId, CRef<DocHash>>;
+using DocIdIndex = std::map<DocId, std::reference_wrapper<const DocHash>>;
 using WordIdIndex = std::map<WordId, ProxyWord>;
 
 using PolyDocMetadataIndex = PmrMap<DocId, std::vector<WordId>>;
@@ -553,22 +553,22 @@ using PolyWordDocIdSetIndex = PmrMap<WordId, FlatSet<DocId>>;
 
 using PolyDocWordIdListIndex = PmrMap<DocId, ProxyWordIdList>;
 using PolyDocHashIndex = PmrMap<DocHash, DocId>;
-using PolyDocIdIndex = PmrMap<DocId, CRef<DocHash>>;
+using PolyDocIdIndex = PmrMap<DocId, std::reference_wrapper<const DocHash>>;
 using PolyWordIdIndex = PmrMap<WordId, ProxyWord>;
 
 template <template <typename... Args> typename AllocT = std::allocator>
 using WordCaseIndex =
     std::map<ProxyWord, WordId, ProxyCaseCollator<AllocT<char>>,
-             AllocT<Pair<const ProxyWord, WordId>>>;
+             AllocT<std::pair<const ProxyWord, WordId>>>;
 using PolyWordCaseIndex = PmrMap<ProxyWord, WordId, PolyProxyCaseCollator>;
 
 template <template <typename... Args> typename AllocT = std::allocator>
 using WordNoCaseIndex =
     std::multimap<ProxyWord, WordId, ProxyNoCaseCollator<AllocT<char>>,
-                  AllocT<Pair<const ProxyWord, WordId>>>;
+                  AllocT<std::pair<const ProxyWord, WordId>>>;
 using PolyWordNoCaseIndex =
     PmrMultimap<ProxyWord, WordId, PolyProxyNoCaseCollator>;
 
-using WordAddCallback = Function<void(CountSize countSize)>;
+using WordAddCallback = std::function<void(CountSize countSize)>;
 
 }  // namespace rocketride::index::db

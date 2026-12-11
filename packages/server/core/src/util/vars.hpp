@@ -32,7 +32,7 @@ public:
     using Container = FlatMap<iText, Text>;
 
     void add(iText key, Text val) noexcept {
-        m_vars[_mv(expandEnvInplace(key))] = _mv(expandEnvInplace(val));
+        m_vars[std::move(expandEnvInplace(key))] = std::move(expandEnvInplace(val));
     }
 
     // This now works as expected:
@@ -87,14 +87,14 @@ public:
     }
     static Text expandRequired(iTextView str, Text key, Text keyVal) noexcept {
         Vars vars;
-        vars.add(key, _mv(keyVal));
+        vars.add(key, std::move(keyVal));
         ASSERTD(str.contains("%" + key + "%"));
         return vars.expand(str);
     }
 
     static Text expand(iTextView str, Text key, Text keyVal) noexcept {
         Vars vars;
-        vars.add(key, _mv(keyVal));
+        vars.add(key, std::move(keyVal));
         return vars.expand(str);
     }
 
@@ -102,7 +102,7 @@ public:
     static auto __fromJson(Vars &vars, const Val &val) noexcept {
         if (val.isObject()) {
             for (auto &&key : val.keys())
-                vars.add(_mv(key), val.template lookup<Text>(key));
+                vars.add(std::move(key), val.template lookup<Text>(key));
         }
     }
 

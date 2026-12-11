@@ -108,21 +108,21 @@ class IFilterInstance;
 //-----------------------------------------------------------------
 // Define our caps
 //-----------------------------------------------------------------
-_const size_t ReservedDocWordCount = 1;
-_const size_t DocWordCountHardCap = MaxValue<uint32_t>;
-_const size_t DocWordCountSoftCap = DocWordCountHardCap - ReservedDocWordCount;
+inline constexpr size_t ReservedDocWordCount = 1;
+inline constexpr size_t DocWordCountHardCap = std::numeric_limits<uint32_t>::max();
+inline constexpr size_t DocWordCountSoftCap = DocWordCountHardCap - ReservedDocWordCount;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "indexer"_itv;
+inline constexpr auto Type = "indexer"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceIndexer;
+inline constexpr auto Level = Lvl::ServiceIndexer;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -134,7 +134,7 @@ public:
     using Parent = IServiceFilterGlobal;
     using Parent::Parent;
 
-    _const uint32_t MaxWordDbRev = 256;
+    static constexpr uint32_t MaxWordDbRev = 256;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -147,13 +147,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Public API
@@ -191,7 +191,7 @@ private:
     /// @details
     ///     Declare our interface into the word db
     //-----------------------------------------------------------------
-    UniquePtr<WordDbWrite> m_db;
+    std::unique_ptr<WordDbWrite> m_db;
 
     //-----------------------------------------------------------------
     /// @details
@@ -243,7 +243,7 @@ private:
     //-----------------------------------------------------------------
     // Private API - source mode
     //-----------------------------------------------------------------
-    ErrorOr<CRef<WordDbRead>> getWordBatch(uint64_t batchId) noexcept;
+    ErrorOr<std::reference_wrapper<const WordDbRead>> getWordBatch(uint64_t batchId) noexcept;
     Error updateCurrentWordDb(uint64_t batchId) noexcept;
     void releaseWordDb() noexcept;
 
@@ -299,13 +299,13 @@ public:
         ///	@details
         ///		The trace flag for this component
         //-----------------------------------------------------------------
-        _const auto LogLevel = Level;
+        static constexpr auto LogLevel = Level;
 
         //-----------------------------------------------------------------
         ///	@details
         ///		Text buffer split on white space boundary
         //-----------------------------------------------------------------
-        _const size_t UnicodeBufferChars = 64_kb;
+        static constexpr size_t UnicodeBufferChars = 64_kb;
 
     public:
         //-----------------------------------------------------------------
@@ -372,13 +372,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -413,7 +413,7 @@ private:
     bool hardCapped() const noexcept;
     bool cancelled() const noexcept;
     bool capped() const noexcept;
-    Opt<WordId> addWord(TextView word) noexcept;
+    std::optional<WordId> addWord(TextView word) noexcept;
     Error addWords(const WordVector &words) noexcept;
     Error addReservedWordId(index::db::ReservedWordId wordId) noexcept;
     Error addWordId(WordId wordId) noexcept;
@@ -431,7 +431,7 @@ private:
     ///		Optional allocator
     //-----------------------------------------------------------------
     template <typename AllocT = std::allocator<Utf8Chr>>
-    Opt<WordId> addWordImpl(TextView word, const AllocT &alloc = {}) noexcept {
+    std::optional<WordId> addWordImpl(TextView word, const AllocT &alloc = {}) noexcept {
         // If we've reached the maximum number of words per document, fail
         // silently
         if (capped()) return {};

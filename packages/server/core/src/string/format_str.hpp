@@ -42,8 +42,8 @@ public:
 
     // Declare a couple of types to distinguish between a failure to parse
     // and an unspecified group
-    _const auto StatusBlank = std::numeric_limits<uint32_t>::max();
-    _const auto StatusParseFailed = std::numeric_limits<uint32_t>::max() - 1;
+    static constexpr auto StatusBlank = std::numeric_limits<uint32_t>::max();
+    static constexpr auto StatusParseFailed = std::numeric_limits<uint32_t>::max() - 1;
 
     // The Specifier structure contains the information from the parsed
     // modifier portion in the format string and composes the user
@@ -53,10 +53,10 @@ public:
     struct Specifier {
         // Declare the well known group indicies:
         // 	{GrpPosition, GrpMod, GrpWidth}
-        _const size_t GrpPosition = 0;
-        _const size_t GrpMod = 1;
-        _const size_t GrpWidth = 2;
-        _const size_t GrpMax = 3;
+        static constexpr size_t GrpPosition = 0;
+        static constexpr size_t GrpMod = 1;
+        static constexpr size_t GrpWidth = 2;
+        static constexpr size_t GrpMax = 3;
 
         // Our group array type
         using Groups = std::array<TextView, GrpMax>;

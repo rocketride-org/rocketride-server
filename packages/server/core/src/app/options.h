@@ -45,10 +45,10 @@ public:
     friend class Opt;
 
 private:
-    void add(Ref<Opt> opt) noexcept;
-    void remove(Ref<Opt> opt) noexcept;
+    void add(std::reference_wrapper<Opt> opt) noexcept;
+    void remove(std::reference_wrapper<Opt> opt) noexcept;
 
-    std::vector<Ref<Opt>> m_opts;
+    std::vector<std::reference_wrapper<Opt>> m_opts;
 };
 
 }  // namespace rocketride::app

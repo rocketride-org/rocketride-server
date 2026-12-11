@@ -27,8 +27,8 @@ namespace rocketride::java {
 
 using NativeHandle = int64_t;
 
-_const auto ExceptionClassName = "java/lang/Exception";
-_const auto NativeErrorClassName = "com/rocketride/NativeError";
+inline constexpr auto ExceptionClassName = "java/lang/Exception";
+inline constexpr auto NativeErrorClassName = "com/rocketride/NativeError";
 
 //-------------------------------------------------------------------------
 /// @details
@@ -40,7 +40,7 @@ public:
     //-----------------------------------------------------------------
     ///	Define out logging information
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Java;
+    static constexpr auto LogLevel = Lvl::Java;
 
     //-----------------------------------------------------------------
     //	Contstuctor/desctructor
@@ -124,7 +124,7 @@ public:
     //-----------------------------------------------------------------
     Text toText(const jobject &object) const noexcept {
         // Doesn't appear to be a safer way of doing this
-        return toText(_reCast<const jstring &>(object));
+        return toText(reinterpret_cast<const jstring &>(object));
     }
 
     //-----------------------------------------------------------------
@@ -164,7 +164,7 @@ public:
     //-----------------------------------------------------------------
     Utf16 toUtf16(const jobject &object) const noexcept {
         // Doesn't appear to be a safer way of doing this
-        return toUtf16(_reCast<const jstring &>(object));
+        return toUtf16(reinterpret_cast<const jstring &>(object));
     }
 
     //-----------------------------------------------------------------
@@ -179,7 +179,7 @@ public:
         // of static duration and will outlive the JVM itself, so don't worry
         // about freeing it.
         if (auto localClass = m_env->FindClass(name))
-            return _reCast<jclass>(m_env->NewGlobalRef(localClass));
+            return reinterpret_cast<jclass>(m_env->NewGlobalRef(localClass));
 
         APERRT_THROW(Ec::Java, "Failed to find Java class", name);
     }
@@ -672,7 +672,7 @@ public:
     std::vector<Text> getObjectStringArray(jobject object,
                                            jfieldID fieldId) const noexcept {
         auto jArray =
-            _reCast<jobjectArray>(m_env->GetObjectField(object, fieldId));
+            reinterpret_cast<jobjectArray>(m_env->GetObjectField(object, fieldId));
         const auto jArrayLength = getArrayLength(jArray);
         std::vector<Text> res;
         for (size_t i = 0; i < jArrayLength; ++i) {
@@ -773,7 +773,7 @@ public:
         }
 
         // and return it
-        return _mv(jArray);
+        return jArray;
     }
 
     //-----------------------------------------------------------------
@@ -827,7 +827,7 @@ public:
     template <typename T = jobject>
     T getObjectArrayElement(jobjectArray array, size_t index) const noexcept {
         return jCast<T>(
-            m_env->GetObjectArrayElement(array, _cast<jsize>(index)));
+            m_env->GetObjectArrayElement(array, static_cast<jsize>(index)));
     }
 
     //-----------------------------------------------------------------

@@ -48,19 +48,19 @@ public:
     // Public declarations
 
     // No wildcard can ever match `/'.
-    _const auto PATHNAME = BIT(0);
+    static constexpr auto PATHNAME = BIT(0);
 
     // Backslashes don't quote special chars.
-    _const auto NOESCAPE = BIT(1);
+    static constexpr auto NOESCAPE = BIT(1);
 
     // Leading `.' is matched only explicitly.
-    _const auto PERIOD = BIT(2);
+    static constexpr auto PERIOD = BIT(2);
 
     // Ignore `/...' after a match.
-    _const auto LEADING_DIR = BIT(3);
+    static constexpr auto LEADING_DIR = BIT(3);
 
     // Enable matching on prefix dirs
-    _const auto PREFIX_DIRS = BIT(4);
+    static constexpr auto PREFIX_DIRS = BIT(4);
 };
 
 namespace {

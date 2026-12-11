@@ -30,7 +30,7 @@ using namespace rocketride::store::pipeline;
 
 namespace {
 
-_const auto Secret = "example-param-token-secret"_tv;
+constexpr auto Secret = "example-param-token-secret"_tv;
 
 // Sets the deployment secret for the life of the scope, then restores it
 class SecretEnvScope {
@@ -119,7 +119,7 @@ TEST_CASE("PipelineConfig::resolveSecureParameters") {
     SECTION("versioned tokens without the secret") {
         auto root = makePipeline(Secret);
         SecretEnvScope scope({});
-        PipelineConfig pipeline(_mv(root));
+        PipelineConfig pipeline(std::move(root));
 
         auto ccode = pipeline.resolveSecureParameters();
         REQUIRE_ERROR(ccode, Ec::InvalidCipher, "which is not set");

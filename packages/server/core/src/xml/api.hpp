@@ -151,16 +151,16 @@ inline auto setAttributes(Element *elem, Attribs &&...attribs) noexcept {
                   "Invalid number of attribute to values");
 
     // Step 1 make a tuple of all the args
-    auto bundle = makeTuple(std::forward_as_tuple<Attribs>(attribs)...);
+    auto bundle = std::make_tuple(std::forward_as_tuple<Attribs>(attribs)...);
 
     // Step 2 split odds and evens out, evens are the names, odds are the values
     auto names = util::tuple::justEvens(bundle);
     auto vals = util::tuple::justOdds(bundle);
 
     // Step 3 iterate the resulting pairs and set each attribute in turn
-    util::tuple::forEach(makePair<>(_mv(names), _mv(vals)),
+    util::tuple::forEach(std::make_pair(std::move(names), std::move(vals)),
                          [&](const auto &name, const auto &val) noexcept {
-                             setAttribute(elem, get<0>(name), get<0>(val));
+                             setAttribute(elem, std::get<0>(name), std::get<0>(val));
                          });
 
     return elem;
@@ -171,7 +171,7 @@ inline auto findChild(const Node *parent, const char *name) noexcept {
 }
 
 inline auto findChild(Element *parent, const char *name) noexcept {
-    return _constCast<Element *>(parent->FirstChildElement(name));
+    return const_cast<Element *>(parent->FirstChildElement(name));
 }
 
 inline auto childCount(Element *parent, const char *name = nullptr) noexcept {
@@ -207,7 +207,7 @@ inline void render(const Node &node, Buffer &buff,
     node.Accept(&printer);
 
     // Do not allow a rogue null terminator to be added to the view
-    auto len = _cast<size_t>(printer.CStrSize());
+    auto len = static_cast<size_t>(printer.CStrSize());
     if (len) len--;
 
     _tsb(buff, TextView{printer.CStr(), len});

@@ -44,7 +44,7 @@ Error VssClient::init(bool persist) noexcept {
     if (auto hr = m_backup->InitializeForBackup(); FAILED(hr))
         return APERRT(hr, "InitializeForBackup");
 
-    m_type = _cast<VSS_SNAPSHOT_CONTEXT>(persist ? PersistedType : TempType);
+    m_type = static_cast<VSS_SNAPSHOT_CONTEXT>(persist ? PersistedType : TempType);
     if (auto hr = m_backup->SetContext(m_type); FAILED(hr))
         return APERRT(hr, "SetContext");
 
@@ -66,7 +66,7 @@ Error VssClient::startSnapset() noexcept {
 Error VssClient::add(const file::Path &vol) noexcept {
     VSS_ID shadowCopyId;
     if (auto hr = m_backup->AddToSnapshotSet(
-            _constCast<WCHAR *>(vol.plat().ptr<WCHAR>()), GUID_NULL,
+            const_cast<WCHAR *>(vol.plat().ptr<WCHAR>()), GUID_NULL,
             &shadowCopyId);
         FAILED(hr))
         return APERRT(hr, "Failed to add volume to snapshot set", vol);
@@ -98,7 +98,7 @@ ErrorOr<PathMap> VssClient::list() const noexcept {
     // Enumerate all shadow copies and store VSS volume names we
     // are interested in
     VSS_OBJECT_PROP prop;
-    _forever() {
+    while (true) {
         // Get the next element
         ULONG ulFetched;
         if (auto hr = enumSnapshots->Next(1, &prop, &ulFetched); FAILED(hr))
@@ -174,7 +174,7 @@ Error VssClient::destroy(const SnapMap &snaps) noexcept {
         // Enumerate all shadow copies. Delete each one
         VSS_OBJECT_PROP prop;
         VSS_SNAPSHOT_PROP &Snap = prop.Obj.Snap;
-        _forever() {
+        while (true) {
             // Get the next element
             ULONG ulFetched;
             hr = enumSnapshots->Next(1, &prop, &ulFetched);

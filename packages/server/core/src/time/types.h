@@ -51,9 +51,9 @@ using SystemStamp = TimePoint<std::chrono::system_clock>;
 using PreciseStamp = TimePoint<std::chrono::high_resolution_clock>;
 
 // Define default date time formats
-_const auto DEF_FMT = "%m/%d/%Y %H:%M:%S";
-_const auto ISO_8601_DATE_TIME_FMT = "%FT%TZ";
-_const auto ISO_8601_DATE_FMT = "%FT";
+inline constexpr auto DEF_FMT = "%m/%d/%Y %H:%M:%S";
+inline constexpr auto ISO_8601_DATE_TIME_FMT = "%FT%TZ";
+inline constexpr auto ISO_8601_DATE_FMT = "%FT";
 
 // Alias the std::tm structure, breaks out the date time into fields
 typedef struct std::tm TmInfo;

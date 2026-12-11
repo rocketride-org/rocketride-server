@@ -32,9 +32,9 @@ namespace rocketride::net {
 // This class implements the lowest level of the socket
 class Socket final {
 public:
-    _const auto LogLevel = Lvl::Socket;
+    static constexpr auto LogLevel = Lvl::Socket;
 
-    _const auto InvalidSocket = -1;
+    static constexpr auto InvalidSocket = -1;
 
     ~Socket() noexcept { close(); }
 
@@ -44,7 +44,7 @@ public:
             LOGT("Write", data);
 
             // Send it (check for EINTR)
-            _forever() {
+            while (true) {
                 auto sentSize =
                     ::send(m_hSocket, data.cast<char>(), data.sizeAs<int>(), 0);
                 // If it had a non-EINTR error, stop
@@ -68,7 +68,7 @@ public:
     Error read(BufferView data) const noexcept {
         while (data) {
             // Receive as much as we can (check for EINTR)
-            _forever() {
+            while (true) {
                 auto recvSize =
                     ::recv(m_hSocket, data.cast<char>(), data.sizeAs<int>(), 0);
                 if (recvSize < 0) {
@@ -172,7 +172,7 @@ public:
             // After sockets option are defined establish connection (check for
             // EINTR)
             int connectResult = {};
-            _forever() {
+            while (true) {
                 connectResult = ::connect(sfd, rp->ai_addr, rp->ai_addrlen);
                 if (connectResult < 0 && errno == EINTR) {
                     LOGT("Connect returned EINTR; retrying");

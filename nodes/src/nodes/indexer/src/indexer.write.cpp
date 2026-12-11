@@ -118,7 +118,7 @@ Error IFilterGlobal::openWordDb() noexcept {
                       "Failed to open word database stream", wordDbPath());
 
     m_db = std::make_unique<WordDbWrite>();
-    if (auto ccode = m_db->open(_mv(*wordDbStream)))
+    if (auto ccode = m_db->open(std::move(*wordDbStream)))
         return MONERR(error, ccode, "Failed to open word database",
                       wordDbPath());
 
@@ -204,7 +204,7 @@ Error IFilterGlobal::closeWordDb() noexcept {
 
     // Write the word DB asynchronously
     auto task = async::work::submit(
-        _location, "Write word DB", [wordDb = _mv(m_db)]() noexcept -> Error {
+        _location, "Write word DB", [wordDb = std::move(m_db)]() noexcept -> Error {
             LOG(ServiceIndexer, "Working on closing word db");
 
             // Finalize the word db this will write out all the required
@@ -223,7 +223,7 @@ Error IFilterGlobal::closeWordDb() noexcept {
         });
 
     if (!task) return APERRT(task.ccode(), "Failed to spawn task");
-    m_wordDbWriter = _mv(*task);
+    m_wordDbWriter = std::move(*task);
 
     MONITOR(status, "Processing documents");
 
@@ -291,7 +291,7 @@ size_t IFilterInstance::wordCount() const noexcept {
 //-----------------------------------------------------------------
 bool IFilterInstance::capped() const noexcept {
     static_assert(DocWordCountSoftCap < DocWordCountHardCap);
-    static_assert(DocWordCountHardCap <= MaxValue<uint32_t>);
+    static_assert(DocWordCountHardCap <= std::numeric_limits<uint32_t>::max());
 
     return wordCount() >= DocWordCountSoftCap;
 }
@@ -302,7 +302,7 @@ bool IFilterInstance::capped() const noexcept {
 //-----------------------------------------------------------------
 bool IFilterInstance::hardCapped() const noexcept {
     static_assert(DocWordCountHardCap > DocWordCountSoftCap);
-    static_assert(DocWordCountHardCap <= MaxValue<uint32_t>);
+    static_assert(DocWordCountHardCap <= std::numeric_limits<uint32_t>::max());
 
     return wordCount() >= DocWordCountHardCap;
 }
@@ -320,7 +320,7 @@ bool IFilterInstance::cancelled() const noexcept { return capped(); }
 ///	@param[in] words
 ///		Words to add
 //-----------------------------------------------------------------
-Opt<WordId> IFilterInstance::addWord(TextView word) noexcept {
+std::optional<WordId> IFilterInstance::addWord(TextView word) noexcept {
     return addWordImpl(word);
 }
 
@@ -427,7 +427,7 @@ Error IFilterInstance::writeIdsToBuffer(bool clearDocIds) noexcept {
     if (m_wordIds.empty()) return {};
 
     // Create data view into current doc structure vector
-    auto data = InputData{_reCast<const uint8_t *>(m_wordIds.data()),
+    auto data = InputData{reinterpret_cast<const uint8_t *>(m_wordIds.data()),
                           m_wordIds.size() * sizeof(WordId)};
 
     // Write it to the overflow buffer

@@ -59,13 +59,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobTransform;
+    static constexpr auto LogLevel = Lvl::JobTransform;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>("transform");
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>("transform");
 
     Text dbTemplate = "db-%BatchId%.json";
 
@@ -95,7 +95,7 @@ public:
         auto uniqueName = object.lookup<Text>("uniqueName");
         auto objectId = object.lookup<Text>("objectId");
         if (uniqueName && objectId)
-            m_uniqueNameIndex[_mv(uniqueName)] = _mv(objectId);
+            m_uniqueNameIndex[std::move(uniqueName)] = std::move(objectId);
         else
             LOG(Always,
                 "WARNING: Invalid object for indexing by unique name:", object);
@@ -113,7 +113,7 @@ public:
         auto objectId = object.lookup<Text>("objectId");
         if (parent && name && objectId) {
             auto url = Url(parent) / name;
-            m_urlIndex[_mv(url)] = _mv(objectId);
+            m_urlIndex[std::move(url)] = std::move(objectId);
         } else
             LOG(Always, "WARNING: Invalid object for indexing by URL:", object);
     }
@@ -299,7 +299,7 @@ public:
             return APERR(database.ccode(), "Failed to parse file", path);
 
         // Save it and done
-        m_db = _mv(*database);
+        m_db = std::move(*database);
         return {};
     }
 
@@ -798,7 +798,7 @@ public:
 
             // Expected approximate number of comparisons as '2n log(n)' is
             // avarage for quicksort
-            size_t cmpCount = _cast<size_t>(2 * values.size() *
+            size_t cmpCount = static_cast<size_t>(2 * values.size() *
                                             std::log2(values.size())),
                    cmp = 0,  // current number of comparisons
                 val = 0;     // approximate number of sorted entries
@@ -817,13 +817,13 @@ public:
                 if (val < values.size() - 1) {
                     // Calculate the next approximate number of sorted entries
                     size_t nextVal =
-                        std::min(_cast<size_t>(_cast<double>(cmp) / cmpCount *
+                        std::min(static_cast<size_t>(static_cast<double>(cmp) / cmpCount *
                                                values.size()),
                                  values.size() - 1);
                     // Update progress if number of sorder values increased
                     if (nextVal > val) {
-                        uint64_t nextSize = _cast<uint64_t>(
-                            _cast<double>(nextVal) / values.size() * totalSize);
+                        uint64_t nextSize = static_cast<uint64_t>(
+                            static_cast<double>(nextVal) / values.size() * totalSize);
 
                         MONITOR(addCompleted, nextVal - val, nextSize - size);
 
@@ -887,7 +887,7 @@ public:
 
             // ?*{json}
             Text line = _ts(lineType, "*", json.stringify(false));
-            lines.push_back(_mv(line));
+            lines.push_back(std::move(line));
         }
 
         // Join the lines
@@ -984,7 +984,7 @@ public:
                     if (!entry) return entry.ccode();
 
                     // Save the entry
-                    values.push_back(_mv(entry));
+                    values.push_back(std::move(entry));
 
                     // Add this batch to the total
                     MONITOR(addCompleted, 1,
@@ -1062,7 +1062,7 @@ public:
                     }
 
                     // Call it
-                    values.push_back(_mv(*entry));
+                    values.push_back(std::move(*entry));
 
                     // Add this batch to the total
                     MONITOR(addCompleted, 1,
@@ -1177,7 +1177,7 @@ public:
             // Get the capabilities of this protocol
             uint32_t caps = 0;
             if (auto ccode = Url::getCaps(url, caps)) {
-                MONITOR(error, _mv(ccode));
+                MONITOR(error, std::move(ccode));
                 return false;
             }
 
@@ -1218,6 +1218,6 @@ public:
     Text m_outputSet;
     uint32_t m_serviceId = 0;
 
-    Opt<bool> m_syncEndpoint;
+    std::optional<bool> m_syncEndpoint;
 };
 }  // namespace rocketride::task::transform

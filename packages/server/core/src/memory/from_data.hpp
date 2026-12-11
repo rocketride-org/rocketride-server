@@ -82,7 +82,7 @@ inline void unpackPodVector(const Input &in, T &result) noexcept(false) {
     result.resize(size / sizeof(Value));
 
     // Read it in
-    in.read({_reCast<uint8_t *>(&result.front()), size});
+    in.read({reinterpret_cast<uint8_t *>(&result.front()), size});
 
     LOG(Data, "{} Unpacked {} pod vector elements", in, result.size());
 }

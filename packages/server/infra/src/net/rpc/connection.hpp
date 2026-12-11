@@ -30,7 +30,7 @@ namespace rocketride::net::rpc {
 class Connection {
 public:
     // Our log level
-    _const auto LogLevel = Lvl::Connection;
+    static constexpr auto LogLevel = Lvl::Connection;
 
     using Type = InternetConnection::Type;
 
@@ -44,20 +44,20 @@ public:
     // Connect on construction, throws
     Connection(Text address, uint16_t port, bool useSecureSocket,
                TlsConnection::Options opts = {}) noexcept(false)
-        : m_address(_mv(address)),
+        : m_address(std::move(address)),
           m_port(port),
           m_connectionType(useSecureSocket ? Type::Secure : Type::Insecure),
-          m_tlsOptions(_mv(opts)) {
+          m_tlsOptions(std::move(opts)) {
         *connect();
     }
 
     // Connect to a new address
     Error connect(Text address, uint16_t port, bool useSecureSocket,
                   TlsConnection::Options opts = {}) noexcept {
-        m_address = _mv(address);
+        m_address = std::move(address);
         m_port = port;
         m_connectionType = (useSecureSocket ? Type::Secure : Type::Insecure);
-        m_tlsOptions = _mv(opts);
+        m_tlsOptions = std::move(opts);
         return connect();
     }
 
@@ -82,7 +82,7 @@ public:
         if (!reply) return reply.ccode();
 
         // Identified successfully, stash the ident reply info
-        m_identReply = _mv(reply->data);
+        m_identReply = std::move(reply->data);
 
         LOGT("Identified peer", m_identReply);
         return {};
@@ -108,7 +108,7 @@ public:
                                               m_executeBy,
                                               "appliance",
                                               {std::forward<Args>(args)...}},
-            _mv(data)};
+            std::move(data)};
         return submitRequest<T>(rqu);
     }
 
@@ -134,7 +134,7 @@ public:
                                               m_executeBy,
                                               executeOn,
                                               {std::forward<Args>(args)...}},
-            _mv(data)};
+            std::move(data)};
         return submitRequest<T>(rqu);
     }
 
@@ -153,7 +153,7 @@ private:
     ErrorOr<RplPacket<T>> submitRequest(const RquPacket<T> &rqu) noexcept {
         auto res = rqu.marshal();
         if (!res) return res.ccode();
-        auto [hdr, payload, data] = _mv(*res);
+        auto [hdr, payload, data] = std::move(*res);
 
         auto lock = m_lock.lock();
         LOGT("Sending request", hdr, payload);
@@ -227,7 +227,7 @@ private:
 
         // Ok we got the json in one section and the data in the other
         // parse the result
-        return RplPacket<T>::parse(*hdr, payload, _mv(data));
+        return RplPacket<T>::parse(*hdr, payload, std::move(data));
     }
 
 private:
@@ -238,10 +238,10 @@ private:
     IdentifyParam::Reply m_identReply;
 
     // Platform specific socket api or secure connection
-    Opt<InternetConnection> m_connection;
+    std::optional<InternetConnection> m_connection;
 
     // Unique id incremented and appended to nodeId field on identify
-    _inline Atomic<uint32_t> m_nextId = {};
+    static inline std::atomic<uint32_t> m_nextId = {};
 
     // Lock to guard against concurrent access
     async::MutexLock m_lock;

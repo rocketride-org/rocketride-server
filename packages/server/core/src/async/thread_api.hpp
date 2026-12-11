@@ -35,7 +35,7 @@ public:
     // Sets the name of a thread at a given id, this will appear in debuggers.
     // Each platform typically limits the length of a thread name.
     static auto setName(SystemTid id,
-                        Variant<ThreadName, TextView> newName) noexcept {
+                        std::variant<ThreadName, TextView> newName) noexcept {
 #if defined(ROCKETRIDE_PLAT_WIN)
         // Setup for thread name setting, pulled from MSDN example
 #pragma pack(push, 8)
@@ -63,9 +63,9 @@ public:
 #pragma warning(pop)
         };
 
-        _visit(setThreadName, newName);
+        std::visit(setThreadName, newName);
 #elif defined(ROCKETRIDE_PLAT_UNX)
-        _visit(
+        std::visit(
             [&](const auto &threadName) noexcept {
 #if ROCKETRIDE_PLAT_MAC
                 pthread_setname_np(&threadName.front());
@@ -90,7 +90,7 @@ public:
 private:
     // Sets the this context ptr, called internally in Thread startup
     static ROCKETRIDE_CORE_SHARED void setThisCtx(
-        Variant<std::monostate, ThreadCtx *> ctx) noexcept;
+        std::variant<std::monostate, ThreadCtx *> ctx) noexcept;
 
     // Internal method, called when a thread entry completes
     static auto threadExit() noexcept {
@@ -102,7 +102,7 @@ private:
     // at this time we are in the spawned thread, so we can set the
     // native handle
     static decltype(auto) threadEntry(ThreadCtx *ctx) noexcept {
-        ctx->m_systemId = _reCast<SystemTid>(ctx->thread().native_handle());
+        ctx->m_systemId = reinterpret_cast<SystemTid>(ctx->thread().native_handle());
         setThisCtx(ctx);
         setName(ctx->m_systemId, ctx->name());
         return util::Guard{[&]() noexcept { ThreadApi::threadExit(); }};

@@ -84,7 +84,7 @@ void deinit() noexcept;
 //-------------------------------------------------------------------------
 // Default _tsbo flags
 //-------------------------------------------------------------------------
-_const auto DefFormatFlags =
+inline constexpr auto DefFormatFlags =
     Format::NOFAIL | Format::APPEND | Format::DOUBLE_DELIMOK;
 
 //-------------------------------------------------------------------------

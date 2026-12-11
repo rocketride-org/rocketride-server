@@ -31,7 +31,7 @@ template <typename DataT>
 struct CommandRequest {
     using RequestType = typename DataT::Request;
 
-    _const auto commandId = DataT::Name;
+    static constexpr auto commandId = DataT::Name;
 
     Text connectionId;
     Text executeBy;
@@ -51,7 +51,7 @@ struct CommandRequest {
 
         auto data = _fjc<RequestType>(val.lookup("data"));
         if (!data) return data.ccode();
-        hdr.data = _mv(*data);
+        hdr.data = std::move(*data);
         return {};
     }
 
@@ -80,7 +80,7 @@ struct CommandReply {
         auto data = _fjc<ReplyType>(val.lookup("data"));
         if (!data) return data.ccode();
 
-        hdr.data = _mv(*data);
+        hdr.data = std::move(*data);
         return {};
     }
 

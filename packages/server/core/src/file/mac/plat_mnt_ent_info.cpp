@@ -28,18 +28,18 @@ using namespace rocketride::file;
 namespace {
 
 // Mac file system defaults for obtaining mounted file system information
-_const auto MntEntryPath = "_PATH_MOUNTED";
-_const auto MntDevPrefix = "/dev/"_tv;
-_const auto MntSysBlockRemovablePrefix = "/sys/block/"_tv;
-_const auto MntSysBlockRemovablePostfix = "/removable"_tv;
+constexpr auto MntEntryPath = "_PATH_MOUNTED";
+constexpr auto MntDevPrefix = "/dev/"_tv;
+constexpr auto MntSysBlockRemovablePrefix = "/sys/block/"_tv;
+constexpr auto MntSysBlockRemovablePostfix = "/removable"_tv;
 
 }  // namespace
 
 namespace rocketride::file {
 
 // Obtain refreshed information about the mounted file systems
-SharedPtr<MntEntInfoCache> refreshMounting() noexcept {
-    auto result = makeShared<MntEntInfoCache>();
+std::shared_ptr<MntEntInfoCache> refreshMounting() noexcept {
+    auto result = std::make_shared<MntEntInfoCache>();
     // TBD remove the related functions, not used anywhere
     return result;
 }
