@@ -26,7 +26,7 @@ What the SDK raises, when, and how to catch it.
 
 A request the server does not answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds.
 
-`disconnect()` gives up on an unanswered `deauth` after 5 seconds and closes the connection anyway; that timeout does not raise, though a failure while closing the connection still can.
+`disconnect()` waits at most 5 seconds for the server to answer `deauth`, then closes the connection anyway; that timeout does not raise, though a failure while closing the connection still can. The 5 seconds start once `deauth` is sent, so on a stalled connection whose send buffer is full, sending it can take longer.
 
 ```python
 from rocketride import RocketRideClient, AuthenticationException
