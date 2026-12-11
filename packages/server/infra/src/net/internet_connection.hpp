@@ -21,6 +21,8 @@
 // SOFTWARE.
 // =============================================================================
 
+#pragma once
+
 namespace engine::net {
 
 // Wraps both platform specific Socket implementation and TLS connection

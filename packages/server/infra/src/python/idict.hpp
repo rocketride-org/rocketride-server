@@ -21,6 +21,8 @@
 // SOFTWARE.
 // =============================================================================
 
+#pragma once
+
 namespace engine::python {
 namespace py = pybind11;
 
