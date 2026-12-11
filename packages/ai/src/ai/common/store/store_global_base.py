@@ -61,11 +61,10 @@ import threading
 
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from rocketlib import IGlobalBase, warning
 
-from ai.common.config import check_credential_resolved
 from ai.common.targets import admit
 
 from .document_store import DocumentStoreBase
@@ -197,22 +196,6 @@ class StoreGlobalBase(IGlobalBase, ABC):
         except Exception as e:  # noqa: BLE001 - nothing more can be done with a client that will not close
             warning(f'A vector store client did not close cleanly: {e}')
 
-    # The config fields holding what the driver sends its server to sign in.
-    # A driver that uses one in some modes only overrides ``_credentials``.
-    credential_fields: Tuple[str, ...] = ()
-
-    def _credentials(self, config: Mapping) -> List[Tuple[str, Any]]:
-        """The credentials this config has the driver send, as ``(field, value)``."""
-        return [(field, config.get(field)) for field in self.credential_fields]
-
-    def _check_credentials(self, config: Mapping) -> None:
-        """Raise when a credential holds a ${...}, text that nothing fills.
-
-        Sent as is, the server's "unauthorized" reply would not say what is wrong.
-        """
-        for field, value in self._credentials(config):
-            check_credential_resolved(self.config.node.provider, field, value)
-
     # ------------------------------------------------------------------
     # Lifecycle - identical across vector stores
     # ------------------------------------------------------------------
@@ -228,9 +211,6 @@ class StoreGlobalBase(IGlobalBase, ABC):
         """
         self._stores_lock = threading.Lock()
         self._stores = OrderedDict()
-
-        # A key left as an unfilled ${ROCKETRIDE_...} fails here, before the driver sends it.
-        self._check_credentials(self.config)
 
         creds = None
         if self.CREDENTIAL_TYPE:

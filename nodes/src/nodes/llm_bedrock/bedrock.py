@@ -28,7 +28,6 @@ Bedrock binding for the ChatLLM.
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Dict, Optional
 from ai.common.chat import ChatBase
-from ai.common.config import check_credential_resolved
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, apply_prompt_cache_breakpoint
 from botocore.config import Config
 from langchain_aws import ChatBedrock, ChatBedrockConverse
@@ -382,10 +381,6 @@ class Chat(ChatBase):
 
         # Get the AWS secret Key
         self._secret_key = config.get('secretKey')
-
-        # ChatBase checks apikey only: an AWS key that holds a ${...} placeholder would sign requests.
-        check_credential_resolved(provider, 'accessKey', self._access_key)
-        check_credential_resolved(provider, 'secretKey', self._secret_key)
 
         # Both keys or no chat: a blank one would let boto3 find credentials of its own
         # (the environment, ~/.aws, the instance role) and sign with those (R424)

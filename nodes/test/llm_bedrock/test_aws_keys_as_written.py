@@ -3,17 +3,16 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Bedrock signs requests with accessKey and secretKey, which ChatBase does not check.
+"""Bedrock signs requests with accessKey and secretKey, each as written.
 
-A key written as a ${...} placeholder must stop both the save-time probe and
-the chat before anything is signed with it. Nothing fills a placeholder, and the
-schema types such a value as the string it is, so the node's own check is what
-catches it. Drives the real driver and validator over the engine-resolved schema.
+Nothing fills a ${...}, and no node refuses one: a key written that way reaches
+the chat as its text, and the save-time check warns of nothing about it (AWS's
+own reply is what the author sees). Drives the real driver and validator over
+the engine-resolved schema.
 """
 
 import importlib.util
 import os
-import re
 import sys
 import types
 from unittest.mock import MagicMock
@@ -23,19 +22,14 @@ import rocketlib
 from rocketlib.config import resolveConfig
 
 import ai.common.config as config_module
-from ai.common.config import UnresolvedCredentialError
 
 _NODE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'llm_bedrock')
 _LOGICAL_TYPE = 'llm_bedrock'
 PLACEHOLDER = '${ROCKETRIDE_AWS_KEY}'
-MISSING = (
-    f'is set to {PLACEHOLDER}, a placeholder that is never filled. '
-    'Enter the key itself in the node settings or in its connection.'
-)
 
 
 def _config(field):
-    """A stored custom-model config whose ``field`` is the placeholder."""
+    """A stored custom-model config whose ``field`` holds the ``${...}`` text."""
     config = {
         'model': 'custom',
         'custom': {
@@ -83,23 +77,26 @@ def _stub_sdks(monkeypatch):
 
 
 @pytest.mark.parametrize('field', ['accessKey', 'secretKey'])
-def test_the_chat_does_not_start_with_an_unfilled_aws_key(monkeypatch, field, _stub_sdks):
-    module = _load('_llm_bedrock_unfilled_key_chat', 'bedrock.py')
+def test_the_chat_takes_an_aws_key_holding_dollar_brace_as_written(monkeypatch, field, _stub_sdks):
+    module = _load('_llm_bedrock_key_as_written_chat', 'bedrock.py')
     monkeypatch.setattr(module, '_ChatBedrock', MagicMock())
-    with pytest.raises(UnresolvedCredentialError, match=re.escape(MISSING)):
-        module.Chat(_LOGICAL_TYPE, _view(field), {})
-    module._ChatBedrock.assert_not_called()
-    _stub_sdks.ChatBedrockConverse.assert_not_called()
-    _stub_sdks.utils.create_aws_client.assert_not_called()
+    try:
+        chat = module.Chat(_LOGICAL_TYPE, _view(field), {})
+    except ValueError as refused:
+        pytest.fail(f'the chat refused the key: {refused}')
+    held = chat._access_key if field == 'accessKey' else chat._secret_key
+    assert held == PLACEHOLDER
 
 
 @pytest.mark.parametrize('field', ['accessKey', 'secretKey'])
-def test_the_save_time_check_warns_of_an_unfilled_aws_key_and_builds_no_client(monkeypatch, field, _stub_sdks):
+def test_the_save_time_check_says_nothing_of_an_aws_key_holding_dollar_brace(monkeypatch, field, _stub_sdks):
     warned = []
-    monkeypatch.setattr(config_module, 'warning', warned.append)
-    module = _load('_llm_bedrock_unfilled_key_validator', 'IValidator.py')
+    # The node's own warnings, and the shared helper's while it existed
+    monkeypatch.setattr(config_module, 'warning', warned.append, raising=False)
+    module = _load('_llm_bedrock_key_as_written_validator', 'IValidator.py')
+    monkeypatch.setattr(module, 'warning', warned.append)
     validator = module.IValidator()
     validator.glb = types.SimpleNamespace(logicalType=_LOGICAL_TYPE, connConfig=_config(field))
     validator.validateConfig()
-    assert any(MISSING in line for line in warned)
+    assert warned == []
     _stub_sdks.ChatBedrock.assert_not_called()

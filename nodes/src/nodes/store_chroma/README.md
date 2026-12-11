@@ -46,7 +46,7 @@ Name the tenant and database, the collection, and if needed the retrieval score 
 
 ### Tenant and database
 
-**Tenant** (`tenant`, default `default_tenant`) and **Database** (`database`, default `default_database`) say where the collection is. Your own Chroma server has `default_tenant` and `default_database` unless it was given others; on Chroma Cloud they are your tenant's ID and your database's name. They are configuration, not per-call parameters, because the node's connection must list both: a run whose connection does not list the node's tenant and database does not start, and the refusal names what is missing. Write them as literal values; a `${...}` placeholder is refused.
+**Tenant** (`tenant`, default `default_tenant`) and **Database** (`database`, default `default_database`) say where the collection is. Your own Chroma server has `default_tenant` and `default_database` unless it was given others; on Chroma Cloud they are your tenant's ID and your database's name. They are configuration, not per-call parameters, because the node's connection must list both: a run whose connection does not list the node's tenant and database does not start, and the refusal names what is missing. Write them as literal values: nothing fills a `${...}`, so the connection would have to list that text.
 
 ### Collection and similarity
 
@@ -62,7 +62,7 @@ The retrieval score controls which semantic hits are emitted after distance conv
 
 **Top K** (`top_k`) sets how many candidate chunks Chroma fetches for a semantic or keyword question before score filtering. It overrides the caller's request limit in both directions rather than only widening it: on the data lane that limit is 25, so `50` doubles the candidate pool while `20` shrinks it. Leave it unset to use the caller's limit as-is. The `chroma.search` tool sets its own `top_k` (default 10, maximum 100), and whole-object fetches are unaffected.
 
-Valid values are `1` to `1000`, written as an integer (`50`) or an integer string (`"50"`). A `${...}` placeholder is text nothing fills, so it falls back to the caller's limit rather than failing the node; write the number itself. Any other non-integer value, or an integer outside that range, is rejected when the node starts instead of being silently clamped, so a mistyped value surfaces immediately rather than quietly changing how many documents you retrieve.
+Valid values are `1` to `1000`, written as an integer (`50`) or an integer string (`"50"`). Any non-integer value (a `${...}` included), or an integer outside that range, is rejected when the node starts instead of being silently clamped, so a mistyped value surfaces immediately rather than quietly changing how many documents you retrieve.
 
 To widen the pool for a reranker or for hard, specific questions, pick a value comfortably above the caller's limit, for example `50`, and place a `rerank_cohere` node after this one to reorder the candidates and keep a small, high-relevance set. A complete example is at [`examples/rag-rerank-pipeline.pipe`](../../../../examples/rag-rerank-pipeline.pipe).
 

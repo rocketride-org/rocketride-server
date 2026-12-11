@@ -6,8 +6,8 @@
 """No message text the node supplies contains '*': the engine splits error text on it.
 
 The engine writes an error as ``code*message*location`` (engLib/monitor/App.hpp) and the
-shell splits it with ``split('*')``, so an asterisk in a message cuts it short in the UI
-(the rule in ai/common/config.py, checked by test_credential_resolved.py). Two scans:
+shell splits it with ``split('*')``, so an asterisk in a message cuts it short in the UI.
+Two scans:
 
 - every string literal the node's source passes to an exception, a failure result, a
   warning or a walk stop, or assigns to a result's ``message``, and every module-level

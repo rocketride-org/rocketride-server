@@ -2172,8 +2172,8 @@ class TestEndpointCaptureWiring:
         [
             ('has space', "captureSource 'has space' is not a valid label"),
             ('a-secret-token.with.dots and-more', "captureSource 'a-secret-tok…' is not a valid label"),
-            ('${ROCKETRIDE_CAPTURE_LABEL}', 'captureSource uses the variable ROCKETRIDE_CAPTURE_LABEL'),
-            ('<REDACTED>', 'captureSource uses a variable without the ROCKETRIDE_ prefix'),
+            ('${ROCKETRIDE_CAPTURE_LABEL}', "captureSource '${ROCKETRIDE…' is not a valid label"),
+            ('<REDACTED>', "captureSource '<REDACTED>' is not a valid label"),
         ],
     )
     def test_an_invalid_capture_source_is_reported_in_the_task_warnings(self, bad, shown):
@@ -2186,7 +2186,7 @@ class TestEndpointCaptureWiring:
         message = call.args[0]
         assert shown in message
         assert 'discord:discord_1' in message
-        if len(bad) > 12 and not bad.startswith(('${', '<')):
+        if len(bad) > 12:
             assert bad not in message
 
     def test_a_valid_capture_source_warns_nothing(self):

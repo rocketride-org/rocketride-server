@@ -140,7 +140,7 @@ def test_no_connection_is_refused_naming_the_remedy(stubs, http, monkeypatch):  
     'fields, refused',
     [
         ({'apikey': ' '}, 'not configured'),
-        ({'apikey': '${ROCKETRIDE_MASKY_KEY}'}, "the Masky connection's API key holds a placeholder nothing fills"),
+        ({'apikey': '<REDACTED>'}, "the Masky connection's API key holds <REDACTED> in place of a key"),
         ({**CONNECTION, 'endpoint': 'ftp://masky.example/api'}, 'https://'),
     ],
 )
@@ -152,18 +152,17 @@ def test_an_unusable_connection_is_refused_without_quoting_its_key(stubs, http, 
     assert CONNECTION['apikey'] not in str(caught.value)
 
 
-def test_a_connection_key_placeholder_names_the_connection_never_a_variable(stubs, http, monkeypatch):  # noqa: F811
-    _server(monkeypatch, {'apikey': '${ROCKETRIDE_MASKY_KEY}'})
+def test_a_connection_key_holding_dollar_brace_is_taken_as_written(stubs, http, monkeypatch):  # noqa: F811
+    _server(monkeypatch, {**CONNECTION, 'apikey': '${ROCKETRIDE_MASKY_KEY}'})
     ig = _iglobal({})
-    with pytest.raises(ValueError) as refused:
+    try:
         ig.beginGlobal()
-    message = str(refused.value)
-    assert "the Masky connection's API key" in message and 'Settings > Agent Connections' in message
-    assert 'ROCKETRIDE_' not in message and 'variable' not in message.lower()
+    except ValueError as refused:
+        pytest.fail(f'the connection key was refused: {refused}')
 
 
 def test_config_warnings_are_silent_on_an_empty_key():
-    """An empty key is the connection mode, which the server checks; a placeholder key still warns (test_tool_masky)."""
+    """An empty key is the connection mode, which the server checks; a <REDACTED> key still warns (test_tool_masky)."""
     from .test_tool_masky import _config_warnings
 
     assert _config_warnings({'apikey': ''}) == []

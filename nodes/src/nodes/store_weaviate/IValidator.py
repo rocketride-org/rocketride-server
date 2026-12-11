@@ -25,9 +25,8 @@
 Weaviate save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), then the checks that need no server: the cloud
-key is not a ${...} placeholder and the collection name follows Weaviate's
-rule. A save runs on the server's event loop, so nothing here calls Weaviate:
+resolver (``self.config``), then the checks that need no server: the
+collection name follows Weaviate's rule. A save runs on the server's event loop, so nothing here calls Weaviate:
 a wrong key, an unreachable host or a closed gRPC port is reported when the
 store opens its client (``weaviate.Store.__init__``).
 """
@@ -36,8 +35,6 @@ import re
 from typing import Mapping
 
 from rocketlib import IValidatorBase, warning
-
-from ai.common.config import warn_if_credential_unresolved
 
 # Official Weaviate collection name rule
 WEAVIATE_COLLECTION_RE = re.compile(r'^[A-Z][_0-9A-Za-z]*$')
@@ -48,9 +45,7 @@ def check_collection(config: Mapping) -> None:
     Check the collection name against Weaviate's rule (no existence check).
 
     Reports a problem with ``warning()`` and never raises: the user is still
-    editing the node. A name that is not text is a problem too: the resolver
-    skips the type check for a value holding a ${...}, a list or dict holding
-    one included.
+    editing the node. A name that is not text is a problem too.
 
     Args:
         config: The resolved node config (``collection``).
@@ -88,7 +83,4 @@ class IValidator(IValidatorBase):
         config = self._resolved()
         if syntaxOnly:
             return
-        # An unfilled reference is reported as such, naming the missing variable
-        if config['profile'] == 'cloud':
-            warn_if_credential_unresolved(self.config.node.provider, 'apikey', config['apikey'])
         check_collection(config)

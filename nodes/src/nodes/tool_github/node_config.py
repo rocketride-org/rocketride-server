@@ -45,11 +45,6 @@ from ai.common.utils import decode_data_url
 from . import credentials, github_client
 
 _INSTALLATION_ID_RE = re.compile(r'[0-9]+')
-# A whole credentialMap that is one complete ${...} placeholder: nothing fills one, so it is
-# refused as a placeholder rather than as text that is not JSON. A "${" anywhere in a value is
-# refused the same way, without printing what follows it, which may be the rest of the map,
-# tokens included.
-_PLACEHOLDER_RE = re.compile(r'\$\{[A-Za-z0-9_]{1,120}\}')
 _APP_FIELDS = frozenset({'appId', 'privateKey', 'installationId'})
 # The node credential's fields for each authType; any of them set means the node has one.
 _NODE_FIELDS = {'pat': ('token',), 'app': ('appId', 'privateKey', 'installationId')}
@@ -186,15 +181,14 @@ def _entry_name(pattern: str) -> str:
 
 
 def _check_filled(where: str, value: str) -> None:
-    """Refuse a credentialMap value that holds a placeholder, never printing the value.
+    """Refuse a credentialMap value that holds ``<REDACTED>``, never printing the value.
 
-    Nothing fills a ``${...}`` placeholder, so one left in a value (or the ``<REDACTED>``
-    put in place of one) is not a credential to send. The message names the entry and the
-    node's Credential map setting, never a variable and never what follows the ``${``.
+    ``<REDACTED>`` stands where a credential was taken out, so it is not a credential to send.
+    The message names the entry and the node's Credential map setting, never the value.
     """
-    if '${' in value or '<REDACTED>' in value:
+    if '<REDACTED>' in value:
         raise ValueError(
-            f'tool_github: {where} holds a placeholder nothing fills; write the credential itself in the '
+            f'tool_github: {where} holds <REDACTED> in place of a credential; write the credential itself in the '
             "node's Credential map setting"
         )
 
@@ -216,8 +210,7 @@ def read_credential_map(raw):
         text = raw.strip()
         if not text:
             return None
-        # The whole map is one placeholder, which nothing fills.
-        if _PLACEHOLDER_RE.fullmatch(text) or text == '<REDACTED>':
+        if text == '<REDACTED>':
             _check_filled('credentialMap', text)
         try:
             # strict=False: a PEM's line breaks may stand in a string as they are.

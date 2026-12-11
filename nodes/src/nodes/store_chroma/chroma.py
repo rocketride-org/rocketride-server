@@ -31,7 +31,6 @@ from typing import List, Dict, Any, Callable, Mapping, cast
 import chromadb
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
-from rocketlib import debug
 import uuid
 import numpy as np
 import sys
@@ -134,12 +133,10 @@ class Store(DocumentStoreBase):
         Validate the configured top_k and coerce it to a positive int, or None.
 
         Accepts an int, a whole-number float, or an integer string, rejecting
-        bool. A stored config may hold the value as text, a '${...}'
-        placeholder included, which nothing fills.
+        bool. A stored config may hold the value as text.
 
         Returns None -- meaning "no override", so retrieval falls back to the
-        incoming DocFilter limit -- for an unset/blank value and for a
-        '${...}' placeholder. Falling back to the *absence of an
+        incoming DocFilter limit -- for an unset/blank value. Falling back to the *absence of an
         override* is the correct answer here rather than a hardcoded 25: the
         whole design is that an unset top_k means "use the caller's limit".
 
@@ -174,15 +171,6 @@ class Store(DocumentStoreBase):
         elif isinstance(value, str):
             text = value.strip()
             if not text:
-                return None
-            # A '${...}' placeholder, which nothing fills, is not a limit
-            # the author chose, so it falls back to the caller's limit rather
-            # than failing the node.
-            if re.fullmatch(r'\$\{[^{}]+\}', text):
-                debug(
-                    "chroma: the Top K setting holds a placeholder nothing fills; using the caller's "
-                    'DocFilter.limit (write a whole number in Top K to override it)'
-                )
                 return None
             try:
                 parsed = int(text)
