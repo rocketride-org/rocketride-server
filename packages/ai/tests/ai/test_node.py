@@ -32,6 +32,7 @@ satisfy:
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import threading
 import time
@@ -774,3 +775,152 @@ def test_setup_installs_the_authenticator_and_the_close_signal(monkeypatch):
     config = server.use.call_args.args[1]
     config['on_closed']('0123abcd')
     assert calls == [('CHN', '1*0123abcd')]
+
+
+def _wait_until(condition, seconds=5.0):
+    """Poll ``condition`` until it holds or ``seconds`` pass; return whether it held."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return condition()
+
+
+def test_a_listener_that_binds_after_the_startup_wait_is_still_announced(monkeypatch):
+    """
+    On a loaded machine the listener can bind after the startup wait gave up: the channel is announced when it does.
+
+    Before, nothing announced it: the engine never dialled the data channel, and a run's input never arrived (a crash
+    test then waited for a task that could not end). The delay is injected: the wait's budget is 0.05 s and the
+    listener binds at 0.3 s.
+    """
+    calls = _capture_signals(monkeypatch)
+    monkeypatch.setattr(node, '_SHARED_SERVER_STARTUP_TIMEOUT_SECONDS', 0.05)
+    monkeypatch.setattr(node, 'debug', lambda *a, **kw: None)
+    server = SimpleNamespace(server=SimpleNamespace(started=False))
+    future = SimpleNamespace(done=lambda: False)
+
+    node._announce_channel(server, future)
+    assert calls == [], 'nothing is announced before the listener binds'
+
+    threading.Timer(0.3, lambda: setattr(server.server, 'started', True)).start()
+
+    assert _wait_until(lambda: calls == [('CHN', '1'), ('CHN', '2')]), calls
+
+
+def test_a_server_that_ends_before_listening_is_never_announced(monkeypatch):
+    """The watcher stops when serve() ends: a port nobody holds is never offered to the engine."""
+    calls = _capture_signals(monkeypatch)
+    server = SimpleNamespace(server=SimpleNamespace(started=False))
+    state = {'done': False}
+    future = SimpleNamespace(done=lambda: state['done'])
+
+    node._announce_channel(server, future)
+    state['done'] = True
+    time.sleep(0.2)
+    server.server.started = True
+    time.sleep(0.2)
+
+    assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# _solve_published_requirements — a run solves its published nodes' requirements
+# ---------------------------------------------------------------------------
+
+
+def _published(monkeypatch, folders):
+    """What the server sets for the run: its published folders and their digests."""
+    if folders is None:
+        monkeypatch.delenv('RR_PUBLISHED_NODES', raising=False)
+    else:
+        monkeypatch.setenv('RR_PUBLISHED_NODES', json.dumps({folder: 'sha' for folder in folders}))
+
+
+def _published_node(tmp_path, monkeypatch, module):
+    """A published node unpacked where place() puts it: nodes/<developerId>__<name>."""
+    folder = tmp_path / 'nodes' / module
+    folder.mkdir(parents=True)
+    (folder / '__init__.py').write_text('')
+    monkeypatch.syspath_prepend(str(tmp_path))
+    return str(folder)
+
+
+def test_a_run_solves_the_requirements_of_the_published_nodes_the_server_names(monkeypatch, tmp_path):
+    import depends
+
+    echo = _published_node(tmp_path, monkeypatch, 'acme__echo')
+    _published_node(tmp_path, monkeypatch, 'acme__other')
+    _published(monkeypatch, ['acme__echo', 'acme__gone'])
+    solved = []
+    monkeypatch.setattr(depends, 'ensure_run_constraints', solved.append)
+
+    node._solve_published_requirements()
+
+    assert solved == [[echo]]
+
+
+@pytest.mark.parametrize('value', [None, '', '{}', '[]', 'not json'])
+def test_a_run_the_server_names_no_published_node_solves_nothing_and_reads_no_task_file(monkeypatch, tmp_path, value):
+    import depends
+
+    if value is None:
+        _published(monkeypatch, None)
+    else:
+        monkeypatch.setenv('RR_PUBLISHED_NODES', value)
+    # A task file the engine's own parser would refuse is never opened here
+    monkeypatch.setattr(sys, 'argv', ['node.py', str(tmp_path / 'missing.json')])
+    monkeypatch.setattr(depends, 'ensure_run_constraints', lambda dirs: pytest.fail('nothing to solve'))
+
+    node._solve_published_requirements()
+
+
+def test_a_run_whose_published_nodes_cannot_be_installed_together_stops_and_names_them(monkeypatch, tmp_path):
+    import depends
+
+    _published_node(tmp_path, monkeypatch, 'acme__a')
+    _published(monkeypatch, ['acme__a'])
+
+    def conflict(dirs):
+        raise depends.RequirementsConflict('acme__a cannot be installed with the server: Because shared==1')
+
+    monkeypatch.setattr(depends, 'ensure_run_constraints', conflict)
+    warned = []
+    monkeypatch.setattr(node, 'warning', warned.append)
+
+    with pytest.raises(node.TaskRequirementsError):
+        node._solve_published_requirements()
+
+    assert warned == ['Refusing to run: acme__a cannot be installed with the server: Because shared==1']
+
+
+def test_a_run_solves_its_requirements_before_the_engine_loads_its_nodes(monkeypatch):
+    import types
+
+    import ai
+    import rocketlib
+
+    order = []
+    # The real guard imports the model stack; only its install call matters here
+    monkeypatch.setitem(
+        sys.modules, 'ai.common.models.gpu_guard', types.SimpleNamespace(install_gpu_guard=lambda: None)
+    )
+    monkeypatch.setattr(node, '_proc_private_error', None)
+    monkeypatch.setattr(node, '_start_event_loop', lambda: None)
+    monkeypatch.setattr(node, '_stop_event_loop', lambda: None)
+    monkeypatch.setattr(node, '_setup_shared_web_server', lambda: (None, None))
+    monkeypatch.setattr(node, '_teardown_shared_web_server', lambda server, future: None)
+    monkeypatch.setattr(node, '_announce_channel', lambda server, future: order.append('announce'))
+    monkeypatch.setattr(node, '_solve_published_requirements', lambda: order.append('solve'))
+    monkeypatch.setattr(ai, 'install_node_baseline', lambda: order.append('baseline'), raising=False)
+    monkeypatch.setattr(rocketlib, 'monitorStatus', lambda message: None, raising=False)
+    monkeypatch.setattr(rocketlib, 'processArguments', lambda argv: order.append('load'), raising=False)
+    # run() closes the tests' way into the egress gateway for good; later tests still need it
+    import rocketlib.gateway
+
+    monkeypatch.setattr(rocketlib.gateway, '_seal_test_gateway', lambda: None)
+
+    node.run()
+
+    assert order == ['announce', 'solve', 'baseline', 'load']

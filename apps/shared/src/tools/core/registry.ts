@@ -47,7 +47,7 @@
 
 import type { AppDescriptor, AppManifestEntry } from 'shell';
 import { registerSettings } from 'shell';
-import { BUILTIN_PIN_PREFIX } from 'shell/src/workspace/devToolPins';
+import { BUILTIN_PIN_PREFIX } from 'shell';
 import { TOOL_SETTINGS_GROUP, TOOL_SETTINGS_OWNER } from '../toolSettings';
 
 /** A builtin's manifest row: a real `AppManifestEntry` minus the loader —

@@ -104,6 +104,10 @@ class AccountRef:
         fields: The row's other non-secret fields (host, region, tenant,
             database user), read-only.
         scopes: The scopes the row holds (an OAuth grant's, a key's tier).
+        revision: Which write of the row this is: a text that changes on every write of the row (its fields,
+            secret, status or scopes), never derived from the secret; ``''`` when the backend keeps none. The
+            server folds it into the node's resolved credential value, so a rotated or edited connection changes
+            the key a node's IGlobal is shared by and the next start builds a fresh one (``task_credentials``).
     """
 
     row_id: str
@@ -114,6 +118,8 @@ class AccountRef:
     # Not hashed: a mapping is not hashable, and the row id already tells two refs apart
     fields: Mapping[str, Any] = field(hash=False)
     scopes: Tuple[str, ...]
+    # Last and defaulted, so a backend that builds refs without it (one that keeps no revision) still builds them
+    revision: str = field(default='', compare=False)
 
     def __post_init__(self) -> None:
         """Freeze the fields and the scopes, so a ref shared between threads cannot change under it."""
@@ -180,6 +186,57 @@ class ScopeEdit:
         if len(result) > self.limit:
             raise ValueError(f'A connection allows at most {self.limit} scopes, and this would make it {len(result)}')
         return result
+
+
+@dataclass(frozen=True)
+class SecretEdit:
+    """
+    One edit of a row's secret fields, from an update that gives some of them: each given field replaces the one held, and every other held field is kept.
+
+    A connection's secret fields are sealed together (a database login's
+    password beside its read-only user's and its client key's), and a form
+    sends only the ones a person typed. A store applies this edit to the
+    secret it holds AT the write, inside :meth:`KeyringAdmin.update`'s one
+    write, as it applies a :class:`ScopeEdit`, so a field another save set
+    meanwhile is kept too. An update that moves where the connection's key
+    goes never comes as an edit: the held fields would reach the new place
+    (``origins.KeyGuard``), so it replaces the secret whole (``secret``).
+
+    Attributes:
+        fields: The secret fields given, by name, each non-empty text.
+        clear: The held optional secret fields the update removes, by name; never one of ``fields``. One the
+            row does not hold removes nothing.
+    """
+
+    fields: Tuple[Tuple[str, str], ...] = ()
+    clear: Tuple[str, ...] = ()
+
+    @classmethod
+    def of(cls, given: Mapping[str, str], clear: Iterable[str] = ()) -> 'SecretEdit':
+        """
+        The edit an update's secret fields, and the ones it removes, make.
+
+        Args:
+            given: The secret fields given, by name.
+            clear: The secret fields removed, by name.
+
+        Returns:
+            The edit, its fields and the removed names each in name order.
+        """
+        return cls(fields=tuple(sorted(given.items())), clear=tuple(sorted(set(clear))))
+
+    def apply(self, held: Mapping[str, str]) -> Dict[str, str]:
+        """
+        The secret fields a row holds after this edit: the held ones less those removed, each given one replacing its own.
+
+        Args:
+            held: The fields the row holds at the write (``secret_fields`` of its secret).
+
+        Returns:
+            The fields after the edit.
+        """
+        removed = set(self.clear)
+        return {**{name: value for name, value in held.items() if name not in removed}, **dict(self.fields)}
 
 
 class KeyringBackend(Protocol):
@@ -560,6 +617,7 @@ class KeyringAdmin(Protocol):
         scope_edit: Optional[ScopeEdit] = None,
         key_guard: Optional[KeyGuard] = None,
         row_check: Optional[RowCheck] = None,
+        secret_edit: Optional[SecretEdit] = None,
     ) -> StoredRow:
         """
         Change a row. Each argument left as None keeps its value.
@@ -572,8 +630,18 @@ class KeyringAdmin(Protocol):
             row_id: The row's id.
             org_id: The caller's org: a row of another org is not found.
             name: A new name, unique for the row's scope and type.
-            secret: New secret fields (a rotation), as one JSON object's text
-                in :meth:`create`'s form.
+            secret: New secret fields replacing the held ones whole, as one
+                JSON object's text in :meth:`create`'s form: an update that
+                moves where the key goes. Never given with ``secret_edit``.
+            secret_edit: Some secret fields, each replacing the one held,
+                and the optional ones it names in ``clear`` removed, every
+                other held field kept (:meth:`SecretEdit.apply`),
+                applied to the secret stored at the write, in this same write,
+                and sealed in :meth:`create`'s form. The held secret must open,
+                and must be that form. With ``key_guard``, refused as
+                ``origins.KeyNotCarried`` when the update moves a sending
+                field on the row as stored then: the held fields would reach
+                the new place. Never given with ``secret``.
             origin: A new origin; ``''`` clears it.
             fields: New non-secret fields, replacing the old; ``{}`` clears them.
             scopes: New scopes, replacing the old.
@@ -605,7 +673,9 @@ class KeyringAdmin(Protocol):
         Raises:
             KeyError: No row of that org has this id.
             ValueError: An argument is not well formed, the new name is
-                taken, ``scopes`` and ``scope_edit`` are both given,
+                taken, ``secret`` and ``secret_edit`` are both given, a
+                ``secret_edit`` meets a held secret that is not fields (with
+                ``field`` ``secretFields``), ``scopes`` and ``scope_edit`` are both given,
                 ``origin`` and ``key_guard`` are both given (with ``field``
                 ``origin``), or the edit would hold more than its limit (with
                 ``field`` ``scopes``), or ``key_guard`` refuses the update
@@ -743,6 +813,33 @@ def set_keyring_backend(backend: Optional[KeyringBackend]) -> None:
 
 #: What a connection id's key is derived with from a backend's master key, so it is never that key.
 CONNECTION_ID_CONTEXT = b'rocketride egress connection id v1'
+
+#: The credential type of the server's own internal rows: an org's run-log key, one row per generation, its secret
+#: the key (``ai.modules.task.run_log_seal``). A row of it is the server's alone: never listed or shown to a caller,
+#: never made, changed, chosen or deleted through the credentials commands, and never handed to a node, whatever a
+#: node's services file declares (:func:`is_internal_type`). No node declares it; the leading underscore keeps it
+#: apart from every declared type's name.
+RUN_LOG_KEY_TYPE = '_rocketride_run_log_key'
+
+#: Every internal type (:data:`RUN_LOG_KEY_TYPE` today)
+INTERNAL_TYPES = frozenset({RUN_LOG_KEY_TYPE})
+
+
+def is_internal_type(provider: Any) -> bool:
+    """
+    Whether ``provider`` is one of the server's own internal row types: a row of it is never a caller's or a node's.
+
+    Every reader of the keyring outside the server's own users of a type (the run-log writer and replay) skips or
+    refuses such a row: the credentials commands' listing (``cmd_credentials._visible``), ``create``, ``choose`` and
+    the node fetch (``node_credentials``).
+
+    Args:
+        provider: A row's credential type, or a type a request names.
+
+    Returns:
+        True for an internal type.
+    """
+    return isinstance(provider, str) and provider in INTERNAL_TYPES
 
 
 def connection_id_from(master_key: bytes, row_id: str) -> str:

@@ -164,6 +164,8 @@ def _load_client():
         """
         session = fake.Session()
         session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        # The helper also turns the environment off itself, so the node no longer does
+        session.trust_env = False
         return session
 
     utils = types.ModuleType('ai.common.utils')
@@ -228,13 +230,11 @@ def test_services_declares_a_dual_data_tool_node():
 
 def test_services_marks_both_credential_halves_secret():
     fields = _services()['propertyDefinitions']
-    for key, env in (
-        ('tool_guild.apiKeyId', 'ROCKETRIDE_GUILD_KEY_ID'),
-        ('tool_guild.apiKeySecret', 'ROCKETRIDE_GUILD_KEY_SECRET'),
-    ):
+    for key in ('tool_guild.apiKeyId', 'tool_guild.apiKeySecret'):
         assert fields[key].get('secret') is True, f'{key} must be secret'
-        assert fields[key]['required'] is True, f'{key} is one half of the Basic credential'
-        assert fields[key]['env'] == env, f'{key} names the account variable that supplies it'
+        # Optional: both halves left empty, the node runs on its Guild connection (one alone fails the start)
+        assert fields[key].get('optional') is True and 'required' not in fields[key], key
+        assert 'env' not in fields[key], f'{key} declares no variable it is filled from'
         assert 'default' not in fields[key], f'{key} must not ship a default'
 
 
@@ -244,7 +244,10 @@ def test_services_properties_list_only_declared_definitions():
     for prop in svc['properties']:
         if prop != 'type':
             assert prop in declared, f'{prop} in properties but not in propertyDefinitions'
-    assert declared <= set(svc['properties']), 'every definition is shown'
+    # The Guild connection's own fields are its form's (the credentials block), never the node's settings
+    connection = set(svc['credentials']['properties'])
+    assert connection.isdisjoint(svc['properties']), 'a connection field is not a node setting'
+    assert declared - connection <= set(svc['properties']), 'every node definition is shown'
 
 
 # ---------------------------------------------------------------------------
@@ -396,8 +399,12 @@ def test_event_list_unwraps_the_common_envelopes():
 
 def test_call_requires_both_halves_of_the_key():
     for kid, secret in (('', 's'), ('k', ''), ('', '')):
-        with pytest.raises(ValueError, match='API key is required'):
+        with pytest.raises(
+            ValueError, match='API key is required. Set the API Key ID and API Key Secret in the node'
+        ) as e:
             gc.call(_http(kid, secret), 'https://app.guild.ai', 'GET', '/api/sessions/x')
+        # The node's fields, never a variable: no ROCKETRIDE_* name reaches a task
+        assert 'ROCKETRIDE_' not in str(e.value)
 
 
 def test_call_uses_http_basic_with_the_key_pair():
@@ -608,6 +615,8 @@ def _build_engine_stubs():
         """
         session = req.Session()
         session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        # The helper also turns the environment off itself, so the node no longer does
+        session.trust_env = False
         return session
 
     u.no_cookie_session = _no_cookie_session
@@ -666,9 +675,11 @@ def test_engine_modules_import_and_register_tools():
 
 def test_iglobal_defaults_match_services_profile():
     assert _gmod.IGlobal.base_url == 'https://app.guild.ai'
-    # The per-call knobs default from the schema, on the call's settings
-    settings = _run_begin_global(_FULL_CONFIG).config.overlay(None)
-    assert (settings.timeout, settings.maxSessions, settings.resultMode) == (300, 10, 'wait')
+    # The per-call knobs default from the schema, on the call's settings; the session cap is the control's
+    g = _run_begin_global(_FULL_CONFIG)
+    settings = g.config.overlay(None)
+    assert (settings.timeout, settings.resultMode) == (300, 'wait')
+    assert g.max_sessions == 10
 
 
 def _make_global(**over):
@@ -727,15 +738,15 @@ def _make_instance(monkeypatch, gclient, **global_over):
     g.http = gc.open_http_session('kid', 'ksec')
     g.owner = 'acme'
     g.workspace = 'ws'
-    # TLS verification is the control's setting
+    # TLS verification and the session cap are the control's settings
     g.verify_tls = global_over.get('verify_tls', True)
+    g.max_sessions = global_over.get('max_sessions', 10)
     inst.IGlobal = g
-    # The agent, result mode, timeout and budget are this call's settings
+    # The agent, result mode and timeout are this call's settings
     inst.settings = types.SimpleNamespace(
         agent=global_over.get('default_agent', 'hello-agent'),
         resultMode='wait',
         timeout=300,
-        maxSessions=global_over.get('max_sessions', 10),
     )
     inst._text_parts = []
     inst._documents = []
@@ -1097,7 +1108,7 @@ def test_begin_global_reads_config():
 
 
 def test_begin_global_has_no_process_env_fallback(monkeypatch):
-    """The credentials arrive through the node config only (a ${ROCKETRIDE_GUILD_*} reference per call)."""
+    """The credentials arrive through the node config (written in its settings) or a connection."""
     from rocketlib.config import ConfigError
 
     for name, val in [
@@ -1107,16 +1118,25 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
         ('ROCKETRIDE_GUILD_WORKSPACE', 'envws'),
     ]:
         monkeypatch.setenv(name, val)
-    with pytest.raises(ConfigError, match='"apiKeyId" is required'):
+    with pytest.raises(ConfigError, match='"owner" is required'):
         _run_begin_global({})
+
+    # No key in the node: it asks for its Guild connection, never the environment's key
+    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
+        raise RuntimeError('this node has no connection chosen')
+
+    monkeypatch.setattr(_gmod.IGlobal, 'server', types.SimpleNamespace(credentials=credentials), raising=False)
+    with pytest.raises(ValueError, match='no Guild connection could be had') as refused:
+        _run_begin_global({'owner': 'acme', 'workspace': 'ws'})
+    assert 'envid' not in str(refused.value) and 'envsecret' not in str(refused.value)
 
 
 def test_begin_global_unset_numerics_mean_the_defaults():
     g = _run_begin_global({**_FULL_CONFIG, 'agent': 'b'})
     settings = g.config.overlay(None)
-    assert (settings.timeout, settings.maxSessions, settings.resultMode) == (300, 10, 'wait')
+    assert (settings.timeout, settings.resultMode) == (300, 'wait')
     assert settings.verifyTls is True
-    assert g.verify_tls is True
+    assert (g.verify_tls, g.max_sessions) == (True, 10)
 
 
 @pytest.mark.parametrize(
@@ -1129,6 +1149,61 @@ def test_begin_global_rejects_values_outside_the_schema(key, value):
 
     with pytest.raises(ConfigError, match=f'"{key}"'):
         _run_begin_global({**_FULL_CONFIG, 'agent': 'b', key: value})
+
+
+def test_the_session_cap_is_the_controls_configuration():
+    """The session cap (maxSessions) is the node's setting: the control reads it, and the engine refuses it as a call's parameter."""
+    from rocketlib.config import ConfigError
+
+    g = _run_begin_global({**_FULL_CONFIG, 'maxSessions': 3})
+    assert g.max_sessions == 3
+    assert g.config.maxSessions == 3  # served by the control's config: no longer a param
+    with pytest.raises(ConfigError, match='maxSessions'):
+        g.config.overlay({'maxSessions': 1000})
+
+
+def test_a_call_cannot_raise_the_session_cap(monkeypatch):
+    """A call whose settings carry a higher cap still stops at the control's."""
+    client = _StubClient()
+    inst = _make_instance(monkeypatch, client)
+    inst.IGlobal.max_sessions = _run_begin_global({**_FULL_CONFIG, 'maxSessions': 1}).max_sessions
+    # A call's settings that say otherwise, the old parameter among them
+    inst.settings.maxSessions = 1000
+    inst._claim_session_slot()
+    with pytest.raises(ValueError, match='budget exhausted'):
+        inst._claim_session_slot()
+    assert inst._sessions_started == 1
+
+
+class _View(dict):
+    """A control's configuration as it stands, past the schema, read by item and attribute."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def _begin_on_view(**over):
+    """Start the node's IGlobal on a configuration view no schema default filled."""
+    g = _gmod.IGlobal()
+    g._config_restricted = _View({'baseUrl': 'https://app.guild.ai', 'verifyTls': True, **_FULL_CONFIG, **over})
+    g.beginGlobal()
+    return g
+
+
+@pytest.mark.parametrize('over', [{}, {'maxSessions': None}])
+def test_an_absent_or_none_session_cap_is_the_default(over):
+    assert _begin_on_view(**over).max_sessions == 10
+
+
+@pytest.mark.parametrize('value', [0, 1001, True, '5', 2.5])
+def test_a_session_cap_the_node_refuses_fails_the_start(value):
+    """The message names the setting, never the value it held."""
+    with pytest.raises(ValueError, match='maxSessions') as raised:
+        _begin_on_view(maxSessions=value)
+    assert '1001' not in str(raised.value) and '2.5' not in str(raised.value)
 
 
 def test_begin_global_reads_start_mode():
@@ -1144,14 +1219,21 @@ def test_begin_global_refuses_a_blank_owner_or_workspace(field):
 
 
 def test_begin_global_requires_both_key_halves_owner_and_workspace():
-    """Guild authenticates with HTTP Basic and addresses /api/workspaces/<owner>/<workspace>: all four are required."""
+    """
+    Guild authenticates with HTTP Basic and addresses /api/workspaces/<owner>/<workspace>: owner and workspace are
+    required by the schema, and a key needs both halves (both empty is the connection mode; one alone fails the start).
+    """
     from rocketlib.config import ConfigError
 
     with pytest.raises(ConfigError) as raised:
         _run_begin_global({'apiKeyId': 'x'})
     message = str(raised.value)
-    for key in ('apiKeySecret', 'owner', 'workspace'):
+    for key in ('owner', 'workspace'):
         assert f'"{key}" is required' in message
+    for half in ({'apiKeyId': 'kid'}, {'apiKeySecret': 'ksec'}):
+        with pytest.raises(ValueError, match='set both the API Key ID and the API Key Secret') as refused:
+            _run_begin_global({'owner': 'acme', 'workspace': 'ws', **half})
+        assert 'ksec' not in str(refused.value)
 
 
 # ---------------------------------------------------------------------------
@@ -1260,19 +1342,19 @@ def test_a_call_cannot_change_tls_verification(monkeypatch):
 
     class _VerifyClient(_StubClient):
         def start_session(self, *a, **k):
-            verify.append(('start_session', k.get('verify')))
+            verify.append(('start_session', k.get('verify_tls')))
             return super().start_session(*a, **k)
 
         def wait_for_session(self, *a, **k):
-            verify.append(('wait_for_session', k.get('verify')))
+            verify.append(('wait_for_session', k.get('verify_tls')))
             return super().wait_for_session(*a, **k)
 
         def get_session_events(self, *a, **k):
-            verify.append(('get_session_events', k.get('verify')))
+            verify.append(('get_session_events', k.get('verify_tls')))
             return super().get_session_events(*a, **k)
 
         def get_session(self, *a, **k):
-            verify.append(('get_session', k.get('verify')))
+            verify.append(('get_session', k.get('verify_tls')))
             return {'status': 'completed'}
 
         def session_status(self, s):

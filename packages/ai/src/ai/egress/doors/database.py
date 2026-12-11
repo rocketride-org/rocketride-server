@@ -46,7 +46,8 @@ How each operation (``gw.db.<op>``, interface §2) maps onto it:
 ``explain``   ``EXPLAIN`` the same way as ``read``; a failure is the answer
               ``{valid: False, error}``, never the caller's transaction's end.
 ``schema``    The SQLAlchemy inspector on the handle's connection, cached per
-              target for 60 s (outside a transaction only).
+              target for 60 s (outside a transaction only), the cache held
+              to :data:`SCHEMA_CACHE_BYTES`.
 ``begin``     ``PipeConnection.begin``, within the binding's cap on open
               transactions (``busy`` past it), with the transaction's
               ``isolation``, ``readOnly`` and ``deferrable`` in its opening
@@ -275,6 +276,7 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import itertools
 import json
 import logging
 import math
@@ -285,7 +287,7 @@ import socket
 import sys
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -354,7 +356,17 @@ from ai.common.database.statements import (
 )
 
 from . import RawJSON, sqlite_guard
-from .charge import ESCAPE_RATE, GROWTH_RATE, GROWTH_STEP, CHARGE_JSON, Charge, Reply, json_text_cost, row_charge
+from .charge import (
+    ESCAPE_RATE,
+    FAMILY_FACTORS,
+    GROWTH_RATE,
+    GROWTH_STEP,
+    CHARGE_JSON,
+    Charge,
+    Reply,
+    json_text_cost,
+    row_charge,
+)
 from .backend import (
     forget_frames,
     CANCEL_GRACE_SECONDS,
@@ -490,6 +502,19 @@ SCHEMA_TOTAL_SECONDS = 120.0
 
 #: How long a target's reflected schema is served from the cache, in seconds.
 SCHEMA_TTL = 60.0
+
+#: Bytes the schema cache holds at most, counted as its reflections' Python objects (:func:`_held_bytes`); past
+#: it the oldest entry goes first. The cache is shared by every handle of the process and has no operation to be
+#: charged to (charging one org's cap would count a shared schema against whichever org read it first), so it sits
+#: beside the byte pool with a fixed size of its own. A usual target (tens of tables of tens of columns, about 500
+#: bytes a column as objects) holds some hundreds of KB, so 32 MiB keeps a hundred or more of them, and eight at
+#: :data:`SCHEMA_ENTRY_BYTES`, while staying under 2% of the default 2 GiB pool.
+SCHEMA_CACHE_BYTES = 32 * 1024 * 1024
+
+#: Bytes one target's reflection may hold and still be cached (:func:`_held_bytes`): about 8,000 columns, a few
+#: hundred tables. A larger one (up to :data:`MAX_RESULT_BYTES` of reply) is answered and reflected again on its
+#: next read, rather than pushing every other target's schema out of the cache and still not fitting it.
+SCHEMA_ENTRY_BYTES = 4 * 1024 * 1024
 
 #: The PostgreSQL connect timeout, in seconds: a target that does not answer fails the operation, not the worker.
 _CONNECT_TIMEOUT = 10
@@ -1239,18 +1264,95 @@ def _give_slot(key: str) -> None:
 
 # ==== The schema cache (§7.2) ================================================
 #
-# One entry per target, shared by every handle in the process. A drop bumps the
-# target's generation, so a reflection that started before the drop (another
+# One entry per target, shared by every handle in the process. A drop gives the
+# target a new generation, so a reflection that started before the drop (another
 # handle's, on another worker) does not store the schema the drop retired.
+#
+# Bounded in bytes (SCHEMA_CACHE_BYTES, SCHEMA_ENTRY_BYTES): entries are kept in
+# the order they were stored, which with one TTL is the order they expire, so a
+# store sweeps the expired ones from the front and drops the oldest past the cap.
+# A target's generation is forgotten once no entry holds it and no reflection
+# can still be running from before its drop; a forgotten target then reads the
+# floor, which moves on at each forgetting, so a reflection holding any older
+# generation still stores nothing.
 
 _schema_lock = threading.Lock()
-_schema_entries: Dict[str, Tuple[float, Dict[str, Dict[str, Any]]]] = {}
+# Each entry: when it expires, the reflection, and what it holds (_held_bytes)
+_schema_entries: 'OrderedDict[str, Tuple[float, Dict[str, Dict[str, Any]], int]]' = OrderedDict()
 _schema_generations: Dict[str, int] = {}
+# When each target's generation was last given (_clock), to forget it once no reflection from before can run
+_schema_dropped: Dict[str, float] = {}
+# Bytes the entries hold, and the generation a target without one of its own reads
+_schema_state = {'bytes': 0, 'floor': 0}
+# Every generation given is new: a forgotten target never meets an older one again
+_schema_sequence = itertools.count(1)
 
 
 def _clock() -> float:
     """The cache's clock (monotonic seconds)."""
     return time.monotonic()
+
+
+def _held_bytes(value: Any, stop: int) -> int:
+    """
+    What a reflection holds as Python objects, counted with ``sys.getsizeof`` and no copy; stops once past ``stop``.
+
+    Every container, key and value is counted, the shared ones (a dict's
+    interned keys, True and False) too, which errs high.
+
+    Args:
+        value: The reflection (:func:`_reflect`).
+        stop: The count past which the walk ends (the answer is then only known to be over it).
+
+    Returns:
+        Bytes, at most a little past ``stop``.
+    """
+    total = 0
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        total += sys.getsizeof(item)
+        if total > stop:
+            break
+        if isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return total
+
+
+def _schema_forget(key: str) -> None:
+    """Drop a target's entry and its bytes; the caller holds :data:`_schema_lock`."""
+    entry = _schema_entries.pop(key, None)
+    if entry is not None:
+        _schema_state['bytes'] -= entry[2]
+
+
+def _schema_sweep(now: float) -> None:
+    """
+    Drop the expired entries, and forget the generations nothing can still need; the caller holds the lock.
+
+    A generation given at least :data:`SCHEMA_TOTAL_SECONDS` ago, whose
+    target has no entry, guards no reflection that started before it was
+    given (one ends at that bound). Forgetting one moves the floor on, so
+    any reflection still holding an older value, or the floor itself, is
+    not stored either (at worst one reflection running then is answered and
+    not cached).
+    """
+    while _schema_entries:
+        key, (expires, _, _) = next(iter(_schema_entries.items()))
+        if expires > now:
+            break
+        _schema_forget(key)
+    old = [
+        key for key, at in _schema_dropped.items() if now - at >= SCHEMA_TOTAL_SECONDS and key not in _schema_entries
+    ]
+    for key in old:
+        del _schema_dropped[key]
+        _schema_generations.pop(key, None)
+    if old:
+        _schema_state['floor'] = next(_schema_sequence)
 
 
 def _schema_lookup(key: str) -> Tuple[Optional[Dict[str, Dict[str, Any]]], int]:
@@ -1265,25 +1367,50 @@ def _schema_lookup(key: str) -> Tuple[Optional[Dict[str, Dict[str, Any]]], int]:
     """
     with _schema_lock:
         entry = _schema_entries.get(key)
-        generation = _schema_generations.get(key, 0)
+        generation = _schema_generations.get(key, _schema_state['floor'])
         if entry is not None and entry[0] > _clock():
             return entry[1], generation
-        _schema_entries.pop(key, None)
+        _schema_forget(key)
         return None, generation
 
 
 def _schema_store(key: str, generation: int, tables: Dict[str, Dict[str, Any]]) -> None:
-    """Cache a target's schema, unless it was dropped since the reflection began (``generation``)."""
+    """
+    Cache a target's schema, unless it was dropped since the reflection began (``generation``).
+
+    Expired entries are swept first. A reflection holding more than
+    :data:`SCHEMA_ENTRY_BYTES` is not kept (its next read reflects again);
+    otherwise the oldest entries go until the cache holds at most
+    :data:`SCHEMA_CACHE_BYTES`.
+    """
+    size = _held_bytes(tables, SCHEMA_ENTRY_BYTES)
     with _schema_lock:
-        if _schema_generations.get(key, 0) == generation:
-            _schema_entries[key] = (_clock() + SCHEMA_TTL, tables)
+        if _schema_generations.get(key, _schema_state['floor']) != generation:
+            return
+        _schema_forget(key)
+        now = _clock()
+        _schema_sweep(now)
+        if size > SCHEMA_ENTRY_BYTES:
+            return
+        _schema_entries[key] = (now + SCHEMA_TTL, tables, size)
+        _schema_state['bytes'] += size
+        while _schema_state['bytes'] > SCHEMA_CACHE_BYTES:
+            _, (_, _, dropped) = _schema_entries.popitem(last=False)
+            _schema_state['bytes'] -= dropped
 
 
 def _schema_drop(key: str) -> None:
     """Drop a target's cached schema, and any reflection of it still running."""
     with _schema_lock:
-        _schema_entries.pop(key, None)
-        _schema_generations[key] = _schema_generations.get(key, 0) + 1
+        _schema_forget(key)
+        _schema_generations[key] = next(_schema_sequence)
+        _schema_dropped[key] = _clock()
+
+
+def _schema_held() -> Tuple[int, int]:
+    """The schema cache's entries and the bytes they hold, now."""
+    with _schema_lock:
+        return len(_schema_entries), _schema_state['bytes']
 
 
 def _monotonic() -> float:
@@ -3636,6 +3763,7 @@ class _Parts:
         raw: Optional[Set[int]] = None,
         on_start: Optional[Callable[[List[int]], None]] = None,
         utf8: Optional[Set[int]] = None,
+        on_wide: Optional[Callable[[int, bytearray], None]] = None,
     ) -> Any:
         """
         One part; once the row is whole, its columns' texts (None for a NULL column), or :data:`_PASSED`.
@@ -3657,6 +3785,10 @@ class _Parts:
                 the door reserves the row's cost there; it may raise to refuse the row.
             utf8: The positions of columns answered as their bytes too, once checked to be UTF-8 as a str of
                 them is (a text's, json's or jsonb's), written to JSON from its bytes.
+            on_wide: Called with a column's position and its buffer, once the row is whole, for each column read
+                as a str whose bytes are not all ASCII, before its str is made: CPython holds such a str at 2 or 4
+                bytes a character, past what the row's first part charged; the door reserves the rest there, and
+                may raise to refuse the row.
 
         Raises:
             _PartsBroken: A part out of order, texts that do not add up to the lengths, or a guard column no guard
@@ -3664,7 +3796,7 @@ class _Parts:
                 are no UTF-8, lengths past the parts or the cap: a node forging the guard's columns).
         """
         try:
-            return self._add(part, parts, lengths, chunk, raw, on_start, utf8)
+            return self._add(part, parts, lengths, chunk, raw, on_start, utf8, on_wide)
         except (TypeError, ValueError):
             # binascii.Error and UnicodeDecodeError are ValueErrors
             self._columns, self.held = [], 0
@@ -3679,6 +3811,7 @@ class _Parts:
         raw: Optional[Set[int]],
         on_start: Optional[Callable[[List[int]], None]],
         utf8: Optional[Set[int]] = None,
+        on_wide: Optional[Callable[[int, bytearray], None]] = None,
     ) -> Any:
         """:meth:`add`, raising what a forged column raises (the caller turns it into :class:`_PartsBroken`)."""
         if part == 1:
@@ -3728,6 +3861,10 @@ class _Parts:
                 _check_utf8(column)
                 texts.append(column)
             else:
+                if on_wide is not None and not column.isascii():
+                    # A character past ASCII makes the whole str 2 or 4 bytes a character (a scan, no copy):
+                    # what it holds past the row's charge is reserved before it is made
+                    on_wide(position, column)
                 # Each column's buffer goes as soon as its str is made
                 texts.append(str(column, 'utf-8'))
             column = None
@@ -3848,6 +3985,39 @@ class _Rows:
         self._parts.charge = charge
         if self.on_row is not None:
             self.on_row(charge)
+
+    def _row_widened(self, position: int, column: bytearray) -> None:
+        """
+        A joined chunked row's column about to be read as a str holding a character past ASCII: the rest reserved.
+
+        Its first part charged it by its family's factor (an array, hstore or
+        caster column at :data:`~.charge.CHARGE_JSON`), which holds for a str
+        of one byte a character. One character past U+00FF makes CPython
+        hold the whole str at 2 bytes a character, one past U+FFFF at 4, and
+        what is written from it (an array's JSON: its pieces and their join)
+        as wide. So before the str is made, what it may hold at most is
+        counted from the buffer's bytes as a json value read as a str is
+        (:func:`~.charge.json_text_cost` of :func:`_utf8_shape`), and the
+        rest is reserved as escaping and growth are (:attr:`on_row`) and
+        added to the row's charge. A row the pool cannot hold this for is
+        refused in memory words before the str exists, never held
+        under-counted.
+
+        Args:
+            position: The column's position.
+            column: Its buffer (the row's UTF-8 text of it).
+        """
+        plans = self._plans
+        family = plans[position].family if position < len(plans) else None
+        length = len(column)
+        chars, width_in, width_out = _utf8_shape(column)
+        charged = int(FAMILY_FACTORS.get(family or 'text', CHARGE_JSON) * length)
+        more = json_text_cost(length, chars, width_in, width_out) - charged
+        if more <= 0:
+            return
+        if self.on_row is not None:
+            self.on_row(more)
+        self._parts.charge += more
 
     @property
     def parts(self) -> '_Parts':
@@ -3971,6 +4141,7 @@ class _Rows:
                         raw=self._raw or None,
                         on_start=self._row_started,
                         utf8=self._utf8 or None,
+                        on_wide=self._row_widened,
                     )
                     if texts is None:
                         return _PARTIAL
@@ -6836,7 +7007,15 @@ class DatabaseBackend:
                     )
                     if not own:
                         columns = reader.keys()
-                    fetched = reader.fetchall()
+                    try:
+                        fetched = reader.fetchall()
+                    except DoorQueryFailure as failure:
+                        if own and not parts.open:
+                            # A whole row refused as it was made (its text's reservation): the FETCH moved past
+                            # rows the door did not count, so the cursor is closed and named
+                            closed = True
+                            self._close_unplaced(conn, plan.cursor, failure)
+                        raise
                     emitted = reader.emitted if own else len(fetched)
                 finally:
                     _close_result(result)
@@ -7394,7 +7573,9 @@ class DatabaseBackend:
         operation's budget (``Gate.reserve``), or, from a gate that ended,
         at once (:meth:`~.charge.Charge.grow`). Past that, the reply is
         refused in the words of the limit that held it, never handed over
-        short.
+        short. Beside a cursor's pending rows a top-up that fails refuses the
+        reply before anything moves: what the gate holds is theirs too, and
+        a hand-over from it would leave them counted short.
 
         Args:
             dbapi: The DB-API connection whose gate counted the rows.
@@ -7427,6 +7608,13 @@ class DatabaseBackend:
                 reserved = False
             if not reserved:
                 self._memory_limit = gate_limit(gate)
+                if self._pending_held > 0:
+                    # A cursor's pending rows stay on the gate: handing the reply what the gate holds would leave
+                    # them counted short of what they hold until the cursor's next fetch, so the reply is refused
+                    # here, before a byte of the gate's moves
+                    if refuse:
+                        raise _memory_failure(refusal, self._memory_limit)
+                    return False
         # Step 2: moved to the reply's charge; from a gate that ended (it can take no more), the rest at once
         try:
             charge = gate.hand_over(size)
@@ -8325,6 +8513,8 @@ __all__ = [
     'EXPLAIN_TIMEOUT',
     'FETCH_ROW_THRESHOLD',
     'MAX_OPEN_TRANSACTIONS',
+    'SCHEMA_CACHE_BYTES',
+    'SCHEMA_ENTRY_BYTES',
     'SCHEMA_TIMEOUT',
     'SCHEMA_TOTAL_SECONDS',
     'SCHEMA_TTL',

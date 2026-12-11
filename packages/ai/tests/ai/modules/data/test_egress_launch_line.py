@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-The data server's gateway comes from the launch line's egress section, held by the engine in memory (R294).
+The data server's gateway comes from the launch line's egress section, held by the engine in memory.
 
 The task file of a launch with a line holds the proxy's addresses without the
 token, so ``_node_gateway`` (private since R389: the engine alone builds its

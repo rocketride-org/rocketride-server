@@ -33,6 +33,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from .._avi_descriptor_stub import avi_descriptor_stub
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _COMMON = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common'
 NODE_DIR = _REPO_ROOT / 'nodes' / 'src' / 'nodes' / 'tool_masky'
@@ -187,6 +189,31 @@ def make_depends() -> types.ModuleType:
     return dep
 
 
+def _next_stream_index(owner, lane):
+    """Stand in for ``descriptor.next_stream_index``: the stream's number on its lane, from 0.
+
+    The real one keeps the count on the caller and starts it again when the caller's
+    current object changes. These cases drive one call on one instance and have no engine
+    object at all, so the per-object reset has nothing to key on and is left out: what the
+    node needs from this is a number per lane that advances, and what a case can read is
+    the number the forwarder was handed.
+
+    Args:
+        owner: The node instance to keep the count on.
+        lane (str): ``'image'``, ``'audio'`` or ``'video'``.
+
+    Returns:
+        int: The stream's number, 0 for the first on that lane.
+    """
+    counts = getattr(owner, '_stream_counts', None)
+    if counts is None:
+        counts = {}
+        setattr(owner, '_stream_counts', counts)
+    index = counts.get(lane, 0)
+    counts[lane] = index + 1
+    return index
+
+
 def _forwarder(kind):
     def forward(instance, descriptor, mime, data, **kwargs):
         FORWARDS.append((kind, instance, descriptor, mime, data, kwargs))
@@ -274,10 +301,16 @@ def install_stubs(*, real_tools_base: bool = False, stub_network: bool = True) -
         tools_base = type('ToolsBase', (), {})
     sys.modules['ai.common.tools'].ToolsBase = tools_base
 
-    desc = types.ModuleType('ai.common.avi.descriptor')
-    desc.forward_enriched_audio = _forwarder('Audio')
-    desc.forward_enriched_video = _forwarder('Video')
-    desc.forward_enriched_image = _forwarder('Image')
+    # Built from the real module's own public names (see nodes/test/_avi_descriptor_stub),
+    # so a function the node starts importing is here without an edit. This stub lacked
+    # `next_stream_index` the day the producers started asking for it, and 19 cases died at
+    # import on the name rather than on anything they assert
+    desc = avi_descriptor_stub(
+        forward_enriched_audio=_forwarder('Audio'),
+        forward_enriched_video=_forwarder('Video'),
+        forward_enriched_image=_forwarder('Image'),
+        next_stream_index=_next_stream_index,
+    )
     sys.modules['ai.common.avi.descriptor'] = desc
 
     if stub_network:

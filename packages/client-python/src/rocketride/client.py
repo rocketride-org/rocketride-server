@@ -149,7 +149,9 @@ class RocketRideClient(
                 Optional; uses ROCKETRIDE_URI from env or .env if empty.
             auth: Your API key or access token. Optional; uses ROCKETRIDE_APIKEY from env or .env if empty.
             **kwargs: Additional options:
-                - env: Dictionary of environment variables to use instead of os.environ
+                - env: Dictionary of environment variables to use instead of os.environ and
+                    .env, read only for the client's own connection (ROCKETRIDE_URI,
+                    ROCKETRIDE_APIKEY); nothing from it is sent to a run
                 - module: Custom module name for client identification
                 - ws_path: Custom WebSocket path override (default: '/task/service').
                     Use '/models' for the model server.
@@ -243,7 +245,8 @@ class RocketRideClient(
         # Trace callback for observing all call() traffic
         self._on_trace: 'Callable[[int, DAPMessage], None] | None' = kwargs.get('on_trace', None)
 
-        # Public mode — permanently unauthenticated, only rrext_public_* commands
+        # Public mode — permanently unauthenticated, only rrext_public_* commands. Read by
+        # connect(), which attaches without logging in when it is set.
         self._public = kwargs.get('public', False)
 
         # Pop kwargs consumed by this constructor so they don't collide
@@ -438,7 +441,7 @@ class RocketRideClient(
 
     @cached_property
     def credentials(self) -> CredentialsApi:
-        """The signed-in person's keyring: the screens (context, types, agents), choosing (choose, allow, test) and managing (create, list, update, delete)."""
+        """The signed-in person's keyring: the screens (context, types, agents), choosing (choose, allow, test) and managing (create, list, get, update, delete)."""
         return CredentialsApi(self)
 
     @cached_property
@@ -465,16 +468,22 @@ class RocketRideClient(
     # TASK METHODS
     # =========================================================================
 
-    async def get_task_token(self, project_id: str, source: str, *, team_id: str = '') -> 'str | None':
+    async def get_task_token(self, project_id: str, source: str, *, team_id: str = '') -> str:
         """
-        Resolve a running task's token from its project ID and source component.
+        Resolve a running task's control id from its project ID and source component.
 
-        The token is required for operations like terminate, restart, and
-        get_task_pipeline. Returns None if no task is currently running for
-        the given project/source pair.
+        The control id is what terminate, restart, send and the status verbs
+        take. Use it to find a control another session started (the id a
+        ``use()`` or ``submit()`` returned stays valid across a restart).
 
         The scope IS the kind: pass ``team_id`` to resolve the team's
         DEPLOYED run; omit it to resolve your own dev run.
+
+        RAISES when there is no such run, and when there is one the caller may
+        not see: the server resolves the run and checks ``task.monitor``
+        through one path, so a missing run and a refused one both come back as
+        an error rather than as a value. There is no "not found" return to
+        read -- a successful answer always carries the control id.
 
         Args:
             project_id: The project identifier.
@@ -482,30 +491,39 @@ class RocketRideClient(
             team_id: Address the team's deploy run; empty for your own dev run.
 
         Returns:
-            Task token string, or None if no matching task is running.
+            The control id.
+
+        Raises:
+            Exception: No such run, or one this caller may not monitor.
         """
         args = {'projectId': project_id, 'source': source}
         if team_id:
             args['teamId'] = team_id
         body = await self.call('rrext_get_token', **args)
-        return body.get('token')
+        # A successful answer always carries it: the server returns the control id in the token
+        # slot, and a run it cannot resolve raises instead of answering without one.
+        return body['token']
 
     async def get_task_pipeline(self, token: str) -> 'dict | None':
         """
         Retrieve the unresolved pipeline for a running task.
 
-        The pipeline is returned exactly as stored on the task —
-        ``${ROCKETRIDE_*}`` placeholders are NOT substituted, so no secrets
-        are included in the response.
+        The pipeline is returned exactly as stored on the task.
 
         Args:
-            token: Task token returned by :meth:`get_task_token`.
+            token: The control id returned by :meth:`get_task_token`.
 
         A run of another organization's published pipeline is refused: only
         the publisher's organization reads a published pipeline's source.
 
+        RAISES when there is no such task, and when there is one the caller may
+        not see: the server resolves the control and checks ``task.monitor``
+        through one path, so a missing task and a refused one both come back as
+        an error.
+
         Returns:
-            The unresolved pipeline dict, or None if the task is not found.
+            The unresolved pipeline dict, or None when the control carries no
+            pipeline -- which is a control's state, not a lookup failure.
         """
         body = await self.call('rrext_get_pipeline', token=token)
         return body.get('pipeline')
@@ -560,6 +578,20 @@ class RocketRideClient(
             # `or {}` (not a default) — a present-but-None body must also
             # normalize, exactly like call() and the TS SDK's `?? {}`.
             body = response.get('body') or {}
+            # `version` is documented as a string, and the server sends an OBJECT there:
+            # rocketlib.getVersion() returns {version, hash, stamp}. So the string is taken out of
+            # it and the object is kept whole under `build`. A server that sends a plain string is
+            # left alone and gets no `build`, which is what an older one does. Nothing invents a
+            # version: a probe without one stays without one rather than reporting an empty string
+            # as though the server had answered. The TypeScript SDK does the same, in getServerInfo.
+            reported = body.get('version')
+            if isinstance(reported, dict):
+                body['build'] = reported
+                inner = reported.get('version')
+                if isinstance(inner, str):
+                    body['version'] = inner
+                else:
+                    body.pop('version', None)
             # Resolve the endpoints HERE, where the probed URI is known, so
             # consumers always receive absolute URLs and never branch on
             # presence — a pre-endpoints server or an 'origin' sentinel both

@@ -8,8 +8,8 @@ description: "Six runnable agent templates: support triage, a write-and-review l
 Six agent templates you can run as they are. Each is one `.pipe` file in
 [`examples/agent-templates`](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates)
 and uses the `agent_rocketride` node, `llm_anthropic` with the `claude-haiku-4-5`
-profile, and `memory_internal`. To use another model, change the `profile` value
-(and the key under it) to any model listed in the `llm_anthropic` node page.
+model, and `memory_internal`. To use another model, change the `model` value
+to any model listed in the `llm_anthropic` node page.
 
 | Template | What it does |
 | --- | --- |

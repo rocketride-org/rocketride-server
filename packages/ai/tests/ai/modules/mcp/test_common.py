@@ -7,13 +7,13 @@ from ai.modules.mcp.tools._common import load_pipeline
 
 
 def test_load_pipeline_inline_dict():
-    pipeline = {'source': 'a', 'components': []}
+    pipeline = {'schema': 2, 'source': 'a', 'components': []}
 
     assert load_pipeline({'pipeline': pipeline}) == pipeline
 
 
 def test_load_pipeline_unwraps_nested_wrapper():
-    inner = {'source': 'a', 'components': []}
+    inner = {'schema': 2, 'source': 'a', 'components': []}
 
     assert load_pipeline({'pipeline': {'pipeline': inner}}) == inner
 

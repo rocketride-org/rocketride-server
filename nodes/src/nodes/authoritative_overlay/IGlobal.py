@@ -69,11 +69,11 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self):
         """Open the HTTP session every SEC request goes through, and create the empty submission cache and its lock."""
-        # The node, not the engine's environment, decides where its requests go
+        # The node, not the engine's environment, decides where its requests go: no_cookie_session()
+        # reads nothing from the environment and carries the operator's outbound proxy and CA.
         # The session may serve several callers: it keeps no cookie, so nothing of one call reaches
         # the next, and nothing a redirect sets reaches the host it redirects to
         self.session = no_cookie_session()
-        self.session.trust_env = False
         self._lock = threading.Lock()
         self._submissions = OrderedDict()
 

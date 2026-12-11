@@ -23,7 +23,7 @@
 
 """A pipe's SQL session through the node's database door (``self.database``): rocketride_sql's side of the seam.
 
-The server runs every statement (R7 §7.2): the gateway holds the connection, the credential and the transaction, and
+The server runs every statement: the gateway holds the connection, the credential and the transaction, and
 runs R10's ``PipeConnection`` on its side, so a transaction, its savepoint joins and its refusals behave as they do
 on a node's own connection. This session only translates:
 
@@ -659,7 +659,7 @@ class DoorSqlSession(SqlSession):
                     self._end_savepoint(_CREATE_SAVEPOINT, keep=False)
                 if not _isDbFailure(e):
                     raise
-                # Not yet a failure: another pipe may have created the table after this one looked (R97)
+                # Not yet a failure: another pipe may have created the table after this one looked
                 warning(f'Could not create table "{table}" ({e}); checking whether another pipe created it')
             else:
                 if joined:

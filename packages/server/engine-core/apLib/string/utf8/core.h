@@ -54,6 +54,11 @@ const uint32_t SURROGATE_OFFSET =
 // Maximum valid value for a Unicode code point
 const uint32_t CODE_POINT_MAX = 0x0010ffffu;
 
+// U+FFFD REPLACEMENT CHARACTER: what a malformed unit becomes, rather than a
+// code point invented out of whatever sat next to it. checked.h has its own
+// copy of this value for its error marker; this one is the shared constant
+const uint32_t REPLACEMENT_CHARACTER = 0x0000fffdu;
+
 template <typename octet_type>
 inline uint8_t mask8(octet_type oc) {
     return static_cast<uint8_t>(0xff & oc);

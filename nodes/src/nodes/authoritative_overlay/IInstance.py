@@ -24,7 +24,7 @@
 from rocketlib import IInstanceBase, warning, debug
 from ai.common.schema import Answer
 from .IGlobal import IGlobal
-from .connectors.sec import PERIOD_FILTER_KEYS, has_period_scope, query_sec
+from .connectors.sec import PERIOD_FILTER_KEYS, concept_label, has_period_scope, query_sec
 
 import re
 import json
@@ -175,9 +175,14 @@ class IInstance(IInstanceBase):
             self.preventDefault()
             return
 
+        # A log line names the outcome, the regulator and the concept, and the
+        # value by its length only: the value is the answer's content, which the
+        # engine log never carries.
+        label = concept_label(concept)
+
         normalized_text = _normalize_number(text)
         if normalized_text is None:
-            warning(f"Abstaining: Could not normalize extracted text '{text}' into a number.")
+            warning(f'Abstaining: the extracted value for {label} ({len(text)} characters) is not a number.')
             self.preventDefault()
             return
 
@@ -201,18 +206,17 @@ class IInstance(IInstanceBase):
 
         if not official_data:
             warning(
-                f"Abstaining: Extracted value '{text}' not found in {regulator_type} "
-                'authoritative data for the requested period.'
+                f'Abstaining: no {regulator_type} authoritative value for {label} was found for the requested period.'
             )
             self.preventDefault()
             return
 
         if not any(math.isclose(normalized_text, v, rel_tol=1e-9, abs_tol=1e-6) for v in official_data):
             warning(
-                f"Abstaining: Value mismatch. Extracted '{text}' (normalized: {normalized_text}) "
-                f'does not match official data from {regulator_type}.'
+                f'Abstaining: value mismatch. The extracted value for {label} '
+                f'does not match the official data from {regulator_type}.'
             )
             self.preventDefault()
             return
 
-        debug(f"Authoritative Match: '{text}' verified against {regulator_type} database.")
+        debug(f'Authoritative match: the extracted value for {label} matches the {regulator_type} database.')

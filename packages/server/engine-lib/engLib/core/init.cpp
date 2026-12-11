@@ -35,7 +35,7 @@ application::Opt AutoTerm{"--autoterm"};
 
 //-------------------------------------------------------------------------
 /// @details
-///		Set by the server when a launch line is due on stdin (R293, R294):
+///		Set by the server when a launch line is due on stdin:
 ///		the launch's secrets, which the task file does not carry
 ///		(engLib/launch)
 //-------------------------------------------------------------------------
@@ -175,6 +175,20 @@ Error init() noexcept {
 
     // Initialize permissions
     if (auto ccode = perms::init()) return ccode;
+
+    // THE ENVIRONMENT IS SEALED HERE, LAST, on a hosted engine. Everything
+    // above this line that legitimately reads the environment has run: the
+    // command line, the user file's `variables`, the paths, and the vars
+    // added at the top of this function. Nothing after it does - every
+    // expansion from here on is a `%name%` substitution, which the seal
+    // leaves alone.
+    //
+    // Last in start rather than at the first task, so there is no window
+    // between the two in which a node global or a binding could be handed
+    // tenant text, and so that "the first task" is not a thing to get right
+    // under concurrency. One way and process wide: see application/api.h for
+    // why a scope carried per thread cannot make this guarantee
+    if (application::hosted()) application::sealEnvironment();
 
     return {};
 }

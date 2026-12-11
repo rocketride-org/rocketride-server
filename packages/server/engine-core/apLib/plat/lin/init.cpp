@@ -33,16 +33,14 @@ namespace {
 const char *const DumpableEnv = "RR_DUMPABLE";
 
 /// Whether the engine runs hosted: the server is started --saas, its tasks
-/// --hosted, and neither can be removed by a pipeline
-bool hosted() noexcept {
-    for (const auto &arg : application::args())
-        if (arg == "--saas" || arg == "--hosted") return true;
-    return false;
-}
+/// --hosted, and neither can be removed by a pipeline. The test moved to
+/// application::hosted() when a second rule needed it; this name is kept so
+/// the call sites below read as they did
+bool hosted() noexcept { return application::hosted(); }
 
 //-----------------------------------------------------------------------------
 /// @details
-///		Clear the process's dumpable flag (R348). A dumpable process that
+///		Clear the process's dumpable flag. A dumpable process that
 ///		dies of a core-dumping signal (every fatality ends in abort()) is
 ///		dumped by the kernel to the host's core_pattern, whatever the engine
 ///		was asked: to a file when RLIMIT_CORE allows, and through a piped
@@ -74,7 +72,7 @@ void closeDumpable() noexcept {
 }  // namespace
 
 void init() noexcept {
-    // Not dumpable from the start (R348), before Crashpad, which reads the
+    // Not dumpable from the start, before Crashpad, which reads the
     // flag as it starts
     closeDumpable();
 

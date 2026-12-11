@@ -102,7 +102,7 @@ const loadedModules = new Set<string>();
 // container keeps running that code for the document's lifetime, whatever is
 // registered for it later (a refused repoint, a later manifest batch). Read
 // by loadedRegistryVersion: what the app's client stamps on a run of the
-// app's own pipe (R252). The manifest entry's registryVersion is where the
+// app's own pipe. The manifest entry's registryVersion is where the
 // NEXT load would resolve, which an override of an unloaded app or a refused
 // repoint leaves apart from the code actually running.
 const committedEntries = new Map<string, string>();

@@ -60,8 +60,6 @@ import { useFlowPreferences } from './FlowPreferencesContext';
 import { useFlowProject } from './FlowProjectContext';
 import { deepEquals, hasConfigurableSchema } from '../util/helpers';
 import { PIPELINE_SCHEMA_VERSION, constantMarkers, validateConfig } from 'shell';
-import type { INodeSchema } from 'shell';
-import { unknownConfigKeyNodes } from 'shared/tools/pipelines/convertOnOpen';
 
 // =============================================================================
 // Quick-add state (click handle → popup → create + connect)
@@ -312,7 +310,7 @@ function projectContentSig(project?: { components?: unknown } | null): string {
  */
 export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactElement {
 	const { isLocked, projectLayout, updateProjectLayout } = useFlowPreferences();
-	const { currentProject, initialViewport, servicesJson, requestNodeSchema, onContentChanged, patchToolchainState, onUnknownConfigKeys } = useFlowProject();
+	const { currentProject, initialViewport, servicesJson, requestNodeSchema, onContentChanged, patchToolchainState } = useFlowProject();
 
 	// --- ReactFlow hooks ---------------------------------------------------
 
@@ -794,7 +792,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			// Non-configurable definitions never flag the node as needing
 			// configuration; configurable ones take the resolver's verdict.
 			if (service?.properties && hasConfigurableSchema(service)) {
-				formDataValid = validateConfig(service, config).length === 0;
+				formDataValid = validateConfig(service, config, data.provider).length === 0;
 			}
 
 			// Default the display name from the service catalog if not already set
@@ -966,7 +964,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 					// Non-configurable definitions render no config form: force
 					// valid (self-healing any stale persisted flag) instead of
 					// validating a form the user could never fill in.
-					const valid = hasConfigurableSchema(service) ? validateConfig(service, config).length === 0 : true;
+					const valid = hasConfigurableSchema(service) ? validateConfig(service, config, provider).length === 0 : true;
 					(data as any).formDataValid = valid;
 					if (!valid) unconfigured++;
 				}
@@ -1121,7 +1119,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			// Non-configurable definitions render no config form: force valid
 			// (self-healing any stale persisted flag) instead of validating a
 			// form the user could never fill in.
-			const valid = hasConfigurableSchema(service) ? validateConfig(service, config).length === 0 : true;
+			const valid = hasConfigurableSchema(service) ? validateConfig(service, config, provider).length === 0 : true;
 			if (configChanged || (data as any).formDataValid !== valid) {
 				changed = true;
 				return { ...node, data: { ...data, config, formDataValid: valid } };
@@ -1169,27 +1167,6 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			}
 		}
 	}, [nodes, servicesJson, requestNodeSchema]);
-
-	// --- Report nodes whose config carries keys their schema does not declare ---
-	// The pre-format-switch shape (plan §5.6.8, B20) shows up as unknown keys
-	// once a provider's full definition is in; the editor frame takes the list
-	// to the server's converter. Reported only when the list changes, so the
-	// frame's once-per-revision rule never sees a repeat for the same nodes.
-	const reportedUnknownRef = useRef<string>('');
-	useEffect(() => {
-		if (!onUnknownConfigKeys) return;
-		const ids = unknownConfigKeyNodes(
-			nodes.map((node) => {
-				const data = node.data as Record<string, unknown>;
-				return { id: node.id, provider: data?.provider as string | undefined, config: data?.config as Record<string, unknown> | undefined };
-			}),
-			servicesJson as Record<string, Partial<INodeSchema> | undefined>
-		);
-		const key = ids.join('\n');
-		if (key === reportedUnknownRef.current) return;
-		reportedUnknownRef.current = key;
-		onUnknownConfigKeys(ids);
-	}, [nodes, servicesJson, onUnknownConfigKeys]);
 
 	// --- Restore viewport + clear loading guard when flow is ready ----------
 	useEffect(() => {

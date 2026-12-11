@@ -42,6 +42,7 @@ import gc
 import inspect
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -52,6 +53,7 @@ import threading
 import time
 import warnings
 import tracemalloc
+from collections import OrderedDict
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import List
@@ -824,6 +826,113 @@ def test_ddl_in_a_transaction_shows_to_its_handle_and_drops_the_cache_when_it_en
     assert set(_call(other, 'schema')['tables']) == {'t'}
     _call(door, 'commit')
     assert set(_call(other, 'schema')['tables']) == {'t', 'w'}
+
+
+@pytest.fixture
+def fresh_schema_cache(monkeypatch):
+    """An empty schema cache for the test; the process's own is put back after it."""
+    monkeypatch.setattr(database, '_schema_entries', OrderedDict())
+    monkeypatch.setattr(database, '_schema_generations', {})
+    monkeypatch.setattr(database, '_schema_dropped', {})
+    monkeypatch.setattr(database, '_schema_state', {'bytes': 0, 'floor': 0})
+
+
+def _reflection(columns):
+    """A reflection as _reflect gives it: one table of ``columns`` columns."""
+    return {
+        'tables': {'t': [{'name': f'c{i}', 'type': 'TEXT', 'nullable': True} for i in range(columns)]},
+        'primary_key': {'t': []},
+        'foreign_keys': {'t': []},
+    }
+
+
+def _store(key, reflection):
+    """Store ``reflection`` for ``key`` as a reflection begun now would."""
+    database._schema_store(key, database._schema_lookup(key)[1], reflection)
+
+
+def _stored(key):
+    return key in database._schema_entries
+
+
+def test_the_schema_caches_byte_caps_are_named():
+    assert database.SCHEMA_CACHE_BYTES == 32 * 1024 * 1024
+    assert database.SCHEMA_ENTRY_BYTES == 4 * 1024 * 1024
+
+
+def test_storing_a_schema_sweeps_another_targets_expired_entry(fresh_schema_cache, monkeypatch):
+    # Failing first: an expired entry was removed only when its own key was read again, so a target read once was
+    # held for the life of the process
+    now = [1000.0]
+    monkeypatch.setattr(database, '_clock', lambda: now[0])
+    _store('a', _reflection(3))
+    now[0] += database.SCHEMA_TTL + 1
+    _store('b', _reflection(3))
+    assert not _stored('a') and _stored('b')
+    assert database._schema_held() == (1, database._held_bytes(_reflection(3), 1 << 30))
+
+
+def test_the_schema_cache_holds_at_most_its_byte_cap_and_drops_the_oldest(fresh_schema_cache, monkeypatch):
+    # Failing first: the cache had no bound in bytes (nor in entries): every target's reflection was kept
+    one = database._held_bytes(_reflection(50), 1 << 30)
+    monkeypatch.setattr(database, 'SCHEMA_CACHE_BYTES', 3 * one + one // 2)
+    keys = [f'cap-{i}' for i in range(10)]
+    for key in keys:
+        _store(key, _reflection(50))
+        assert database._schema_held()[1] <= database.SCHEMA_CACHE_BYTES
+    assert database._schema_held() == (3, 3 * one)
+    assert [key for key in keys if _stored(key)] == keys[-3:]
+    # The latest are answered as stored; the oldest went, so its next read reflects again
+    assert database._schema_lookup(keys[-1])[0] == _reflection(50)
+    assert database._schema_lookup(keys[0])[0] is None
+
+
+def test_a_reflection_over_the_entry_cap_is_answered_and_reflected_again_not_cached(
+    door, db_path, fresh_schema_cache, monkeypatch
+):
+    # Failing first: a reflection of any size was cached, so the second read served it and missed the new table
+    monkeypatch.setattr(database, 'SCHEMA_ENTRY_BYTES', 1)
+    assert set(_call(door, 'schema')['tables']) == {'t'}
+    _create_behind_the_door(db_path, 'u')
+    assert set(_call(door, 'schema')['tables']) == {'t', 'u'}
+    assert database._schema_held() == (0, 0)
+
+
+def test_a_target_the_byte_cap_pushed_out_is_reflected_again_and_answered_as_it_is(
+    door, handles, db_path, fresh_schema_cache, monkeypatch
+):
+    assert set(_call(door, 'schema')['tables']) == {'t'}
+    entries, held = database._schema_held()
+    assert entries == 1 and held > 0
+    # A cap of the one reflection it holds: another target's reflection pushes the first out
+    monkeypatch.setattr(database, 'SCHEMA_CACHE_BYTES', held)
+    assert set(_call(handles(key='another-target'), 'schema')['tables']) == {'t'}
+    entries, now_held = database._schema_held()
+    assert entries <= 1 and now_held <= database.SCHEMA_CACHE_BYTES and not _stored(door._key)
+    _create_behind_the_door(db_path, 'u')
+    assert set(_call(door, 'schema')['tables']) == {'t', 'u'}
+
+
+def test_a_dropped_targets_generation_is_forgotten_and_a_reflection_from_before_still_stores_nothing(
+    fresh_schema_cache, monkeypatch
+):
+    # Failing first: every target ever dropped kept its generation counter for the life of the process
+    now = [1000.0]
+    monkeypatch.setattr(database, '_clock', lambda: now[0])
+    # A reflection begins, then DDL drops the target: what it reflected is stale and is not stored
+    _, before = database._schema_lookup('dropped')
+    database._schema_drop('dropped')
+    database._schema_store('dropped', before, _reflection(1))
+    assert not _stored('dropped')
+    # Past the reflection's whole bound, another target's store forgets the dropped target's generation
+    now[0] += database.SCHEMA_TOTAL_SECONDS
+    _store('another', _reflection(1))
+    assert 'dropped' not in database._schema_generations and 'dropped' not in database._schema_dropped
+    # The reflection from before the drop still stores nothing; one begun now does
+    database._schema_store('dropped', before, _reflection(1))
+    assert not _stored('dropped')
+    _store('dropped', _reflection(1))
+    assert _stored('dropped')
 
 
 @pytest.mark.parametrize(
@@ -3687,6 +3796,24 @@ def test_a_nodes_cursor_left_inside_a_row_is_closed_and_named(monkeypatch):
     assert body['rows'] == [{'a': 'r0'}, {'a': 'big1' + 'x' * 20}]
 
 
+def test_a_nodes_cursor_whose_whole_row_is_refused_for_memory_is_closed_and_named(monkeypatch):
+    # A chunked row read whole whose text past ASCII the pool cannot hold: the FETCH moved past it, so where the
+    # cursor stands is not the door's count; it is closed, never read again a row off
+    monkeypatch.setattr(database, '_CHUNK_BYTES', 5)
+
+    def refused(self, position, column):
+        raise database._memory_failure('busy')
+
+    monkeypatch.setattr(database._Rows, '_row_widened', refused)
+    conn = _PgNodeCursorConn(rows=[('r0',), ('é' * 20,), ('r2',)])
+    backend = _declare(conn)
+    backend.call('execute', {'sql': 'FETCH 1 FROM c'}, None)
+    with pytest.raises(DoorQueryFailure) as caught:
+        backend.call('execute', {'sql': 'FETCH 1 FROM c'}, None)
+    assert '"c"' in str(caught.value)
+    assert conn.sent[-1] == 'CLOSE "c"' and 'c' not in backend._node_cursors
+
+
 def test_a_door_cursor_left_inside_a_row_is_closed(monkeypatch):
     monkeypatch.setattr(database, '_CHUNK_BYTES', 5)
     conn = _PgCursorConn([('r0',), ('big1' + 'x' * 20,)])
@@ -3781,21 +3908,24 @@ def test_uuid_arrays_and_hstores_are_written_from_their_text_as_the_codec_writes
         database._uuid_json('A' * 36)
 
 
-@pytest.mark.parametrize('mib', [8, 32, 60])
-def test_uuid_arrays_of_megabytes_are_answered_where_the_reply_fits(mib, monkeypatch):
-    # A uuid[] is written from its text with nothing kept per uuid (failing first, psycopg2's caster
-    # built an object a uuid, and a later list of strings held a copy of each). Its
-    # reply is the text and two quotes a uuid: 8, 32 and 60 MiB of text are answered within the 64 MiB cap
-    size = mib * 1048576
+def _assert_uuid_array_answered_where_it_fits(array_json, size: int) -> None:
+    """
+    A uuid[] of ``size`` bytes of text is answered within three times its reply at peak, and refused one byte short.
+
+    Args:
+        array_json: The writer (``database._array_json``, or a stand-in with its signature).
+        size: The array's text size in bytes.
+    """
     count = size // 37
     uuids = '{' + ','.join(_uuid_text(n) for n in range(count)) + '}'
     tracemalloc.start()
     try:
-        written = database._array_json(uuids, database.MAX_RESULT_BYTES, _UUID_ARRAY_PLAN, None)
+        written = array_json(uuids, database.MAX_RESULT_BYTES, _UUID_ARRAY_PLAN, None)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert written is not None and peak < 3 * len(written), (mib, peak / len(uuids))
+    assert written is not None
+    assert peak < 3 * len(written), f'{size} bytes: peak {peak / len(written):.2f} times the reply'
     assert len(written) == len(uuids) + 2 * count <= database.MAX_RESULT_BYTES
     assert written.startswith(f'["{_uuid_text(0)}",') and written.endswith(f',"{_uuid_text(count - 1)}"]')
     # The mutation pair: a reply one byte past its room is refused as it is written, holding no more than it wrote
@@ -3803,11 +3933,50 @@ def test_uuid_arrays_of_megabytes_are_answered_where_the_reply_fits(mib, monkeyp
     del written
     tracemalloc.start()
     try:
-        refused = database._array_json(uuids, room, _UUID_ARRAY_PLAN, None)
+        refused = array_json(uuids, room, _UUID_ARRAY_PLAN, None)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert refused is None and peak < 3 * len(uuids), peak
+    assert refused is None
+    assert peak < 3 * len(uuids), f'{size} bytes refused: peak {peak / len(uuids):.2f} times the text'
+
+
+#: The one cap the quick sizes are answered within: the bounds are ratios, so a 1 MiB cap shows what the 64 MiB one
+#: would (minutes to trace under coverage)
+_QUICK_CAP = 1024 * 1024
+
+
+@pytest.mark.parametrize(
+    'size, cap',
+    [
+        (128 * 1024, _QUICK_CAP),
+        (512 * 1024, _QUICK_CAP),
+        (960 * 1024, _QUICK_CAP),
+        *(pytest.param(mib * 1048576, None, marks=pytest.mark.slow) for mib in (8, 32, 60)),
+    ],
+)
+def test_uuid_arrays_are_answered_where_the_reply_fits(size, cap, monkeypatch):
+    # A uuid[] is written from its text with nothing kept per uuid (failing first, psycopg2's caster
+    # built an object a uuid, and a later list of strings held a copy of each). Its
+    # reply is the text and two quotes a uuid: 128, 512 and 960 KiB of text are answered within a 1 MiB cap. The
+    # bounds are ratios, so this cap shows what the 64 MiB one would; from 128 KiB the one slice of pieces held
+    # besides the output (_PIECES) is well inside them. The slow step answers 8, 32 and 60 MiB within the real 64 MiB
+    # cap (60 MiB a reply near it), where each took minutes under tracemalloc on a small runner
+    if cap is not None:
+        monkeypatch.setattr(database, 'MAX_RESULT_BYTES', cap)
+    _assert_uuid_array_answered_where_it_fits(database._array_json, size)
+
+
+def test_a_uuid_array_writer_that_keeps_each_uuid_fails_the_peak_ratio():
+    # The check above, on a stand-in shaped like the old path: a string kept per uuid, then the reply built from them.
+    # Memory kept a uuid costs more than the uuid's own text, so the peak passes three times the reply
+    def keeping_each_uuid(text, room, plan, _context):
+        kept = text[1:-1].split(',')
+        written = '[' + ','.join([f'"{uuid}"' for uuid in kept]) + ']'
+        return written if len(written) <= room else None
+
+    with pytest.raises(AssertionError, match='times the reply'):
+        _assert_uuid_array_answered_where_it_fits(keeping_each_uuid, 1048576)
 
 
 def test_an_hstore_is_written_pair_by_pair_with_no_dict_and_no_four_times_bound():
@@ -4045,6 +4214,29 @@ def test_a_guarded_cursor_whose_rows_the_gate_nulled_answers_too_large_and_never
     assert 'c' not in backend._node_cursors
 
 
+def _within(deadline: float, now: float, timeout: float) -> bool:
+    """
+    Whether ``deadline`` is at most ``timeout`` seconds after ``now``, compared in whole milliseconds.
+
+    A deadline armed as ``monotonic() + timeout`` and read back against a later ``monotonic()`` can come out a few
+    ulps past ``timeout`` when the clock has not moved (Windows steps it 15.6 ms at a time): ``(now + 300.0) - now``
+    is not always 300.0 in floats. Milliseconds are far coarser than that rounding and far finer than the check.
+    """
+    return round((deadline - now) * 1000) <= round(timeout * 1000)
+
+
+def test_the_deadline_check_holds_at_the_float_edge_and_still_refuses_a_deadline_past_the_timeout():
+    # Failing first: the plain comparison refuses a deadline one ulp past the timeout, which is what float rounding of
+    # (now + timeout) - now can give when the clock has not moved; the millisecond comparison takes it
+    now, timeout = 16378.578, database.DEFAULT_EXECUTE_TIMEOUT
+    edge = math.nextafter(now + timeout, math.inf)
+    assert not (edge - now <= timeout)
+    assert _within(edge, now, timeout)
+    # The mutation pair: a deadline two milliseconds past the timeout is past it
+    assert not _within(now + timeout + 0.002, now, timeout)
+    assert _within(now + timeout - 1.0, now, timeout)
+
+
 def test_an_unwrapped_cursors_row_past_the_gates_budget_is_refused_and_the_cursor_counted_one_row_on():
     # A cursor read as written (FOR UPDATE here) is fetched one row a FETCH, each armed with
     # the reply bytes left and one row's framing, keep, under the operation's deadline; a row past it comes NULL and
@@ -4056,7 +4248,7 @@ def test_an_unwrapped_cursors_row_past_the_gates_budget_is_refused_and_the_curso
     assert backend._node_cursors['c'].position == 1
     reply, mode, deadline = conn.fetch_arms()[-1]
     assert (reply, mode) == (database.MAX_RESULT_BYTES + database._framed(database._ROW_FRAMES_MAX), 'keep')
-    assert deadline is not None and deadline - time.monotonic() <= database.DEFAULT_EXECUTE_TIMEOUT
+    assert deadline is not None and _within(deadline, time.monotonic(), database.DEFAULT_EXECUTE_TIMEOUT)
     # The mutation pair: unflagged, the row is the node's
     gate.flag = None
     assert _decoded(backend.call('execute', {'sql': 'FETCH 1 FROM c'}, None)[0])['rows'] == [{'a': 'x' * 10}]
@@ -6191,6 +6383,8 @@ def test_live_postgres_where_current_of_works_on_a_limited_cursor(live_pg_backen
     _call(backend, 'rollback')
 
 
+# A bound on wall-clock speed: the slow-test step runs it in a process of its own, without the coverage tracer
+@pytest.mark.slow
 def test_live_postgres_the_guards_cost_at_most_twice_the_raw_read(live_pg_backend, live_pg_admin):
     # Failing first: the paging lookahead was about 100x the raw read on 25,000 rows (a max frame recomputed per row);
     # the sum frame slides in constant time. Target: within 2x of raw on a 25,000-row, 5-column read
@@ -6446,8 +6640,10 @@ def _temp_written(admin):
         return cur.fetchone()
 
 
-# Counts the process's byte pool or the database's backends: one worker at a time under --dist loadgroup
+# Counts the process's byte pool or the database's backends: one worker at a time under --dist loadgroup. Its first
+# page has a wall-clock bound: the slow-test step runs it in a process of its own, without the coverage tracer
 @pytest.mark.xdist_group('doors-live-shared')
+@pytest.mark.slow
 def test_live_postgres_the_cursor_paths_hold_no_row_ahead_and_their_fetches_stay_under_work_mem(
     live_pg_backend, live_pg_admin
 ):

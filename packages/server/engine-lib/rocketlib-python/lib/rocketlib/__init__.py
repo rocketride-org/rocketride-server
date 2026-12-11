@@ -62,7 +62,7 @@ from .error import Ec
 from .config import ConfigError
 from .config import ConfigView
 from .config import NodeInfo
-from .config import resolveConfig
+from .config import reserved_problems, resolveConfig
 from .doors import DoorError
 from .doors import DoorMemoryError
 from .doors import DoorQueryError
@@ -210,6 +210,7 @@ __all__ = [
     'readLine',
     'releaseGlobals',
     'resolveConfig',
+    'reserved_problems',
     'PROTOCOL_CAPS',
     'SERVICE_MODE',
     'setNodeChannel',

@@ -40,7 +40,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name
 from ai.common.utils.image_utils import image_to_bytes
 from ai.common.utils.cuda_utils import pick_torch_device, pick_torch_dtype, model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
@@ -342,7 +342,7 @@ class Captioner:
         # The request this call works for, read here: on a request step's
         # thread the engine's step mark wins over any context node code runs
         # this call in (one captured under another request), and the worker
-        # is a step of that request, so its GPU time lands there alone (R389)
+        # is a step of that request, so its GPU time lands there alone
         request = _metrics._current()
 
         def _work():

@@ -136,6 +136,13 @@ FILES_URL_EXPIRES_IN = 300
 #: another limit (the account FileStore's own ``read`` default).
 FILES_READ_MAX_SIZE = 100 * 1024 * 1024
 
+#: The kind of the vector door's refusal of a render page whose object changed since the reader's first page.
+DOCUMENT_CHANGED = 'document_changed'
+
+#: How many times ``NodeVector.render`` reads an object, from its first page, before it gives up on one that
+#: keeps changing while it is read.
+RENDER_ATTEMPTS = 3
+
 # ==== The channel ============================================================
 
 
@@ -2444,13 +2451,49 @@ class NodeVector(_TransactionDoor):
 
         Returns:
             Its content: its chunks' content in chunk order, as one text.
+
+        Raises:
+            DoorRefused: The object changed while it was being read, on each of
+                :data:`RENDER_ATTEMPTS` reads (``kind`` :data:`DOCUMENT_CHANGED`);
+                or the server refused the read.
+        """
+        # A long object comes in pages, each its own read: one that changed between two pages is read again from
+        # the first, so its text is never the start of one version joined to the end of another
+        for _ in range(RENDER_ATTEMPTS):
+            try:
+                return self._render_pages(collection, object_id)
+            except DoorRefused as e:
+                if getattr(e, 'kind', None) != DOCUMENT_CHANGED:
+                    raise
+        refused = DoorRefused(
+            f'render: the object {object_id!r} of the collection {collection!r} changed while it was being read, '
+            f'{RENDER_ATTEMPTS} times; read it again later'
+        )
+        refused.kind = DOCUMENT_CHANGED
+        raise refused
+
+    def _render_pages(self, collection: str, object_id: str) -> str:
+        """
+        Every page of an object, from its first: the first asked with no version, each later one with the first's.
+
+        Raises:
+            DoorRefused: A later page's object is no longer of the first page's
+                version (``kind`` :data:`DOCUMENT_CHANGED`), or any other refusal.
         """
         # The text comes in pages counted in characters, which never split one (a byte offset could fall
         # inside a multi-byte character): read every page, as the node's render read the whole object
         parts: List[str] = []
         offset: Optional[int] = 0
+        # The first page's version; a server that answers none (an older one) is read as before, with none
+        version: Optional[str] = None
         while offset is not None:
-            body = self._call('render', collection=collection, objectId=object_id, offset=offset) or {}
+            arguments: Dict[str, Any] = {'collection': collection, 'objectId': object_id, 'offset': offset}
+            if version is not None:
+                arguments['version'] = version
+            body = self._call('render', **arguments) or {}
+            if offset == 0:
+                answered = body.get('version')
+                version = answered if isinstance(answered, str) else None
             parts.append(str(body.get('text') or ''))
             following = body.get('next')
             if following is not None and (not isinstance(following, int) or following <= offset):
@@ -2602,7 +2645,12 @@ class NodeGraph(_HandleDoor):
         Describe a graph's labels and their property types.
 
         Returns:
-            ``{nodes, edges}``.
+            ``{nodes, edges}``: ``nodes`` maps a vertex label to its sampled ``[property, type]`` pairs, and
+            ``edges`` lists ``{type, start, end}``, one sampled edge per edge label. A schema the door had to cut
+            says so, as a cut query does: ``more`` is true, with ``propertyCounts`` (a cut label's full number of
+            properties) and ``labelCounts`` (the graph's full number of vertex labels as ``nodes`` and of edge
+            labels as ``edges``, each only for the kind that was cut) beside it. None of the three is there when
+            nothing was cut, so a schema without ``more`` is whole.
         """
         return self._call('schema', graph=graph, refresh=bool(refresh))
 

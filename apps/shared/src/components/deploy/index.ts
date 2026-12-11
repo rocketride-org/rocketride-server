@@ -39,6 +39,3 @@ export type { IPublishTarget, IPublishToDialogProps } from './PublishToDialog';
 export { ServingStateWord } from './ServingStateWord';
 export type { IServingStatus, IServingStateWordProps } from './ServingStateWord';
 
-// The conversion notices of a version just published.
-export { PublishNotices, publishNoticesOf } from './PublishNotices';
-export type { IPublishNoticesProps } from './PublishNotices';

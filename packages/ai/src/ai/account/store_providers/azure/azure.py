@@ -3,10 +3,23 @@
 import asyncio
 import functools
 import json
+import logging
 from fnmatch import fnmatch
 from typing import Any, Optional
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
-from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, STORE_MAX_RETRY_ATTEMPTS
+from ...store import (
+    PROBE_TIMEOUT_SECONDS,
+    STORE_MAX_RETRY_ATTEMPTS,
+    IStore,
+    StorageError,
+    StorageNotFoundError,
+    StoreUnavailable,
+    VersionMismatchError,
+    call_within,
+    store_display_name,
+)
+
+_log = logging.getLogger(__name__)
 
 
 def _transient_errors() -> tuple:
@@ -164,18 +177,62 @@ class AzureBlobStore(IStore):
     # Public Methods (IStore Interface Implementation)
     # =========================================================================
 
+    async def probe(self) -> None:
+        """
+        Ask Azure whether the container exists and this server may reach it: one property read, nothing else.
+
+        The read has 5 s to connect, 5 s to read and no retry, on a thread of
+        its own, and the whole probe is held to ``PROBE_TIMEOUT_SECONDS``
+        (``call_within``: a call still blocked then does not hold the start).
+
+        The answer is classed by Azure's error code:
+        - ``ContainerNotFound`` (or a 404): the container is missing; refused.
+        - an ``Authorization…`` code (``AuthorizationFailure``, ``AuthorizationPermissionMismatch`` and the rest of
+          that family): the account answered and this identity may not read the container's properties, which an
+          identity with blob permissions only cannot. Not refused: one warning names the store.
+        - anything else (``AuthenticationFailed``, a wrong key or signature; a transport failure; no answer in
+          time; no client at all): unreachable, refused with Azure's own reason.
+
+        Raises:
+            StoreUnavailable: The container does not exist, or could not be reached.
+        """
+        what = f'The store container {store_display_name(self._container)}'
+
+        def properties() -> None:
+            container = self._get_client().get_container_client(self._container)
+            container.get_container_properties(timeout=5, connection_timeout=5, read_timeout=5, retry_total=0)
+
+        try:
+            await call_within(properties, PROBE_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise StoreUnavailable(
+                what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
+            ) from None
+        except Exception as e:  # noqa: BLE001 - every failure is classed below
+            code = str(getattr(e, 'error_code', '') or '')
+            if code == 'ContainerNotFound' or getattr(e, 'status_code', None) == 404:
+                raise StoreUnavailable(what, missing=True) from None
+            if code.startswith('Authorization'):
+                # The account answered: only this identity's permission is refused, so the server starts.
+                _log.warning(
+                    '%s answered, but this server may not read its properties (%s); the server starts, and reads '
+                    'and writes the store with the permissions it has',
+                    what,
+                    code,
+                )
+                return
+            first_line = (str(getattr(e, 'message', '') or e).strip().splitlines() or [''])[0]
+            reason = f'{code}: {first_line}' if code else f'{type(e).__name__}: {first_line}'
+            raise StoreUnavailable(what, missing=False, reason=reason) from None
+
     @_retried
     async def write_object(self, filename: str, data: bytes) -> None:
         """
         Upload bytes to Azure Blob unchanged, in one request, with retry logic.
 
-        ``write_bytes`` (the base class's) is left as it is: it goes through
-        ``write_file`` as Latin-1 text, which this store uploads as UTF-8, and
-        the base ``read_bytes`` undoes that. Data already stored that way (app
-        builds, seeded apps) keeps being read correctly. This method is the
-        one that stores the bytes as given, for callers that read them back
-        with the handle API, which returns the blob's raw bytes
-        (``FileStore.put_bytes``).
+        ``write_bytes`` is this same upload, and ``read_bytes`` and the handle
+        API read the blob's raw bytes back, so every write path stores what
+        it was given and every read path returns it.
 
         Retries with exponential backoff on connection or timeout errors,
         the Azure SDK's transport errors included (``_is_transient``).
@@ -193,6 +250,61 @@ class AzureBlobStore(IStore):
             if _is_transient(e):
                 raise
             raise StorageError(f'Failed to write file {filename} to Azure: {e}') from e
+
+    async def write_bytes(self, filename: str, data: bytes) -> None:
+        """
+        Store ``data`` as the blob's bytes, exactly as given (``write_object``'s upload, with its retries).
+
+        The base class's ``write_bytes`` goes through ``write_file`` as
+        Latin-1 text, which this store uploads as UTF-8: every byte above
+        0x7F was stored as two, so the handle API, a signed URL or another
+        server read back something other than what was written. No
+        environment keeps its store on Azure, so nothing stored that way is
+        read with this method.
+
+        Args:
+            filename: Relative path to the file.
+            data: The bytes to store.
+
+        Raises:
+            StorageError: If the write fails.
+        """
+        await self.write_object(filename, data)
+
+    @_retried
+    async def read_bytes(self, filename: str) -> bytes:
+        """
+        Read the blob's bytes exactly as stored, with retry logic.
+
+        The base class's ``read_bytes`` decodes the blob as UTF-8 text first
+        (``read_file``), which fails on bytes that are not UTF-8 (an image, an
+        archive) and returns other bytes for text outside Latin-1.
+
+        Args:
+            filename: Relative path to the file.
+
+        Returns:
+            The blob's content.
+
+        Raises:
+            StorageNotFoundError: If the blob does not exist.
+            StorageError: If the read fails.
+        """
+        try:
+            client = self._get_client()
+            blob_client = client.get_blob_client(
+                container=self._container,
+                blob=self._get_blob_name(filename),
+            )
+            return bytes(await asyncio.to_thread(lambda: blob_client.download_blob().readall()))
+
+        except _transient_errors():
+            # Let these bubble up for retry
+            raise
+        except Exception as e:
+            if 'BlobNotFound' in str(e) or 'ResourceNotFound' in str(e):
+                raise StorageNotFoundError(f'File not found: {filename}')
+            raise StorageError(f'Failed to read file {filename} from Azure: {e}') from e
 
     @_retried
     async def write_file(self, filename: str, data: str) -> None:

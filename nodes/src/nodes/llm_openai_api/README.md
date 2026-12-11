@@ -93,18 +93,15 @@ Settings → Agent Connections with the server's OpenAI API base as its URL (for
 `https://api.featherless.ai/v1`, or `http://localhost:11434/v1` for a local Ollama) and
 the key the server expects, then choose it for the node (for yourself, your team or the
 workspace). The node fetches its key when the pipeline starts. A server that takes no key
-needs none in the connection.
-
-A pipe saved with a `base_url` converts with a warning that names it ("this pipe used the
-server …"), so the connection can be made for that server.
+needs none in the connection. A server behind a private CA, or with a self-signed
+certificate, takes that CA's PEM certificate in the connection's **CA certificate**: it is
+trusted beside the usual roots and the server's outbound CA, never instead of them.
 
 The Nebius preset declares a `nebius` credential instead: its connection holds only the
 Token Factory API key, and the type fixes the URL to Nebius's own API.
 
 A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
-connections existed still opens: the `apikey` and `base_url` it stored are dropped when it
-is converted, so the URL it used must be the URL of the connection chosen for the node.
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 
 ## Notes
 

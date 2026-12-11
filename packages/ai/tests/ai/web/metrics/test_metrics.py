@@ -37,7 +37,7 @@ Tests cover:
 - _add_time_to() — booking to a named request tree
 - Holds — a tree's close waits for the work still holding it
 - Delivered trees — a late booking goes to the totals only
-- Node code names no tree — binding and closing a tree are the engine's (R389)
+- Node code names no tree — binding and closing a tree are the engine's
 - The engine block — the engine's own figures in each snapshot
 """
 
@@ -436,7 +436,7 @@ class TestRequestLink:
         assert m.current_trace() == 5
         previous = m._set_current_trace(None)
         assert m.current_trace() is None
-        # What comes back restores the binding: the engine-minted object, never the bare id (R389)
+        # What comes back restores the binding: the engine-minted object, never the bare id
         assert previous != 5
         m._set_current_trace(previous)
         assert m.current_trace() == 5
@@ -582,7 +582,7 @@ class TestDeliveredTrees:
 
 
 # ============================================================================
-# NODE CODE NAMES NO TREE (R389)
+# NODE CODE NAMES NO TREE
 # ============================================================================
 
 

@@ -36,7 +36,7 @@ import os
 import re
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from rocketlib import debug
 
@@ -300,6 +300,32 @@ class AccountBase(ABC):
         """
         return None
 
+    async def scopes_gone(self, scopes: Iterable[Tuple[str, str]]) -> Set[Tuple[str, str]]:
+        """
+        Which of these teams and orgs were deleted: the server's re-check after a server bus gap.
+
+        A server process releases the holds of a deleted team's or org's runs
+        when another process tells it on the server bus. A message sent while
+        the bus was away is lost, so after a gap the process asks here about
+        every team and org it holds a run of, and releases those named gone.
+        A release needs positive evidence of a deletion: whatever is not named
+        gone keeps its runs, so an answer that names too little costs nothing.
+
+        Args:
+            scopes: ``(org_id, team_id)`` pairs; ``team_id`` ``''`` names the
+                org itself. Order and duplicates do not matter.
+
+        Returns:
+            The pairs of ``scopes`` that were deleted. A team whose org was
+            deleted is deleted. A pair with an empty ``org_id`` is never gone.
+            This edition deletes neither a team nor an org, so: none.
+
+        Raises:
+            Exception: The edition could not read whether they exist; the
+                caller keeps every hold.
+        """
+        return set()
+
     async def credential_scope_refusal(self, conn, scope_kind: str, scope_id: str) -> Optional[str]:
         """
         Why the caller may not add or change a keyring credential at a scope; None when they may.
@@ -342,7 +368,7 @@ class AccountBase(ABC):
         return None
 
     # =========================================================================
-    # CONCRETE DEFAULTS — no-op in OSS; SaaS overrides all three
+    # CONCRETE DEFAULTS — no-op in OSS; SaaS overrides them
     # =========================================================================
 
     def get_billing_rates(self) -> dict[str, float]:
@@ -363,26 +389,6 @@ class AccountBase(ABC):
         SaaS override: reloads from the metrics_conversions table.
         """
         return {}
-
-    async def get_merged_env(self, user_id: str, org_id: str, team_id: str | None) -> dict[str, str]:
-        """
-        Build the merged ROCKETRIDE_* environment for a user.
-
-        Merge order: os.environ → org → team → user.  Each layer overrides
-        the previous.
-
-        OSS default: returns ROCKETRIDE_* entries from os.environ only.
-        SaaS override: also decrypts org/team/user secrets from the database.
-
-        Args:
-            user_id: The user's internal ID.
-            org_id:  The user's organization ID.
-            team_id: The user's active team ID, or None.
-
-        Returns:
-            Merged key-value dict ready for pipeline variable resolution.
-        """
-        return {k: v for k, v in os.environ.items() if k.startswith('ROCKETRIDE_')}
 
     async def init_account(self, server) -> None:
         """
@@ -786,6 +792,63 @@ class AccountBase(ABC):
             RuntimeError: the broker rejected the request (HTTP 409: the
                 database is retired or being deleted) or returned no DSN.
         """
+        broker_url, broker_token, body, headers = self._broker_call(client_id, scope, owner_id)
+
+        import asyncio
+
+        return await asyncio.to_thread(self._call_db_broker, broker_url, broker_token, body, extra_headers=headers)
+
+    async def lookup_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> Optional[str]:
+        """
+        The DSN of a cloud database that already exists, or None when it does not; nothing is created.
+
+        The provisioner's ``/lookup`` sits beside ``/provision`` (the configured
+        URL's last segment swapped, as its other routes are reached) and takes
+        the same body, token and grant. It answers from its registry and
+        creates, locks and writes nothing. The connection test
+        (``ai.egress.doors.probe``) asks it for a database no door opened
+        lately, where ``resolve_db_dsn`` would create the database.
+
+        Args:
+            client_id: The tenant's org id, as ``resolve_db_dsn`` takes it.
+            scope: ``'org'``, ``'team'`` or ``'user'``.
+            owner_id: The team id or user id for team and user scope.
+
+        Returns:
+            The DSN, as ``resolve_db_dsn`` returns it, or None when the provisioner has no such database.
+
+        Raises:
+            NotImplementedError: broker environment not configured, or its URL
+                does not end in ``/provision`` (so it names no sibling route).
+            ValueError: as ``resolve_db_dsn``.
+            RuntimeError: as ``resolve_db_dsn``; an older provisioner, which
+                has no ``/lookup``, answers 404.
+        """
+        broker_url, broker_token, body, headers = self._broker_call(client_id, scope, owner_id)
+        base = broker_url.rstrip('/')
+        if not base.endswith('/provision'):
+            raise NotImplementedError('RR_DB_BROKER_URL does not end in /provision, so it names no look-only route')
+
+        import asyncio
+
+        return await asyncio.to_thread(
+            self._call_db_broker,
+            base[: -len('/provision')] + '/lookup',
+            broker_token,
+            body,
+            extra_headers=headers,
+            absent_is_none=True,
+        )
+
+    def _broker_call(self, client_id: str, scope: str, owner_id: str) -> Tuple[str, str, dict, dict]:
+        """
+        The broker URL, token, body and extra headers of one call naming a tenant (``resolve_db_dsn``'s checks).
+
+        Raises:
+            NotImplementedError: broker environment not configured.
+            ValueError: empty id, unknown scope, or a scope/owner mismatch.
+            RuntimeError: a broker URL that is not https (or http to localhost).
+        """
         broker_url = os.environ.get('RR_DB_BROKER_URL', '').strip()
         broker_token = os.environ.get('RR_DB_BROKER_TOKEN', '').strip()
         if not broker_url or not broker_token:
@@ -818,10 +881,7 @@ class AccountBase(ABC):
         # names no tenant, so the account signs what this call is for. Asked
         # here, after the body is final, so the grant names exactly this body.
         headers = self.db_broker_headers(body)
-
-        import asyncio
-
-        return await asyncio.to_thread(self._call_db_broker, broker_url, broker_token, body, extra_headers=headers)
+        return broker_url, broker_token, body, headers
 
     def db_broker_headers(self, body: dict) -> dict:
         """
@@ -868,7 +928,9 @@ class AccountBase(ABC):
         )
 
     @staticmethod
-    def _call_db_broker(url: str, token: str, body: dict, *, extra_headers: dict | None = None) -> str:
+    def _call_db_broker(
+        url: str, token: str, body: dict, *, extra_headers: dict | None = None, absent_is_none: bool = False
+    ) -> Optional[str]:
         """Blocking POST of ``body`` to the provisioner; runs in a worker thread.
 
         Stdlib-only on purpose: the account layer has no async-HTTP dependency,
@@ -926,6 +988,9 @@ class AccountBase(ABC):
         except Exception as e:
             raise RuntimeError(f'DB broker unreachable: {e}') from e
 
+        # The look-only route's answer for a database that does not exist: no DSN, and no error
+        if absent_is_none and isinstance(body, dict) and body.get('exists') is False:
+            return None
         dsn = body.get('dsn') if isinstance(body, dict) else None
         if not dsn or not isinstance(dsn, str):
             raise RuntimeError('DB broker response did not include a DSN')
@@ -1115,10 +1180,7 @@ class AccountBase(ABC):
         overrides the by-kind born state — the seeder registers
         pre-approved platform artifacts directly as 'ready'.
 
-        Returns the new registry entry (version, sha256, publishedBy, ...);
-        a pipe whose conversion said anything also carries ``conversion``
-        (its warnings, each ``{id, message}``) on the entry returned, never
-        on the one stored.
+        Returns the new registry entry (version, sha256, publishedBy, ...).
         """
         return await self._deployment_backend().publish(
             org_id, project_id, pipeline, actor, comment, metadata=metadata, state=state

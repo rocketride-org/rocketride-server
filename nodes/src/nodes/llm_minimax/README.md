@@ -72,36 +72,6 @@ node ("no connection chosen").
 Rate-limit and connection errors are retried first; the error is shown once
 the retries are spent.
 
-## Notes
-
-### Pipes saved before connections
-
-A pipe saved before connections existed still opens when it used the MiniMax API: the
-`apikey` and `serverbase` it stored are dropped when it is converted, with a warning
-naming them and another naming the endpoint the pipe used ("this pipe used the MiniMax
-endpoint `<value>`: choose a MiniMax connection of that endpoint's region in Settings >
-Agent Connections (api.minimax.io: International, api.minimaxi.com: China (mainland); the
-older hosts api.minimax.chat and api.minimaxi.chat are now reached through the region of
-the country your MiniMax key was issued in)"). A pipe that
-reached the China API through the Custom model's server URL therefore names
-`api.minimaxi.com`: choose a China connection for it. MiniMax's API counts however its
-URL was written: `api.minimax.io` or `api.minimaxi.com` over https or http, with or
-without `:443`, bare or with `/v1`, and so do MiniMax's older hosts
-`api.minimax.chat` and `api.minimaxi.chat`, which the warning names the same way. Which
-country each older host served is not confirmed here, so the warning does not say: choose
-the region (International or China (mainland)) of the country your MiniMax key was issued
-in.
-
-A pipe that used one of the self-hosted models (`MiniMaxAI/MiniMax-M2`,
-`MiniMaxAI/MiniMax-M2.5`, `MiniMaxAI/MiniMax-M2.7`) or their profiles is refused with
-"this node now reaches only MiniMax's API; for your own server use the OpenAI-compatible
-node with an OpenAI-compatible connection". A server URL other than MiniMax's API, a
-`${...}` reference included, is refused with "this node now reaches only MiniMax's API:
-remove the serverbase to use MiniMax's API, or for your own server use the
-OpenAI-compatible node with an OpenAI-compatible connection": move that component to
-`llm_openai_api`. A block left behind by an earlier selection (the Custom model's, after
-switching to a listed model) is never read, so it refuses nothing.
-
 ## Upstream docs
 
 - [MiniMax platform documentation](https://platform.minimaxi.com/document/)

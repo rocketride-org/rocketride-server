@@ -32,8 +32,7 @@ so the key is the one held by an **Agent Connections** connection of the v0 type
 in Settings → Agent Connections with your Vercel v0 API key, then choose it for the node
 (for yourself, your team or the workspace). The node fetches its key when the pipeline
 starts; `ROCKETRIDE_V0_APIKEY` is not read. A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
-connections existed still opens: the `apikey` it stored is dropped when it is converted.
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 
 Each request attempt has a 120-second timeout; timeouts, connection errors, 429 and 5xx
 responses are retried (four attempts in all, with exponential waits). A redirect is not

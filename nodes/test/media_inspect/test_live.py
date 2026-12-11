@@ -46,7 +46,7 @@ def pipeline(request, output):
         {
             'id': 'media',
             'provider': NODE,
-            'config': {'profile': 'default', 'default': {'request': json.dumps(request)}},
+            'config': {'request': json.dumps(request)},
             'input': [{'from': 'parse', 'lane': 'video'}],
         },
         {
@@ -61,11 +61,11 @@ def pipeline(request, output):
             {
                 'id': 'save_' + lane,
                 'provider': 'filestore',
-                'config': {'profile': 'default', 'default': {'targetDir': output + '/' + lane, 'onConflict': 'unique'}},
+                'config': {'targetDir': output + '/' + lane, 'onConflict': 'unique'},
                 'input': [{'from': 'media', 'lane': lane}],
             }
         )
-    return {'version': 1, 'project_id': str(uuid.uuid4()), 'components': components}
+    return {'schema': 2, 'version': 1, 'project_id': str(uuid.uuid4()), 'components': components}
 
 
 def requests():

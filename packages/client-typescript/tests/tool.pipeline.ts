@@ -31,6 +31,7 @@
 
 export function getToolPipeline(projectId = 'a1b2c3d4-tool-test-0000-000000000001') {
 	return {
+		schema: 2,
 		components: [
 			{
 				id: 'webhook_1',

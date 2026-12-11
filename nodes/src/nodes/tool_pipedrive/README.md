@@ -409,9 +409,11 @@ Only the selected Tool groups are registered. All functions return the Pipedrive
 
 Begin with the default group selection: deals, persons, organizations, activities, pipelines, stages, notes, and search. It publishes the normal CRM surface without asking an LLM to reason across the whole API.
 
+Tool groups, Read-only mode and Allow raw API requests are the node's configuration, read once when the pipeline starts. They are not parameters of a call, so no call can turn writes or the raw request function back on, or publish a group the node did not. A setting the stored configuration leaves unset takes its default: read-only mode is off (writes allowed), every tool group is published, and so is the raw request function. Set read-only mode, narrow the groups, or turn the raw request function off to narrow them.
+
 ### Tool groups
 
-The node has 255 typed functions across its groups. Select only the groups an agent needs; a function in an unselected group is not registered and cannot be invoked. Add specialized groups as the agent's responsibility grows, or select `all` only for a deliberate full-surface integration. The node warns when the selected groups publish more than 120 tools, but still runs; this warning is a signal to narrow the set when the agent begins choosing the wrong function.
+The node has 255 typed functions across its groups. Select only the groups an agent needs; a function in an unselected group is not registered and cannot be invoked. Add specialized groups as the agent's responsibility grows, or select `all` only for a deliberate full-surface integration. A value that is not a list of groups this node implements stops the pipeline at startup, with a message that names the field but not its value. The node warns when the pipeline starts if the selected groups publish more than 120 tools, but still runs; this warning is a signal to narrow the set when the agent begins choosing the wrong function.
 
 ### Read-only mode
 
@@ -431,7 +433,11 @@ List functions generally use `start` (offset) and `limit`; return values include
 
 ## Authentication
 
-Set `apiToken` to a Pipedrive API token or OAuth access token. The client sends JWT-style, long, or values formatted as `Bearer <token>` using the Authorization header; it sends other values as the `api_token` query parameter. A missing token prevents startup.
+Set `apiToken` to a Pipedrive API token or OAuth access token. The client sends JWT-style, long, or values formatted as `Bearer <token>` using the Authorization header; it sends other values as the `api_token` query parameter. Leave it empty to use a Pipedrive connection instead (below).
+
+### Agent Connections
+
+With `apiToken` empty, the node holds no token of its own: it uses the one a **Pipedrive** connection holds (Settings → Agent Connections → Add connection → Pipedrive, then choose it for the node, for yourself, your team or the workspace). The connection names its API token (sent the same way as the node's own) and, optionally, the company domain. The node fetches the connection when the pipeline starts and keeps it, for that caller only, until the pipeline ends; the token goes only to Pipedrive's API for the connection's company, or to `api.pipedrive.com` when it names none. On a connection the company is the connection's: a Company Domain set on the node must be the same one, or the pipeline fails to start saying so. A pipeline whose node has neither a token nor a connection fails to start with a sentence naming what to do. Every pipeline saved with a token runs exactly as before and asks for no connection.
 
 ## Notes
 

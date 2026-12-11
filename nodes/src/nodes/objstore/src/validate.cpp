@@ -70,7 +70,6 @@ Error IBaseEndpoint::validateConfig(bool syntaxOnly) noexcept {
     // older ones, so nothing those take is refused here; a space or any other
     // character never named a bucket. An S3-compatible store (objstore)
     // keeps the looser check above: its names are the store's to rule on
-    // (R333)
     const auto verifyAwsBucket = localfcn()->Error {
         for (const auto &bucket : m_storeConfig.buckets) {
             if (bucket.empty())

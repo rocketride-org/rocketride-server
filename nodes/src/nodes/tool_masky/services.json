@@ -18,18 +18,31 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. The API key is a required secret the account
-	//		variable supplies. The pipeline action is a plain choice, not a selector:
-	//		the agent tools read every render setting whatever the pipeline action is.
+	//		Local property definitions. The API key is a secret the account variable
+	//		supplies, or a Masky connection's when it is left empty. The pipeline
+	//		action is a plain choice, not a selector: the agent tools read every
+	//		render setting whatever the pipeline action is.
 	//
 	"propertyDefinitions": {
 		"tool_masky.apikey": {
 			"type": "string",
 			"title": "API Key",
+			"description": "Masky API key (mky_...). Get one at https://masky.ai/developer. Leave it empty to use a Masky connection (Settings > Agent Connections) instead.",
+			"secret": true,
+			"optional": true
+		},
+		"tool_masky_connection.apikey": {
+			"type": "string",
+			"title": "API Key",
 			"description": "Masky API key (mky_...). Get one at https://masky.ai/developer.",
 			"secret": true,
-			"env": "ROCKETRIDE_MASKY_KEY",
 			"required": true
+		},
+		"tool_masky_connection.endpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "A Masky API at another address, such as a staging environment: its URL. Empty, Masky's own API (https://masky.ai/api). The node sends the key only to this endpoint.",
+			"format": "url"
 		},
 		"tool_masky.serverName": {
 			"type": "constant",
@@ -39,7 +52,6 @@
 		},
 		"tool_masky.baseUrl": {
 			"hidden": true,
-			"env": "ROCKETRIDE_MASKY_BASE_URL",
 			"type": "string",
 			"title": "API base URL",
 			"description": "Masky API root. Change only to point at a staging environment.",
@@ -71,8 +83,6 @@
 			"minLength": 1
 		},
 		"tool_masky.maxCreditsPerCall": {
-			"param": true,
-			"tool": false,
 			"type": "number",
 			"title": "Max Credits per Call",
 			"description": "Cost guard: refuse any render whose estimate is higher. 0 turns the guard off.",
@@ -108,8 +118,6 @@
 			]
 		},
 		"tool_masky.readOnly": {
-			"param": true,
-			"tool": false,
 			"type": "boolean",
 			"title": "Read-only mode",
 			"description": "When enabled, every agent tool that changes or spends anything (create, train, set, add, speak, generate, edit, conversations and turns, agent binding, visibility, rename, delete, restore) is hidden from the agent rather than merely refused. Listing, get, get_generation and estimate_cost remain. Does not affect the pipeline action. Safe for agents that should only inspect the account.",
@@ -120,8 +128,6 @@
 			]
 		},
 		"tool_masky.allowDelete": {
-			"param": true,
-			"tool": false,
 			"type": "boolean",
 			"title": "Allow deletion",
 			"description": "Destructive: enable only when the agent is trusted to delete Masky conversations, turns and agent bindings. Deleted conversations can't be recovered.",
@@ -132,8 +138,6 @@
 			]
 		},
 		"tool_masky.allowPublicSharing": {
-			"param": true,
-			"tool": false,
 			"type": "boolean",
 			"title": "Allow public sharing",
 			"description": "Off by default. When off, making an avatar or conversation public, creating a public avatar, and scene video with Share Page Public (agent tools and the scene_video action) are refused. Making something private is never gated.",
@@ -259,8 +263,6 @@
 			]
 		},
 		"tool_masky.share": {
-			"param": true,
-			"tool": false,
 			"type": "string",
 			"title": "Share Page",
 			"description": "Scene video: Masky creates a share page for every clip; choose who can open it.",
@@ -396,42 +398,21 @@
 			}
 		]
 	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Default",
-				"serverName": "masky",
-				"baseUrl": "https://masky.ai/api",
-				"action": "talking_head",
-				"output": "video",
-				"textMode": "literal",
-				"quality": "720p-draft",
-				"aspectRatio": "16:9",
-				"fps": 24,
-				"durationSec": 5,
-				"silent": false,
-				"expandPrompt": true,
-				"share": "private",
-				"sourceImageUrl": "",
-				"speechLine": "",
-				"engine": "default",
-				"editEngine": "default",
-				"conversation": "",
-				"turnMode": "chat",
-				"turnOutput": "audio",
-				"waitForTurn": true,
-				"defaultAvatar": "",
-				"defaultLook": "",
-				"language": "en",
-				"maxCreditsPerCall": 1.0,
-				"timeoutSec": 300,
-				"pollIntervalSec": 3,
-				"includeMediaUrls": true,
-				"readOnly": false
-			}
-		},
-		"dropped": []
+	//
+	// Optional:
+	//		The connection mode (no API key in the node): a Masky connection the
+	//		server holds, its key and an optional custom endpoint. The node fetches
+	//		it when it starts, with self.server.credentials('masky'), and sends the
+	//		key only to the connection's endpoint (Masky's own API when it names
+	//		none); a base URL of the node's own beside it is refused. A node with
+	//		its own key asks for no connection and runs as before. "when": only a
+	//		node whose key is absent, or empty once resolved (null), asks.
+	//
+	"credentials": {
+		"type": "masky",
+		"label": "Masky",
+		"description": "The Masky API (masky.ai), with an API key (mky_...) from https://masky.ai/developer: Masky's own API, or another endpoint at the connection's custom endpoint. The node sends the key only to that endpoint.",
+		"properties": ["tool_masky_connection.apikey", "tool_masky_connection.endpoint"],
+		"when": { "apikey": [null] }
 	}
 }

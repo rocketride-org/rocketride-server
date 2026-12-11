@@ -51,18 +51,21 @@ FIXTURE = Path(__file__).with_name('credential_types.json')
 BEARER = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
 
 #: The fields the tests' types hold that are secret; a token flow's secret
-#: fields among them, as the shipped types declare them (R318).
+#: fields among them, as the shipped types declare them.
 SECRET_FIELDS = frozenset(
     {'apikey', 'token', 'signing', 'password', 'readPassword', 'clientSecret', 'serviceAccountKey'}
 )
 
 #: The secret fields that keep their whitespace (``"trim": false``), as the shipped
-#: database passwords declare it, which a login type's passwords must (R376).
+#: database passwords declare it, which a login type's passwords must.
 KEPT_FIELDS = frozenset({'password', 'readPassword'})
 
 #: The fields the tests' types hold that are many lines (``"format": "textarea"``), as the shipped
 #: types declare their PEM fields: each is kept exactly as given, never trimmed.
 MULTILINE_FIELDS = frozenset({'sslrootcert', 'sslcert', 'sslkey', 'caCertificate'})
+
+#: The fields that hold a connection's own CA, which the shipped types mark ``"role": "ca"``.
+CA_FIELDS = frozenset({'sslrootcert', 'caCertificate'})
 
 #: A login type's fields, as the shared database fields name them (its scopes field aside).
 LOGIN_FIELDS = ('host', 'port', 'user', 'password', 'readUser', 'readPassword', 'sslmode', 'sslrootcert')
@@ -93,6 +96,8 @@ def field(name: str, kind: str = 'string') -> Dict[str, Any]:
         expanded['trim'] = False
     if name in MULTILINE_FIELDS:
         expanded['format'] = 'textarea'
+    if name in CA_FIELDS:
+        expanded['role'] = 'ca'
     return expanded
 
 

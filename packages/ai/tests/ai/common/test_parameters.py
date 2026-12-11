@@ -70,7 +70,7 @@ def _pipeline(**kwargs):
         {'id': 'depth_1', 'provider': 'depth_estimate', 'config': {}},
         {'id': 'detect_1', 'provider': 'detector', 'config': {'iqr': {'quantiles': 4}}},
     ]
-    return {'project_id': 'docBrain', 'source': 'webhook_1', 'components': components, **kwargs}
+    return {'schema': 2, 'project_id': 'docBrain', 'source': 'webhook_1', 'components': components, **kwargs}
 
 
 # ==== parse_target ==============================================================

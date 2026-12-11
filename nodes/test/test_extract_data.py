@@ -294,3 +294,34 @@ class TestFlushMayRunMoreThanOnce:
         inst.flush()
         inst.flush()
         assert emitted() == [[]]
+
+
+class TestOneObjectReply:
+    """An LLM reply that is one object is one row, never a row per key."""
+
+    def test_a_single_object_reply_is_one_row(self, monkeypatch, extract_data_module):
+        """{"vendor", "total"} goes out as one row, not as the rows "vendor" and "total"."""
+        inst, emitted = _emitting(monkeypatch, extract_data_module)
+
+        inst.writeAnswers(_table({'vendor': 'Acme', 'total': 10}))
+        inst.flush()
+        assert emitted() == [[{'vendor': 'Acme', 'total': 10}]]
+
+    @pytest.mark.parametrize('reply', ['no items', []])
+    def test_a_reply_with_no_rows_keeps_the_rows_found_so_far(self, monkeypatch, extract_data_module, reply):
+        """A scalar or empty reply for a later chunk does not replace the table built from earlier ones."""
+        inst, emitted = _emitting(monkeypatch, extract_data_module)
+
+        inst.writeAnswers(_table([{'vendor': 'Acme'}]))
+        inst.writeAnswers(_table(reply))
+        inst.flush()
+        assert emitted() == [[{'vendor': 'Acme'}]]
+
+    def test_a_reply_with_no_rows_after_a_flush_emits_an_empty_table(self, monkeypatch, extract_data_module):
+        """Input that finds nothing still owes the next flush its empty table, as before."""
+        inst, emitted = _emitting(monkeypatch, extract_data_module)
+
+        inst.flush()
+        inst.writeAnswers(_table([]))
+        inst.flush()
+        assert emitted() == [[], []]

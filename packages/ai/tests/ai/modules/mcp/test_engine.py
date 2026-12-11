@@ -437,7 +437,7 @@ async def test_get_service_calls_sdk_with_name():
 
 async def test_validate_calls_sdk_with_pipeline_and_source():
     client, fake = _make_client_with_fake()
-    pipeline = {'components': []}
+    pipeline = {'schema': 2, 'components': []}
 
     result = await client.validate(pipeline, source='file.pipe')
 
@@ -448,14 +448,14 @@ async def test_validate_calls_sdk_with_pipeline_and_source():
 async def test_validate_defaults_source_to_none():
     client, fake = _make_client_with_fake()
 
-    await client.validate({'components': []})
+    await client.validate({'schema': 2, 'components': []})
 
-    assert fake.validate_calls == [{'pipeline': {'components': []}, 'source': None}]
+    assert fake.validate_calls == [{'pipeline': {'schema': 2, 'components': []}, 'source': None}]
 
 
 async def test_use_passes_full_kwargs_and_returns_dict():
     client, fake = _make_client_with_fake()
-    pipeline = {'source': 'a', 'components': []}
+    pipeline = {'schema': 2, 'source': 'a', 'components': []}
 
     result = await client.use(pipeline=pipeline, ttl=30, env={'X': '1'}, name='n')
 
@@ -529,7 +529,7 @@ async def test_fs_list_dir_defaults_path_to_empty_string():
 
 async def test_save_template_calls_sdk_with_id_and_pipeline():
     client, fake = _make_client_with_fake()
-    pipeline = {'components': []}
+    pipeline = {'schema': 2, 'components': []}
 
     result = await client.save_template('tpl-1', pipeline)
 
@@ -583,7 +583,7 @@ async def test_fs_get_url_defaults_expires_in_and_download_name():
 
 # --- deployments: seam -> SDK ---------------------------------------------------
 
-_PIPE = {'name': 'demo', 'project_id': 'proj-1', 'components': []}
+_PIPE = {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}
 
 
 @pytest.mark.parametrize(

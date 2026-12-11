@@ -69,7 +69,7 @@ def node(monkeypatch):
             session=github_client.no_cookie_session(),
         )
         inst.IGlobal.secrets = lambda: (inst.IGlobal.token, inst.IGlobal.private_key_pem)
-        # The options are the call's settings
+        # The options the call gathers: its own settings and its control's gates
         inst._call_options = SimpleNamespace(
             default_repo='owner/repo',
             read_only=True,

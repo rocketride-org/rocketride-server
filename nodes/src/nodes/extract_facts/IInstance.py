@@ -22,7 +22,7 @@
 # =============================================================================
 
 import json
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from rocketlib import IInstanceBase, Entry, warning
 from rocketlib.types import IInvokeLLM
 from ai.common.schema import Doc, DocMetadata, Question, QuestionType, Answer
@@ -157,7 +157,12 @@ class IInstance(IInstanceBase):
         """
         for doc in documents:
             content = doc.page_content or ''
-            metadata = doc.metadata if isinstance(doc.metadata, dict) else {}
+            metadata = doc.metadata
+            # Pipeline docs carry a pydantic DocMetadata; page is one of its extra fields.
+            if hasattr(metadata, 'model_dump'):
+                metadata = metadata.model_dump()
+            elif not isinstance(metadata, dict):
+                metadata = {}
 
             page = metadata.get('page')
             page_tag = f'[Page {page}]\n' if page is not None else ''
@@ -358,22 +363,25 @@ class IInstance(IInstanceBase):
 
     # -- extraction pipeline --------------------------------------------------
 
-    def _normalizeFacts(self, raw: Any) -> List[Dict[str, Any]]:
-        """Coerce an LLM result into a clean list of fact dicts."""
+    def _normalizeFacts(self, raw: Any) -> Optional[List[Dict[str, Any]]]:
+        """Coerce an LLM result into a clean list of fact dicts, or None when it is not one.
+
+        An empty list is a valid answer (no facts); None means the reply was unusable.
+        """
         if not isinstance(raw, list):
-            return []
+            return None
 
         facts: List[Dict[str, Any]] = []
         for item in raw:
             if isinstance(item, dict):
                 facts.append(item)
-        return facts
+        return facts if facts or not raw else None
 
     def _runExtraction(self) -> List[Dict[str, Any]]:
         """First LLM pass: extract candidate facts with provenance."""
         question = self._buildExtractionQuestion()
         result = self.instance.invoke(IInvokeLLM.Ask(question=question))
-        return self._normalizeFacts(result.getJson())
+        return self._normalizeFacts(result.getJson()) or []
 
     def _runValidator(self, candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """
@@ -392,8 +400,8 @@ class IInstance(IInstanceBase):
         result = self.instance.invoke(IInvokeLLM.Ask(question=question))
         reconciled = self._normalizeFacts(result.getJson())
 
-        if not reconciled:
-            # Validator failed / returned garbage: keep first-pass facts as-is.
+        if reconciled is None:
+            # Validator returned garbage: keep first-pass facts as-is.
             return candidates
 
         # Defensive fallback: if the validator omitted _validation, stamp it. We

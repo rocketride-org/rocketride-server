@@ -286,9 +286,13 @@ function closingRows(session: AgentSession, chat: TurnController): ChatMessage[]
 	return session.decorate(chat.snapshot().messages).filter((m) => m.card);
 }
 
-/** Waits for a condition, a tick at a time. */
+/**
+ * Waits for a condition, a tick at a time, for up to 10 s. A turn hashes files on Node's thread pool,
+ * which a tick does not wait for: a count of ticks would be a time limit of a fraction of a second.
+ */
 async function until(ready: () => boolean): Promise<void> {
-	for (let i = 0; i < 5000 && !ready(); i++) await new Promise((resolve) => setImmediate(resolve));
+	const deadline = performance.now() + 10_000;
+	while (!ready() && performance.now() < deadline) await new Promise((resolve) => setImmediate(resolve));
 	assert.ok(ready(), 'the condition never came true');
 }
 

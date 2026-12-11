@@ -15,9 +15,9 @@
 // =============================================================================
 
 import * as vscode from 'vscode';
-// Deep imports on purpose — ext-host-safe .ts leaves (see busHost.ts).
-import { registerOpHandlers } from 'shell/src/ops/busOps';
-import type { IOpBus, OpImplTable } from 'shell/src/ops/busOps';
+// The shell's DOM-free entry (see busHost.ts).
+import { registerOpHandlers } from 'shell/core';
+import type { IOpBus, OpImplTable } from 'shell/core';
 import { assertExternalUrl } from 'shared/ops/hostOps';
 import type { HostOpMap, EnvSlotsPayload, EnvSlotState } from 'shared/ops/hostOps';
 import type { ConnectionManager } from '../connection/connection';
@@ -59,11 +59,10 @@ export function registerVscodeHostOps(bus: IOpBus, deps: IVscodeHostOpsDeps): vo
 		// so an overlay request degrades to the page (by design).
 		'host.openPage': async (p) => {
 			// 'environment' and 'account' are legacy vocabulary: both are
-			// Settings sections now — deep-link, carrying any env prefill keys
-			// through the settings open args (focus, authError, envPrefill).
+			// Settings sections now — deep-link through the settings open args
+			// (focus, authError).
 			if (p.page === 'environment') {
-				const keys = Array.isArray(p.args?.[0]) ? p.args[0] : undefined;
-				if (!FrameworkProvider.openPage('settings', ['environment', undefined, keys])) {
+				if (!FrameworkProvider.openPage('settings', ['environment'])) {
 					throw new Error('Settings page unavailable');
 				}
 				return;

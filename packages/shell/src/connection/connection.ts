@@ -79,7 +79,7 @@ const AUTH_ROUND_TRIP_MAX_MS = 60 * 60 * 1000;
 
 /**
  * The root states a bridged realm's `shell:status` delivery may carry that are not settled yet: the root
- * is still connecting, or (the VS Code host) still starting its local engine (R486, isStatusKnown).
+ * is still connecting, or (the VS Code host) still starting its local engine (isStatusKnown).
  */
 const TRANSITIONAL_ROOT_STATES: ReadonlySet<string> = new Set(['connecting', 'starting-engine']);
 
@@ -1649,8 +1649,8 @@ export class ConnectionManager implements IConnectionManager {
 	 * webview, setRetainedPort) knows it only once a `shell:status` delivery
 	 * has carried a settled root state: not before the first delivery, and
 	 * not while the root is still starting its engine or connecting, when
-	 * isConnected() answers false for a root that is about to be connected
-	 * (R486). Once known it stays known: a later reconnect does not hide the
+	 * isConnected() answers false for a root that is about to be connected.
+	 * Once known it stays known: a later reconnect does not hide the
 	 * product again. A `shell:statusChange` follows the delivery that makes
 	 * this true.
 	 *

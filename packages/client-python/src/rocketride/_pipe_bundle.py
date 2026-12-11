@@ -57,7 +57,7 @@ from urllib.parse import unquote
 
 from ._app_scaffold import PLACEHOLDER_ICON_SVG
 from ._json_numbers import parse_finite_float, reject_json_constant
-from .types.pipeline import BillingPlan, PipeStoreBlock
+from .types.pipeline import PIPELINE_FORMAT_SCHEMA, BillingPlan, PipeStoreBlock
 
 # ==== Limits ==================================================================
 
@@ -703,6 +703,7 @@ def scaffold_pipe(workspace_root: str, pipe_id: str, *, name: Optional[str] = No
     display_name = name or pipe_id
     pipe = {
         'components': [],
+        'schema': PIPELINE_FORMAT_SCHEMA,
         'project_id': pipe_id,
         'name': display_name,
         'description': '',

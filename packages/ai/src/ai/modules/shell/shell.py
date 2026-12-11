@@ -600,7 +600,7 @@ async def serving_dirs(token: str, kind: str, artifact_id: str, want: Optional[i
     serving route reads (``_version_dirs_for``), with its hard expiry, its
     invalidation on every deploy change (``invalidate_app_serving``) and its
     subscription asked on the way out. SaaS resolves the caller's entitled
-    set; OSS every servable version (open serving: plan decision R252.5).
+    set; OSS every servable version (open serving).
     Known gap, the bundle route's too: a team-membership change raises no
     deploy event and waits out the hard expiry.
 

@@ -54,8 +54,7 @@ workspace). The region picks the API: **Pro** (`api.deepl.com`, the default) or
 connection of the Free region; the node no longer picks the host from the key. The
 node fetches its key when the pipeline starts; `ROCKETRIDE_DEEPL_APIKEY` is not read. A pipeline started with no connection
 chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen"). A pipe saved before connections existed still opens: the `apikey`
-it stored is dropped when it is converted, and a person chooses a connection.
+connection chosen").
 
 ## Notes
 

@@ -354,7 +354,7 @@ class AgentContext:
     # None when the invoker has none): an event a library delivers after the
     # call returned (CrewAI's bus handlers run on its own executor) is sent
     # through it, to this run's caller. ``invoker.instance`` refuses any use
-    # once the call's pipe is put back (R325)
+    # once the call's pipe is put back
     binding: Optional[Any] = field(default=None, compare=False)
 
 
@@ -364,7 +364,7 @@ def binding_of(invoker: Any) -> Optional[Any]:
 
     ``invoker.logger()`` (rocketlib's ``BindingLogger``) names the binding the
     invoker's instance serves at this moment, and keeps naming it after the
-    call returns, when ``invoker.instance`` refuses any use (R325).
+    call returns, when ``invoker.instance`` refuses any use.
 
     Args:
         invoker: The engine IInstance running the agent, or a test's stand-in.

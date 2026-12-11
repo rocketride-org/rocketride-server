@@ -94,6 +94,7 @@ public:
                             const json::Value &taskConfig,
                             const json::Value &serviceConfig) noexcept override;
     virtual Error endEndpoint() noexcept override;
+    virtual Error validateConfig(bool syntaxOnly) noexcept override;
     std::shared_ptr<MsConfig> m_msConfig = std::make_shared<MsConfig>();
     virtual Error getConfigSubKey(Text &key) noexcept override;
     virtual Error scanObjects(Path &path,
@@ -110,6 +111,16 @@ private:
     std::shared_ptr<MsSharepointNode> m_msSharepointNode;
 
     ErrorOr<std::shared_ptr<MsSharepointNode>> createClient() noexcept;
+
+    //-----------------------------------------------------------------
+    ///	@details
+    ///		Asks the server for this node's SharePoint connection and puts
+    ///		its app registration on m_msConfig, refusing a connection for
+    ///		another tenant. Installed on the config as its refresh hook, so
+    ///		the sign-in calls it again - before it takes the token lock -
+    ///		and a rotated secret is picked up
+    //-----------------------------------------------------------------
+    Error fetchConnection() noexcept;
 
     Text targetSiteId;
 };

@@ -37,7 +37,7 @@ import asyncio
 from rocketride import RocketRideClient
 
 
-my_pipeline_config = {'components': []}  # your pipeline dict, e.g. json.load(open('pipeline.pipe'))
+my_pipeline_config = {'components': [], 'schema': 2}  # your pipeline dict, e.g. json.load(open('pipeline.pipe'))
 
 
 async def main():

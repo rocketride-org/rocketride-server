@@ -71,7 +71,7 @@ async def test_a_dormant_control_with_team_access_restarts_its_engine():
     assert await engine_for(conn, control, 'task.control') == 'engine'
 
     conn.verify_team_permission.assert_called_once_with('team-1', 'task.control')
-    # No credential goes along: a start asks nothing about databases (R7 §7.5); only the check of the engine
+    # No credential goes along: a start asks nothing about databases; only the check of the engine
     # that will actually start rides with it
     conn._server.ensure_engine.assert_awaited_once()
     args, kwargs = conn._server.ensure_engine.await_args
@@ -127,10 +127,11 @@ def _engine_that(state: int, *, self_driven: bool, exit_code: int = 0, exit_mess
     Returns:
         The engine, with only what the wait reads set.
     """
-    # Only the status, the source's kind and the liveness clock are read by the wait
+    # Only the status, the source's kind, whether the engine is shared and the liveness clock are read by the wait
     engine = TaskEngine.__new__(TaskEngine)
     engine._status = TASK_STATUS(state=state, exitCode=exit_code, exitMessage=exit_message)
     engine.self_driven = self_driven
+    engine.shared = False
     engine._last_event_time = time.time()
     engine.engine_key = 'hash-1:user-a'
     engine.state = EngineState.STOPPED

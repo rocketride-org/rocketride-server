@@ -45,6 +45,8 @@ from typing import Iterator
 import pytest
 import rocketlib as _real_rocketlib
 
+from ._operator_ca import private_ca
+
 _REPO = Path(__file__).resolve().parents[2]
 _GRAPH_PKG = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'graph'
 _UTILS_DIR = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils'
@@ -118,6 +120,7 @@ def _install_stubs() -> None:
     utils = types.ModuleType('ai.common.utils')
     utils.parse_bool = config_utils.parse_bool
     utils.config_int = config_utils.config_int
+    utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
 
     falkordb = types.ModuleType('falkordb')
     falkordb.FalkorDB = object
@@ -151,12 +154,25 @@ def _install_stubs() -> None:
         setattr(utils, _fn, getattr(tool_args, _fn))
 
 
+# Modules loaded from the source tree against the stubs, as in test_rocketride_graph.py
+_OWN_MODULE_PREFIXES = ('ai.common.graph', 'nodes.graph_falkordb', 'ai.common.config_utils', 'ai.common.tool_args')
+
+
+def _own_module(name: str) -> bool:
+    return any(name == p or name.startswith(p + '.') for p in _OWN_MODULE_PREFIXES)
+
+
 @contextmanager
 def _scoped_stubs() -> Iterator[None]:
     # The whole module map, not only the stubbed names: what loads inside the window (ai.common.tool_args,
     # ai.common.graph, ai.common.config_utils, nodes.graph_falkordb.*) is built against the stubs, so it leaves with
     # them and every later test of the worker sees the real modules (as test_graph_neo4j does)
     saved = dict(sys.modules)
+    # Hidden while the node loads: a copy of those modules another test file of the worker already imported (the
+    # graph door's import brings in the real graph package) would be reused by the graph package's relative imports,
+    # bound to the real schema, whose QuestionType has none of the stub's members. The finally block puts them back.
+    for name in [name for name in sys.modules if _own_module(name)]:
+        del sys.modules[name]
     _install_stubs()
     try:
         yield
@@ -1156,6 +1172,35 @@ def test_manual_profile_connects_with_host_and_port(recording_client):
     }
 
 
+class _ParsingFalkorDB:
+    """A client whose from_url reads the URL's port as redis-py does (urllib), so a bad port raises its own words."""
+
+    @classmethod
+    def from_url(cls, url, **kwargs):
+        from urllib.parse import urlsplit
+
+        urlsplit(url).port  # noqa: B018 - read for its ValueError, as redis-py's parse_url does
+        return cls.__new__(cls)
+
+
+@pytest.mark.parametrize('password', ['', 'current'], ids=['url-only', 'password-field'])
+def test_a_url_the_parser_cannot_read_is_refused_in_fixed_words_never_its_own(monkeypatch, password):
+    """A password holding an unescaped / ends the host inside it, and the parser's words quote that part of it.
+
+    The server masks whole values only, so a fragment would reach the caller; the node says, in fixed words, that the
+    URL could not be read and what to check.
+    """
+    monkeypatch.setattr(_glb_mod, 'FalkorDB', _ParsingFalkorDB)
+    url = 'falkor://falkordb:pw-start/rest-of-it@falkor.example.com:6379'
+
+    with pytest.raises(ValueError) as refused:
+        _glb_mod.IGlobal._connect({'mode': 'url', 'url': url, 'password': password})
+
+    message = str(refused.value)
+    assert message.startswith('FalkorDB: ') and 'could not be read' in message
+    assert 'pw-start' not in message and 'rest-of-it' not in message and 'falkor.example.com' not in message
+
+
 def test_url_profile_connects_from_url(recording_client):
     url = 'falkor://falkordb:s3cret@r-6jissuruar.instance-ytljliglb.us-east-1.aws.cloud:53939'
     _glb_mod.IGlobal._connect({'mode': 'url', 'url': f'  {url}  '})
@@ -1178,6 +1223,29 @@ def test_password_field_fills_in_a_url_without_credentials(recording_client):
 
     assert recording_client.last_url == 'falkor://falkordb@host:53939'
     assert recording_client.last_kwargs == {'password': 'secret'}
+
+
+def test_a_tls_connection_trusts_the_operator_ca(monkeypatch, recording_client):
+    # Proves TLS host/port and rediss:// connections get the operator's CA (RR_OUTBOUND_CA_FILE) as ssl_ca_data
+    from ai.common.utils import outbound
+
+    # The node bound roots_pem from this module when it loaded, so the CA is set where that function reads it
+    pem = private_ca('FalkorDB test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=pem))
+
+    kwargs = _glb_mod.IGlobal._client_kwargs({'mode': 'manual', 'host': 'db.internal', 'tls': True})
+    assert kwargs['ssl'] is True
+    assert kwargs['ssl_ca_data'] == pem.strip()
+
+    _glb_mod.IGlobal._connect({'mode': 'url', 'url': 'rediss://falkordb@host:53939', 'password': 'secret'})
+    assert recording_client.last_kwargs == {'password': 'secret', 'ssl_ca_data': pem.strip()}
+    # falkors:// is falkordb's own spelling of TLS, as rediss:// is
+    _glb_mod.IGlobal._connect({'mode': 'url', 'url': 'falkors://falkordb@host:53939'})
+    assert recording_client.last_kwargs == {'ssl_ca_data': pem.strip()}
+
+    # A plain redis:// URL is not TLS: nothing is added
+    _glb_mod.IGlobal._connect({'mode': 'url', 'url': 'redis://falkordb@host:53939'})
+    assert recording_client.last_kwargs == {}
 
 
 @pytest.mark.parametrize(

@@ -31,6 +31,7 @@
 //   - listAgents         → `agents`   (credentialed nodes and their choices);
 //   - setNodeChoices     → `choose`;
 //   - listConnections    → `list`     (with `scopeId`, `usedBy`, `canEdit`);
+//   - getConnection      → `get`      (one, with `secretFieldsHeld` or `heldUnknown`);
 //   - create / update / delete / test (a saved one) / allowAccess → `create`,
 //     `update`, `delete`, `test`, `allow`.
 // A refusal is the server's answer: an ordinary Error, shown to the person.
@@ -80,6 +81,8 @@ export interface IAgentConnectionsClient {
 		allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
 		/** Every credential the person can see. */
 		list(filter?: CredentialListFilter): Promise<CredentialRecord[]>;
+		/** One credential, with which secret fields it holds; an SDK of an earlier release has none. */
+		get?(credentialId: string): Promise<CredentialRecord>;
 		/** Adds a credential. */
 		create(params: CreateCredentialParams): Promise<CredentialSummary>;
 		/** Changes a credential. */
@@ -240,6 +243,9 @@ export function connectionFromRecord(record: CredentialRecord, types: readonly I
 		...warningsOf(record),
 		...(record.usedBy !== undefined ? { usedBy: record.usedBy } : {}),
 		canEdit: record.canEdit,
+		// A `get` answer says which secret fields it holds, or why it cannot; a listing says neither
+		...(record.secretFieldsHeld !== undefined ? { secretFieldsHeld: [...record.secretFieldsHeld] } : {}),
+		...(record.heldUnknown ? { heldUnknown: true as const, ...(record.heldUnknownReason !== undefined ? { heldUnknownReason: record.heldUnknownReason } : {}) } : {}),
 	};
 }
 
@@ -325,6 +331,20 @@ export function sdkAgentConnectionsApi(client: IAgentConnectionsClient): AgentCo
 			return records.map((record) => connectionFromRecord(record, known));
 		},
 
+		async getConnection(connectionId: string) {
+			// One credential, with the names of the secret fields it holds (or why that is not known). An SDK
+			// without get answers the listed row, which names none held, so the form offers no Remove
+			const get = client.credentials.get?.bind(client.credentials);
+			if (!get) {
+				const [records, known] = await Promise.all([surfaced(() => client.credentials.list()), types()]);
+				const record = records.find((row) => row.id === connectionId);
+				if (!record) throw new Error('No credential with that id is yours to use');
+				return connectionFromRecord(record, known);
+			}
+			const [record, known] = await Promise.all([surfaced(() => get(connectionId)), types()]);
+			return connectionFromRecord(record, known);
+		},
+
 		async createConnection(input: ICreateConnectionInput) {
 			// Step 1: the input as the SDK takes it; a team level names its team
 			const params: CreateCredentialParams = {
@@ -360,6 +380,8 @@ export function sdkAgentConnectionsApi(client: IAgentConnectionsClient): AgentCo
 				...(changes.name !== undefined ? { name: changes.name } : {}),
 				...(changes.fields !== undefined ? { fields: changes.fields } : {}),
 				...(changes.secretFields !== undefined ? { secretFields: changes.secretFields } : {}),
+				// Held optional secret fields removed, by name
+				...(changes.clearSecretFields !== undefined ? { clearSecretFields: [...changes.clearSecretFields] } : {}),
 				// Where the person sees the key go, beside it
 				...(changes.destination !== undefined ? { destination: { ...changes.destination } } : {}),
 				// What the form loaded: the server applies only this save's scope changes

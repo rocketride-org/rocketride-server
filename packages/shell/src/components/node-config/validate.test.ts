@@ -91,8 +91,8 @@ test('validateLeafValue mirrors the server rules', () => {
 	assert.equal(validateLeafValue({ type: 'string', enum: [['a', 'A'], ['b', 'B']] }, 'c'), 'must be one of a, b');
 	assert.equal(validateLeafValue({ type: 'array', minItems: 1 }, []), 'must have at least 1 items');
 	assert.equal(validateLeafValue({ type: 'array', item: { type: 'integer', minimum: 0 } }, [1, -1]), 'item 2 must be >= 0');
-	// A placeholder is typed only once expanded; unchecked types pass
-	assert.equal(validateLeafValue({ type: 'integer' }, '${ROCKETRIDE_PORT}'), null);
+	// A ${...} value is checked as written, like any other (nothing fills it); unchecked types pass
+	assert.notEqual(validateLeafValue({ type: 'integer' }, '${ROCKETRIDE_PORT}'), null);
 	assert.equal(validateLeafValue({ type: 'oauth2', required: true }, undefined), null);
 });
 
@@ -132,4 +132,120 @@ test('a stale selector value is an error, never a silent fallback', () => {
 test('a stale secureParameters block holds no secret: a required secret it lists is still required', () => {
 	const config = { cloud: { host: 'x.qdrant.io' }, secureParameters: { secure: ['cloud.apikey'], token: 'abc' } };
 	assert.deepEqual(messages(config), ['cloud.apikey: is required']);
+});
+
+// =============================================================================
+// The form a schema asks for
+// =============================================================================
+
+test('a value its pattern refuses is refused, in the words the engine refuses it with', () => {
+	const leaf = { type: 'string', pattern: '^[A-Za-z0-9:_-]{0,127}:$' };
+	// The pattern is named and the value never: it comes from the schema and is safe to show,
+	// while a secret pasted into the wrong field must not be
+	assert.equal(validateLeafValue(leaf, 'no-colon-at-the-end'), 'must have the form ^[A-Za-z0-9:_-]{0,127}:$');
+	assert.equal(validateLeafValue(leaf, 'tenant:'), null);
+	// Empty is absence, not a form problem; a ${...} value is checked as written, like any other
+	assert.equal(validateLeafValue(leaf, ''), null);
+	assert.equal(validateLeafValue(leaf, '${ROCKETRIDE_PREFIX}'), 'must have the form ^[A-Za-z0-9:_-]{0,127}:$');
+});
+
+test('the pattern is read with the u flag, so a character beyond the BMP is one character', () => {
+	// `\u{...}` is only valid with the u flag: without it this pattern means something else
+	// entirely and would not take the character it names
+	const spelled = '^\\u{1F600}$';
+	assert.equal(validateLeafValue({ type: 'string', pattern: spelled }, '\u{1F600}'), null);
+	// Without the flag, `\u{1F600}` is read as a quantifier on 'u' instead, and this would pass
+	assert.equal(validateLeafValue({ type: 'string', pattern: spelled }, 'u'), `must have the form ${spelled}`);
+});
+
+test('a length is counted in code points, as the engine counts it', () => {
+	// 64 characters beyond the BMP are 128 UTF-16 units: counting units would refuse a name here
+	// that the save takes, and the person would meet a form that will not submit a correct value
+	const leaf = { type: 'string', maxLength: 65 };
+	assert.equal(validateLeafValue(leaf, '@' + '\u{1F600}'.repeat(64)), null);
+	assert.equal(validateLeafValue(leaf, '@' + '\u{1F600}'.repeat(65)), 'must be at most 65 characters');
+	assert.equal(validateLeafValue(leaf, '@' + '中'.repeat(64)), null);
+	assert.equal(validateLeafValue(leaf, '@' + '中'.repeat(65)), 'must be at most 65 characters');
+});
+
+test('a patterned leaf that names no maxLength is bounded before the search', () => {
+	// A search costs time in the length of the value, and the value is whatever was typed. This
+	// pattern would take a printable value of any length, so the limit is the only thing bounding
+	// the work -- and the reason given is the length, which is the honest one.
+	const leaf = { type: 'string', pattern: '^[ -~]*$' };
+	assert.equal(validateLeafValue(leaf, 'a'.repeat(1024)), null);
+	assert.equal(validateLeafValue(leaf, 'a'.repeat(1025)), 'must be at most 1024 characters');
+	// With a maxLength of its own, that is the bound and the limit is never mentioned
+	assert.equal(validateLeafValue({ ...leaf, maxLength: 24 }, 'a'.repeat(25)), 'must be at most 24 characters');
+});
+
+test('a leaf that says its form in words shows those words, not its pattern', () => {
+	// A pattern is no answer to put under a field: the database nodes' is 737 characters. The
+	// sentence is the engine's, word for word, so the two halves say the same thing.
+	const leaf = { type: 'string', pattern: '^[a-z]+$', patternDescription: 'must be lower-case letters, nothing else' };
+	assert.equal(validateLeafValue(leaf, 'NotLowerCase'), 'must be lower-case letters, nothing else');
+	assert.equal(validateLeafValue(leaf, 'lowercase'), null);
+	// Without a sentence, the pattern is still the fallback for a form short enough to read
+	assert.equal(validateLeafValue({ type: 'string', pattern: '^[a-z]+$' }, 'X'), 'must have the form ^[a-z]+$');
+});
+
+test('a pattern that does not compile refuses nothing', () => {
+	// The schema's defect, not the value's. A test over every pattern every node ships catches it
+	// where it can be fixed, in both engines.
+	assert.equal(validateLeafValue({ type: 'string', pattern: '^[a-z$' }, 'anything at all'), null);
+});
+
+// =============================================================================
+// The resolver's root "type" rule, which the editors have to read the same way
+// =============================================================================
+
+test('a root type that only echoes the provider is tolerated, as the resolver tolerates it', () => {
+	// The server's resolver skips a root `type` that is null, or exactly the component's own
+	// provider, on a node whose settings declare no `type` of their own. Many saved pipelines carry
+	// that echo, so marking it here made the canvas call a node misconfigured for a pipeline the
+	// server runs. The echo is skipped, not rewritten: the editor neither adds it nor drops it.
+	const stored = { profile: 'local', type: 'qdrant' };
+	assert.deepEqual(validateConfig(QDRANT, { ...stored, type: null }, 'qdrant'), []);
+	assert.deepEqual(validateConfig(QDRANT, stored, 'qdrant'), []);
+	assert.deepEqual(stored, { profile: 'local', type: 'qdrant' });
+});
+
+test("another provider's name in a root type is still an unknown key", () => {
+	// Tolerance is the echo and nothing else: a value naming some other component is the mistake
+	// the unknown-key rule exists for, and the words are the resolver's own.
+	assert.deepEqual(
+		validateConfig(QDRANT, { profile: 'local', type: 'milvus' }, 'qdrant').map((problem) => `${problem.path}: ${problem.message}`),
+		['type: unknown config key "type"']
+	);
+});
+
+test('with no provider known, only a null root type is skipped', () => {
+	// A caller that cannot name the component can still skip the null, which names nothing either
+	assert.deepEqual(validateConfig(QDRANT, { profile: 'local', type: null }), []);
+	assert.deepEqual(
+		validateConfig(QDRANT, { profile: 'local', type: 'qdrant' }).map((problem) => problem.message),
+		['unknown config key "type"']
+	);
+});
+
+test("a node that declares its own type keeps it as a setting, echo or not", () => {
+	// Sources declare `type` (their constant), and so does search_exa (its search mode). A declared
+	// name never reaches the tolerance: it is read and checked as the node's own leaf, so a value
+	// outside its options is still reported, by the leaf rules, even when it equals the provider.
+	const source = {
+		properties: [
+			{ name: 'type', type: 'string', required: true, enum: [['Source', 'Source']], path: 'type' },
+			{ name: 'maxEdge', type: 'integer', default: 1024, minimum: 256, maximum: 4096, path: 'maxEdge' },
+		],
+	};
+	assert.deepEqual(validateConfig(source, { type: 'Source' }, 'webhook'), []);
+	assert.deepEqual(
+		validateConfig(source, { type: 'webhook' }, 'webhook').map((problem) => `${problem.path}: ${problem.message}`),
+		['type: must be one of Source']
+	);
+	// And null is a missing required value here, not a tolerated echo
+	assert.deepEqual(
+		validateConfig(source, { type: null }, 'webhook').map((problem) => `${problem.path}: ${problem.message}`),
+		['type: is required']
+	);
 });

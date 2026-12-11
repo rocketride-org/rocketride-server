@@ -764,7 +764,7 @@
 	// Models that must NEVER be deprecated, for every provider.
 	// Per-provider protected_profiles are merged with this list.
 	// Every entry here and in protected_profiles names a model id: a branch key
-	// of the node's "model" selector (not an old profile key from legacy.profiles).
+	// of the node's "model" selector.
 	// "custom" is the branch that takes a model id the catalogue does not list;
 	// the sync never touches it either way.
 	// --------------------------------------------------------------------------

@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The ``Kokoro`` facade (``ai.common.models.audio``, R27).
+The ``Kokoro`` facade (``ai.common.models.audio``).
 
 A stand-in ``KPipeline`` speaks a fixed tone, so the local path runs the real
 ``KokoroLoader`` preprocess, inference and postprocess without the kokoro

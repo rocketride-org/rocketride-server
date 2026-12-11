@@ -64,6 +64,7 @@ from ai.modules.task.trace_owner import TraceOwners
 def _server() -> TaskServer:
     """A TaskServer shell holding only the registries the resolver reads."""
     ts = TaskServer.__new__(TaskServer)
+    ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
     ts._engines = EngineRegistry()
     ts._engine_unavailable = {}
@@ -153,6 +154,7 @@ def _control(
     control.task.is_task_complete.return_value = False
     control.task.dormant_reason = None
     control.task.stop_task = AsyncMock()
+    control.task.left_running = False
     control.task.wait_terminated = AsyncMock()
     ts._task_control[control.key] = control
     return control
@@ -161,6 +163,7 @@ def _control(
 def _pipeline(*components: str, source='parsePDF', project_id='docBrain'):
     """A minimal pipeline whose components carry the given ids."""
     return {
+        'schema': 2,
         'project_id': project_id,
         'source': source,
         'components': [{'id': cid, 'provider': 'webhook', 'config': {}} for cid in components],
@@ -601,6 +604,7 @@ async def test_s6_start_task_returns_the_control_id_in_the_token_slot_and_the_ad
         task.start_task = AsyncMock()
         task.wait_for_running = AsyncMock()
         task.is_live = True
+        task.left_running = False
         task.release.return_value = 0
         result = await ts.start_task(
             _launch_request(_pipeline('parsePDF')),
@@ -626,6 +630,7 @@ async def _start(ts: TaskServer, request: dict, *, user_id='user-a', developer_i
         task.wait_for_running = AsyncMock()
         task.is_task_complete.return_value = False
         task.is_live = True
+        task.left_running = False
         task.release.return_value = 0
         task.dormant_reason = None
 
@@ -803,6 +808,7 @@ async def test_s10_scoped_key_receives_no_events_from_runs_outside_its_scope():
     )
     # The real admission behind send_task_event, bound to the stand-in
     conn._deliver_task_event = MethodType(MonitorCommands._deliver_task_event, conn)
+    conn._credential_admits = MethodType(MonitorCommands._credential_admits, conn)
     event = {'event': 'apaevt_task', 'body': {}}
 
     await MonitorCommands.send_task_event(conn, EVENT_TYPE.TASK, outside.key, event)

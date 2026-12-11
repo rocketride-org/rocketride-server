@@ -151,7 +151,10 @@ def make_symlink(link, target, directory=False):
 
     Only on Windows, and only when the account is not allowed to create links
     (it needs Developer Mode or elevation), the test is skipped; anywhere else, or
-    for any other failure, the error is the test's.
+    for any other failure, the error is the test's. A case that commits the link,
+    or links a file, needs this real symbolic link: a junction (see
+    ``make_directory_link``) links directories only, and its target is an absolute
+    path, not the relative text a committed link carries and the ref is read by.
     """
     text = os.fspath(target)
     if os.name == 'nt':
@@ -162,3 +165,25 @@ def make_symlink(link, target, directory=False):
         if os.name == 'nt' and getattr(exc, 'winerror', None) == 1314:
             pytest.skip('this Windows account cannot create symbolic links (enable Developer Mode or run elevated)')
         raise
+
+
+def make_directory_link(link, target):
+    """
+    Create a link at ``link`` to the directory ``target`` that every account can make.
+
+    On Windows that is a junction, which needs no privilege (``_winapi.CreateJunction``,
+    as CPython's own tests make one); anywhere else a directory symbolic link. So a
+    case that only reaches files through a directory link runs everywhere, never
+    skipped. Not for a link a case commits: use ``make_symlink`` for that.
+
+    Args:
+        link: Where the link is made.
+        target: The directory it names; made absolute, as a junction's target is.
+    """
+    target = os.path.abspath(os.fspath(target))
+    if os.name == 'nt':
+        import _winapi
+
+        _winapi.CreateJunction(target, os.fspath(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)

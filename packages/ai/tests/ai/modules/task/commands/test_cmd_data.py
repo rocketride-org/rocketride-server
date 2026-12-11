@@ -36,6 +36,8 @@ asked once per allow window. The engine is a recorded ``_send_data``.
 from __future__ import annotations
 
 import asyncio
+import copy
+import math
 import time
 from types import MethodType, SimpleNamespace
 from typing import Any, Dict, List
@@ -790,9 +792,8 @@ async def test_params_are_admitted_by_name_and_by_descriptor_and_ride_the_stamp(
 async def test_the_node_schema_is_resolved_once_per_control(catalog, engines, engine_log, monkeypatch):
     """The resolved view is cached on the control for the pipeline's life and dropped with it.
 
-    The start builds the open's config once (the typed-placeholder pass) and
-    caches every component's view; the params of each open read that view,
-    so no open resolves a schema again.
+    The first open's params resolve the view of each component a parameter reaches once and cache it on the
+    control; the params of every later open read that view, so no later open resolves a schema again.
     """
     from ai.common import node_config
 
@@ -802,7 +803,10 @@ async def test_the_node_schema_is_resolved_once_per_control(catalog, engines, en
     ts = _server()
     control = await _start(ts, _pipeline(parameters=EXPOSED))
     conn = _data_conn(ts, control)
-    assert set(control.param_views) == {'prompt_1', 'webhook_1'}
+
+    await _opened(ts, conn, params={'tone': 'first'})
+    # The one component the exposed parameter reaches (EXPOSED: prompt_1.instructions)
+    assert set(control.param_views) == {'prompt_1'}
     before = len(calls)
 
     for value in ('a', 'b', 'c'):
@@ -867,23 +871,55 @@ async def test_an_allow_is_trusted_for_the_window_and_a_refusal_never_is(catalog
 # =============================================================================
 
 
-def test_the_stamp_and_record_cost_microseconds():
-    """The per-frame additions (strip, stamp, record) stay well under a tenth of a millisecond each."""
-    ts = _server()
+#: A fixed piece of pure-Python work, timed beside the stamp in the same process. A frame's stamp is judged by how
+#: many of these it costs, so a slower machine moves both and only a change in the stamp's own work moves the ratio
+_REFERENCE = {f'key{i}': {'value': [i, str(i), {'nested': i}]} for i in range(12)}
+
+#: How many reference units one frame's stamp (strip, stamp, record) may cost: it reads about 0.4 on a developer
+#: machine, so 2.0 leaves five times that for a loaded runner; a frame doing two units more fails it
+STAMP_BUDGET = 2.0
+
+
+def _per_call(call, rounds: int = 500, repeats: int = 3) -> float:
+    """The fastest of ``repeats`` timings of ``rounds`` calls, per call: the least disturbed reading."""
+    best = None
+    for _ in range(repeats):
+        started = time.perf_counter()
+        for _ in range(rounds):
+            call()
+        elapsed = (time.perf_counter() - started) / rounds
+        best = elapsed if best is None else min(best, elapsed)
+    return best
+
+
+def _stamp_units(prepare) -> float:
+    """What one frame's stamp costs through ``prepare``, in reference units timed in this process just before it."""
     control = MagicMock(address='acme.docBrain.webhook_1', rung='spec', orgId='org-1', env={}, trace_level=None)
     control.control_id = '=control/' + 'a' * 32
     control.env_team = 'team-1'
     conn = MagicMock(_account_info=_caller(), request_context=None)
     arguments = {'subcommand': 'write', 'pipeId': 1, 'data': b'x' * 65536, '_caller': {'userId': 'x'}}
-    rounds = 2000
+    reference = _per_call(lambda: copy.deepcopy(_REFERENCE))
+    stamp = _per_call(lambda: prepare(conn, control, arguments, correlation_id='req', params=None))
+    return stamp / reference
 
-    started = time.perf_counter()
-    for i in range(rounds):
-        caller_stamp.prepare(conn, control, arguments, correlation_id='req', params=None)
-    per_frame = (time.perf_counter() - started) / rounds
 
-    assert per_frame < 100e-6, f'{per_frame * 1e6:.1f} us per frame'
-    assert ts is not None
+def test_the_stamp_and_record_cost_stays_within_its_budget():
+    """The per-frame additions (strip, stamp, record) cost at most STAMP_BUDGET units of reference work."""
+    assert _server() is not None
+    units = _stamp_units(caller_stamp.prepare)
+    assert units < STAMP_BUDGET, f'a frame costs {units:.1f} reference units (budget {STAMP_BUDGET})'
+
+
+def test_the_stamp_budget_fails_when_a_frame_does_that_much_more_work():
+    """The check is not vacuous: a stamp doing one budget's worth of reference work more per frame fails it."""
+
+    def heavier(*args, **kwargs):
+        for _ in range(math.ceil(STAMP_BUDGET)):
+            copy.deepcopy(_REFERENCE)
+        return caller_stamp.prepare(*args, **kwargs)
+
+    assert _stamp_units(heavier) >= STAMP_BUDGET
 
 
 # =============================================================================
@@ -1031,6 +1067,29 @@ def _signing_in_during(monkeypatch, conn, info, subcommand, error=None):
         return answer
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
+
+
+@pytest.mark.asyncio
+async def test_an_open_answered_after_its_run_moved_version_keeps_the_version_it_went_out_on(
+    catalog, engines, engine_log, monkeypatch
+):
+    """A repoint while the engine answers an open moves the control; the open's usage stays on its own version."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    control.version = 1
+    conn = _data_conn(ts, control)
+    record = TaskEngine._send_data
+
+    async def repointed_while_answering(self, request):
+        answer = await record(self, request)
+        if request['arguments'].get('subcommand') == 'open':
+            control.version = 2
+        return answer
+
+    monkeypatch.setattr(TaskEngine, '_send_data', repointed_while_answering)
+    await _opened(ts, conn)
+
+    assert ts.trace_owners.owner('1.1.7').version == 1
 
 
 @pytest.mark.asyncio

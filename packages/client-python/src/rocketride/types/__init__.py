@@ -74,7 +74,6 @@ from .client import (
     ConnectResult,
     ServerInfoResult,
     AppManifestEntry,
-    DevEntry,
 )
 
 # Pipeline types: the structures that describe a pipeline's topology — its
@@ -88,6 +87,7 @@ from .pipeline import (
     PipelineControlConnection,
     PipelineComponent,
     PipelineConfig,
+    PIPELINE_FORMAT_SCHEMA,
     PipelineTraceLevel,
     SUBMIT_RESULT,
 )
@@ -192,6 +192,9 @@ from .deploy import (
     DeployActor,
     DeployArtifact,
     DeployDeleteResult,
+    DeployFailure,
+    DeployFailureData,
+    DeployFailuresResult,
     DeployHistoryEntry,
     DeployHistoryResult,
     DeployListResult,
@@ -267,7 +270,6 @@ from .service import (
     CREDENTIAL_BINDING,
     CREDENTIAL_BINDING_REASON,
     CREDENTIAL_CONNECTION,
-    CONVERT_RESULT,
     PROTOCOL_CAPS,
 )
 
@@ -291,7 +293,6 @@ __all__ = [
     'ConnectResult',
     'ServerInfoResult',
     'AppManifestEntry',
-    'DevEntry',
     # Pipeline types
     'AppPipeRef',
     'BillingPlan',
@@ -301,6 +302,7 @@ __all__ = [
     'PipelineControlConnection',
     'PipelineComponent',
     'PipelineConfig',
+    'PIPELINE_FORMAT_SCHEMA',
     'PipelineTraceLevel',
     'SUBMIT_RESULT',
     # Task types
@@ -352,7 +354,6 @@ __all__ = [
     'CREDENTIAL_BINDING',
     'CREDENTIAL_BINDING_REASON',
     'CREDENTIAL_CONNECTION',
-    'CONVERT_RESULT',
     'PROTOCOL_CAPS',
     # Account types
     'AccountProfile',
@@ -397,6 +398,9 @@ __all__ = [
     'DeployActor',
     'DeployArtifact',
     'DeployDeleteResult',
+    'DeployFailure',
+    'DeployFailureData',
+    'DeployFailuresResult',
     'DeployHistoryEntry',
     'DeployHistoryResult',
     'DeployListResult',

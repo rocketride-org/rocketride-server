@@ -112,7 +112,7 @@ test("a team switch keeps each team's tabs in that team: another team opens with
 	};
 	const open = (scope: WorkspaceScope): Documents => new Documents(null, documentsBinding(scope, { appState, updateAppState }));
 	const PIPE = 'chat.pipe';
-	const moved = { components: [{ id: 'moved' }] };
+	const moved = { schema: 2, components: [{ id: 'moved' }] };
 
 	const user = open(USER);
 	await user.openDocument('saved-before.pipe');

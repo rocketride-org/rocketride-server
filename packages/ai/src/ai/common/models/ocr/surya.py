@@ -26,7 +26,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
 from ..shared import NO_LOCK, SharedModel, acquire
@@ -350,7 +350,7 @@ class Surya:
 
         # GPU inference phase — wait for the device (cost not measured: alone), then run OCR
         t0 = time.perf_counter()
-        # One forward pass at a time on the shared copy (R27): the model's lock first, so a call never holds room
+        # One forward pass at a time on the shared copy: the model's lock first, so a call never holds room
         # on the device while it waits for the model, then room on its device
         with self.lock, device_budget(self._model['device']).reserve(SuryaLoader.inference_cost_mb(preprocessed)):
             t_wait = (time.perf_counter() - t0) * 1000

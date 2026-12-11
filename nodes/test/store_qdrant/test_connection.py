@@ -26,7 +26,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from .._operator_ca import certifi_names, common_names, no_operator_ca, operator_ca, private_ca
+from .._operator_ca import certifi_names, client_context, common_names, no_operator_ca, operator_ca, private_ca
 from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_qdrant'
@@ -128,10 +128,9 @@ def test_the_service_declares_a_qdrant_credential_scoped_by_its_collection_per_c
     }
 
 
-def test_the_node_holds_no_address_or_key_of_its_own():
-    """A saved pipeline's host, port and key are dropped: they are the connection's now."""
-    legacy = _service()['legacy']
-    assert set(legacy['dropped']) >= {'host', 'port', 'apikey'}
+def test_the_services_file_has_no_legacy_section():
+    """The old-format section is gone: no pipeline is converted any more."""
+    assert 'legacy' not in _service()
 
 
 # =============================================================================
@@ -162,6 +161,54 @@ def test_the_client_follows_no_proxy_the_environment_names_and_takes_no_roots_fr
         assert driver.QdrantClient.call_args.kwargs['trust_env'] is False
 
 
+def test_the_sdks_version_check_is_never_started_with_the_environments_proxy_set():
+    """
+    The version check would send the connection's key on a request the node does not build.
+
+    qdrant_client starts it on a thread of its own unless told not to, and sends it with a bare
+    ``httpx.get``: the environment's proxy and CA bundle apply there, and the api-key header goes
+    with it. The node's arguments are handed to the real client, its thread run in line so a
+    check that starts is seen, and ``httpx.get`` stood in: nothing may call it.
+    """
+    from http.cookiejar import CookieJar
+
+    pytest.importorskip('qdrant_client.qdrant_remote')
+    import httpx
+    from qdrant_client import QdrantClient
+    from qdrant_client import qdrant_remote
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        for name in ('HTTPS_PROXY', 'HTTP_PROXY'):
+            # An address nothing answers on: a request through it fails
+            monkeypatch.setenv(name, 'http://127.0.0.1:9')
+        for name in ('REQUESTS_CA_BUNDLE', 'SSL_CERT_FILE'):
+            monkeypatch.setenv(name, str(Path(__file__).parent / 'no-such-bundle.pem'))
+        gets = []
+        monkeypatch.setattr(httpx, 'get', lambda *args, **kwargs: gets.append((args, kwargs)))
+
+        class _InLine:
+            """The SDK's Thread, run where it is started so a version check cannot outlive the test."""
+
+            def __init__(self, target, args=(), daemon=None):
+                self.target, self.args = target, args
+
+            def start(self):
+                self.target(*self.args)
+
+        monkeypatch.setattr(qdrant_remote, 'Thread', _InLine)
+        _iglobal, driver, _server = _begun(monkeypatch)
+        sent = dict(driver.QdrantClient.call_args.kwargs)
+
+        assert sent.get('check_compatibility', True) is False
+        # The stand-in module of the shared helpers gave a stand-in jar; the real client takes a real one
+        sent['cookies'] = CookieJar()
+        client = QdrantClient(**sent)
+        try:
+            assert gets == [], 'the version check sent a request'
+        finally:
+            client.close()
+
+
 def test_a_connection_without_a_key_sends_none():
     """A Qdrant that takes no key: the client is built with none, not with an empty one."""
     with pytest.MonkeyPatch.context() as monkeypatch:
@@ -170,51 +217,52 @@ def test_a_connection_without_a_key_sends_none():
         assert driver.QdrantClient.call_args.kwargs['api_key'] is None
 
 
-def test_a_key_is_never_sent_in_clear_to_another_machine():
-    """The SDK only warns about this; a key readable in transit is refused before the client is built."""
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        with pytest.raises(Exception) as problem:
-            _begun(monkeypatch, fields={'url': 'http://qdrant.example:6333', 'apikey': FIELDS['apikey']})
-
-    assert 'clear text' in str(problem.value)
-    assert FIELDS['apikey'] not in str(problem.value)
-
-
-def test_a_qdrant_on_this_machine_may_take_a_key_over_plain_http():
-    """Nothing leaves the host, and this is how the node has always been run in development."""
-    for url in ('http://localhost:6333', 'http://127.0.0.1:6333'):
+def test_a_key_goes_to_the_url_the_connection_names_over_plain_http_too():
+    """The node sends the key to the connection's URL as it is written, http:// to any host included."""
+    for url in ('http://localhost:6333', 'http://qdrant.example:6333'):
         with pytest.MonkeyPatch.context() as monkeypatch:
             _iglobal, driver, _server = _begun(monkeypatch, fields={'url': url, 'apikey': FIELDS['apikey']})
 
+            assert driver.QdrantClient.call_args.kwargs['url'] == url
             assert driver.QdrantClient.call_args.kwargs['api_key'] == FIELDS['apikey']
 
 
-def test_a_keyless_connection_over_plain_http_is_left_alone():
-    """There is no key to leak, so the node says nothing about the scheme."""
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        _iglobal, driver, _server = _begun(monkeypatch, fields={'url': 'http://qdrant.example:6333'})
-
-        assert driver.QdrantClient.call_args.kwargs['api_key'] is None
-
-
 def test_a_connection_naming_no_ca_is_verified_against_the_usual_roots():
-    """Verification is never turned off: with no CA of its own, and none on the server, the usual roots."""
+    """Verification is never turned off: with no CA of its own, and none on the server, httpx's own default (certifi's)."""
     with pytest.MonkeyPatch.context() as monkeypatch:
         no_operator_ca(monkeypatch)
         _iglobal, driver, _server = _begun(monkeypatch)
 
-        assert common_names(driver.QdrantClient.call_args.kwargs['verify']) == certifi_names()
+        kwargs = driver.QdrantClient.call_args.kwargs
+        # No context is needed, so none is passed: httpx then verifies against certifi's roots
+        assert 'verify' not in kwargs and kwargs['trust_env'] is False and 'proxy' not in kwargs
 
 
-def test_the_servers_outbound_ca_and_the_connections_own_are_trusted_beside_the_usual_roots():
-    """The server's CA (its outbound setting) and the connection's are added to the usual roots, never in their place."""
+def test_the_client_goes_through_the_servers_outbound_proxy_trusting_its_ca():
+    """With the server's outbound setting, qdrant_client hands httpx the operator's proxy and its CA."""
+    from .._real_utils import real_utils
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        outbound = real_utils('outbound')
+        monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+        ca = private_ca('Qdrant test operator CA')
+        monkeypatch.setattr(outbound, '_current', outbound.Outbound(proxy='http://proxy.corp.example:3128', ca_pem=ca))
+        _iglobal, driver, _server = _begun(monkeypatch)
+
+        kwargs = driver.QdrantClient.call_args.kwargs
+        assert kwargs['trust_env'] is False and kwargs['proxy'] == 'http://proxy.corp.example:3128'
+        assert common_names(kwargs['verify']) == [*certifi_names(), 'Qdrant test operator CA']
+
+
+def test_a_connection_naming_its_ca_trusts_it_and_the_servers_outbound_ca_only():
+    """A connection that names its CA is pinned to it: that CA and the server's (its outbound setting), no public root."""
     with pytest.MonkeyPatch.context() as monkeypatch:
         operator_ca(monkeypatch, 'Qdrant test operator CA')
         fields = {**FIELDS, 'caCertificate': private_ca('Qdrant test connection CA')}
         _iglobal, driver, _server = _begun(monkeypatch, fields=fields)
 
-        trusted = common_names(driver.QdrantClient.call_args.kwargs['verify'])
-        assert trusted == [*certifi_names(), 'Qdrant test operator CA', 'Qdrant test connection CA']
+        trusted = common_names(client_context(driver.QdrantClient.call_args.kwargs))
+        assert trusted == ['Qdrant test operator CA', 'Qdrant test connection CA']
 
 
 def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_none():
@@ -275,3 +323,33 @@ def test_end_global_closes_the_callers_client():
 
         assert client.close.called
         assert iglobal.client is None
+
+
+def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(tmp_path):
+    """The client the node builds trusts only the connection's CA (and the operator's): a public one is refused, in words."""
+    import httpx
+
+    from .._operator_ca import public_stand_in_server
+    from .._real_utils import real_utils
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        no_operator_ca(monkeypatch)
+        url, server = public_stand_in_server(monkeypatch, tmp_path)
+        try:
+            for ca, reached in ((private_ca('Qdrant connection CA'), False), ('', True)):
+                fields = {**FIELDS, 'url': url, **({'caCertificate': ca} if ca else {})}
+                _, driver, _ = _begun(monkeypatch, fields=fields)
+                kwargs = driver.QdrantClient.call_args.kwargs
+                # The keywords qdrant_client hands its httpx client, as the node built them
+                sent = {
+                    name: kwargs[name] for name in ('trust_env', 'transport', 'verify', 'cookies') if name in kwargs
+                }
+                with httpx.Client(**sent) as client:
+                    if reached:
+                        assert client.get(url).status_code == 200
+                    else:
+                        with pytest.raises(httpx.ConnectError) as refused:
+                            client.get(url)
+                        assert str(refused.value) == real_utils('outbound').PINNED_REFUSAL
+        finally:
+            server.shutdown()

@@ -74,6 +74,8 @@ def test_a_new_holder_ends_the_engine_level_door_handles(monkeypatch):
     monkeypatch.setattr(doors_service, 'end_binding', lambda engine_id, cid: ended.append((engine_id, cid)))
     engine = TaskEngine.__new__(TaskEngine)
     engine._holds = {}
+    # No first holder recorded, as __init__ leaves it: the first acquire on an engine holding nothing records it
+    engine._first_holder = ''
     engine._task_metrics = None
     engine._last_activity = 0.0
     engine.engine_id = 7
@@ -115,6 +117,7 @@ def _admitting_server():
     engine.engine_id = 7
     control = SimpleNamespace(key='=control/aaaa', task=engine, moved=False, id='aaaa')
     server = TaskServer.__new__(TaskServer)
+    server._engines_stopping = set()
     server._task_control = {control.key: control}
     return server, engine, control
 
@@ -160,10 +163,10 @@ def test_only_the_deploy_dispatchs_own_connection_says_it_is_the_dispatch(monkey
     monkeypatch.setattr(ai.account, 'account', SimpleNamespace(capabilities=[]))
 
     async def run():
-        await facade.start_server_task(server, 'rr_key', {'components': []})
+        await facade.start_server_task(server, 'rr_key', {'schema': 2, 'components': []})
         await facade.start_server_task_as_team(
             server,
-            {'components': []},
+            {'schema': 2, 'components': []},
             attribution=Attribution(
                 rung='me', owner_kind='user', owner_id='alice', org_id='org-1', user_id='alice', team_id='', env_team=''
             ),

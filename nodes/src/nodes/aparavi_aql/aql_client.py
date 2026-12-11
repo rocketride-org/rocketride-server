@@ -90,7 +90,6 @@ class AqlClient:
         """
         self._base = url.rstrip('/')
         self._session = no_cookie_session()
-        self._session.trust_env = False
         self._session.mount('https://', _SystemTrustAdapter())
         self._session.auth = (user, password)
 

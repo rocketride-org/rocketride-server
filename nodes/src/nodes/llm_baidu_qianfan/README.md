@@ -73,13 +73,8 @@ The key and the region in one connection must belong to the same Qianfan environ
 
 The node fetches its key when the pipeline starts. A pipeline started with no
 connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen"). A pipe saved before connections existed still opens: the `apikey` and
-`serverbase` it stored are dropped when it is converted, with a warning naming them and
-another naming the endpoint the pipe used, so choose a connection for that endpoint's
-region. A `serverbase` off Qianfan's two regional APIs was a server of the pipe's own: that
-pipe is refused with "this node now reaches only Baidu Qianfan's API; for your own server
-use the OpenAI-compatible node with an OpenAI-compatible connection", and moves to
-`llm_openai_api` with an OpenAI-compatible connection to that server.
+connection chosen"). The node reaches only Baidu Qianfan's API; for your own server use
+the OpenAI-compatible node (`llm_openai_api`) with an OpenAI-compatible connection.
 
 ## Notes
 

@@ -23,12 +23,15 @@
 """
 A launch's own home folder: what a hosted engine's task gets in place of the operator's.
 
-Which engines: those ``TaskEngine._build_subprocess_env`` builds the hosted
-environment for, ``_is_saas_engine() or self._shares_host()``. Today
-``TaskEngine._shares_host()`` answers ``_is_saas_engine()`` (spawn is the only
-runtime, so every hosted task shares the engine's host), so ONLY a hosted
-server's tasks get a home of their own; a self-hosted server's keep the
-operator's. "Hosted" below means exactly that condition.
+Which launches: a container or a pod (``launcher.isolated``) keeps its image's
+own home, new with each one, hosted or not: the launchers drop the engine's
+(``HOST_ONLY_ENV_NAMES``, launcher/docker.py). Of the spawn launches, those of
+the engines ``TaskEngine._build_subprocess_env`` builds the hosted environment
+for, ``_is_saas_engine() or self._shares_host()``, get the folder and the
+model caches below. Today ``TaskEngine._shares_host()`` answers
+``_is_saas_engine()``, so ONLY a hosted server's spawn tasks get a home of
+their own; a self-hosted server's keep the operator's. "Hosted" below means
+exactly that condition.
 
 The engine process runs as the operator's service account, and its HOME,
 USERPROFILE, APPDATA, LOCALAPPDATA and XDG_* values name that account's home,
@@ -38,7 +41,10 @@ of a hosted engine runs a tenant's pipeline code,
 so its environment never carries those values (task_engine
 ``_passing_subprocess_env``): ``TaskEngine._build_subprocess_env`` makes a
 fresh, empty folder for the launch instead (``make_task_home``) and points the
-home names at it (``task_home_env``), and the launch's end removes it, best
+home names at it (``task_home_env``), and its temporary-folder names (TMPDIR, TMP
+and TEMP) at a ``tmp`` folder inside it, so what the task writes as a temporary
+file neither lands beside other launches' nor in the engine's own temporary
+folder, and goes with the home; the launch's end removes it, best
 effort (``remove_task_home``, from ``TaskEngine._terminated``: a failure is
 logged and the folder left for a later server start's sweep).
 
@@ -85,10 +91,13 @@ from rocketlib import warning
 
 # ==== Constants ==================================================================
 
-#: The names that tell a process where its user's home is, compared case-insensitively. On a hosted engine
-#: none of the operator's values passes, by default or by any opt-in (task_engine
-#: ``_passing_subprocess_env``); the launch's own take their place (``task_home_env``).
-CONST_TASK_HOME_NAMES = frozenset({'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA'})
+#: The names that tell a process where its user's home and temporary folder are, compared case-insensitively. On
+#: a hosted engine none of the operator's values passes, by default or by any opt-in (task_engine
+#: ``_passing_subprocess_env``); a spawn launch's own take their place (``task_home_env``), and a container or a
+#: pod keeps its image's.
+CONST_TASK_HOME_NAMES = frozenset(
+    {'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'TMPDIR', 'TMP', 'TEMP'}
+)
 
 #: The name prefixes of the same kind: the XDG base directories, which default to folders under the home. On a
 #: hosted engine no operator's XDG_* value passes (XDG_RUNTIME_DIR, XDG_SESSION_TYPE and the rest
@@ -122,6 +131,14 @@ _TASK_HOME_WINDOWS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ('APPDATA', ('AppData', 'Roaming')),
     ('LOCALAPPDATA', ('AppData', 'Local')),
 )
+
+#: The temporary-folder names a launch gets, all naming one folder inside its home: TMPDIR is POSIX's, TMP and
+#: TEMP Windows'; Python's ``tempfile`` reads all three on every platform, so they are set on every platform. The
+#: engine's own values name the temporary folder the server and every other launch on the host write to
+_TASK_HOME_TEMP_NAMES: Tuple[str, ...] = ('TMPDIR', 'TMP', 'TEMP')
+
+#: The folder they name, under the home
+_TASK_HOME_TEMP: Tuple[str, ...] = ('tmp',)
 
 #: The model-cache variables a hosted launch always carries (``model_cache_env``), a closed list:
 #: each names the folder its library downloads models into, and each library defaults it to a folder under the
@@ -208,7 +225,9 @@ def task_home_env(home: str, *, windows: Optional[bool] = None) -> Dict[str, str
     path, so a program that builds the home from those two lands in the folder
     too; leaving them out would send such a program to the operating system's
     own record of the account's profile, the operator's home. POSIX has no
-    such names, so they are not set there.
+    such names, so they are not set there. TMPDIR, TMP and TEMP name its
+    ``tmp`` folder on every platform, so a temporary file the task makes is
+    its own and goes with the home.
 
     Args:
         home: The launch's home folder (``make_task_home``).
@@ -220,6 +239,8 @@ def task_home_env(home: str, *, windows: Optional[bool] = None) -> Dict[str, str
     env = {'HOME': home, 'USERPROFILE': home}
     for name, parts in _TASK_HOME_XDG:
         env[name] = os.path.join(home, *parts)
+    for name in _TASK_HOME_TEMP_NAMES:
+        env[name] = os.path.join(home, *_TASK_HOME_TEMP)
     if _is_windows(windows):
         for name, parts in _TASK_HOME_WINDOWS:
             env[name] = os.path.join(home, *parts)
@@ -244,9 +265,9 @@ def make_task_home(task_id: str, *, windows: Optional[bool] = None) -> str:
         OSError: If the folder or one inside it cannot be made; what was made is removed first.
     """
     home = tempfile.mkdtemp(prefix=f'{CONST_TASK_HOME_PREFIX}{task_id}-{os.getpid()}-', dir=task_home_root())
-    folders = _TASK_HOME_XDG + (_TASK_HOME_WINDOWS if _is_windows(windows) else ())
+    folders = [parts for _, parts in _TASK_HOME_XDG + (_TASK_HOME_WINDOWS if _is_windows(windows) else ())]
     try:
-        for _, parts in folders:
+        for parts in [*folders, _TASK_HOME_TEMP]:
             os.makedirs(os.path.join(home, *parts), mode=0o700, exist_ok=True)
     except BaseException:
         remove_task_home(home)

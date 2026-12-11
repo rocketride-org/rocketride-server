@@ -23,7 +23,7 @@
 
 #include <engLib/eng.h>
 
-// The layout stamp node modules are checked against at load (R394); only here
+// The layout stamp node modules are checked against at load; only here
 // and in each module's node_abi.cpp, so a change of the headers' content hash
 // rebuilds those alone
 #include <engLib/store/headers/abi.hpp>
@@ -908,10 +908,20 @@ static constexpr const char *NodeIndexFile = "index.json";
 
 //-------------------------------------------------------------------------
 /// @details
+///		The published nodes the run resolved, set by the server that starts
+///		it ({<folder>: <sha256>}): a folder it names is loaded when its
+///		ServedMarker holds that digest. It never overrides a release node
+//-------------------------------------------------------------------------
+static constexpr const char *PublishedNodesEnv = "RR_PUBLISHED_NODES";
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Whether a node folder the node store unpacked is this build's
-///		release of it: its ServedMarker holds the digest the build's
-///		index under the walk's root names for it. The index is read once
-///		per walk; one that is missing or unreadable names nothing
+///		release of it, or the version of a published node the run
+///		resolved: its ServedMarker holds the digest the build's index
+///		under the walk's root, or PublishedNodesEnv, names for it. Both
+///		are read once per walk; one that is missing or unreadable names
+///		nothing
 ///	@param[in,out] scan
 ///		The walk
 ///	@param[in] folder
@@ -947,6 +957,20 @@ bool IServices::isThisRelease(Scan &scan, const Text &folder) {
                     (*scan.digests)[Text{name}] =
                         Text{entry["sha256"].asString()};
             }
+        }
+        // The run's published nodes, by the version the server resolved
+        // for its caller; a release node's name keeps the index's digest
+        if (auto published = ap::plat::env(PublishedNodesEnv)) {
+            auto list = json::parse(published);
+            if (!list || !list->isObject())
+                LOG(Always, PublishedNodesEnv,
+                    "is not a JSON object - no published node is loaded");
+            else
+                for (const auto &name : list->getMemberNames()) {
+                    const json::Value &digest = (*list)[name];
+                    if (digest.isString() && !scan.digests->count(Text{name}))
+                        (*scan.digests)[Text{name}] = Text{digest.asString()};
+                }
         }
     }
     const auto named = scan.digests->find(folder);
@@ -1581,7 +1605,7 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
     if (!isGroup && field.isMember("name"))
         field["path"] = joinPath(context.pathPrefix, field.lookup<Text>("name"));
 
-    // "trim" says only false: a secret that keeps its whitespace (R376); any
+    // "trim" says only false: a secret that keeps its whitespace; any
     // other value would read as a rule it is not, so it is a load error
     if (field.isMember("trim") &&
         !(field["trim"].isBool() && !field["trim"].asBool()))
@@ -1618,9 +1642,9 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
                              context.def.definitionPath,
                              "is not allowed inside an array item");
             if (isFlagged("readonly"))
-                context.def.secureParameters[path] = PARAM_TYPE::READONLY;
+                context.def.flaggedPaths[path] = PARAM_TYPE::READONLY;
             if (isFlagged("secret"))
-                context.def.secureParameters[path] = PARAM_TYPE::SECURE;
+                context.def.flaggedPaths[path] = PARAM_TYPE::SECURE;
         }
     }
 
@@ -2002,7 +2026,7 @@ Error IServices::declareNode(const ServiceDefinition &def) noexcept {
     LOG(Services, "    Node library  :", libPath);
 
     // The layout the module must have been built against: this engine's,
-    // checked when it is loaded (R394)
+    // checked when it is loaded
     Factory::nodeAbi() = abiStamp();
 
     // Declared under the logical type its factories register with
@@ -2804,8 +2828,8 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
             if (path == scan.root && file::exists(newPath / ServedMarker) &&
                 !isThisRelease(scan, Text{entry->first})) {
                 LOG(Always, "NODE_REFUSED:", entry->first,
-                    "is not loaded: it was unpacked from another release (its "
-                    "digest is not the one this build's index.json names)");
+                    "is not loaded: its digest is not the one this build's "
+                    "index.json or the run's published nodes name");
                 continue;
             }
             if (auto ccode =
@@ -2910,16 +2934,30 @@ Error IServices::loadServices(const Path &path, const Text &mask) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The nodes tree init() serves (see the declaration)
+//-------------------------------------------------------------------------
+Path IServices::nodesRoot(const Path &projectDir,
+                          const Path &execDir) noexcept {
+    // The sources path if the engine/engtest is running in the dev mode: the
+    // server's own tree, the rocketride-server submodule's in a project that
+    // holds the server as one (the rule python/init.cpp's paths follow)
+    if (projectDir) {
+        auto sources =
+            application::serverSourceDir(projectDir) / "nodes/src/nodes";
+        if (file::exists(sources) && file::isDir(sources)) return sources;
+    }
+
+    // The exec path if the engine is running in the prod mode
+    return execDir / "nodes";
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Loads all the service definitions
 //-------------------------------------------------------------------------
 Error IServices::init() noexcept {
-    // The sources path if the engine/engtest is running in the dev mode
-    auto rootPath = application::projectDir()
-                        ? application::projectDir() / "nodes/src/nodes"
-                        : "";
-    if (!rootPath || !file::exists(rootPath) || !file::isDir(rootPath))
-        // The exec path if the engine is running in the prod mode
-        rootPath = application::execDir() / "nodes";
+    auto rootPath =
+        nodesRoot(application::projectDir(), application::execDir());
     if (!file::exists(rootPath) || !file::isDir(rootPath)) {
         // Said in the default log: an engine that serves no node at all is
         // otherwise silent about why (the Services category is off)

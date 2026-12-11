@@ -8,7 +8,7 @@ Provides an `llm` invoke connection backed by Amazon Bedrock. It is used primari
 agents and other nodes that need an LLM, and can also be wired directly via lanes:
 text arriving on the `questions` lane is answered on the `answers` lane.
 
-Uses **langchain-aws (`ChatBedrock`, and `ChatBedrockConverse` for a non-Anthropic ARN)** on top of **boto3 / botocore**. The chat client is
+Uses **langchain-aws (`ChatBedrock`, and `ChatBedrockConverse` for Nova and for a non-Anthropic ARN)** on top of **boto3 / botocore**. The chat client is
 created once per pipeline run with a fixed `temperature` of `0`; the output token cap is
 taken from the model's configured output-token limit. Token counts are estimated at
 about four characters a token, so no tokenizer package is needed. The estimate feeds

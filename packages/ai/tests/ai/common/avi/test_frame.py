@@ -353,6 +353,25 @@ def test_frames_mode_sorts_the_list_into_the_filter_chain():
     assert _vf(extractor) == "select='eq(n,1)+eq(n,456)+eq(n,712)',showinfo"
 
 
+@pytest.mark.parametrize(
+    'fps, expected',
+    [
+        (1.0, 'fps=1'),
+        (0.2, 'fps=1/5'),
+        (1 / 0.6, 'fps=5/3'),
+        (1 / 2.5, 'fps=2/5'),
+        (1.5, 'fps=3/2'),
+        (1 / 1500, 'fps=1/1500'),
+        (1 / 3600, 'fps=1/3600'),
+        (1 / 1234.567, 'fps=1000/1234567'),
+        (1 / 2_592_000, 'fps=1/2592000'),
+    ],
+)
+def test_interval_mode_hands_ffmpeg_the_exact_rate(fps, expected):
+    """A fractional interval is not rounded (#3858), and a long one keeps its rate: 30 days is not fps=0."""
+    assert _vf(_extractor([], fps=fps)) == f'{expected},showinfo'
+
+
 def test_frames_mode_reports_the_listed_number_not_the_ordinal():
     """The n in a showinfo entry counts the frames select passed; the n-th is the n-th listed number."""
     extractor = _extractor([], type='frames', frames=[712, 1, 456])
@@ -380,6 +399,14 @@ def test_an_interval_after_a_start_time_carries_its_own_times():
     frames = _run(fps=0.2, start_time=12, duration=10)
 
     assert [seconds for _number, seconds in frames] == [10.0, 15.0]
+
+
+@pytest.mark.skipif(not _VIDEO.exists(), reason='the test video is not checked out')
+def test_a_fractional_interval_keeps_its_spacing():
+    """A 0.6 s interval over 6 s gives 10 frames 0.6 s apart, not 6 frames 1 s apart (#3858)."""
+    frames = _run(fps=1 / 0.6, duration=6)
+
+    assert [seconds for _number, seconds in frames] == [round(0.6 * n, 3) for n in range(10)]
 
 
 @pytest.mark.skipif(not _VIDEO.exists(), reason='the test video is not checked out')

@@ -72,7 +72,13 @@ delegated, matching the auth mode and the configured tier) with admin consent.
   supported under app-only (client-credentials) authentication.
 - `outlook_calendar_delta_sync` takes `start`/`end` on the first call; pass
   the returned `delta_link` back in on subsequent calls to fetch only what
-  changed.
+  changed. Only a link of the shape the first call returns is sent: https on
+  `graph.microsoft.com`, path `/v1.0/me/calendarView/delta` when signed in as
+  a user, or `/v1.0/users/<user>/calendarView/delta` in app mode for a user
+  the Microsoft 365 users connection lists. Any other link is refused.
+  One call follows Graph's pages up to 50; past that it returns `next_link`
+  with `delta_link` null, and passing `next_link` back as `delta_link`
+  fetches the rest.
 - Rate limits are per Entra app / tenant; the node retries `429`/`5xx` with
   exponential backoff.
 

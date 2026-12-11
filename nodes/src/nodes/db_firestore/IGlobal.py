@@ -34,6 +34,10 @@ in with (the Datastore scope), as it once did with its own key.
 ``FIRESTORE_EMULATOR_HOST`` does not reroute the node: the SDK reads it as
 the client is built, and the node takes the client off it and says so at start.
 
+The key signs its own tokens (:func:`keyed_client`), so no token is fetched
+over HTTP, where the SDK's refresh session would take a proxy, a certificate
+bundle or a ``.netrc`` login from the engine's environment.
+
 The project is the node's ``projectId``.
 """
 
@@ -196,7 +200,14 @@ def keyed_client(fields: Mapping[str, Any], project: str, database: str) -> Any:
     from google.oauth2 import service_account
 
     info = json.loads(fields['serviceAccountKey'])
-    credentials = service_account.Credentials.from_service_account_info(info, scopes=_FIRESTORE_SCOPES)
+    # Signed by the key itself, so no token is ever fetched. The SDK's gRPC channel would refresh one through a
+    # google-auth Request it builds on a plain requests session (google/api_core/grpc_helpers.py:308), which takes a
+    # proxy, a certificate bundle and a .netrc login from the engine's environment, and the channel takes no Request
+    # from its caller. A self-signed token is minted locally on every refresh and that Request is never sent on
+    # (google/oauth2/service_account.py:439-473), as Google's own Firestore client builds its credentials
+    # (google/cloud/firestore_v1/services/firestore/transports/base.py:127-131)
+    keyed = service_account.Credentials.from_service_account_info(info, scopes=_FIRESTORE_SCOPES)
+    credentials = keyed.with_always_use_jwt_access(True)
     client = firestore.Client(project=project, credentials=credentials, database=database)
 
     # Off the emulator, which the SDK read from the environment as it was built
@@ -240,7 +251,7 @@ class IGlobal(IGlobalBase):
         per-call parameter: the tools read it from the instance's settings
         when the caller names none.
 
-        Saving the node never contacts Google (R418), so this is where a key
+        Saving the node never contacts Google, so this is where a key
         or sign-in Google refuses or a database that does not exist is named,
         in one sentence (see :func:`say`); the SDK's text goes to the debug log
         sanitized (see :func:`logged`) and stays on the raised error's cause.

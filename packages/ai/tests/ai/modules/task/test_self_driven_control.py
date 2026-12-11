@@ -75,6 +75,7 @@ def sources(monkeypatch):
 def _self_driven(provider: str) -> dict:
     """A pipeline whose entry source is ``provider``, feeding a prompt."""
     return {
+        'schema': 2,
         'project_id': 'docBrain',
         'name': 'Doc brain',
         'source': 'src_1',

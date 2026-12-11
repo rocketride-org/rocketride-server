@@ -50,13 +50,14 @@ and is never logged.
 **Creating nothing** (``create=False``, the doors' probe). A
 door's open creates its database on first use: the OSS folder and file, or
 the provisioner's database (``resolve_db_dsn`` calls ``/provision``, which
-creates a database that does not exist yet; the provisioner has no call that
-only looks). Asked with ``create=False``, :meth:`TargetResolver.target_for`
-creates nothing: a missing OSS file, or a broker target whose DSN is not in
-the cache, raises :class:`TargetNotCreated`. On OSS the file's absence is
-known (``known``); with a broker it is not, since only the provisioner could
-say and asking it creates, so a database never created cannot be told from
-one this process has not cached.
+creates a database that does not exist yet). Asked with ``create=False``,
+:meth:`TargetResolver.target_for` creates nothing: a missing OSS file raises
+:class:`TargetNotCreated` (``known``); a broker target whose DSN is not in the
+cache is asked of the provisioner's look-only call
+(``AccountBase.lookup_db_dsn``, ``/lookup``), which answers its DSN, or that
+it does not exist (``known``), and creates nothing. A provisioner that cannot
+say (an older one has no such call; an unreachable one) raises it not
+``known``, as before.
 """
 
 from __future__ import annotations
@@ -96,11 +97,43 @@ BUCKET_REFUSAL = (
     'them from Postgres'
 )
 
+#: The refusal of a store whose local path holds a ``?``: a SQLite URL (``sqlite:///<path>``) reads everything after
+#: one as the URL's query, so every owner's file would be the same file, and one owner's rows another's. The path
+#: itself is the operator's, so the words do not name it.
+STORE_ROOT_QUERY_REFUSAL = (
+    "the database and vector doors keep one SQLite file per owner under the server's store, and this store's "
+    "path holds a '?', which a SQLite URL reads as the start of its options, so the owners' files could not be "
+    'told apart; set RR_STORE_URL to a path without one'
+)
+
 #: The sentence for a retired target (§7.3: HTTP 409 from the provisioner).
 RETIRED_REFUSAL = (
     'the {kind} database this scope names has been retired (its team was deleted, or its user left the '
     'organization) and cannot be used'
 )
+
+
+class TargetRetired(DoorRefusal):
+    """
+    The provisioner answered 409 for a target: it is retired (its team was deleted, or its user left the organization).
+
+    Refused in :data:`RETIRED_REFUSAL`'s words. The doors' listener ends every
+    handle still open on the target when it sees one, so a team's
+    retirement reaches the handles already open on its database, not only
+    the next open.
+
+    Attributes:
+        key: The retired target's key (:attr:`Target.key`).
+    """
+
+    def __init__(self, key: str, kind: str) -> None:
+        """
+        Args:
+            key: The retired target's key.
+            kind: ``user``, ``team`` or ``org``, for the words.
+        """
+        super().__init__(RETIRED_REFUSAL.format(kind=kind))
+        self.key = key
 
 
 class TargetNotCreated(Exception):
@@ -113,9 +146,9 @@ class TargetNotCreated(Exception):
         target: The target the scope names; its ``url`` is '' for a broker
             target whose DSN is not cached.
         known: True when the target is known not to exist yet (the OSS file
-            is not there); False when that cannot be told without creating it
-            (a broker target whose DSN is not cached: the provisioner's one
-            call creates).
+            is not there, or the provisioner's look-only call says so); False
+            when that cannot be told (a broker target whose DSN is not cached
+            and the provisioner could not say).
     """
 
     def __init__(self, target: Target, *, known: bool) -> None:
@@ -217,7 +250,10 @@ def store_root() -> Path:
 
     Raises:
         DoorRefusal: The store is a bucket (``s3://``, ``azure://``): the
-            files need a local disk or a broker (§7.7).
+            files need a local disk or a broker (§7.7). Or its path holds a
+            ``?``, which every owner's ``sqlite:///`` URL would read as its
+            query: the owners' files would be one file
+            (:data:`STORE_ROOT_QUERY_REFUSAL`).
     """
     from ai.account.store import Store
 
@@ -232,7 +268,12 @@ def store_root() -> Path:
 
     # Step 3: the root the filesystem backend resolved (expanded and absolute)
     root = getattr(backend, '_root_path', None)
-    return Path(_plain_path(str(root))) if root is not None else Path(url[len('filesystem://') :])
+    path = Path(_plain_path(str(root))) if root is not None else Path(url[len('filesystem://') :])
+
+    # Step 4: a path a SQLite URL keeps whole: everything after a '?' would be the URL's query, never the file's name
+    if '?' in str(path):
+        raise DoorRefusal(STORE_ROOT_QUERY_REFUSAL)
+    return path
 
 
 # ==== The owner ==================================================================
@@ -281,6 +322,46 @@ def _safe(value: str, what: str) -> str:
     return value
 
 
+# ==== The provisioner's key ======================================================
+
+
+def provisioner_key(kind: str, org_id: str, owner_id: str) -> str:
+    """
+    The key of an owner's database the provisioner serves: the one rule, for an open and for a retirement alike.
+
+    ``user:<org>:<uid>`` for a user (the org in it, so nothing crosses an
+    org), ``team:<tid>`` for a team, and the org's own id for an org.
+    :meth:`TargetResolver._provisioned` names its targets by it, and the
+    account's retirement of a database names the handles to end by it
+    (``deploy_events.retire_door_targets``), so the two never drift.
+
+    Args:
+        kind: ``user``, ``team`` or ``org``.
+        org_id: The org; required for a user and an org.
+        owner_id: The user's or team's id; required for a user and a team,
+            not read for an org.
+
+    Returns:
+        The target's key (:attr:`Target.key` of a broker target).
+
+    Raises:
+        ValueError: The kind is none of the three, or an id the key needs is empty.
+    """
+    if kind == 'user':
+        if not org_id or not owner_id:
+            raise ValueError('a user database is named by its org and its user')
+        return f'user:{org_id}:{owner_id}'
+    if kind == 'team':
+        if not owner_id:
+            raise ValueError('a team database is named by its team')
+        return f'team:{owner_id}'
+    if kind == 'org':
+        if not org_id:
+            raise ValueError('an org database is named by its org')
+        return org_id
+    raise ValueError('a database belongs to a user, a team or an org')
+
+
 # ==== The resolver ===============================================================
 
 
@@ -310,6 +391,11 @@ class TargetResolver:
         self._root = root or store_root
         self._lock = threading.Lock()
         self._dsns: Dict[str, Tuple[float, str]] = {}
+        # Retirements recorded for the provisioner answers still in flight (see :meth:`retire`): an epoch a key, and
+        # the count of answers in flight; the record is cleared whenever none is, so it never grows past them
+        self._epoch = 0
+        self._asking = 0
+        self._retired: Dict[str, int] = {}
 
     def forget(self, target_key: str) -> None:
         """
@@ -320,6 +406,24 @@ class TargetResolver:
         """
         with self._lock:
             self._dsns.pop(target_key, None)
+
+    def retire(self, target_key: str) -> None:
+        """
+        The account retired a target: drop its cached DSN, and refuse the provisioner answers for it still in flight.
+
+        An answer the provisioner gave before the retirement but that is not
+        cached yet would otherwise be cached for :data:`DSN_TTL`, so opens
+        would reach the retired database until it expired. Such an answer
+        is not cached and its open is refused as retired (:class:`TargetRetired`).
+
+        Args:
+            target_key: The target's key (:attr:`Target.key`).
+        """
+        with self._lock:
+            self._dsns.pop(target_key, None)
+            if self._asking:
+                self._epoch += 1
+                self._retired[target_key] = self._epoch
 
     async def target_for(self, account: Any, scope: 'DoorScope', *, create: bool = True) -> Target:
         """
@@ -366,25 +470,25 @@ class TargetResolver:
             kind: ``user``, ``team`` or ``org``.
             owner_id: The user, team or org id.
             org_id: The org.
-            create: False to answer a cached DSN only: ``resolve_db_dsn``
-                calls ``/provision``, which creates a database that does not
-                exist yet, and the provisioner has no call that only looks.
+            create: False to create nothing: a DSN not cached is asked of the
+                provisioner's look-only call (``lookup_db_dsn``), never of
+                ``resolve_db_dsn``, whose ``/provision`` creates a database that
+                does not exist yet.
 
         Returns:
             The target.
 
         Raises:
-            DoorRefusal: The target is retired (HTTP 409), or the provisioner refused its ids.
+            DoorRefusal: The target is retired (HTTP 409: :class:`TargetRetired`), or the provisioner refused its ids.
             RuntimeError: The provisioner failed otherwise.
-            TargetNotCreated: ``create`` is False and no fresh DSN is cached (``known`` False).
+            TargetNotCreated: ``create`` is False and the database is not there
+                (``known``), or no DSN is cached and the provisioner could not
+                say (an older one, an unreachable one: ``known`` False).
         """
-        # Step 1: the provisioner's key and the call that names it (provisioner.py:214-224)
-        if kind == 'user':
-            key, scope, owner = f'user:{org_id}:{owner_id}', 'user', owner_id
-        elif kind == 'team':
-            key, scope, owner = f'team:{owner_id}', 'team', owner_id
-        else:
-            key, scope, owner = org_id, 'org', ''
+        # Step 1: the provisioner's key and the call that names it (provisioner.py:214-224); the key by
+        # the one rule a retirement names its target by too
+        key = provisioner_key(kind, org_id, owner_id)
+        scope, owner = kind, ('' if kind == 'org' else owner_id)
 
         # Step 2: a DSN still fresh in the cache
         now = self._clock()
@@ -393,27 +497,55 @@ class TargetResolver:
         if cached is not None and cached[0] > now:
             return Target(key, kind, owner_id, org_id, 'postgresql', cached[1])
         if not create:
-            # Asking the provisioner would create the database were it not there: whether it is cannot be told
-            raise TargetNotCreated(Target(key, kind, owner_id, org_id, 'postgresql', ''), known=False)
+            # The look-only call: the DSN of a database that exists, None when it does not; it creates nothing. A
+            # provisioner that cannot say (an older one has no such call; an unreachable one) leaves it not known
+            try:
+                dsn = await account.lookup_db_dsn(org_id, scope, owner)
+            except RuntimeError as error:
+                if 'HTTP 409' in str(error):
+                    self.retire(key)
+                    raise TargetRetired(key, kind) from None
+                dsn = ''
+            except (ValueError, NotImplementedError):
+                dsn = ''
+            if not dsn:
+                raise TargetNotCreated(Target(key, kind, owner_id, org_id, 'postgresql', ''), known=dsn is None)
+            return Target(key, kind, owner_id, org_id, 'postgresql', to_sqlalchemy_url(dsn))
 
         # Step 3: the provisioner, through the account; a 409 is a retired target,
-        # and drops whatever was cached for it
-        try:
-            dsn = await account.resolve_db_dsn(org_id, scope, owner)
-        except RuntimeError as error:
-            if 'HTTP 409' in str(error):
-                self.forget(key)
-                raise DoorRefusal(RETIRED_REFUSAL.format(kind=kind)) from None
-            raise
-        except (ValueError, NotImplementedError) as error:
-            # The account's own sentence on the ids or the configuration: never a DSN
-            raise DoorRefusal(f'this {kind} database cannot be resolved: {error}') from None
-
-        # Step 4: kept for DSN_TTL, never logged
-        url = to_sqlalchemy_url(dsn)
+        # and drops whatever was cached for it. A retirement the account records meanwhile (retire) is seen in step 4
         with self._lock:
-            self._dsns[key] = (self._clock() + DSN_TTL, url)
-        return Target(key, kind, owner_id, org_id, 'postgresql', url)
+            self._asking += 1
+            started = self._epoch
+        try:
+            try:
+                dsn = await account.resolve_db_dsn(org_id, scope, owner)
+            except RuntimeError as error:
+                if 'HTTP 409' in str(error):
+                    # The provisioner says it is retired: as the account's own retirement does, the cached DSN goes
+                    # and so does every answer for it still in flight (an earlier one, asked before, would cache it)
+                    self.retire(key)
+                    raise TargetRetired(key, kind) from None
+                raise
+            except (ValueError, NotImplementedError) as error:
+                # The account's own sentence on the ids or the configuration: never a DSN
+                raise DoorRefusal(f'this {kind} database cannot be resolved: {error}') from None
+
+            # Step 4: kept for DSN_TTL, never logged; unless the account retired the target while the provisioner
+            # answered, whose DSN is then neither cached nor used
+            url = to_sqlalchemy_url(dsn)
+            with self._lock:
+                retired = self._retired.get(key, 0) > started
+                if not retired:
+                    self._dsns[key] = (self._clock() + DSN_TTL, url)
+            if retired:
+                raise TargetRetired(key, kind)
+            return Target(key, kind, owner_id, org_id, 'postgresql', url)
+        finally:
+            with self._lock:
+                self._asking -= 1
+                if not self._asking:
+                    self._retired.clear()
 
     async def _file(self, kind: str, owner_id: str, org_id: str, *, create: bool = True) -> Target:
         """
@@ -497,10 +629,13 @@ __all__ = [
     'DSN_TTL',
     'NODE_DB',
     'RETIRED_REFUSAL',
+    'STORE_ROOT_QUERY_REFUSAL',
     'TargetNotCreated',
+    'TargetRetired',
     'TargetResolver',
     'broker_configured',
     'forget',
+    'provisioner_key',
     'store_root',
     'target_for',
     'to_sqlalchemy_url',

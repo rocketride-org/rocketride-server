@@ -38,14 +38,14 @@ def test_invalid_url_whitelist_fails_closed(node_modules, whitelist, error):
     _http_client, iglobal, _iinstance = node_modules
 
     with pytest.raises(ValueError, match=error):
-        iglobal.IGlobal._build_guardrails({'urlWhitelist': whitelist})
+        iglobal.IGlobal._build_whitelist({'urlWhitelist': whitelist})
 
 
 def test_empty_url_whitelist_still_allows_all_public_urls(node_modules):
     """An intentionally empty whitelist keeps the documented public-only default."""
     _http_client, iglobal, _iinstance = node_modules
 
-    _enabled, patterns = iglobal.IGlobal._build_guardrails({'urlWhitelist': []})
+    patterns = iglobal.IGlobal._build_whitelist({'urlWhitelist': []})
 
     assert patterns == []
 
@@ -61,7 +61,7 @@ def test_placeholder_only_url_whitelist_is_treated_as_empty(node_modules, whitel
     """Empty UI placeholder rows preserve the documented public-only default."""
     _http_client, iglobal, _iinstance = node_modules
 
-    _enabled, patterns = iglobal.IGlobal._build_guardrails({'urlWhitelist': whitelist})
+    patterns = iglobal.IGlobal._build_whitelist({'urlWhitelist': whitelist})
 
     assert patterns == []
 
@@ -70,7 +70,7 @@ def test_blank_url_whitelist_rows_are_ignored_alongside_valid_patterns(node_modu
     """Placeholder rows never broaden a whitelist containing real patterns."""
     _http_client, iglobal, _iinstance = node_modules
 
-    _enabled, patterns = iglobal.IGlobal._build_guardrails(
+    patterns = iglobal.IGlobal._build_whitelist(
         {
             'urlWhitelist': [
                 {'whitelistPattern': ''},
@@ -99,9 +99,7 @@ def test_config_preserves_arbitrary_valid_python_regex_syntax(node_modules):
     if sys.version_info >= (3, 11):
         sources.append(r'^https://service\.example/.++$')
 
-    _enabled, patterns = iglobal.IGlobal._build_guardrails(
-        {'urlWhitelist': [{'whitelistPattern': source} for source in sources]}
-    )
+    patterns = iglobal.IGlobal._build_whitelist({'urlWhitelist': [{'whitelistPattern': source} for source in sources]})
 
     assert [pattern.pattern for pattern in patterns] == sources
 

@@ -39,7 +39,7 @@
 //   6. Concurrent API   — hammer multiple methods in parallel from all clients
 // =============================================================================
 
-import { RocketRideClient, Question } from 'rocketride';
+import { RocketRideClient, PIPELINE_FORMAT_SCHEMA, Question } from 'rocketride';
 import { getClient } from 'shell';
 import { API_METHODS } from './apiMethods';
 import {
@@ -918,7 +918,7 @@ export function createTestEngine(): TestEngine {
 			case 'saveTemplate': {
 				await client.saveTemplate({
 					templateId: '__test_tpl__',
-					pipeline: { components: [] },
+					pipeline: { components: [], schema: PIPELINE_FORMAT_SCHEMA },
 				});
 				return;
 			}

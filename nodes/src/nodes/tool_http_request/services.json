@@ -9,7 +9,7 @@
 	"prefix": "http",
 	"icon": "http.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_http_request",
-	"description": ["Makes HTTP requests to public API endpoints, like curl for agents.", "The agent provides the request (method, URL, headers, body); credentials come per call or from the node config, where ${ROCKETRIDE_*} placeholders resolve on the engine.", "The node blocks non-public network destinations, returns 3xx responses without following them automatically, and enforces URL patterns and enabled HTTP methods."],
+	"description": ["Makes HTTP requests to public API endpoints, like curl for agents.", "The agent provides the request (method, URL, headers, body); credentials come per call, from the node config, or from its HTTP API connection.", "The node blocks non-public network destinations, returns 3xx responses without following them automatically, and enforces URL patterns and enabled HTTP methods."],
 	"tile": ["Tool: ${parameters.http_request.serverName}.http_request"],
 	"lanes": {},
 	//
@@ -28,8 +28,6 @@
 		"http_request.allowGET": {
 			"type": "boolean",
 			"title": "GET",
-			"param": true,
-			"tool": false,
 			"default": true,
 			"enum": [
 				[true, "Yes"],
@@ -39,8 +37,6 @@
 		"http_request.allowPOST": {
 			"type": "boolean",
 			"title": "POST",
-			"param": true,
-			"tool": false,
 			"default": true,
 			"enum": [
 				[true, "Yes"],
@@ -50,8 +46,6 @@
 		"http_request.allowPUT": {
 			"type": "boolean",
 			"title": "PUT",
-			"param": true,
-			"tool": false,
 			"default": true,
 			"enum": [
 				[true, "Yes"],
@@ -61,8 +55,6 @@
 		"http_request.allowPATCH": {
 			"type": "boolean",
 			"title": "PATCH",
-			"param": true,
-			"tool": false,
 			"default": true,
 			"enum": [
 				[true, "Yes"],
@@ -72,8 +64,6 @@
 		"http_request.allowDELETE": {
 			"type": "boolean",
 			"title": "DELETE",
-			"param": true,
-			"tool": false,
 			"default": true,
 			"enum": [
 				[true, "Yes"],
@@ -83,8 +73,6 @@
 		"http_request.allowHEAD": {
 			"type": "boolean",
 			"title": "HEAD",
-			"param": true,
-			"tool": false,
 			"default": false,
 			"enum": [
 				[true, "Yes"],
@@ -94,8 +82,6 @@
 		"http_request.allowOPTIONS": {
 			"type": "boolean",
 			"title": "OPTIONS",
-			"param": true,
-			"tool": false,
 			"default": false,
 			"enum": [
 				[true, "Yes"],
@@ -109,8 +95,6 @@
 			"default": ""
 		},
 		"http_request.urlWhitelist": {
-			"param": true,
-			"tool": false,
 			"title": "URL Whitelist",
 			"description": "Python regex patterns applied with match() to the final canonical URL after path substitution, regular query parameters, and query-based API-key auth. A request-time source recognizer accepts only exact literal/escaped hosts with supported numeric-port forms, or a deliberate [^/] whole-authority form, followed by an explicit authority boundary. Unsupported or ambiguous authority syntax fails closed even when the regex matches. [] or only blank placeholder rows allows all public destinations; non-public destinations remain blocked. Blank rows mixed with valid patterns are ignored; invalid non-empty regexes and malformed entries fail closed.",
 			"type": "array",
@@ -124,9 +108,8 @@
 		"http_request.authToken": {
 			"type": "string",
 			"title": "Bearer token",
-			"description": "Sent as \"Authorization: Bearer <token>\". Use a placeholder such as ${ROCKETRIDE_GITHUB_TOKEN} so the secret never leaves the engine.",
+			"description": "Sent as \"Authorization: Bearer <token>\". Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings.",
 			"secret": true,
-			"env": "ROCKETRIDE_HTTP_REQUEST_TOKEN",
 			"required": true
 		},
 		"http_request.authUsername": {
@@ -137,14 +120,11 @@
 		"http_request.authPassword": {
 			"type": "string",
 			"title": "Basic auth password",
-			"description": "A ${ROCKETRIDE_*} placeholder keeps it on the engine. May be empty.",
+			"description": "Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings. May be empty.",
 			"secret": true,
-			"env": "ROCKETRIDE_HTTP_REQUEST_PASSWORD",
 			"optional": true
 		},
 		"http_request.authHeaderName": {
-			"param": true,
-			"tool": false,
 			"type": "string",
 			"title": "API key header name",
 			"description": "Header that carries the key, e.g. X-API-Key.",
@@ -153,10 +133,57 @@
 		"http_request.authHeaderValue": {
 			"type": "string",
 			"title": "API key value",
-			"description": "Value sent in the API key header. A ${ROCKETRIDE_*} placeholder keeps it on the engine.",
+			"description": "Value sent in the API key header. Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings.",
 			"secret": true,
-			"env": "ROCKETRIDE_HTTP_REQUEST_APIKEY",
 			"required": true
+		},
+		"http_request.apiUrl": {
+			"type": "string",
+			"title": "API URL",
+			"description": "The API's URL, http or https: its server, and optionally the path every request stays under (https://api.example.com/v2). The node sends the connection's credential only to this server and port, over the same scheme, under this path. A user name or password written in it is not used: the credential goes in its own field.",
+			"format": "url",
+			"required": true
+		},
+		"http_request.apiAuth": {
+			"type": "string",
+			"title": "Credential type",
+			"description": "How the credential is sent: a bearer token (Authorization: Bearer), a user name and password (Basic), or a key in a header of the API's choosing.",
+			"default": "bearer",
+			"enum": [
+				["bearer", "Bearer token"],
+				["basic", "User name and password"],
+				["api_key", "API key header"]
+			]
+		},
+		"http_request.apiToken": {
+			"type": "string",
+			"title": "Token or API key",
+			"description": "The bearer token, or the API key's value. Not used for a user name and password.",
+			"secret": true
+		},
+		"http_request.apiUsername": {
+			"type": "string",
+			"title": "User name",
+			"description": "The user name, for a user name and password."
+		},
+		"http_request.apiPassword": {
+			"type": "string",
+			"title": "Password",
+			"description": "The password, for a user name and password. May be empty.",
+			"secret": true,
+			"trim": false
+		},
+		"http_request.apiHeaderName": {
+			"type": "string",
+			"title": "API key header",
+			"description": "The header the API key travels in, e.g. X-API-Key. Not Host, and not a connection-level header (Connection, Transfer-Encoding and the like)."
+		},
+		"http_request.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your API's own certificate, for a server behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
 		},
 		"http_request.headerName": {
 			"type": "string",
@@ -172,7 +199,7 @@
 			"param": true,
 			"tool": false,
 			"title": "Default headers",
-			"description": "Headers sent with every request, e.g. Accept or X-GitHub-Api-Version. A per-call header with the same name (case-insensitive) replaces the default. Authorization, Proxy-Authorization, Cookie, Host, Content-Type, Content-Length, and Transfer-Encoding are not allowed here; credentials belong in the Authentication fields. Non-empty default headers require the same pinned https whitelist as Authentication. Blank rows are ignored.",
+			"description": "Headers sent with every request, e.g. Accept or X-GitHub-Api-Version. A per-call header with the same name (case-insensitive) replaces the default. Authorization, Proxy-Authorization, Cookie, Host, Content-Type, Content-Length, Transfer-Encoding, and the API key header name of Authentication are not allowed here; credentials belong in the Authentication fields. Non-empty default headers require the same pinned https whitelist as Authentication. Blank rows are ignored.",
 			"type": "array",
 			"optional": true,
 			"minItems": 0,
@@ -185,8 +212,6 @@
 			"type": "integer",
 			"title": "Max requests per second",
 			"description": "Maximum number of HTTP requests allowed per second. Counted per clock second across every engine replica. 0 keeps the default; all three limits at 0 disable rate limiting.",
-			"param": true,
-			"tool": false,
 			"default": 10,
 			"minimum": 0
 		},
@@ -194,8 +219,6 @@
 			"type": "integer",
 			"title": "Max requests per minute",
 			"description": "Maximum number of HTTP requests allowed per minute. Provides a broader throttle beyond the per-second limit. 0 keeps the default; all three limits at 0 disable rate limiting.",
-			"param": true,
-			"tool": false,
 			"default": 100,
 			"minimum": 0
 		},
@@ -203,8 +226,6 @@
 			"type": "integer",
 			"title": "Max concurrent requests",
 			"description": "Maximum number of HTTP requests that can be in-flight simultaneously. 0 keeps the default; all three limits at 0 disable rate limiting.",
-			"param": true,
-			"tool": false,
 			"default": 5,
 			"minimum": 0
 		}
@@ -224,9 +245,7 @@
 			"name": "authType",
 			"type": "string",
 			"title": "Authentication",
-			"description": "Credential applied to every request this node sends. Set it here with a ${ROCKETRIDE_*} placeholder (resolved on the engine from the org, team, and user environment) instead of passing tokens per call. When set, the URL whitelist must be non-empty and every pattern must pin one exact https host, and per-call auth is rejected.",
-			"param": true,
-			"tool": false,
+			"description": "Credential applied to every request this node sends, instead of passing tokens per call: written in this node's settings, or held in an HTTP API connection. When set in the node's settings, the URL whitelist must be non-empty and every pattern must pin one exact https host, and per-call auth is rejected. With an HTTP API connection the credential is the connection's (Settings > Agent Connections) and goes only to the connection's server and port, over its scheme (http or https), under its path, checked on every call; the whitelist is optional there and only narrows it, and per-call auth is rejected.",
 			"default": "none",
 			"enum": {
 				"none": {
@@ -243,6 +262,9 @@
 				"api_key": {
 					"title": "API key header",
 					"properties": ["http_request.authHeaderName", "http_request.authHeaderValue"]
+				},
+				"connection": {
+					"title": "HTTP API connection (Settings > Agent Connections)"
 				}
 			}
 		},
@@ -251,15 +273,20 @@
 		"http_request.rateLimitPerMinute",
 		"http_request.maxConcurrentRequests"
 	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Default",
-				"serverName": "http"
-			}
-		},
-		"dropped": []
+	//
+	// Optional:
+	//		The connection mode (authType "connection" only): an HTTP API connection
+	//		the server holds. The node fetches it when it starts and sends its
+	//		credential itself, only to the connection's server and port, over its
+	//		scheme (http or https), and under its path (ai.common.utils.ConnectionOrigin),
+	//		checked on every call before the credential is attached. Every other
+	//		authType, the default included, asks for no connection and runs as before.
+	//
+	"credentials": {
+		"type": "http",
+		"label": "HTTP API",
+		"description": "An HTTP API the HTTP Request tool may call with a credential: its URL, http or https (the server, and optionally the path every request stays under), and how the credential is sent (a bearer token, a user name and password, or an API key header). The tool sends the credential only to that server and port, over the same scheme, under that path.",
+		"properties": ["http_request.apiUrl", "http_request.apiAuth", "http_request.apiToken", "http_request.apiUsername", "http_request.apiPassword", "http_request.apiHeaderName", "http_request.caCertificate"],
+		"when": { "authType": ["connection"] }
 	}
 }

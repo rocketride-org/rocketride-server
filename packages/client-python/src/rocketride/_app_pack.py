@@ -43,8 +43,8 @@ canonical statement of them; keep the two in sync):
 - Caps: 512MB uncompressed (in-memory build bound), 50MB zipped (the
   server refuses larger uploads at receipt).
 - A ``.env`` file that survives the filtering (:func:`is_env_file`)
-  refuses the whole pack, naming the file: an upload never carries one
-  (R456). So does an ``.npmrc`` holding a registry credential
+  refuses the whole pack, naming the file: an upload never carries one.
+  So does an ``.npmrc`` holding a registry credential
   (:func:`npmrc_holds_token`).
 """
 
@@ -90,6 +90,92 @@ def app_slug_of(manifest_id: Any) -> str:
     return manifest_id.rsplit('.', 1)[-1]
 
 
+#: The characters the SERVER allows in a manifest asset path, mirrored from ``_safe_asset_rel``
+#: (ai/account/app_build.py). A path using anything else is refused there and the asset is
+#: skipped, so it is refused here instead, where the developer can still fix it.
+SERVER_ASSET_CHARS = re.compile(r'^[A-Za-z0-9_\-./ ]+$')
+
+
+def app_asset_file(app_abs: str, declared: str) -> tuple[Optional[str], str]:
+    """
+    The file a manifest asset names, or None and the reason it names no file.
+
+    Asked in two halves: first whether the SERVER will carry the declaration as spelled (it
+    validates it again, and skips an asset it refuses without a word), then whether the path
+    names a file inside the app folder at all.
+
+    Existence was the whole test, and three things pass existence that the pack cannot carry.
+    ``../icon.png`` names a real file OUTSIDE the app folder, which is not packed, so the app
+    would be published without the icon its manifest promises. An absolute path is worse than
+    wrong: ``os.path.join`` discards the folder when the second part is absolute (``path.join``
+    does the same in the TypeScript client), so the check asked about a file on the developer's
+    machine that has nothing to do with this app, and passed wherever that file happened to
+    exist. A folder exists too, and is not an asset.
+
+    Resolved lexically (``abspath``, not ``realpath``), so the answer is the path the pack will
+    use and the two SDKs agree character for character; the file test itself follows a link, as
+    reading the asset does.
+
+    Args:
+        app_abs: Absolute path of the app folder.
+        declared: The manifest's path, app-folder-relative, with or without a leading ``./``.
+
+    Returns:
+        The absolute path and an empty string, or None and the reason as a fragment that follows
+        the asset's name in a message.
+    """
+    # What the SERVER will carry, asked BEFORE anything is resolved. The pack carries the
+    # declaration as the manifest wrote it, and the server validates it again on the other side
+    # (``_safe_asset_rel``); an asset it refuses is SKIPPED there without a word, so the app
+    # publishes without the icon its manifest promises -- the one failure a verify is for.
+    # Resolving first hid two of these: ``abspath`` collapses ``missing/../icon.png`` into a file
+    # that does exist, and an absolute path pointing INSIDE the folder resolves to itself.
+    # ``strip()`` here IS the server's normalization, which is why this side needed no change: the
+    # server calls the same ``str.strip()`` in ``_safe_asset_rel``. The TypeScript twin cannot say
+    # it that briefly -- JavaScript's ``trim()`` removes U+FEFF, which python does not, and leaves
+    # U+001C-U+001F and U+0085, which python strips -- so it spells the set out in
+    # SERVER_STRIP_CHARS (scan.ts). Anything changed here has to move with it.
+    spelled = declared.replace('\\', '/').strip()
+    segments = [part for part in spelled.split('/') if part not in ('', '.')]
+    if spelled.startswith('/') or ':' in spelled:
+        return None, 'is an absolute path, and the server carries only a path inside the app folder'
+    if '..' in segments:
+        return None, 'has a ".." segment, which the server refuses, so the asset would be dropped'
+    if spelled and not SERVER_ASSET_CHARS.match(spelled):
+        return None, (
+            'uses a character the server refuses in an asset path, which carries letters, digits, '
+            '"_", "-", ".", "/" and spaces'
+        )
+
+    # The name the SERVER will look for, rebuilt its way: it strips the declaration and joins the
+    # segments that carry something (``_safe_asset_rel``). Everything below is asked of THAT name,
+    # because a lookup of the manifest's own text answers about a file the server will not read:
+    # `icon.png ` with a file of that exact name used to pass here and be skipped there.
+    carried = '/'.join(segments)
+    root = os.path.abspath(app_abs)
+    resolved = os.path.abspath(os.path.join(root, *segments)) if segments else root
+    if resolved == root:
+        return None, 'is the app folder itself, not a file'
+    try:
+        inside = os.path.commonpath([root, resolved]) == root
+    except ValueError:  # another drive on Windows has no common path at all
+        inside = False
+    if not inside:
+        # Unreachable while the rules above hold: a declaration with no `..` segment and no
+        # absolute root cannot resolve outside the folder, and the resolve is lexical. Kept as
+        # the one check that does not depend on those rules being right.
+        return None, 'is not inside the app folder, so the pack would not carry it'
+    if os.path.isdir(resolved):
+        return None, 'is a folder, not a file'
+    if not os.path.isfile(resolved):
+        if carried != declared.removeprefix('./'):
+            # Say which name was looked for, or a developer whose file is plainly there is left
+            # to guess why it is not found
+            return None, f'does not exist in the app folder (the server reads the path as "{carried}")'
+        return None, 'does not exist in the app folder'
+    return resolved, ''
+
+
 # Ceiling on the UNCOMPRESSED source the deploy zip may carry (in-memory
 # build bound; source-only packs never legitimately approach it).
 MAX_PACK_BYTES = 512 * 1024 * 1024
@@ -123,7 +209,7 @@ _BARE_ENV_NAME = re.compile(
 # The name suffix of a JSON env file (`x.env.json`, `prod.env.json`)
 _ENV_JSON_SUFFIX = '.env.json'
 
-# Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469)
+# Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins
 _CREDENTIALS_FILE_NAMES = frozenset({'.dev.vars', '.netrc'})
 
 # The whitespace npm's ini parser trims from a key and a value: JavaScript's String.prototype.trim set (tab, line
@@ -177,14 +263,14 @@ _NPMRC_ENV_REFERENCE = re.compile(r'\$\{[A-Za-z_][A-Za-z0-9_]*\}')
 _ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
 
 # The whitespace a segment is read without, at either end: JavaScript's `\s` and Python's `str.isspace()`
-# together, spelled out so every copy of this test reads the same characters (R464)
+# together, spelled out so every copy of this test reads the same characters
 _SPACE = r' \t\n\v\f\r\x1c-\x1f\x85\xa0  -     　﻿'
 _LEADING = re.compile(f'^[{_SPACE}]+')
 _TRAILING = re.compile(f'[.{_SPACE}]+$')
 
 # An 8.3 short name, by which a Windows store also opens a long name: a stem (which may hold a `~`), `~` and
 # a number, and an extension of at most three characters (`ENV~1` for `.env`, `ENV~1.LOC` for `.env.local`,
-# `ENV~~1` for `.env~`) (R464)
+# `ENV~~1` for `.env~`)
 _SHORT_NAME = re.compile(r'([^.]{1,7})~[0-9]+(?:\.([^.]{1,3}))?')
 
 # Short-name stems only an env file's long name gives: `ENV...` (`.env`, `.env.local`, `.env-prod`,
@@ -258,9 +344,9 @@ def _is_env_name(name: str) -> bool:
 
 def is_credentials_file(path: str) -> bool:
     """
-    Whether a path's file name is ``.dev.vars`` or ``.netrc``, a credentials file no upload carries (R469).
+    Whether a path's file name is ``.dev.vars`` or ``.netrc``, a credentials file no upload carries.
 
-    Exact names or their 8.3 short names (``NETRC~1``, ``DEV~1.VAR``; R464), read as :func:`is_env_file` reads them (any case, trailing
+    Exact names or their 8.3 short names (``NETRC~1``, ``DEV~1.VAR``), read as :func:`is_env_file` reads them (any case, trailing
     dots and spaces dropped). :func:`is_env_file` refuses these too; this
     test only picks the wording, since neither is a ``.env`` file. A
     token-free ``.npmrc`` is legitimate registry config and is not refused
@@ -510,7 +596,7 @@ def _token_npmrc(files: list[tuple[str, str]]) -> Optional[str]:
 
 def is_env_file(path: str) -> bool:
     """
-    Whether a path is a ``.env`` file, or lies inside a folder named ``.env`` (R456).
+    Whether a path is a ``.env`` file, or lies inside a folder named ``.env``.
 
     The one client-side test the deploy pack applies before it zips anything:
     an app upload never carries a developer env file, because every file of a
@@ -531,7 +617,7 @@ def is_env_file(path: str) -> bool:
     ``.environment``, ``.envoy.yaml``, ``environment.ts``, ``env.ts`` and
     ``env.example`` are not env files either.
 
-    Each segment is read twice (R464), each time without leading whitespace
+    Each segment is read twice, each time without leading whitespace
     or trailing dots and whitespace: as written (a POSIX store, where a colon
     is an ordinary character) and without an NTFS stream suffix (a Windows
     store: ``.env::$DATA`` and ``.env:x`` open ``.env``); it matches when
@@ -566,7 +652,7 @@ def env_file_refusal(path: str) -> str:
     """
     The refusal for a pack that would carry a ``.env`` file, worded as the server's deploy door words its own.
 
-    A credentials file (``.dev.vars``, ``.netrc``; R469) is not a ``.env``
+    A credentials file (``.dev.vars``, ``.netrc``) is not a ``.env``
     file and is named as what it is.
 
     Args:
@@ -924,6 +1010,12 @@ def read_include_entries(
             raise ValueError(
                 f'appManifest.include entry "{item}" must be a plain workspace-relative path (no absolute paths, drive letters, "." or "..").'
             )
+        # An interior ``//`` is not a segment: the filesystem reads "apps//clock" as "apps/clock",
+        # and so does the deploy, but the pack used the entry's own TEXT as the zip name, so the
+        # zip carried "apps//clock/..." and verify -- comparing the clean path -- reported the
+        # asset missing from an app that deploys correctly. Dropped HERE, after the checks above,
+        # so a leading slash is still refused as the absolute path it is rather than filtered away.
+        entry = '/'.join(part for part in parts if part)
         abs_path = os.path.join(workspace_root, entry)
         if not os.path.exists(abs_path):
             if on_progress:
@@ -975,6 +1067,34 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
 
     ws_abs, app_abs, app_root_rel = _resolve_app_root(workspace_root, app_root)
 
+    # The files the pack would carry, taken once, and only when an asset is actually declared. The
+    # roots are the PACK'S OWN: the app folder and the manifest's ``include`` entries. The app
+    # folder alone is not enough, because a named root WINS over a rule that would exclude it
+    # (``collect_packed_files``, "the named root wins over rules that would exclude it"), so an
+    # asset inside an ignored folder that an include entry names IS packed -- and asking the app
+    # root alone called it left out and failed an app that deploys correctly. Taken separately from
+    # the pack dry run below rather than sharing its call, so a broken include entry -- which makes
+    # the whole selection throw -- leaves these checks SILENT about selection (``pack_carries``
+    # answers None) instead of taking them down with it. That costs one extra read of the app's
+    # package.json, which is the price of the asset checks surviving a selection that cannot run.
+    packed: Optional[set] = None
+    packed_failed = False
+
+    def pack_zip_path(root_abs: str, abs_path: str) -> str:
+        return os.path.relpath(abs_path, root_abs).replace(os.sep, '/')
+
+    def pack_carries(abs_path: str) -> Optional[bool]:
+        nonlocal packed, packed_failed
+        if packed is None and not packed_failed:
+            try:
+                roots = [app_root_rel, *read_include_entries(app_abs, ws_abs)]
+                packed = {zip_path for zip_path, _ in collect_packed_files(ws_abs, roots)}
+            except (OSError, ValueError):
+                packed_failed = True
+        if packed_failed or packed is None:
+            return None
+        return pack_zip_path(ws_abs, abs_path) in packed
+
     # step: manifest readable + shaped
     manifest: Optional[dict] = None
     try:
@@ -1019,18 +1139,32 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
             f'display name "{name}"' if name and name.strip() else 'appManifest.name is missing or empty',
         )
 
-        # step: declared assets must exist (app-folder-relative paths)
+        # step: a declared asset must be a FILE INSIDE the app folder (app-folder-relative
+        # paths) that the PACK WILL CARRY; existence alone passed a path the pack leaves behind
         for key in ('icon', 'readme'):
             declared = manifest.get(key) if isinstance(manifest.get(key), str) else ''
             if not declared:
                 add(key, True, f'no {key} declared (optional; the store listing benefits from one)')
             else:
-                exists = os.path.exists(os.path.join(app_abs, declared.removeprefix('./')))
-                add(
-                    key,
-                    exists,
-                    f'{key} "{declared}" exists' if exists else f'{key} "{declared}" does not exist in the app folder',
-                )
+                resolved, refusal = app_asset_file(app_abs, declared)
+                if resolved is None:
+                    add(key, False, f'{key} "{declared}" {refusal}')
+                else:
+                    zip_path = pack_zip_path(ws_abs, resolved)
+                    selected = pack_carries(resolved)
+                    # False is the only answer that refuses. None means the selection could not be
+                    # taken at all, and a check that cannot see the pack's files must not fail an
+                    # app over what it did not see.
+                    add(
+                        key,
+                        selected is not False,
+                        f'{key} "{declared}" exists'
+                        if selected is not False
+                        else (
+                            f'{key} "{declared}" exists but the pack leaves it out, so the app would '
+                            f'deploy without it: nothing the pack carries is named "{zip_path}"'
+                        ),
+                    )
 
     # step: include entries + the layout rule
     includes: list[str] = []

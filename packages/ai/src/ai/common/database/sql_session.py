@@ -21,7 +21,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""One pipe's SQL session: the one seam every database call of ``DatabaseInstanceBase`` goes through (R7 §7.6).
+"""One pipe's SQL session: the one seam every database call of ``DatabaseInstanceBase`` goes through.
 
 A database node's instance reaches its database only through a ``SqlSession``, one per pipe, made by the first call
 that needs it and closed by ``endInstance``. Two kinds serve it:
@@ -32,7 +32,7 @@ that needs it and closed by ``endInstance``. Two kinds serve it:
 - ``DoorSqlSession`` (``door_session``) sends them through the node's database door (``self.database``), for the
   node on a RocketRide database (rocketride_sql): the server runs them, and nothing in the engine holds a DSN.
 
-What the seam keeps, whichever side runs the statement (R10):
+What the seam keeps, whichever side runs the statement:
 
 - A transaction lasts across tool calls on one pipe, from ``begin`` to ``finish``; outside one every statement is a
   unit of its own, committed when it succeeds and rolled back when it fails or its result overflows.
@@ -581,12 +581,27 @@ class EngineSqlSession(SqlSession):
         """Run a generated SELECT on the pipe's connection, read-only and time-limited (``read_only_connection``).
 
         Refused under the connection's lock while a transaction is open on it (``PipeConnection.generated``). With
-        ``max_rows`` no more rows than that are taken from the result (``fetchmany``) before it is closed.
+        ``max_rows`` no more rows than that are taken from the result (``fetchmany``) before it is closed. A
+        query that the database's own parse refuses (``DatabaseGlobalBase._generated_sql_refusal``) is not sent.
+
+        Args:
+            sql: The generated SQL.
+            max_rows: Read no more than this many rows; None reads the whole result.
+
+        Returns:
+            One dict per row.
+
+        Raises:
+            DatabaseStatementError: The database's own parse refused the query; nothing else was sent.
         """
         # Step 1: the pipe's connection, refused under its lock while a transaction is open on it, made
         # read-only and time-limited for this one statement
         with self.pipe_connection.generated() as conn, self._glb.read_only_connection(conn) as read_only:
-            # Step 2: the rows are read before the block ends and the read-only session is put back
+            # Step 2: ClickHouse parses the query itself first, and a query its parse refuses is not sent
+            refusal = self._glb._generated_sql_refusal(read_only, sql)
+            if refusal:
+                raise DatabaseStatementError(f'Generated query refused: {refusal}')
+            # Step 3: the rows are read before the block ends and the read-only session is put back
             # Sent as written, never through text(), which reads a :name inside a literal as a bind; on
             # ClickHouse through the path that carries the block's readonly and time-limit settings
             result = exec_as_written(read_only, sql)

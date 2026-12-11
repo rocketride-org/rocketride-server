@@ -153,7 +153,7 @@ def _dispatch(source: Any, event: Any) -> None:
 
     # The run's binding, captured inside its call (AgentContext.binding): the bus
     # delivers some events after the kickoff returned, when the invoker's instance
-    # refuses any use because its pipe may already serve another caller (R325).
+    # refuses any use because its pipe may already serve another caller.
     # Only a context built without one falls back to the instance
     sender = getattr(context, 'binding', None)
     if sender is None:

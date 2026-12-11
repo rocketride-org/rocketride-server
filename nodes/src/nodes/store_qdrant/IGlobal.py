@@ -47,29 +47,26 @@ class IGlobal(StoreGlobalBase):
         # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
         # roots, the server's outbound CA and the connection's own CA
         from ai.common.utils import no_cookies
-        from ai.common.utils.outbound import ssl_context
+        from ai.common.utils.outbound import connection_httpx_kwargs
 
         from .qdrant import QdrantClient
 
         url = str(creds.fields['url'])
         key = str(creds.fields.get('apikey') or '').strip() or None
-        if key and _in_clear(url):
-            # The SDK only warns; a key crossing a network unencrypted is the connection's own undoing
-            raise Exception(
-                'This Qdrant connection would send its API key in clear text: its URL is http://, not '
-                'https://, to a server that is not this machine. Use https for it, or clear its API key.'
-            )
         ca = str(creds.fields.get('caCertificate') or '').strip()
         return QdrantClient(
             url=url,
             api_key=key,
             prefer_grpc=False,
             timeout=REQUEST_TIMEOUT,
-            verify=ssl_context(extra_pem=ca),
-            # qdrant_client passes what it does not take itself to httpx: no proxy and no trust
-            # roots from the engine's environment, as every other converted node builds its client
-            trust_env=False,
+            # qdrant_client passes what it does not take itself to httpx: nothing from the engine's environment,
+            # the operator's outbound proxy, and the usual roots with the operator's CA and the connection's own
+            # beside them, as every other converted node builds its client
+            **connection_httpx_kwargs(ca, base='certifi', pinned=True),
             cookies=no_cookies(),
+            # The SDK's version check runs on a thread of its own with a bare httpx.get, which follows the
+            # environment's proxy and sends the connection's API key with it; the node never needs the check
+            check_compatibility=False,
         )
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
@@ -77,34 +74,3 @@ class IGlobal(StoreGlobalBase):
         from .qdrant import Store
 
         return Store(logical_type, config, bag, client)
-
-
-def _in_clear(url: str) -> bool:
-    """
-    Whether a key sent to this URL would cross a network unencrypted: plain HTTP to another machine.
-
-    A Qdrant on this machine over plain HTTP is how the node has always been
-    run in development, and nothing leaves the host, so a key is allowed
-    there. Anywhere else, http:// means the key is readable in transit.
-
-    Args:
-        url: The connection's URL.
-
-    Returns:
-        True when the key would be sent in clear text.
-    """
-    import ipaddress
-
-    from urllib.parse import urlsplit
-
-    parts = urlsplit(url)
-    if parts.scheme != 'http':
-        return False
-    host = (parts.hostname or '').strip().lower()
-    if host in ('localhost', '::1'):
-        return False
-    try:
-        return not ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        # A name that is not an address, and not localhost: it resolves somewhere else
-        return True

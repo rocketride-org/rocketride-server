@@ -46,7 +46,9 @@ Nothing in the request is trusted for identity:
 On the hosted server a database login type whose host is on a public address, or cannot be resolved, is served
 ``sslmode`` ``verify-full`` whatever the row says; one on a private address keeps the row's own mode. Each
 served fetch is logged by its ids and type, never a value. Every refusal is fixed text that quotes no value. The
-reply travels on the data channel only.
+reply travels on the data channel only, and every secret it hands out is masked from then on wherever the
+control's engines write text: their logs, traces, statuses, exit messages and the error text a caller receives
+(``credential_scrub``).
 """
 
 import asyncio
@@ -54,10 +56,11 @@ import ipaddress
 import socket
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Mapping, Optional, Tuple, Union
 
 from rocketlib import debug
 
+from .credential_scrub import handed_forms, register_values, user_values
 from .task_channel import ChannelRefused, ChannelReply, register_channel_command
 
 if TYPE_CHECKING:
@@ -307,7 +310,7 @@ def _reaches_a_public_address(fields: Mapping[str, Any]) -> bool:
     return False
 
 
-def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[Dict[str, Any]]:
+def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[Tuple[Dict[str, Any], FrozenSet[str]]]:
     """
     A keyring row's fields and its secret fields, as stored: blocking, run off the loop.
 
@@ -325,17 +328,22 @@ def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[
         hosted: True on the hosted server (``task_engine._is_saas_engine``).
 
     Returns:
-        The fields by short name; None when the row is gone, inactive, of another type, or its secret is not in
-        the form every keyring keeps.
+        The fields by short name, and the names of those read from the row's sealed secret; None when the row is
+        gone, inactive, of another type, or its secret is not in the form every keyring keeps.
     """
     from ai.egress.credential_types import LOGIN_TYPES, credential_types
     from ai.egress.origins import effective_fields
     from ai.egress.credentials_file import CredentialsError
-    from ai.egress.keyring import keyring_backend, secret_fields
+    from ai.egress.keyring import is_internal_type, keyring_backend, secret_fields
 
+    # A row of the server's own internal type is never read for a node, even if a choice named it
+    if is_internal_type(type_name):
+        return None
     backend = keyring_backend()
     try:
         row = backend.get(row_id) if backend is not None else None
+        if row is not None and is_internal_type(row.provider):
+            return None
         sealed = backend.secret(row_id) if row is not None else None
     except (KeyError, CredentialsError):
         # A row gone or made inactive between the reads, or a key file the keyring cannot read: no connection
@@ -378,7 +386,7 @@ def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[
     # What the connection allows (its buckets, collections, users, databases), as the row stores it
     if ctype is not None and 'scopes' in ctype.fields:
         fields['scopes'] = list(row.scopes)
-    return fields
+    return fields, frozenset(secrets)
 
 
 async def _credential_get(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
@@ -403,6 +411,12 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     node_id, type_name = arguments.get('node'), arguments.get('type')
     if not isinstance(node_id, str) or not node_id or not isinstance(type_name, str) or not type_name:
         raise _refused('not_declared', 'the request names no node or no credential type')
+    # The server's own internal type (an org's run-log key) is never a node's, whatever its services file declares:
+    # refused before any control, choice or row is read
+    from ai.egress.keyring import is_internal_type
+
+    if is_internal_type(type_name):
+        raise _refused('not_declared', 'the node does not declare this credential type')
 
     # Step 1: the binding's control and caller, from this engine's own record
     control, caller = _control_of(task, arguments)
@@ -420,9 +434,32 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # Step 4: the row's fields as stored, read now; the hosted server's TLS rule for a login applied
     from .task_engine import _is_saas_engine
 
-    fields = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
-    if fields is None:
+    # Another caller's own row is recorded on the control BEFORE the read, so a write of it that lands while the row
+    # is read still reaches the IGlobal built here (TaskServer.connection_changed); a read that is then refused leaves
+    # a record whose release does nothing. The control's own row is its start-time choice, which that reaches anyway.
+    # A control that keeps no such record is served the same
+    if not own and isinstance(getattr(control, 'caller_rows', None), set):
+        control.caller_rows.add(account.row_id)
+    # The engine keeps the row too, for the same reason and as early: its controls go when it stops, and one a
+    # stop left running still holds the secret (TaskServer.connection_changed signals its stop again on a
+    # revocation). A read that is then refused leaves a record whose revocation at most signals a stop again
+    task.handed_rows.add(account.row_id)
+    read = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
+    if read is None:
         raise _refused('unavailable', 'the connection is gone, inactive or of another type now')
+    fields, secret_names = read
+
+    # Step 4b: the binding is still the control's, read again after the read above with no await before the
+    # registration below: a control that ended meanwhile (its values already dropped) is handed nothing
+    again, again_caller = _control_of(task, arguments)
+    if again is not control or again_caller is not caller:
+        raise _refused('no_binding', 'the run ended while the credential was read')
+
+    # Step 4c: every secret handed out is masked in this control's logs, traces, statuses and errors from now on
+    # (credential_scrub): each value, each member of a JSON one, each line of a multi-line one (a PEM key), and
+    # each user-like plain field paired with each secret as an HTTP Basic pair, in every encoded form
+    handed = [value for name, value in fields.items() if name in secret_names]
+    register_values(control.key, handed_forms(handed, user_values(fields, secret_names)))
 
     # Step 5: a record of what was served to whom, at the level the failure line uses: ids and the type only,
     # never a field's value nor the row's scopes

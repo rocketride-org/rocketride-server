@@ -80,6 +80,12 @@ export interface PipelineComponent {
 }
 
 /**
+ * The pipeline format marker every pipeline document carries in its root
+ * `schema` field; 2 is the current format.
+ */
+export const PIPELINE_FORMAT_SCHEMA = 2;
+
+/**
  * Pipeline configuration for RocketRide data processing workflows.
  *
  * Defines a complete pipeline with components, data flow connections,
@@ -93,6 +99,9 @@ export interface PipelineConfig {
 
 	/** Pipeline description */
 	description?: string;
+
+	/** The pipeline format marker: {@link PIPELINE_FORMAT_SCHEMA} (2) for the current format. */
+	schema?: number;
 
 	/** Pipeline version number */
 	version?: number;
@@ -211,7 +220,7 @@ export interface SUBMIT_RESULT {
 	/** `'none'` when an existing control answered, `'started'` when this call created one */
 	converged: 'none' | 'started';
 
-	/** Server-controlled arguments a name call passed (threads/args/env/ttl/appId) */
+	/** Arguments the server did not apply: the server-controlled ones a name call passed (threads/args/ttl/appId), and `env` on any start that carried one */
 	ignored: string[];
 
 	/** The app the spec run was started for (absent for a name call and for a spec run started for no app) */

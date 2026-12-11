@@ -13,6 +13,8 @@ from types import ModuleType
 import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
+from ..framework.controls import control_config
+
 pytest.importorskip('apify_client')
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_apify'
@@ -48,7 +50,10 @@ def _iglobal(monkeypatch, server):
     monkeypatch.setattr(module, 'ApifyClient', _ApifyClient)
     # ``server`` is a property of the engine's base class: the node's own class shadows it
     monkeypatch.setattr(module.IGlobal, 'server', server)
-    return module.IGlobal()
+    iglobal = module.IGlobal()
+    # The control's resolved config, which beginGlobal reads its run bounds from
+    iglobal._config_restricted = control_config('tool_apify', {})
+    return iglobal
 
 
 def test_the_token_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_the_end(monkeypatch):

@@ -48,13 +48,16 @@ class IInstance(IInstanceBase):
         return self.IGlobal.client
 
     def _collection(self) -> str:
-        """Return the collection this call reads and writes: a per-call parameter.
+        """Return the collection every call reads and writes: the node's setting, held by the control.
+
+        A call's settings never name it, so a call cannot point the node at
+        another collection.
 
         Raises:
-            ValueError: The call's collection is blank, which the client would
-                silently replace with ``default``.
+            ValueError: The control holds no collection (it never started),
+                which the client would silently replace with ``default``.
         """
-        collection = self.settings['collection'].strip()
+        collection = self.IGlobal.collection
         if not collection:
             raise ValueError('"collection" must be a non-blank collection name')
         return collection

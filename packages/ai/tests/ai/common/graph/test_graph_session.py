@@ -23,7 +23,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""The graph base's session argument (plan R7 §7.6).
+"""The graph base's session argument.
 
 Every IGlobal hook that reaches the database takes the session the calling
 instance supplies: the IGlobal's own driver for a node that holds one

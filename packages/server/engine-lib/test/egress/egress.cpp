@@ -200,14 +200,14 @@ TEST_CASE("egress: no log line carries the token") {
         // A self-driven source's task file carries its control's filled config
         // and credential value
         auto task = parse(
-            R"({"config": {"pipeline": {"name": "kept", "source": "s", "components": [
+            R"({"config": {"pipeline": { "schema": 2,"name": "kept", "source": "s", "components": [
                                 {"id": "s", "provider": "telegram", "config": {"parameters":
                                     {"botToken": "bot-secret", "mode": "polling", "retries": 3, "on": true,
                                      "list": ["a", {"deep": "d"}], "none": null}}},
                                 {"id": "q", "provider": "qdrant", "config": {"credential":
                                     {"node": "q", "url": "http://127.0.0.1:1/h/qdrant", "scopes": ["read"]}}},
                                 {"id": "e", "provider": "prompt"}]}},
-                              "taskOptions": {"config": {"pipeline": {"components": [
+                              "taskOptions": {"config": {"pipeline": { "schema": 2,"components": [
                                 {"id": "m", "provider": "filesys", "config": {"include": ["C:/private"]}}]}}}})");
         auto clean = egress::redacted(task);
         const auto &components = clean["config"]["pipeline"]["components"];

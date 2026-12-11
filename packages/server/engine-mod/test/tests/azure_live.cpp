@@ -132,17 +132,14 @@ Text liveCertificate() {
 /// @details
 ///		The connection as the server would serve it: everything the node
 ///		builds its client from, and nothing of the proxy's
-///	@param[in]	verify
-///		Whether the connection asks for certificate verification
 ///	@param[in]	certificate
 ///		The CA to trust beside the engine's roots, empty for none
 //-------------------------------------------------------------------------
-json::Value connection(bool verify, TextView certificate) {
+json::Value connection(TextView certificate) {
     json::Value fields = json::ValueType::objectValue;
     fields["endpoint"] = liveEndpoint();
     fields["account"] = Text{Account};
     fields["accountKey"] = liveKey();
-    fields["verifyCertificate"] = verify;
     if (!certificate.empty()) fields["caCertificate"] = Text{certificate};
     return fields;
 }
@@ -227,7 +224,7 @@ TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
     // The CA path is what the SDK reads; the text is what the connection
     // serves. Both are needed, for different halves of this file
 
-    test::CredentialStandIn served{{{"azure_blob", connection(true, certificate)}}};
+    test::CredentialStandIn served{{{"azure_blob", connection(certificate)}}};
 
     SECTION("the node reads a real blob, writes one, lists and deletes") {
         // The store is seeded by nodes/test/live/seed_azurite.py before
@@ -352,7 +349,7 @@ TEST_CASE("azure-live: a credential fetch names the binding when one is current"
     // control, so it is refused no_binding. That makes the engine's half
     // provable rather than merely observable
     test::CredentialStandIn served{
-        {{"azure_blob", connection(true, certificate)}}};
+        {{"azure_blob", connection(certificate)}}};
     served.requireBinding(true);
 
     SECTION("with a binding current, the fetch is SERVED") {
@@ -398,7 +395,7 @@ TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
 
     SECTION("verification ON with the connection's own CA reaches the store") {
         test::CredentialStandIn served{
-            {{"azure_blob", connection(true, certificate)}}};
+            {{"azure_blob", connection(certificate)}}};
         auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
         REQUIRE_NO_ERROR(source);
         auto pipe = (*source)->getPipe();
@@ -418,11 +415,15 @@ TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
         REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
     }
 
-    SECTION("verification ON with NO CA cannot reach it: the engine's roots refuse") {
+    SECTION("with NO CA it cannot be reached: the engine's roots refuse") {
         // The endpoint's certificate is signed by a CA the engine does not
         // ship, so without the connection naming it the handshake fails.
-        // This is the case that gives the one above its meaning
-        test::CredentialStandIn served{{{"azure_blob", connection(true, "")}}};
+        // The section above - the same endpoint, the same server, with the
+        // CA named - is what says this refusal is the certificate rather
+        // than a server that answers nobody. It used to be told apart by a
+        // third section that reached the endpoint with verification OFF,
+        // and that control cannot exist now the switch is gone
+        test::CredentialStandIn served{{{"azure_blob", connection("")}}};
         auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
         REQUIRE_NO_ERROR(source);
         auto pipe = (*source)->getPipe();
@@ -436,28 +437,6 @@ TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
         REQUIRE(refused.hasCcode());
         INFO(refused.ccode().message());
         REQUIRE(refused.ccode().code() == Ec::RequestFailed);
-        REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
-    }
-
-    SECTION("verification OFF reaches it with no CA at all") {
-        // Off is the stronger instruction: no certificate check, so the
-        // same endpoint answers without the connection naming its CA
-        test::CredentialStandIn served{{{"azure_blob", connection(false, "")}}};
-        auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
-        REQUIRE_NO_ERROR(source);
-        auto pipe = (*source)->getPipe();
-        REQUIRE_NO_ERROR(pipe);
-        auto entry = liveEntry(_ts(Listed, "/", ObjectName));
-
-        // JUDGED, not discarded: with no check at all the endpoint
-        // answers, so the seeded object is found (stat answers gone, so
-        // false). Discarding the result let this pass even if the request
-        // had never been made
-        auto there = (*pipe)->stat(entry);
-        REQUIRE_NO_ERROR(there);
-        const bool gone = there.value();
-        REQUIRE_FALSE(gone);
-        REQUIRE(served.asked().size() == 1);
         REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
     }
 }

@@ -46,7 +46,7 @@ Name the tenant and database, the collection, and if needed the retrieval score 
 
 ### Tenant and database
 
-**Tenant** (`tenant`, default `default_tenant`) and **Database** (`database`, default `default_database`) say where the collection is. Your own Chroma server has `default_tenant` and `default_database` unless it was given others; on Chroma Cloud they are your tenant's ID and your database's name. They are configuration, not per-call parameters, because the node's connection must list both: a run whose connection does not list the node's tenant and database does not start, and the refusal names what is missing. Write them as literal values; a `${...}` placeholder is refused.
+**Tenant** (`tenant`, default `default_tenant`) and **Database** (`database`, default `default_database`) say where the collection is. Your own Chroma server has `default_tenant` and `default_database` unless it was given others; on Chroma Cloud they are your tenant's ID and your database's name. They are configuration, not per-call parameters, because the node's connection must list both: a run whose connection does not list the node's tenant and database does not start, and the refusal names what is missing. Write them as literal values: nothing fills a `${...}`, so the connection would have to list that text.
 
 ### Collection and similarity
 
@@ -62,7 +62,7 @@ The retrieval score controls which semantic hits are emitted after distance conv
 
 **Top K** (`top_k`) sets how many candidate chunks Chroma fetches for a semantic or keyword question before score filtering. It overrides the caller's request limit in both directions rather than only widening it: on the data lane that limit is 25, so `50` doubles the candidate pool while `20` shrinks it. Leave it unset to use the caller's limit as-is. The `chroma.search` tool sets its own `top_k` (default 10, maximum 100), and whole-object fetches are unaffected.
 
-Valid values are `1` to `1000`, written as an integer (`50`) or an integer string (`"50"`). The string form exists because environment interpolation always resolves to a string, so a `${ROCKETRIDE_TOP_K}` placeholder validates; a placeholder still unresolved at run time falls back to the caller's limit rather than failing the node. Any other non-integer value, or an integer outside that range, is rejected when the node starts instead of being silently clamped, so a mistyped value surfaces immediately rather than quietly changing how many documents you retrieve.
+Valid values are `1` to `1000`, written as an integer (`50`) or an integer string (`"50"`). Any non-integer value (a `${...}` included), or an integer outside that range, is rejected when the node starts instead of being silently clamped, so a mistyped value surfaces immediately rather than quietly changing how many documents you retrieve.
 
 To widen the pool for a reranker or for hard, specific questions, pick a value comfortably above the caller's limit, for example `50`, and place a `rerank_cohere` node after this one to reorder the candidates and keep a small, high-relevance set. A complete example is at [`examples/rag-rerank-pipeline.pipe`](../../../../examples/rag-rerank-pipeline.pipe).
 
@@ -94,15 +94,13 @@ The node's configuration names no server and no token. It declares that it needs
 
 Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection does not list the node's tenant and database, does not start: the refusal names the node and what is missing.
 
-On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network. Give a server reached over the internet an `https://` URL: over `http://` the token travels unencrypted.
+On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network.
 
 The token is the connection's, kept encrypted in the server's keyring. The node fetches its connection when the pipeline starts and opens chromadb's own client on it, which sends every request straight to the connection's URL with the token in `X-Chroma-Token` (or `Authorization: Bearer`). Opening asks Chroma for its identity, the tenant and the database, so a server that cannot be reached, or a token, tenant or database it refuses, fails the pipeline's start. What the node can do in Chroma is what its token can: give the token only the tenants and databases the node should reach.
 
 The client verifies the server's certificate, against the connection's CA certificate when it has one, and against the usual public roots otherwise. The engine's `CHROMA_SERVER_SSL_VERIFY`, `CHROMA_CLIENT_AUTH_PROVIDER`, `CHROMA_CLIENT_AUTH_CREDENTIALS` and `CHROMA_AUTH_TOKEN_TRANSPORT_HEADER` no longer change the node, and the node does not read them (it used to warn when one was set). No other `CHROMA_*` variable, and no `.env` file, changes the node's client settings: its connection pool takes chromadb's defaults (`CHROMA_HTTP_KEEPALIVE_SECS`, `CHROMA_HTTP_MAX_CONNECTIONS` and the like are not read), and Chroma's anonymous telemetry is off.
 
-A pipe saved before the node took a connection converts when it is opened, validated, started or published: its API key is dropped, and its host type, host, port and Use TLS switch are dropped with a warning naming each, so you can make the connection for the server the pipe used. Its tenant and database are kept.
-
-The node no longer reads `ROCKETRIDE_CHROMA_APIKEY`. A pipe whose API key was `${ROCKETRIDE_CHROMA_APIKEY}` (from a `.env` or an account variable) loses it on conversion, and the conversion's warning for its server names the variable: put that key on the Chroma connection, as its API key or token.
+The node no longer reads `ROCKETRIDE_CHROMA_APIKEY`: put that key on the Chroma connection, as its API key or token.
 
 A failed connection names the tenant and database, says to check the node's Chroma connection, and gives the reason: Chroma's message, or what failed.
 
@@ -141,20 +139,16 @@ Agent semantic search and automatic tool upserts require the node's bound embedd
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `chroma.database` | `string` | **Database**<br/>Chroma Cloud database name (required for Chroma Cloud, optional for self-hosted multi-tenant servers) | `""` |
-| `chroma.profile` | `string` | **Type of chroma host**<br/>Connect to... | `"local"` |
-| `chroma.provider` | `string` |  | const: `"chroma"` |
-| `chroma.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names chroma.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"chroma"` |
-| `chroma.ssl` | `boolean` | **Use TLS**<br/>Connect over HTTPS. Required for Chroma Cloud, which serves HTTPS only. Turn it off for a self-hosted server reached over plain HTTP. | `true` |
-| `chroma.tenant` | `string` | **Tenant**<br/>Chroma Cloud tenant id (required for Chroma Cloud, optional for self-hosted multi-tenant servers) | `""` |
-| `vector.cloud.host` |  | Enter the server IP address e.g. <your-instance-url> |  |
-| `vector.cloud.port` | `number,string` | Port number. Enter a plain integer such as 443, or an env-var placeholder like ${ROCKETRIDE_CHROMA_PORT}. Placeholders resolve to a string at run time, so this field accepts both a number and a string; the node coerces the value to an integer before connecting, so either form works. | `"443"` |
-| `vector.local.host` |  |  | `"localhost"` |
-| `vector.local.port` | `number,string` | Port number. Enter a plain integer such as 8000, or an env-var placeholder like ${ROCKETRIDE_CHROMA_PORT}. Placeholders resolve to a string at run time, so this field accepts both a number and a string; the node coerces the value to an integer before connecting, so either form works. | `"8000"` |
+| `tenant` | `string` | **Tenant**<br/>The Chroma tenant the collection is in: your Chroma Cloud tenant's ID, or default_tenant on your own server unless it has others. The node's connection must list it. | `"default_tenant"` |
+| `database` | `string` | **Database**<br/>The Chroma database the collection is in: your Chroma Cloud database's name, or default_database on your own server unless it has others. The node's connection must list it. | `"default_database"` |
+| `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.5` |
+| `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
+| `top_k` | `integer` | **Top K**<br/>Chroma only: overrides the caller's retrieval limit in either direction (raising or lowering it) for semantic and keyword search; an integer from 1 to 1000, and when left unset the caller's own limit applies. |  |
+| `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names chroma.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"chroma"` |
 
 ## Dependencies
 
-- `chromadb-client`
+- `chromadb-client` `==1.5.9`
 
 ## Source
 

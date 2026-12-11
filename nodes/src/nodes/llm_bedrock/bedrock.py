@@ -28,7 +28,6 @@ Bedrock binding for the ChatLLM.
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Dict, Optional
 from ai.common.chat import ChatBase
-from ai.common.config import check_credential_resolved
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, apply_prompt_cache_breakpoint
 from botocore.config import Config
 from langchain_aws import ChatBedrock, ChatBedrockConverse
@@ -383,10 +382,6 @@ class Chat(ChatBase):
         # Get the AWS secret Key
         self._secret_key = config.get('secretKey')
 
-        # ChatBase checks apikey only: an AWS key left as ${ROCKETRIDE_...} would sign requests.
-        check_credential_resolved(provider, 'accessKey', self._access_key)
-        check_credential_resolved(provider, 'secretKey', self._secret_key)
-
         # Both keys or no chat: a blank one would let boto3 find credentials of its own
         # (the environment, ~/.aws, the instance role) and sign with those (R424)
         if not str(self._access_key or '').strip() or not str(self._secret_key or '').strip():
@@ -435,12 +430,13 @@ class Chat(ChatBase):
     def _build(self, model_id: str, output_tokens: int, provider: Optional[str] = None) -> Any:
         """Build one model's object on the chat's two boto3 clients.
 
-        A model id that names its provider, and an Anthropic ARN, get a ``_ChatBedrock`` (InvokeModel, or the
-        Converse API where langchain-aws chooses it, as for Nova). An ARN of any other provider gets a
-        ``ChatBedrockConverse``: an opaque ARN does not say which of a provider's models it is, and InvokeModel
-        words each one's prompt its own way (a Llama 2 template is not a Llama 3 one), while Converse words them
-        all alike. It is built here, not through ``ChatBedrock``'s own switch to Converse, which builds a new
-        object on every call without the node's arguments, so it would read ``AWS_BEARER_TOKEN_BEDROCK``.
+        A model id that names its provider, and an Anthropic ARN, get a ``_ChatBedrock`` (InvokeModel), unless
+        langchain-aws chooses the Converse API for it (as for Nova): that model gets a ``ChatBedrockConverse``.
+        So does an ARN of any other provider: an opaque ARN does not say which of a provider's models it is, and
+        InvokeModel words each one's prompt its own way (a Llama 2 template is not a Llama 3 one), while Converse
+        words them all alike. Each Converse object is built here, not through ``ChatBedrock``'s own switch to
+        Converse, which builds a new object on every call without the node's arguments, so it would read
+        ``AWS_BEARER_TOKEN_BEDROCK`` and build a Bedrock client from it.
 
         A boto3 client signs with the credentials and region it was made with; the chat
         builds its two once from the node's own (``__init__``) and hands them to every
@@ -492,6 +488,23 @@ class Chat(ChatBase):
                 endpoint_url=_ENDPOINT_URL,
                 region=self.region,
             )
+            if llm.beta_use_converse_api:
+                # Step 4: langchain-aws chose the Converse API for this model (a Nova id). It would answer every
+                # call through a Converse object it builds on the spot without the node's Bedrock client or an
+                # API key (langchain_aws/chat_models/bedrock.py:1662), so that object reads
+                # AWS_BEARER_TOKEN_BEDROCK or the LangSmith gateway's variables and builds a Bedrock client of its
+                # own from them (bedrock_converse.py:1124-1139), one per call, never closed. Its choice is kept;
+                # the object is built here instead, once, on the chat's two clients, as for an ARN on Converse. Its
+                # provider is left empty, as langchain-aws leaves it, so Converse reads it from the model id
+                # (bedrock_converse.py:1029-1035). _ChatBedrock's cache marker and metering apply to InvokeModel
+                # only, so nothing of the node's is lost
+                llm = ChatBedrockConverse(
+                    **common,
+                    provider='',
+                    api_key=SecretStr(''),
+                    base_url=_ENDPOINT_URL,
+                    region_name=self.region,
+                )
         return llm
 
     def _create_client(self, service: str) -> Any:

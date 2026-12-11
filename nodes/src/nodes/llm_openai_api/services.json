@@ -83,6 +83,13 @@
 			"format": "url",
 			"required": true
 		},
+		"llm_openai_api.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
 		"llm_openai_api.apikey": {
 			"base": "llm.cloud.apikey",
 			"title": "API key",
@@ -135,7 +142,7 @@
 		"type": "openai_compatible",
 		"label": "OpenAI-compatible server",
 		"description": "Any server with the OpenAI API, at its own URL, with an API key or none.",
-		"properties": ["llm_openai_api.url", "llm_openai_api.apikey"]
+		"properties": ["llm_openai_api.url", "llm_openai_api.caCertificate", "llm_openai_api.apikey"]
 	},
 	//
 	// Optional:
@@ -145,7 +152,7 @@
 	//		its fields and secret fields, as rrext_credentials create takes them.
 	//
 	"test": {
-		"profiles": ["custom"],
+		"profiles": ["default"],
 		"config": { "model": "mock-model" },
 		// A dummy server and key: the mocked SDK sends nothing
 		"connection": { "fields": { "url": "https://llm.example.com/v1" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
@@ -157,24 +164,6 @@
 				"expect": {
 					"answers": { "contains": "Mock LLM response" }
 				}
-			}
-		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "custom",
-		"profiles": {
-			"custom": {
-				"model": "",
-				"modelTotalTokens": 32768
-			}
-		},
-		"dropped": ["apikey", "base_url"],
-		// The server a pipe used is the connection's now: it is named, so the connection is made for it
-		"warn": [
-			{
-				"key": "base_url",
-				"message": "this pipe used the server {value}: choose an OpenAI-compatible connection to that server in Settings > Agent Connections"
 			}
 		]
 	}

@@ -21,7 +21,7 @@
 # SOFTWARE.
 
 """
-An app runs its own pipe BY REFERENCE (R252, plan Appendix S).
+An app runs its own pipe BY REFERENCE.
 
 A call names ``app: {appId, pipe, version}`` instead of sending a pipeline
 (``execute``, ``rrext_submit``, ``rrext_validate``). The server loads the pipe

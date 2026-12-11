@@ -107,6 +107,88 @@ def test_field_paths_split_plain_and_secret_fields_with_their_required_flag():
     assert secret == {'apikey': False}
 
 
+#: The connection types the shipped nodes declare, as the engine parses them
+SHIPPED_TYPES = (
+    'anthropic',
+    'aparavi',
+    'apify',
+    'arangodb',
+    'astra',
+    'atlas',
+    'azure_blob',
+    'bland',
+    'butterbase',
+    'chroma',
+    'clickhouse',
+    'cognee',
+    'cohere',
+    'crustdata',
+    'dashscope',
+    'daytona',
+    'deepl',
+    'deepseek',
+    'discord',
+    'elasticsearch',
+    'elevenlabs',
+    'exa',
+    'falkordb',
+    'firecrawl',
+    'firestore',
+    'gemini',
+    'git',
+    'github',
+    'gmi',
+    'gohighlevel',
+    'google_sheets',
+    'google_storage',
+    'guild',
+    'hotdata',
+    'http',
+    'hydradb',
+    'landing_ai',
+    'laserdata',
+    'llamaparse',
+    'mariadb',
+    'masky',
+    'mcp',
+    'mem0',
+    'memory_redis',
+    'microsoft_users',
+    'milvus',
+    'minimax',
+    'mistral',
+    'moonshot',
+    'mysql',
+    'n8n',
+    'nebius',
+    'neo4j',
+    'notion',
+    'openai',
+    'openai_compatible',
+    'opensearch',
+    'oura',
+    'perplexity',
+    'pipedrive',
+    'postgres',
+    'qdrant',
+    'qianfan',
+    'redis',
+    'reducto',
+    'rime',
+    's3',
+    'sharepoint',
+    'slack',
+    'tavily',
+    'telegram',
+    'tenki',
+    'twelvelabs',
+    'v0',
+    'xai',
+    'xtrace',
+    'zai',
+)
+
+
 def test_the_catalogue_is_empty_without_an_engine(monkeypatch):
     """No engine answered: every connection command fails closed."""
     monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: {})
@@ -115,11 +197,13 @@ def test_the_catalogue_is_empty_without_an_engine(monkeypatch):
 
 
 def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
-    """Pinned on the forms the shipped nodes declare: the engine parses 51 types and the egress serves all of them.
+    """Pinned on the forms the shipped nodes declare: the engine parses exactly SHIPPED_TYPES, served in full.
 
     The listing answers every type the engine parsed, whether or not the proxy serves it. Today the two sets are equal,
-    so moving the listing here showed no type that was not listed before. A type added, removed or refused changes
-    this test, so the day the two sets differ is a visible change.
+    so moving the listing here showed no type that was not listed before. The pin is the set of names, not a count, so
+    a type added, removed or refused fails here by its name: the day the sets differ is a visible change. The
+    connections batch added aparavi, butterbase, git, guild, http, masky, mcp, opensearch, oura, pipedrive and
+    telegram (63 types, from 52).
     """
     # The types come from the engine's parse: a run without it lists none, so this pin is the engine's alone
     pytest.importorskip('rocketlib')
@@ -128,5 +212,5 @@ def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
     parsed = catalogue.catalogue_types()
     served = credential_types()
 
-    assert len(parsed) == 51
+    assert sorted(parsed) == sorted(SHIPPED_TYPES)
     assert sorted(name for name in parsed if name not in served) == []

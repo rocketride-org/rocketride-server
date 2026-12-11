@@ -180,6 +180,20 @@ export class CredentialsApi {
 	}
 
 	/**
+	 * One credential the caller can see, as {@link list} shows it, with which
+	 * secret fields it holds: `secretFieldsHeld` (names, sorted, never a
+	 * value), or `heldUnknown` with `heldUnknownReason` when the server cannot
+	 * say (a credential not active, or a saved secret that does not open),
+	 * never both. One the caller cannot see is refused as an id no credential has.
+	 *
+	 * @param credentialId - The credential's id, from {@link list}.
+	 * @returns The credential; it never carries a secret.
+	 */
+	async get(credentialId: string): Promise<CredentialRecord> {
+		return this.client.call<CredentialRecord>('rrext_credentials', { subcommand: 'get', credentialId });
+	}
+
+	/**
 	 * Changes a credential: renames it, seals new secret fields, changes its
 	 * fields, or enables or disables it. Their own needs no role,
 	 * a team's `team.admin` on it, the org's an org admin; the server refuses
@@ -190,13 +204,14 @@ export class CredentialsApi {
 	 * @returns The credential as it now is; it never carries a secret.
 	 */
 	async update(credentialId: string, changes: UpdateCredentialParams): Promise<CredentialRecord> {
-		const { name, fields, secretFields, destination, status, scopesLoaded } = changes;
+		const { name, fields, secretFields, clearSecretFields, destination, status, scopesLoaded } = changes;
 		return this.client.call<CredentialRecord>('rrext_credentials', {
 			subcommand: 'update',
 			credentialId,
 			...(name !== undefined && { name }),
 			...(fields !== undefined && { fields }),
 			...(secretFields !== undefined && { secretFields }),
+			...(clearSecretFields !== undefined && { clearSecretFields: [...clearSecretFields] }),
 			...(destination !== undefined && { destination }),
 			...(status !== undefined && { status }),
 			...(scopesLoaded !== undefined && { scopesLoaded: [...scopesLoaded] }),

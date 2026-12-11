@@ -7,8 +7,8 @@ class IGlobal(IGlobalBase):
     The control's OpenAI-compatible chat.
 
     The node fetches its connection when the pipeline starts and builds the
-    chat from it: ``openai_compatible`` for llm_openai_api (the server's URL
-    and its key), ``nebius`` for the llm_nebius preset (its key).
+    chat from it: ``openai_compatible`` for llm_openai_api (the server's URL,
+    its key and the CA it may name), ``nebius`` for the llm_nebius preset (its key).
     """
 
     chat: ChatBase | None = None
@@ -23,12 +23,14 @@ class IGlobal(IGlobalBase):
         # The node's connection: the Nebius preset's reaches the Nebius API, any other names its server
         if provider == 'llm_nebius':
             creds = self.server.credentials('nebius')
-            base_url = NEBIUS_URL
+            base_url, ca = NEBIUS_URL, ''
         else:
             creds = self.server.credentials('openai_compatible')
             base_url = creds.fields['url']
+            # A server behind a private CA, or with a self-signed certificate, names its CA on the connection
+            ca = str(creds.fields.get('caCertificate') or '').strip()
 
-        self._chat = Chat(provider, self.config, bag, creds.fields.get('apikey'), base_url)
+        self._chat = Chat(provider, self.config, bag, creds.fields.get('apikey'), base_url, ca)
 
     def endGlobal(self):
         """Close the chat's clients and let it go."""

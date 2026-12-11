@@ -212,6 +212,10 @@ Supply the API key, choose the pipeline action, and set the defaults used when a
 - **Image:** Generation Engine, Edit Engine and Source Image URL. The record is the prompt, or the edit instruction when a source image is set.
 - **Live:** Conversation, Turn Mode, Turn Output and Wait for Each Turn.
 
+### The node's own settings
+
+**Max Credits per Call**, **Read-only mode**, **Allow deletion**, **Allow public sharing** and the scene video **Share Page** are the node's configuration, read once when the pipeline starts, never parameters of a call: each widens what a call may do with the account's key (spend more credits, write, delete, publish), so a pipeline cannot hand them to its callers, and a call that sends one as a parameter is refused: remove it from the call to complete it. A switch the stored configuration leaves unset takes its default: read-only mode is off (writes allowed), and deletion and public sharing are off. Read-only mode is off only when `readOnly` is `false`, and deletion and public sharing are on only when theirs are `true`. A credit cap that is not a finite number of 0 or more, or a share page other than Private or Public, fails the pipeline's start. The output settings (action, quality, duration, frame rate, aspect ratio, timeouts and the rest) stay parameters of the call.
+
 ### Max Credits per Call
 
 A cost guard. A render whose estimate exceeds this value is refused before any request reaches Masky, with a message naming the estimate and the cap. It applies per tool call, and per record in a pipeline: a live record split into several turns is checked as one total. The default is 1.0 credit; 0 turns the guard off. Scene-video estimates use Masky's live pricing, read once per run, but never a rate below the dated price table. A request that Masky answers with a server error is not resent, because the job may already have started and resending could charge twice.
@@ -256,7 +260,11 @@ Live only: an existing conversation slug (`c-..`); every record of every caller 
 
 ## Authentication
 
-Provide a Masky API key (`mky_...`) from <https://masky.ai/developer> in **API Key**. If the field is blank, the node reads `ROCKETRIDE_MASKY_KEY` from the engine host's environment; in a pipeline file you can also write `"apikey": "${ROCKETRIDE_MASKY_KEY}"`, which resolves from the server's environment and your stored secrets. The node does not start without a key, never logs it, and clears it when the pipeline ends.
+Provide a Masky API key (`mky_...`) from <https://masky.ai/developer> in **API Key**. The node reads no environment variable for it: the key is written in the field (a secure setting), or kept in a Masky connection. Leave the field blank to use a Masky connection instead (below). The node never logs the key, and clears it when the pipeline ends. The key is sent as written: a `${...}` in the field is text nothing fills, so Masky refuses it as an invalid key. A field holding `<REDACTED>` (a key taken out of a shared pipeline) fails the start, naming the setting. A base URL may be `http://` or `https://`; over `http://` the key travels unencrypted, so use `https://` for anything but a local test server.
+
+### Agent Connections
+
+With **API Key** empty, the node holds no key of its own: it uses the one a **Masky** connection holds (Settings → Agent Connections → Add connection → Masky, then choose it for the node, for yourself, your team or the workspace). The connection holds the key and, optionally, a custom endpoint (another Masky API, such as a staging environment; empty is Masky's own API). The node fetches the connection when the pipeline starts and keeps its client, for that caller only, until the pipeline ends; the key goes only to the connection's endpoint, and a caller's live conversations are kept under the connection's account. On a connection the endpoint is the connection's: a base URL set on the node (other than Masky's own) fails the start saying so. A pipeline whose node has neither a key nor a connection fails to start with a sentence naming what to do. Every pipeline saved with a key runs exactly as before and asks for no connection.
 
 ## Notes
 
@@ -306,6 +314,24 @@ The automated tests make no paid calls. To check renders by hand:
 1. Start a pipeline `webhook → tool_masky → response` (one response per output lane) with a Default Avatar set.
 2. Send one short line with talking_head, then with image, scene_video (720p draft, 5 s) and live.
 3. Each check costs well under one credit at those settings. Compare each receipt's `size_bytes` with the bytes received.
+
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On `audio`, `video` or `image`, for whatever the provider returns:
+
+- `source_mime` — the emitted stream's own mime type; this node's own, not the provider's declared type: fixed for audio and video, and for an image taken from the result URL's extension, defaulting to PNG
+- `size` — the stream's byte length; always known: the result is complete before it is sent
+- `origin` — how the stream came about; always `generated`
+- `stream_index` — which stream of this object, on this lane, counting from 0; the lane's count
+- `duration` — playing time in seconds; MEASURED from the downloaded bytes, not taken from the provider, and absent when it cannot be read or does not apply
+- `width` — pixel width; measured the same way, and absent the same way
+- `height` — pixel height; the same
+- `format` — container or codec short name; for audio, `mp3`
+- `name` — a name for this output; the job id with the kind's extension, on the `audio` and `video` lanes. The image path sends none, so its name is derived from the object
 
 ## Upstream docs
 

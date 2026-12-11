@@ -128,7 +128,7 @@ class IInstance(IInstanceBase):
     def _preflight_once(self) -> None:
         """Probe reachability once per instance (deploy-aware error on failure)."""
         if not self._preflight_done:
-            n8n_client.preflight(self.IGlobal.http, self.IGlobal.base_url, verify=self._run_options().verify_tls)
+            n8n_client.preflight(self.IGlobal.http, self.IGlobal.base_url, verify_tls=self._run_options().verify_tls)
             self._preflight_done = True
 
     def _require_write(self) -> None:
@@ -192,8 +192,8 @@ class IInstance(IInstanceBase):
         if is_async:
             if not g.api_key:
                 raise ValueError(
-                    'Async mode polls executions via the n8n public API — set the API key in the '
-                    'node config or the ROCKETRIDE_N8N_KEY env var (or switch Result mode to sync).'
+                    "Async mode polls executions via the n8n public API — set the node's "
+                    'API Key (X-N8N-API-KEY), or switch Result mode to sync.'
                 )
             # The correlation id rides in the payload, so the webhook node's recorded
             # input contains it — that's how we find OUR execution when polling.
@@ -210,7 +210,7 @@ class IInstance(IInstanceBase):
             files=files,
             auth=g.webhook_auth,
             test_mode=test_mode,
-            verify=self._run_options().verify_tls,
+            verify_tls=self._run_options().verify_tls,
             timeout=self._run_options().sync_timeout,
         )
 
@@ -220,7 +220,7 @@ class IInstance(IInstanceBase):
 
         if is_async:
             workflow_id = n8n_client.find_workflow_id_by_path(
-                g.http, g.base_url, g.api_key, path, verify=self._run_options().verify_tls
+                g.http, g.base_url, g.api_key, path, verify_tls=self._run_options().verify_tls
             )
             execution = n8n_client.wait_for_execution(
                 g.http,
@@ -230,7 +230,7 @@ class IInstance(IInstanceBase):
                 correlation_id=correlation_id,
                 started_after=started_after,
                 timeout=self._run_options().async_timeout,
-                verify=self._run_options().verify_tls,
+                verify_tls=self._run_options().verify_tls,
             )
             return {'success': True, 'started': True, 'result': execution}
 
@@ -314,7 +314,13 @@ class IInstance(IInstanceBase):
         }
         try:
             data = n8n_client.call(
-                g.http, g.base_url, g.api_key, 'GET', '/workflows', params=params, verify=self._run_options().verify_tls
+                g.http,
+                g.base_url,
+                g.api_key,
+                'GET',
+                '/workflows',
+                params=params,
+                verify_tls=self._run_options().verify_tls,
             )
         except ValueError as exc:
             return {'success': False, 'workflows': [], 'error': str(exc)}
@@ -336,7 +342,7 @@ class IInstance(IInstanceBase):
         try:
             wid = require_str(args, 'id', tool_name='get_workflow')
             data = n8n_client.call(
-                g.http, g.base_url, g.api_key, 'GET', f'/workflows/{wid}', verify=self._run_options().verify_tls
+                g.http, g.base_url, g.api_key, 'GET', f'/workflows/{wid}', verify_tls=self._run_options().verify_tls
             )
         except ValueError as exc:
             return {'success': False, 'workflow': None, 'error': str(exc)}
@@ -375,7 +381,7 @@ class IInstance(IInstanceBase):
                 'GET',
                 '/executions',
                 params=params,
-                verify=self._run_options().verify_tls,
+                verify_tls=self._run_options().verify_tls,
             )
         except ValueError as exc:
             return {'success': False, 'executions': [], 'error': str(exc)}
@@ -409,7 +415,7 @@ class IInstance(IInstanceBase):
                 'GET',
                 f'/executions/{eid}',
                 params={'includeData': include_data},
-                verify=self._run_options().verify_tls,
+                verify_tls=self._run_options().verify_tls,
             )
         except ValueError as exc:
             return {'success': False, 'execution': None, 'error': str(exc)}
@@ -457,7 +463,12 @@ class IInstance(IInstanceBase):
             self._require_write()
             wid = require_str(args, 'id', tool_name=tool_name)
             n8n_client.call(
-                g.http, g.base_url, g.api_key, 'POST', f'/workflows/{wid}/{verb}', verify=self._run_options().verify_tls
+                g.http,
+                g.base_url,
+                g.api_key,
+                'POST',
+                f'/workflows/{wid}/{verb}',
+                verify_tls=self._run_options().verify_tls,
             )
         except ValueError as exc:
             return {'success': False, 'error': str(exc)}
@@ -613,8 +624,28 @@ class IInstance(IInstanceBase):
                 lane = name
                 break
         if lane and self.instance.hasListener(lane):
+            # Imported here, not at module scope: `ai.common.avi` pulls its frame
+            # extractor in its package __init__, which imports rocketlib's own names, and
+            # this node is loaded against a stubbed rocketlib by its tests
+            from ai.common.avi.descriptor import description_to_payload, next_stream_index
+
             writer = getattr(self.instance, 'write' + lane.capitalize())
-            writer(AVI_ACTION.BEGIN, mime)
+            # THE WHOLE DESCRIPTOR: this sent the BEGIN with no payload at all, and the
+            # engine built one from the object being read. With that gone, a receiver got
+            # no metadata for anything a workflow returned. Everything it needs is here
+            # before the first byte - the bytes are complete in `data` - so the size is
+            # declared rather than omitted, and `origin` is `generated`: these bytes come
+            # out of a workflow run, they are not extracted from the object
+            writer(
+                AVI_ACTION.BEGIN,
+                mime,
+                description_to_payload(
+                    size=len(data),
+                    source_mime=mime,
+                    origin='generated',
+                    stream_index=next_stream_index(self, lane),
+                ),
+            )
             writer(AVI_ACTION.WRITE, mime, data)
             writer(AVI_ACTION.END, mime)
         elif self.instance.hasListener('text'):

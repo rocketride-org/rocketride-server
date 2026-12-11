@@ -34,9 +34,9 @@ set's growth since the start never passes the count by more than
 :data:`_SLACK` (the interpreter's churn and the sampler's lag), and the
 count is back to nothing once the reply is written.
 
-Live: ``RR_TEST_PG_DSN``; skipped without it. Each case may run in a process
-of its own (``-k "<shape>"``); the bound is on the working set's growth, not
-the process's peak, so they need not.
+Live: ``RR_TEST_PG_DSN``; skipped without it. Each case runs in a process of
+its own (the slow-test step, or ``-k "<shape>"``): the bound is on the working
+set's growth, which another test's memory in the same process would move.
 """
 
 from __future__ import annotations
@@ -48,6 +48,9 @@ import threading
 import time
 
 import pytest
+
+#: Each case reads the whole process's working set, so it runs in a process of its own (the slow-test step)
+pytestmark = pytest.mark.slow
 
 #: How far the working set's growth may pass the pool's count at any sample: the interpreter's own churn, libpq's
 #: buffer of one FETCH (charged by the gate as it arrives, given back at the next settle) and the sampler's lag.

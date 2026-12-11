@@ -59,7 +59,7 @@ def _node(component_id, provider, config=None, inputs=None, control=None, ui=Non
 
 def _pipe(components, version=1, viewport=None):
     """Build a top-level pipe dict."""
-    pipe = {'components': components, 'project_id': 'p', 'version': version}
+    pipe = {'schema': 2, 'components': components, 'project_id': 'p', 'version': version}
     if viewport is not None:
         pipe['viewport'] = viewport
     return pipe
@@ -644,17 +644,17 @@ def test_load_pipe_missing_components_raises():
 
 def test_load_pipe_components_not_a_list_raises():
     with pytest.raises(PipeDiffError, match="missing a 'components' list"):
-        load_pipe({'components': {'id': 'x'}})
+        load_pipe({'schema': 2, 'components': {'id': 'x'}})
 
 
 def test_load_pipe_component_missing_id_raises():
     with pytest.raises(PipeDiffError, match="index 0 is missing a string 'id'"):
-        load_pipe({'components': [{'provider': 'webhook'}]})
+        load_pipe({'schema': 2, 'components': [{'provider': 'webhook'}]})
 
 
 def test_load_pipe_component_not_object_raises():
     with pytest.raises(PipeDiffError, match='index 0 is not an object'):
-        load_pipe({'components': ['not-a-dict']})
+        load_pipe({'schema': 2, 'components': ['not-a-dict']})
 
 
 def test_load_pipe_duplicate_component_id_raises():
@@ -663,11 +663,12 @@ def test_load_pipe_duplicate_component_id_raises():
     with pytest.raises(PipeDiffError, match="duplicate component id 'a' at index 2"):
         load_pipe(
             {
+                'schema': 2,
                 'components': [
                     {'id': 'a', 'provider': 'src'},
                     {'id': 'b', 'provider': 'src'},
                     {'id': 'a', 'provider': 'other'},
-                ]
+                ],
             }
         )
 
@@ -679,7 +680,7 @@ def test_load_pipe_rejects_unsupported_type():
 
 def test_load_pipe_invalid_utf8_raises_pipediff_error(tmp_path):
     path = tmp_path / 'bad-utf8.pipe'
-    path.write_bytes(b'\xff\xfe{"components": []}')
+    path.write_bytes(b'\xff\xfe{"schema": 2, "components": []}')
     with pytest.raises(PipeDiffError, match='not valid UTF-8'):
         load_pipe(str(path))
 
@@ -687,7 +688,9 @@ def test_load_pipe_invalid_utf8_raises_pipediff_error(tmp_path):
 @pytest.mark.parametrize('literal', ['NaN', 'Infinity', '-Infinity', '1e309', '-1e309', '1e-400', '-1e-400'])
 def test_load_pipe_rejects_unsupported_json_numbers_with_file_context(tmp_path, literal):
     path = tmp_path / 'numeric.pipe'
-    path.write_text('{"components": [{"id": "a", "config": {"value": ' + literal + '}}]}', encoding='utf-8')
+    path.write_text(
+        '{"schema": 2, "components": [{"id": "a", "config": {"value": ' + literal + '}}]}', encoding='utf-8'
+    )
 
     with pytest.raises(PipeDiffError, match='Invalid JSON') as error:
         load_pipe(path)
@@ -699,7 +702,7 @@ def test_load_pipe_rejects_unsupported_json_numbers_with_file_context(tmp_path, 
 @pytest.mark.parametrize('field', ['version', 'viewport', 'project_id'])
 def test_load_pipe_rejects_nonfinite_numbers_outside_config(tmp_path, field):
     path = tmp_path / 'numeric.pipe'
-    path.write_text('{"components": [], "' + field + '": 1e309}', encoding='utf-8')
+    path.write_text('{"schema": 2, "components": [], "' + field + '": 1e309}', encoding='utf-8')
     with pytest.raises(PipeDiffError, match='finite float range'):
         load_pipe(path)
 
@@ -707,7 +710,9 @@ def test_load_pipe_rejects_nonfinite_numbers_outside_config(tmp_path, field):
 @pytest.mark.parametrize('literal', ['0e9999', '-0.0e-9999', '5e-324', '-5e-324', '1.7976931348623157e308'])
 def test_load_pipe_preserves_supported_finite_float_values(tmp_path, literal):
     path = tmp_path / 'finite.pipe'
-    path.write_text('{"components": [{"id": "a", "config": {"value": ' + literal + '}}]}', encoding='utf-8')
+    path.write_text(
+        '{"schema": 2, "components": [{"id": "a", "config": {"value": ' + literal + '}}]}', encoding='utf-8'
+    )
     pipe = load_pipe(path)
     assert pipe['components'][0]['config']['value'] == float(literal)
     json.dumps(pipe, allow_nan=False)
@@ -716,7 +721,7 @@ def test_load_pipe_preserves_supported_finite_float_values(tmp_path, literal):
 @pytest.mark.parametrize('number', [float('nan'), float('inf'), float('-inf')], ids=['nan', 'inf', '-inf'])
 @pytest.mark.parametrize('field', ['config', 'ui', 'viewport', 'version', 'project_id'])
 def test_load_pipe_dict_rejects_nonfinite_numbers_in_all_fields(number, field):
-    pipe = {'components': [{'id': 'a', 'config': {}}]}
+    pipe = {'schema': 2, 'components': [{'id': 'a', 'config': {}}]}
     if field in ['config', 'ui']:
         pipe['components'][0][field] = {'nested': [{'value': number}]}
     else:
@@ -734,7 +739,7 @@ def test_load_pipe_dict_numeric_validation_handles_deep_nesting_without_recursio
     for _ in range(2000):
         nested = [nested]
     with pytest.raises(PipeDiffError, match='non-finite number'):
-        load_pipe({'components': [{'id': 'a', 'config': {'nested': nested}}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'config': {'nested': nested}}]})
 
 
 def _wide_deep_config(depth=200, siblings=50, key_length=200):
@@ -744,7 +749,7 @@ def _wide_deep_config(depth=200, siblings=50, key_length=200):
         for sibling in range(siblings - 1):
             current[f'{sibling:03d}' + 'k' * (key_length - 3)] = 1
         current['n' * key_length] = current = {}
-    return {'components': [{'id': 'a', 'provider': 'p', 'config': root}], 'version': 1}
+    return {'schema': 2, 'components': [{'id': 'a', 'provider': 'p', 'config': root}], 'version': 1}
 
 
 @pytest.mark.parametrize('source', ['dict', 'file'])
@@ -779,7 +784,10 @@ def test_load_pipe_validation_memory_grows_linearly_with_depth():
 
 
 def test_load_pipe_dict_nonfinite_error_names_the_full_path():
-    pipe = {'components': [{'id': 'a', 'provider': 'p', 'config': {'outer': [{'x': 1}, {'inner': float('nan')}]}}]}
+    pipe = {
+        'schema': 2,
+        'components': [{'id': 'a', 'provider': 'p', 'config': {'outer': [{'x': 1}, {'inner': float('nan')}]}}],
+    }
     with pytest.raises(
         PipeDiffError, match=r'<dict>: non-finite number at \$\.components\[0\]\.config\.outer\[1\]\.inner'
     ):
@@ -794,12 +802,12 @@ def test_diff_pipes_reports_unsupported_nesting_as_pipediff_error(shape):
         if shape == 'cyclic':
             config = {'leaf': leaf}
             config['self'] = config
-            return {'components': [{'id': 'a', 'provider': 'p', 'config': config}]}
+            return {'schema': 2, 'components': [{'id': 'a', 'provider': 'p', 'config': config}]}
         config = current = {}
         for _ in range(5000):
             current['n'] = current = {}
         current['leaf'] = leaf
-        return {'components': [{'id': 'a', 'provider': 'p', 'config': config}]}
+        return {'schema': 2, 'components': [{'id': 'a', 'provider': 'p', 'config': config}]}
 
     with pytest.raises(PipeDiffError, match='too deep'):
         diff_pipes(load_pipe(build(1)), load_pipe(build(2)))
@@ -919,7 +927,9 @@ def test_a_shared_value_counts_at_every_depth_it_is_reached_from():
 def test_load_pipe_reports_unparseably_deep_json_file_as_pipediff_error(tmp_path):
     # The JSON scanner gives up with a RecursionError long before 100,000 levels.
     path = tmp_path / 'deep.pipe'
-    path.write_text('{"components": [{"id": "a", "config": ' + '[' * 100_000 + ']' * 100_000 + '}]}', encoding='utf-8')
+    path.write_text(
+        '{"schema": 2, "components": [{"id": "a", "config": ' + '[' * 100_000 + ']' * 100_000 + '}]}', encoding='utf-8'
+    )
     with pytest.raises(PipeDiffError, match='Invalid JSON') as error:
         load_pipe(path)
     assert str(path) in str(error.value)
@@ -931,7 +941,9 @@ def test_load_pipe_reports_unparseably_deep_json_file_as_pipediff_error(tmp_path
 def test_load_pipe_reports_an_integer_beyond_the_decoder_limit_as_pipediff_error(tmp_path):
     path = tmp_path / 'huge.pipe'
     digits = sys.get_int_max_str_digits() + 1
-    path.write_text('{"components": [{"id": "a", "config": {"value": ' + '1' * digits + '}}]}', encoding='utf-8')
+    path.write_text(
+        '{"schema": 2, "components": [{"id": "a", "config": {"value": ' + '1' * digits + '}}]}', encoding='utf-8'
+    )
     with pytest.raises(PipeDiffError, match='Invalid JSON') as error:
         load_pipe(path)
     assert str(path) in str(error.value)
@@ -939,14 +951,16 @@ def test_load_pipe_reports_an_integer_beyond_the_decoder_limit_as_pipediff_error
 
 def test_load_pipe_dict_preserves_large_exact_integers():
     value = 10**400
-    pipe = {'components': [{'id': 'a', 'config': {'value': value}}]}
+    pipe = {'schema': 2, 'components': [{'id': 'a', 'config': {'value': value}}]}
     assert load_pipe(pipe)['components'][0]['config']['value'] == value
 
 
 def test_load_pipe_keeps_normal_binary64_rounding(tmp_path):
     old_path, new_path = tmp_path / 'old.pipe', tmp_path / 'new.pipe'
     for path, literal in [(old_path, '0.1'), (new_path, '0.10000000000000001')]:
-        path.write_text('{"components": [{"id": "a", "config": {"value": ' + literal + '}}]}', encoding='utf-8')
+        path.write_text(
+            '{"schema": 2, "components": [{"id": "a", "config": {"value": ' + literal + '}}]}', encoding='utf-8'
+        )
     assert diff_pipes(load_pipe(old_path), load_pipe(new_path)).has_semantic_changes is False
 
 
@@ -956,7 +970,7 @@ def test_a_repeated_json_key_means_its_last_value(tmp_path):
     # compares exactly what the engine would run.
     path = tmp_path / 'repeated.pipe'
     path.write_text(
-        '{"components": [{"id": "a", "provider": "x", "provider": "y", "config": {"k": 1, "k": 2}}]}',
+        '{"schema": 2, "components": [{"id": "a", "provider": "x", "provider": "y", "config": {"k": 1, "k": 2}}]}',
         encoding='utf-8',
     )
     component = load_pipe(str(path))['components'][0]
@@ -971,50 +985,51 @@ def test_a_repeated_json_key_means_its_last_value(tmp_path):
 
 def test_load_pipe_input_not_a_list_raises():
     with pytest.raises(PipeDiffError, match="field 'input' must be a list"):
-        load_pipe({'components': [{'id': 'a', 'input': {'from': 'b', 'lane': 'text'}}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'input': {'from': 'b', 'lane': 'text'}}]})
 
 
 def test_load_pipe_control_not_a_list_raises():
     with pytest.raises(PipeDiffError, match="field 'control' must be a list"):
-        load_pipe({'components': [{'id': 'a', 'control': 'llm_1'}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'control': 'llm_1'}]})
 
 
 def test_load_pipe_wire_not_an_object_raises():
     with pytest.raises(PipeDiffError, match=r'input\[0\] is not an object'):
-        load_pipe({'components': [{'id': 'a', 'input': ['b']}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'input': ['b']}]})
 
 
 def test_load_pipe_wire_missing_from_raises():
     with pytest.raises(PipeDiffError, match=r"input\[0\] is missing a string 'from'"):
-        load_pipe({'components': [{'id': 'a', 'input': [{'lane': 'text'}]}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'input': [{'lane': 'text'}]}]})
 
 
 def test_load_pipe_wire_from_is_a_list_raises():
     with pytest.raises(PipeDiffError, match=r"input\[0\] is missing a string 'from'"):
-        load_pipe({'components': [{'id': 'a', 'input': [{'from': ['b'], 'lane': 'text'}]}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'input': [{'from': ['b'], 'lane': 'text'}]}]})
 
 
 def test_load_pipe_wire_missing_lane_raises():
     with pytest.raises(PipeDiffError, match=r"input\[1\] is missing a string 'lane'"):
         load_pipe(
             {
+                'schema': 2,
                 'components': [
                     {
                         'id': 'a',
                         'input': [{'from': 'b', 'lane': 'text'}, {'from': 'c'}],
                     }
-                ]
+                ],
             }
         )
 
 
 def test_load_pipe_control_wire_missing_classtype_raises():
     with pytest.raises(PipeDiffError, match=r"control\[0\] is missing a string 'classType'"):
-        load_pipe({'components': [{'id': 'a', 'control': [{'from': 'b'}]}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'control': [{'from': 'b'}]}]})
 
 
 def test_load_pipe_accepts_absent_wire_collections():
-    pipe = {'components': [{'id': 'a'}, {'id': 'b', 'input': [], 'control': []}]}
+    pipe = {'schema': 2, 'components': [{'id': 'a'}, {'id': 'b', 'input': [], 'control': []}]}
     assert load_pipe(pipe) is pipe
 
 
@@ -1160,7 +1175,7 @@ def test_deeply_nested_groups_do_not_hit_the_recursion_limit():
         node = _child('leaf', 'llm_openai', 'g2999', x=x)
         for level in reversed(range(3000)):
             node = _group(f'g{level}', [node])
-        return {'components': [node], 'version': 1}
+        return {'schema': 2, 'components': [node], 'version': 1}
 
     diff = diff_pipes(load_pipe(build(20)), load_pipe(build(60)))
     assert diff.has_semantic_changes is False

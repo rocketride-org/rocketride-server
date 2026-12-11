@@ -70,11 +70,12 @@ class IGlobal(IGlobalBase):
         Fetch the node's TwelveLabs connection and build the control's client from its key.
 
         The client goes to the connection's custom endpoint when it names one, else to
-        the SDK's own TwelveLabs API.
+        the SDK's own TwelveLabs API. A custom endpoint's CA, when the connection names
+        one, is trusted beside the usual roots.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
-        from ai.common.utils.outbound import httpx_kwargs
+        from ai.common.utils.outbound import connection_httpx_kwargs
 
         # install requirements
         from depends import depends  # type: ignore
@@ -88,8 +89,14 @@ class IGlobal(IGlobalBase):
         creds = self.server.credentials('twelvelabs')
         custom = str(creds.fields.get('customEndpoint') or '').strip().rstrip('/')
         base_url = custom + API_VERSION_PATH if custom else None
+        # A custom endpoint's own CA; TwelveLabs' API holds a public certificate, so with none it is not used
+        ca = str(creds.fields.get('caCertificate') or '').strip() if custom else ''
 
-        self._http_client = httpx.Client(**httpx_kwargs(), cookies=no_cookies(), timeout=REQUEST_TIMEOUT)
+        # certifi's roots, which httpx verified with before, with the server's outbound CA and the connection's
+        # own beside them
+        self._http_client = httpx.Client(
+            **connection_httpx_kwargs(ca, base='certifi'), cookies=no_cookies(), timeout=REQUEST_TIMEOUT
+        )
         self.client = BaseClient(api_key=creds.fields['apikey'], base_url=base_url, httpx_client=self._http_client)
 
     def endGlobal(self) -> None:

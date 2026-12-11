@@ -160,7 +160,7 @@ def test_canonical_config_keeps_rsbuild_public_dir_copy(tmp_path):
 def test_bundle_command_disables_env_file_loading(tmp_path):
     """The rsbuild CLI loads .env, .env.local, .env.<mode> and .env.<mode>.local
     by default and folds PUBLIC_* keys into the bundle; the bundle command turns
-    that off with the CLI's own ``--no-env`` switch (R456), and the generated
+    that off with the CLI's own ``--no-env`` switch, and the generated
     config never re-points the env load (no envDir / loadEnv key).
     """
     config_path = _emit_config(str(tmp_path / '.build'), str(tmp_path / 'app'), str(tmp_path / '.out'), 'acme_x')
@@ -446,7 +446,7 @@ async def test_job_builds_end_to_end(monkeypatch, build_store, toolchain):
         assert flag in install['argv']
     assert '--prod' not in install['argv']
     assert install['argv'][install['argv'].index('--filter') + 1] == './apps/brandy-ui'
-    # The bundle never loads a .env file (R456).
+    # The bundle never loads a .env file.
     bundle = next(c for c in fake.calls if 'build' in c['argv'])
     assert '--no-env' in bundle['argv']
 
@@ -646,7 +646,7 @@ async def test_job_rejects_unsafe_zip_entry_at_materialize(monkeypatch, build_st
 @pytest.mark.asyncio
 async def test_job_refuses_a_retained_zip_carrying_a_env_file(monkeypatch, build_store, toolchain):
     """A transport zip retained before the deploy door refused .env files
-    (R456) fails the build at 'materialize' by the same rule, naming the
+    fails the build at 'materialize' by the same rule, naming the
     entry, and the env file never reaches the scratch workspace.
     """
     buf = io.BytesIO()

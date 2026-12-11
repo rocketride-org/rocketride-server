@@ -19,9 +19,8 @@ it pins.
 
 The sync reads each branch as one model and writes back only what a branch
 holds: its token limits, its `reasoning` constant, and a ` (deprecated)` mark
-on its title. It never deletes a branch, never touches the `custom` branch,
-and never reads or writes `legacy.profiles` (the old profiles that old pipes
-convert from). A file still in the pre-B6 format (`preconfig.profiles` and a
+on its title. It never deletes a branch and never touches the `custom` branch.
+A file still in the pre-B6 format (`preconfig.profiles` and a
 `fields` block), or one with no `model` selector, is refused and left as it is.
 
 ---
@@ -360,8 +359,8 @@ but should not be synced:
 Per-provider `protected_profiles` adds to this list for that provider only.
 
 Every entry names a model id: a branch key of the node's `model` selector, exactly as
-the node stores it (`MiniMaxAI/MiniMax-M2.5`, `glm-4.5-air`, `meta-llama/Llama-4-Scout-17B-16E-Instruct`),
-not a key of `legacy.profiles`. A test checks that each one names a branch.
+the node stores it (`MiniMaxAI/MiniMax-M2.5`, `glm-4.5-air`, `meta-llama/Llama-4-Scout-17B-16E-Instruct`).
+A test checks that each one names a branch.
 
 Each entry is either a bare string (always active) or a `["model-id", "YYYY-MM-DD"]` pair
 that is active only while the current date is on or before the expiry date. Expired
@@ -420,7 +419,7 @@ pytest tools/sync_models/test/test_sync_live.py
 
 It also checks that a node whose every model branch supplies a leaf the sync does not write (a per-model `serverbase`) holds new models instead of adding them. Without that a synced branch could not start: `minimax.py` and `gmi_cloud.py` read the endpoint from the model's branch and raise when it is missing.
 
-`test_model_selector.py` pins the writer on copies of real services files: comments, formatting and `legacy` survive byte for byte, every old pipe still converts as it did through the engine's converter, the new branch resolves, and a second run changes nothing. The converter check needs the engine's `rocketlib` (run the suite with `dist/server/engine.exe -m pytest`); plain Python skips it.
+`test_model_selector.py` pins the writer on copies of real services files: comments, formatting and every byte outside the selector's branches survive, the new branch resolves, and a second run changes nothing.
 
 ---
 

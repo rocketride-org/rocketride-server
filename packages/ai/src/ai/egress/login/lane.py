@@ -46,6 +46,8 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
+from ai.common.utils.outbound import MAX_CONNECTION_CA, ca_problem
+
 from ..trust import OperatorRoots, verified_context
 
 #: An address an upstream host resolved to
@@ -68,7 +70,7 @@ NO_TLS_FOR_CLIENT_CERT = 'The connection has a client certificate, so the server
 READ_SCOPE = 'read'
 WRITE_SCOPE = 'write'
 
-#: The tiers, which share a login connection's scopes list with the databases it allows (D1)
+#: The tiers, which share a login connection's scopes list with the databases it allows
 LOGIN_TIERS = (READ_SCOPE, WRITE_SCOPE)
 
 #: Why no database named as a tier is granted: it would grant that tier too
@@ -77,7 +79,7 @@ LOGIN_TIER_REFUSAL = (
 )
 
 #: The largest root certificate a connection may carry (PEM text); a client certificate chain too
-MAX_ROOTCERT = 64 * 1024
+MAX_ROOTCERT = MAX_CONNECTION_CA
 
 #: The largest client key a connection may carry (PEM text, a secret field): RSA-4096 is about 3.3 KB, and
 #: the whole sealed secret must fit every keyring (the hosted one keeps 49,120 bytes, the OSS file 65,536)
@@ -172,7 +174,7 @@ class TlsPolicy:
         client: Optional['ClientCert'] = None,
     ) -> str:
         """
-        The sslmode one upstream's hop uses (R75; D5): :meth:`for_upstream`'s rule, with no context built.
+        The sslmode one upstream's hop uses: :meth:`for_upstream`'s rule, with no context built.
 
         Args:
             addresses: The checked addresses the host resolved to.
@@ -213,7 +215,7 @@ class TlsPolicy:
         roots: OperatorRoots = OperatorRoots(),
     ) -> 'TlsPolicy':
         """
-        The policy for one upstream (R75; D5).
+        The policy for one upstream.
 
         On a hosted server, an upstream with any public address is
         ``verify-full``, whatever the connection says: plaintext to a public
@@ -565,18 +567,11 @@ def rootcert_problem(value: Any) -> Optional[str]:
 
     Returns:
         A sentence naming the field, never its value; None for PEM text of at
-        most :data:`MAX_ROOTCERT` bytes holding at least one certificate.
+        most :data:`MAX_ROOTCERT` bytes holding at least one certificate. It is
+        every connection CA field's check (``ca_problem``), so an oversized one
+        is pointed at the operator's CA file.
     """
-    if not isinstance(value, str):
-        return 'sslrootcert is the PEM text of one or more certificates'
-    if len(value) > MAX_ROOTCERT:
-        return f'sslrootcert is over {MAX_ROOTCERT // 1024} KB'
-    # Text holding a non-ASCII character is refused by the loader with a TypeError
-    try:
-        ssl.create_default_context().load_verify_locations(cadata=value)
-    except (ssl.SSLError, ValueError, TypeError):
-        return 'sslrootcert is not the PEM text of a certificate'
-    return None
+    return ca_problem(value, 'sslrootcert')
 
 
 def _option_words(text: str) -> List[str]:

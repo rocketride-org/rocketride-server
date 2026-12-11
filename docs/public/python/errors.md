@@ -17,7 +17,7 @@ What the SDK raises, when, and how to catch it.
 | Data-pipe errors (open / write / close) | `PipeException` |
 | `use()` argument problems (neither `filepath` nor `pipeline`; both; bad types) | `ValueError` |
 | `use()` with a missing pipeline file | `FileNotFoundError` |
-| The server refuses a command: `use()`, `validate()`, `convert()`, `restart()`, or any `call()` | `CommandException` (also a `RuntimeError`); `code` says why, when the server sends one |
+| The server refuses a command: `use()`, `validate()`, `restart()`, or any `call()` | `CommandException` (also a `RuntimeError`); `code` says why, when the server sends one |
 | The server refuses a `submit()` | `PipeException` (also a `RuntimeError`), with the server's `code` |
 | `get_service('')` / unknown service name | `ValueError` / `RuntimeError` |
 | `send_files` without an API key, or a missing file | `RuntimeError` / `ValueError` |
@@ -62,17 +62,14 @@ DAPException                    # Base DAP protocol error (has dap_result dict)
 ```
 
 All exceptions in the hierarchy expose a `dap_result` dict with detailed server
-error context, plus `code`, `hint` and `names`:
+error context, plus `code` and `hint`:
 
 - `code` is the server's machine-readable classification, or `None`. Task
   failures carry one: `TASK_NOT_REGISTERED` (the token names no live task —
   never started, terminated, replaced, or the engine restarted),
   `TASK_AMBIGUOUS`, `TASK_COMPLETED` (the run finished before the request
   could be served; a start of a scan or listener source whose run finished
-  cleanly counts as started and raises nothing), `TASK_STOPPED`,
-  `TASK_ENV_CHANGED` (a `use()` of a pipeline already running with other
-  `ROCKETRIDE_*` values: the message names the variables and `names` lists
-  them; restart the task or pass `use_existing=True`);
+  cleanly counts as started and raises nothing), `TASK_STOPPED`;
   a conditional store write or delete (`fs_write_json`,
   `fs_write_json_versioned` or `fs_delete` with `if_version`) whose file moved
   on raises `CommandException` with `STORE_VERSION_MISMATCH` (the refused
@@ -90,10 +87,6 @@ error context, plus `code`, `hint` and `names`:
 - `hint` is troubleshooting text the SDK attached for a developer, or `None`.
   It is kept out of `str(e)` so an application can show the message to an end
   user without the developer checklist.
-- `names` is a tuple of the names the error carries, empty when the server sent
-  none. A `TASK_ENV_CHANGED` refusal carries the `ROCKETRIDE_*` variables whose
-  values differ (never a value), so you can list them instead of parsing the
-  message; a server that predates the field sends only the message.
 - `missing` is a tuple of the nodes a `TASK_AUTH_REQUIRED` refusal names (a
   run whose nodes have no connection they may use), empty for any other
   failure. Each entry has `node`, `type`, `reason` and `scopes`. When the
@@ -123,23 +116,11 @@ except PipeException as e:
             log.debug(e.hint)         # developer detail
 ```
 
-```python
-from rocketride.core.exceptions import CommandException
-
-try:
-    await client.use(pipeline=pipeline)
-except CommandException as e:
-    if e.code != 'TASK_ENV_CHANGED':
-        raise
-    changed = ', '.join(e.names) or str(e)  # str(e) when the server sent no names
-    print(f'Running with other values of: {changed}')
-```
-
 `PipeException` also subclasses `RuntimeError`, so a broad
 `except RuntimeError` catches pipe failures too.
 
 `ConnectionException`, `ExecutionException`, and `ValidationException` exist in
 `rocketride.core.exceptions` but the SDK does not currently raise them: transport
-failures surface as the builtin `ConnectionError`, a refused pipeline start,
-validation or conversion as `CommandException`, and a refused `submit()` as
+failures surface as the builtin `ConnectionError`, a refused pipeline start
+or validation as `CommandException`, and a refused `submit()` as
 `PipeException`. Don't write handlers that rely on them.

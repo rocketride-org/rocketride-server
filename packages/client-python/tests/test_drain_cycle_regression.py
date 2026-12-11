@@ -117,17 +117,25 @@ async def test_request_does_not_await_self_disconnect_on_connection_error():
 
     request = {'command': 'pause', 'type': 'request', 'seq': 42}
 
-    with pytest.raises(ConnectionError):
+    with pytest.raises(ConnectionError, match='simulated peer drop'):
         await client.request(request)
 
     # Pre-fix: client.disconnect is called. Post-Fix-C: it is not.
     client.disconnect.assert_not_called()
+    # And the handler under test did run: it closed the request's own transport
+    transport = client._transport
+    transport.disconnect.assert_called_once()
 
 
 def _make_fake_transport():
     """Minimal transport mock satisfying DAPClient construction + request()."""
     transport = MagicMock(name='FakeTransport')
     transport.is_connected = MagicMock(return_value=True)
+    # Answered explicitly, because an unspecced MagicMock answers every call with a
+    # TRUTHY mock: request()'s draining guard then refused the request before this test's
+    # simulated peer drop ever ran, and the case still passed -- on the wrong
+    # ConnectionError, with its own handler never reached.
+    transport.is_draining = MagicMock(return_value=False)
     # develop's transport.disconnect is sync and returns asyncio.Task.
     transport.disconnect = MagicMock(return_value=MagicMock(name='FakeDisconnectTask'))
     transport.send = AsyncMock()

@@ -50,7 +50,7 @@
  * - A pack root the user NAMED wins over rules that would exclude it.
  *
  * A `.env` file that survives the filtering ({@link isEnvFile}) refuses the
- * whole pack, naming the file: an upload never carries one (R456). So does an
+ * whole pack, naming the file: an upload never carries one. So does an
  * `.npmrc` holding a registry credential ({@link npmrcHoldsToken}).
  *
  * This module statically imports Node built-ins and adm-zip/ignore — it is
@@ -68,7 +68,7 @@ import { registerAppPack } from '../client/app-pack-registry.js';
 import { renderTemplate, TEMPLATE_NAMES } from '../app-scaffold/index.js';
 import type { TemplateName } from '../app-scaffold/index.js';
 import { ensureAppTrigger, ensureProjectId, markerPathOf, readAppListing, readProjectId, saveAppListing } from './marker.js';
-import { appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMAGE_BYTES, probeAppFolder, scanAppMarkers } from './scan.js';
+import { appAssetFile, appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMAGE_BYTES, probeAppFolder, scanAppMarkers } from './scan.js';
 import { defaultStoreBlock, normalizeBillingPlan, normalizePosixPath, PIPE_ICON_SVG, pipeReadmeStub, pipeStoreFiles, scanReadmeReferences, STORE_KEYS, STORE_MODES, validateStoreBlock } from '../client/pipe-store.js';
 import { MAX_PIPE_README_BYTES, packPipe, scaffoldPipe } from './pipe-bundle.js';
 import { ensureDependencyWiring, ensureWorkspaceFile, ensureWorkspaceGitignore, extractInstallCause, isTransientLockError, runRootInstall, vendorPlatformPackages } from './vendor.js';
@@ -524,7 +524,12 @@ function readIncludeEntry(item: string): { entry: string; problem: string | null
 			problem: `appManifest.include entry "${item}" must be a plain workspace-relative path (no absolute paths, drive letters, "." or "..").`,
 		};
 	}
-	return { entry, problem: null };
+	// An interior `//` is not a segment: the filesystem reads `apps//clock` as `apps/clock`, and
+	// so does the deploy, but the pack used the entry's own TEXT as the zip name, so the zip
+	// carried `apps//clock/...` and verify -- comparing the clean path -- reported the asset
+	// missing from an app that deploys correctly. Dropped here, AFTER the checks above, so a
+	// leading slash is still refused as the absolute path it is rather than filtered away.
+	return { entry: parts.filter(Boolean).join('/'), problem: null };
 }
 
 /**
@@ -731,6 +736,30 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 	};
 	const { wsAbs, appAbs, appRootRel } = resolveAppRoot(workspaceRoot, appRoot);
 
+	// The files the pack would carry, taken once, and only when an asset is actually declared. The
+	// roots are the PACK'S OWN: the app folder and the manifest's `include` entries. The app folder
+	// alone is not enough, because a named root WINS over a rule that would exclude it
+	// (`collectPackedFiles`, "the named root wins over rules that would exclude it"), so an asset
+	// inside an ignored folder that an include entry names IS packed -- and asking the app root
+	// alone called it left out and failed an app that deploys correctly. Taken separately from the
+	// pack dry run below rather than sharing its call, so a broken include entry -- which makes the
+	// whole selection throw -- leaves these checks SILENT about selection (`packCarries` answers
+	// undefined) instead of taking them down with it. That costs one extra read of the app's
+	// package.json, which is the price of the asset checks surviving a selection that cannot run.
+	let packed: Set<string> | null | undefined;
+	const packZipPath = (root: string, absPath: string): string => path.relative(root, absPath).split(path.sep).join('/');
+	const packCarries = (absPath: string): boolean | undefined => {
+		if (packed === undefined) {
+			try {
+				const roots = [appRootRel, ...readIncludeEntries(appAbs, wsAbs)];
+				packed = new Set(collectPackedFiles(wsAbs, roots).map((file) => file.zipPath));
+			} catch {
+				packed = null;
+			}
+		}
+		return packed === null ? undefined : packed.has(packZipPath(wsAbs, absPath));
+	};
+
 	// step: manifest readable + shaped
 	let manifest: Record<string, unknown> | undefined;
 	try {
@@ -758,14 +787,31 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 		const name = typeof manifest.name === 'string' ? manifest.name.trim() : '';
 		add('name', name.length > 0, name ? `display name "${name}"` : 'appManifest.name is missing or empty');
 
-		// step: declared assets must exist (app-folder-relative paths)
+		// step: a declared asset must be a FILE INSIDE the app folder (app-folder-relative
+		// paths) that the PACK WILL CARRY; existence alone passed a path the pack leaves behind
 		for (const key of ['icon', 'readme'] as const) {
 			const declared = typeof manifest[key] === 'string' ? (manifest[key] as string) : '';
 			if (!declared) {
 				add(key, true, `no ${key} declared (optional; the store listing benefits from one)`);
 			} else {
-				const exists = fs.existsSync(path.join(appAbs, declared.replace(/^\.\//, '')));
-				add(key, exists, exists ? `${key} "${declared}" exists` : `${key} "${declared}" does not exist in the app folder`);
+				const asset = appAssetFile(appAbs, declared);
+				if (asset.path === undefined) {
+					add(key, false, `${key} "${declared}" ${asset.why}`);
+				} else {
+					const zipPath = packZipPath(wsAbs, asset.path);
+					const selected = packCarries(asset.path);
+					// `false` is the only answer that refuses. `undefined` means the selection could
+					// not be taken at all, and a check that cannot see the pack's files must not fail
+					// an app over what it did not see.
+					add(
+						key,
+						selected !== false,
+						selected === false
+							? `${key} "${declared}" exists but the pack leaves it out, so the app would deploy ` +
+								`without it: nothing the pack carries is named "${zipPath}"`
+							: `${key} "${declared}" exists`
+					);
+				}
 			}
 		}
 	}
@@ -859,7 +905,9 @@ export async function preflightApp(appFolder: string, workspaceRoot?: string): P
 		return checks;
 	}
 	const listing = readAppListing(scanned.folder);
-	const fileExists = (rel: string): boolean => fs.existsSync(path.join(scanned.folder, ...rel.replace(/^\.\//, '').split('/')));
+	// A declared asset counts only as a file inside the app folder: the same rule as verify,
+	// from the same place, so the two never disagree about the same manifest (appAssetFile).
+	const assetOf = (rel: string): { path?: string; why?: string } => appAssetFile(scanned.folder, rel);
 
 	// ── package tier — the personal-publish bar ──────────
 	checks.push(APP_SLUG_RE.test(scanned.id) ? { id: 'appid', state: 'pass', label: 'App id', note: scanned.id, tier: 'package' } : { id: 'appid', state: 'fail', label: 'App id', note: `"${scanned.id}" must be a slug (a letter, then letters, digits, _ or -); the deploying organization adds its developer id.`, tier: 'package' });
@@ -867,12 +915,14 @@ export async function preflightApp(appFolder: string, workspaceRoot?: string): P
 	// Icon/readme: a DECLARED path that does not resolve is a fail (the
 	// manifest lies); undeclared is only a warn.
 	if (listing.icon) {
-		checks.push(fileExists(listing.icon) ? { id: 'icon', state: 'pass', label: 'Icon', note: listing.icon, tier: 'package' } : { id: 'icon', state: 'fail', label: 'Icon', note: `${listing.icon} does not exist in the app folder.`, tier: 'package' });
+		const icon = assetOf(listing.icon);
+		checks.push(icon.path ? { id: 'icon', state: 'pass', label: 'Icon', note: listing.icon, tier: 'package' } : { id: 'icon', state: 'fail', label: 'Icon', note: `${listing.icon} ${icon.why}.`, tier: 'package' });
 	} else {
 		checks.push({ id: 'icon', state: 'warn', label: 'Icon', note: 'No icon declared, so tiles show a generic glyph.', tier: 'package' });
 	}
 	if (listing.readme) {
-		checks.push(fileExists(listing.readme) ? { id: 'readme', state: 'pass', label: 'README', note: listing.readme, tier: 'package' } : { id: 'readme', state: 'fail', label: 'README', note: `${listing.readme} does not exist in the app folder.`, tier: 'package' });
+		const readme = assetOf(listing.readme);
+		checks.push(readme.path ? { id: 'readme', state: 'pass', label: 'README', note: listing.readme, tier: 'package' } : { id: 'readme', state: 'fail', label: 'README', note: `${listing.readme} ${readme.why}.`, tier: 'package' });
 	} else {
 		checks.push({ id: 'readme', state: 'warn', label: 'README', note: 'No README declared. Recommended so users know what the app does.', tier: 'package' });
 	}

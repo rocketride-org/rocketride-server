@@ -78,23 +78,6 @@ are spent.
 
 ## Notes
 
-### Pipes saved before connections
-
-A pipe saved before connections existed still opens when it used the Moonshot AI API:
-the `apikey` and `serverbase` it stored are dropped when it is converted, with a warning
-naming them and another naming the endpoint the pipe used ("this pipe used the Moonshot
-AI endpoint `<value>`: choose a Moonshot AI connection of that endpoint's region in
-Settings > Agent Connections (api.moonshot.ai: International, api.moonshot.cn: China
-(mainland), api.kimi.com/coding: Kimi Code)"). Moonshot AI's
-API counts however its URL was written: `api.moonshot.ai` or `api.moonshot.cn` over https
-or http, with or without `:443`, bare or with `/v1`; Kimi Code's API
-(`https://api.kimi.com/coding/v1`) is Moonshot AI's own too, so a pipe on it converts and
-the warning names it: choose a connection of the Kimi Code region for it. A server URL
-other than Moonshot AI's API, a `${...}` reference included, is refused with "this node now reaches only
-Moonshot AI's API: remove the serverbase to use Moonshot AI's API, or for your own server
-use the OpenAI-compatible node with an OpenAI-compatible connection": move that component
-to `llm_openai_api`.
-
 ### Text-only models
 
 Moonshot also publishes `moonshot-v1-{8k,32k,128k}-vision-preview` image-input

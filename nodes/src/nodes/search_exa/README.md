@@ -47,8 +47,7 @@ Settings → Agent Connections with your Exa API key, then choose it for the nod
 yourself, your team or the workspace). The node fetches the key when the pipeline
 starts and holds it, in its Exa client, while the pipeline runs. A pipeline started with no connection chosen
 for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
-chosen"). A pipe saved before connections existed still opens: the `apikey` it stored
-is dropped when it is converted.
+chosen").
 
 ---
 

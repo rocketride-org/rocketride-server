@@ -92,14 +92,14 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 	"components": [],
 	"project_id": "<unique-uuid>",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
-	"version": 1
+	"schema": 2
 }
 ```
 
 - `components`: array of component objects. **Must be the first field.**
 - `project_id`: unique GUID per pipeline file. Must be a literal UUID, not a variable. Goes at the bottom.
 - `viewport`: editor pan/zoom state. Goes at the bottom. Use `{ "x": 0, "y": 0, "zoom": 1 }` as default.
-- `version`: pipeline format version. Always `1`. Goes at the bottom.
+- `schema`: the pipeline format marker. Always `2`. Goes at the bottom. A pipeline without it is refused.
 - `source`: optional. ID of the entry-point component. Managed automatically by the VS Code extension.
 
 ### Component Structure
@@ -107,7 +107,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 ```json
 {
 	"id": "<provider>_<n>",
-	"provider": "<provider_key>",
+	"provider": "...",
 	"config": {},
 	"input": [{ "lane": "<lane_name>", "from": "<source_component_id>" }],
 	"ui": {
@@ -368,7 +368,7 @@ Replace `"chat"` with the actual provider name (`"webhook"`, `"dropper"`, etc.).
 
 ### LLM Nodes
 
-The `model` field selects the model. A node whose schema has a `credentials` block (`llm_openai`, `llm_anthropic` and the other converted providers) holds no key: its key is the connection chosen for the node in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps), and with none chosen the run is refused. A pipeline that still writes an `apikey` for such a node has it dropped on conversion, with a warning. Read the schema file for available models.
+The `model` field selects the model. A node whose schema has a `credentials` block (`llm_openai`, `llm_anthropic` and the other converted providers) holds no key: its key is the connection chosen for the node in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps), and with none chosen the run is refused. Validate refuses an `apikey` written for such a node. Read the schema file for available models.
 
 ```json
 "config": { "model": "gpt-4o" }
@@ -425,13 +425,12 @@ every statement. No connection string reaches the task.
 - `""` (or no `scope`) is read as `@org`, the organization's database shared by every caller,
   never a database per caller. Only `@me` gives every caller a database of their own; use it
   only when callers' data must stay apart. Keep `@org` for shared data.
-- A pipeline saved with the old values is converted, with a warning, when it is next validated,
-  started or published: `org` becomes `@org`, `team` becomes `@team`, `user` becomes `@me` and
-  `""` becomes `@org`. A `target` (the old hidden field that named another team's or person's
-  database by id) is converted only with `team`: `team` with a team's id becomes
-  `=team/<that id>`. A person's id (with `user`), a target with any other scope, or a team id
-  no scope can carry is refused, with a message naming the fix. Write the scope words; never
-  write the old values or `target`.
+- A pipeline saved with the old values (`org`, `team`, `user`) is refused when it is
+  validated, started or published, with a message naming the scope word to write instead: `@org`
+  for `org`, `@team` for `team`, `@me` for `user`. An empty scope is still taken, as `@org`. The old hidden `target` (another
+  team's or person's database by id) is no setting any more and is refused by name; write
+  `=team/<id>` for a team's database. Write the scope words; never write the old values or
+  `target`.
 - A self-hosted server without a database broker serves `rocketride_sql` and `rocketride_vector`
   from a SQLite file per scope and refuses `rocketride_graph` ("the graph door needs Postgres
   with Apache AGE; set RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN"). For a database of your own,
@@ -475,33 +474,33 @@ Agent config is flat: `instructions` and `max_waves` go directly in `config`:
 
 **Only wire memory to `agent_rocketride`.** `agent_crewai` and `agent_langchain` do not have a memory port and cannot accept memory connections.
 
-### Environment Variable Substitution
+### No Placeholders: Where Values Go
 
-Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject a non-secret value from the variables set server-side at runtime:
+Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder. A `${...}` in a pipeline is ordinary text: neither the server, the engine nor a client fills it, and its setting takes it as it takes any other text (a setting that must be a number refuses it). The engine's `$ENV[...]` macro is refused at validate and every start. The org, team and user variables are still stored and shown on their settings page, but no pipeline reads them. Write every value in one of three places:
 
 ```json
 "config": {
-  "instructions": ["${ROCKETRIDE_SUPPORT_PROMPT}"]
+  "instructions": ["Answer questions about our refund policy."]
 }
 ```
 
-A node that takes its credentials from a connection (its schema has no key field: the LLM, embedding and store nodes, among others) gets its API key or password from the connection chosen for it in Settings > Agent Connections, never from a variable; a field its credential scope reads (such as Qdrant's `collection`) must be written in. A node that still declares its own key field (`tool_masky`'s `apikey`, `tool_n8n`'s `apiKey`, `telegram`'s `botToken`) takes it as a `${ROCKETRIDE_*}` reference, never a literal.
+- **A secret (API key, token, password) is the node's connection.** A node that takes its credentials from a connection (one with a `credentials` block: most LLM, embedding and store nodes, and `telegram`, `tool_masky`, `mcp_client` and `http_request` in their connection mode) gets its API key or password from the connection chosen for it in Settings > Agent Connections; the node's own secret setting (`telegram`'s `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such as `store_pinecone` or `llm_bedrock`, has no connection: its secret is written in its own setting. Google nodes sign in with the node's own "Login with Google", which writes the token into its `userAuth` field.
+- **Any other value is written in the node's setting:** model name, URL, collection, ids, paths, prompts.
+- **A value that should vary per request is a pipeline parameter:** a field the node marks `"param": true`, mapped in the pipeline's `parameters` and passed per call with `submit`/`pipe`/`send` params. Only a param field can be one, never a secret.
 
-**When creating a pipeline with environment variables, you MUST** make sure each name has a value before the pipeline runs: `account.getEnvironmentKeys()` lists the names already set server-side; ask the user to add any that are missing. Never put a key in `.env` or any other file: a node with a `credentials` block takes its key from the connection chosen for it in Settings > Agent Connections, and validate's `credentials[]` reports, per node, whether that connection is `bound`, `unbound` or `insufficient`.
+Never put a key in `.env` or any other file: validate's `credentials[]` reports, per node, whether the connection chosen for it is `bound`, `unbound` or `insufficient`.
 
-Only variables prefixed with `ROCKETRIDE_` are substituted; any other `${VAR}` reference becomes `<REDACTED>`. A `${ROCKETRIDE_*}` reference with no value stays as literal text.
+**A field a credential scope reads is always written in.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in. A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the node checks each call's collection against that list instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
 
-**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in: start, restart and validate refuse `${...}` there (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"). A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the node checks each call's collection against that list instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
-
-**For MCP callers**: the `list_integrations` tool reports per-integration
-credential readiness (`configured`/`unconfirmed`/`available`) plus which
-`ROCKETRIDE_*` variables a node still needs. `list_components`' `wiring`
-field gives the exact `${...}` placeholders to copy into `config` for
-components that are already configured. A node that runs on a connection
-(a `credentials` block) reports `connected`/`available`/`unconfirmed`/
-`unavailable here` instead, with its `connection` type: the user adds one in
-Settings > Agent Connections and chooses it for the node; the `config` takes
-no key and no `${...}` for it.
+**For MCP callers**: the `list_integrations` tool reports per-node credential
+readiness. A node that runs on a connection (a `credentials` block) reports
+`connected`/`available`/`unconfirmed`/`unavailable here` with its `connection`
+type: the user adds one in Settings > Agent Connections and chooses it for the
+node; the `config` takes no key for it. A node that takes its secret in its own
+setting reports `set on the node`, and its `setup.settings` names each secret
+setting by `title` and `path`: the secret is written in the node's config.
+`list_integrations` returns no secret value, and no reply proposes a
+placeholder: nothing fills a `${...}` in a pipeline.
 
 ---
 

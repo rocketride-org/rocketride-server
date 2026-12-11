@@ -78,7 +78,7 @@ def _chain(middle: Dict[str, Any] | None = None) -> Dict[str, Any]:
             'input': [{'lane': 'documents', 'from': prev}],
         }
     )
-    return {'project_id': str(uuid.uuid4()), 'source': 'webhook_1', 'components': components}
+    return {'schema': 2, 'project_id': str(uuid.uuid4()), 'source': 'webhook_1', 'components': components}
 
 
 async def _deliveries(client, pipeline: Dict[str, Any], payload: bytes) -> int:

@@ -28,8 +28,7 @@
 import React, { useState, useCallback, useRef, useMemo, useEffect, CSSProperties, ReactNode } from 'react';
 import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
 import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
-import { ConversionBanner } from './components/ConversionBanner';
-import type { IConversionBanner } from './convertOnOpen';
+import { validatedOrRefusal } from './validationRefusal';
 import type { ICatalogGate } from './catalogGate';
 
 import { TabPanel } from 'shell';
@@ -43,7 +42,6 @@ import { AppStateProvider, type IAppStateApi } from 'shell';
 import { commonStyles } from 'shell';
 import { OAUTH_ROOT_URL } from 'shell';
 
-import { extractPipelineEnvVars } from 'shared/tools/pipelines/panels/design/canvas';
 import { SourcePanel } from './panels/development/SourcePanel';
 // Direct file imports (not the deploy-panel barrel): the barrel pulls
 // DeploymentView, which imports SourcePanel back from this module — file
@@ -105,12 +103,6 @@ export interface IProjectViewProps {
 	onCreateEndpointKey?: EndpointKeyMinter;
 	/** Opens a node's front end for its `open-tool` note: the host op `openTool(appId, address, nodeId)` (plan 3.6). */
 	onOpenTool?: OpenToolHandler;
-	/** The canvas found nodes with keys their schema does not declare (plan §5.6.8); the frame converts through the server. */
-	onUnknownConfigKeys?: (nodeIds: string[]) => void;
-	/** The red gear's hover text per node id: the converter's refusal, or "connect to convert". */
-	configMessages?: Record<string, string>;
-	/** The last conversion's report (the banner below the strip); null = none. */
-	conversion?: IConversionBanner | null;
 	/** The files beside the pipeline file (PACKAGE › Assets); absent = the host cannot reach them. */
 	assetsHost?: IAssetsHost;
 	/** Whether the document has unsaved changes. */
@@ -179,10 +171,6 @@ export interface IProjectViewProps {
 	 * Defaults to true (ungated) when not provided.
 	 */
 	isSubscribed?: boolean;
-	/** Available ROCKETRIDE_* environment variable key names for autocomplete in config fields. */
-	envKeys?: string[];
-	/** Called when the pipeline references ROCKETRIDE_* vars not present in envKeys. */
-	onMissingEnvVars?: (missingKeys: string[]) => void;
 	/**
 	 * Raw STAMPED live events (header eventTime + seq) as received from the
 	 * server subscription — the host appends, sections absorb increments
@@ -318,7 +306,7 @@ function migrateViewMode(mode: string | undefined): ProjectViewMode {
 /** The prefs key behind the Cloud prompt's "Don't show again". */
 const CLOUD_CANVAS_PROMPT_DISMISSED_KEY = 'cloudCanvasPromptDismissed';
 
-const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, isSubscribed = true, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, onUnknownConfigKeys, configMessages, conversion = null, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, envKeys, onMissingEnvVars, liveLogEvents = [], runningBySource, openEventStream, fetchTimeline, deploy, review }) => {
+const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, isSubscribed = true, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, liveLogEvents = [], runningBySource, openEventStream, fetchTimeline, deploy, review }) => {
 	// --- Local view state (initialized from props, managed locally) -----------
 
 	const [viewState, setViewState] = useState<ViewState>(() => ({
@@ -438,12 +426,10 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	onValidateRef.current = onValidate;
 
 	const handleValidate = useCallback(async (pipeline: any): Promise<any> => {
-		if (!onValidateRef.current) return { errors: [], warnings: [] };
-		try {
-			return await onValidateRef.current(pipeline);
-		} catch {
-			return { errors: [], warnings: [] };
-		}
+		const onValidateNow = onValidateRef.current;
+		if (!onValidateNow) return { errors: [], warnings: [] };
+		// Never a rejection to the canvas: a refusal's sentence is a pipeline-level error
+		return validatedOrRefusal(() => onValidateNow(pipeline));
 	}, []);
 
 	// --- Node schema fetch for CanvasPanel -------------------------------------
@@ -514,20 +500,8 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	);
 
 	const handleRunPipeline = useCallback(
-		(source: string, pipelineProject: any): void | Promise<boolean> => {
-			// Check for missing ROCKETRIDE_* env vars before running
-			if (onMissingEnvVars && envKeys) {
-				const referenced = extractPipelineEnvVars(pipelineProject);
-				const missing = referenced.filter((v) => !envKeys.includes(v));
-				if (missing.length > 0) {
-					onMissingEnvVars(missing);
-					// No run: the prompt asks for the variables first
-					return Promise.resolve(false);
-				}
-			}
-			return onPipelineAction?.('run', source);
-		},
-		[onPipelineAction, onMissingEnvVars, envKeys]
+		(source: string): void | Promise<boolean> => onPipelineAction?.('run', source),
+		[onPipelineAction]
 	);
 
 	const handleStopPipeline = useCallback(
@@ -728,9 +702,6 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 								onSave={isReadonly ? undefined : handleSave}
 								onExport={isReadonly ? undefined : onExport}
 								isReadonly={isReadonly}
-								envKeys={envKeys}
-								onUnknownConfigKeys={isReadonly ? undefined : onUnknownConfigKeys}
-								configMessages={configMessages}
 							/>
 						)}
 						</AppStateProvider>
@@ -800,9 +771,6 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 			{/* Page strip — the view renders its own tabs at the very top, above
 			    any ContentHeader (the title lives inside each page, below it). */}
 			<TabControl menu={viewMenu} activeId={activeMode} onSelect={handleModeChange} />
-			{/* Convert-on-open (plan §5.6.8): what the server's converter changed
-			    or refused in a pre-format-switch pipeline; the next save keeps it. */}
-			{!isReadonly && <ConversionBanner conversion={conversion} />}
 			{/* Page title, PINNED with the strip — canvas (Design) has none;
 			    only the panel bodies below scroll. */}
 			{documentTitle && activeMode !== 'design' && <ContentHeader title={documentTitle} subtitle={DOC_SUBVIEW_SUBTITLES[activeMode as DocSubView]} />}

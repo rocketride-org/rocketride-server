@@ -31,6 +31,7 @@ import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 from ._operator_ca import built_contexts, certifi_names, common_names, no_operator_ca, operator_ca
+from ._operator_ca import private_ca as _operator_private_ca
 
 # ---------------------------------------------------------------------------
 # Stubs
@@ -195,6 +196,9 @@ def _build_import_stubs() -> dict:
     ai_schema = types.ModuleType('ai.common.schema')
     ai_schema.Question = _StubQuestion
     ai_schema.Answer = _StubAnswer
+    # The real sanitizer, not a stand-in: the client's error text is asserted as it sanitizes it.
+    # Imported before the stub packages go in, so it comes from the real ``ai.common``.
+    ai_egress_chat = importlib.import_module('ai.common.egress_chat')
 
     return {
         'rocketlib': rocketlib,
@@ -204,6 +208,7 @@ def _build_import_stubs() -> dict:
         'ai.common.utils': ai_utils,
         'ai.common.config': ai_config,
         'ai.common.schema': ai_schema,
+        'ai.common.egress_chat': ai_egress_chat,
     }
 
 
@@ -619,6 +624,42 @@ def test_4xx_raises_runtime_error_with_body_snippet():
     c, _ = _client([_Resp(400, text='bad sql')])
     with pytest.raises(client_mod.HotdataError, match='bad sql'):
         c.get_query_run('run-1')
+
+
+def test_an_api_error_body_reaches_the_error_sanitized():
+    """The body can echo what the request carried: its key and URLs leave, and it is one line."""
+    body = (
+        'invalid request\n'
+        'Authorization: Bearer hd-live-0123456789abcdefghijklmnop\n'
+        'see https://api.hotdata.dev/v1/databases/db-1?token=abc'
+    )
+    c, _ = _client([_Resp(400, text=body)])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.get_query_run('run-1')
+
+    message = str(raised.value)
+    assert message.startswith('hotdata: GET /v1/query-runs/run-1 failed with HTTP 400: invalid request')
+    assert 'hd-live-0123456789' not in message and 'api.hotdata.dev' not in message
+    assert '\n' not in message
+
+
+def test_a_storage_error_body_reaches_the_error_sanitized():
+    """A storage host's error echoes the signing request: its access key id and signature leave."""
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>SignatureDoesNotMatch</Code>'
+        '<AWSAccessKeyId>AKIAIOSFODNN7EXAMPLE</AWSAccessKeyId>'
+        '<SignatureProvided>9f2b6c1d4e8a7b3c5d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e</SignatureProvided>'
+        '</Error>'
+    )
+    c, _ = _client([_slot(), _Resp(403, text=body)])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.upload_bytes(b'{"a":1}\n', 't.ndjson')
+
+    message = str(raised.value)
+    assert message.startswith('hotdata: upload PUT to bucket.storage.example failed with HTTP 403: ')
+    assert 'SignatureDoesNotMatch' in message
+    assert 'AKIAIOSFODNN7EXAMPLE' not in message and '9f2b6c1d4e8a7b3c' not in message
+    assert '\n' not in message
 
 
 # ---------------------------------------------------------------------------
@@ -1068,27 +1109,57 @@ def _private_ca() -> str:
     return certificate.public_bytes(serialization.Encoding.PEM).decode('ascii')
 
 
-def test_a_connections_ca_is_trusted_beside_the_usual_roots_never_instead_of_them(monkeypatch):
-    # The usual roots, the server's outbound CA and the connection's own, one context for the API client
+def test_a_connections_ca_pins_the_api_client_and_leaves_the_uploads_client_on_the_usual_roots(monkeypatch):
+    # The API client trusts the connection's CA and the server's outbound CA only; the uploads client, which
+    # reaches the storage URL an upload names, the usual roots and the server's CA
     operator_ca(monkeypatch, 'Hotdata test operator CA')
-    built = built_contexts(monkeypatch)
 
     g = _begun(server=_server(customEndpoint='https://hd.internal.example/', caCertificate=_private_ca()))
     try:
-        [context] = built
-        assert common_names(context) == [*certifi_names(), 'Hotdata test operator CA', 'Hotdata test private CA']
+        api = g.client.http._transport._pool._ssl_context
+        uploads = g.client.uploads._transport._pool._ssl_context
+        assert common_names(api) == ['Hotdata test operator CA', 'Hotdata test private CA']
+        assert common_names(uploads) == [*certifi_names(), 'Hotdata test operator CA']
     finally:
         g.endGlobal()
 
 
 def test_no_ca_keeps_the_clients_default_trust(monkeypatch):
-    # With no CA on the connection and none on the server, the API client trusts certifi's roots, as httpx's default
+    # With no CA on the connection and none on the server, no context is needed: both clients keep httpx's default
     no_operator_ca(monkeypatch)
     built = built_contexts(monkeypatch)
     g = _begun()
     try:
-        [context] = built
-        assert common_names(context) == certifi_names()
+        assert built == []
+    finally:
+        g.endGlobal()
+
+
+def test_both_clients_go_through_the_servers_outbound_proxy_trusting_its_ca(monkeypatch):
+    """With the server's outbound setting, the API client and the uploads client send through its proxy and trust its CA."""
+    from ._real_utils import real_utils
+
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    ca = _operator_private_ca('Hotdata test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(proxy='http://proxy.corp.example:3128', ca_pem=ca))
+
+    # The keywords each client is built with (the node's two, which both keep no cookies)
+    built = []
+    real = httpx.Client
+
+    def recording(**kwargs):
+        if 'cookies' in kwargs:
+            built.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, 'Client', recording)
+    g = _begun()
+    try:
+        assert len(built) == 2, 'the API client and the uploads client'
+        for kwargs in built:
+            assert kwargs['trust_env'] is False and kwargs['proxy'] == 'http://proxy.corp.example:3128'
+            assert 'Hotdata test operator CA' in common_names(kwargs['verify'])
     finally:
         g.endGlobal()
 
@@ -2039,13 +2110,29 @@ def test_answers_lane_keeps_a_multi_key_object_as_one_row():
     assert rows == [{'room': 'room-1', 'notes': ['C4', 'G4']}]
 
 
-def test_answers_lane_rejects_prose_with_the_text_quoted():
-    """Silently skipping would leave an empty table with nothing to explain it."""
+def test_answers_lane_rejects_prose_without_quoting_it(monkeypatch):
+    """Silently skipping would leave an empty table with nothing to explain it.
+
+    The error says what was wrong and how to fix it, and names the text by its
+    length and its first character's kind only: the text is the caller's, and
+    the error is logged.
+    """
+    logged = []
+    monkeypatch.setattr(iinstance_mod, 'error', lambda message, *_a, **_k: logged.append(str(message)))
     g = _loaded_global()
     g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
     inst = _instance(g)
-    with pytest.raises(ValueError, match='I looked at the data'):
-        inst.writeAnswers(_StubAnswer('I looked at the data and found nothing of note.'))
+    prose = 'I looked at the data: SENTINEL-QX7 is the patient and nothing else is of note.'
+    with pytest.raises(ValueError) as raised:
+        inst.writeAnswers(_StubAnswer(prose))
+
+    message = str(raised.value)
+    assert 'SENTINEL' not in message and 'looked at' not in message
+    assert f'{len(prose)} characters of text that is not JSON, starting with a letter' in message
+    assert 'Instruct the upstream node to reply with only the row(s) as JSON' in message
+    # The lane logs the error before it raises it again: the log carries no more of the text
+    assert logged
+    assert not any('SENTINEL' in line for line in logged + _WARNING_CALLS + _DEBUG_CALLS)
 
 
 def test_answers_lane_rejects_a_list_of_scalars():
@@ -2065,6 +2152,20 @@ def test_answers_lane_rejects_a_partly_malformed_batch():
         inst.writeAnswers(_StubAnswer('[{"id": 1}, "unavailable", {"id": 2}]'))
 
 
+def test_a_rows_envelope_of_scalars_is_refused_naming_the_reserved_key_not_the_callers():
+    """The error names ``rows`` itself: the payload's own key, in whatever casing, is not quoted."""
+    with pytest.raises(ValueError) as raised:
+        iinstance_mod._rows_from_payload({'ROWS': [1, 2]})
+    assert str(raised.value) == 'db_hotdata: "rows" must hold objects, not scalars or lists'
+
+
+@pytest.mark.parametrize('key', ['k' * 500, 'rows\n\x1b[31mQX7'])
+def test_a_key_that_is_not_the_envelope_is_one_row_and_no_error(key):
+    """Only a casing of ``rows`` is the envelope: a long key, or one with control characters, reaches no error."""
+    payload = {key: [1, 2]}
+    assert iinstance_mod._rows_from_payload(payload) == [payload]
+
+
 def test_answers_lane_finds_the_row_after_an_unrelated_json_value():
     """The first decodable value in the prose is often not the row. Taking it and
     giving up would discard an answer that is right there.
@@ -2077,6 +2178,21 @@ def test_answers_lane_treats_an_empty_object_as_no_rows():
     g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
     inst = _instance(g)
     inst.writeAnswers(_StubAnswer('{}'))
+
+
+def test_answers_lane_treats_an_empty_rows_envelope_as_no_rows():
+    g = _loaded_global()
+    g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
+    inst = _instance(g)
+    inst.writeAnswers(_StubAnswer('{"rows": []}'))
+
+
+def test_answers_lane_rejects_a_bare_scalar():
+    g = _loaded_global()
+    g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
+    inst = _instance(g)
+    with pytest.raises(ValueError, match='got int'):
+        inst.writeAnswers(_StubAnswer('5'))
 
 
 def test_answers_lane_ignores_blank_text():
@@ -4036,3 +4152,53 @@ def test_a_failed_run_behind_a_truncated_preview_is_still_a_statement_failure():
     out = inst.get_data({'question': 'x'})
     assert out['attempts'] == 2
     assert 'Divide by zero' in inst.asked[1].all_text(), 'the model must see why the first statement failed'
+
+
+def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(monkeypatch, tmp_path):
+    """The API client trusts only the connection's CA (and the operator's): a public certificate is refused, in words."""
+    from ._operator_ca import private_ca, public_stand_in_server
+    from ._real_utils import real_utils
+
+    no_operator_ca(monkeypatch)
+    url, server = public_stand_in_server(monkeypatch, tmp_path)
+    try:
+        g = _begun(server=_server(customEndpoint=url, caCertificate=private_ca('Hotdata connection CA')))
+        try:
+            with pytest.raises(httpx.ConnectError) as refused:
+                g.client.http.get('/')
+            assert str(refused.value) == real_utils('outbound').PINNED_REFUSAL
+        finally:
+            g.endGlobal()
+        # Naming no CA, the usual roots stand and the public certificate is reached
+        g = _begun(server=_server(customEndpoint=url))
+        try:
+            assert g.client.http.get('/').status_code == 200
+        finally:
+            g.endGlobal()
+    finally:
+        server.shutdown()
+
+
+def test_a_client_call_on_a_pinned_connection_keeps_the_refusals_sentence_and_does_not_retry(monkeypatch, tmp_path):
+    """Through a Hotdata call, as the node makes it: the refusal reaches the error in its own words, at once."""
+    # Failing first: the client retried the refusal until its budget ran out, then said only that Hotdata could not
+    # be reached, so the instruction to clear the CA field was lost
+    from ._operator_ca import private_ca, public_stand_in_server
+    from ._real_utils import real_utils
+
+    no_operator_ca(monkeypatch)
+    url, server = public_stand_in_server(monkeypatch, tmp_path)
+    try:
+        g = _begun(server=_server(customEndpoint=url, caCertificate=private_ca('Hotdata connection CA')))
+        try:
+            g.client.retry_budget_s = 3.0
+            started = time.monotonic()
+            with pytest.raises(Exception) as refused:
+                g.client.information_schema('conn-1')
+            assert type(refused.value).__name__ == 'HotdataError'
+            assert real_utils('outbound').PINNED_REFUSAL in str(refused.value)
+            assert time.monotonic() - started < 2.0
+        finally:
+            g.endGlobal()
+    finally:
+        server.shutdown()

@@ -7,7 +7,7 @@
  * EnvironmentPanel — ROCKETRIDE_* environment variable editor.
  *
  * Renders a card per scope (Organization, Team, User) with a key-value
- * editor for encrypted pipeline secrets. Values are write-only: the server
+ * editor for stored variables (no pipeline reads them). Values are write-only: the server
  * returns a mask per stored name, a typed value replaces it, and a deleted
  * row is sent as null. One save call per card.
  *

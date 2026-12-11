@@ -46,6 +46,7 @@ cli_common = importlib.import_module('rocketride.cli.utils.common')
 cli_validate = importlib.import_module('rocketride.cli.commands.validate')
 
 VALID_PIPELINE = {
+    'schema': 2,
     'project_id': 'test-project',
     'components': [
         {
@@ -217,7 +218,7 @@ class TestValidateCli:
         # from the named constants accepted it as `inf` -- measured, not assumed.
         for spelling in ('Infinity', '-Infinity', 'NaN', '1e400'):
             bad = tmp_path / f'{spelling.strip("-").lower().replace("+", "")}.pipe'
-            bad.write_text('{"components": [], "timeout": ' + spelling + '}', encoding='utf-8')
+            bad.write_text('{"schema": 2, "components": [], "timeout": ' + spelling + '}', encoding='utf-8')
             fake = FakeClient()
 
             exit_code = await run_cli(monkeypatch, fake, [str(bad)])

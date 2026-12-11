@@ -47,6 +47,46 @@ TEST_CASE("python::config") {
     REQUIRE_NO_ERROR(callPython(python));
 }
 
+TEST_CASE("python::utf8_mode") {
+    // The engine's Python runs in UTF-8 mode on every platform: file names,
+    // an open() without an encoding, text pipes and the standard streams
+    const auto python = localfcn()->Error {
+        py::module_ sys = py::module_::import("sys");
+        py::module_ locale = py::module_::import("locale");
+        REQUIRE(sys.attr("flags").attr("utf8_mode").cast<int>() == 1);
+        REQUIRE(sys.attr("getfilesystemencoding")().cast<std::string>() ==
+                "utf-8");
+        REQUIRE(
+            locale.attr("getpreferredencoding")(false).cast<std::string>() ==
+            "utf-8");
+
+        // The behaviour that moves on Windows: an open() with no encoding
+        // writes and reads UTF-8, here under a non-ASCII file name too
+        py::exec(R"(
+import os
+import tempfile
+
+text = 'café 日本 \U0001f600'
+handle, path = tempfile.mkstemp(suffix='-café.txt')
+os.close(handle)
+try:
+    with open(path, 'w') as written:
+        written.write(text)
+    with open(path, 'rb') as raw:
+        on_disk = raw.read()
+    with open(path) as read:
+        back = read.read()
+finally:
+    os.unlink(path)
+assert on_disk == text.encode('utf-8'), on_disk
+assert back == text, back
+)");
+        return {};
+    };
+
+    REQUIRE_NO_ERROR(callPython(python));
+}
+
 TEST_CASE("python::webhook") {
     REQUIRE_NO_ERROR(engine::python::loadModule("nodes.webhook", true));
 }
@@ -83,4 +123,127 @@ TEST_CASE("python::an error keeps its location after the next exception") {
 
     REQUIRE(first.location().function() == "first_fn");
     REQUIRE(second.location().function() == "other_fn");
+}
+
+TEST_CASE("python::an exception that cannot be read is still reported") {
+    // Reading these exceptions raises a second error inside the noexcept
+    // handler; each must come back as an error, not end the process
+    auto raise = [](const char *code) {
+        return callPython(localfcn()->Error {
+            py::exec(code);
+            return {};
+        });
+    };
+
+    // Each raises from a function, so the traceback gives a real location
+    auto check = [](const Error &ccode, const char *type) {
+        REQUIRE(ccode == Ec::Exception);
+        const std::string message =
+            std::string("The Python exception ") + type + " could not be read";
+        REQUIRE(ccode.message() == message.c_str());
+        REQUIRE(ccode.location().function() == "fail");
+        REQUIRE(ccode.location().line() > 0);
+    };
+
+    SECTION("its __str__ raises") {
+        check(raise("class BadStr(Exception):\n"
+                    "    def __str__(self):\n"
+                    "        raise RuntimeError('broken __str__')\n"
+                    "def fail():\n"
+                    "    raise BadStr()\n"
+                    "fail()\n"),
+              "BadStr");
+    }
+
+    SECTION("a formatted exception's code is not a number") {
+        check(raise("def fail():\n"
+                    "    e = Exception('formatted')\n"
+                    "    setattr(e, '__formatted', True)\n"
+                    "    e.code = 'not a number'\n"
+                    "    raise e\n"
+                    "fail()\n"),
+              "Exception");
+    }
+
+    SECTION("an APERR's ec is not a number") {
+        check(raise("class APERR(Exception):\n"
+                    "    ec = 'not a number'\n"
+                    "def fail():\n"
+                    "    raise APERR()\n"
+                    "fail()\n"),
+              "APERR");
+    }
+
+    // No Python error is left set, and the interpreter is still usable
+    REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+        REQUIRE(PyErr_Occurred() == nullptr);
+        py::exec("x = 1\n");
+        return {};
+    }));
+}
+
+TEST_CASE("python::an error code outside Ec fails only the call") {
+    // An APERR's ec, or a formatted exception's code, that is a number but
+    // not an Ec used to be kept as it was, and printing the error then read
+    // past the table of Ec names. It is reported as Ec::Exception, with the
+    // message it carried
+    auto raise = [](const char *code) {
+        return callPython(localfcn()->Error {
+            py::exec(code);
+            return {};
+        });
+    };
+
+    // The crash was in printing the error, so each result is rendered too
+    auto check = [](const Error &ccode, Ec expected) {
+        REQUIRE(ccode == expected);
+        REQUIRE(ccode.message() == "kept message");
+        REQUIRE(_ts(ccode).contains("kept message"));
+    };
+
+    const std::string aperr = "class APERR(Exception):\n"
+                              "    def __init__(self, ec, msg):\n"
+                              "        self.ec = ec\n"
+                              "        self.msg = msg\n"
+                              "def fail():\n"
+                              "    raise APERR(%s, 'kept message')\n"
+                              "fail()\n";
+    const std::string formatted = "def fail():\n"
+                                  "    e = Exception('formatted')\n"
+                                  "    setattr(e, '__formatted', True)\n"
+                                  "    e.code = %s\n"
+                                  "    e.message = 'kept message'\n"
+                                  "    e.filename = 'f.py'\n"
+                                  "    e.function = 'fn'\n"
+                                  "    e.line = 7\n"
+                                  "    raise e\n"
+                                  "fail()\n";
+    auto with = [](std::string code, const char *value) {
+        code.replace(code.find("%s"), 2, value);
+        return code;
+    };
+
+    SECTION("an APERR's ec is above the last Ec") {
+        check(raise(with(aperr, "500").c_str()), Ec::Exception);
+    }
+
+    SECTION("an APERR's ec is negative") {
+        check(raise(with(aperr, "-1").c_str()), Ec::Exception);
+    }
+
+    SECTION("a formatted exception's code is above the last Ec") {
+        check(raise(with(formatted, "500").c_str()), Ec::Exception);
+    }
+
+    SECTION("a code that is an Ec is kept") {
+        check(raise(with(aperr, "7").c_str()), Ec::Cancelled);
+        check(raise(with(formatted, "7").c_str()), Ec::Cancelled);
+    }
+
+    // No Python error is left set, and the interpreter is still usable
+    REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+        REQUIRE(PyErr_Occurred() == nullptr);
+        py::exec("x = 1\n");
+        return {};
+    }));
 }

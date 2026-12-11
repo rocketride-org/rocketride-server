@@ -66,16 +66,5 @@
 				"text": "test query"
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Crustdata",
-				"defaultLimit": 10
-			}
-		},
-		"dropped": ["apikey"]
 	}
 }

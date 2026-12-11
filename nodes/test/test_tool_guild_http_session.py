@@ -100,6 +100,8 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
     def _stand_in_session():
         session = _Session()
         session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        # The helper also turns the environment off itself, so the node no longer does
+        session.trust_env = False
         return session
 
     monkeypatch.setattr(gmod.guild_client, 'no_cookie_session', _stand_in_session)

@@ -183,7 +183,7 @@ class TestEngineCpuReader:
 
 
 class TestRequestPipes:
-    """RequestPipes: the busy CPU counted while the engine held no pipe for a request (R106)."""
+    """RequestPipes: the busy CPU counted while the engine held no pipe for a request."""
 
     @staticmethod
     def _counter(start=0.0):

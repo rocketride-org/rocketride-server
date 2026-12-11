@@ -246,7 +246,7 @@ class _Door:
 
         self.service._paged, self.service._page = spy_paged, spy_page
 
-        # The engine's one call installs it; the close takes it out through the tests' way in (R389)
+        # The engine's one call installs it; the close takes it out through the tests' way in
         self._unset_gateway = _test_gateway
         self.gateway = NodeGateway(ProxyEndpoints('spawn', '127.0.0.1', {'doors': box['port']}, 'token-1'))
         setNodeGateway(self.gateway)
@@ -295,7 +295,7 @@ def fresh(door: _Door) -> _Door:
     handle), so each cell stands on its own and one failure never fails the cells after it.
     """
     door.reset()
-    # The suite's conftest starts every test with no gateway installed (R389, _reset_egress_gateway): the
+    # The suite's conftest starts every test with no gateway installed (_reset_egress_gateway): the
     # module's rig puts its own back through the tests' way in, so each cell reaches the listener
     door._unset_gateway(door.gateway)
     if any(handle.pages is not None for handle in list(door.service._handles.values())):

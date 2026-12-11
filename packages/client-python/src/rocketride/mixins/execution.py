@@ -58,6 +58,12 @@ import json
 import copy
 import os
 from typing import Dict, Any, List, Optional, Union
+from .._json_numbers import (
+    parse_finite_float,
+    refuse_nonfinite,
+    refuse_underflowing_literals,
+    reject_json_constant,
+)
 from ..core import CommandException, DAPClient
 from ..core.constants import SUBMIT_INLINE_MAX
 from ..core.exceptions import PipeException
@@ -146,7 +152,20 @@ class ExecutionMixin(DAPClient):
 
         def _load_pipeline_config(path: str):
             with open(path, 'r', encoding='utf-8') as file:
-                parsed = json5.load(file) if json5 else json.load(file)
+                if json5:
+                    # json5 reads NaN and Infinity as its own syntax and takes no parse hooks, so
+                    # the numbers are judged after the parse: refuse_nonfinite on the document for
+                    # the non-finite ones, and the file's own TEXT for an underflow, which the
+                    # document cannot show (1e-400 is 0.0 by then, and so is a plain 0). The text is
+                    # read here rather than handed to json5.load so the scan has it; json5.load does
+                    # the same read.
+                    content = file.read()
+                    parsed = json5.loads(content)
+                    refuse_nonfinite(parsed)
+                    refuse_underflowing_literals(content)
+                else:
+                    # The same policy every other reader of a .pipe takes, at the parse.
+                    parsed = json.load(file, parse_float=parse_finite_float, parse_constant=reject_json_constant)
             return parsed.get('pipeline', parsed) if isinstance(parsed, dict) else parsed
 
         try:
@@ -158,33 +177,11 @@ class ExecutionMixin(DAPClient):
             raise FileNotFoundError(
                 f"Pipeline file not found: '{filepath}'. Please provide a valid file path or use inline pipeline configuration."
             ) from err
-
-    def _rocket_env(self, env: Optional[Dict[str, str]]) -> Dict[str, str]:
-        """
-        The environment a spec call sends: the client's ``ROCKETRIDE_*`` values with per-call overrides on top.
-
-        ``use()``, a spec ``submit()`` and ``restart()`` all send it. A restart
-        keeps the client's own values only: a one-off value passed to an
-        earlier ``use()`` or ``submit()`` is not kept, so pass it to
-        ``restart(env=...)`` again.
-
-        Args:
-            env: The call's own values, laid over the client's.
-
-        Returns:
-            The environment map to send (empty when there is nothing to send).
-        """
-        # Step 1: only the ROCKETRIDE_* entries of the client's environment go: the rest is not the server's
-        rocket_env: Dict[str, str] = {}
-        if hasattr(self, '_env'):
-            for k, v in self._env.items():
-                if k.startswith('ROCKETRIDE_'):
-                    rocket_env[k] = v
-
-        # Step 2: the call's own values win over the client's
-        if env:
-            rocket_env.update(env)
-        return rocket_env
+        except ValueError as err:
+            # A number the policy refuses, or a syntax error: the file is the subject either way, as
+            # it is for a missing one, and neither the walk nor the parser knows which file it was
+            # handed. The CLI's reader says it the same way.
+            raise ValueError(f'Invalid pipeline file {filepath!r}: {err}') from err
 
     async def submit(
         self,
@@ -201,7 +198,6 @@ class ExecutionMixin(DAPClient):
         threads: int = None,
         args: List[str] = None,
         ttl: int = None,
-        env: Dict[str, str] = None,
         pipeline_trace_level: Optional[PipelineTraceLevel] = None,
         app_id: str = None,
         app: Optional[AppPipeRef] = None,
@@ -225,7 +221,7 @@ class ExecutionMixin(DAPClient):
         call (``invalid_argument`` naming the field).
 
         The pipeline stays up after the call and expires on its idle ttl.
-        ``threads``/``args``/``env``/``ttl``/``app_id`` apply to spec calls
+        ``threads``/``args``/``ttl``/``app_id`` apply to spec calls
         only; a name call ignores them and lists them in ``ignored``.
         ``app_id`` names the app a spec is run for, exactly as on ``use()``:
         attribution only, the server runs the spec in the app's namespace
@@ -246,12 +242,13 @@ class ExecutionMixin(DAPClient):
             params: Per-call parameter values by public name.
             data: The payload (str is sent as UTF-8).
             objinfo: Object metadata for the payload.
-            mimetype: The payload's MIME type (default ``application/octet-stream``).
+            mimetype: The payload's MIME type. Omitted, a string payload is sent as
+                ``text/plain`` and bytes as ``application/octet-stream``, whether the payload
+                travels inline or through a pipe.
             on_sse: async ``callback(type, data)`` for the request's SSE events.
             threads: Engine threads (spec calls only).
             args: Engine arguments (spec calls only).
             ttl: Idle ttl in seconds (spec calls only).
-            env: ``ROCKETRIDE_*`` overrides (spec calls only).
             pipeline_trace_level: Trace level for this pipeline's requests
                 (``'none'``, ``'metadata'``, ``'summary'``, ``'full'``).
             app_id: The app the spec is run for, ``developerId.slug`` (spec
@@ -289,6 +286,9 @@ class ExecutionMixin(DAPClient):
             raise ValueError('Pass exactly one of name, pipeline, filepath or app')
         if app is not None:
             _refuse_beside_app(app_id=app_id)
+        # Read before the encode re-binds ``data``: the type below is decided by what the CALLER
+        # passed, and after this line a string payload is indistinguishable from bytes
+        sent_text = isinstance(data, str)
         if isinstance(data, str):
             data = data.encode('utf-8')
         elif data is not None and not isinstance(data, bytes):
@@ -304,11 +304,19 @@ class ExecutionMixin(DAPClient):
             spec = await self._read_pipeline_file(filepath) if filepath is not None else pipeline
             spec = copy.deepcopy(spec.get('pipeline', spec) if isinstance(spec, dict) else spec)
             arguments['pipeline'] = spec
+        # A string payload with no type is text on EVERY path. ``send()`` applies that rule in the
+        # branch that encodes a string, which covers the streaming path below; the inline path
+        # never reached it -- a ``mimetype`` of None is dropped from the arguments and the server
+        # fills ``application/octet-stream``, so the same call meant text or binary depending on
+        # whether the payload happened to fit inline. Bytes keep the server's default, because
+        # there nothing can be detected without reading the payload, and an explicit ``mimetype``
+        # still wins.
+        sent_type = mimetype if mimetype is not None else ('text/plain' if sent_text else None)
         optional = {
             'source': source,
             'params': params,
             'objinfo': objinfo,
-            'mimetype': mimetype,
+            'mimetype': sent_type,
             'threads': threads,
             'args': args,
             'ttl': ttl,
@@ -316,9 +324,6 @@ class ExecutionMixin(DAPClient):
             'appId': app_id,
         }
         arguments.update({key: value for key, value in optional.items() if value is not None})
-        rocket_env = self._rocket_env(env) if name is None else (env or {})
-        if rocket_env:
-            arguments['env'] = rocket_env
 
         # Step 3: inline in one request, unless the SDK must stream. No
         # deadline on either side: the request runs until the pipeline
@@ -348,7 +353,7 @@ class ExecutionMixin(DAPClient):
         # Step 4: stream on the control the server answered with: its id
         # rides the token slot, so the data path lands on that control
         # without a second resolution.
-        result = await self.send(stamps['token'], data, objinfo, mimetype, on_sse=on_sse, params=params)
+        result = await self.send(stamps['token'], data, objinfo, sent_type, on_sse=on_sse, params=params)
         return {**(result or {}), **stamps}
 
     async def use(
@@ -389,6 +394,9 @@ class ExecutionMixin(DAPClient):
         ``components``, ``source``, and ``project_id`` at the top level — do NOT wrap
         it in ``{ "pipeline": { ... } }``. ``project_id`` is REQUIRED: a spec
         without one is refused with ``invalid_argument`` naming the field.
+
+        No environment values go with the pipeline: nothing fills a ``${...}``
+        in a pipeline, which is text like any other in its setting.
 
         A spec call addresses your own ``@spec`` rung. The server looks for
         your live control with the same ``project_id`` and the same resolved
@@ -446,6 +454,9 @@ class ExecutionMixin(DAPClient):
                 'full'). When set to anything but 'none', the run emits flow events
                 and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log
                 trace calls. The result has no '_trace' field.
+            env: Deprecated and ignored, never sent: a pipeline reads no
+                environment, so a value is typed into the node or comes from
+                an Agent Connection.
             app_id: The app this pipeline is run for: its registry name
                 ``developerId.slug`` (sent as ``appId``). Omit it outside an app
             app: An app's own pipe, by reference, in place of ``pipeline``/
@@ -494,6 +505,7 @@ class ExecutionMixin(DAPClient):
 
             # Start from a flat Python configuration
             config: PipelineConfig = {
+                'schema': 2,
                 'project_id': 'e30fee74-0f71-4af2-8dab-5d89deee8f84',
                 'source': 'webhook_1',
                 'components': [
@@ -508,6 +520,7 @@ class ExecutionMixin(DAPClient):
 
         Pipeline Configuration Format (PipelineConfig):
             {
+                "schema": 2,
                 "source": "entry_component_id",
                 "project_id": "unique-guid",
                 "components": [
@@ -571,10 +584,6 @@ class ExecutionMixin(DAPClient):
         # The app the spec is run for: the server stamps the run with it
         if app_id is not None:
             arguments['appId'] = app_id
-        # Build ROCKETRIDE_* env from client's .env + caller overrides
-        rocket_env = self._rocket_env(env)
-        if rocket_env:
-            arguments['env'] = rocket_env
 
         # Derive display name from filepath if not explicitly provided
         effective_name = name
@@ -673,7 +682,6 @@ class ExecutionMixin(DAPClient):
         pipeline: PipelineConfig,
         token: Optional[str] = None,
         team_id: str = '',
-        env: Dict[str, str] = None,
     ) -> None:
         """
         Restart a running pipeline with a new configuration.
@@ -686,16 +694,12 @@ class ExecutionMixin(DAPClient):
         Requests already open finish on what they opened on. The IDEs'
         Restart action is this call (Play is ``use()``).
 
-        Your own dev run restarts with the environment ``use()`` sends: the
-        client's ``ROCKETRIDE_*`` values with ``env`` laid over them, the
-        top layer of its environment chain. A one-off value passed to an
-        earlier ``use()`` or ``submit()`` is not kept: pass it in ``env``
-        again, where it keeps its precedence.
+        No environment values go with a restart: the pipeline carries its
+        own settings, and the client's environment is read only for its own
+        connection.
 
         The scope IS the kind: pass ``team_id`` to address the team's
-        DEPLOYED run; omit it to address your own dev run. A deployed run
-        takes no caller environment: the client's values are not sent for
-        it, and an ``env`` passed is forwarded as given and not applied.
+        DEPLOYED run; omit it to address your own dev run.
 
         Args:
             project_id: The project identifier.
@@ -707,8 +711,6 @@ class ExecutionMixin(DAPClient):
                 anything is sent. Resolve it with :meth:`get_task_token`
                 first when you hold only project/source.
             team_id: Address the team's deploy run; empty for your own dev run.
-            env: ``ROCKETRIDE_*`` overrides laid over the client's own
-                values, as ``use()`` takes them (your own dev run only).
 
         Raises:
             ValueError: If ``token`` is missing or empty.
@@ -734,16 +736,7 @@ class ExecutionMixin(DAPClient):
         if team_id:
             arguments['teamId'] = team_id
 
-        # Step 3: the environment use() sends: the client's own values, with
-        # this call's env over them (a one-off value an earlier use() carried
-        # is not kept unless passed again here). A team's deployed run is not
-        # a spec control: the server keeps no caller environment for it, so
-        # only an explicit env goes, as submit() sends for a name
-        rocket_env = self._rocket_env(env) if not team_id else (env or {})
-        if rocket_env:
-            arguments['env'] = rocket_env
-
-        # Step 4: one round-trip; a refusal keeps the server's code. The
+        # Step 3: one round-trip; a refusal keeps the server's code. The
         # control keeps its id, so there is nothing to return
         request = self.build_request(
             command='restart',
@@ -822,32 +815,3 @@ class ExecutionMixin(DAPClient):
         """
         # Send status request
         return await self.call('rrext_get_task_status', token=token)
-
-    async def get_task_token(self, project_id: str, source: str, *, team_id: str = '') -> str | None:
-        """
-        Resolve a running task's control id from its project ID and source component.
-
-        The control id is what terminate, restart, send and the status verbs
-        take. Use it to find a control another session started (the id you
-        got from ``use()`` or ``submit()`` stays valid across a restart).
-        Returns None if no task is currently running for the given project/source.
-
-        The scope IS the kind: pass ``team_id`` to resolve the team's
-        DEPLOYED run; omit it to resolve your own dev run.
-
-        Args:
-            project_id: The project identifier.
-            source: The source component identifier.
-            team_id: Address the team's deploy run; empty for your own dev run.
-
-        Returns:
-            The control id string, or None if no running task was found.
-        """
-        try:
-            args: Dict[str, Any] = {'projectId': project_id, 'source': source}
-            if team_id:
-                args['teamId'] = team_id
-            body = await self.call('rrext_get_token', **args)
-            return body.get('token')
-        except RuntimeError:
-            return None

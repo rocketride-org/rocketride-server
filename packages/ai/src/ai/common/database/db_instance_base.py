@@ -1110,6 +1110,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         It never runs inside the caller's transaction: with one open on the pipe it is refused before anything is
         sent (``SqlSession.read``).
 
+        A query that the database's own parse refuses (``_generated_sql_refusal``) does not run.
+
         Args:
             query: The generated SQL.
             max_rows: Read no more than this many rows; None reads the whole result.

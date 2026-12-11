@@ -107,10 +107,10 @@ def test_no_other_code_carries_the_url(monkeypatch):
     """Only the credential refusal points at Agent Connections."""
     monkeypatch.setenv('RR_APP_URL', APP_URL)
 
-    error = TaskError(TaskError.ENV_CHANGED, 'other values', names=['ROCKETRIDE_A'], pipelineKey='k')
+    error = TaskError(TaskError.INVALID_ARGUMENT, 'bad pipeline', field='pipeline', pipelineKey='k')
 
     assert not hasattr(error, 'authUrl')
-    assert error.wire_fields() == {'names': ['ROCKETRIDE_A']}
+    assert error.wire_fields() == {'field': 'pipeline'}
 
 
 def test_the_error_packet_carries_the_fields(monkeypatch):

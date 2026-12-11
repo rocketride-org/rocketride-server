@@ -70,7 +70,7 @@ async def test_call_tool_validation_rejection_is_error_with_structured_parity():
     engine = FakeEngineClient(validate_result={'errors': [{'type': 'x', 'message': 'bad', 'id': '1'}], 'warnings': []})
     server = handlers_mod.build_mcp_server(lambda: engine)
     async with Client(server) as client:
-        result = await client.call_tool('validate_pipeline', {'pipeline': {'components': []}})
+        result = await client.call_tool('validate_pipeline', {'pipeline': {'schema': 2, 'components': []}})
 
     assert result.is_error is True
     assert json.loads(result.content[0].text) == result.structured_content

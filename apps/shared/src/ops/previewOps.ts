@@ -21,7 +21,7 @@
 // only VS Code's tab anchor and never crosses the bus).
 // =============================================================================
 
-import type { ShellOpMap, ShellOpSpec } from 'shell/src/ops/busOps';
+import type { ShellOpMap, ShellOpSpec } from 'shell/core';
 import type { AppSummary, AppBuilderCapabilities, ListingDraft, ListingPatch, PreflightCheck } from '../tools/appdev/types';
 
 /**

@@ -614,10 +614,16 @@ TEST_CASE("store::Services::levelNamespace") {
 }
 
 //-----------------------------------------------------------------------------
-// Secret and readonly leaves are registered by path for the stored config's
-// encrypt/decrypt - a root leaf by its name, a branch leaf by parent.branch.leaf
+// Secret and readonly leaves are registered by path as the definition's own
+// flags - a root leaf by its name, a branch leaf by parent.branch.leaf.
+//
+// Named for the flags, like the map itself: it was called after the
+// `secureParameters` section it used to feed, and that section's
+// encrypt/decrypt is gone - nothing seals a value and nothing opens one.
+// What the node DECLARES is still read, by the inventory of every secret a
+// shipped node asks for, so this is what the case is about.
 //-----------------------------------------------------------------------------
-TEST_CASE("store::Services::secureParameters") {
+TEST_CASE("store::Services::flaggedPaths") {
     const auto definitions = R"({
         "fx.mode": {
             "type": "string",
@@ -636,7 +642,7 @@ TEST_CASE("store::Services::secureParameters") {
     auto def = resolveDefinition(
         fixture(definitions, R"(["fx.token", "fx.mode", "fx.plain"])"_json));
     REQUIRE_NO_ERROR(def);
-    const auto &secure = def->secureParameters;
+    const auto &secure = def->flaggedPaths;
 
     SECTION("a secret root leaf is registered under its name") {
         REQUIRE(secure.count("token") == 1u);
@@ -702,7 +708,7 @@ TEST_CASE("store::Services::secureParameters") {
         auto overridden = resolveDefinition(fixture(
             definitions, R"([{ "base": "fx.plain", "secret": true }])"_json));
         REQUIRE_NO_ERROR(overridden);
-        REQUIRE(overridden->secureParameters.at("plain") == PARAM_TYPE::SECURE);
+        REQUIRE(overridden->flaggedPaths.at("plain") == PARAM_TYPE::SECURE);
     }
 }
 
@@ -820,8 +826,8 @@ TEST_CASE("store::Services::credentials") {
     }
 
     SECTION("its secrets are not registered for the node's config") {
-        REQUIRE(def->secureParameters.size() == 1u);
-        CHECK(def->secureParameters.count("token") == 1u);
+        REQUIRE(def->flaggedPaths.size() == 1u);
+        CHECK(def->flaggedPaths.count("token") == 1u);
     }
 
     SECTION("a parameter among its fields is a load error") {
@@ -1551,6 +1557,55 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(rel["properties"][1]["secret"] == true);
     }
 
+    SECTION("a published node the run resolved loads at the digest the server names; it never changes a release node's") {
+        const auto pub = [](const char *protocol) {
+            return formNode(protocol, "Fx Pub", R"js({ "type": "fxpubtype", "properties": ["fxf.url"] })js");
+        };
+        // What EaaS sets for a run with published nodes: folder -> the sha256 it resolved for the caller
+        plat::setEnv("RR_PUBLISHED_NODES",
+                     R"js({ "acme__pub": "pppp", "acme__other": "pppp", "fx_pubsame": "zzzz", "fx_pubold": "cccc" })js");
+        const auto root = writeFixture(
+            "published-nodes",
+            {{"index.json", R"js({ "contract": 2, "nodes": {
+                  "fx_pubsame": { "sha256": "aaaa" }, "fx_pubold": { "sha256": "bbbb" } } })js"},
+             // The version the run resolved
+             {"acme__pub/services.json", pub("fxpub")},
+             {"acme__pub/.rrnode.sha256", "pppp\n"},
+             // Another version left on disk by an earlier run
+             {"acme__other/services.json", pub("fxpubother")},
+             {"acme__other/.rrnode.sha256", "qqqq"},
+             // A published node this run does not name
+             {"acme__unnamed/services.json", pub("fxpubunnamed")},
+             {"acme__unnamed/.rrnode.sha256", "pppp"},
+             // Release nodes: the list cannot replace the digest the index names
+             {"fx_pubsame/services.json", pub("fxpubsame")},
+             {"fx_pubsame/.rrnode.sha256", "aaaa"},
+             {"fx_pubold/services.json", pub("fxpubold")},
+             {"fx_pubold/.rrnode.sha256", "cccc"}});
+        loadFixture(root);
+        plat::setEnv("RR_PUBLISHED_NODES", "");
+
+        CHECK(IServices::getServiceDefinition((Text) "fxpub"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxpubother"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxpubunnamed"));
+        CHECK(IServices::getServiceDefinition((Text) "fxpubsame"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxpubold"));
+
+        // A list that is not a JSON object loads no published node, and the start goes on
+        for (const char *list : {"[]", "pppp", R"js({ "acme__bad": 5 })js"}) {
+            INFO(list);
+            plat::setEnv("RR_PUBLISHED_NODES", list);
+            const auto bad = writeFixture(
+                _ts("published-nodes-bad-", list[0] == '[' ? 0 : list[0] == 'p' ? 1 : 2).c_str(),
+                {{"index.json", R"js({ "nodes": {} })js"},
+                 {"acme__bad/services.json", pub("fxpubbad")},
+                 {"acme__bad/.rrnode.sha256", "pppp"}});
+            REQUIRE_NO_ERROR(IServices::loadServices(bad, (Text) "*"));
+            plat::setEnv("RR_PUBLISHED_NODES", "");
+            CHECK_FALSE(IServices::getServiceDefinition((Text) "fxpubbad"));
+        }
+    }
+
     SECTION("an index that cannot be read, or is not shaped as one, loads no unpacked folder and the start goes on") {
         // Each holds one folder the node store unpacked, whose digest a good
         // index would name; none of these indexes names it
@@ -2220,8 +2275,8 @@ TEST_CASE("store::Services::custom") {
         CHECK(cloud["properties"][0]["path"] == "host");
 
         // The secret leaf is registered by its path
-        REQUIRE((*def)->secureParameters.count("apikey"));
-        CHECK((*def)->secureParameters.at("apikey") == PARAM_TYPE::SECURE);
+        REQUIRE((*def)->flaggedPaths.count("apikey"));
+        CHECK((*def)->flaggedPaths.at("apikey") == PARAM_TYPE::SECURE);
     }
 
     SECTION("custom services: defaults") {
@@ -2542,7 +2597,7 @@ except Exception:
 secret = dict(custom, propertyDefinitions={'custom_py.apikey': {'type': 'string', 'title': 'Key', 'secret': True}},
               properties=['custom_py.apikey'])
 def pipeline():
-    return {'pipeline': {'source': 'c1', 'version': 1, 'components': [
+    return {'pipeline': {'schema': 2, 'source': 'c1', 'version': 1, 'components': [
         {'id': 'c1', 'provider': 'custom_py', 'config': {'apikey': 's3cret-key'}}]}}
 assert 's3cret-key' in json.dumps(rocketlib.validatePipeline(pipeline()))
 validated = json.dumps(rocketlib.validatePipeline(pipeline(), custom=[secret]))
@@ -2563,7 +2618,7 @@ assert 'secureParameters' not in dumped, dumped
 
 # The stack-only build EaaS runs at launch resolves the node the same way; the
 # source is not built there, so the custom node is a filter behind one
-source = {'pipeline': {'source': 's1', 'version': 1, 'components': [
+source = {'pipeline': {'schema': 2, 'source': 's1', 'version': 1, 'components': [
     {'id': 's1', 'provider': 'webhook', 'config': {}},
     {'id': 'c1', 'provider': 'custom_py', 'config': {}, 'input': [{'lane': 'text', 'from': 's1'}]}]}}
 try:
@@ -2647,7 +2702,7 @@ Text registeredType() {
 // separate piece of work, node by node, as each one's key moves to a
 // connection.
 //
-// It walks the REGISTERED map (def->secureParameters, SECURE entries) rather
+// It walks the REGISTERED map (def->flaggedPaths, SECURE entries) rather
 // than the service FILES, which matters: a walk of the files misses a secret
 // declared in a differently-named file (services.sharepoint.json) and one
 // inherited through a base definition (llm_bedrock's aws.*, pinecone's and
@@ -2679,7 +2734,7 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
             unreadable.push_back(Text{type});
             continue;
         }
-        for (const auto &[path, kind] : (*def)->secureParameters)
+        for (const auto &[path, kind] : (*def)->flaggedPaths)
             if (kind == PARAM_TYPE::SECURE)
                 found.push_back(_ts(Text{type}, " ", path));
     }
@@ -2777,3 +2832,47 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
 }
 
 }  // namespace
+
+//-----------------------------------------------------------------------------
+// The nodes tree init() serves (IServices::nodesRoot). A dev build serves the
+// server's own source tree's nodes: in a project that holds the server as its
+// rocketride-server submodule, the submodule's, as python/init.cpp takes the
+// submodule's Python paths. A packaged engine (no project directory) serves
+// the nodes beside the executable, as before. Each layout is a fixture
+// folder under the test path
+//-----------------------------------------------------------------------------
+TEST_CASE("store::Services::nodesRoot") {
+    const auto root = testPath() / "services-nodes-root";
+
+    SECTION("a project holding the server as a submodule serves its nodes") {
+        const auto project = root / "superproject";
+        const auto execDir = project / "dist" / "server";
+        const auto nodes = project / "rocketride-server/nodes/src/nodes";
+        REQUIRE_NO_ERROR(file::mkdir(nodes));
+
+        CHECK(IServices::nodesRoot(project, execDir) == nodes);
+    }
+
+    SECTION("the server's own project serves its nodes") {
+        const auto project = root / "server";
+        const auto execDir = project / "dist" / "server";
+        const auto nodes = project / "nodes/src/nodes";
+        REQUIRE_NO_ERROR(file::mkdir(nodes));
+
+        CHECK(IServices::nodesRoot(project, execDir) == nodes);
+    }
+
+    SECTION("a dev build with no source nodes serves the packaged nodes") {
+        const auto project = root / "empty";
+        const auto execDir = project / "dist" / "server";
+        REQUIRE_NO_ERROR(file::mkdir(project / "rocketride-server"));
+
+        CHECK(IServices::nodesRoot(project, execDir) == execDir / "nodes");
+    }
+
+    SECTION("a packaged engine serves the nodes beside its executable") {
+        const auto execDir = root / "packaged" / "bin";
+
+        CHECK(IServices::nodesRoot({}, execDir) == execDir / "nodes");
+    }
+}

@@ -378,7 +378,7 @@ def test_apps_session_is_gone(monkeypatch):
 # =============================================================================
 
 #: A platform app's pipe: on disk in static/apps/<id>.source/, and in a seeded version's source/ tree
-SOURCE_PIPE = b'{"pipeline": {"project_id": "home-pipe", "components": []}}'
+SOURCE_PIPE = b'{"pipeline": {"schema": 2, "project_id": "home-pipe", "components": []}}'
 
 #: What the fake shell build's SPA document holds
 SHELL_INDEX = b'<html>shell</html>'

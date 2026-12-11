@@ -153,6 +153,28 @@ alone are ambiguous—for example, explain whether `amount` is a gross or net
 value. Change it when queries choose the wrong interpretation; it does not
 replace the actual table and column information collected at startup.
 
+### Sign in with
+
+**Sign in with** chooses where the host and login come from. With **these
+settings** (the default, and what a pipeline that names no mode gets) the node
+logs in with its own host, user, password and TLS, as it always has; an empty
+password is a valid login for a ClickHouse user that has none. With **a
+ClickHouse connection**, chosen in **Settings > Agent Connections**, it uses
+the connection instead: the server's host and port, the user (empty is
+`default`), an optional password, and whether to use TLS. The node fetches the
+connection once when it starts and sends the login only to that server. Its own
+host, user and TLS are not used then, and its own password must be left empty:
+one set beside the connection is refused rather than either one silently
+winning. The database, table and every other setting stay the node's in both
+modes. The save-time check does not probe a node on a connection; its start
+does.
+
+The connection's host is a host name or address, not a URL: the node speaks
+ClickHouse's native protocol (port 9000, or 9440 with TLS), not its HTTP
+interface, so an `http://` or `https://` address there is refused. The login
+travels encrypted only with TLS on, on the node's own settings and on a
+connection alike.
+
 ### ClickHouse host and TLS
 
 With TLS off, a host without an explicit port uses ClickHouse's native default
@@ -160,6 +182,9 @@ of 9000. Turn TLS on for a TLS endpoint: the node adds `secure=true` to the
 native DSN and supplies port 9440 if no port is present. Keep TLS off for a
 plaintext local server. User, password, and database are URL-encoded when the
 connection string is built, so reserved characters in those values are safe.
+With TLS on and `RR_OUTBOUND_CA_FILE` set on the engine, the node trusts that
+file's CA beside the machine's own roots; without it, the driver's default
+roots stand.
 
 ### Target database and table
 
@@ -200,9 +225,13 @@ server from the environment where the pipeline runs.
 
 For LLM-generated SQL, the node only accepts `SELECT`, optionally preceded by
 `EXPLAIN`. It masks literals and comments, and rejects multi-statement input
-and CTEs plus a `SELECT` with `INTO`, a row lock or a `SETTINGS` clause. It
-validates each safe candidate with `EXPLAIN` and feeds database errors to the
-LLM for the next attempt.
+and CTEs plus a `SELECT` with `INTO` or a row lock. ClickHouse then parses each
+candidate itself (`EXPLAIN AST`, which runs nothing), and the node rejects one
+whose tree has a `SETTINGS` clause anywhere (a subquery included), `INTO
+OUTFILE`, `FORMAT`, `PARALLEL WITH` or `EXPLAIN` options (`EXPLAIN PLAN
+header = 1`). It validates each safe candidate with
+`EXPLAIN` and feeds database errors and these refusals to the LLM for the next
+attempt.
 
 The `EXPLAIN` and the query are sent with the settings `readonly=1` and
 `max_execution_time=60`: ClickHouse refuses writes, DDL, setting changes inside
@@ -221,9 +250,12 @@ node writes a warning to the log that says what to change in the profile.
 
 A user who may change `max_execution_time` (a `readonly=2` profile, or a
 `CHANGEABLE_IN_READONLY` constraint) could also lift the limit from a
-`SETTINGS` clause in the query. The shape check rejects that clause; to have the
-server refuse it too, constrain the setting in the profile, for example
-`max_execution_time MIN 1 MAX 60`. With `readonly=2` the node cannot send
+`SETTINGS` clause in the query. The node rejects that clause after ClickHouse's
+own parse of the query; to have the server refuse the change too, constrain the
+setting in the profile, for example `max_execution_time MIN 1 MAX 60`.
+ClickHouse applies the five settings that rewrite a query (`select`, `filter`,
+`order`, `sort`, `page`) before it prints the tree, so a `SETTINGS` clause of
+only these passes; they cannot change the time limit. With `readonly=2` the node cannot send
 `readonly=1`, so table functions such as `url()` and `file()` run when the user
 holds the grants for them: do not grant them to this user. The shape check is a
 first pass, not the guarantee; connect as a user with `SELECT` on the tables it
@@ -246,12 +278,13 @@ columns and best-effort primary keys but no foreign-key relationships.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
+| `clickhouse.authMode` | `string` | **Sign in with**<br/>Where the ClickHouse host, user, password and TLS come from: the settings below, or a ClickHouse connection (Settings > Agent Connections). On a connection the node's own password must be left empty, and its host, user and TLS are not used; the database name and the other settings are still the node's. | `"settings"` |
 | `clickhouse.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
 | `clickhouse.database` | `string` | **Database name**<br/>Name of database | `"default"` |
 | `clickhouse.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
 | `clickhouse.host` | `string` | **ClickHouse host**<br/>Host name or IP address of the ClickHouse server, optionally including a native-protocol port (e.g. localhost:9440). Defaults to port 9000 when none is given. | `"localhost"` |
 | `clickhouse.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `clickhouse.password` | `string` | **Password**<br/>Password to connect to the ClickHouse server |  |
+| `clickhouse.password` | `string` | **Password**<br/>Password to connect to the ClickHouse server. Leave it empty when signing in with a ClickHouse connection. |  |
 | `clickhouse.profile` | `string` |  | `"default"` |
 | `clickhouse.table` | `string` | **Table name**<br/>Name of table | `"table"` |
 | `clickhouse.tls` | `boolean` | **Use TLS**<br/>Connect over TLS. Required for managed services such as ClickHouse Cloud (native TLS port 9440 is assumed when the host has no explicit port). Leave OFF for a plaintext local server on port 9000. ClickHouse-specific, MySQL/PostgreSQL nodes do not expose this. | `false` |

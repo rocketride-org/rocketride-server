@@ -32,7 +32,7 @@
 // on a failed connect.
 // =============================================================================
 
-import { useState, useCallback, KeyboardEvent, CSSProperties } from 'react';
+import { useState, useCallback, useEffect, KeyboardEvent, CSSProperties } from 'react';
 import { Banner } from '../banner/Banner';
 import { Button } from '../button/Button';
 import { InputField } from '../input-field/InputField';
@@ -175,13 +175,26 @@ export interface ApiKeyLoginProps {
 // =============================================================================
 
 /**
+ * Whether the form may connect: a key is entered and no connect is in flight.
+ *
+ * The server refuses an empty credential, so a blank key is never sent.
+ *
+ * @param apiKey - The field's text.
+ * @param loading - A connect is in flight.
+ * @returns True when Connect may run.
+ */
+export function canConnect(apiKey: string, loading: boolean): boolean {
+	return !loading && apiKey.trim() !== '';
+}
+
+/**
  * API key login form for OSS mode.
  *
  * A centered card with the product mark, the target server, a masked key
- * input with a reveal toggle, and a primary action whose label makes the
- * optional-key rule explicit ("Connect without a key" while the field is
- * blank). On submit, calls `onSubmit` with the trimmed key; a failed connect
- * renders a stock error Banner.
+ * input with a reveal toggle, and a primary Connect action, disabled while
+ * the field is blank (the server refuses an empty credential). On submit,
+ * calls `onSubmit` with the trimmed key; a failed connect renders a stock
+ * error Banner.
  *
  * @param props - {@link ApiKeyLoginProps}.
  * @returns The login screen element.
@@ -192,14 +205,17 @@ export function ApiKeyLogin({ onSubmit, onCancel, appName = 'RocketRide', initia
 	const [revealed, setRevealed] = useState(false);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(initialError);
+	// The server this form connects to, read once mounted: render never touches the page's globals
+	const [host, setHost] = useState('');
+	useEffect(() => setHost(window.location.host), []);
 
-	// Blank submits are valid — the primary label says exactly what will happen.
-	const trimmedKey = apiKey.trim();
-	const primaryLabel = loading ? 'Connecting...' : trimmedKey ? 'Connect' : 'Connect without a key';
+	// A key is needed: the server refuses an empty credential, so Connect waits for one
+	const ready = canConnect(apiKey, loading);
+	const primaryLabel = loading ? 'Connecting...' : 'Connect';
 
-	/** Connect with the entered (possibly blank) key. */
+	/** Connect with the entered key; nothing happens while the field is blank. */
 	const handleSubmit = useCallback(async () => {
-		if (loading) return;
+		if (!canConnect(apiKey, loading)) return;
 		setLoading(true);
 		setError(null);
 		try {
@@ -232,7 +248,7 @@ export function ApiKeyLogin({ onSubmit, onCancel, appName = 'RocketRide', initia
 
 				{/* The server this form connects to — so a wrong-port/wrong-host
 				    mistake is visible before typing anything. */}
-				<div style={styles.server}>{window.location.host}</div>
+				<div style={styles.server}>{host}</div>
 
 				<div style={styles.form}>
 					{/* Key input with reveal toggle. */}
@@ -265,19 +281,18 @@ export function ApiKeyLogin({ onSubmit, onCancel, appName = 'RocketRide', initia
 						</button>
 					</div>
 
-					{/* The blank-key rule, spelled out next to the field it governs. */}
+					{/* Which key, spelled out next to the field it governs. */}
 					<div style={styles.hint}>
-						The key is whatever the server&apos;s <code>ROCKETRIDE_APIKEY</code> setting holds.
-						If the server does not require one, leave the field blank.
+						The key is whatever the server&apos;s <code>RR_APIKEY</code> setting holds; a server with none set accepts any key.
 					</div>
 
 					{/* Failed connect — stock error banner (announced via its live region). */}
 					{error && <Banner variant="error">{error}</Banner>}
 
-					{/* Actions: primary connect (label reflects the blank-key rule) + Cancel. */}
+					{/* Actions: primary Connect (disabled until a key is entered) + Cancel. */}
 					<div style={styles.actions}>
 						<div style={styles.grow}>
-							<Button variant="primary" disabled={loading} onClick={handleSubmit}>
+							<Button variant="primary" disabled={!ready} onClick={handleSubmit}>
 								{primaryLabel}
 							</Button>
 						</div>

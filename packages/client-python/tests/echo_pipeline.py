@@ -51,6 +51,7 @@ def get_echo_pipeline(project_id: str = 'e612b741-748c-4b35-a8b7-186797a8ea42') 
         Echo pipeline configuration.
     """
     return {
+        'schema': 2,
         'components': [
             {
                 'id': 'webhook_1',

@@ -28,15 +28,13 @@ import type { NewPipelineIdentity } from 'shared/tools/pipelines/components/NewP
 
 import { PipelineEditor } from 'shared/tools/pipelines/PipelineEditor';
 import type { IPipelineEditorHost } from 'shared/tools/pipelines/PipelineEditor';
-import type { IPublishOutcome } from 'shared/ops/pipelineOps';
-import { pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
 import { pipelineEditorViewOf } from '../developerGateViews';
 import type { ViewState } from 'shared/tools/pipelines';
 import { CheckoutModal } from 'shell';
 import type { CheckoutPlan, PlanAction } from 'shell';
 import { createMirroredPrefsStore, useGridConfigAnswering, ConnectionManager } from 'shell';
-import { SHELL_PARTITION } from 'shell/src/workspace/workspaceStore';
+import { SHELL_PARTITION } from 'shell';
 import { isAppSubscribed } from 'shared/utils/subscriptionGate';
 import { base64ToBytes, bytesToBase64 } from 'shared/components/assets/assetsModel';
 import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
@@ -80,24 +78,11 @@ const PipelineWebview: React.FC = () => {
 	// Stripe account instead of a build-time value.
 	const { key: stripeKey, reason: stripeKeyReason } = useStripeKey();
 	const [cloudConnectionConfigured, setCloudConnectionConfigured] = useState(false);
-	// Host-pushed env-key updates (the Variables page saved) — delivered into
-	// the shared editor through the seam's feed.
-	const envKeysApplyRef = useRef<((keys: string[]) => void) | null>(null);
 
 	// This panel's bus identity (the document URI, or task:<pid>.<sid> for
 	// the readonly live-task viewer) — stamped into the served HTML, present
 	// before any script ran.
 	const docRef = useRef<string>(document.body.dataset.rrDoc ?? '');
-	// The document's file name without `.pipe`, from its URI (convert-on-open
-	// names a nameless pipeline after it); none for the live-task viewer's
-	// task:<pid>.<sid> identity or a URI that does not decode.
-	const fileStem = useMemo(() => {
-		try {
-			return pipeStemOf(decodeURIComponent(docRef.current)) ?? undefined;
-		} catch {
-			return undefined;
-		}
-	}, []);
 	// OAuth tokens were just applied: the next contentSet must reach disk
 	// without a manual save (the one-shot coupling, stamped realm-side).
 	const saveAfterOAuthRef = useRef(false);
@@ -125,7 +110,6 @@ const PipelineWebview: React.FC = () => {
 			// one, and a reload must not keep tokens from a previous session.
 			setOauthReturnUrl(payload.oauthReturnUrl);
 			setPendingOAuthTokens(undefined);
-			if (payload.envKeys) envKeysApplyRef.current?.(payload.envKeys);
 		};
 		let offRetry: (() => void) | undefined;
 		const retryLoad = (): void => {
@@ -182,10 +166,6 @@ const PipelineWebview: React.FC = () => {
 				const sub = isAppSubscribed(cm.getAccountInfo(), PIPE_BUILDER_APP_ID);
 				setSubscribed(sub);
 				if (sub) setShowCheckout(false);
-			}),
-			cm.subscribe('pipeline:env', (snap) => {
-				const keys = (snap as { envKeys?: string[] } | undefined)?.envKeys;
-				if (Array.isArray(keys)) envKeysApplyRef.current?.(keys);
 			}),
 			cm.subscribe('pipeline:cloudSetup', (snap) => {
 				const v = (snap as { cloudConnectionConfigured?: boolean } | undefined)?.cloudConnectionConfigured;
@@ -252,7 +232,6 @@ const PipelineWebview: React.FC = () => {
 
 	const editorHost = useMemo<IPipelineEditorHost>(
 		() => ({
-			...(fileStem ? { fileStem } : {}),
 			isDirty,
 			isNew,
 			isReadonly,
@@ -266,9 +245,8 @@ const PipelineWebview: React.FC = () => {
 			saveDocument: async () => {},
 			/** Publish the SAVED document — the host snapshots the TextDocument;
 			 *  only metadata travels. A host failure arrives as the rejection. */
-			publish: async (comment: string, deployTo?: string): Promise<IPublishOutcome> => {
-				const outcome = await ConnectionManager.getInstance().request('host.pipeline.publish', { doc: docRef.current, comment, ...(deployTo ? { deployTo } : {}) } as never);
-				return (outcome ?? {}) as IPublishOutcome;
+			publish: async (comment: string, deployTo?: string): Promise<void> => {
+				await ConnectionManager.getInstance().request('host.pipeline.publish', { doc: docRef.current, comment, ...(deployTo ? { deployTo } : {}) } as never);
 			},
 			runAction: (action, source) => {
 				const cm = ConnectionManager.getInstance();
@@ -316,15 +294,8 @@ const PipelineWebview: React.FC = () => {
 			onOpenExternal: (url) => ConnectionManager.getInstance().emitOp('host.pipeline.oauthStart', { doc: docRef.current, url }),
 			...(pendingOAuthTokens !== undefined ? { pendingOAuthTokens } : {}),
 			clearPendingOAuthTokens: () => setPendingOAuthTokens(undefined),
-			onMissingEnvVars: (keys) => ConnectionManager.getInstance().emitOp('host.pipeline.missingEnv', { keys }),
-			envKeysFeed: (apply) => {
-				envKeysApplyRef.current = apply;
-				return () => {
-					if (envKeysApplyRef.current === apply) envKeysApplyRef.current = null;
-				};
-			},
 		}),
-		[fileStem, isDirty, isNew, isReadonly, viewState, subscribed, cloudConnectionConfigured, oauthReturnUrl, pendingOAuthTokens, handleContentChanged, handleViewStateChange, assetOps]
+		[isDirty, isNew, isReadonly, viewState, subscribed, cloudConnectionConfigured, oauthReturnUrl, pendingOAuthTokens, handleContentChanged, handleViewStateChange, assetOps]
 	);
 
 	// --- Checkout callbacks — the realm client's billing surface --------------

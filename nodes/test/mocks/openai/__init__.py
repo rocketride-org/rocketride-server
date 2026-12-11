@@ -33,7 +33,12 @@ class OpenAIError(APIError):
 
 class _MockChatCompletions:
     def create(self, model=None, messages=None, max_tokens=None, max_completion_tokens=None, **kwargs):
-        return type('Obj', (), {'choices': []})()
+        # One answer, as the API shapes it: a node that reads choices[0].message.content (llm_vision_openai) gets
+        # the same mock text the LangChain-based nodes' mock returns, and usage counts its tokens
+        message = type('Message', (), {'role': 'assistant', 'content': 'Mock LLM response'})()
+        choice = type('Choice', (), {'index': 0, 'message': message, 'finish_reason': 'stop'})()
+        usage = type('Usage', (), {'prompt_tokens': 10, 'completion_tokens': 3, 'total_tokens': 13})()
+        return type('Obj', (), {'choices': [choice], 'usage': usage, 'model': model})()
 
 
 class _MockChat:

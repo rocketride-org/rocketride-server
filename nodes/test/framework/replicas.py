@@ -159,7 +159,7 @@ class Owner:
             (``interfaces.source_kind``): ``'request'`` (a webhook, a chat:
             its callers send its work), ``'listener'`` or ``'scan'`` (it
             drives itself, with no caller). A request source's binding with no
-            caller is refused on the database doors (R7 C20).
+            caller is refused on the database doors.
     """
 
     orgId: str

@@ -28,6 +28,8 @@ import org.apache.tika.extractor.EmbeddedDocumentExtractor;
 
 import javax.xml.parsers.ParserConfigurationException;
 
+import java.util.Map;
+import java.util.HashMap;
 import static com.rocketride.tika_api.TikaApi.MIME_TYPE_IMAGE;
 import static com.rocketride.tika_api.TikaApi.MIME_TYPE_AUDIO;
 import static com.rocketride.tika_api.TikaApi.MIME_TYPE_VIDEO;
@@ -50,18 +52,54 @@ public class EmbeddedContentExtractor {
         private final String mimeType;
         private final long flags;
 
+        // THE OBJECT'S media streams, counted per lane - and the object is the whole
+        // top-level parse tree, not one processor. TikaApi makes a processor per parsed
+        // object, and each of those starts its count at 0; a processor made for a
+        // document found INSIDE that one (processStream below) shares its parent's map,
+        // because its media goes to the same nativeHandle, reaching the same engine
+        // object on the same lane. Give a nested processor a map of its own and the
+        // outer document's first picture and the nested document's first picture both
+        // arrive as stream 0. The engine numbered them 0 and 1, from three counters it
+        // reset per object; the number belongs to the producer, because only the
+        // producer knows what it is extracting, but it must count the same thing.
+        private final Map<String, Integer> streamCounts;
+
+        /** The number of the stream about to begin on the lane this mime belongs to. */
+        private int nextStreamIndex(String mediaMimeType) {
+            String lane = laneOf(mediaMimeType);
+            int index = streamCounts.getOrDefault(lane, 0);
+            streamCounts.put(lane, index + 1);
+            return index;
+        }
+
         public EmbeddedContentProcessor(long nativeHandle, String mimeType) {
             this(nativeHandle, mimeType, 0);
         }
 
         /**
+         * A processor for one top-level object: its stream numbering starts at 0.
+         *
          * @param flags the flags the engine passed for the document; its SKIP_*
          *              bits name the embedded media nothing listens for
          */
         public EmbeddedContentProcessor(long nativeHandle, String mimeType, long flags) {
+            this(nativeHandle, mimeType, flags, new HashMap<>());
+        }
+
+        /**
+         * A processor for a document found inside the one being parsed, sharing the
+         * stream counts of the object it belongs to.
+         *
+         * @param streamCounts the counting map of the top-level object: shared, so a
+         *                     nested document's media keeps counting on from the outer
+         *                     document's rather than restarting at 0 on the same lane
+         */
+        private EmbeddedContentProcessor(long nativeHandle, String mimeType, long flags,
+                Map<String, Integer> streamCounts) {
             this.nativeHandle = nativeHandle;
             this.mimeType = mimeType;
             this.flags = flags;
+            this.streamCounts = streamCounts;
         }
 
         public void processEmbeddedMediaStream(InputStream stream, String mimeType) throws IOException {
@@ -99,10 +137,18 @@ public class EmbeddedContentExtractor {
                 logger.log(Level.INFO, "Sending AVI_ACTION_BEGIN for mimeType: " + mimeType);
 
                 // Signal the beginning of the media stream. The BEGIN buffer carries the
-                // stream-descriptor enrichment JSON (origin/source_mime/media detail); the
-                // native Binder merges it into the descriptor. Empty when we have nothing.
+                // stream's WHOLE description - one flat JSON object - which the engine
+                // forwards untouched; it used to carry these media fields alone and the
+                // native Binder wrapped them around an identity block it read from the
+                // object's Entry. Every path into this method is wrapped here, the one
+                // with no media detail included (a parser that calls in directly, such
+                // as the Aspose PDF parser): a BEGIN that said nothing at all would
+                // reach a receiver as raw bytes, where the engine always put a
+                // descriptor there before. The object's identity is deliberately absent
+                // - a receiver reads that off the current object - so what goes out is
+                // the stream's own detail, its lane and its number.
                 sender.send(nativeHandle, AVI_ACTION_BEGIN, mimeType,
-                        beginPayload != null ? beginPayload : new byte[0]);
+                        wrapInDescriptor(mimeType, nextStreamIndex(mimeType), beginPayload));
 
                 // Define the chunk size as 1MB.
                 final int CHUNK_SIZE = 1024 * 1024;
@@ -156,8 +202,12 @@ public class EmbeddedContentExtractor {
                 context.set(Parser.class, parser);
                 context.set(PDFParserConfig.class, TikaApi.getPdfConfig(this.flags));
 
-                // if embedded doc exist, then process it
-                EmbeddedContentProcessor extractor = new EmbeddedContentProcessor(this.nativeHandle, currentMimeType, this.flags);
+                // If an embedded doc exists, process it - with THIS object's stream
+                // counts, not a new set: its media reaches the same engine object on the
+                // same lane, so the numbering has to continue. Its own container mime
+                // goes with it, because that describes where its streams came from
+                EmbeddedContentProcessor extractor = new EmbeddedContentProcessor(
+                        this.nativeHandle, currentMimeType, this.flags, this.streamCounts);
                 context.set(EmbeddedDocumentExtractor.class, extractor);
                 parser.parse(stream, filter, metadata, context);
 
@@ -221,10 +271,67 @@ public class EmbeddedContentExtractor {
         }
     }
 
-    // Builds the JSON carried on the media BEGIN buffer; the native builder merges
-    // it into the stream descriptor. origin/source_mime/container_mime come from the
-    // call context; media detail is best-effort from the Tika metadata (fps only with
-    // the external ffmpeg parser). Absent fields are omitted.
+    /** The lane a media mime belongs to: "image", "audio" or "video" ("" for neither). */
+    static String laneOf(String mediaMimeType) {
+        if (mediaMimeType == null)
+            return "";
+        if (mediaMimeType.startsWith(MIME_TYPE_IMAGE))
+            return "image";
+        if (mediaMimeType.startsWith(MIME_TYPE_AUDIO))
+            return "audio";
+        if (mediaMimeType.startsWith(MIME_TYPE_VIDEO))
+            return "video";
+        return "";
+    }
+
+    /**
+     * The stream's description, as one flat JSON object: the fields this node chose, plus
+     * the number it gave the stream.
+     *
+     * The fields are this class's own JSON object (buildMediaDescriptorPayload), so
+     * splicing its text in is safe - nothing outside this file writes it. With no fields
+     * at all the description still carries the stream's own mime and its number, which is
+     * what this node has to say when a parser calls in with no media detail. A mime on no
+     * media lane is left exactly as it was found, carrying whatever it carried.
+     *
+     * @param mediaMimeType the stream's own mime, which picks the lane
+     * @param streamIndex   this stream's number within the object, per lane, from 0
+     * @param fields        buildMediaDescriptorPayload's object, or null when none
+     */
+    static byte[] wrapInDescriptor(String mediaMimeType, int streamIndex, byte[] fields) {
+        // Not a media mime at all: nothing of ours to say about it
+        if (laneOf(mediaMimeType).isEmpty())
+            return fields != null ? fields : new byte[0];
+
+        String inner = fields == null ? "" : new String(fields, StandardCharsets.UTF_8).trim();
+        if (inner.startsWith("{") && inner.endsWith("}"))
+            inner = inner.substring(1, inner.length() - 1).trim();
+
+        // ONE FLAT OBJECT. There is no envelope and no type marker: the keys this node
+        // chose sit at the top level, and the LANE already says whether these bytes are
+        // an image, audio or video. A receiver reads whichever key it wants, with a
+        // default, and the parse node's README says which ones this node sends.
+        StringBuilder sb = new StringBuilder(inner.length() + 128);
+        sb.append("{");
+        boolean[] first = { true };
+        if (!inner.isEmpty()) {
+            sb.append(inner);
+            first[0] = false;
+        } else {
+            appendString(sb, first, "source_mime", mediaMimeType);
+        }
+        comma(sb, first);
+        sb.append("\"stream_index\":").append(streamIndex);
+        sb.append("}");
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    // Builds the keys of the BEGIN description, which wrapInDescriptor sends as one flat
+    // object. origin/source_mime/container_mime come from the call context; media detail
+    // is best-effort from the Tika metadata (fps only with the external ffmpeg parser).
+    // Absent fields are omitted - nothing requires any key. No key of the object's
+    // identity is here, by design: a receiver reads that off the current object, and a
+    // description says only what is true of the stream.
     public static byte[] buildMediaDescriptorPayload(Metadata metadata, String origin,
             String sourceMime, String containerMime) {
         StringBuilder sb = new StringBuilder(256);

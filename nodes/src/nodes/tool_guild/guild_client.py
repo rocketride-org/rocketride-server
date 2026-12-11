@@ -67,16 +67,15 @@ shapes not seen in that one run, not guesses about the confirmed facts above.
 from __future__ import annotations
 
 import re
-import ssl
 import time
 from typing import Any, Dict, List, Optional
 
-import certifi
 import requests
 from requests.adapters import HTTPAdapter
 from requests.status_codes import codes as status_codes
 
 from ai.common.utils import no_cookie_session
+from ai.common.utils.outbound import roots_pem, ssl_context
 
 # Allowlist for identifiers that become URL path segments (agent, session_id,
 # owner, workspace). Permits only plain-identifier characters — letters,
@@ -199,10 +198,15 @@ class SystemTrustAdapter(HTTPAdapter):
     pool and never touches that context.
     """
 
-    def __init__(self) -> None:
-        """Build the verifying context once: the system's store, then certifi's bundle."""
-        self._context = ssl.create_default_context()
-        self._context.load_verify_locations(certifi.where())
+    def __init__(self, ca_pem: str = '') -> None:
+        """
+        Build the verifying context once: the system's store and the operator's CA, then certifi's bundle.
+
+        Args:
+            ca_pem: A Guild connection's own CA certificates (PEM), trusted beside the rest; '' for none.
+        """
+        # roots_pem() is certifi's bundle with the operator's CA (and a connection's own) beside it
+        self._context = ssl_context(system_store=True, extra_pem=roots_pem(extra_pem=ca_pem))
         super().__init__()
 
     def build_connection_pool_key_attributes(self, request, verify, cert=None):  # noqa: ANN001, ANN201
@@ -220,20 +224,20 @@ class SystemTrustAdapter(HTTPAdapter):
             conn.ca_cert_dir = None
 
 
-def open_http_session(key_id: str, key_secret: str) -> requests.Session:
+def open_http_session(key_id: str, key_secret: str, ca_pem: str = '') -> requests.Session:
     """Build the one HTTP session a caller's Guild calls share.
 
     The session carries the trigger API key as HTTP Basic auth (the key id is
     the username, the key secret the password) and reads nothing from the
     process environment: no proxy, ``.netrc``, ``REQUESTS_CA_BUNDLE`` or
     ``CURL_CA_BUNDLE``. HTTPS is verified against the system's certificate
-    store and certifi's bundle (``SystemTrustAdapter``). It keeps no cookie
-    from one call for the next, as the per-call requests it replaces did not.
-    The owner closes it when the pipeline ends.
+    store and certifi's bundle (``SystemTrustAdapter``), with a Guild
+    connection's own CA beside them when it names one (``ca_pem``). It keeps no
+    cookie from one call for the next, as the per-call requests it replaces did
+    not. The owner closes it when the pipeline ends.
     """
     http = no_cookie_session()
-    http.trust_env = False
-    http.mount('https://', SystemTrustAdapter())
+    http.mount('https://', SystemTrustAdapter(ca_pem))
     http.auth = (key_id, key_secret)
     return http
 
@@ -246,7 +250,7 @@ def call(
     *,
     params: Optional[Dict[str, Any]] = None,
     body: Optional[Dict[str, Any]] = None,
-    verify: bool = True,
+    verify_tls: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> Any:
     """Make an authenticated Guild API call on the caller's session and return parsed JSON.
@@ -259,7 +263,7 @@ def call(
     if not key_id or not key_secret:
         raise ValueError(
             'Guild API key is required. Set the API Key ID and API Key Secret in the node '
-            'config, or the ROCKETRIDE_GUILD_KEY_ID / ROCKETRIDE_GUILD_KEY_SECRET env vars.'
+            'config, or leave both empty and choose a Guild connection for the node.'
         )
 
     url = f'{base_url.rstrip("/")}{path}'
@@ -280,7 +284,7 @@ def call(
                 params=clean_params,
                 json=body,
                 timeout=timeout,
-                verify=verify,
+                verify=verify_tls,
             )
         except requests.RequestException as exc:
             if method_u == 'GET' and attempt < _MAX_GET_RETRIES:
@@ -328,7 +332,7 @@ def start_session(
     text: str,
     *,
     agent: str = '',
-    verify: bool = True,
+    verify_tls: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> Dict[str, Any]:
     """Start a Guild agent session and return the created session object.
@@ -346,7 +350,7 @@ def start_session(
         # An API trigger is bound to a specific agent, so the selector is usually
         # implied by the key. Sent only when explicitly configured.
         body['agent'] = safe_segment(agent, 'agent')
-    return call(http, base_url, 'POST', path, body=body, verify=verify, timeout=timeout)
+    return call(http, base_url, 'POST', path, body=body, verify_tls=verify_tls, timeout=timeout)
 
 
 def get_session(
@@ -354,12 +358,12 @@ def get_session(
     base_url: str,
     session_id: str,
     *,
-    verify: bool = True,
+    verify_tls: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> Dict[str, Any]:
     """Fetch a session's current state."""
     path = f'/api/sessions/{safe_segment(session_id, "session_id")}'
-    data = call(http, base_url, 'GET', path, verify=verify, timeout=timeout)
+    data = call(http, base_url, 'GET', path, verify_tls=verify_tls, timeout=timeout)
     return data if isinstance(data, dict) else {}
 
 
@@ -369,7 +373,7 @@ def get_session_events(
     session_id: str,
     *,
     limit: int = DEFAULT_EVENT_LIMIT,
-    verify: bool = True,
+    verify_tls: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> List[Dict[str, Any]]:
     """Return up to ``limit`` events from a session's transcript.
@@ -391,7 +395,7 @@ def get_session_events(
             'GET',
             path,
             params={'limit': cap, 'offset': offset},
-            verify=verify,
+            verify_tls=verify_tls,
             timeout=timeout,
         )
 
@@ -453,7 +457,7 @@ def wait_for_session(
     session_id: str,
     *,
     timeout: float,
-    verify: bool = True,
+    verify_tls: bool = True,
 ) -> Dict[str, Any]:
     """Poll a session until it reaches a terminal state.
 
@@ -466,7 +470,7 @@ def wait_for_session(
     session: Dict[str, Any] = {}
 
     while True:
-        session = get_session(http, base_url, session_id, verify=verify)
+        session = get_session(http, base_url, session_id, verify_tls=verify_tls)
         state = session_status(session)
         if state == COMPLETED:
             return session

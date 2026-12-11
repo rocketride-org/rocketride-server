@@ -227,8 +227,11 @@ export default defineConfig(({ command }) => {
 			alias: {
 				// shell source lives inside this package; alias resolves to the
 				// local index.ts so imports work identically across host and remotes.
-				// Exact-match: bare 'shell' is the barrel; subpaths ('shell/src/
-				// stock/...', the in-tree static path form) resolve via the dir alias.
+				// Exact-match: bare 'shell' is the barrel. The dir alias below
+				// catches any other 'shell/...' specifier, and nothing in THIS
+				// build graph has one: the package imports itself relatively, and
+				// the DOM-free entry ('shell/core') is a door for other packages,
+				// which reach it through the exports map, not through this alias.
 				'shell$': path.resolve(__dirname, './src/index.ts'),
 				'shell': path.resolve(__dirname, '.'),
 			},

@@ -97,7 +97,7 @@ def test_no_answer_refuses_the_pipe_with_the_reason(channel, error, reason):
     [(['--hosted'], True), ([], False), (['--shared-host'], False)],
 )
 def test_only_a_hosted_task_makes_require_credit_the_pipe_gate(monkeypatch, flags, hosted):
-    """The engine's one setPipeGate call is made at the data server's start: the credit gate when hosted, None otherwise (R389)."""
+    """The engine's one setPipeGate call is made at the data server's start: the credit gate when hosted, None otherwise."""
     set_gate = MagicMock()
     monkeypatch.setattr(data_server.engLib, 'setPipeGate', set_gate)
     monkeypatch.setattr(sys, 'argv', ['node.py', *flags])

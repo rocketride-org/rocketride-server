@@ -56,8 +56,9 @@ its ID in the resulting error. Starting a session is not retried, avoiding dupli
 ## Configuration
 
 Configure the connection, workspace identity, and default agent before enabling either face.
-The connection fields and run options are read from the node config only. Supply the
-credentials as `${ROCKETRIDE_GUILD_*}` references in the fields, as the example pipeline does.
+The connection fields and run options are read from the node config only. Write the key in
+the node's fields, or leave both key halves empty to use a Guild connection (see
+[Agent Connections](#agent-connections)).
 
 ### Agent and Result mode
 
@@ -70,8 +71,10 @@ the result.
 
 Timeout defaults to 300 seconds and is constrained to 5–3600 seconds. Raise it for an agent
 that legitimately needs a longer run; do not mistake a local timeout for cancellation of the
-Guild session. Max sessions defaults to 10 and is a shared per-run reservation, so lower it to
-limit an agent that could repeatedly invoke the tool.
+Guild session. Max sessions defaults to 10 and is the node's configuration, read once when the
+pipeline starts: each request counts its own sessions against it, and no call can raise it, since
+a higher cap would spend more of the key's billed automations. Lower it to limit an agent that
+could repeatedly invoke the tool. A value outside 1-1000 fails the pipeline's start.
 
 ### TLS verification
 
@@ -88,7 +91,23 @@ verification on. Its HTTP session ignores proxy settings, `.netrc`, `REQUESTS_CA
 
 Guild uses HTTP Basic authentication with a trigger API key: **API Key ID** is the username
 and **API Key Secret** is the password. Configure both halves, along with the workspace owner
-and workspace; the secret is a secure field.
+and workspace; the secret is a secure field. Leave both halves empty to use a Guild connection
+instead (below); one half alone fails the start.
+
+### Agent Connections
+
+With both key halves empty, the node holds no key of its own: it uses the one a **Guild**
+connection holds (Settings → Agent Connections → Add connection → Guild, then choose it for the
+node, for yourself, your team or the workspace). The connection holds the key's id and secret
+and, optionally, a custom endpoint (an enterprise or self-hosted Guild; empty is Guild Cloud)
+and the PEM certificate of a private CA, trusted beside the usual roots, never instead of them.
+The workspace owner, workspace, agent and run options stay the node's own settings. The node
+fetches the connection when the pipeline starts and keeps its HTTP session, for that caller
+only, until the pipeline ends; the key goes only to the connection's endpoint. On a connection
+the endpoint is the connection's: a Guild Base URL set on the node (other than Guild Cloud)
+fails the start saying so. A pipeline whose node has neither a key nor a connection fails to
+start with a sentence naming what to do. Every pipeline saved with a key runs exactly as before
+and asks for no connection.
 
 ## Notes
 
@@ -213,10 +232,9 @@ Example: [`examples/guild-delegate-agent.pipe`](../../../../examples/guild-deleg
 | Verify TLS certificate | `boolean` | Default on. Disable only for a self-hosted Guild with a self-signed certificate. |
 
 The connection fields are read from the node config only; there is no process-environment
-fallback. To take the values from the account variables, put `${ROCKETRIDE_GUILD_KEY_ID}`,
-`${ROCKETRIDE_GUILD_KEY_SECRET}`, `${ROCKETRIDE_GUILD_OWNER}`, `${ROCKETRIDE_GUILD_WORKSPACE}`
-and `${ROCKETRIDE_GUILD_AGENT}` references in the fields, as the example pipeline does. The run
-options (result mode, session timeout, max sessions, verify TLS) are read from the node config too.
+fallback. The owner, workspace and agent are written in their fields; the key is written in
+the API Key ID and API Key Secret fields or, with both left empty, is the Guild connection's.
+The run options (result mode, session timeout, max sessions, verify TLS) are read from the node config too.
 
 Out-of-range or non-numeric timeouts fall back to their defaults rather than failing the run.
 
@@ -236,6 +254,7 @@ Out-of-range or non-numeric timeouts fall back to their defaults rather than fai
 
 - **Max sessions per run** caps how many sessions one pipeline run may start. Guild bills per
   automation and the free tier allows only 100 per month, so this bounds a runaway agent loop.
+  It is the node's configuration, never a call's parameter, so a caller cannot raise it.
   Reserved before the request is sent, so the cap gates the billable call itself.
 - **Session timeout** bounds polling. A timeout here does **not** cancel the session on Guild -
   the session id is included in the error so the run stays traceable.

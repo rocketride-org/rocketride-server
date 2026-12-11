@@ -151,8 +151,8 @@ def normalize_groups(raw) -> frozenset:
     """Turn the configured ``toolGroups`` value into a set of known group names.
 
     Accepts a list or a comma-separated string, ignores unknown names (the schema
-    pins ``toolGroups`` to the implemented groups, so a configured value never
-    carries one), and treats ``all`` as every implemented group. An empty or
+    pins ``toolGroups`` to the implemented groups and ``IGlobal`` refuses an unknown
+    one at start, so a configured value never carries one), and treats ``all`` as every implemented group. An empty or
     missing value falls back to the defaults.
     """
     if isinstance(raw, str):

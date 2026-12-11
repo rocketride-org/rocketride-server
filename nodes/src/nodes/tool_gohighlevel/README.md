@@ -258,6 +258,13 @@ anything else but a URL (`://` is refused anywhere in the path, as before).
 
 ## Configuration
 
+**Read-only mode**, **Tool groups** (and with them `message_sending`) and **Allow raw API
+requests** are the node's configuration, read once when the pipeline starts. They are not
+parameters of a call, so no call can turn writes, message sending or the `request` tool
+back on. A setting the stored configuration leaves unset takes its default: read-only mode
+is off (writes allowed) and the `request` tool is published. Set read-only mode, or turn the
+raw request tool off, to narrow them.
+
 ### Tool groups
 
 Full coverage here is 101 tools across 18 groups. That is more than an LLM can choose
@@ -279,10 +286,9 @@ Available groups:
 `opportunities`, `pipelines`, `users`.
 
 A tool in a group that is not published is invisible to the agent and refused if invoked
-anyway. Group names are matched case-insensitively. A name this node does not implement is
-reported as a warning in the editor; at runtime it is dropped from the selection with a
-warning in the job log, and a `toolGroups` value that names *only* unknown groups stops
-the pipeline at startup. Falling back to the defaults there would publish more tools than
+anyway. Group names are matched case-insensitively. A `toolGroups` value that is not a list
+of groups this node implements stops the pipeline at startup, with a message that names the
+field but not its value. Falling back to the defaults there would publish more tools than
 the misspelled config asked for.
 
 ### Pagination
@@ -373,9 +379,7 @@ GoHighLevel type: add one in Settings → Agent Connections with the token, then
 for the node (for yourself, your team or the workspace), and set the node's **Location ID**
 to the sub-account that token belongs to. The node fetches its token when the pipeline
 starts; `ROCKETRIDE_GOHIGHLEVEL_TOKEN` is not read. A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
-connections existed still opens: the `privateIntegrationToken` it stored is dropped, with a
-warning, when it is converted, and its location id and settings are kept.
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 
 A request that gets no answer fails as
 `GoHighLevel: could not reach GoHighLevel (timed out | TLS refused | unreachable): check the

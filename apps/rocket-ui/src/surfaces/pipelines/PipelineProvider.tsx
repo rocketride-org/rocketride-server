@@ -49,11 +49,8 @@ import type { Documents, PipelineConfig } from 'shell';
 // canvas bundles into THIS app, not the shell's eager shared chunk.
 import { PipelineEditor } from 'shared/tools/pipelines/PipelineEditor';
 import type { IPipelineEditorHost } from 'shared/tools/pipelines/PipelineEditor';
-import { publishOutcomeOf, type IPublishOutcome } from 'shared/ops/pipelineOps';
 import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
-import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
-import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
-import { RestartOfferMessage } from 'shared/tools/pipelines/components/RestartOfferMessage';
+import { restartSource } from 'shared/tools/pipelines/restartSource';
 import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
 import type { IAuthOffer } from 'shared/tools/pipelines/authRequired';
 import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
@@ -222,10 +219,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	const [pipelineError, setPipelineError] = useState<string | null>(null);
 	// True when pipelineError is a save refused because the file changed outside this editor.
 	const [staleSave, setStaleSave] = useState(false);
-	// A Play the server refused because the live control runs with other
-	// environment values: the restart offer, with the source and the
-	// pipeline the restart would put on it
-	const [envOffer, setEnvOffer] = useState<{ offer: IRestartOffer; projectId: string; source: string; pipeline: PipelineConfig } | null>(null);
 	// A Play the server refused because nodes have no connection they may
 	// use: the offer to choose them in Settings › Agent Connections
 	const [authOffer, setAuthOffer] = useState<IAuthOffer | null>(null);
@@ -419,25 +412,18 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 				return false;
 			};
 
-			/** A refused Play: the restart offer when the live control runs with
-			 *  other environment values, the connections offer when nodes have no
+			/** A refused Play: the connections offer when nodes have no
 			 *  connection to use, else the error dialog. The run did not start
-			 *  any way (a restart starts nothing). */
+			 *  either way. */
 			const refusedRun = (err: unknown): boolean => {
-				// Step 1: the environment refusal, told apart by its code, offers the restart that applies it
-				const offer = restartOfferOf(err, pipeName);
-				if (offer) {
-					setEnvOffer({ offer, projectId: pid, source, pipeline: target });
-					return false;
-				}
-				// Step 2: nodes with no connection to use, told apart by its code,
+				// Step 1: nodes with no connection to use, told apart by its code,
 				// offer Settings where the connections are chosen
 				const auth = authOfferOf(err, pipeName);
 				if (auth) {
 					setAuthOffer(auth);
 					return false;
 				}
-				// Step 3: any other refusal is the error dialog
+				// Step 2: any other refusal is the error dialog
 				return refused(err);
 			};
 
@@ -487,27 +473,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 		},
 		[client, isConnected, pipeline, filename, pipeName, isSubscribed, promptSubscribe, settingTraceLevel, settingTtl, settingTaskArguments, settingDebugOutput]
 	);
-
-	/**
-	 * The restart offer's "Restart to apply": the pipeline the refused Play
-	 * ran goes on the live control in place, with the environment the client
-	 * sends now. Nothing starts: the control's next request starts its engine.
-	 */
-	const handleRestartToApply = useCallback(() => {
-		// Step 1: the offer closes whatever follows
-		const pending = envOffer;
-		setEnvOffer(null);
-		if (!pending || !client || !isConnected) return;
-
-		// Step 2: restart; a control that stopped meanwhile has nothing to
-		// restart (Play is the way on), and a refusal shows in the error dialog
-		void restartSource(client, pending.projectId, pending.source, pending.pipeline as unknown as Record<string, unknown>).then(
-			(restarted) => {
-				if (!restarted) setPipelineError(NOTHING_TO_RESTART);
-			},
-			(err: unknown) => setPipelineError(err instanceof Error ? err.message : String(err))
-		);
-	}, [envOffer, client, isConnected]);
 
 	/** Initiates save — the save dialog for new documents, else direct. */
 	const handleSave = useCallback(() => {
@@ -650,7 +615,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// --- Publish (client.deploy.add of the saved snapshot) --------------------
 
 	const handlePublish = useCallback(
-		async (comment: string, deployTo?: string): Promise<IPublishOutcome> => {
+		async (comment: string, deployTo?: string): Promise<void> => {
 			if (!client || !pipeline) throw new Error('Not connected');
 			// A pipeline publishes PER PIPE, BY REFERENCE (plan §9): the pipe
 			// file, the readme and icon its `store` block declares and every file
@@ -660,14 +625,12 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			// commit-first gate) rather than deploying the committed text
 			// behind a staged save. A packer error IS the publish failure.
 			const packed = await packPipe(client, filename);
-			const result = await client.deploy.add({
+			await client.deploy.add({
 				pipeline: packed.pipeline as unknown as PipelineConfig & { name: string },
 				data: packed.data,
 				...(comment ? { comment } : {}),
 				...(deployTo ? { deployTo } : {}),
 			});
-			// Only the conversion notices go on to the panel, nothing else of the reply.
-			return publishOutcomeOf(result.conversion);
 		},
 		[client, pipeline, filename]
 	);
@@ -814,14 +777,9 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 		[besideDoc]
 	);
 
-	// The file name without `.pipe`: convert-on-open names a nameless
-	// pipeline after it (plan §5.6.8).
-	const fileStem = useMemo(() => pipeStemOf(filename) ?? undefined, [filename]);
-
 	const editorHost = useMemo<IPipelineEditorHost>(
 		() => ({
 			documentTitle,
-			...(fileStem ? { fileStem } : {}),
 			isDirty,
 			isNew,
 			isReadonly,
@@ -853,7 +811,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			openFile: handleOpenFile,
 			exportDocument: handleExport,
 		}),
-		[documentTitle, fileStem, isDirty, isNew, isReadonly, doc, initialViewState, onViewStateChangeProp, onContentChanged, handleSave, performSave, filename, pipeline, handlePublish, runAction, isSubscribed, promptSubscribe, handleOpenLink, handleOpenTool, handleCreateEndpointKey, handleNewPipelineIdentity, handleCreatePipeline, handleCancelNew, handleReadFile, handleReadImageDataUri, handleWriteFile, handleOpenFile, handleExport]
+		[documentTitle, isDirty, isNew, isReadonly, doc, initialViewState, onViewStateChangeProp, onContentChanged, handleSave, performSave, filename, pipeline, handlePublish, runAction, isSubscribed, promptSubscribe, handleOpenLink, handleOpenTool, handleCreateEndpointKey, handleNewPipelineIdentity, handleCreatePipeline, handleCancelNew, handleReadFile, handleReadImageDataUri, handleWriteFile, handleOpenFile, handleExport]
 	);
 
 	// --- Render --------------------------------------------------------------
@@ -866,19 +824,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			    with its "Untitled-N" placeholder). */}
 			{saveDialogOpen && <SaveFileDialog title="Save Pipeline As" vfs={projectVfs} fileTypes={[{ label: 'RocketRide Pipeline', extension: '.pipe' }]} defaultDir={filename.includes('/') ? filename.slice(0, filename.lastIndexOf('/')) : settingDefaultDir} initialName={projectDisplayName(filename)} onConfirm={handleSaveDialogConfirm} onCancel={() => { deferredRunRef.current = null; setSaveDialogOpen(false); settleRun(false); }} />}
 			{pendingRun && <ConfirmDialog title="Unsaved Changes" message="The pipeline has unsaved changes. Save before running?" confirmLabel="Save & Run" cancelLabel="Cancel" onConfirm={handleSaveAndRun} onCancel={() => { setPendingRun(null); settleRun(false); }} />}
-			{/* A Play refused because the live control runs with other environment
-			    values: the offer to restart it with them, the changed variables
-			    listed beneath (an older server's own words instead). */}
-			{envOffer && (
-				<ConfirmDialog
-					title={envOffer.offer.title}
-					message={<RestartOfferMessage offer={envOffer.offer} />}
-					confirmLabel={envOffer.offer.confirmLabel}
-					cancelLabel={envOffer.offer.cancelLabel}
-					onConfirm={handleRestartToApply}
-					onCancel={() => setEnvOffer(null)}
-				/>
-			)}
 			{/* A Play refused because nodes have no connection they may use:
 			    the nodes and why, and the one action that opens Settings at
 			    the agent's Agent Connections page. */}

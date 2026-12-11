@@ -20,4 +20,3 @@ export * from './types';
 // providers): reaching into canvas/util directly would bypass this boundary.
 export { Icon, registerServiceIcons } from './util/Icon';
 export type { IconProps, ServiceIconsSource } from './util/Icon';
-export { extractPipelineEnvVars } from './util/extractEnvVars';

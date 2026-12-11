@@ -59,11 +59,13 @@ class _FakeBroker(BaseHTTPRequestHandler):
     requests: list = []
     grants: list = []
     content_types: list = []
+    paths: list = []
 
     def do_POST(self):  # noqa: N802 (http.server API)
         length = int(self.headers.get('Content-Length', 0))
         body = json.loads(self.rfile.read(length) or b'{}')
         type(self).requests.append({'auth': self.headers.get('Authorization'), 'body': body})
+        type(self).paths.append(self.path)
         type(self).grants.append(self.headers.get('X-Datacore-Grant'))
         type(self).content_types.append(self.headers.get_all('Content-Type'))
 
@@ -92,7 +94,13 @@ class _FakeBroker(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
-        if tenant == 'no-dsn-tenant':
+        if self.path == '/lookup':
+            # The look-only route: whether the tenant's database exists, its DSN when it does; it creates nothing
+            if tenant == 'absent-tenant':
+                payload = {'exists': False}
+            else:
+                payload = {'exists': True, 'database': 't_t1_ab', 'role': 't_t1_ab_rw', 'dsn': TEST_DSN}
+        elif tenant == 'no-dsn-tenant':
             payload = {'database': 't_broken', 'role': 't_broken_rw', 'created': False}
         elif tenant == 'no-sslmode-tenant':
             bare = 'postgresql://r_t1_ab:secret@pooler.internal:5432/t_t1_ab'
@@ -117,6 +125,7 @@ def broker(monkeypatch):
     _FakeBroker.requests = []
     _FakeBroker.grants = []
     _FakeBroker.content_types = []
+    _FakeBroker.paths = []
     server = HTTPServer(('127.0.0.1', 0), _FakeBroker)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -373,3 +382,46 @@ def test_a_refused_grant_without_a_reason_phrase_reads_the_body(broker):
     """A hop that drops the reason phrase must not hide why the grant was refused."""
     with pytest.raises(RuntimeError, match=r'HTTP 403: 403: tenant grant refused: expired\)'):
         asyncio.run(_Minimal().resolve_db_dsn('org-1', scope='team', owner_id='grant-refused-no-reason'))
+
+
+# ==== lookup_db_dsn: the provisioner's look-only call ==========================================
+
+
+def _lookup(client_id: str = 'tenant-1', **scope):
+    """``lookup_db_dsn`` as the doors' resolver calls it; the account must have it."""
+    look = getattr(_Minimal(), 'lookup_db_dsn', None)
+    assert look is not None, 'the account has no look-only call to the provisioner'
+    return asyncio.run(look(client_id, **scope))
+
+
+def test_a_lookup_asks_the_lookup_route_beside_provision_with_the_same_body_and_token(broker):
+    assert _lookup() == TEST_DSN
+    assert broker.paths == ['/lookup']
+    assert broker.requests == [{'auth': f'Bearer {TEST_TOKEN}', 'body': {'tenant_id': 'tenant-1'}}]
+    # A team's or a user's body is the one /provision takes
+    assert _lookup('org-1', scope='team', owner_id='t1') == TEST_DSN
+    assert broker.requests[-1]['body'] == {'scope': 'team', 'org_id': 'org-1', 'owner_id': 't1'}
+
+
+def test_a_lookup_of_a_database_that_does_not_exist_is_none(broker):
+    assert _lookup('absent-tenant') is None
+    assert broker.paths == ['/lookup']
+
+
+def test_a_lookup_of_a_retired_database_is_the_retired_error(broker):
+    with pytest.raises(RuntimeError, match=r'has been retired and cannot be used \(HTTP 409'):
+        _lookup('org-1', scope='team', owner_id='retained-team')
+
+
+def test_a_provisioner_without_the_lookup_route_is_an_error_not_an_answer(broker):
+    # An older provisioner answers 404 for a route it does not have: whether the database exists is not known
+    with pytest.raises(RuntimeError, match='HTTP 404'):
+        _lookup('unknown-tenant')
+
+
+def test_a_broker_url_that_is_not_the_provision_endpoint_has_no_lookup_route(broker, monkeypatch):
+    # The look-only route is /provision's sibling; a URL that does not end in /provision names no sibling
+    monkeypatch.setenv('RR_DB_BROKER_URL', 'https://broker.example/v1/tenants')
+    with pytest.raises(NotImplementedError, match='/provision'):
+        _lookup()
+    assert broker.paths == []

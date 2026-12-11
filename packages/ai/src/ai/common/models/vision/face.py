@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-Face detection: MediaPipe BlazeFace (Apache-2.0) loader + facade (vision family, R27).
+Face detection: MediaPipe BlazeFace (Apache-2.0) loader + facade (vision family).
 
 - FaceDetectorLoader: load/preprocess/inference/postprocess for the BlazeFace
   ``.task`` bundle. The detection threshold is part of the model's identity:

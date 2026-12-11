@@ -52,6 +52,8 @@ parameters — never node config.
 
 from __future__ import annotations
 
+import urllib.parse
+
 from rocketlib import tool_function
 
 from ai.common.utils import (
@@ -80,6 +82,9 @@ from .IGlobal import IGlobal
 
 _RESPONSE_VALUES = ('accept', 'decline', 'tentativelyAccept')
 
+# Pages one delta_sync call follows before handing next_link back to the caller
+_MAX_DELTA_PAGES = 50
+
 
 class IInstance(MicrosoftToolInstanceBase):
     IGlobal: IGlobal
@@ -98,6 +103,80 @@ class IInstance(MicrosoftToolInstanceBase):
     def _calendar_events_base(self, calendar: str) -> str:
         """Return the events-container path: the default calendar, or a specific one by id."""
         return f'{self._base()}/calendars/{_seg(calendar)}' if calendar else self._base()
+
+    def _delta_link(self, link: str, op: str) -> str:
+        """
+        Return a caller's delta link once it has the shape this node's own first delta call has.
+
+        The link is GET with the control's token, so it must stay inside what the node itself
+        would read: https on a Graph host with no user, password or port, the node's Graph
+        version, and the path ``/<version>/me/calendarView/delta`` when the node acts as the
+        signed-in user (its first call builds ``/me``), or ``/<version>/users/<id>/calendarView/delta``
+        in the app mode, where ``<id>`` must be the node's own acting user, the one user its first
+        call reads (compared without regard to case, as Graph compares names). The query (Graph's delta or
+        skip token) is Graph's own. The literal segments compare without regard to case, as
+        Graph routes them.
+
+        Args:
+            link: The ``delta_link`` the caller passed.
+            op: The tool's name, which opens the refusal.
+
+        Returns:
+            The link rebuilt from its checked parts: https, the host lower-cased, the path and
+            Graph's query, so what is sent is what was checked.
+
+        Raises:
+            ValueError: The link has another shape; the refusal names the accepted one and
+                never repeats the link.
+        """
+        # The node's own first call reads {base}/calendarView/delta: /me as the signed-in user, else /users/<name>
+        user_mode = self._base() == '/me'
+        version = urllib.parse.urlsplit(graph_client.GRAPH_BASE).path.strip('/').lower()
+        who = 'me' if user_mode else "users/<the node's acting user>"
+        refusal = (
+            f'{op}: delta_link must be the delta_link or next_link this tool returned, of the form '
+            f'https://graph.microsoft.com/{version}/{who}/calendarView/delta with its token; '
+            'any other link is refused. Omit delta_link and pass start and end to begin a new sync.'
+        )
+
+        # Parsed into its parts, never matched as one string
+        try:
+            parsed = urllib.parse.urlsplit(link)
+        except ValueError:
+            raise ValueError(refusal) from None
+        if parsed.scheme != 'https' or parsed.netloc.lower() not in graph_client._GRAPH_HOSTS or parsed.fragment:
+            raise ValueError(refusal)
+
+        # Rebuilt from the checked parts: urlsplit forgives leading whitespace and an upper-case scheme,
+        # which the request code's own absolute-URL test does not, so the raw text is never what is sent
+        checked = urllib.parse.urlunsplit(('https', parsed.netloc.lower(), parsed.path, parsed.query, ''))
+
+        segments = parsed.path.split('/')
+        if user_mode:
+            if [segment.lower() for segment in segments] != ['', version, 'me', 'calendarview', 'delta']:
+                raise ValueError(refusal)
+            return checked
+
+        if len(segments) != 6:
+            raise ValueError(refusal)
+        head, link_version, users, user, view, delta = segments
+        if head or [link_version.lower(), users.lower(), view.lower(), delta.lower()] != [
+            version,
+            'users',
+            'calendarview',
+            'delta',
+        ]:
+            raise ValueError(refusal)
+
+        # The name Graph will read from the segment is the segment decoded once, as Graph decodes it.
+        # It must be the node's own acting user: the connection may admit others, but the node's first
+        # call reads only this one, so a link naming another admitted user would read that user's
+        # calendar with the app's token.
+        name = urllib.parse.unquote(user)
+        acting = graph_client.acting_user(self.IGlobal.cfg)
+        if not acting or name.casefold() != acting.casefold():
+            raise ValueError(refusal)
+        return checked
 
     @staticmethod
     def _dt_arg(args: dict, key: str, op: str) -> dict:
@@ -583,8 +662,8 @@ class IInstance(MicrosoftToolInstanceBase):
                 'delta_link': {
                     'type': 'string',
                     'description': (
-                        'The deltaLink returned by a previous call, to fetch only what changed since then. '
-                        'Omit on the first call.'
+                        'The deltaLink returned by a previous call, to fetch only what changed since then, '
+                        'or its next_link when delta_link came back null. Omit on the first call.'
                     ),
                 },
             },
@@ -592,7 +671,8 @@ class IInstance(MicrosoftToolInstanceBase):
         description=(
             'Sync a calendar view incrementally. First call with "start"/"end"; pass the returned '
             '"delta_link" back in on subsequent calls to fetch only what changed. Returns {events, '
-            'delta_link, next_link}.'
+            'delta_link, next_link}; next_link is set only when the result was too large for one call: '
+            'pass it back as "delta_link" to get the rest.'
         ),
     )
     def outlook_calendar_delta_sync(self, args: dict) -> dict:
@@ -601,14 +681,22 @@ class IInstance(MicrosoftToolInstanceBase):
         op = 'outlook_calendar_delta_sync'
         delta_link = optional_str(args, 'delta_link', default='', tool_name=op) or ''
         if delta_link:
-            data = request(self._auth(), 'GET', delta_link)
+            # The link is the caller's: only the shape the node's own first call hands back is sent
+            data = request(self._auth(), 'GET', self._delta_link(delta_link, op))
         else:
             start = require_str(args, 'start', tool_name=op)
             end = require_str(args, 'end', tool_name=op)
             params = {'startDateTime': start, 'endDateTime': end}
             data = request(self._auth(), 'GET', f'{self._base()}/calendarView/delta', params=params)
+        # Graph pages delta results: follow nextLink until the deltaLink (request() only accepts Graph hosts)
+        events = [clean_event(e) for e in data.get('value') or []]
+        for _ in range(_MAX_DELTA_PAGES - 1):
+            if data.get('@odata.deltaLink') or not data.get('@odata.nextLink'):
+                break
+            data = request(self._auth(), 'GET', data['@odata.nextLink'])
+            events.extend(clean_event(e) for e in data.get('value') or [])
         return {
-            'events': [clean_event(e) for e in data.get('value') or []],
+            'events': events,
             'delta_link': data.get('@odata.deltaLink'),
             'next_link': data.get('@odata.nextLink'),
         }

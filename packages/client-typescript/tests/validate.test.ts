@@ -39,6 +39,7 @@ import * as common from '../src/cli/common';
 import { Output } from '../src/cli/output';
 
 const PIPELINE = {
+	schema: 2,
 	project_id: 'test-project',
 	components: [
 		{

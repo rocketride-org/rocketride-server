@@ -2,7 +2,7 @@
 
 The doors probe's callerless sources: `test_doors_scan` and
 `test_doors_listen`. They exist for the doors leak tests
-(`nodes/test/test_doors`, R7 §7.8), are never offered in the pipeline
+(`nodes/test/test_doors`), are never offered in the pipeline
 builder, and are refused on a hosted server (`nosaas`), as the probe is.
 
 ## What it does

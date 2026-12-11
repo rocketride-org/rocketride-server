@@ -173,14 +173,14 @@ def _root_certificates(fields: Mapping[str, Any], mode: str) -> str:
         The PEM text, or '' for no file.
     """
     # deferred: the outbound setting is read from the engine's launch line
-    from ai.common.utils.outbound import current, roots_pem
+    from ai.common.utils.outbound import connection_roots_pem, current
 
     own = str(fields.get('sslrootcert') or '').strip()
     if own:
-        return roots_pem(extra_pem=own, public=False)
+        return connection_roots_pem(own, base='certifi', pinned=True, field='sslrootcert')
     operator = current()
     if mode in ('verify-ca', 'verify-full') and operator is not None and operator.ca_pem:
-        return roots_pem()
+        return connection_roots_pem(base='certifi')
     return ''
 
 

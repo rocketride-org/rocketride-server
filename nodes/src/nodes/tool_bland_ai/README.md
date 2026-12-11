@@ -59,8 +59,7 @@ credential, so the key is the one held by an **Agent Connections** connection of
 Bland AI type: add one in Settings → Agent Connections with your Bland AI API key, then
 choose it for the node (for yourself, your team or the workspace). The node fetches its
 key when the pipeline starts. A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
-connections existed still opens: the `apikey` it stored is dropped when it is converted.
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 
 ## Notes
 

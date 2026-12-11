@@ -231,7 +231,7 @@ async def test_save_template_requires_pipeline(fake_engine):
 async def test_save_template_persists_pipeline(fake_engine):
     registry = ToolRegistry()
     capability.register(registry)
-    pipeline = {'source': 'a', 'components': []}
+    pipeline = {'schema': 2, 'source': 'a', 'components': []}
 
     result = await registry.handler('save_template')(fake_engine, None, {'template_id': 'tmpl-1', 'pipeline': pipeline})
 
@@ -257,7 +257,7 @@ async def test_load_template_requires_template_id(fake_engine):
 async def test_load_template_returns_pipeline(fake_engine):
     registry = ToolRegistry()
     capability.register(registry)
-    pipeline = {'source': 'webhook_1', 'components': [{'id': 'c1', 'type': 'ocr'}]}
+    pipeline = {'schema': 2, 'source': 'webhook_1', 'components': [{'id': 'c1', 'type': 'ocr'}]}
     await registry.handler('save_template')(fake_engine, None, {'template_id': 'tmpl-1', 'pipeline': pipeline})
 
     result = await registry.handler('load_template')(fake_engine, None, {'template_id': 'tmpl-1'})
@@ -282,7 +282,7 @@ def _deploy_registry():
 # Every (tool, minimal valid args) pair, for the arg-validation and timeout
 # contracts every deploy tool shares.
 _DEPLOY_TOOL_ARGS = {
-    'deploy_add': {'pipeline': {'name': 'demo', 'project_id': 'proj-1', 'components': []}},
+    'deploy_add': {'pipeline': {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}},
     'deploy_list': {},
     'deploy_status': {'project_id': 'proj-1', 'team_id': 'team-1'},
     'deploy_versions': {'project_id': 'proj-1'},
@@ -360,7 +360,7 @@ async def test_deploy_add_requires_pipeline(fake_engine):
 
 @pytest.mark.asyncio
 async def test_deploy_add_registers_a_version(fake_engine):
-    pipeline = {'name': 'demo', 'project_id': 'proj-1', 'components': []}
+    pipeline = {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}
 
     result = await _deploy_registry().handler('deploy_add')(fake_engine, None, {'pipeline': pipeline})
 
@@ -370,7 +370,7 @@ async def test_deploy_add_registers_a_version(fake_engine):
 
 @pytest.mark.asyncio
 async def test_deploy_add_unwraps_a_pipeline_wrapper(fake_engine):
-    pipeline = {'name': 'demo', 'project_id': 'proj-1', 'components': []}
+    pipeline = {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}
 
     await _deploy_registry().handler('deploy_add')(fake_engine, None, {'pipeline': {'pipeline': pipeline}})
 
@@ -379,7 +379,7 @@ async def test_deploy_add_unwraps_a_pipeline_wrapper(fake_engine):
 
 @pytest.mark.asyncio
 async def test_deploy_add_passes_comment_and_deploy_to(fake_engine):
-    pipeline = {'name': 'demo', 'project_id': 'proj-1', 'components': []}
+    pipeline = {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}
     fake_engine.deploy_results['add'] = {'artifact': FAKE_ARTIFACT, 'deployment': FAKE_DEPLOYMENT}
 
     result = await _deploy_registry().handler('deploy_add')(

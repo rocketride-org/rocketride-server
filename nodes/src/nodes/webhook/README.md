@@ -45,6 +45,10 @@ On startup, Webhook, Chat, and Dropper publish an interface URL plus a public au
 
 ## Notes
 
+### Calling it from code
+
+To send data to a running pipeline from Python or TypeScript instead of over HTTP, use the SDK's `send()`; see [What send() returns](/quickstart/sdk-integration#what-send-returns) for the result shape and how a node failure is reported. To call the endpoint over HTTP, see the [Webhook Pipeline](/examples/webhook-pipeline) example.
+
 ### Shared server lifecycle
 
 The source observes engine cancellation on explicit termination and idle-TTL expiry, so the task can run connected nodes' `endGlobal()` cleanup even when no request has arrived. Cleanup must finish within the supervisor's graceful-stop deadline; forced termination cannot guarantee resource release.

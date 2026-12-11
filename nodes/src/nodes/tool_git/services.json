@@ -32,12 +32,30 @@
 			"default": "",
 			"optional": true
 		},
+		"git.connectionUrl": {
+			"type": "string",
+			"title": "Server URL",
+			"description": "The Git server's URL, http or https: its host, and optionally the path every repository stays under (https://github.com, or https://github.com/acme to reach acme's repositories only). The token is given only to repositories there, over the same scheme. A user name or password written in it is not used: the credential goes in its own field.",
+			"format": "url",
+			"required": true
+		},
+		"git.connectionUsername": {
+			"type": "string",
+			"title": "User name",
+			"description": "The user name sent with the token. Empty, git."
+		},
+		"git.connectionToken": {
+			"type": "string",
+			"title": "Token",
+			"description": "The personal access token or password the Git server issued.",
+			"secret": true,
+			"required": true
+		},
 		"git.token": {
 			"type": "string",
 			"title": "Token / Password",
 			"description": "Personal access token or password for HTTPS authentication.",
 			"secret": true,
-			"env": "ROCKETRIDE_GIT_TOKEN",
 			"required": true
 		},
 		"git.sshKey": {
@@ -45,7 +63,6 @@
 			"title": "SSH Private Key",
 			"description": "PEM-encoded SSH private key content (starts with -----BEGIN ...).",
 			"secret": true,
-			"env": "ROCKETRIDE_GIT_SSH_KEY",
 			"required": true
 		},
 		"git.sshPassphrase": {
@@ -53,7 +70,6 @@
 			"title": "SSH Key Passphrase",
 			"description": "Passphrase for the SSH private key, if encrypted. Leave empty for unencrypted keys.",
 			"secret": true,
-			"env": "ROCKETRIDE_GIT_SSH_PASSPHRASE",
 			"optional": true
 		},
 		"git.safeMode": {
@@ -88,7 +104,7 @@
 			"name": "authType",
 			"type": "string",
 			"title": "Authentication Type",
-			"description": "How to authenticate with remote repositories.",
+			"description": "How to authenticate with remote repositories. With a Git connection the user name and token are the connection's (Settings > Agent Connections), given only to repositories on its server and port, over its scheme (http or https), under its path; a configured remote URL must be there, and SSH is not used.",
 			"default": "none",
 			"enum": {
 				"none": {
@@ -101,28 +117,29 @@
 				"ssh": {
 					"title": "SSH key",
 					"properties": ["git.sshKey", "git.sshPassphrase"]
+				},
+				"connection": {
+					"title": "Git connection (Settings > Agent Connections)"
 				}
 			}
 		},
 		"git.safeMode",
 		"git.readOnlyMode"
 	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Git",
-				"repoPath": "",
-				"authType": "none",
-				"username": "",
-				"token": "",
-				"sshKey": "",
-				"sshPassphrase": "",
-				"safeMode": true,
-				"readOnlyMode": true
-			}
-		},
-		"dropped": []
+	//
+	// Optional:
+	//		The connection mode (authType "connection" only): a Git connection the
+	//		server holds. The node fetches it when it starts and gives its user name
+	//		and token to libgit2 only for a URL on the connection's server and port,
+	//		over its scheme (http or https), under its path (ai.common.utils.ConnectionOrigin),
+	//		checked in libgit2's own credential call; SSH is not used. Every other
+	//		authType, the default included, asks for no connection and runs as before.
+	//
+	"credentials": {
+		"type": "git",
+		"label": "Git server",
+		"description": "A Git server reached over HTTP or HTTPS: its URL (the host, and optionally the path every repository stays under, such as an organization), a user name and a token. The Git tool gives the token only to repositories on that server and port, over the same scheme, under that path.",
+		"properties": ["git.connectionUrl", "git.connectionUsername", "git.connectionToken"],
+		"when": { "authType": ["connection"] }
 	}
 }

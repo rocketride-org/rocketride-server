@@ -96,13 +96,15 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
 
     # The node's HTTP client module builds its sessions from this stand-in, never a real one. The
     # session comes from the engine's helper now, so that is what stands in: the refusing policy on
-    # a stand-in store is all this test needs, since what it reads is one session serving two calls
+    # a stand-in store is all this test needs, since what it reads is one session serving two calls.
+    # Like the real helper, it reads nothing from the environment: the node no longer sets that itself
     _Session.built = []
     fake_requests = SimpleNamespace(Session=_Session, RequestException=type('RequestException', (Exception,), {}))
     monkeypatch.setattr(gmod.n8n_client, 'requests', fake_requests)
 
     def _stand_in_session():
         session = _Session()
+        session.trust_env = False
         session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         return session
 
@@ -110,7 +112,7 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
 
     # Start the caller: one session, nothing read from the environment
     glb = gmod.IGlobal()
-    glb.glb = SimpleNamespace(logicalType='tool_n8n', connConfig={'baseUrl': 'http://n8n.test:5678', 'apiKey': 'k'})
+    glb.glb = SimpleNamespace(logicalType='tool_n8n', connConfig={'baseUrl': 'https://n8n.test:5678', 'apiKey': 'k'})
     glb.beginGlobal()
     assert len(_Session.built) == 1
     http = _Session.built[0]
@@ -135,9 +137,9 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
         assert inst.list_workflows({})['success'] is True
     assert len(_Session.built) == 1
     assert [(method, url) for method, url, _h in http.calls] == [
-        ('GET', 'http://n8n.test:5678/healthz'),
-        ('POST', 'http://n8n.test:5678/webhook/enrich'),
-        ('GET', 'http://n8n.test:5678/api/v1/workflows'),
+        ('GET', 'https://n8n.test:5678/healthz'),
+        ('POST', 'https://n8n.test:5678/webhook/enrich'),
+        ('GET', 'https://n8n.test:5678/api/v1/workflows'),
     ] * 2
 
     # The API key rides the API calls only, never a webhook, as before

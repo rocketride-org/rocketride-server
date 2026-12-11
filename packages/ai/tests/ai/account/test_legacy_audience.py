@@ -47,7 +47,7 @@ from ai.account.store_providers.filesystem import FilesystemStore
 RETIRED = ['user~u1', 'team~t1', 'org~o1', '~public']
 
 ACTOR = {'userId': 'user-1', 'display': 'Rod C', 'email': 'rod@example.com'}
-PIPE = {'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': []}
+PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': []}
 
 
 @pytest.fixture

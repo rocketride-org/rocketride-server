@@ -244,10 +244,7 @@ separate read-only user gives that user only to a node that asks for reads.
 
 A pipeline started with no connection chosen for the node is refused with
 `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"), and so is one
-whose connection does not allow the node's database. A pipe saved before
-connections existed still opens: the `host`, `port`, `user` and `password` it
-stored are dropped when it is converted, and the node asks for a connection
-instead.
+whose connection does not allow the node's database.
 
 ## Limitations
 

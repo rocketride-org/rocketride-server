@@ -41,6 +41,7 @@ from ._pipe_harness import Instance  # noqa: E402
 
 PIPELINE = {
     'pipeline': {
+        'schema': 2,
         'source': 'prompt_1',
         'components': [
             {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},

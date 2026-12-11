@@ -169,7 +169,11 @@ class TaskError(RuntimeError):
       ``CONST_SUBMIT_INLINE_MAX``; ``limit``
     - TASK_ENGINE_UNAVAILABLE: the engine under the caller's hold was stopped
       by an operator; ``engineKey`` and ``reason`` say which and why. Told
-      once per control: the next call re-resolves
+      once per control: the next call re-resolves. A start is refused with it
+      too, and no control is dropped, so the same call works later:
+      ``reason='superseded'`` while another version of the address still runs
+      on its rung, ``reason='stopping'`` while an engine of the same pipeline
+      still runs a self-driven source after a stop its runtime did not take
     - TASK_ENGINE_START_FAILED: an engine never confirmed running (plan 3.8,
       7.2): no event from the subprocess for ``CONST_MAX_READY_TIME``, a
       spec that cannot be keyed; ``engineKey``
@@ -179,12 +183,6 @@ class TaskError(RuntimeError):
     - TASK_VERSION_MISMATCH: a login named a wire protocol this server does
       not speak (plan 3.8, 11.2), or named none while protocol 1 is no
       longer accepted; ``serverProtocol`` and ``clientProtocol``
-    - TASK_ENV_CHANGED: a ``use`` of a spec whose live ``@spec`` control
-      runs with other ``${ROCKETRIDE_*}`` values than the call resolves;
-      ``names`` lists the variables that differ (never a value), and rides
-      the error packet beside ``code`` and ``message`` (``wire_fields``).
-      Restart the task to apply the new values, or pass ``useExisting`` to
-      use it as it runs; a ``submit`` applies them in place instead
     - TASK_AUTH_REQUIRED: nodes whose services declare ``credentials`` have
       no keyring row the caller picked, and none could be picked for them
       (credentials add-on spec §6); ``missing`` rides
@@ -219,7 +217,6 @@ class TaskError(RuntimeError):
     ENGINE_START_FAILED = 'TASK_ENGINE_START_FAILED'
     PARAM_REJECTED = 'TASK_PARAM_REJECTED'
     VERSION_MISMATCH = 'TASK_VERSION_MISMATCH'
-    ENV_CHANGED = 'TASK_ENV_CHANGED'
     AUTH_REQUIRED = 'TASK_AUTH_REQUIRED'
     PERMISSION_DENIED = 'TASK_PERMISSION_DENIED'
     STORE_VERSION_MISMATCH = 'STORE_VERSION_MISMATCH'
@@ -228,7 +225,6 @@ class TaskError(RuntimeError):
     #: ``code`` and ``message``, as structured values a client reads instead of
     #: the prose. A field not named here stays on the exception only.
     WIRE_FIELDS: Dict[str, Tuple[str, ...]] = {
-        ENV_CHANGED: ('names',),
         AUTH_REQUIRED: ('missing', 'pipelineKey', 'authUrl'),
         # The argument refused, by its NAME (``name``, ``scopes``, a node's id),
         # never its value: a form shows the refusal at that field (R307). And,
@@ -263,9 +259,6 @@ class TaskError(RuntimeError):
     def wire_fields(self) -> Dict[str, Any]:
         """
         The structured fields this error's DAP packet carries beside ``code`` and ``message``.
-
-        ``TASK_ENV_CHANGED`` carries ``names``: the variables whose values
-        differ, as a list of names (never a value).
 
         Returns:
             ``{field: value}`` for each field ``WIRE_FIELDS`` names for this

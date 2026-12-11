@@ -89,7 +89,8 @@ class GoogleToolValidatorBase(IValidatorBase):
                         # A corrupt token must warn at config time, not surface later
                         # as a cryptic run-time failure.
                         warning(f'{product}: invalid user token data ({exc})')
-            elif not str(cfg.get('serviceKey') or '').strip():
+            elif cfg['authType'] == 'service' and not str(cfg.get('serviceKey') or '').strip():
+                # Only the service account mode holds a key of its own; Sheets' connection mode holds none
                 warning(f'{product}: a service account key file is required')
         except Exception as e:
             warning(str(e))

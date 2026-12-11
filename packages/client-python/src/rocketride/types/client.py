@@ -177,8 +177,9 @@ class RocketRideClientConfig(TypedDict, total=False):
     auth: str  # API authentication key or token
     uri: str  # Server URI (will be converted to WebSocket URI automatically)
 
-    # Environment variables for pipeline config substitution.
-    # If not provided, loads values from `.env`.
+    # Environment variables for the client's own connection (ROCKETRIDE_URI,
+    # ROCKETRIDE_APIKEY); nothing from it is sent to a run.
+    # If not provided, uses os.environ and loads values from `.env`.
     env: dict[str, str]
 
     # Callbacks
@@ -247,24 +248,6 @@ class OrgInfo(TypedDict):
     audience: NotRequired[str]
 
 
-class DevEntry(TypedDict):
-    """
-    One live dev-server registration in an app's ``devEntries`` list.
-
-    The server emits all three keys on every entry ('' / 0 as the unknown
-    fallbacks), so none is optional.
-
-    Attributes:
-        url (str): The dev server's remoteEntry URL (with its cache-buster).
-        session (str): The owning editor's session nonce ('' when unknown).
-        registeredAt (float): Registration time, epoch seconds (0 when unknown).
-    """
-
-    url: str
-    session: str
-    registeredAt: float
-
-
 class AppManifestEntry(TypedDict, total=False):
     """
     A single app entry in the server-provided manifest.
@@ -325,11 +308,6 @@ class AppManifestEntry(TypedDict, total=False):
         seats (int): Total seats on the subscription.
         seatsUsed (int): Seats currently occupied in this org.
         features (list[str]): Feature flags enabled by the subscribed plan.
-        dev (bool): True when ``entry`` is a dev-overlay override (live
-            watch build).
-        devEntries (list[DevEntry]): Every live dev-server registration
-            for this app — one per editor session, newest first; ``entry``
-            already carries the newest.
         kind (str): ``'pipe'`` on an agent entry: a published pipeline in
             the catalog or on the desktop. Absent on an app.
         pipe (str): An agent entry's address ``developerId.pipeId``; ``id``
@@ -373,8 +351,6 @@ class AppManifestEntry(TypedDict, total=False):
     seats: int
     seatsUsed: int
     features: list[str]
-    dev: bool
-    devEntries: list[DevEntry]
     kind: str
     pipe: str
     hostAppId: str
@@ -470,6 +446,13 @@ class ServerInfoResult(TypedDict, total=False):
             at") is substituted client-side, and the block is manufactured
             when probing a pre-endpoints server. Consumers always receive
             both keys and never branch on presence.
+        build (ServerBuild): The engine's build, whole, as the server reports
+            it. The probe's ``version`` on the wire is this object -- the
+            engine's ``getVersion()`` returns the version string, the build's
+            hash and its stamp -- and ``version`` above is its ``version``
+            member, the string this type has always declared. Absent when the
+            server sends a plain version string instead of the object, which
+            is what an older server does.
     """
 
     version: str
@@ -480,6 +463,28 @@ class ServerInfoResult(TypedDict, total=False):
     posthogPublishableKey: str
     posthogHost: str
     endpoints: 'ServerEndpoints'
+    build: 'ServerBuild'
+
+
+class ServerBuild(TypedDict):
+    """
+    The engine's build, as the pre-auth probe reports it.
+
+    The wire sends this object as the probe's ``version``;
+    :meth:`RocketRideClient.get_server_info` takes its ``version`` member out
+    as the result's ``version`` string, which every released client declares,
+    and keeps this whole for callers who want the rest.
+
+    Attributes:
+        version (str): The engine's version, the same string as
+            :attr:`ServerInfoResult.version`.
+        hash (str): The build's hash.
+        stamp (str): The build's stamp.
+    """
+
+    version: str
+    hash: str
+    stamp: str
 
 
 class ServerEndpoints(TypedDict):

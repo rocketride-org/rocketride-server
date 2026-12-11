@@ -84,8 +84,28 @@
 			"title": "Bearer token",
 			"description": "Optional Authorization bearer token",
 			"optional": true,
+			"secret": true
+		},
+		"mcp_client.connectionUrl": {
+			"type": "string",
+			"title": "Server URL",
+			"description": "The MCP server's URL, http or https: its host, and optionally the path every endpoint stays under (https://mcp.example.com, or https://mcp.example.com/v1). The node sends the connection's token only to this server and port, over the same scheme, under this path; the node's endpoint must be there. A user name or password written in it is not used: the credential goes in its own field.",
+			"format": "url",
+			"required": true
+		},
+		"mcp_client.connectionBearer": {
+			"type": "string",
+			"title": "Bearer token",
+			"description": "The token the MCP server issued, sent as an Authorization Bearer token.",
 			"secret": true,
-			"env": "ROCKETRIDE_MCP_CLIENT_BEARER"
+			"required": true
+		},
+		"mcp_client.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your MCP server's own certificate, for a server behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
 		},
 		"mcp_client.sessionKeepMinutes": {
 			"type": "integer",
@@ -120,31 +140,38 @@
 				}
 			}
 		},
-		"mcp_client.allowedTools"
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "RocketRide",
-		"profiles": {
-			"RocketRide": {
-				"title": "RocketRide MCP server (stdio)",
-				"serverName": "RocketRide",
-				"transport": "stdio",
-				"commandLine": "python -m rocketride_mcp"
-			},
-			"streamable_http": {
-				"title": "Generic MCP server (Streamable HTTP)",
-				"serverName": "mcp",
-				"transport": "streamable-http",
-				"endpoint": ""
-			},
-			"sse": {
-				"title": "Generic MCP server (legacy HTTP+SSE)",
-				"serverName": "mcp",
-				"transport": "sse",
-				"sse_endpoint": ""
+		{
+			"name": "authMode",
+			"type": "string",
+			"title": "Sign in with",
+			"description": "For the two HTTP transports: the bearer token and headers above (the default), or an MCP server connection (Settings > Agent Connections) whose token the node sends only to the connection's server, under its path. With a connection the node's own bearer token stays empty and its headers name no Authorization; the endpoint must be on the connection's server. STDIO ignores it.",
+			"default": "settings",
+			"enum": {
+				"settings": {
+					"title": "The node's settings"
+				},
+				"connection": {
+					"title": "An MCP server connection"
+				}
 			}
 		},
-		"dropped": []
+		"mcp_client.allowedTools"
+	],
+	//
+	// Optional:
+	//		The connection mode (an HTTP transport, and authMode "connection"): an MCP
+	//		server connection the server holds. The node fetches it when it starts and
+	//		sends its token itself, only to the connection's server and port, over its
+	//		scheme (http or https), and under its path (ai.common.utils.ConnectionOrigin),
+	//		on every request, redirects and the legacy transport's message URL
+	//		included. Every other mode, the default included, asks for no connection
+	//		and runs as before.
+	//
+	"credentials": {
+		"type": "mcp",
+		"label": "MCP server",
+		"description": "An MCP server reached over HTTP (Streamable HTTP or the legacy HTTP+SSE transport): its URL, http or https (the host, and optionally the path every endpoint stays under), and the bearer token it issued. The MCP Client sends the token only to that server and port, over the same scheme, under that path.",
+		"properties": ["mcp_client.connectionUrl", "mcp_client.connectionBearer", "mcp_client.caCertificate"],
+		"when": { "transport": ["streamable-http", "sse"], "authMode": ["connection"] }
 	}
 }
