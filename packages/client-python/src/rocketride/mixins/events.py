@@ -319,7 +319,7 @@ class EventMixin(DAPClient):
         self._caller_connected = True
         if self._caller_on_connected is not None:
             try:
-                await self._caller_on_connected(connection_info)
+                await self._call_user(self._caller_on_connected, connection_info)
             except Exception as e:
                 self.debug_message(f'Error {e} in user connected event handler')
 
@@ -352,7 +352,7 @@ class EventMixin(DAPClient):
         told, self._caller_connected = self._caller_connected, False
         if told and self._caller_on_disconnected is not None:
             try:
-                await self._caller_on_disconnected(reason, has_error)
+                await self._call_user(self._caller_on_disconnected, reason, has_error)
             except Exception as e:
                 self.debug_message(f'Error {e} in user disconnected event handler')
 
@@ -377,7 +377,7 @@ class EventMixin(DAPClient):
         """
         if self._caller_on_connect_error is not None:
             try:
-                await self._caller_on_connect_error(str(error))
+                await self._call_user(self._caller_on_connect_error, str(error))
             except Exception as e:
                 self.debug_message(f'Error {e} in user on_connect_error handler')
 
@@ -442,7 +442,7 @@ class EventMixin(DAPClient):
             callback = self._sse_pipe_callbacks.get(trace_id) if isinstance(trace_id, str) else None
             if callback is not None:
                 try:
-                    await callback(event_body.get('type', ''), event_body.get('data', {}))
+                    await self._call_user(callback, event_body.get('type', ''), event_body.get('data', {}))
                 except Exception as e:
                     self.debug_message(f'Error in SSE callback for trace {trace_id}: {e}')
 
@@ -458,7 +458,7 @@ class EventMixin(DAPClient):
         # Call user-provided event handler if available
         if self._caller_on_event is not None:
             try:
-                await self._caller_on_event(message)
+                await self._call_user(self._caller_on_event, message)
             except Exception as e:
                 # Log errors but don't let user code break the connection
                 self.debug_message(f'Error in user event handler for {event_type} (seq {seq_num}): {e}')

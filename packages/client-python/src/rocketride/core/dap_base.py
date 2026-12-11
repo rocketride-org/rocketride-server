@@ -52,6 +52,7 @@ Features:
 
 import os
 import sys
+import inspect
 import traceback
 import logging
 from typing import Dict, Any, Optional, Union
@@ -212,6 +213,13 @@ class DAPBase:
 
         except Exception as e:
             return (True, self.build_exception(message, e))
+
+    @staticmethod
+    async def _call_user(callback, *args) -> None:
+        """Call a caller's callback; await the result only when it is awaitable, so a plain function works too."""
+        result = callback(*args)
+        if inspect.isawaitable(result):
+            await result
 
     def _next_seq(self) -> int:
         """
