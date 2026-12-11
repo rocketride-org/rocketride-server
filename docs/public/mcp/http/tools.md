@@ -43,11 +43,12 @@ is not offered (see its entry). This page is the full reference; the
 
 ### list_components
 
-List the components ready to use right now: every engine service definition,
+List the components you can add right now: every engine service definition,
 minus the nodes that run on an Agent Connections connection you do not have one
 of yet (call [`list_integrations`](#list_integrations) to see those and how to
-finish their setup). A node that takes its secret in its own setting is listed:
-the secret is written in its config.
+finish their setup). A node that takes its secret in its own setting is listed,
+but it can still require setup: fill its secret setting in its config
+([`describe_component`](#describe_component) names each one).
 
 - **Parameters:** none.
 - **Returns:** `{ok, components: [{name, category, summary, connection?}], note?}`.
