@@ -359,4 +359,27 @@ describe('executeValidate', () => {
 		expect(text).toContain('Invalid JSON');
 		expect(text).toContain('Summary: 2 file(s), 1 valid, 1 invalid');
 	});
+
+	// The signal handler in rocketride.ts sets Output.silenced before it disconnects
+	it('prints nothing after a signal shutdown: no per-file line, no error line, no JSON', async () => {
+		mockClient(async () => ({ errors: [{ message: 'Detached' }], warnings: [] }));
+		const output = captureConsole();
+		const human = new Output(undefined);
+
+		Output.silenced = true;
+		try {
+			await executeValidate([validFile], {}, human);
+			human.fail('Detached');
+			jest.spyOn(common, 'connectClient').mockImplementationOnce(async () => {
+				throw new Error('detached');
+			});
+			await executeValidate([validFile], {}, human);
+			await runJson([validFile], {}, output);
+		} finally {
+			Output.silenced = false;
+		}
+
+		expect(output.logs).toEqual([]);
+		expect(output.errors).toEqual([]);
+	});
 });

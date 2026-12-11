@@ -50,6 +50,9 @@ export type JsonOption = string | boolean | undefined;
  * Uniform output channel for one CLI command invocation.
  */
 export class Output {
+	/** Set by the signal handler when it shuts the CLI down: nothing more is printed. */
+	static silenced = false;
+
 	/** 'human' | 'stdout' (bare --json) | 'file' (--json=<path>). */
 	private mode: 'human' | 'stdout' | 'file';
 
@@ -93,7 +96,7 @@ export class Output {
 	 * @param text - The line to print.
 	 */
 	line(text: string): void {
-		if (this.mode !== 'stdout') {
+		if (this.mode !== 'stdout' && !Output.silenced) {
 			console.log(text);
 		}
 	}
@@ -126,7 +129,7 @@ export class Output {
 	 * @returns 1, so callers can `return out.fail(...)`.
 	 */
 	fail(message: string, hint: string = ''): number {
-		console.error(hint ? `Error: ${message} — ${hint}` : `Error: ${message}`);
+		if (!Output.silenced) console.error(hint ? `Error: ${message} — ${hint}` : `Error: ${message}`);
 		this.payload = { error: { message, ...(hint ? { hint } : {}) } };
 		return 1;
 	}
@@ -136,7 +139,7 @@ export class Output {
 	 * the command finishes (success or failure).
 	 */
 	finish(): void {
-		if (this.mode === 'human' || this.payload === undefined) {
+		if (Output.silenced || this.mode === 'human' || this.payload === undefined) {
 			return;
 		}
 		const text = JSON.stringify(this.payload, null, 2);

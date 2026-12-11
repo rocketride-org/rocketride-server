@@ -210,7 +210,7 @@ export async function executeValidate(
 		try {
 			client = await connectClient(options);
 		} catch (err) {
-			console.error(`Error: Failed to connect to ${options.uri ?? 'server'}: ${err instanceof Error ? err.message : err}`);
+			if (!Output.silenced) console.error(`Error: Failed to connect to ${options.uri ?? 'server'}: ${err instanceof Error ? err.message : err}`);
 			return 2;
 		}
 	}
