@@ -436,6 +436,10 @@ def discover_testable_nodes(nodes_src_dir: str = None, test_key: str = 'test') -
 def get_node_test_config(node_name: str, nodes_src_dir: str = None) -> Optional[NodeTestConfig]:
     """Get the test configuration for a specific node."""
     configs = discover_testable_nodes(nodes_src_dir)
+    # A directory can hold several service files (one provider each): the provider is the exact key, the directory the fallback
+    for config in configs:
+        if config.provider == node_name:
+            return config
     for config in configs:
         if config.node_name == node_name:
             return config

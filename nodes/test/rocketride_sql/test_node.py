@@ -21,7 +21,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""rocketride_sql on the database door (R7 §7.6), no server required.
+"""rocketride_sql on the database door, no server required.
 
 The node's tools and lanes run over a fake ``NodeDatabase``: ``SqliteDatabase`` serves each door operation the way
 the gateway does, on R10's ``PipeConnection`` over a SQLite file (OSS without a broker is exactly that), with

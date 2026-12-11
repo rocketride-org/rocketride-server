@@ -108,7 +108,7 @@ public:
         Monitor::exit(_mv(mon));
 
         // The exit has begun, whatever this call goes on to do: a real stderr
-        // nobody reads must not hold the teardown (R352 item 9). The mark goes
+        // nobody reads must not hold the teardown. The mark goes
         // here, above both returns below, because neither of them reaches the
         // one further down: a second exit() returns at once, and a hidden exit
         // code returns before the frame is written. The engine's teardown then
@@ -126,7 +126,7 @@ public:
         if (!engine::monitor::getShowExitCode()) return ccode;
 
         // The node output written before the exit goes out before its frame,
-        // the C runtime's buffers included (R352), and none after it: the
+        // the C runtime's buffers included, and none after it: the
         // frame is the last line
         sink::settle(1000);
         sink::close();

@@ -43,7 +43,7 @@ Architecture:
       tasks and callbacks, ``asyncio.to_thread`` and ``copy_context`` carry
       it into threads, so everything booked while it is set lands in that
       request's bucket as well as the totals. Only the engine binds it and
-      only the engine closes a tree (R389): a tree's GPU is billed to its
+      only the engine closes a tree: a tree's GPU is billed to its
       caller, so node code that named another tree would bill another
       caller, and node code that closed its own would leave the GPU it
       books after unpaid. The variable holds an opaque binding the engine
@@ -65,7 +65,7 @@ Architecture:
       clearing; the engine alone builds it, writes it, and only then calls
       ``_snapshot_written()``, which delivers its closed trees.
 
-Public surface (R389): node code shares this manager, so its public methods
+Public surface: node code shares this manager, so its public methods
 are only those node code may call: booking a node's own figures on its own
 request's context (``timer``, ``add_time``, ``counter``, ``event``; a name
 the engine books, ``is_engine_name``, is refused) and reads that change
@@ -75,7 +75,7 @@ figures, closes a tree or takes the snapshot is the engine's, named with a
 leading underscore. The manager's attributes are slots, so no method can be
 replaced on it.
 
-THE LIMIT (R389). Closed: every public call node code can make, and the
+THE LIMIT. Closed: every public call node code can make, and the
 accidents: a figure, name or event the engine could not write, a snapshot
 too long for the server's line (events are bounded and cleared once
 written, names are capped, and a line over the reader's limit is never
@@ -157,7 +157,7 @@ CONST_TIMER_MAX = 1e12
 #: The most a counter may book at once or hold in all, and the largest whole
 #: number an event may hold: the largest integer a JSON reader keeps exactly.
 #: The engine writes each snapshot as JSON with 64-bit integers, so a larger
-#: one would stop every snapshot after it (R389)
+#: one would stop every snapshot after it
 CONST_COUNTER_MAX = 2**53
 
 #: The longest timer, counter or event key, in characters
@@ -196,10 +196,10 @@ CONST_TREE_NAMES_MAX = 256
 #: digits where Python writes the fewest. A snapshot over it leaves its
 #: events out (counted, ``events_dropped``), never a request tree; the engine
 #: checks the line it writes against the full limit and never marks a longer
-#: one written (R389)
+#: one written
 CONST_SNAPSHOT_BYTES = _LINE_LIMIT // 2
 
-#: The names the engine alone books (R389), with ``CONST_ENGINE_PREFIXES``:
+#: The names the engine alone books, with ``CONST_ENGINE_PREFIXES``:
 #: every figure the server prices, splits a shared engine's CPU by, or reads
 #: from a snapshot (``task_metrics``: ``CONST_TREE_PRICED``,
 #: ``CONST_SPLIT_TIMERS``, ``CONST_BILLABLE_METRICS``; the hold and its bytes;
@@ -212,7 +212,7 @@ CONST_ENGINE_NAMES = frozenset({'hold_time', 'bytes_in', 'requests', 'events_dro
 #: The engine-measured names (GPU and CPU) that, booked by engine code while
 #: no request is current and a request tree is open, also go to the named
 #: ``unattributed`` block of the snapshot and are logged: never priced to a
-#: caller, never silently mixed into the totals (R389)
+#: caller, never silently mixed into the totals
 CONST_UNATTRIBUTED_PREFIXES = ('gpu_', 'cpu_')
 
 #: The name prefixes the engine alone books: CPU, GPU, LLM tokens and egress
@@ -231,7 +231,7 @@ CONST_DELIVERED_TRACES = 65536
 CONST_TRACE_TIMERS = frozenset({'cpu_child', 'cpu_thread'})
 
 # The checks' own copies of the bounds and names above, taken as this module
-# loads (R389): node code that rebound a public constant could not loosen a
+# loads: node code that rebound a public constant could not loosen a
 # check, or let a figure through that would stop every snapshot
 _TIMER_MAX = CONST_TIMER_MAX
 _COUNTER_MAX = CONST_COUNTER_MAX
@@ -257,7 +257,7 @@ _TRACE_TIMERS = CONST_TRACE_TIMERS
 
 def is_engine_name(name: str) -> bool:
     """
-    Whether a timer or counter name is one the engine alone books (R389).
+    Whether a timer or counter name is one the engine alone books.
 
     Args:
         name: The name.
@@ -279,7 +279,7 @@ def _valid_name(name: Any) -> Optional[str]:
 
     Every check runs on the plain string taken first (``str.__str__``), never
     on the object handed in: a str subclass could answer ``len``,
-    ``encode`` or ``startswith`` one way and be written another (R389).
+    ``encode`` or ``startswith`` one way and be written another.
 
     Args:
         name: The key.
@@ -384,7 +384,7 @@ def _plain_event(value: Any, depth: int = 0, budget: Optional[List[int]] = None)
     A deep, plain copy of an event value the engine can write as JSON.
 
     Copied, so node code that changes the dict afterwards cannot change what
-    was recorded; checked, so nothing in it stops a snapshot (R389). Bounded:
+    was recorded; checked, so nothing in it stops a snapshot. Bounded:
     a string is cut at ``CONST_EVENT_STRING_MAX`` characters and a list or
     dict keeps its first ``CONST_EVENT_BREADTH`` items, so no event of
     innocent data is refused for its size. The copy stops as soon as the
@@ -456,7 +456,7 @@ def _plain_event(value: Any, depth: int = 0, budget: Optional[List[int]] = None)
 
 class _Binding:
     """
-    The binding of one request tree, minted by the engine: what the request context variable holds (R389).
+    The binding of one request tree, minted by the engine: what the request context variable holds.
 
     Opaque: a bare trace id is a counter anyone can guess, so node code that
     set the context variable to one would bill another request. A booking is
@@ -506,7 +506,7 @@ class MetricsManager:
         _events: List of structured event dicts.
         _lock: Threading lock protecting all shared state.
 
-    Its attributes are slots (R389): no attribute can be added to the
+    Its attributes are slots: no attribute can be added to the
     manager, and no method replaced on it, so node code that writes
     ``metrics.add_time = ...`` redirects nothing the engine calls.
     """
@@ -542,7 +542,7 @@ class MetricsManager:
 
         # Event log — list of structured dicts, appended in order; each
         # written snapshot clears the ones it carried. Their JSON sizes, their
-        # bytes in all, and the absolute index of the first (R389)
+        # bytes in all, and the absolute index of the first
         self._events: list = []
         self._event_sizes: List[int] = []
         self._events_bytes = 0
@@ -552,7 +552,7 @@ class MetricsManager:
         # exactly what was written
         self._built: Dict[int, int] = {}
         # GPU and CPU engine code booked with no request current while a tree
-        # was open: named, logged, never priced (R389)
+        # was open: named, logged, never priced
         self._unattributed: Dict[str, Dict[str, Any]] = {'timers': {}, 'counters': {}}
         # The names already warned of (unattributed, dropped), once each
         self._warned: set = set()
@@ -568,7 +568,7 @@ class MetricsManager:
         # (data_conn sets it around each step of a binding); None outside a
         # binding. A context variable, so it follows the work into asyncio
         # tasks and into the threads that copy the context. It holds an
-        # engine-minted _Binding, never a bare trace id (R389)
+        # engine-minted _Binding, never a bare trace id
         self._request: ContextVar[Optional[_Binding]] = ContextVar(f'rr_metrics_request_{id(self)}', default=None)
         # The bindings issued, by trace id, for the trees not yet delivered
         self._issued: Dict[int, _Binding] = {}
@@ -594,8 +594,8 @@ class MetricsManager:
         Clear all accumulators.
 
         Called by ``_taskMetricsBegin`` at the start of each task to
-        ensure a clean slate for the new task's metrics. The engine's alone
-        (R389): cleared while requests run, every tree's figures restart
+        ensure a clean slate for the new task's metrics. The engine's alone:
+        cleared while requests run, every tree's figures restart
         below what the server already holds, and the server keeps a figure
         at its highest, so the work booked after goes unpaid until it
         climbs past the old figure.
@@ -657,7 +657,7 @@ class MetricsManager:
         Bind the current context to a request tree; every timer and counter
         recorded in it until unbound is ALSO booked to that tree (plan 8.2).
 
-        The engine's alone (R389): data_conn binds each step of a binding to
+        The engine's alone: data_conn binds each step of a binding to
         the tree the engine stamped on its pipe, and ``rocketlib.process``
         unbinds engine work and restores the binding after it. Node code
         works in the binding it is given and never names a tree. The context
@@ -683,7 +683,7 @@ class MetricsManager:
 
     def _begin_step(self, trace_id: int) -> Tuple[Any, Any]:
         """
-        Run a request step on this thread: bind the context and mark the thread (R389).
+        Run a request step on this thread: bind the context and mark the thread.
 
         Work the step then runs in a context of its own on this thread
         (``contextvars.Context().run``) still books to the step's request:
@@ -742,7 +742,7 @@ class MetricsManager:
         """
         The tree the current work books to: the request step on this thread, or else the context's live binding.
 
-        On a thread running a request step, the step's mark wins (R389): work
+        On a thread running a request step, the step's mark wins: work
         the step runs in any context of its own (a fresh one, or one captured
         in another request, live or ended) books to the step's request, never
         to nobody and never to another. Elsewhere the context's binding counts
@@ -761,7 +761,7 @@ class MetricsManager:
         """
         Keep CPU this thread spent on engine work off the current request step's stopwatch.
 
-        The engine's alone (R389): ``rocketlib.process`` calls it for engine
+        The engine's alone: ``rocketlib.process`` calls it for engine
         work and for the coroutine steps it books itself. A request's thread
         CPU is its weight in a shared engine's CPU split, so node code that
         kept its own CPU off would move its share onto the other callers.
@@ -775,7 +775,7 @@ class MetricsManager:
         """
         The CPU this thread spent on engine work since the last call, in ms (then zero).
 
-        The engine's alone (R389), with ``_exclude_thread_cpu``: taken by
+        The engine's alone, with ``_exclude_thread_cpu``: taken by
         anyone else, engine work would land on a request's stopwatch.
 
         Returns:
@@ -827,9 +827,9 @@ class MetricsManager:
         if trace_id is None or trace_id in self._delivered:
             return
         table = self._bucket(trace_id)[kind]
-        # A model past the tree's per-model LLM bound books under its provider's overflow (R520)
+        # A model past the tree's per-model LLM bound books under its provider's overflow
         name = _llm_model_name_within(table, name)
-        # A node's new name past the tree's bound is left out and counted (R389)
+        # A node's new name past the tree's bound is left out and counted
         if name not in table and not is_engine_name(name) and _node_names(table) >= _TREE_NAMES_MAX:
             self._drop_name(name)
             return
@@ -861,7 +861,7 @@ class MetricsManager:
 
         Booked to the totals as ever, and to the snapshot's ``unattributed``
         block too, logged once per name: priced to no caller, and never
-        silently mixed into the totals (R389). Not refused: a background
+        silently mixed into the totals. Not refused: a background
         worker's GPU is legitimate engine work.
 
         Args:
@@ -894,7 +894,7 @@ class MetricsManager:
         neighbour's caller; GPU work books onto its own request through
         ``add_time``, on the request's context.
 
-        The engine's alone (R389): only ``rocketlib.process``'s meter calls
+        The engine's alone: only ``rocketlib.process``'s meter calls
         it, with the request it took from the engine-bound context when the
         work started. A tree's CPU is its caller's weight in a shared
         engine's CPU split, so node code that named another tree here would
@@ -923,11 +923,11 @@ class MetricsManager:
             tree: Also book it to the tree.
         """
         table = self._timers if kind == 'timers' else self._counters
-        # A node's new name past the bound is left out and counted (R389)
+        # A node's new name past the bound is left out and counted
         if name not in table and not is_engine_name(name) and _node_names(table) >= _NODE_NAMES_MAX:
             self._drop_name(name)
             return
-        # A model past the engine's per-model LLM bound books under its provider's overflow (R520); the
+        # A model past the engine's per-model LLM bound books under its provider's overflow; the
         # tree applies its own bound to the name as it came
         booked = _llm_model_name_within(table, name)
         table[booked] = _bounded(kind, table.get(booked, 0) + value)
@@ -938,7 +938,7 @@ class MetricsManager:
         """
         Keep a request tree open past its close until ``_release_trace_hold``.
 
-        The engine's alone (R389): ``rocketlib.process`` holds a tree for each
+        The engine's alone: ``rocketlib.process`` holds a tree for each
         child process linked to it.
 
         Args:
@@ -953,7 +953,7 @@ class MetricsManager:
         """
         Drop one hold; a tree whose close was asked for closes with its last hold.
 
-        The engine's alone (R389): ``rocketlib.process`` releases a hold when
+        The engine's alone: ``rocketlib.process`` releases a hold when
         the child it was taken for is reaped or unlinked. Released by anyone
         else, a held tree would close while its child still runs, and the
         child's CPU after would reach the engine totals only.
@@ -975,7 +975,7 @@ class MetricsManager:
 
         A tree held open by a child process or a thread that is still running
         is delivered with what it has booked so far, so its request is never
-        lost with the engine. The engine's alone (R389), at the task's end:
+        lost with the engine. The engine's alone, at the task's end:
         a tree closed while its request runs is delivered, and the GPU its
         request books after reaches the engine totals only.
         """
@@ -998,7 +998,7 @@ class MetricsManager:
         """
         Whether any request tree is still here: open, or closed and not yet carried by a written snapshot.
 
-        The engine's alone (R389): the periodic snapshot sends while this
+        The engine's alone: the periodic snapshot sends while this
         holds, so a closed tree whose snapshot could not be written is sent
         again while the engine is idle, not only when the next object ends.
 
@@ -1029,7 +1029,7 @@ class MetricsManager:
         final and leaves with the next snapshot. While work still holds it
         (``_hold_trace_open``), the close waits for the last hold's release.
 
-        The engine's alone (R389): data_conn closes a tree when its binding
+        The engine's alone: data_conn closes a tree when its binding
         ends. A delivered tree takes no more bookings (a late one reaches the
         engine totals only), so a close while the request still runs would
         leave the GPU it books after unpaid on a shared engine.
@@ -1088,7 +1088,7 @@ class MetricsManager:
         efficient than calling ``timer()`` multiple times. Each name is the
         node's own: one the engine books (``is_engine_name``: CPU, GPU, the
         hold, LLM tokens, egress) is refused, as is a figure that is not a
-        finite, non-negative number (R389). Nothing is booked when any entry
+        finite, non-negative number. Nothing is booked when any entry
         is refused. The engine and ``ai.common.models`` book theirs through
         ``_add_engine_time``.
 
@@ -1115,7 +1115,7 @@ class MetricsManager:
         """
         Add milliseconds the engine measured to one or more timers, its own names included.
 
-        The engine's alone (R389): ``ai.common.models`` (local timing, and the
+        The engine's alone: ``ai.common.models`` (local timing, and the
         model server's perf via ``ModelClient``) and data_conn (the hold, a
         step's thread CPU). An entry the engine could not write (a bad name,
         a negative or non-finite figure) is dropped, never raised into the
@@ -1165,7 +1165,7 @@ class MetricsManager:
 
         The name is the node's own: one the engine books
         (``is_engine_name``) is refused, as is a value that is not a whole,
-        non-negative number (R389). A value above ``CONST_COUNTER_MAX`` is
+        non-negative number. A value above ``CONST_COUNTER_MAX`` is
         held there. The engine and ``ai.common`` book theirs through
         ``_count_engine``.
 
@@ -1188,7 +1188,7 @@ class MetricsManager:
         """
         Increment a counter the engine counted, its own names included.
 
-        The engine's alone (R389): ``ai.common.models`` (inference counts),
+        The engine's alone: ``ai.common.models`` (inference counts),
         ``ai.common.llm_adapter`` (LLM tokens), data_conn (bytes) and the task
         hooks (requests). A value the engine could not write is dropped. A
         GPU or CPU count with no request current while a request tree is
@@ -1214,7 +1214,7 @@ class MetricsManager:
         Record a structured event dict.
 
         Events are appended in order and ride the next written snapshot,
-        which clears them (R389): a snapshot carries the events booked since
+        which clears them: a snapshot carries the events booked since
         the last one, never a task's whole log. Used by nodes to log events
         with metadata (e.g. llamaparse page counts, model names, parsing
         modes); the server prices nothing in an event. A plain copy is
@@ -1269,7 +1269,7 @@ class MetricsManager:
         """
         Set what reads the engine's own figures into each snapshot.
 
-        The engine's alone (R389): the task hooks set it. Each snapshot calls
+        The engine's alone: the task hooks set it. Each snapshot calls
         the reader, so one set by node code could stall or fake every
         snapshot the engine sends.
 
@@ -1284,7 +1284,7 @@ class MetricsManager:
         Build a snapshot and deliver its closed trees at once: ``_build_snapshot`` then ``_snapshot_written``.
 
         For Python callers that consume the snapshot themselves (tests). The
-        engine builds, writes, and only then delivers (R389).
+        engine builds, writes, and only then delivers.
 
         Returns:
             The snapshot, as ``_build_snapshot`` returns it.
@@ -1297,7 +1297,7 @@ class MetricsManager:
         """
         A snapshot was written: the closed trees it carried are delivered, and leave.
 
-        The engine's alone (R389): ``rocketlib.monitorMetrics()`` calls it
+        The engine's alone: ``rocketlib.monitorMetrics()`` calls it
         after the ``>MET`` line is written, never before, so a snapshot that
         could not be written loses no tree: its closed trees ride the next.
         A delivered tree takes no more bookings (a late one reaches the
@@ -1349,7 +1349,7 @@ class MetricsManager:
 
         The engine calls this itself when ``rocketlib.monitorMetrics()`` is
         asked to send a snapshot, writes what it returns, and then calls
-        ``_snapshot_written`` (R389): no caller hands the engine a snapshot,
+        ``_snapshot_written``: no caller hands the engine a snapshot,
         so none names a tree or a figure this manager did not book. Building
         one delivers nothing; every figure in it was checked as it was
         booked, so the engine can always write it. One that would take more

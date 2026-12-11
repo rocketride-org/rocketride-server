@@ -46,7 +46,7 @@ def firecrawl_wrapper(fn: Callable[..., Any]) -> Any:
     one, then raised. A 5xx other than a 502 is retried at most five times, 5
     seconds apart, then raised. A 502 is raised at once: ``firecrawl_api._post``
     has already given it firecrawl-py's three tries, and retrying it here as
-    well sent up to 18 requests per call (R331). The status is the failed
+    well sent up to 18 requests per call. The status is the failed
     answer's (``FirecrawlError.status_code``); any other error is raised at once.
 
     Args:

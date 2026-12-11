@@ -2645,7 +2645,12 @@ class NodeGraph(_HandleDoor):
         Describe a graph's labels and their property types.
 
         Returns:
-            ``{nodes, edges}``.
+            ``{nodes, edges}``: ``nodes`` maps a vertex label to its sampled ``[property, type]`` pairs, and
+            ``edges`` lists ``{type, start, end}``, one sampled edge per edge label. A schema the door had to cut
+            says so, as a cut query does: ``more`` is true, with ``propertyCounts`` (a cut label's full number of
+            properties) and ``labelCounts`` (the graph's full number of vertex labels as ``nodes`` and of edge
+            labels as ``edges``, each only for the kind that was cut) beside it. None of the three is there when
+            nothing was cut, so a schema without ``more`` is whole.
         """
         return self._call('schema', graph=graph, refresh=bool(refresh))
 

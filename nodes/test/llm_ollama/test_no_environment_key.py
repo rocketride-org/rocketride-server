@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Ollama's client takes the node's key and server, never OPENAI_* from the environment (R424).
+"""Ollama's client takes the node's key and server, never OPENAI_* from the environment.
 
 ChatOpenAI given no key reads OPENAI_API_KEY, and the openai SDK under it does
 the same; given no base URL they read OPENAI_API_BASE and OPENAI_BASE_URL. An

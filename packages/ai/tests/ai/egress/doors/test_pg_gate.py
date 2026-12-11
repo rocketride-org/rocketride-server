@@ -64,6 +64,7 @@ from ai.egress.doors.pg_gate import (
     MAX_CYCLE_NOTICES,
     MAX_FIELD,
     GateRefusal,
+    gate_largest,
     is_bare_begin,
     libpq_timeout,
     open_gate,
@@ -554,6 +555,35 @@ def test_after_a_nulled_row_every_later_row_of_the_cycle_is_dropped(scripts, gat
     gate.arm(1000)
     cur.execute('SELECT ok')
     assert cur.fetchall() == [('z',), ('y',)] and gate.flagged() is None and gate.flagged_count() is None
+
+
+def test_the_gate_counts_the_largest_message_libpq_received_whether_or_not_the_door_read_it(scripts, gated):
+    # Failing first: the gate counted no message's size for the door, which decided a connection's buffer by its
+    # own estimate of the rows it read: rows nobody fetched, a flagged batch's and a jsonb value (16 bytes to
+    # wire_length) were never in it. libpq's input buffer grows to fit the largest message and never shrinks
+    big = b'b' * (2 * 1024 * 1024)
+    script = scripts(rows_of({'SELECT big': [[b'a'], [big]], 'SELECT small': [[b's']]}))
+    conn, gate = gated(script)
+    assert gate_largest(gate) == gate.largest_message()
+    cur = conn.cursor()
+    gate.arm(MAX_RESULT_BYTES)
+    # A plain cursor: libpq holds the whole result at execute; the door reads none of it here
+    cur.execute('SELECT big')
+    assert gate.largest_message() == row_wire(len(big)) == gate_largest(gate)
+    # A later, smaller result leaves it: the buffer kept its size
+    gate.arm(MAX_RESULT_BYTES)
+    cur.execute('SELECT small')
+    assert cur.fetchall() == [('s',)] and gate.largest_message() == row_wire(len(big))
+    # A NULLed row is counted at the stub libpq received, never at the row the database sent
+    script2 = scripts(rows_of({'SELECT over': [[OVER]]}))
+    conn2, gate2 = gated(script2)
+    gate2.arm(1000)
+    cur2 = conn2.cursor()
+    cur2.execute('SELECT over')
+    assert cur2.fetchall() == [(None,)] and gate2.flagged() == FLAG_OVER_CAP
+    assert gate2.largest_message() < row_wire(len(OVER))
+    # A stand-in without the count, or None, counts nothing
+    assert gate_largest(None) == 0 and gate_largest(object()) == 0
 
 
 def test_a_flagged_cycle_forwards_one_null_row_however_many_rows_follow(scripts):

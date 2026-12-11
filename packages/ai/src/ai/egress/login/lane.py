@@ -70,7 +70,7 @@ NO_TLS_FOR_CLIENT_CERT = 'The connection has a client certificate, so the server
 READ_SCOPE = 'read'
 WRITE_SCOPE = 'write'
 
-#: The tiers, which share a login connection's scopes list with the databases it allows (D1)
+#: The tiers, which share a login connection's scopes list with the databases it allows
 LOGIN_TIERS = (READ_SCOPE, WRITE_SCOPE)
 
 #: Why no database named as a tier is granted: it would grant that tier too
@@ -174,7 +174,7 @@ class TlsPolicy:
         client: Optional['ClientCert'] = None,
     ) -> str:
         """
-        The sslmode one upstream's hop uses (R75; D5): :meth:`for_upstream`'s rule, with no context built.
+        The sslmode one upstream's hop uses: :meth:`for_upstream`'s rule, with no context built.
 
         Args:
             addresses: The checked addresses the host resolved to.
@@ -215,7 +215,7 @@ class TlsPolicy:
         roots: OperatorRoots = OperatorRoots(),
     ) -> 'TlsPolicy':
         """
-        The policy for one upstream (R75; D5).
+        The policy for one upstream.
 
         On a hosted server, an upstream with any public address is
         ``verify-full``, whatever the connection says: plaintext to a public

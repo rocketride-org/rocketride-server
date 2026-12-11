@@ -79,7 +79,9 @@ quality, and the intentionally restricted direct-execution path.
 
 **Connection URI** defaults to `neo4j://localhost:7687`; use the `neo4j://` or
 `bolt://` forms for plaintext connections and the `neo4j+s://` or `bolt+s://`
-forms for TLS. **Database name** defaults to `neo4j`. Change either to point at
+forms for TLS. With `RR_OUTBOUND_CA_FILE` set on the engine, a `+s` URI also
+trusts that file's CA beside the system's roots, still checking the host name.
+**Database name** defaults to `neo4j`. Change either to point at
 the instance and database containing the graph the node should query. At
 startup and when saving configuration, the driver verifies connectivity and
 runs `RETURN 1` against that specific database, so a wrong database name or
@@ -134,6 +136,17 @@ Token** to use the configured token through `neo4j.bearer_auth`. The save-time
 probe reports authentication, connectivity, and Neo4j errors as warnings;
 pipeline startup then fails fast if the configured server or database cannot
 be verified.
+
+Choose **Neo4j connection** to sign in with a Neo4j connection, chosen in
+Settings > Agent Connections. The connection holds the server's Bolt URI, a
+user (empty is `neo4j`), and exactly one of a password or a bearer token. The
+node fetches it once when it starts and sends the login only to the
+connection's URI; the node's own **Connection URI** is not used, and its
+**Database name** still is. The save-time probe skips this method, since only a
+start fetches the connection. Only this method asks for a connection: a node on
+**Username & Password** (an empty password included, as on a server with
+authentication off) or **Bearer Token** uses its own settings and runs as
+before.
 
 ## Limitations
 

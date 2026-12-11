@@ -66,7 +66,7 @@ class IInstance(IInstanceBase):
         - ``segv``: a read of address 0. (``ctypes.string_at(0)`` would only
           raise ``OSError`` on Windows, where ctypes guards its foreign calls.)
         - ``segv-1536m``: the same, holding 1.5 GiB of written memory first,
-          so a core dump of the process would take seconds (R348). It says
+          so a core dump of the process would take seconds. It says
           the process's dumpable flag first, on a line of its own
           (``DUMPABLE <n>``), so a test reads the flag itself.
         - ``abort``: ``os.abort()``.

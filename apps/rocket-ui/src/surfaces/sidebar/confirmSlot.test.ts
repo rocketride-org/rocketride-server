@@ -30,15 +30,15 @@ import { holdConfirm } from './confirmSlot';
 import type { IConfirmSlot } from './confirmSlot';
 
 test('a confirmation displaced by another settles as cancelled', async () => {
-	// A Delete's confirmation, then a restart offer that replaces its dialog
+	// A Delete's confirmation, then a refused Play's connections offer that replaces its dialog
 	const slot: IConfirmSlot = { current: null };
 	const deleting = new Promise<boolean>((resolve) => holdConfirm(slot, resolve));
-	const restarting = new Promise<boolean>((resolve) => holdConfirm(slot, resolve));
+	const offering = new Promise<boolean>((resolve) => holdConfirm(slot, resolve));
 
-	// The Delete's caller hears "cancelled" at once; the restart offer is the one now pending
+	// The Delete's caller hears "cancelled" at once; the connections offer is the one now pending
 	assert.equal(await deleting, false);
 	slot.current?.(true);
-	assert.equal(await restarting, true);
+	assert.equal(await offering, true);
 });
 
 test('the first confirmation waits in the slot with nothing to displace', () => {

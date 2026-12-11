@@ -8,9 +8,10 @@
 The layer L1/L2 deliberately stub out: a **real** RocketRide engine spawns the
 discord node from ``engine_min.pipe``, a real pipeline (prompt -> OpenAI ->
 answers) answers, and a **second** Discord identity (the "driver" bot) posts the
-questions and reads back what the node posted. Nothing here holds the token of
-the bot under test — the engine resolves ``${ROCKETRIDE_DISCORD_*}`` from its
-own environment.
+questions and reads back what the node posted. The pipe is started with the
+token of the bot under test (``ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN`` in the
+harness's environment) in the node's settings, and the guild, channel and role
+ids of the id map's ``engine`` block.
 
 The module skips unless ``DISCORD_LIVE=1``, ``ROCKETRIDE_URI`` is set and its
 host:port accepts a connection, and the driver token can be read; see the
@@ -62,11 +63,17 @@ requires_engine = pytest.mark.skipif(bool(SKIP_REASON), reason=SKIP_REASON or 'e
 
 
 def _pipeline(config, *, reply_mode: str):
-    """``engine_min.pipe`` with the two knobs each test owns set in code."""
+    """``engine_min.pipe`` with the bot token, the ids and the two knobs each test owns set in code."""
     with open(PIPE_PATH, encoding='utf-8') as handle:
         pipeline = json.load(handle)
     component = next(item for item in pipeline['components'] if item['id'] == 'discord_1')
+    # The token rides in the node's settings, not a Discord connection
+    component['config']['authMode'] = 'settings'
     parameters = component['config']['parameters']
+    parameters['botToken'] = os.environ.get('ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN', '')
+    parameters['guildIds'] = [config['guildId']]
+    parameters['channelIds'] = [config['supportChannelId']]
+    parameters['allowedMentionRoleIds'] = [config['teamRoleId']] if config['teamRoleId'] else []
     parameters['replyMode'] = reply_mode
     parameters['allowedBotIds'] = [config['driverBotId']]
     return pipeline

@@ -36,9 +36,9 @@ import * as vscode from 'vscode';
 // Deep import on purpose: the tools/core BARREL exports the builtin
 // registry, which carries React/shell types the extension host's no-DOM
 // compile must never see. workspaceFs is the pure capability contract.
-// Deep leaf import: the extension host must not pull the shell's React
-// barrel; the capability interface lives in a dependency-free module.
-import type { WorkspaceFs } from 'shell/src/workspace/workspaceFs';
+// Nor the shell's React barrel: the capability interface is a member of the
+// shell's DOM-free entry, which is what a Node-only realm imports.
+import type { WorkspaceFs } from 'shell/core';
 
 /** The extension host's workspace-FS capability (direct access, no RPC). */
 export const hostWorkspaceFs: WorkspaceFs = {

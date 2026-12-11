@@ -59,9 +59,10 @@ from ai.account.audience import deploy_scope_of
 from ai.account.base import AccountBase
 from ai.account.roots import KIND_ME, KIND_TEAM, format_root
 from ai.modules.task.address import build_address
-from ai.account.models import home_team, resolve_run_permissions
+from ai.account.models import home_team, resolve_run_permissions, run_view
 from ai.constants import CONST_TEARDOWN_WAIT_TIMEOUT
 from ..address import in_endpoint_scope, validate_app_id
+from .cmd_monitor import MonitorCommands
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
 from ..engine_key import key_owner
 from ..task_control import RESOLVE_ATTACH
@@ -124,7 +125,7 @@ class TaskCommands(DAPConn):
         """
         pass
 
-    async def on_execute(self, request: Dict[str, Any], *, apply_env: bool = False) -> Dict[str, Any]:
+    async def on_execute(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Handle DAP 'execute' command to start a task without debugging.
 
@@ -147,11 +148,10 @@ class TaskCommands(DAPConn):
                   caller, and the control is marked as the app's
                   (index key ``...@<appId>#ref.<version>``, connection choices
                   under ``app:<appId>/<project_id>``). No ``pipeline``,
-                  ``token`` or ``appId`` beside it
-            apply_env: Set by ``submit`` only, never by the DAP dispatch: a
-                live ``@spec`` control of the same spec with other
-                environment values takes the call's values in place
-                (``TaskServer.start_task``)
+                  ``token`` or ``appId`` beside it. An ``env`` an older
+                  client still sends is applied to nothing and refuses
+                  nothing: the reply lists it in ``ignored``
+                  (``TaskServer.start_task``)
 
         Returns:
             Dict[str, Any]: Execute response with the task address and initialization event
@@ -182,7 +182,7 @@ class TaskCommands(DAPConn):
             # the trusted in-process dispatch (start_server_task_as_team sets
             # it on its connection), never DAP arguments, so a remote client
             # can neither spoof a deploy run nor pick the team, org or user it
-            # is billed under or whose environment it runs with
+            # is billed under or whose team layer it runs with
             trusted = getattr(self, '_trusted_attribution', None)
 
             # A deployment run never names an app's pipe (R252): its artifact is the pipe
@@ -201,8 +201,7 @@ class TaskCommands(DAPConn):
 
             if trusted is not None:
                 # The dispatch computed the whole row: owner, payer, ledger
-                # user and team, environment, caller. Nothing of the caller's
-                # own env rides a name call (plan 1)
+                # user and team, team layer, caller
                 response = await self._server.start_task(
                     request,
                     self,
@@ -240,15 +239,15 @@ class TaskCommands(DAPConn):
             # The session org's developer id, read with the snapshot (no await between)
             developer_id = _developer_id_of(self) or ''
 
-            # Verify task.control on the run team BEFORE any secret handling,
-            # since the control's environment pulls that team's secrets.
+            # Verify task.control on the run team BEFORE anything is resolved
+            # for the run on that team (its nodes' connections).
             self.verify_team_permission(team_id, 'task.control')
 
             # Resolve the org that owns the TARGET team: members via their
             # own org, sys.admin/internal via the account backend — the task
             # file must never carry an empty
-            # orgId as trusted identity, and the environment's org layer must
-            # be the TARGET team's real org.
+            # orgId as trusted identity, and the run's org must be the
+            # TARGET team's real org.
             org_id = await self.resolve_org_for_team(team_id)
 
             # An app's own pipe, named by reference (R252): the server loads
@@ -266,15 +265,6 @@ class TaskCommands(DAPConn):
                 request = with_loaded_pipeline(request, pipeline)
                 args = request['arguments']
                 self.verify_plans(info, pipeline)
-
-            # The caller's own ROCKETRIDE_* values: the top layer of the
-            # control's environment chain (plan 6.2), which start_task
-            # resolves once for the control and, for its private engine, at
-            # each (re)start: one chain. Placeholders resolve from saved
-            # org/team/user secrets only; the server's own RR_* settings are
-            # never a layer, sys.admin included.
-            raw_env = args.get('env', {})
-            caller_env = {k: v for k, v in raw_env.items() if k.startswith('ROCKETRIDE_')}
 
             # The app the spec is run for, when the call names one:
             # attribution only. Nothing is checked but its grammar: the
@@ -311,10 +301,8 @@ class TaskCommands(DAPConn):
                 team_id=team_id,
                 org_id=org_id,
                 developer_id=developer_id,
-                caller_env=caller_env,
                 env_team=home_team(info) or team_id,
                 owner_account=info,
-                apply_env=apply_env,
                 app_id=app_id,
                 by_reference=by_reference,
             )
@@ -394,7 +382,8 @@ class TaskCommands(DAPConn):
         Args:
             request (Dict[str, Any]): Restart request whose arguments carry
                 the control id in ``token``, the ``pipeline`` and optionally
-                ``env``, ``ttl`` and ``pipelineTraceLevel``
+                ``ttl`` and ``pipelineTraceLevel``; an ``env`` is applied to
+                nothing
 
         Returns:
             Dict[str, Any]: The control's identity stamps
@@ -409,10 +398,10 @@ class TaskCommands(DAPConn):
             # task.control holder restart other teams' tasks.
             control = self.get_control(request, 'task.control')
 
-            # A restart decrypts the team's CURRENT secrets again (the task loads
-            # its ${...} values at every start), so re-check access to the team as
-            # on_execute does: get_control gives a run's owner access without
-            # asking whether they are still on the team.
+            # A restart resolves the run's node connections on the team again,
+            # so re-check access to the team as on_execute does: get_control
+            # gives a run's owner access without asking whether they are still
+            # on the team.
             self.verify_team_permission(control.teamId, 'task.control')
 
             # The new spec goes on the control in place; nothing is started
@@ -458,8 +447,10 @@ class TaskCommands(DAPConn):
             Exception: If task retrieval fails or status cannot be obtained
         """
         try:
-            # Resolve the caller's control
+            # Resolve the caller's control; the credential keeps to its own scope, its owner's own run included
             control = self.get_control(request, 'task.monitor')
+            if not MonitorCommands._credential_admits(self, run_view(self._account_info, control)):
+                raise PermissionError("Permission 'task.monitor' denied for this task")
 
             # The engine's status projected to THIS control (plan 7.5): the
             # engine's availability always, and on a shared engine the
@@ -555,9 +546,20 @@ class TaskCommands(DAPConn):
         Args:
             control: The control (``TaskControl``) the caller may monitor.
 
+        Seeing a run (``run_view``) is not reading its source: the caller of a
+        team or org run sees its events and status, and reads its pipeline
+        only when they hold ``task.monitor`` on the run itself, and the key
+        they connect with holds it too, its owner's own run included.
+
         Returns:
-            True for the caller's own spec, or a publication of the caller's own organization.
+            True for the caller's own spec, or a publication of the caller's own organization, on a run they monitor.
         """
+        if 'task.monitor' not in resolve_run_permissions(self._account_info, control):
+            return False
+        try:
+            self.verify_permission('task.monitor')
+        except PermissionError:
+            return False
         if control.deployment is None:
             return True
         return control.deployment.org_id == AccountBase._org_id_of(getattr(self, '_account_info', None))
@@ -566,8 +568,8 @@ class TaskCommands(DAPConn):
         """
         Handle DAP 'rrext_get_pipeline' command to retrieve the unresolved pipeline for a task.
 
-        Returns the original pipeline dict as stored on the task — placeholders such as
-        ${ROCKETRIDE_API_KEY} are NOT substituted, so no secrets are exposed.
+        Returns the original pipeline dict as stored on the task, as written: nothing
+        in it was filled from an environment.
 
         A control that serves through a publication runs its publisher's
         pipeline: its source goes only to the publisher's organization
@@ -590,15 +592,22 @@ class TaskCommands(DAPConn):
             # Step 1: locate the control — verifies task.monitor permission.
             control = self.get_control(request, 'task.monitor')
 
-            # Step 2: a published pipeline's source is its publisher's (R176)
+            # Step 2: seeing a run is not reading its source: the caller of a team or org run who holds no
+            # task.monitor on it watches its events and status, never its pipeline
+            if 'task.monitor' not in resolve_run_permissions(self._account_info, control):
+                raise PermissionError(f"Permission 'task.monitor' denied for the pipeline of {control.address!r}")
+            # And the key keeps to its own scope, its owner's own run included
+            self.verify_permission('task.monitor')
+
+            # Step 3: a published pipeline's source is its publisher's (R176)
             if not self._reads_source(control):
                 raise PermissionError(
                     f'The pipeline of {control.address!r} is published by another organization: '
                     'only its publisher reads its source'
                 )
 
-            # Step 3: return the spec THIS control submitted, unresolved
-            # (${...} placeholders intact). The engine may hold a spec of
+            # Step 4: return the spec THIS control submitted, as written. The
+            # engine may hold a spec of
             # another control with the same content key.
             return self.build_response(request, body={'pipeline': control.pipeline})
 
@@ -656,13 +665,22 @@ class TaskCommands(DAPConn):
                 team_id, _kind = deploy_scope_of(team_id, str(info.userId or ''))
                 root = '' if team_id else '@me'
 
-            # Verify permission against the requested scope: the named team
-            # for a team lookup, the caller's default context otherwise
-            # (prior art: cmd_log._verify_log_access).
+            # The credential's own scope for the requested scope: the named
+            # team for a team lookup, the caller's grants otherwise. task.data
+            # is enough here: whose control answers is decided below by the
+            # resolver, whose task.monitor asks run_view (the caller's own
+            # control, an org run's included; a run with no caller only for
+            # whoever sees it)
             if team_id:
-                self.verify_team_permission(team_id, 'task.monitor')
+                try:
+                    self.verify_team_permission(team_id, 'task.monitor')
+                except PermissionError:
+                    self.verify_team_permission(team_id, 'task.data')
             else:
-                self.verify_permission('task.monitor')
+                try:
+                    self.verify_permission('task.monitor')
+                except PermissionError:
+                    self.verify_permission('task.data')
 
             # ONE resolver (plan 3.2): the address is the caller's developer
             # id, the short pipe id and the source, rooted at the scope the
@@ -723,18 +741,21 @@ class TaskCommands(DAPConn):
         try:
             tasks = []
 
-            # Iterate all tasks the caller may see: user-owned runs (dev and
-            # @me deploys) are OWNER-ONLY — the caller's own runs stay
-            # visible across an org switch (identity, not team, is the key)
-            # and a teammate's personal runs never appear; team-owned deploy
-            # runs list for anyone with permissions on the run's team.
+            # Iterate all tasks the caller sees, by THE one rule (run_view):
+            # their own runs (across an org switch: identity, not team, is the
+            # key; an org run they call included), the runs of a team they
+            # hold the team view of (team.admin or task.monitor on it), and
+            # as an org admin every run of the org; a teammate's personal run
+            # appears to nobody but its owner and the org's admins.
             # Authorization is PER RUN — a global verify_permission here
             # would evaluate the caller's current dev-team context and hide
             # their own private runs after an org or dev-team switch. A key
             # with an endpoints scope lists only the runs inside it.
             endpoints = getattr(self._account_info, 'endpoints', None)
             for control in self._server._task_control.values():
-                if 'task.monitor' not in resolve_run_permissions(self._account_info, control):
+                view = run_view(self._account_info, control)
+                # The credential keeps to its own scope (_credential_admits), its owner's own run included
+                if view is None or not MonitorCommands._credential_admits(self, view):
                     continue
                 if not in_endpoint_scope(endpoints, control.address):
                     continue

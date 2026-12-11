@@ -178,7 +178,8 @@ export interface RocketRideClientConfig {
 	uri?: string;
 
 	/**
-	 * Environment variables dictionary for configuration and variable substitution.
+	 * Environment variables dictionary for the client's own connection
+	 * (`ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`); nothing from it is sent to a run.
 	 * If provided, it is copied and used instead of process.env. If omitted in
 	 * Node.js, string values are copied from process.env. The SDK does not load .env files.
 	 */

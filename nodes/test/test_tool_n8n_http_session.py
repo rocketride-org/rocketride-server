@@ -112,7 +112,7 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
 
     # Start the caller: one session, nothing read from the environment
     glb = gmod.IGlobal()
-    glb.glb = SimpleNamespace(logicalType='tool_n8n', connConfig={'baseUrl': 'http://n8n.test:5678', 'apiKey': 'k'})
+    glb.glb = SimpleNamespace(logicalType='tool_n8n', connConfig={'baseUrl': 'https://n8n.test:5678', 'apiKey': 'k'})
     glb.beginGlobal()
     assert len(_Session.built) == 1
     http = _Session.built[0]
@@ -137,9 +137,9 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
         assert inst.list_workflows({})['success'] is True
     assert len(_Session.built) == 1
     assert [(method, url) for method, url, _h in http.calls] == [
-        ('GET', 'http://n8n.test:5678/healthz'),
-        ('POST', 'http://n8n.test:5678/webhook/enrich'),
-        ('GET', 'http://n8n.test:5678/api/v1/workflows'),
+        ('GET', 'https://n8n.test:5678/healthz'),
+        ('POST', 'https://n8n.test:5678/webhook/enrich'),
+        ('GET', 'https://n8n.test:5678/api/v1/workflows'),
     ] * 2
 
     # The API key rides the API calls only, never a webhook, as before

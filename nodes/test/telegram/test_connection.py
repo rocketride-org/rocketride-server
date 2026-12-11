@@ -93,9 +93,9 @@ def test_the_service_declares_a_telegram_connection_for_the_connection_mode_only
     assert services['properties'][1] == 'telegram.authMode'
     assert definitions['telegram.authMode']['default'] == 'settings'
     assert [value for value, _title in definitions['telegram.authMode']['enum']] == ['settings', 'connection']
-    # The bot keeps its own token, secret, with its environment name, in its group; optional now
+    # The bot keeps its own token, secret, in its group, and declares no variable; optional now
     own = definitions['telegram.botToken']
-    assert own['secret'] is True and own['env'] == 'ROCKETRIDE_TELEGRAM_BOT_TOKEN'
+    assert own['secret'] is True and 'env' not in own
     assert own.get('optional') is True and 'required' not in own
     [group] = [p for p in services['properties'] if isinstance(p, dict) and p.get('name') == 'parameters']
     assert group['properties'] == ['telegram.botToken', 'telegram.mode', 'telegram.webhookUrl']

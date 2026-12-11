@@ -9,8 +9,8 @@ Masky node - global (shared) state.
 Reads the resolved node configuration and creates the ``MaskyDriver`` that
 serves the ``masky.*`` tools. The schema types, bounds and pins every setting
 and requires the API key; this module keeps the semantic checks the schema
-cannot express (an https base URL, a finite credit cap, a placeholder that was
-never filled), so a bad value fails the pipeline at start rather than on the
+cannot express (an http(s) base URL, a finite credit cap, a key that is
+<REDACTED>), so a bad value fails the pipeline at start rather than on the
 first record.
 """
 
@@ -19,7 +19,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import re
 import urllib.parse
 from collections.abc import Mapping
 from typing import Any, Dict, List
@@ -30,20 +29,12 @@ from .masky_client import MaskyClient, normalize_base_url
 from .masky_core import LIMITS, MASKY_BASE_URL
 from .masky_driver import MaskyDriver
 
-# Plain http is accepted only for these hosts (a local mock server), so the API
-# key, sent as a Bearer header on every request, never crosses a network unencrypted.
-LOCAL_HOSTS = ('localhost', '127.0.0.1', '::1')
-
-# A ${NAME} the task did not fill, or the <REDACTED> the server substitutes
-# for a non-ROCKETRIDE_ placeholder: neither is a key to send anywhere
-_UNRESOLVED_CREDENTIAL = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|<REDACTED>')
-
 #: The credential type a node with no API key of its own asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'masky'
 
 
 def validate_base_url(raw: str) -> str:
-    """Return the base URL if it is https, or http to a loopback host; raise ValueError otherwise."""
+    """Return the base URL if it is http:// or https:// with a host; raise ValueError otherwise."""
     url = (raw or '').strip()
     try:
         parts = urllib.parse.urlsplit(url)
@@ -51,14 +42,9 @@ def validate_base_url(raw: str) -> str:
     except ValueError:
         parts, host = None, ''
     scheme = parts.scheme.lower() if parts else ''
-    if scheme == 'https' and host:
+    if scheme in ('https', 'http') and host:
         return url
-    if scheme == 'http' and host in LOCAL_HOSTS:
-        return url
-    raise ValueError(
-        'baseUrl must start with https:// (plain http is allowed only for localhost, 127.0.0.1 or ::1), '
-        'so the API key is never sent unencrypted.'
-    )
+    raise ValueError('baseUrl must be an http:// or https:// address with a host name.')
 
 
 def _endpoint_of(base_url: str) -> tuple:
@@ -78,16 +64,27 @@ def _endpoint_of(base_url: str) -> tuple:
     return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
 
 
-def check_api_key(value: Any) -> str:
-    """Return the stripped key; raise ValueError when it is blank or an unfilled placeholder."""
+def check_api_key(value: Any, *, connection: bool = False) -> str:
+    """
+    Return the stripped key; raise ValueError when it is blank or holds ``<REDACTED>`` where a key was taken out.
+
+    Args:
+        value: The key as configured.
+        connection: The key is the Masky connection's, not the node's API Key setting; the message names where it
+            is written, never the key.
+    """
     key = str(value or '').strip()
     if not key:
         raise ValueError('Masky API key not configured. Get one at https://masky.ai/developer')
-    match = _UNRESOLVED_CREDENTIAL.search(key)
-    if match:
+    if '<REDACTED>' in key:
+        if connection:
+            raise ValueError(
+                "tool_masky: the Masky connection's API key holds <REDACTED> in place of a key; write the key "
+                'itself in the connection (Settings > Agent Connections)'
+            )
         raise ValueError(
-            f'tool_masky.apikey is an unfilled placeholder ({match.group(0)}): save the variable it names '
-            'under Environment Variables, or paste the key'
+            "tool_masky: the node's API Key setting holds <REDACTED> in place of a key; write the key itself in "
+            'it, or leave it empty to use a Masky connection'
         )
     return key
 
@@ -263,9 +260,11 @@ class IGlobal(IGlobalBase):
 
         load_depends(__file__)
 
-        # Step 1: the resolved config: the key a required secret (a
-        # ${ROCKETRIDE_MASKY_KEY} reference resolved per call, no process-env
-        # fallback), the base URL an endpoint (env), the tool namespace the control's
+        # Step 1: the resolved config: the key a secret written in the node's API Key
+        # setting or, left empty, its Masky connection's (no process-env fallback);
+        # the base URL the node's hidden API base URL setting (Masky's API unless set)
+        # beside its own key, or the connection's endpoint beside the connection's key;
+        # the tool namespace and the control settings the node's own
         cfg = self.config
 
         # The node's settings, not params: a call cannot widen them. A value the node
@@ -279,7 +278,6 @@ class IGlobal(IGlobalBase):
 
         try:
             if str(cfg.apikey or '').strip():
-                # A ${ROCKETRIDE_...} placeholder with no saved value must not reach Masky as the key.
                 api_key = check_api_key(cfg.apikey)
                 base_url = validate_base_url(cfg.baseUrl)
             else:
@@ -324,8 +322,8 @@ class IGlobal(IGlobalBase):
 
         Raises:
             ValueError: A node base URL beside the connection, no connection to be had (the server's words, and what
-                to do), or a connection whose key is blank or a placeholder, or whose endpoint is not https (or http
-                to a loopback host). Never quotes the key.
+                to do), or a connection whose key is blank or a placeholder, or whose endpoint is not an http(s)
+                address. Never quotes the key.
         """
         if _endpoint_of(str(node_base_url or '').strip()) != _endpoint_of(MASKY_BASE_URL):
             raise ValueError(
@@ -339,7 +337,7 @@ class IGlobal(IGlobalBase):
                 f'tool_masky has no API key of its own, and no Masky connection could be had ({e}); set its API key, '
                 'or choose a connection for this node in its settings, or add one under Settings > Agent Connections'
             ) from None
-        api_key = check_api_key(fields.get('apikey'))
+        api_key = check_api_key(fields.get('apikey'), connection=True)
         base_url = validate_base_url(str(fields.get('endpoint') or '').strip() or MASKY_BASE_URL)
         return api_key, base_url
 

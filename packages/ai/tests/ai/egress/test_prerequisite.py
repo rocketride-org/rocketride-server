@@ -21,7 +21,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Tests for the missing-prerequisite switch (R357): a skip in a bare checkout, a failure where RR_TEST_STRICT=1."""
+"""Tests for the missing-prerequisite switch: a skip in a bare checkout, a failure where RR_TEST_STRICT=1."""
 
 from __future__ import annotations
 

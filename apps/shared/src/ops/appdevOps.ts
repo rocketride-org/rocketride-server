@@ -14,7 +14,7 @@
 // store VFS inside its own realm and serves none of them.
 // =============================================================================
 
-import type { ShellOpMap, ShellOpSpec } from 'shell/src/ops/busOps';
+import type { ShellOpMap, ShellOpSpec } from 'shell/core';
 import type { NewAppIdentity } from '../tools/appdev/types';
 import type { FrameOptions } from '../tools/appdev/templates';
 

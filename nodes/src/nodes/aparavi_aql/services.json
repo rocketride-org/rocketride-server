@@ -108,8 +108,7 @@
 			"type": "string",
 			"title": "Password",
 			"description": "Aparavi login password",
-			"secret": true,
-			"env": "ROCKETRIDE_APARAVI_PASSWORD"
+			"secret": true
 		},
 		"aparavi_connection.url": {
 			"type": "string",

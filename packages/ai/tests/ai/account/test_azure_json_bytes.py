@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Documents on an Azure store read back through the handle API with the bytes they were written with (R447).
+"""Documents on an Azure store read back through the handle API with the bytes they were written with.
 
 The Azure provider is driven against a fake blob that keeps what is uploaded and serves it back, so the bytes a write
 stores and the bytes a read returns are what the real service would hold. Each blob is one object: ``upload_blob``
@@ -115,7 +115,7 @@ async def test_create_json_round_trips_non_ascii_text(blobs):
 
 @pytest.mark.asyncio
 async def test_put_json_stores_its_payload_as_given(blobs):
-    """put_json goes through write_object: the stored bytes are the payload, never re-encoded as text (R447)."""
+    """put_json goes through write_object: the stored bytes are the payload, never re-encoded as text."""
     fs = _file_store()
 
     written = await fs.put_json('doc.json', DOCUMENT)
@@ -127,7 +127,7 @@ async def test_put_json_stores_its_payload_as_given(blobs):
 
 @pytest.mark.asyncio
 async def test_the_app_build_log_reads_back_through_the_handle_api_unchanged(blobs, monkeypatch):
-    """The build log holds raw UTF-8 (a build prints ✓ and …), and the build_log verb reads it with open_read (R447).
+    """The build log holds raw UTF-8 (a build prints ✓ and …), and the build_log verb reads it with open_read.
 
     Written through the base write_bytes, Azure stored it re-encoded and the handle API read it back garbled.
     """

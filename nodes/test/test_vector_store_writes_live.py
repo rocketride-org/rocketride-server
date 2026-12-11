@@ -11,7 +11,7 @@ a pgvector database. Each test uses a unique table; no existing data is
 modified. The Doc models and DocumentStoreBase are real, including their
 schema row.
 
-rocketride_vector has no SQL in the engine any more (R7): its Store calls the
+rocketride_vector has no SQL in the engine any more: its Store calls the
 instance's vector door, and the server's vector backend runs the statements.
 Its write-path regressions (an object's chunk 0 starts it over and nothing
 else does, #1986; the tools page past their caps) therefore run end to end

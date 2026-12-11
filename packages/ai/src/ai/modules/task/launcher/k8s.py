@@ -38,7 +38,7 @@ Nothing of a task is kept in the cluster: the Job's manifest holds neither the
 task file nor a value of the environment. Both travel in one tar stream on the
 attach's stdin, with the run's packaged nodes, which the container's command
 (``BOOTSTRAP``) unpacks before it becomes the engine. What follows the archive on that stdin is the engine's
-own: the launch line, when the launch has one, written after the archive (R293, R294); its staying open is
+own: the launch line, when the launch has one, written after the archive; its staying open is
 what ``--autoterm`` watches.
 """
 

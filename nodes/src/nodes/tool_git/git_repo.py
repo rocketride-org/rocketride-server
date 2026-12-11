@@ -421,7 +421,7 @@ class _ConnectionCallbacks(_TokenCallbacks):
         allowed_types: int,
     ) -> pygit2.UserPass:
         """Return the connection's UserPass for a URL on its origin; any other URL, or an unguarded call, is refused."""
-        # The URL libgit2 is authenticating: https, the connection's host and port, under its path; never quoted
+        # The URL libgit2 is authenticating: the connection's scheme, host and port, under its path; never quoted
         try:
             self._origin.require(url, 'The Git remote URL')
         except ValueError as exc:
@@ -520,6 +520,19 @@ def scrub_credentials(exc: Exception) -> str:
         done = end
     out.append(text[done:])
     return ''.join(out)
+
+
+def _without_login(url: str) -> str:
+    """*url* with any user name and password before its host removed, for a tool result that names the URL.
+
+    Only a URL with a scheme can carry a password (``https://user:pass@host/repo``): its authority, up to its last
+    ``@``, loses the login. SSH's short form ``user@host:path`` holds a user name and no password, and is kept as it is.
+    """
+    head, sep, rest = url.partition('://')
+    if not sep:
+        return url
+    authority, slash, path = rest.partition('/')
+    return f'{head}{sep}{authority.rpartition("@")[2]}{slash}{path}'
 
 
 def _in_git_dir(full: PurePath, workdir: PurePath) -> bool:
@@ -758,6 +771,10 @@ class GitRepo:
         if not str(url).lower().startswith(('https://', 'http://')):
             # Not smart HTTP: the connection's token is a user name and password, which only HTTP(S) takes
             return
+        # A remote whose authority is not plain (a backslash, a space, a second @) names one host to one parser and
+        # another to the probe's client: refused before the probe sends the token anywhere
+        if _url_refused(url):
+            raise GitError(_URL_NOT_PLAIN)
         _refuse_off_origin_redirect(url, service, self._username, self._token, self._origin)
 
     def _require_repo(self) -> pygit2.Repository:
@@ -841,16 +858,18 @@ class GitRepo:
         self._repo = repo
         self._repo_path = path
 
-        # Step 5: an empty remote leaves HEAD unborn: its branch is the one HEAD names, and there is no commit
+        # Step 5: an empty remote leaves HEAD unborn: its branch is the one HEAD names, and there is no commit. The
+        # result names the URL without a user name or password written in it
+        shown = _without_login(url)
         if repo.head_is_unborn:
             target = repo.lookup_reference('HEAD').target
             name = (
                 target[len('refs/heads/') :] if isinstance(target, str) and target.startswith('refs/heads/') else None
             )
-            return {'status': 'cloned', 'url': url, 'path': path, 'branch': name, 'sha': None, 'empty': True}
+            return {'status': 'cloned', 'url': shown, 'path': path, 'branch': name, 'sha': None, 'empty': True}
         return {
             'status': 'cloned',
-            'url': url,
+            'url': shown,
             'path': path,
             'branch': repo.head.shorthand,
             'sha': str(repo.head.target),

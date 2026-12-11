@@ -23,16 +23,15 @@
  */
 
 /**
- * `restart()` and a spec `submit()` send the environment `use()` sends — no server required.
+ * No start or restart sends environment values — no server required.
  *
- * A restart puts its pipeline on the same control with the client's
- * `ROCKETRIDE_*` values and the per-call `env` laid over them, built by the
- * one helper `use()` and a spec `submit()` use; the control keeps its id, so
- * the restart resolves to nothing. A team's deployed run takes no caller
- * environment, and neither does a name call: only an explicit `env` goes there.
- * A control the restart moved off its engine says so in its status
- * (`awaitingRequestAfterRestart`) and in the end the task channel sends
- * (`reason: 'restart'`).
+ * The client's environment is read only for its own connection: `use()`,
+ * `submit()` and `restart()` send no `env` argument, whatever the client's
+ * `ROCKETRIDE_*` values are, and an `env` an untyped caller still passes is
+ * not forwarded. A restart puts its pipeline on the same control, which keeps
+ * its id, so the restart resolves to nothing. A control the restart moved off
+ * its engine says so in its status (`awaitingRequestAfterRestart`) and in the
+ * end the task channel sends (`reason: 'restart'`).
  */
 
 import { RocketRideClient } from '../src/client/client';
@@ -69,67 +68,38 @@ function recordingClient(): { client: RocketRideClient; sent: Sent[] } {
 	return { client, sent };
 }
 
-describe('restart() sends the environment use() sends', () => {
-	it('sends the client ROCKETRIDE_* values with the per-call env on top', async () => {
-		const { client, sent } = recordingClient();
-
-		await client.restart({ token: CONTROL_ID, projectId: 'docBrain', source: 'webhook_1', pipeline: PIPELINE, env: { ROCKETRIDE_MODEL: 'large' } });
-
-		expect(sent[0].command).toBe('restart');
-		expect(sent[0].arguments.env).toEqual({ ROCKETRIDE_TONE: 'dry', ROCKETRIDE_MODEL: 'large' });
-	});
-
-	it('sends what use() sends when env is omitted', async () => {
+describe('no start or restart sends environment values', () => {
+	it('sends no env on use(), a spec or name submit(), or a restart', async () => {
 		const { client, sent } = recordingClient();
 
 		await client.use({ pipeline: PIPELINE });
+		await client.submit({ pipeline: PIPELINE, data: 'x' });
+		await client.submit({ name: 'acme.docBrain', data: 'x' });
 		await client.restart({ token: CONTROL_ID, projectId: 'docBrain', source: 'webhook_1', pipeline: PIPELINE });
-
-		expect(sent.map((s) => s.command)).toEqual(['execute', 'restart']);
-		expect(sent[0].arguments.env).toEqual({ ROCKETRIDE_TONE: 'dry', ROCKETRIDE_MODEL: 'small' });
-		expect(sent[1].arguments.env).toEqual(sent[0].arguments.env);
-	});
-
-	it('sends only an explicit env on a team restart', async () => {
-		const { client, sent } = recordingClient();
-
 		await client.restart({ token: CONTROL_ID, projectId: 'docBrain', source: 'webhook_1', pipeline: PIPELINE, teamId: 'team-1' });
-		await client.restart({ token: CONTROL_ID, projectId: 'docBrain', source: 'webhook_1', pipeline: PIPELINE, teamId: 'team-1', env: { ROCKETRIDE_MODEL: 'large' } });
 
-		expect(sent[0].arguments.teamId).toBe('team-1');
-		expect(sent[0].arguments).not.toHaveProperty('env');
-		expect(sent[1].arguments.env).toEqual({ ROCKETRIDE_MODEL: 'large' });
+		expect(sent.map((s) => s.command)).toEqual(['execute', 'rrext_submit', 'rrext_submit', 'restart', 'restart']);
+		for (const request of sent) expect(request.arguments).not.toHaveProperty('env');
+		expect(sent[4].arguments.teamId).toBe('team-1');
 	});
 
-	it('resolves to nothing: the control keeps its id', async () => {
+	it('does not forward an env an untyped caller still passes', async () => {
+		const { client, sent } = recordingClient();
+		const env = { env: { ROCKETRIDE_MODEL: 'large' } };
+
+		await client.use({ pipeline: PIPELINE, ...env } as Parameters<RocketRideClient['use']>[0]);
+		await client.submit({ name: 'acme.docBrain', data: 'x', ...env } as Parameters<RocketRideClient['submit']>[0]);
+		await client.restart({ token: CONTROL_ID, projectId: 'docBrain', source: 'webhook_1', pipeline: PIPELINE, ...env } as Parameters<RocketRideClient['restart']>[0]);
+
+		for (const request of sent) expect(request.arguments).not.toHaveProperty('env');
+	});
+
+	it('resolves a restart to nothing: the control keeps its id', async () => {
 		const { client } = recordingClient();
 
 		const result = await client.restart({ token: CONTROL_ID, projectId: 'docBrain', source: 'webhook_1', pipeline: PIPELINE });
 
 		expect(result).toBeUndefined();
-	});
-});
-
-describe('submit() sends the environment use() sends', () => {
-	it('sends the client ROCKETRIDE_* values with the per-call env on top on a spec call', async () => {
-		const { client, sent } = recordingClient();
-
-		await client.use({ pipeline: PIPELINE, env: { ROCKETRIDE_MODEL: 'large' } });
-		await client.submit({ pipeline: PIPELINE, data: 'x', env: { ROCKETRIDE_MODEL: 'large' } });
-
-		expect(sent.map((s) => s.command)).toEqual(['execute', 'rrext_submit']);
-		expect(sent[1].arguments.env).toEqual({ ROCKETRIDE_TONE: 'dry', ROCKETRIDE_MODEL: 'large' });
-		expect(sent[1].arguments.env).toEqual(sent[0].arguments.env);
-	});
-
-	it('sends only an explicit env on a name call', async () => {
-		const { client, sent } = recordingClient();
-
-		await client.submit({ name: 'acme.docBrain', data: 'x' });
-		await client.submit({ name: 'acme.docBrain', data: 'x', env: { ROCKETRIDE_MODEL: 'large' } });
-
-		expect(sent[0].arguments).not.toHaveProperty('env');
-		expect(sent[1].arguments.env).toEqual({ ROCKETRIDE_MODEL: 'large' });
 	});
 });
 

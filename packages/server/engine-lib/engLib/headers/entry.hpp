@@ -151,7 +151,7 @@ public:
         if (value < 0)
             return 0;
         else {
-            // jsoncpp<->NodeJS: 56 bits only (according to Rod Christensen )
+            // jsoncpp<->NodeJS: 56 bits only
             return value & 0xFF'FFFF'FFFF'FFFFull;
         }
     }

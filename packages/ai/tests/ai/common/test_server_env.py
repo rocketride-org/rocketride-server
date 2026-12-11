@@ -77,7 +77,7 @@ def test_one_error_names_every_retired_variable():
     [('MEDIA_TOOLKIT_FFMPEG', 'RR_MEDIA_FFMPEG'), ('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT', 'RR_MEDIA_FFMPEG_TIMEOUT')],
 )
 def test_the_media_toolkit_settings_under_their_old_names_refuse_the_start(old, new):
-    # The media nodes read these from their environment; the server reads the new names and passes flags (R427)
+    # The media nodes read these from their environment; the server reads the new names and passes flags
     assert RENAMED_SETTINGS[old] == new
     with pytest.raises(EnvironmentError, match=f'{old} has been renamed to {new}'):
         check_server_environment({old: '/opt/ffmpeg', 'PATH': '/usr/bin'})

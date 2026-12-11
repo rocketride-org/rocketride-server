@@ -115,35 +115,32 @@ class LaunchLine:
     """
     What one launch's engine reads on its stdin and its task file never carries (R293, R294).
 
-    ``TaskEngine._build_task`` puts the secrets here: this launch's whole
-    ``egress`` section, its token included, and a private engine's env
-    values. The engine merges them into the task it loaded, in memory
-    (``engLib/launch``). No field shows in a repr, so a log line of the
-    object carries nothing of them.
+    ``TaskEngine._build_task`` puts the secret here: this launch's whole
+    ``egress`` section, its token included. The engine merges it into the
+    task it loaded, in memory (``engLib/launch``). No field shows in a repr,
+    so a log line of the object carries nothing of it.
     """
 
     # The task's egress section as the egress service gave it, token included; None without the service
     egress: Optional[Dict[str, Any]] = field(default=None, repr=False)
-    # The engine's default environment (config.env); empty on a shared engine
-    env: Dict[str, str] = field(default_factory=dict, repr=False)
 
     @property
     def due(self) -> bool:
-        """Whether this launch has a line to deliver: an egress section, or an env value."""
-        return self.egress is not None or bool(self.env)
+        """Whether this launch has a line to deliver: an egress section."""
+        return self.egress is not None
 
     def encode(self) -> bytes:
         """
         The line as it is written to the engine's stdin.
 
-        ``{"v": 1, "env": {...}, "egress": {...}}`` and one newline: compact
-        JSON, ASCII only, so no byte of a value can end the line early.
-        ``egress`` is left out when there is none.
+        ``{"v": 1, "egress": {...}}`` and one newline: compact JSON, ASCII
+        only, so no byte of a value can end the line early. ``egress`` is
+        left out when there is none.
 
         Returns:
             The line, its newline included.
         """
-        line: Dict[str, Any] = {'v': LAUNCH_LINE_VERSION, 'env': dict(self.env)}
+        line: Dict[str, Any] = {'v': LAUNCH_LINE_VERSION}
         if self.egress is not None:
             line['egress'] = self.egress
         return json.dumps(line, separators=(',', ':'), ensure_ascii=True).encode('ascii') + b'\n'
@@ -156,8 +153,8 @@ class LaunchSpec:
     # The task's id, for names and labels
     task_id: str
     # The resolved task file; never logged, and not in a repr (a self-driven
-    # engine's component configs are in it, R286). The egress token and the
-    # env values are not: they ride launch_line
+    # engine's component configs are in it, R286). The egress token is not:
+    # it rides launch_line
     task_file: bytes = field(repr=False)
     # SHA-256 of the run's /task/data token (the token itself never leaves Task)
     token_sha256: str

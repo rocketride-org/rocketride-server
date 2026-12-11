@@ -4129,6 +4129,89 @@ def test_the_vector_waited_words_leave_every_other_failure_as_it_is():
     assert vector._waited_failure(interrupted, 'org') is interrupted
 
 
+# ==== The gate's largest message decides the connection's buffer ==============
+
+#: A message past DROP_CONNECTION_AFTER_ROW_BYTES, as the gate counts it (wire bytes)
+_LARGE_MESSAGE = 2 * 1024 * 1024 + 7
+
+
+class _CountedGate(_SettleGate):
+    """
+    A gate whose libpq received a message of ``largest`` wire bytes (``Gate.largest_message``), over a real pool.
+
+    The gate's own count is pinned against real psycopg2 in test_pg_gate.py; here it stands for a row the door read
+    through a plain cursor (``setup``), past a flag, or as a jsonb value its own note counts at 16 bytes.
+    """
+
+    def __init__(self, largest):
+        super().__init__()
+        from ai.egress.doors.memory import DoorMemory, Holder
+
+        self.largest = largest
+        self.pool = DoorMemory(256 * 1024 * 1024, 1.0)
+        self.holder = Holder('o', person='user/u', owner='team/t')
+
+    def largest_message(self):
+        return self.largest
+
+    @property
+    def held(self):
+        return self.holder.held
+
+    def reserve(self, size, deadline=None):
+        return self.pool.try_reserve(self.holder, size)
+
+    def settle(self, kept_reply_bytes):
+        super().settle(kept_reply_bytes)
+        self.pool.settle(self.holder, kept_reply_bytes)
+
+    def release(self):
+        super().release()
+        self.pool.release(self.holder)
+
+    def hand_over(self, size):
+        from ai.egress.doors.charge import Charge
+
+        moved = self.pool.hand_over(self.holder, size)
+        holder = self.holder
+        return Charge(self.pool, holder.party, holder.person, holder.owner, moved) if moved > 0 else None
+
+
+def test_pg_a_message_the_gate_counted_past_the_drop_size_drops_the_connection_outside_a_transaction(pg, monkeypatch):
+    # Failing first: the door decided by its own note of the rows it read, and info's setup row (a plain cursor's
+    # fetchone, never noted) left a grown buffer on a kept connection, uncounted
+    from ai.egress.doors.charge import release_reply
+
+    gate = _CountedGate(_LARGE_MESSAGE)
+    _gated(pg, monkeypatch, gate)
+    release_reply(_call(pg, 'info', collection='docs'))
+    assert pg._store._conn is None and len(pg.conns) == 1
+    # The mutation pair: a gate that counted nothing past the size keeps the connection
+    gate.largest = 1000
+    release_reply(_call(pg, 'info', collection='docs'))
+    assert pg._store._conn is pg.conns[-1] and len(pg.conns) == 2
+    assert gate.pool.used == 0
+
+
+def test_pg_a_message_the_gate_counted_past_the_drop_size_is_counted_inside_a_transaction(pg, monkeypatch):
+    # Failing first: inside the handle's transaction keep_retained ran only when the door's own note passed the size,
+    # so a buffer grown by rows it never noted (a flagged batch's, a plain cursor's) stayed uncounted
+    from ai.egress.doors.backend import retained_buffer
+    from ai.egress.doors.charge import release_reply
+
+    gate = _CountedGate(_LARGE_MESSAGE)
+    _gated(pg, monkeypatch, gate)
+    _call(pg, 'begin')
+    release_reply(_call(pg, 'get', collection='docs'))
+    store = pg._store
+    assert store.in_transaction and store._conn is not None
+    assert store._retained is not None and store._retained.size == retained_buffer(_LARGE_MESSAGE)
+    assert gate.pool.used == store._retained.size
+    # The transaction ends with the connection, and the buffer's count with it
+    _call(pg, 'rollback')
+    assert store._conn is None and store._retained is None and gate.pool.used == 0
+
+
 def test_pg_a_timeout_keeps_the_connection(pg):
     pg.answers['COUNT('] = lambda sql, params: psycopg2.errors.QueryCanceled(
         'canceling statement due to statement timeout'

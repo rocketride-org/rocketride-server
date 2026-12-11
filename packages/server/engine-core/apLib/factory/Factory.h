@@ -104,11 +104,11 @@ public:
 
     // The engine's layout stamp (engine::store::abiStamp), set by the engine
     // before it declares a node module: a module whose exported stamp differs,
-    // or that exports none, is refused at load, named (R394). 0, never set,
+    // or that exports none, is refused at load, named. 0, never set,
     // checks nothing
     static ROCKETRIDE_CORE_API uint64_t &nodeAbi() noexcept;
 
-    // The gate loadNode puts a mapped node module through (R394): its
+    // The gate loadNode puts a mapped node module through: its
     // initializeNode (init) runs only if the layout stamp it exports (abiOf,
     // null when it exports none) is the engine's (expected; 0 checks
     // nothing). A refusal is logged loudly, naming the library, and returned,
@@ -243,7 +243,7 @@ private:
     static void loadNode(iTextView name) noexcept;
 
     // Why the node module declaring a factory name was refused at load,
-    // empty if it was not (R394)
+    // empty if it was not
     static Text nodeRefusal(iTextView name) noexcept;
 
     // Register/de-register a single factory

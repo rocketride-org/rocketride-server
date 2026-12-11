@@ -127,10 +127,10 @@ FALLBACK_PATH = '/{public_page_path:path}'
 # manifest data that can change, and an unbounded 301 is cached indefinitely.
 _REDIRECT_CACHE_CONTROL = 'public, max-age=86400'
 
-# Rod's plan section 7: public, max-age=3600, and every page response carries
+# Page caching: public, max-age=3600, and every page response carries
 # Vary: User-Agent. CloudFront ignores Vary by default: if a shared cache is ever
 # put in front, make snapshots private or key that cache on User-Agent, or it
-# serves crawler pages to people (D7). Today the engine serves them directly.
+# serves crawler pages to people. Today the engine serves them directly.
 _SNAPSHOT_CACHE_CONTROL = 'public, max-age=3600'
 
 

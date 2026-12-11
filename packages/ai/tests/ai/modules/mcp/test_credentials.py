@@ -1,13 +1,16 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
 import asyncio
+import dataclasses
 import json
 
 import pytest
 
 from ai.modules.mcp import credentials as creds
 
-# A service definition as `getServices` emits it: the credential is declared
-# by the property itself, via "env".
+# A service definition as `getServices` emitted it while nodes still named an
+# account variable: each setting carries an "env" member. The catalog reads
+# neither member: only the "secret" flag makes a setting a credential, and no
+# variable name or placeholder may ride in anything it answers.
 DEFINITIONS = {
     'store_qdrant': {
         'title': 'Qdrant',
@@ -35,98 +38,111 @@ def _spec():
     return creds.catalog_from_definitions(DEFINITIONS)['store_qdrant']
 
 
-def test_exact_match_is_configured_with_wiring():
-    state = creds.evaluate(_spec(), ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY'])
-    assert state['status'] == 'configured'
-    assert state['wiring'] == {
-        'url': '${ROCKETRIDE_QDRANT_URL}',
-        'apikey': '${ROCKETRIDE_QDRANT_APIKEY}',
-    }
-    assert state['missing'] == []
+def _replies(spec, state):
+    """Everything the catalog answers about one node, as one JSON text: its entry, state, readiness and setup."""
+    return json.dumps(
+        {
+            'entry': dataclasses.asdict(spec),
+            'state': state,
+            'described': creds.describe_state(spec, state),
+            'setup': creds.setup_block(spec, state),
+        }
+    )
 
 
-def test_partial_match_lists_missing_and_is_unconfirmed():
-    state = creds.evaluate(_spec(), ['ROCKETRIDE_QDRANT_URL'])
-    assert state['status'] == 'unconfirmed'
-    assert state['missing'] == ['ROCKETRIDE_QDRANT_APIKEY']
-    assert state['wiring'] is None
+# ==== Nodes that take their secret in their own setting ======================
 
 
-def test_token_candidate_makes_unconfirmed():
-    state = creds.evaluate(_spec(), ['ROCKETRIDE_QDRANT_PROD_KEY', 'ROCKETRIDE_ANTHROPIC_KEY'])
-    assert state['status'] == 'unconfirmed'
-    assert state['candidates'] == ['ROCKETRIDE_QDRANT_PROD_KEY']
+def test_a_secret_only_node_is_listed_set_on_the_node_by_title_and_path():
+    spec = _spec()
 
-
-def test_no_candidates_is_available():
-    state = creds.evaluate(_spec(), ['ROCKETRIDE_ANTHROPIC_KEY'])
-    assert state['status'] == 'available'
-    assert state['candidates'] == []
-
-
-def test_candidate_match_requires_part_boundary():
-    """GIT must match GITHUB_TOKEN/GIT_PAT (part starts with token) but never
-    DIGITALOCEAN_TOKEN (DI**GIT**ALOCEAN is a mid-part substring) — a wrong
-    candidate is worse than none, because it gets proposed as a binding.
-    """
-    definitions = {
-        'tool_git': {
-            'title': 'tool_git',
-            'properties': [
-                {'name': 'token', 'type': 'string', 'secret': True, 'env': 'ROCKETRIDE_GIT_TOKEN'},
-            ],
+    assert spec.connection is None
+    # Only the secret setting is a credential; the env-carrying plain setting is not
+    assert spec.fields == (creds.CredField(path='apikey', title='API key', required=True),)
+    state = creds.evaluate(spec)
+    assert state == {'status': creds.SET_ON_NODE}
+    assert creds.SET_ON_NODE == 'set on the node'
+    assert creds.describe_state(spec, state) == {
+        'status': 'set on the node',
+        'setup': {
+            'settings': [{'title': 'API key', 'path': 'apikey', 'required': True}],
+            'how': creds.SECRET_SETUP_HOW,
+            'docs': 'https://qdrant.tech/documentation/',
         },
     }
-    spec = creds.catalog_from_definitions(definitions)['tool_git']
-
-    state = creds.evaluate(spec, ['GITHUB_TOKEN', 'GIT_PAT', 'DIGITALOCEAN_TOKEN'])
-    assert state['status'] == 'unconfirmed'
-    assert state['candidates'] == ['GITHUB_TOKEN', 'GIT_PAT']
-
-    state = creds.evaluate(spec, ['DIGITALOCEAN_TOKEN'])
-    assert state['status'] == 'available'
-    assert state['candidates'] == []
 
 
-def test_env_error_is_unconfirmed_never_available():
-    state = creds.evaluate(_spec(), None)
-    assert state['status'] == 'unconfirmed'
-    assert state['env_error'] is True
+def test_the_setup_of_a_secret_only_node_says_the_secret_is_written_on_the_node():
+    how = creds.setup_block(_spec())['how']
+
+    assert 'own setting' in how
+    assert 'stored with the pipeline' in how
+    # Not a connection node: nothing tells the caller to add or ask for a connection
+    assert 'connection' not in how.lower()
+    assert 'variable' not in how.lower()
 
 
-def test_node_tokens_drop_generic_prefixes():
-    assert creds.node_tokens('store_qdrant') == frozenset({'QDRANT'})
-    assert creds.node_tokens('llm_anthropic') == frozenset({'ANTHROPIC'})
-    assert 'FALKORDB' in creds.node_tokens('graph_falkordb')
+def test_no_catalog_reply_holds_a_placeholder_a_variable_name_or_a_value():
+    # The definition names an account variable on both settings; nothing the
+    # catalog answers may repeat it, wire it as ${NAME}, or hold a value
+    spec = _spec()
+
+    reply = _replies(spec, creds.evaluate(spec))
+
+    assert '${' not in reply
+    assert 'ROCKETRIDE_' not in reply
+    for gone in ('wiring', 'missing', 'candidates', 'variables', 'suggests', 'env_error'):
+        assert f'"{gone}"' not in reply, gone
 
 
-async def test_fetch_env_keys_swallows_errors():
-    class Boom:
-        async def get_environment_keys(self):
-            raise RuntimeError('scope denied')
+def test_a_secret_only_node_is_never_configured_whatever_connections_say():
+    # The catalog cannot see a pipeline's settings, so no read makes it configured
+    connections = creds.Connections(served=frozenset({'qdrant'}), usable={'qdrant': ()})
 
-    assert await creds.fetch_env_keys(Boom()) is None
-
-
-def test_setup_block_names_variables_and_how():
-    block = creds.setup_block(_spec())
-    assert block['variables'] == ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY']
-    assert 'rocketride' in block['how'].lower()
-    assert block['docs'] == 'https://qdrant.tech/documentation/'
+    for state in (creds.evaluate(_spec()), creds.evaluate(_spec(), connections)):
+        assert state['status'] == creds.SET_ON_NODE
+        assert state['status'] != 'configured'
 
 
-def test_node_without_env_is_not_an_integration():
-    """A node with no credential needs no setup, so it must not show up as an
-    integration the caller has to configure.
-    """
-    catalog = creds.catalog_from_definitions(
-        {'tool_chartjs': {'title': 'Chart.js', 'properties': [{'name': 'theme', 'type': 'string'}]}}
-    )
+@pytest.mark.parametrize(
+    'properties',
+    [
+        [{'name': 'theme', 'type': 'string'}],
+        # A setting naming an account variable is not a credential by that alone
+        [{'name': 'url', 'type': 'string', 'env': 'ROCKETRIDE_THING_URL'}],
+        # Only a secret flag of true marks a secret
+        [{'name': 'token', 'type': 'string', 'secret': False}],
+        [{'name': 'token', 'type': 'string', 'secret': 'true'}],
+        [],
+    ],
+    ids=['plain', 'env_only', 'secret_false', 'secret_string', 'none'],
+)
+def test_a_node_with_neither_a_block_nor_a_secret_is_not_listed(properties):
+    """A node with no credential needs no setup, so it must not show up as an integration."""
+    catalog = creds.catalog_from_definitions({'tool_chartjs': {'title': 'Chart.js', 'properties': properties}})
+
     assert catalog == {}
 
 
-def test_env_found_inside_enum_branch_group_and_array():
-    """Credentials are collected wherever the author put them: an enum branch
+def test_the_same_node_with_a_credentials_block_added_lists_as_a_connection_node():
+    # A node that gains a block moves to the connection shape with nothing else changed
+    definition = {**DEFINITIONS['store_qdrant'], 'credentials': {'type': 'qdrant', 'label': 'Qdrant'}}
+    spec = creds.catalog_from_definitions({'store_qdrant': definition})['store_qdrant']
+
+    assert spec.connection == 'qdrant'
+    assert spec.connection_label == 'Qdrant'
+    # Its key is the connection's: its own secret setting is not listed
+    assert spec.fields == ()
+    described = creds.describe_state(spec, creds.evaluate(spec))
+    assert described['status'] == creds.UNCONFIRMED
+    assert described['connection'] == 'qdrant'
+    assert 'Settings > Agent Connections' in described['setup']['how']
+    assert 'settings' not in described['setup']
+    assert '${' not in json.dumps(described)
+
+
+def test_secrets_found_inside_enum_branch_group_and_array():
+    """Secrets are collected wherever the author put them: an enum branch
     (one auth mode needs a token, another does not), a group, or an array
     item. A flat scan of top-level properties alone would miss all three.
     """
@@ -142,7 +158,7 @@ def test_env_found_inside_enum_branch_group_and_array():
                             'cloud': {
                                 'title': 'Cloud',
                                 'properties': [
-                                    {'name': 'pat', 'path': 'cloud.pat', 'secret': True, 'env': 'ROCKETRIDE_THING_PAT'}
+                                    {'name': 'pat', 'path': 'cloud.pat', 'title': 'Access token', 'secret': True}
                                 ],
                             },
                             'local': {'title': 'Local', 'properties': [{'name': 'endpoint'}]},
@@ -150,12 +166,15 @@ def test_env_found_inside_enum_branch_group_and_array():
                     },
                     {
                         'name': 'advanced',
-                        'properties': [{'name': 'seed', 'path': 'advanced.seed', 'env': 'ROCKETRIDE_THING_SEED'}],
+                        'properties': [
+                            {'name': 'seed', 'path': 'advanced.seed', 'env': 'ROCKETRIDE_THING_SEED'},
+                            {'name': 'signingKey', 'path': 'advanced.signingKey', 'secret': True},
+                        ],
                     },
                     {
                         'name': 'hosts',
                         'type': 'array',
-                        'item': {'name': 'hostKey', 'secret': True, 'env': 'ROCKETRIDE_THING_HOST_KEY'},
+                        'item': {'name': 'hostKey', 'secret': True},
                     },
                 ],
             }
@@ -163,152 +182,43 @@ def test_env_found_inside_enum_branch_group_and_array():
     )
     fields = catalog['tool_thing'].fields
     # A nested leaf is reported at the `path` the schema stamps on it - that is
-    # where the resolver reads the value - while a leaf without one (the array
-    # item) falls back to its bare name.
-    assert {f.path for f in fields} == {'cloud.pat', 'advanced.seed', 'hostKey'}
-    assert {f.suggests for f in fields} == {
-        'ROCKETRIDE_THING_PAT',
-        'ROCKETRIDE_THING_SEED',
-        'ROCKETRIDE_THING_HOST_KEY',
-    }
-    # `secret` decides kind; an env-carrying plain setting is not a secret.
-    assert {f.path: f.kind for f in fields} == {'cloud.pat': 'secret', 'advanced.seed': 'text', 'hostKey': 'secret'}
+    # where the node's config holds it - while a leaf without one (the array
+    # item) falls back to its bare name; a leaf without a title is named by its name
+    assert [(f.path, f.title) for f in fields] == [
+        ('cloud.pat', 'Access token'),
+        ('advanced.signingKey', 'signingKey'),
+        ('hostKey', 'hostKey'),
+    ]
 
 
-# ==== Wiring shape ===========================================================
-
-
-def _nested_spec():
-    """A node whose only credential sits inside the `cloud` branch."""
-    return creds.catalog_from_definitions(
-        {
-            'tool_thing': {
-                'title': 'Thing',
-                'properties': [
-                    {
-                        'name': 'authType',
-                        'type': 'string',
-                        'enum': {
-                            'cloud': {
-                                'properties': [
-                                    {
-                                        'name': 'apikey',
-                                        'path': 'cloud.apikey',
-                                        'secret': True,
-                                        'env': 'ROCKETRIDE_THING_APIKEY',
-                                    }
-                                ],
-                            },
-                        },
-                    }
-                ],
-            }
-        }
-    )['tool_thing']
-
-
-def test_nest_wiring_materialises_the_path_as_a_tree():
-    assert creds.nest_wiring({'cloud.apikey': '${A}', 'cloud.region': '${B}', 'url': '${C}'}) == {
-        'cloud': {'apikey': '${A}', 'region': '${B}'},
-        'url': '${C}',
-    }
-
-
-def test_nest_wiring_leaves_top_level_paths_alone():
-    assert creds.nest_wiring({'url': '${A}', 'apikey': '${B}'}) == {'url': '${A}', 'apikey': '${B}'}
-
-
-def test_nest_wiring_rejects_a_leaf_that_is_also_a_group():
-    with pytest.raises(ValueError, match='cloud'):
-        creds.nest_wiring({'cloud': '${A}', 'cloud.apikey': '${B}'})
-    with pytest.raises(ValueError, match='cloud'):
-        creds.nest_wiring({'cloud.apikey': '${B}', 'cloud': '${A}'})
-
-
-def test_a_leaf_with_a_non_string_path_or_env_is_left_out_not_fatal():
+def test_a_leaf_with_a_non_string_name_or_path_is_left_out_not_fatal():
     out = []
     creds._walk_properties(
         [
-            {'name': 'ok', 'env': 'ROCKETRIDE_OK', 'path': 'ok'},
-            {'name': 'bad_path', 'env': 'ROCKETRIDE_BAD', 'path': 7},
-            {'name': 'bad_env', 'env': ['ROCKETRIDE_LIST'], 'path': 'bad_env'},
-            {'name': 'group', 'properties': [{'name': 'inner', 'env': 'ROCKETRIDE_INNER', 'path': 'group.inner'}]},
+            {'name': 'ok', 'path': 'ok', 'secret': True},
+            {'name': 'bad_path', 'path': 7, 'secret': True},
+            {'name': ['bad_name'], 'path': 'bad_name', 'secret': True},
+            {'name': '', 'path': 'empty_name', 'secret': True},
+            {'name': 'group', 'properties': [{'name': 'inner', 'path': 'group.inner', 'secret': True}]},
         ],
         out,
     )
     assert [f.path for f in out] == ['ok', 'group.inner']
 
 
-def test_a_credential_path_collision_degrades_that_node_instead_of_failing(caplog):
-    # A group and its child both carrying env: the tree cannot hold both; the
-    # node is reported unconfirmed, the listing survives
-    spec = creds.Integration(
-        name='odd_node',
-        title='Odd',
-        docs='',
-        fields=(
-            creds.CredField(path='cloud', title='Cloud', kind='text', required=True, suggests='ROCKETRIDE_ODD_CLOUD'),
-            creds.CredField(
-                path='cloud.apikey', title='Key', kind='secret', required=True, suggests='ROCKETRIDE_ODD_KEY'
-            ),
-        ),
-    )
-    state = creds.evaluate(spec, ['ROCKETRIDE_ODD_CLOUD', 'ROCKETRIDE_ODD_KEY'])
-    assert state['status'] == 'unconfirmed'
-    assert state['wiring'] is None
-    assert state['candidates'] == [], 'candidates are variable names a caller may bind, never paths'
-    assert 'credential paths collide' in state['definition_error']
-    assert 'credential paths collide' in caplog.text
-    shaped = creds.describe_state(spec, state)
-    assert shaped['status'] == 'unconfirmed' and 'setup' in shaped
-    assert shaped['definition_error'] == state['definition_error'], (
-        'the caller must see the defect is in the definition'
-    )
-
-
-def test_configured_wiring_is_nested_where_the_resolver_reads():
-    """A caller copying `wiring` into config.parameters must land the secret at
-    its nested path: that is where the resolver looks for it, so a flat key is
-    a setting the node never sees.
-    """
-    state = creds.evaluate(_nested_spec(), ['ROCKETRIDE_THING_APIKEY'])
-    assert state['status'] == 'configured'
-    assert state['wiring'] == {'cloud': {'apikey': '${ROCKETRIDE_THING_APIKEY}'}}
-
-
-def test_resolver_refuses_a_flat_dotted_leaf_so_the_wiring_must_nest():
-    """Pins WHY the wiring is nested: every reader addressed by path descends object
-    by object, so a value written as one flat dotted key is never reached. The
-    resolver refuses the flat form outright; nesting is the only shape.
-    """
-    from rocketlib.config import ConfigError, resolveConfig
-
-    from tests.rocketlib.schemas import GOOGLE_WORKSPACE
-
-    nested = resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': 'a@b', 'serviceKey': 'k'}})
-    assert nested.serviceKey == 'k'
-    with pytest.raises(ConfigError, match='"service.serviceKey" must be written nested'):
-        resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': 'a@b'}, 'service.serviceKey': 'k'})
-
-
-# ==== Array-row credentials ==================================================
-
-
 @pytest.mark.parametrize(
     'required_setting', [{}, {'required': True}, {'required': False}], ids=['omitted', 'true', 'false']
 )
-@pytest.mark.parametrize('row_variable_present', [False, True], ids=['variable_absent', 'variable_present'])
-def test_array_row_credential_is_described_but_never_required_or_wired(required_setting, row_variable_present):
-    """A credential the node reads inside list rows (an array item's property) must not
-    gate readiness, request setup, or produce a top-level binding the node would
-    ignore; it stays described so its variable name is discoverable. The
-    item's own `required` cannot override this, whatever it says.
+def test_array_row_secret_is_described_but_never_required(required_setting):
+    """A secret the node reads inside list rows (an array item's property) is
+    described so the setting is discoverable, but never required: the node
+    reads it in each row. The item's own `required` cannot override this.
     """
     definitions = {
         'tool_x': {
             'title': 'X',
             'properties': [
-                {'name': 'token', 'title': 'Token', 'secret': True, 'env': 'ROCKETRIDE_X_TOKEN'},
+                {'name': 'token', 'title': 'Token', 'secret': True},
                 {
                     'name': 'rows',
                     'type': 'array',
@@ -320,7 +230,6 @@ def test_array_row_credential_is_described_but_never_required_or_wired(required_
                                 'path': 'rows.rowValue',
                                 'title': 'Row value',
                                 'secret': True,
-                                'env': 'ROCKETRIDE_X_ROW_VALUE',
                                 **required_setting,
                             }
                         ],
@@ -330,24 +239,32 @@ def test_array_row_credential_is_described_but_never_required_or_wired(required_
         }
     }
     spec = creds.catalog_from_definitions(definitions)['tool_x']
-    assert [f.auto_wire for f in spec.fields] == [True, False]
-    assert [f.required for f in spec.fields] == [True, False]
-    assert creds.setup_block(spec)['variables'] == ['ROCKETRIDE_X_TOKEN']
-    assert creds.evaluate(spec, [])['missing'] == ['ROCKETRIDE_X_TOKEN']
-    env_keys = ['ROCKETRIDE_X_TOKEN']
-    if row_variable_present:
-        env_keys.append('ROCKETRIDE_X_ROW_VALUE')
-    state = creds.evaluate(spec, env_keys)
-    assert state['status'] == 'configured'
-    assert state['missing'] == []
-    assert state['wiring'] == {'token': '${ROCKETRIDE_X_TOKEN}'}
+
+    assert creds.setup_block(spec)['settings'] == [
+        {'title': 'Token', 'path': 'token', 'required': True},
+        {'title': 'Row value', 'path': 'rows.rowValue', 'required': False},
+    ]
+    assert creds.evaluate(spec)['status'] == creds.SET_ON_NODE
+
+
+def test_a_node_whose_only_secret_is_in_an_array_row_is_still_listed():
+    definitions = {
+        'tool_x': {
+            'title': 'X',
+            'properties': [{'name': 'rows', 'type': 'array', 'item': {'name': 'rowKey', 'secret': True}}],
+        }
+    }
+
+    spec = creds.catalog_from_definitions(definitions)['tool_x']
+
+    assert creds.setup_block(spec)['settings'] == [{'title': 'rowKey', 'path': 'rowKey', 'required': False}]
 
 
 # --- nodes that run on a keyring connection (Agent Connections) -------------
 
 # Definitions as the engine resolves them: the `credentials` block is the type
 # it names (label, fields, auth templates) with the node's scopes as authored.
-# Neither node declares an `env` property: before R276 both dropped out.
+# Neither node has a secret setting of its own: its block alone lists it.
 CONNECTION_DEFINITIONS = {
     'llm_openai': {
         'title': 'OpenAI',
@@ -465,7 +382,7 @@ async def test_one_own_home_team_or_org_connection_is_connected():
         keyring = _Keyring(records=[_record('c1', 'Shared key', scope)])
         connections = await creds.fetch_connections(keyring, ['openai'])
 
-        state = creds.evaluate(_connection_spec(), None, connections)
+        state = creds.evaluate(_connection_spec(), connections)
 
         assert state['status'] == creds.CONNECTED, scope
         assert state['connections'] == [{'id': 'c1', 'name': 'Shared key', 'level': scope}]
@@ -477,7 +394,7 @@ async def test_no_usable_connection_is_available():
     keyring = _Keyring(records=records)
     connections = await creds.fetch_connections(keyring, ['openai'])
 
-    state = creds.evaluate(_connection_spec(), None, connections)
+    state = creds.evaluate(_connection_spec(), connections)
 
     assert state['status'] == creds.AVAILABLE
     assert state['connections'] == []
@@ -491,7 +408,7 @@ async def test_a_team_the_caller_only_administers_is_not_counted():
     keyring = _Keyring(records=records)
     connections = await creds.fetch_connections(keyring, ['openai'])
 
-    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.AVAILABLE
+    assert creds.evaluate(_connection_spec(), connections)['status'] == creds.AVAILABLE
 
 
 async def test_without_a_home_team_no_team_connection_is_counted():
@@ -499,7 +416,7 @@ async def test_without_a_home_team_no_team_connection_is_counted():
     keyring = _Keyring(records=records, context={'homeTeam': None})
     connections = await creds.fetch_connections(keyring, ['openai'])
 
-    state = creds.evaluate(_connection_spec(), None, connections)
+    state = creds.evaluate(_connection_spec(), connections)
 
     assert state['status'] == creds.CONNECTED
     assert state['connections'] == [{'id': 'c2', 'name': 'Org key', 'level': 'org'}]
@@ -519,7 +436,7 @@ async def test_a_failed_context_read_is_unconfirmed_never_available(context):
     keyring = _Keyring(records=[_record('c1', 'Mine', 'user')], context=context)
     connections = await creds.fetch_connections(keyring, ['openai'])
 
-    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+    assert creds.evaluate(_connection_spec(), connections)['status'] == creds.UNCONFIRMED
 
 
 async def test_a_failed_list_is_unconfirmed_never_available():
@@ -527,7 +444,7 @@ async def test_a_failed_list_is_unconfirmed_never_available():
     connections = await creds.fetch_connections(keyring, ['openai', 'qdrant'])
 
     for name in ('llm_openai', 'store_qdrant'):
-        assert creds.evaluate(_connection_spec(name), None, connections)['status'] == creds.UNCONFIRMED, name
+        assert creds.evaluate(_connection_spec(name), connections)['status'] == creds.UNCONFIRMED, name
 
 
 async def test_a_list_answer_that_is_not_a_list_is_unconfirmed_for_every_type():
@@ -535,7 +452,7 @@ async def test_a_list_answer_that_is_not_a_list_is_unconfirmed_for_every_type():
     connections = await creds.fetch_connections(keyring, ['openai', 'qdrant'])
 
     for name in ('llm_openai', 'store_qdrant'):
-        assert creds.evaluate(_connection_spec(name), None, connections)['status'] == creds.UNCONFIRMED, name
+        assert creds.evaluate(_connection_spec(name), connections)['status'] == creds.UNCONFIRMED, name
 
 
 @pytest.mark.parametrize(
@@ -556,7 +473,7 @@ async def test_a_failed_types_read_is_unconfirmed_and_lists_nothing(failure, rea
         connections = await creds.fetch_connections(keyring, ['openai'])
 
     assert connections.served is None
-    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+    assert creds.evaluate(_connection_spec(), connections)['status'] == creds.UNCONFIRMED
     assert keyring.list_calls == 0
     assert reason in caplog.text
 
@@ -567,7 +484,7 @@ async def test_an_empty_types_answer_is_unconfirmed_not_unavailable_here():
     keyring = _Keyring(types=(), records=[_record('c1', 'Mine', 'user')])
     connections = await creds.fetch_connections(keyring, ['openai'])
 
-    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+    assert creds.evaluate(_connection_spec(), connections)['status'] == creds.UNCONFIRMED
     assert keyring.list_calls == 0
 
 
@@ -575,8 +492,8 @@ async def test_a_type_the_server_does_not_serve_is_unavailable_here():
     keyring = _Keyring(types=('qdrant',), records=[_record('c1', 'Mine', 'user')])
     connections = await creds.fetch_connections(keyring, ['openai', 'qdrant'])
 
-    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNAVAILABLE_HERE
-    assert creds.evaluate(_connection_spec('store_qdrant'), None, connections)['status'] == creds.AVAILABLE
+    assert creds.evaluate(_connection_spec(), connections)['status'] == creds.UNAVAILABLE_HERE
+    assert creds.evaluate(_connection_spec('store_qdrant'), connections)['status'] == creds.AVAILABLE
 
 
 async def test_a_types_list_with_a_malformed_entry_is_unconfirmed_not_unavailable_here():
@@ -589,7 +506,7 @@ async def test_a_types_list_with_a_malformed_entry_is_unconfirmed_not_unavailabl
     keyring.credential_types = raw_types
     connections = await creds.fetch_connections(keyring, ['openai', 'qdrant'])
 
-    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+    assert creds.evaluate(_connection_spec(), connections)['status'] == creds.UNCONFIRMED
     assert keyring.list_calls == 0
 
 
@@ -607,7 +524,7 @@ async def test_a_malformed_list_row_is_unconfirmed_never_available(malformed):
     keyring = _Keyring(records=[_record('c1', 'Off', 'user', status='disabled'), malformed])
     connections = await creds.fetch_connections(keyring, ['openai'])
 
-    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+    assert creds.evaluate(_connection_spec(), connections)['status'] == creds.UNCONFIRMED
 
 
 async def test_a_well_formed_row_of_another_type_is_skipped_without_its_id():
@@ -616,7 +533,7 @@ async def test_a_well_formed_row_of_another_type_is_skipped_without_its_id():
     keyring = _Keyring(records=[_record('c1', 'Mine', 'user'), other])
     connections = await creds.fetch_connections(keyring, ['openai'])
 
-    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.CONNECTED
+    assert creds.evaluate(_connection_spec(), connections)['status'] == creds.CONNECTED
 
 
 class _Silent(_Keyring):
@@ -645,7 +562,7 @@ async def test_a_read_the_engine_never_answers_times_out_unconfirmed(silent, mon
     keyring = _Silent(silent, records=[_record('c1', 'Mine', 'user')])
     connections = await asyncio.wait_for(creds.fetch_connections(keyring, ['openai']), timeout=5)
 
-    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+    assert creds.evaluate(_connection_spec(), connections)['status'] == creds.UNCONFIRMED
 
 
 async def test_a_failed_list_read_leaves_no_context_read_running_past_its_deadline(monkeypatch):
@@ -665,7 +582,7 @@ async def test_a_failed_list_read_leaves_no_context_read_running_past_its_deadli
 
     connections = await creds.fetch_connections(_ListFailsContextSilent(), ['openai'])
 
-    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+    assert creds.evaluate(_connection_spec(), connections)['status'] == creds.UNCONFIRMED
     await asyncio.wait_for(ended.wait(), timeout=2)
 
 
@@ -678,7 +595,7 @@ async def test_no_served_type_needed_reads_no_connections():
 
 
 def test_connections_never_read_are_unconfirmed():
-    assert creds.evaluate(_connection_spec(), ['ROCKETRIDE_OPENAI_KEY'])['status'] == creds.UNCONFIRMED
+    assert creds.evaluate(_connection_spec())['status'] == creds.UNCONFIRMED
 
 
 async def test_one_list_and_one_context_read_serve_every_type():
@@ -699,7 +616,7 @@ async def test_a_connection_node_is_never_configured_and_never_has_a_wiring():
     connections = await creds.fetch_connections(keyring, ['openai'])
     spec = _connection_spec()
 
-    described = creds.describe_state(spec, creds.evaluate(spec, None, connections))
+    described = creds.describe_state(spec, creds.evaluate(spec, connections))
 
     assert described['status'] == creds.CONNECTED
     assert 'wiring' not in described
@@ -717,7 +634,7 @@ async def test_the_setup_block_lists_connections_by_id_name_and_level_only():
     connections = await creds.fetch_connections(keyring, ['openai'])
     spec = _connection_spec()
 
-    described = creds.describe_state(spec, creds.evaluate(spec, None, connections))
+    described = creds.describe_state(spec, creds.evaluate(spec, connections))
 
     setup = described['setup']
     assert setup['connections'] == [
@@ -739,7 +656,7 @@ async def test_the_setup_block_of_a_scoped_node_says_what_the_connection_must_al
     connections = await creds.fetch_connections(keyring, ['qdrant'])
     spec = _connection_spec('store_qdrant')
 
-    described = creds.describe_state(spec, creds.evaluate(spec, None, connections))
+    described = creds.describe_state(spec, creds.evaluate(spec, connections))
 
     assert described['status'] == creds.AVAILABLE
     assert described['scopes'] == [{'field': 'collection'}]
@@ -751,7 +668,7 @@ async def test_an_unavailable_type_says_this_server_cannot_run_the_node():
     connections = await creds.fetch_connections(keyring, ['openai'])
     spec = _connection_spec()
 
-    setup = creds.describe_state(spec, creds.evaluate(spec, None, connections))['setup']
+    setup = creds.describe_state(spec, creds.evaluate(spec, connections))['setup']
 
     assert 'does not serve OpenAI connections' in setup['how']
     assert setup['connections'] == []
@@ -762,14 +679,14 @@ async def test_an_unconfirmed_setup_block_says_the_read_failed():
     connections = await creds.fetch_connections(keyring, ['openai'])
     spec = _connection_spec()
 
-    setup = creds.describe_state(spec, creds.evaluate(spec, None, connections))['setup']
+    setup = creds.describe_state(spec, creds.evaluate(spec, connections))['setup']
 
     assert 'could not be read' in setup['note']
 
 
-def test_needs_env_keys_and_connection_kinds_split_the_catalog():
+def test_connection_kinds_name_only_the_connection_nodes():
     catalog = creds.catalog_from_definitions({**DEFINITIONS, 'llm_openai': CONNECTION_DEFINITIONS['llm_openai']})
 
-    assert creds.needs_env_keys(catalog.values()) is True
-    assert creds.needs_env_keys([catalog['llm_openai']]) is False
+    assert sorted(catalog) == ['llm_openai', 'store_qdrant']
     assert creds.connection_kinds(catalog.values()) == ['openai']
+    assert creds.connection_kinds([catalog['store_qdrant']]) == []

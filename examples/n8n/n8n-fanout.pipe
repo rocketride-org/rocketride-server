@@ -10,8 +10,7 @@
 			"id": "n8n_sync",
 			"provider": "tool_n8n",
 			"config": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"workflow": "rr-echo",
 				"mode": "sync"
 			},
@@ -23,8 +22,7 @@
 			"provider": "tool_n8n",
 			"config": {
 				"mode": "async",
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"workflow": "rr-slow"
 			},
 			"input": [{ "lane": "questions", "from": "chat_1" }],
@@ -34,8 +32,7 @@
 			"id": "n8n_seq1",
 			"provider": "tool_n8n",
 			"config": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"workflow": "rr-echo",
 				"mode": "sync"
 			},
@@ -46,8 +43,7 @@
 			"id": "n8n_seq2",
 			"provider": "tool_n8n",
 			"config": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"workflow": "rr-upper",
 				"mode": "sync"
 			},

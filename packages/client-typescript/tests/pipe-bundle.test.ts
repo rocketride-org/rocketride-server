@@ -158,6 +158,39 @@ describe('scanReadmeReferences', () => {
 	});
 });
 
+/**
+ * Whether this process can create a FILE symlink, settled once, here, at collection time.
+ *
+ * A file symlink needs SeCreateSymbolicLinkPrivilege on Windows, which a test process usually does
+ * not hold, and a junction cannot stand in for a linked file: a junction links directories. So the
+ * file-link case is genuinely unrunnable on an ordinary Windows checkout, and the honest way to say
+ * so is a SKIP carrying its reason, which the summary shows. Deciding it here rather than inside
+ * the case is what makes the skip visible: jest can skip a case it has not started, while a case
+ * already running can only pass or fail -- which is why this one used to `return` early and be
+ * counted among the passes.
+ */
+const FILE_SYMLINK_AVAILABLE = ((): boolean => {
+	const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-pipe-symlink-probe-'));
+	try {
+		const target = path.join(probe, 'target');
+		fs.writeFileSync(target, 'probe');
+		fs.symlinkSync(target, path.join(probe, 'link'), 'file');
+		return true;
+	} catch {
+		return false;
+	} finally {
+		fs.rmSync(probe, { recursive: true, force: true });
+	}
+})();
+
+/** `it`, or `it.skip` with the reason in the title so the summary says why it did not run. */
+const fileLinkCase = FILE_SYMLINK_AVAILABLE
+	? { run: it, why: '' }
+	: {
+			run: it.skip,
+			why: ' [SKIPPED: creating a file symlink needs SeCreateSymbolicLinkPrivilege, which this process does not hold]',
+		};
+
 describe('packPipe', () => {
 	it('packs the pipe, the declared files and the referenced files, nothing else, deterministically', () => {
 		const folder = folderOf('docBrain', {
@@ -330,16 +363,26 @@ describe('packPipe', () => {
 		expect(() => packPipe(path.join(sibling, 'd4.pipe'))).toThrow(/other\.pipe is another pipeline at the root/);
 	});
 
-	it('refuses a symlink whose real location leaves the pipe directory', () => {
+	fileLinkCase.run(`refuses a symlink whose real location leaves the pipe directory${fileLinkCase.why}`, () => {
 		const folder = folderOf('link', { 'link.pipe': pipeJson({ readme: 'README.md' }) });
 		const secret = path.join(ws, 'secret.txt');
 		fs.writeFileSync(secret, 'not yours');
-		try {
-			fs.symlinkSync(secret, path.join(folder, 'README.md'), 'file');
-		} catch {
-			return; // symlinks are not available to this process
-		}
+		fs.symlinkSync(secret, path.join(folder, 'README.md'), 'file');
 		expect(() => packPipe(path.join(folder, 'link.pipe'))).toThrow(/README\.md resolves outside/);
+	});
+
+	it('refuses a file reached through a directory link that leaves the pipe directory', () => {
+		// The same rule through a DIRECTORY link, which on Windows is a junction and needs no
+		// privilege, so this half runs on an ordinary checkout where the symlink case above skips.
+		// What the refusal rests on is `realpathSync`, which resolves a junction; a check written on
+		// `lstat().isSymbolicLink()` would not have seen one, and would have packed the file outside.
+		const folder = folderOf('junction', { 'junction.pipe': pipeJson({ readme: 'out/README.md' }) });
+		const outside = path.join(ws, 'outside');
+		fs.mkdirSync(outside, { recursive: true });
+		fs.writeFileSync(path.join(outside, 'README.md'), 'not yours');
+		// The type is used on Windows and ignored elsewhere, where this is a directory symlink
+		fs.symlinkSync(outside, path.join(folder, 'out'), 'junction');
+		expect(() => packPipe(path.join(folder, 'junction.pipe'))).toThrow(/out\/README\.md resolves outside/);
 	});
 
 	it('refuses a non-pipe, invalid JSON, an invalid block and an oversized readme', () => {

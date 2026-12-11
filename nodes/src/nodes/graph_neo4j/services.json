@@ -78,8 +78,10 @@
 	// Optional:
 	//		Local property definitions. Everything is stored flat except the
 	//		credentials: the authentication method is a selector whose
-	//		branches carry the password or the bearer token, both secrets an
-	//		account variable can supply.
+	//		branches carry the password or the bearer token, or, on its
+	//		connection branch, nothing: the login is the Neo4j connection's
+	//		(the graph_neo4j_connection.* fields, which only the credentials
+	//		block below uses).
 	//
 	"propertyDefinitions": {
 		"graph_neo4j.db_description": {
@@ -95,29 +97,25 @@
 			"title": "Connection URI",
 			"default": "neo4j://localhost:7687",
 			"minLength": 1,
-			"env": "ROCKETRIDE_GRAPH_NEO4J_URI",
 			"description": "Bolt URI for the Neo4J instance. Use neo4j:// or bolt:// for plaintext, neo4j+s:// or bolt+s:// for TLS (e.g. Neo4J Aura cloud)"
 		},
 		"graph_neo4j.user": {
 			"type": "string",
 			"title": "User",
 			"default": "neo4j",
-			"env": "ROCKETRIDE_GRAPH_NEO4J_USER",
 			"description": "Username to authenticate with the Neo4J instance."
 		},
 		"graph_neo4j.password": {
 			"type": "string",
 			"title": "Password",
 			"description": "Password to authenticate with the Neo4J instance.",
-			"secret": true,
-			"env": "ROCKETRIDE_GRAPH_NEO4J_PASSWORD"
+			"secret": true
 		},
 		"graph_neo4j.token": {
 			"type": "string",
 			"title": "Bearer token",
 			"description": "Bearer token for token-based authentication (e.g. Neo4J Aura cloud).",
 			"secret": true,
-			"env": "ROCKETRIDE_GRAPH_NEO4J_TOKEN",
 			"required": true
 		},
 		"graph_neo4j.database": {
@@ -125,8 +123,33 @@
 			"title": "Database name",
 			"default": "neo4j",
 			"minLength": 1,
-			"env": "ROCKETRIDE_GRAPH_NEO4J_DATABASE",
 			"description": "Name of the Neo4J database to connect to. Use 'neo4j' for the default database."
+		},
+		"graph_neo4j_connection.uri": {
+			"type": "string",
+			"title": "Connection URI",
+			"description": "Bolt URI of the Neo4j server: neo4j+s://<id>.databases.neo4j.io for Neo4j Aura, or neo4j+s://<host>:7687 or bolt+s://<host>:7687 for a self-hosted server with TLS (neo4j:// and bolt:// are plaintext). The node sends the password or token only to this URI.",
+			"format": "url",
+			"required": true
+		},
+		"graph_neo4j_connection.user": {
+			"type": "string",
+			"title": "User",
+			"default": "neo4j",
+			"description": "Username the password signs in as. Empty is 'neo4j'. A token login does not use it."
+		},
+		"graph_neo4j_connection.password": {
+			"type": "string",
+			"title": "Password",
+			"description": "That user's password. Set the password or the token, not both.",
+			"secret": true,
+			"trim": false
+		},
+		"graph_neo4j_connection.token": {
+			"type": "string",
+			"title": "Bearer token",
+			"description": "Bearer token for token-based authentication (e.g. Neo4j Aura with single sign-on). Set the password or the token, not both.",
+			"secret": true
 		},
 		"graph_neo4j.max_attempts": {
 			"type": "integer",
@@ -166,6 +189,7 @@
 			"name": "auth_method",
 			"type": "string",
 			"title": "Authentication",
+			"description": "How the node signs in. With a Neo4j connection the URI and the login are the connection's (Settings > Agent Connections); the Connection URI above is not used, and the Database name below still is.",
 			"default": "userpass",
 			"enum": {
 				"userpass": {
@@ -175,6 +199,9 @@
 				"token": {
 					"title": "Bearer Token",
 					"properties": ["graph_neo4j.token"]
+				},
+				"connection": {
+					"title": "Neo4j connection (Settings > Agent Connections)"
 				}
 			}
 		},
@@ -182,5 +209,26 @@
 		"graph_neo4j.max_attempts",
 		"graph_neo4j.allow_execute",
 		"graph_neo4j.max_execute_rows"
-	]
+	],
+	//
+	// Optional:
+	//		The connection mode (auth_method "connection"): a Neo4j connection
+	//		the server holds, its Bolt URI and a login, a user's password or a
+	//		bearer token ("oneOf": exactly one of the two). The node fetches it
+	//		when it starts, with self.server.credentials('neo4j'), and sends the
+	//		login only to the connection's URI; the node's Database name is still
+	//		its own. The user/password and token modes, and every stored
+	//		pipeline, ask for no connection and run as before (an empty password
+	//		included: a server with authentication off). "when" names the
+	//		selector, not the password and token: those sit in its branches, and
+	//		"when" reads root settings only.
+	//
+	"credentials": {
+		"type": "neo4j",
+		"label": "Neo4j",
+		"description": "A Neo4j server (self-hosted or Neo4j Aura) at its Bolt URI, with a user's password or a bearer token. The node sends the login only to that URI.",
+		"properties": ["graph_neo4j_connection.uri", "graph_neo4j_connection.user", "graph_neo4j_connection.password", "graph_neo4j_connection.token"],
+		"oneOf": [["password"], ["token"]],
+		"when": { "auth_method": ["connection"] }
+	}
 }

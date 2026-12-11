@@ -104,6 +104,10 @@ class AccountRef:
         fields: The row's other non-secret fields (host, region, tenant,
             database user), read-only.
         scopes: The scopes the row holds (an OAuth grant's, a key's tier).
+        revision: Which write of the row this is: a text that changes on every write of the row (its fields,
+            secret, status or scopes), never derived from the secret; ``''`` when the backend keeps none. The
+            server folds it into the node's resolved credential value, so a rotated or edited connection changes
+            the key a node's IGlobal is shared by and the next start builds a fresh one (``task_credentials``).
     """
 
     row_id: str
@@ -114,6 +118,8 @@ class AccountRef:
     # Not hashed: a mapping is not hashable, and the row id already tells two refs apart
     fields: Mapping[str, Any] = field(hash=False)
     scopes: Tuple[str, ...]
+    # Last and defaulted, so a backend that builds refs without it (one that keeps no revision) still builds them
+    revision: str = field(default='', compare=False)
 
     def __post_init__(self) -> None:
         """Freeze the fields and the scopes, so a ref shared between threads cannot change under it."""
@@ -807,6 +813,33 @@ def set_keyring_backend(backend: Optional[KeyringBackend]) -> None:
 
 #: What a connection id's key is derived with from a backend's master key, so it is never that key.
 CONNECTION_ID_CONTEXT = b'rocketride egress connection id v1'
+
+#: The credential type of the server's own internal rows: an org's run-log key, one row per generation, its secret
+#: the key (``ai.modules.task.run_log_seal``). A row of it is the server's alone: never listed or shown to a caller,
+#: never made, changed, chosen or deleted through the credentials commands, and never handed to a node, whatever a
+#: node's services file declares (:func:`is_internal_type`). No node declares it; the leading underscore keeps it
+#: apart from every declared type's name.
+RUN_LOG_KEY_TYPE = '_rocketride_run_log_key'
+
+#: Every internal type (:data:`RUN_LOG_KEY_TYPE` today)
+INTERNAL_TYPES = frozenset({RUN_LOG_KEY_TYPE})
+
+
+def is_internal_type(provider: Any) -> bool:
+    """
+    Whether ``provider`` is one of the server's own internal row types: a row of it is never a caller's or a node's.
+
+    Every reader of the keyring outside the server's own users of a type (the run-log writer and replay) skips or
+    refuses such a row: the credentials commands' listing (``cmd_credentials._visible``), ``create``, ``choose`` and
+    the node fetch (``node_credentials``).
+
+    Args:
+        provider: A row's credential type, or a type a request names.
+
+    Returns:
+        True for an internal type.
+    """
+    return isinstance(provider, str) and provider in INTERNAL_TYPES
 
 
 def connection_id_from(master_key: bytes, row_id: str) -> str:

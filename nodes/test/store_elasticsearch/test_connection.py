@@ -88,7 +88,7 @@ def test_the_two_elastic_cloud_types_declare_an_elasticsearch_connection():
     assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
         'type': 'elasticsearch',
         'when': {'profile': ['cloud-hosted', 'cloud-serverless']},
-        'properties': ['elasticsearch.url', 'elasticsearch.apikey'],
+        'properties': ['elasticsearch.url', 'elasticsearch.caCertificate', 'elasticsearch.apikey'],
     }
     # The node's code decides by the same two
     assert tuple(service['credentials']['when']['profile']) == CONNECTION_PROFILES
@@ -283,6 +283,32 @@ def test_the_cloud_client_is_built_from_the_connections_url_and_key():
     host = built.call_args.args[0][0]
     assert (host['scheme'], host['host'], host['port']) == ('https', 'my-deployment.es.eu-west-1.aws.found.io', 9243)
     assert built.call_args.kwargs['headers'] == {'authorization': 'ApiKey the-key'}
+
+
+def test_the_cloud_client_trusts_the_connections_ca_beside_the_usual_roots_and_is_built_as_before_without_one():
+    """A connection's CA reaches the client's context beside certifi's roots; with none, no context is given."""
+    pytest.importorskip('elasticsearch')
+
+    from rocketlib.testing.credentials import Credential
+
+    from nodes.store_elasticsearch.elasticsearch_store import connection_client, connection_context
+
+    from .._operator_ca import common_names, private_ca
+
+    ca = private_ca('Elasticsearch connection test CA')
+    fields = {'url': 'https://my-deployment.es.eu-west-1.aws.found.io:443', 'apikey': 'the-key'}
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        # No operator CA, so the client with no connection CA keeps elasticsearch-py's own roots
+        monkeypatch.setitem(connection_context.__globals__, '_current', None)
+        built = MagicMock(name='Elasticsearch')
+        monkeypatch.setattr('nodes.store_elasticsearch.elasticsearch_store.Elasticsearch', built)
+
+        connection_client(Credential({'type': 'elasticsearch', 'fields': {**fields, 'caCertificate': ca}}))
+        trusted = common_names(built.call_args.kwargs['ssl_context'])
+        connection_client(Credential({'type': 'elasticsearch', 'fields': fields}))
+
+    assert 'Elasticsearch connection test CA' in trusted and len(trusted) > 1
+    assert 'ssl_context' not in built.call_args.kwargs
 
 
 def test_a_self_managed_cluster_asks_for_no_connection(monkeypatch):

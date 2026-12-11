@@ -41,13 +41,14 @@
 
 import * as vscode from 'vscode';
 import { getLogger } from '../shared/util/output';
-// Deep import on purpose — ext-host-safe .ts leaf (see busHost.ts).
+// A deep shared spec on purpose: the tools/core barrel carries React-bearing
+// types the extension host's no-DOM compile must not see.
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import { ConnectionManager } from '../connection/connection';
 import type { BusHost } from './toolhost/busHost';
 import { renderWebviewHtml } from './toolhost/frameworkProvider';
-import { registerOpHandlers } from 'shell/src/ops/busOps';
-import type { OpImplTable } from 'shell/src/ops/busOps';
+import { registerOpHandlers } from 'shell/core';
+import type { OpImplTable } from 'shell/core';
 import type { HostOpMap, DevToolViewPayload } from 'shared/ops/hostOps';
 import type { DevToolWebviewToHost } from './types/devToolTypes';
 

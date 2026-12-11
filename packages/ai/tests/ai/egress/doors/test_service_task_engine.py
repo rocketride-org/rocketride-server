@@ -117,6 +117,7 @@ def _admitting_server():
     engine.engine_id = 7
     control = SimpleNamespace(key='=control/aaaa', task=engine, moved=False, id='aaaa')
     server = TaskServer.__new__(TaskServer)
+    server._engines_stopping = set()
     server._task_control = {control.key: control}
     return server, engine, control
 

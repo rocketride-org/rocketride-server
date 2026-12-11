@@ -34,8 +34,12 @@ Server health at a glance:
   starting, completing or restarting, clients connecting or disconnecting.
 - **The unified grid** — active connections and tasks in one table:
   every connection, every running task, and the five most recently completed
-  tasks. Clicking a row opens its record panel (the same panels the
-  Connections and Tasks pages use).
+  tasks. A running task shows its CPU percent, CPU memory and GPU memory (the
+  GPU memory its own processes hold; a model a model server serves counts in
+  that server, not the task; where the driver gives no per-process figure,
+  as on Windows WDDM, the GPU's whole used memory less its use when the task
+  started, so another process's growth counts in it). Clicking a row opens its record panel (the same
+  panels the Connections and Tasks pages use).
 - **Recent Activity** — the five newest events with time, category and
   message.
 - **Resources** — CPU percent, CPU memory and GPU memory summed across

@@ -23,7 +23,7 @@
 
 /**
  * PRESENTED CREDENTIAL — the credential a live connection presented at
- * connect, held with the connection attempt that presented it (R495).
+ * connect, held with the connection attempt that presented it.
  *
  * The host answers its credential beside its identity (the App Builder
  * preview's window session, the dev-tool README fetch, the shared-mode

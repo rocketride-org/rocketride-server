@@ -25,8 +25,9 @@ URIs: clients accept `http`/`https` or `ws`/`wss` and convert to WebSocket (`htt
 What you pass in code beats what the machine has. Both clients pick the first key that is set and not empty:
 
 1. The credential passed to `login()` / `connect()`.
-2. The `auth` passed to the client constructor.
-3. `ROCKETRIDE_APIKEY` from the environment.
+2. A `ROCKETRIDE_APIKEY` given later with `set_env()` / `setEnv()`.
+3. The `auth` passed to the client constructor.
+4. `ROCKETRIDE_APIKEY` from the environment.
 
 An empty `auth` counts as not given, so the client falls through to `ROCKETRIDE_APIKEY`. After a login the client keeps the session it got, so a later `login()` with no credential stays on that session.
 

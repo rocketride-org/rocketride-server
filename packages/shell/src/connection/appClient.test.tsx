@@ -175,7 +175,7 @@ test("a node carried out of the app's subtree keeps the app's scope", () => {
 });
 
 // =============================================================================
-// THE APP'S OWN PIPE, BY REFERENCE (R252)
+// THE APP'S OWN PIPE, BY REFERENCE
 // =============================================================================
 
 test("a call naming the app's own pipe gets the app's id and the version the shell loaded", async () => {

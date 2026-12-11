@@ -193,7 +193,7 @@ def test_config():
 
 @pytest.fixture(autouse=True)
 def _reset_egress_gateway():
-    """Start every test with no egress gateway installed (R389).
+    """Start every test with no egress gateway installed.
 
     ``setNodeGateway`` is the engine's one call: the first in a process is
     the only one. Each test is a fresh start, so its own first call is the

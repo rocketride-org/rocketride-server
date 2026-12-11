@@ -21,7 +21,7 @@
 # SOFTWARE.
 
 """
-Local model weights, loaded once per process and shared by every control that names the same model (R27).
+Local model weights, loaded once per process and shared by every control that names the same model.
 
 Without a model server each control's model facade (``Detector``,
 ``DocTR``, ``SentenceTransformer`` and the rest) loads its own copy of the
@@ -65,7 +65,7 @@ from .base import is_model_server_enabled
 
 #: How long a model nobody uses keeps its weights before they are dropped, in seconds.
 #:
-#: THROUGHPUT FOR MEMORY (Status's decision, 2026-12-02, on the override list): one shared copy has one
+#: THROUGHPUT FOR MEMORY (on the override list): one shared copy has one
 #: inference lock, so controls that each ran their own copy in parallel now queue on it. Production
 #: inference runs on the model server; this is the local path. Revisit with a second copy per model
 #: when the queue grows.

@@ -92,7 +92,7 @@ globals()['monitorDependencyDownload'] = engLib.monitorDependencyDownload  # noq
 
 def monitorMetrics() -> None:
     """
-    Send the engine's metrics snapshot now: the engine builds it, writes it, and only then marks it written (R389).
+    Send the engine's metrics snapshot now: the engine builds it, writes it, and only then marks it written.
 
     It builds through the entry points ``ai.web.metrics`` bound once, as it
     was first imported, never through a name looked up now. It takes no

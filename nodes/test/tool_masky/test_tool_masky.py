@@ -653,7 +653,7 @@ def test_resolve_api_key_strips_the_configured_key(monkeypatch):
 
 
 def test_resolve_api_key_has_no_process_env_fallback(monkeypatch):
-    """The key arrives through the node config only (a ${ROCKETRIDE_MASKY_KEY} reference resolved per call)."""
+    """The key arrives through the node config (its API Key setting) or its connection, never the process env."""
     monkeypatch.setenv('ROCKETRIDE_MASKY_KEY', ' envkey ')
     assert core.resolve_api_key('') == ''
     assert core.resolve_api_key('   ') == ''
@@ -731,9 +731,14 @@ def test_config_warnings_clean_config_is_silent():
     assert _config_warnings({'apikey': KEY}) == []
 
 
-def test_config_warnings_unfilled_key_placeholder():
-    msgs = _config_warnings({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
-    assert any('unfilled placeholder' in m for m in msgs)
+def test_config_warnings_say_nothing_of_a_key_holding_dollar_brace():
+    # Nothing fills a ${...} and nothing refuses one: Masky's own reply is what the author sees
+    assert _config_warnings({'apikey': '${ROCKETRIDE_MASKY_KEY}'}) == []
+
+
+def test_config_warnings_name_a_redacted_key():
+    msgs = _config_warnings({'apikey': '<REDACTED>'})
+    assert any("the node's API Key setting holds <REDACTED> in place of a key" in m for m in msgs)
 
 
 @pytest.mark.parametrize(
@@ -765,8 +770,8 @@ def test_bad_values_are_schema_errors_before_config_warnings_runs(cfg):
 
 
 def test_config_warnings_never_raises_on_a_bad_base_url():
-    msgs = _config_warnings({'baseUrl': 'http://masky.ai/api'})
-    assert msgs and 'https://' in msgs[0]
+    msgs = _config_warnings({'baseUrl': 'ftp://masky.ai/api'})
+    assert msgs and 'http:// or https://' in msgs[0]
 
 
 # ---------------------------------------------------------------------------
@@ -911,23 +916,36 @@ def test_services_every_setting_read_settings_reads_has_a_default_or_is_optional
         if name in connection:
             continue
         if name == 'tool_masky.apikey':
-            # Optional: left empty, the node runs on its Masky connection; still a secret with its environment name
-            assert field['secret'] is True and field['env'] == 'ROCKETRIDE_MASKY_KEY'
+            # Optional: left empty, the node runs on its Masky connection; still a secret, filled from no variable
+            assert field['secret'] is True and 'env' not in field
             assert field.get('optional') is True and 'required' not in field
             continue
         assert 'default' in field or field.get('optional'), name
 
 
-def test_begin_global_rejects_unfilled_key_placeholder(stubs, http, monkeypatch):
-    """A ${ROCKETRIDE_MASKY_KEY} placeholder with no saved value must stop the node, not reach Masky as the key."""
+def test_begin_global_takes_a_key_holding_dollar_brace_as_written(stubs, http, monkeypatch):
+    """A ${...} in the key is its text: the node starts, and Masky's own reply is what the author sees."""
     ig = _iglobal({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
-    with pytest.raises(ValueError, match='unfilled placeholder'):
+    try:
         ig.beginGlobal()
+    except ValueError as refused:
+        pytest.fail(f'the key was refused: {refused}')
+    assert isinstance(ig.driver, MaskyDriver)
+
+
+def test_a_redacted_key_names_the_setting_never_the_key(stubs, http, monkeypatch):
+    """The refusal says where the key is written (the API Key setting, or a connection)."""
+    ig = _iglobal({'apikey': '<REDACTED>'})
+    with pytest.raises(ValueError) as refused:
+        ig.beginGlobal()
+    message = str(refused.value)
+    assert "the node's API Key setting holds <REDACTED> in place of a key" in message
+    assert 'Masky connection' in message
     assert ig.driver is None and http['calls'] == []
 
 
 # ---------------------------------------------------------------------------
-# baseUrl: https only, plain http only for a parsed loopback hostname
+# baseUrl: an http:// or https:// address with a host
 # ---------------------------------------------------------------------------
 
 
@@ -937,8 +955,9 @@ def test_begin_global_rejects_unfilled_key_placeholder(stubs, http, monkeypatch)
         'https://masky.ai/api',
         'HTTPS://masky.ai/api',
         'https://staging.example.com/api',
+        'http://masky.ai/api',
+        'http://staging.example.com/api',
         'http://localhost:8080/api',
-        'http://LOCALHOST/api',
         'http://127.0.0.1:9000',
         'http://[::1]:9000/api',
     ],
@@ -950,14 +969,10 @@ def test_base_url_accepted(url):
 @pytest.mark.parametrize(
     'url',
     [
-        'http://masky.ai/api',
-        'http://localhost.evil.com/api',
-        'http://127.0.0.1.evil.com/api',
-        'http://localhost@evil.com/api',
-        'http://evil.com/?h=localhost',
         'ftp://localhost/api',
         'localhost/api',
         'https://',
+        'http://',
         'http://[::1',
     ],
 )

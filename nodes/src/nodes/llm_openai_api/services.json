@@ -83,6 +83,13 @@
 			"format": "url",
 			"required": true
 		},
+		"llm_openai_api.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
 		"llm_openai_api.apikey": {
 			"base": "llm.cloud.apikey",
 			"title": "API key",
@@ -135,7 +142,7 @@
 		"type": "openai_compatible",
 		"label": "OpenAI-compatible server",
 		"description": "Any server with the OpenAI API, at its own URL, with an API key or none.",
-		"properties": ["llm_openai_api.url", "llm_openai_api.apikey"]
+		"properties": ["llm_openai_api.url", "llm_openai_api.caCertificate", "llm_openai_api.apikey"]
 	},
 	//
 	// Optional:

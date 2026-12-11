@@ -453,7 +453,7 @@ class TestSeededReads:
 
     @pytest.mark.asyncio
     async def test_get_trace_reaches_active_segment_growth(self, istore, spool_root, monkeypatch):
-        # Rod's live scenario: the session caches the ACTIVE segment, then a
+        # The live scenario: the session caches the ACTIVE segment, then a
         # NEW request runs — its events exist only in the segment's growth
         # (and the live tail). get_trace must re-extend the stale cached
         # copy and resolve the new begin seq.
@@ -564,7 +564,7 @@ class TestLiveIngest:
 
     @pytest.mark.asyncio
     async def test_raced_fetch_still_delivers_through_poke(self, istore, spool_root, monkeypatch):
-        # Rod's stop-the-job case: a disk fetch (getTrace) races ahead of
+        # The stop-the-job case: a disk fetch (getTrace) races ahead of
         # the wire — the arrivals are then "already on disk" and skipped,
         # but they MUST still deliver: the dropped arrival pokes the pump,
         # which serves the fetched growth from the cache in order.

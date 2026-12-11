@@ -21,7 +21,7 @@
 # SOFTWARE.
 
 """
-``restart()``: the environment ``use()`` sends; the control keeps its id, so nothing is returned.
+``restart()``: no environment values go with it (nor with ``use()`` or ``submit()``); the control keeps its id, so nothing is returned.
 
 A control the restart moved off its engine says so in its status
 (``awaitingRequestAfterRestart``) and in the end the task channel sends
@@ -81,37 +81,45 @@ def _restart(client, **kwargs):
     return asyncio.run(restart)
 
 
-def test_a_restart_sends_the_clients_rocketride_values_with_the_per_call_env_on_top():
-    """Only ROCKETRIDE_* client values go; the per-call env is laid over them."""
-    client = _client()
-    _restart(client, env={'ROCKETRIDE_MODEL': 'large'})
-
-    command, arguments = client.sent[0]
-    assert command == 'restart'
-    assert arguments['env'] == {'ROCKETRIDE_TONE': 'dry', 'ROCKETRIDE_MODEL': 'large'}
-
-
-def test_a_restart_without_env_sends_what_use_sends():
-    """An omitted env sends the client's ROCKETRIDE_* values, exactly as use() does."""
+def test_no_start_or_restart_sends_the_clients_environment():
+    """The client's environment is for its own connection: use(), submit() and restart() send no env."""
     client = _client()
     asyncio.run(client.use(pipeline=PIPELINE))
+    asyncio.run(client.submit(pipeline=PIPELINE, data='x'))
+    asyncio.run(client.submit(name='acme.docBrain', data='x'))
     _restart(client)
-
-    (use_command, use_arguments), (restart_command, restart_arguments) = client.sent
-    assert (use_command, restart_command) == ('execute', 'restart')
-    assert use_arguments['env'] == {'ROCKETRIDE_TONE': 'dry', 'ROCKETRIDE_MODEL': 'small'}
-    assert restart_arguments['env'] == use_arguments['env']
-
-
-def test_a_team_restart_sends_only_an_explicit_env():
-    """A team's deployed run takes no caller environment: the client's values are not sent for it."""
-    client = _client()
     _restart(client, team_id='team-1')
-    _restart(client, team_id='team-1', env={'ROCKETRIDE_MODEL': 'large'})
 
-    (_, without_env), (_, with_env) = client.sent
-    assert without_env['teamId'] == 'team-1' and 'env' not in without_env
-    assert with_env['env'] == {'ROCKETRIDE_MODEL': 'large'}
+    assert [command for command, _ in client.sent] == ['execute', 'rrext_submit', 'rrext_submit', 'restart', 'restart']
+    for _, arguments in client.sent:
+        assert 'env' not in arguments
+    assert client.sent[4][1]['teamId'] == 'team-1'
+
+
+def test_use_accepts_an_env_and_sends_none():
+    """use() kept its released env keyword: code passing one still runs, and nothing of it is sent."""
+    client = _client()
+    asyncio.run(client.use(pipeline=PIPELINE, env={'ROCKETRIDE_MODEL': 'large'}))
+    ((command, arguments),) = client.sent
+    assert command == 'execute' and 'env' not in arguments
+
+
+def test_submit_and_restart_take_no_env():
+    """The env keyword is gone from both: passing one is a TypeError before anything is sent."""
+    client = _client()
+    for call in (
+        lambda: client.submit(name='acme.docBrain', data='x', env={'ROCKETRIDE_MODEL': 'large'}),
+        lambda: _restart(client, env={'ROCKETRIDE_MODEL': 'large'}),
+    ):
+        try:
+            coroutine = call()
+            if asyncio.iscoroutine(coroutine):
+                asyncio.run(coroutine)
+        except TypeError as error:
+            assert 'env' in str(error)
+        else:
+            raise AssertionError('expected a TypeError for env')
+    assert client.sent == []
 
 
 def test_a_restart_returns_nothing_the_control_keeps_its_id():

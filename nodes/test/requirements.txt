@@ -7,7 +7,8 @@
 # (pytest-dev/pytest#15303, pytest-dev/pytest-xdist#1407). Drop the cap once a
 # pytest-xdist release newer than 3.8.0 is out, and require that release instead:
 # without the floor, uv keeps an installed 3.8.0. Same cap in
-# packages/server/build-requirements.txt; the two files must agree.
+# packages/server/build-requirements.txt and packages/ai/tests/requirements.txt;
+# the three files must agree.
 pytest<9.2
 pytest-asyncio
 pytest-timeout

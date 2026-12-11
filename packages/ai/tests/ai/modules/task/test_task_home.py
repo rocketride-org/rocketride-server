@@ -115,6 +115,10 @@ def operator_home(monkeypatch, tmp_path):
         'XDG_STATE_HOME': os.path.join(home, '.local', 'state'),
         'XDG_RUNTIME_DIR': f'/run/user/{_OPERATOR}',
         'XDG_SESSION_TYPE': f'{_OPERATOR}-session',
+        # The engine's temporary folder, which other launches and the server itself write to
+        'TMPDIR': os.path.join(str(tmp_path), f'{_OPERATOR}-temp'),
+        'TMP': os.path.join(str(tmp_path), f'{_OPERATOR}-temp'),
+        'TEMP': os.path.join(str(tmp_path), f'{_OPERATOR}-temp'),
     }
     for name, value in values.items():
         monkeypatch.setenv(name, value)
@@ -184,6 +188,9 @@ async def test_a_hosted_or_shared_host_launch_gets_its_own_home_and_none_of_the_
     assert env['XDG_STATE_HOME'] == os.path.join(home, '.local', 'state')
     for name in _LAUNCH_XDG:
         assert os.path.isdir(env[name])
+    # The temporary folder every platform's tools read (Python's tempfile reads all three), inside it too
+    for name in ('TMPDIR', 'TMP', 'TEMP'):
+        assert env[name] == os.path.join(home, 'tmp') and os.path.isdir(env[name])
     if os.name == 'nt':
         assert env['APPDATA'] == os.path.join(home, 'AppData', 'Roaming') and os.path.isdir(env['APPDATA'])
         assert env['LOCALAPPDATA'] == os.path.join(home, 'AppData', 'Local') and os.path.isdir(env['LOCALAPPDATA'])
@@ -729,6 +736,8 @@ def test_a_home_is_laid_out_for_its_platform(homes_root, windows):
     assert env['HOME'] == env['USERPROFILE'] == home
     for name in _LAUNCH_XDG:
         assert os.path.isdir(env[name]) and os.path.commonpath([home, env[name]]) == home
+    assert env['TMPDIR'] == env['TMP'] == env['TEMP'] == os.path.join(home, 'tmp')
+    assert os.path.isdir(env['TMPDIR'])
     if windows:
         assert os.path.isdir(env['APPDATA']) and os.path.isdir(env['LOCALAPPDATA'])
         assert env['HOMEDRIVE'] + env['HOMEPATH'] == home

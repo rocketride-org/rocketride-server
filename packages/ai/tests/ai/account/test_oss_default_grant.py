@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The OSS server's default grant holds only permissions something checks (R7).
+The OSS server's default grant holds only permissions something checks.
 
 ``read``, ``write`` and ``execute`` were never checked, so none of them is granted to
 the local Development team, nor carried by an org admin's expansion. ``task.debug`` stays

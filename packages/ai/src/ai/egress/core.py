@@ -50,7 +50,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, List, Optional, Set
 
-#: Blocking calls the core may run at once (R7 §7.2, "Where it runs").
+#: Blocking calls the core may run at once ("Where it runs").
 DEFAULT_WORKERS = 16
 
 #: How long start() waits for the loop, and stop() for the thread, in seconds.

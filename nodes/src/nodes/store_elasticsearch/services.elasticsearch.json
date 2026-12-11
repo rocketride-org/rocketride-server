@@ -93,6 +93,13 @@
 			"format": "url",
 			"required": true
 		},
+		"elasticsearch.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your Elasticsearch deployment's own certificate, for a deployment behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
 		"elasticsearch.apikey": {
 			"type": "string",
 			"title": "API key",
@@ -200,6 +207,6 @@
 		"label": "Elasticsearch",
 		"description": "An Elasticsearch deployment on Elastic Cloud (Hosted or Serverless): its URL with https:// and its port (a Hosted deployment answers on 9243, which pipes saved before the connection used, or 443; Serverless on 443; a URL with no port goes to 443), and an API key. The connection reaches every index its API key can, so give the key only the indices the node should reach. A bulk request can write, delete and read back by id in any index the key can write, hidden and system indices included, and a search's body can read documents of other indices the key can read (a terms lookup, for one).",
 		"when": { "profile": ["cloud-hosted", "cloud-serverless"] },
-		"properties": ["elasticsearch.url", "elasticsearch.apikey"]
+		"properties": ["elasticsearch.url", "elasticsearch.caCertificate", "elasticsearch.apikey"]
 	}
 }

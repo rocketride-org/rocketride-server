@@ -95,7 +95,7 @@ elseif(ROCKETRIDE_PLAT_MAC)
 endif()
 
 # The content hash of the engine headers, compiled into the layout stamp node
-# modules are checked against at load (R394); every node module computes the
+# modules are checked against at load; every node module computes the
 # same one (rocketride_add_node)
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/engine-abi.cmake)
 rocketride_engine_abi(engLib PUBLIC)

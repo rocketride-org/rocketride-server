@@ -441,7 +441,7 @@ public:
 
     //-----------------------------------------------------------------
     /// Indicates whether this pipe is available or not. Atomic: a
-    /// node's handle (R325) reads it from any thread, while getPipe()
+    /// node's handle reads it from any thread, while getPipe()
     /// and putPipe() write it under the endpoint's stack lock
     //-----------------------------------------------------------------
     std::atomic<bool> busy{false};
@@ -529,8 +529,7 @@ protected:
     /// @details
     ///		The pipe generation this instance is bound under; 0 = not
     ///		bound. Atomic: putPipe()'s pass releases it on the ending
-    ///		thread while a node's handle may touch it from another
-    ///		(R351 item 5)
+    ///		thread while a node's handle may touch it from another.
     //-----------------------------------------------------------------
     std::atomic<uint64_t> m_boundGeneration{0};
 
@@ -613,7 +612,7 @@ protected:
 
     //=============================================================
     // Members added after the v3 layout, appended so every member
-    // before them keeps its offset (R394). A module built against an
+    // before them keeps its offset. A module built against an
     // older layout is still refused at load (abi.hpp): appending does
     // not keep a derived class's own members where they were
     //=============================================================

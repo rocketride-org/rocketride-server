@@ -121,6 +121,17 @@ test.each([
 	}
 });
 
+test('a key given later with setEnv() goes ahead of the constructor auth, as in Python', async () => {
+	const { client, sent } = keyClient('CTOR', 'ENV');
+	try {
+		client.setEnv({ ROCKETRIDE_APIKEY: 'LATER' });
+		await client.connect();
+		assert.deepEqual(sent, ['LATER']);
+	} finally {
+		await client.detach();
+	}
+});
+
 test('after logout(), login() with no key sends the session from the earlier login, as in Python', async () => {
 	const { client, sent } = keyClient(undefined, 'ENV');
 	try {

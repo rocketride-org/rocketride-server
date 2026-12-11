@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-A published agent's requirements, as a function of the versions actually served (R76 gap 1, R301).
+A published agent's requirements, as a function of the versions actually served.
 
 A member who never ran a published pipeline, or an app's pipe, must still see
 what its nodes need, so they can choose connections before the first run. The
@@ -99,7 +99,7 @@ _run_withheld: Set[Tuple[str, str, str]] = set()
 _serve_gens: Dict[Tuple[str, str], int] = {}
 _tasks: Set['asyncio.Task[Any]'] = set()
 
-#: Every key of an app: one of its served versions names no pipes (deployed before R303)
+#: Every key of an app: one of its served versions names no pipes (deployed by an older server)
 _EVERY_KEY = '*'
 
 
@@ -268,7 +268,7 @@ async def _app_needs(
     A pipe's bytes are read from the version's source tree, and used only when
     they are the bytes the version recorded (as a by-reference run reads
     them). What cannot be read is UNKNOWN, never empty (review M2), so its rows
-    are kept: a version deployed before apps recorded their pipes (R303), which
+    are kept: a version deployed before apps recorded their pipes, which
     names none, makes every key of the app unknown (:data:`_EVERY_KEY`); a
     pipe whose bytes are not the ones recorded, or do not parse, makes its own
     key unknown.

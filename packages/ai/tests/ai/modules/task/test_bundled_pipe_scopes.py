@@ -30,8 +30,7 @@ resolves against its node's current schema with no member it does not know,
 and each component whose service declares a
 ``credentials`` block must resolve against its node's current schema and give
 its scopes from literals, the way a start, a restart and a validation read
-them. A scope field set from the environment would be refused at every one of
-them ("a scope field must be a literal").
+them. Nothing fills a ``${...}``, so a scope is the text as written.
 """
 
 import json
@@ -174,7 +173,7 @@ def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
 
     Returns:
         One line per problem: a credentialed node whose config does not fit
-        its schema or whose scope field is not a literal.
+        its schema, or whose scopes cannot be read from it.
     """
     # Step 1: the credentialed nodes, by id
     components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
@@ -196,7 +195,7 @@ def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
 
 
 def test_every_credentialed_node_of_a_shipped_pipeline_reads_its_scopes_from_literals():
-    """Read as a start reads it, its config fits its node's schema and each field a scope reads holds a literal."""
+    """Read as a start reads it, its config fits its node's schema and its scopes read from the file as written."""
     problems = []
     for name, pipeline in _shipped():
         problems.extend(_scope_problems(name, pipeline))
@@ -206,9 +205,6 @@ def test_every_credentialed_node_of_a_shipped_pipeline_reads_its_scopes_from_lit
 def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
     """
     What the current format refuses in a pipeline: no format marker, or a component config its node's schema refuses.
-
-    A config holding a ``${...}`` reference is resolved with each reference taken as the text a run fills in, so
-    only its shape is judged.
 
     Args:
         name: What the problems are named by (the file, or the doc and its block).
@@ -249,13 +245,7 @@ def _component_problems(name: str, component: Any) -> List[str]:
     try:
         resolveConfig(schema, IJson.toDict(config))
     except (ConfigError, ValueError) as error:
-        # A ${ROCKETRIDE_*} value is checked when a run fills it, so the complaint about that one setting is
-        # set aside; every other complaint (another setting's value, an unknown or misplaced key) is a problem
-        filled = _filled_later(config)
         for part in str(error).split('; '):
-            named = re.match(r'"([^"]+)"', part)
-            if named and named.group(1).split('[')[0] in filled and 'unknown config key' not in part:
-                continue
             problems.append(f'{name} {component.get("id")}: {part}')
     return problems
 
@@ -282,19 +272,6 @@ def _doc_fragments() -> List[Tuple[str, Dict[str, Any]]]:
             for item in parsed if isinstance(parsed, list) else [parsed]:
                 if isinstance(item, dict) and isinstance(item.get('config'), dict):
                     found.append((f'{path.relative_to(REPO_ROOT).as_posix()}#{index}', item))
-    return found
-
-
-def _filled_later(config: Any, prefix: str = '') -> set:
-    """The settings of a config whose value holds a ``${ROCKETRIDE_*}`` reference, by dotted path and short name."""
-    found = set()
-    if isinstance(config, dict):
-        for key, value in config.items():
-            path = f'{prefix}{key}'
-            if isinstance(value, dict):
-                found |= _filled_later(value, f'{path}.')
-            elif '${ROCKETRIDE_' in json.dumps(value):
-                found |= {path, key}
     return found
 
 
@@ -403,48 +380,12 @@ def test_the_shipped_set_is_the_one_the_stamp_covers():
     assert len(_doc_pipelines()) >= 10
 
 
-def _qdrant_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
-    """A webhook -> Qdrant pipeline, the store configured with ``config``."""
-    return {
-        'schema': 2,
-        'project_id': 'scopeGuard',
-        'source': 'hook',
-        'components': [
-            {'id': 'hook', 'provider': 'webhook', 'config': {}},
-            {'id': 'store_1', 'provider': 'qdrant', 'config': config, 'input': [{'lane': 'documents', 'from': 'hook'}]},
-        ],
-    }
-
-
-def _postgres_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
-    """A webhook -> PostgreSQL pipeline, the database node configured with ``config``."""
-    return {
-        'schema': 2,
-        'project_id': 'scopeGuard',
-        'source': 'hook',
-        'components': [
-            {'id': 'hook', 'provider': 'webhook', 'config': {}},
-            {
-                'id': 'db_1',
-                'provider': 'db_postgres',
-                'config': config,
-                'input': [{'lane': 'questions', 'from': 'hook'}],
-            },
-        ],
-    }
-
-
-def test_a_scope_field_set_from_the_environment_is_refused():
-    """A scope field from the environment never passes: the guard names the node and the field."""
-    problems = _scope_problems('guard', _postgres_pipeline({'database': '${ROCKETRIDE_DATABASE}'}))
-
-    assert len(problems) == 1 and problems[0].startswith('guard db_1: ')
-    assert 'database' in problems[0]
-
-
-def test_a_per_call_collection_set_from_the_environment_passes_the_guard():
-    """Qdrant's collection is a per-call scope: its value takes no part in the grant, so it may come from anywhere."""
-    assert _scope_problems('guard', _qdrant_pipeline({'collection': '${ROCKETRIDE_COLLECTION}'})) == []
+@pytest.mark.parametrize('relpath', [path for path in _bundled() if path.startswith('apps/')])
+def test_no_app_pipe_holds_a_placeholder(relpath):
+    """An app starts its own pipe as written and nothing fills a ``${...}``, so it holds none: its servers and keys
+    are connections.
+    """
+    assert '${' not in json.dumps(_pipeline(relpath))
 
 
 @pytest.mark.parametrize('relpath', [path for path in _bundled() if path.endswith('.pipe')])

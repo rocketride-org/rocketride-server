@@ -167,7 +167,7 @@ def test_everything_else_is_the_engines_server(channel):
 
 
 def test_the_reference_nodes_beginGlobal_runs_on_an_IGlobal(channel):
-    """THE case: Rod's reference node asks on the IGLOBAL, in beginGlobal.
+    """THE case: the reference node asks on the IGLOBAL, in beginGlobal.
 
     This is what the first cut of the plain call got wrong - the IGlobal's
     server had no credentials method at all, so the approved node would have

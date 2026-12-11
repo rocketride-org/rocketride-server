@@ -54,8 +54,8 @@ only one owner keeps ``hash:ownerId`` on every rung. Its entry source driving
 itself (``EngineContent.self_driven``, read from the source's declared
 ``sourceKind``, which the caller hands in) is decided here; any other reason
 the caller states through ``private``. A RocketRide cloud database node is
-not one: its engine holds no DSN, and each handle is authorized at its open
-(R7 §7.5), so its shape shares like any other.
+not one: its engine holds no DSN, and each handle is authorized at its open,
+so its shape shares like any other.
 
 The STACK ORDER (C.23) is the engine's own canonical walk, read through the
 engine binding ``engLib.pipelineStack`` when the process has the engine
@@ -556,7 +556,7 @@ def key_control(key: str) -> str:
 
 def written_config_digest(configs: Mapping[str, Any]) -> str:
     """
-    The digest of the component configs a self-driven source's task file carries, as written (R284).
+    The digest of the component configs a self-driven source's task file carries, as written.
 
     A scan or a listener runs its own work on exactly these configs, filled
     and with each credential value, so two configs apart in any value are

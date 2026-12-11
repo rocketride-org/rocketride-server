@@ -122,10 +122,7 @@ export class DAPException extends Error {
 	 * Machine-readable error code sent by the server, when the failure has one.
 	 *
 	 * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
-	 * `TASK_COMPLETED`, `TASK_STOPPED`, and `TASK_ENV_CHANGED` when a `use()`
-	 * of a pipeline already running with other `ROCKETRIDE_*` values is
-	 * refused: restart the task to apply them, or pass `useExisting`; that
-	 * refusal lists the variables in `names`; `TASK_AUTH_REQUIRED` when nodes
+	 * `TASK_COMPLETED`, `TASK_STOPPED`; `TASK_AUTH_REQUIRED` when nodes
 	 * have no connection to use, listed in `missing`, with `authUrl` and
 	 * `pipelineKey`); classify on it rather than on the message text, which
 	 * is written for people and may be reworded.
@@ -141,26 +138,12 @@ export class DAPException extends Error {
 	public readonly hint?: string;
 
 	/**
-	 * The names the server's error packet lists beside its code, as structured
-	 * values to read instead of the message.
-	 *
-	 * A `TASK_ENV_CHANGED` refusal lists the `ROCKETRIDE_*` variables whose
-	 * values differ from those the running pipeline uses (names only, never a
-	 * value), so a caller can show them without parsing the message. Every
-	 * exception this SDK constructs sets the field: an empty array when the
-	 * packet lists none (any other failure, or a server that predates the
-	 * field). It is declared optional only so that an exception type of an
-	 * older contract, which predates the field, stays assignable to this one;
-	 * under strict typing read it as `err.names ?? []`.
-	 */
-	public readonly names?: readonly string[];
-
-	/**
 	 * The nodes a `TASK_AUTH_REQUIRED` refusal names: every node of the
 	 * pipeline that has no connection it may use, one entry each, so a caller
 	 * asks for them all at once. Every exception this SDK constructs sets the
-	 * field: an empty array for any other failure. Optional in the type for
-	 * the same older contracts as `names`; read it as `err.missing ?? []`.
+	 * field: an empty array for any other failure. It is declared optional only
+	 * so that an exception type of an older contract, which predates the field,
+	 * stays assignable to this one; read it as `err.missing ?? []`.
 	 */
 	public readonly missing?: readonly MissingCredential[];
 
@@ -203,7 +186,7 @@ export class DAPException extends Error {
 
 	/**
 	 * Wraps a DAP error packet: its `message` becomes the error message, and
-	 * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey`,
+	 * its `code`, `hint`, `missing`, `authUrl`, `pipelineKey`,
 	 * `field` and `requires` are read into typed fields.
 	 *
 	 * @param dapResult - The server's error packet (or one the SDK built).
@@ -223,21 +206,16 @@ export class DAPException extends Error {
 		const hint = this.dapResult.hint;
 		if (typeof hint === 'string') this.hint = hint;
 
-		// Step 3: the listed names, always set: the string entries of the
-		// packet's list, or none. Optional in the type for the same floors.
-		const names = this.dapResult.names;
-		this.names = Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string') : [];
-
-		// Step 4: a credential refusal's nodes, always set like the names; its
-		// page and agent only when the packet has them. Own fields all, so they
-		// cross a bus that copies own fields.
+		// Step 3: a credential refusal's nodes, always set (optional in the type
+		// for the same floors); its page and agent only when the packet has them.
+		// Own fields all, so they cross a bus that copies own fields.
 		this.missing = missingIn(this.dapResult.missing);
 		const authUrl = this.dapResult.authUrl;
 		if (typeof authUrl === 'string' && authUrl) this.authUrl = authUrl;
 		const pipelineKey = this.dapResult.pipelineKey;
 		if (typeof pipelineKey === 'string' && pipelineKey) this.pipelineKey = pipelineKey;
 
-		// Step 5: the argument an invalid-argument refusal names (R307), only when the packet has one
+		// Step 4: the argument an invalid-argument refusal names (R307), only when the packet has one
 		const field = this.dapResult.field;
 		if (typeof field === 'string' && field) this.field = field;
 		const requires = this.dapResult.requires;

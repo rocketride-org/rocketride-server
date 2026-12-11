@@ -20,6 +20,8 @@ from nodes.tool_redis.redis_client import (
     Settings,
 )
 
+from .._operator_ca import private_ca
+
 global_module = importlib.import_module('nodes.tool_redis.IGlobal')
 validator_module = importlib.import_module('nodes.tool_redis.IValidator')
 
@@ -152,6 +154,25 @@ def test_pool_configuration(monkeypatch):
     assert kwargs['connection_class'] is redis.SSLConnection
     assert kwargs['ssl_cert_reqs'] == 'required' and kwargs['ssl_check_hostname']
     assert kwargs['decode_responses'] is False
+
+
+def test_a_tls_pool_trusts_the_operator_ca_beside_the_system_roots(monkeypatch):
+    # Proves a TLS pool is given the operator's CA (RR_OUTBOUND_CA_FILE) as ssl_ca_data, and nothing without one
+    import redis
+    from ai.common.utils import outbound
+
+    factory = MagicMock(return_value=MagicMock())
+    monkeypatch.setattr(redis, 'ConnectionPool', factory)
+    monkeypatch.setattr(redis, 'Redis', MagicMock(return_value=MagicMock()))
+    # The node bound roots_pem from this module when it was imported, so the CA is set where that function reads it
+    pem = private_ca('Redis test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=pem))
+    global_module.create_client(Settings(use_tls=True))
+    assert factory.call_args.kwargs['ssl_ca_data'] == pem.strip()
+
+    monkeypatch.setattr(outbound, '_current', None)
+    global_module.create_client(Settings(use_tls=True))
+    assert 'ssl_ca_data' not in factory.call_args.kwargs
 
 
 @pytest.mark.parametrize('host_mode', ['is_hosted', 'is_shared_host'])

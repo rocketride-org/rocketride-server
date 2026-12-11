@@ -58,9 +58,10 @@ def test_the_service_declares_a_masky_connection_for_a_node_with_no_key_only():
     assert definitions['tool_masky_connection.apikey']['secret'] is True
     assert definitions['tool_masky_connection.apikey']['required'] is True
     assert 'required' not in definitions['tool_masky_connection.endpoint']
-    # The node keeps its own key, secret, with its environment name, and its hidden base URL with its default
+    # The node keeps its own key, secret, declaring no variable it is filled from, and its hidden base URL with
+    # its default
     own = definitions['tool_masky.apikey']
-    assert own['secret'] is True and own['env'] == 'ROCKETRIDE_MASKY_KEY' and own.get('optional') is True
+    assert own['secret'] is True and 'env' not in own and own.get('optional') is True
     assert definitions['tool_masky.baseUrl']['default'] == 'https://masky.ai/api'
 
 
@@ -139,8 +140,8 @@ def test_no_connection_is_refused_naming_the_remedy(stubs, http, monkeypatch):  
     'fields, refused',
     [
         ({'apikey': ' '}, 'not configured'),
-        ({'apikey': '${ROCKETRIDE_MASKY_KEY}'}, 'unfilled placeholder'),
-        ({**CONNECTION, 'endpoint': 'http://masky.example/api'}, 'https://'),
+        ({'apikey': '<REDACTED>'}, "the Masky connection's API key holds <REDACTED> in place of a key"),
+        ({**CONNECTION, 'endpoint': 'ftp://masky.example/api'}, 'https://'),
     ],
 )
 def test_an_unusable_connection_is_refused_without_quoting_its_key(stubs, http, monkeypatch, fields, refused):  # noqa: F811
@@ -151,8 +152,17 @@ def test_an_unusable_connection_is_refused_without_quoting_its_key(stubs, http, 
     assert CONNECTION['apikey'] not in str(caught.value)
 
 
+def test_a_connection_key_holding_dollar_brace_is_taken_as_written(stubs, http, monkeypatch):  # noqa: F811
+    _server(monkeypatch, {**CONNECTION, 'apikey': '${ROCKETRIDE_MASKY_KEY}'})
+    ig = _iglobal({})
+    try:
+        ig.beginGlobal()
+    except ValueError as refused:
+        pytest.fail(f'the connection key was refused: {refused}')
+
+
 def test_config_warnings_are_silent_on_an_empty_key():
-    """An empty key is the connection mode, which the server checks; a placeholder key still warns (test_tool_masky)."""
+    """An empty key is the connection mode, which the server checks; a <REDACTED> key still warns (test_tool_masky)."""
     from .test_tool_masky import _config_warnings
 
     assert _config_warnings({'apikey': ''}) == []

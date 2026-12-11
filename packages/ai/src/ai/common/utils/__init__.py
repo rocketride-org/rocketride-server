@@ -47,7 +47,7 @@ Public surface:
   allow-list regexes that must pin the scheme and host;
   ``canonicalize_url``, ``url_has_dot_segments`` — the URL form to match
   them against (and send).
-- ``ConnectionOrigin``, ``ConnectionOriginError`` — the https host, port and
+- ``ConnectionOrigin``, ``ConnectionOriginError`` — the scheme, host, port and
   path a connection names, and the check that holds every URL its key
   travels to them (``connection_origin``).
 
@@ -55,7 +55,8 @@ Implementations live in submodules (``string_utils``, ``content_blocks``,
 ``tool_args``,
 ``config_utils``, ``agent_tools``, ``file_utils``, ``cuda_utils``, ``hardware``,
 ``http_retry``, ``image_utils``, ``url_utils``, ``process_hooks``,
-``pinned_http``, ``no_env_http``, ``no_env_openai``, ``async_close``, ``url_policy``, ``connection_origin``); this
+``pinned_http``, ``no_env_http``, ``no_env_openai``, ``async_close``, ``url_policy``,
+``connection_origin``); this
 package re-exports them so
 the canonical import path is ``from ai.common.utils import <name>``.
 """

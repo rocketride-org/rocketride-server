@@ -130,15 +130,15 @@ const startedAs = new Map<string, string>();
 
 /**
  * Whether a `use()` reply attached to a live control that runs something
- * other than what the call asked: another node config (`pipeline`) or other
- * environment values (`env`), which `useExisting` keeps as they run.
+ * other than what the call asked: another node config (`pipeline`), which
+ * `useExisting` keeps as it runs.
  *
  * @param started - The reply.
  * @returns True when the control runs other settings than the record's.
  */
 function attachedToOtherSettings(started: Record<string, unknown>): boolean {
 	const ignored = Array.isArray(started.ignored) ? started.ignored : [];
-	return ignored.includes('pipeline') || ignored.includes('env');
+	return ignored.includes('pipeline');
 }
 
 /**

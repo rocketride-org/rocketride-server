@@ -30,7 +30,7 @@ In **index mode**, use the `text` lane for raw text and queries run BM25-style m
 The directory registers two backends and each keeps its own default. The
 Elasticsearch service's profiles are its deployment types, and it defaults
 to **Self-managed Elasticsearch** (`self-managed`). The OpenSearch service
-has no deployment choice: its profiles are the two values of its
+has no deployment choice: its profiles are the three values of its
 **Authentication** selector, and it defaults to **Basic authentication**
 (`basic`). Both defaults are marked below; which one applies depends on the
 service you added to the pipeline. The Mode column is the store mode each
@@ -43,6 +43,7 @@ service starts in.
 | Elastic Cloud Serverless | Elasticsearch | Vector store |
 | Basic authentication **(default)** | OpenSearch | Index |
 | No authentication | OpenSearch | Index |
+| OpenSearch connection (Settings > Agent Connections) | OpenSearch | Index |
 
 ## Configuration
 
@@ -52,7 +53,7 @@ Select the service and deployment profile before choosing the index or collectio
 
 The Elasticsearch profiles are self-managed, cloud-hosted, and cloud-serverless. Self-managed takes the cluster's **Host** and **Port** (`localhost:9200` by default) and sends no key; keep it for a local or independently hosted cluster. The two Elastic Cloud profiles take no host, port or key: the node reaches the deployment on its **Elasticsearch connection** (see [Authentication](#authentication)), whose URL names the deployment and its port. Pick the profile that matches the deployment; the two cloud profiles behave the same.
 
-The index name defaults to `rocketride` and must be 1–255 lowercase letters, digits, `.`, `_`, or `-`. Slashes and spaces are invalid. On the two Elastic Cloud profiles saving also warns unless it starts with a letter or a digit: a name starting with `.` is a hidden or system index. Saving the node never contacts the server: a save checks the settings' shape and warns about a bad index name or a zero port (and, for OpenSearch, an empty host, a bad collection name, basic authentication with no username, or a password that is an unfilled reference).
+The index name defaults to `rocketride` and must be 1–255 lowercase letters, digits, `.`, `_`, or `-`. Slashes and spaces are invalid. On the two Elastic Cloud profiles saving also warns unless it starts with a letter or a digit: a name starting with `.` is a hidden or system index. Saving the node never contacts the server: a save checks the settings' shape and warns about a bad index name or a zero port (and, for OpenSearch, an empty host, a bad collection name, or basic authentication with no username).
 
 When the node starts, it makes one `info()` call to the server, a single attempt with no retries that gives up after 10 seconds (the Elasticsearch store's own calls wait up to 60). The start stops only when that call cannot succeed for any later call either. On the self-managed profile Elasticsearch reports "Elasticsearch: could not reach Elasticsearch (unreachable): check the node's Host and Port" (`timed out` or `TLS refused` in place of `unreachable`), and a server that wants a key as "Elasticsearch: Elasticsearch refused the key: check the node's Deployment Type" (the profile sends none). On an Elastic Cloud profile the same failures end "check the node's Elasticsearch connection". OpenSearch reports "OpenSearch: could not reach OpenSearch (unreachable): check the node's Host" and "OpenSearch: OpenSearch refused the sign-in: check the node's Username and Password" ("... check the node's Authentication" when it is `none`). Any other answer means the server is there and the node starts: a key limited to its index gets a 403 on `info()` because it lacks the cluster `monitor` privilege, and it still starts and works.
 
@@ -111,6 +112,7 @@ On the **Elastic Cloud Hosted** and **Elastic Cloud Serverless** profiles the no
 | Field    | What it is                                                                                                                                                                                                                      |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `url`    | The deployment's Elasticsearch endpoint, with `https://` and its port: `https://<deployment>.es.<region>.<provider>.cloud.es.io:9243` for a Hosted deployment on its usual port, `https://<project>.es.<region>.<provider>.elastic.cloud` for Serverless (443). A URL with no port goes to 443 |
+| `caCertificate` | Optional: the PEM certificate of the CA behind the deployment's own certificate (a private CA, or a self-signed server). It is trusted beside the usual roots and the server's outbound CA, never instead of them |
 | `apikey` | The API key (secret): the **Encoded** value Kibana shows when the key is created, sent as `Authorization: ApiKey <value>`                                                                                                        |
 
 Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node does not start: the refusal names the node. A node on the self-managed profile is never asked for one.

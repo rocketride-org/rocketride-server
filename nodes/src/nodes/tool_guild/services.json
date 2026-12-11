@@ -29,7 +29,6 @@
 			"title": "API Key ID",
 			"description": "The id half of a Guild trigger API key. Guild authenticates with HTTP Basic: the key id is the username. Create a key on the trigger's page in the Guild app. Leave both halves empty to use a Guild connection (Settings > Agent Connections) instead.",
 			"secret": true,
-			"env": "ROCKETRIDE_GUILD_KEY_ID",
 			"optional": true
 		},
 		"tool_guild.apiKeySecret": {
@@ -37,7 +36,6 @@
 			"title": "API Key Secret",
 			"description": "The secret half of the Guild trigger API key (the Basic auth password). Shown once when the key is created. Leave both halves empty to use a Guild connection (Settings > Agent Connections) instead.",
 			"secret": true,
-			"env": "ROCKETRIDE_GUILD_KEY_SECRET",
 			"optional": true
 		},
 		"tool_guild_connection.keyId": {

@@ -136,6 +136,38 @@ REFUSED = [
         "the connection string's tlsCRLFile reads a file on the engine's disk",
         id='tls-crl-file-name-encoded',
     ),
+    # A TLS option that turns the check of the cluster's certificate or name off, in any spelling of true: anyone on
+    # the path could pose as the cluster and take the password
+    pytest.param(
+        _signed_in('tlsInsecure=true'),
+        "the connection string's tlsInsecure turns off the check of the cluster's certificate",
+        id='tls-insecure',
+    ),
+    pytest.param(
+        _signed_in('TLSINSECURE=True'),
+        "the connection string's tlsInsecure turns off the check of the cluster's certificate",
+        id='tls-insecure-upper-case',
+    ),
+    pytest.param(
+        _signed_in('tls%49nsecure=1'),
+        "the connection string's tlsInsecure turns off the check of the cluster's certificate",
+        id='tls-insecure-name-encoded',
+    ),
+    pytest.param(
+        _signed_in('tlsAllowInvalidCertificates=true'),
+        "the connection string's tlsAllowInvalidCertificates turns off the check of the cluster's certificate",
+        id='tls-allow-invalid-certificates',
+    ),
+    pytest.param(
+        _signed_in('tlsallowinvalidhostnames=yes'),
+        "the connection string's tlsAllowInvalidHostnames turns off the check of the cluster's certificate",
+        id='tls-allow-invalid-hostnames',
+    ),
+    pytest.param(
+        _signed_in('tlsInsecure=false&tlsInsecure=true'),
+        "the connection string's tlsInsecure turns off the check of the cluster's certificate",
+        id='tls-insecure-repeated',
+    ),
     # A second '?' in the option part: a parser that splits elsewhere could read an option out of this check's view
     pytest.param(
         _signed_in('appName=x?authMechanism=GSSAPI'),
@@ -150,6 +182,11 @@ SIGNED_IN = [
     pytest.param(_signed_in('authMechanism=SCRAM-SHA-256&authSource=admin'), id='scram-sha-256'),
     pytest.param(_signed_in('authMechanism=SCRAM-SHA-1'), id='scram-sha-1'),
     pytest.param(_signed_in('authMechanism=MONGODB-AWS&authMechanismProperties=AWS_SESSION_TOKEN:t'), id='aws-key'),
+    # The checks kept on, said out loud: false keeps them, and tls=true is TLS as the SRV form has it. One option
+    # per string: pymongo refuses tlsInsecure beside tlsAllowInvalidHostnames (InvalidURI), even both false
+    pytest.param(_signed_in('tlsInsecure=false'), id='tls-insecure-false'),
+    pytest.param(_signed_in('tlsAllowInvalidHostnames=false'), id='tls-allow-invalid-hostnames-false'),
+    pytest.param(_signed_in('tls=true'), id='tls-on'),
 ]
 
 #: A string that signs in with nothing. The save names it for its shape (the Atlas form carries a user
@@ -192,6 +229,14 @@ def test_a_sign_in_as_the_engine_is_refused_at_the_save_by_its_option(warnings, 
     assert len(warnings) == 1
     assert warnings[0].startswith('MongoDB Atlas: ' + words)
     _assert_names_nothing_of(warnings[0], uri)
+
+
+def test_a_tls_ca_file_is_refused_naming_the_nodes_ca_certificate_setting_in_its_place(warnings):
+    """The CA a string read from the engine's disk is given as PEM text in the node's own setting instead."""
+    _validator(_signed_in('tlsCAFile=/var/run/secrets/ca.pem')).validateConfig()
+
+    assert len(warnings) == 1
+    assert warnings[0].endswith("give the CA's PEM certificate in the node's CA certificate setting instead")
 
 
 @pytest.mark.parametrize('uri', SIGNED_IN)

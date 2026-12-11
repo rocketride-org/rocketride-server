@@ -58,6 +58,19 @@ Definitions resolve as the engine's load resolves them (services.cpp,
 shared one of the same name, each ``base`` layer is merged over the one it
 names, and the merge is the engine's recursive object merge. Each setting is
 identified by the config path the engine registers its secret under.
+
+What these rules do not see. They read each setting's ``"secret"`` flag
+and its name, never a value or a default: a key written into a default, a
+test profile or a stored pipeline passes them. Rule 3's vocabulary
+(``CREDENTIAL_WORDS``, ``CREDENTIAL_PAIRS``) has no ``serviceKey``,
+``sshKey``, ``url``, ``uri``, ``webhookUrl`` or ``*HeaderValue``, so a key
+kept under such a name and not marked secret passes all three: today
+``google.serviceKey`` (``core/services.common.google.json``, a service
+account key file) does. A URL that carries a login
+(``https://user:pass@host``) is judged by no rule here. And a connection's
+own fields (what a node's ``credentials`` block lists, for its own
+credential type) are exempt from all three: they are the connection's, not
+settings. These limits are stated, not closed: the rules are not grown here.
 """
 
 import importlib.util
@@ -65,6 +78,8 @@ import json
 import re
 from pathlib import Path
 from typing import Collection
+
+import pytest
 
 #: The repository root (this file is packages/ai/tests/ai/modules/task/).
 REPO = Path(__file__).resolve().parents[6]
@@ -150,6 +165,11 @@ WHEN_EXCUSED = {
         'branch, which is what the rule looks for, because moving it under one would change the config path '
         'of every pipeline that already stores it'
     ),
+    'nodes/src/nodes/discord/services.json: parameters.botToken': (
+        'the bot token of the settings mode; with Sign in with a connection (authMode: [connection]) the endpoint '
+        'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
+        'call that uses it (authMode is a root setting, the token sits in the parameters group a "when" cannot name)'
+    ),
     'nodes/src/nodes/telegram/services.json: parameters.botToken': (
         'the bot token of the settings mode; with Sign in with a connection (authMode: [connection]) the endpoint '
         'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
@@ -164,6 +184,50 @@ WHEN_EXCUSED = {
         'the bearer token of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
         'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
         'call that uses it (authMode is a root setting, the token sits in the transport branch a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: apiKey': (
+        'the API key of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
+        'reads it only to refuse a key set beside the connection at the start, so the connection never serves a '
+        'call that uses it'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: basic.webhookPassword': (
+        'the webhook password of the settings mode; with Sign in with a connection (authMode: [connection]) the '
+        'global reads it only to refuse one set beside the connection at the start, so the connection never '
+        'serves a call that uses it (authMode is a root setting, the password sits in the webhook auth basic '
+        'branch a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: bearer.webhookToken': (
+        'the webhook token of the settings mode; with Sign in with a connection (authMode: [connection]) the '
+        'global reads it only to refuse one set beside the connection at the start, so the connection never '
+        'serves a call that uses it (authMode is a root setting, the token sits in the webhook auth bearer branch'
+        ' a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: header.webhookHeaderValue': (
+        'the webhook header value of the settings mode; with Sign in with a connection (authMode: [connection]) '
+        'the global reads it only to refuse one set beside the connection at the start, so the connection never '
+        'serves a call that uses it (authMode is a root setting, the value sits in the webhook auth header branch'
+        ' a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: jwt.webhookToken': (
+        'the webhook token of the settings mode; with Sign in with a connection (authMode: [connection]) the '
+        'global reads it only to refuse one set beside the connection at the start, so the connection never '
+        'serves a call that uses it (authMode is a root setting, the token sits in the webhook auth jwt branch a '
+        '"when" cannot name)'
+    ),
+    'nodes/src/nodes/graph_falkordb/services.json: password': (
+        'the password of the host and port and URL profiles; the connection profile (profile: [connection]) lists'
+        ' it only so the field keeps its stored place at the root, every profile naming it, and the node never '
+        "reads it there: the connection's login is used, so the connection never serves a call that reads it"
+    ),
+    'nodes/src/nodes/db_clickhouse/services.json: password': (
+        'the password of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
+        'reads it only to refuse a password set beside the connection at the start, so the connection never '
+        'serves a call that uses it'
+    ),
+    'nodes/src/nodes/tool_redis/services.json: password': (
+        'the password of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
+        'reads it only to refuse a password set beside the connection at the start, so the connection never '
+        'serves a call that uses it'
     ),
 }
 
@@ -454,6 +518,9 @@ def rule_one_problems(services: dict, shared: dict, excused: Collection[str] = (
     With no ``when`` the connection serves every mode, so no secret is allowed. With one, the secrets it
     covers (:func:`_covered`) are refused, unless ``excused`` names one, with its reason.
 
+    A secret is a setting whose ``"secret"`` flag is true: an unflagged key, and any value or default, is not
+    read here (rule 3 reads names; nothing reads values).
+
     Args:
         services: ``where -> (folder, service)``, as :func:`_load_tree` returns it.
         shared: The shared definitions.
@@ -506,6 +573,8 @@ def allow_list_problems(services: dict, shared: dict, allowed: Collection[str]) 
     Per setting, not per folder: a listed folder that gains a secret, or a new services file of one that
     declares any, fails as a new folder does.
 
+    It counts the ``"secret"`` flag, never a value or a default, and never a connection's own fields.
+
     Args:
         services: ``where -> (folder, service)``.
         shared: The shared definitions.
@@ -557,6 +626,9 @@ def credential_named(name: str) -> bool:
     Whether a setting's short name says it holds a key: a word of :data:`CREDENTIAL_WORDS` or a pair of
     :data:`CREDENTIAL_PAIRS`, the name split into camelCase and snake_case words (``botToken``,
     ``apiKeyId``, ``connection_string``; not ``maxTokens`` or ``tokenizer``).
+
+    Only those words: ``serviceKey``, ``sshKey``, ``url``, ``uri``, ``webhookUrl`` and a ``*HeaderValue`` name
+    read as no key here, whatever they hold.
     """
     words = [word.lower() for word in re.findall(r'[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])', name)]
     return any(word in CREDENTIAL_WORDS for word in words) or any(
@@ -608,6 +680,10 @@ def name_problems(services: dict, shared: dict, excused: Collection[str]) -> lis
     Rule 2 pins the settings marked secret; this one closes the door beside it, a key kept in a setting whose
     ``"secret": true`` was simply taken off. It reads names, not the flag, so it still holds once the engine
     ignores the flag.
+
+    It reads names only, never a value or a default, and only the names :func:`credential_named` knows: a key
+    under another name (``google.serviceKey``, ``sshKey``, a URL or a header value) passes it. A connection's
+    own fields are not settings, so it never reads them.
 
     Args:
         services: ``where -> (folder, service)``.
@@ -755,6 +831,10 @@ def form_clashes(services: dict) -> list:
     test runs with. The legacy profiles are exempt: they describe old pipes, whose fields the conversion
     moves into a connection.
 
+    One key is the node's own and not a clash: on a node whose connection is asked for only under a "when" (a
+    sign-in mode), a test config's key naming one of the node's own settings in its panel is that setting, of the
+    mode that asks for no connection (Redis's port, for its disposable fixture server).
+
     Args:
         services: As :func:`_load_tree` returns them.
 
@@ -769,14 +849,21 @@ def form_clashes(services: dict) -> list:
         form = {entry if isinstance(entry, str) else entry.get('base') for entry in block.get('properties') or ()}
         form.discard(None)
         local = service.get('propertyDefinitions') or {}
-        for path in sorted(form & _config_paths(service.get('properties'))):
+        panel = _config_paths(service.get('properties'))
+        for path in sorted(form & panel):
             problems.append(f'{where}: {path} is in its connection form and in its own settings')
         names = {(local.get(path) or {}).get('name') or path.rsplit('.', 1)[-1]: path for path in form}
+        # The node's own settings, by the name a test config sets them by, when the connection has a mode of its own
+        own = (
+            {(local.get(path) or {}).get('name') or path.rsplit('.', 1)[-1] for path in panel}
+            if block.get('when')
+            else set()
+        )
         for section in ('test', 'fulltest'):
             block = service.get(section)
             config = block.get('config') if isinstance(block, dict) else None
             if isinstance(config, dict):
-                for key in sorted(set(config) & set(names)):
+                for key in sorted(set(config) & set(names) - own):
                     problems.append(
                         f'{where}: {names[key]} is in its connection form, and its {section} config sets {key}'
                     )
@@ -1124,6 +1211,40 @@ def test_a_form_field_in_the_nodes_own_settings_or_a_test_profile_is_named():
     # The form alone, with the legacy profile naming the old field, is clean
     clean = {'nodes/src/nodes/demo/services.json': ('demo', _service(propertyDefinitions=local, credentials=form))}
     assert form_clashes(clean) == []
+
+
+@pytest.mark.parametrize('when', [{'authMode': ['connection']}, None], ids=['sign-in-mode', 'always'])
+def test_a_test_config_key_of_the_nodes_own_setting_is_its_own_only_beside_a_sign_in_mode(when):
+    """Redis's shape: its own port in its panel, a connection form with a port asked for only under a "when".
+
+    The test config's port is the node's own setting, of the mode that asks for no connection, so it is not a
+    clash. With no "when" the connection is always asked for, and the same key is one.
+    """
+    local = {
+        'demo.authMode': {'type': 'string'},
+        'demo.port': {'type': 'integer'},
+        'demo_connection.port': {'type': 'integer'},
+        'demo_connection.apikey': {'type': 'string', 'secret': True},
+    }
+    form = {'type': 'demo', 'properties': ['demo_connection.port', 'demo_connection.apikey']}
+    if when:
+        form['when'] = when
+    services = {
+        'nodes/src/nodes/demo/services.json': (
+            'demo',
+            _service(
+                propertyDefinitions=local,
+                properties=['demo.authMode', 'demo.port'],
+                credentials=form,
+                test={'profiles': ['default'], 'config': {'port': 6381, 'apikey': 'x'}},
+            ),
+        )
+    }
+    clashes = form_clashes(services)
+    # apikey is the connection's alone: always a clash
+    apikey = 'nodes/src/nodes/demo/services.json: demo_connection.apikey is in its connection form, and its test config sets apikey'
+    port = 'nodes/src/nodes/demo/services.json: demo_connection.port is in its connection form, and its test config sets port'
+    assert clashes == ([apikey] if when else [apikey, port])
 
 
 def test_an_unreached_definition_is_judged_by_its_explicit_name():

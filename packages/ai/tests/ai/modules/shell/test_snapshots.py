@@ -367,7 +367,7 @@ def test_a_failed_snapshot_read_is_served_uncached_and_warned(shell_root, monkey
 def test_every_page_response_carries_vary_user_agent(shell_root, monkeypatch):
     # Plan section 7: a rendered snapshot is public, so every answer for the same
     # URL must say it varies by User-Agent, or a shared cache in front could
-    # hand people a crawler's snapshot (D7).
+    # hand people a crawler's snapshot.
     _seed()
     _serve(_page(), _page('/plain', snapshot=''), _page('/hidden', listed=False))
     client = _client()

@@ -153,7 +153,6 @@
 		},
 		"weaviate.apikey": {
 			"base": "vector.apikey",
-			"env": "ROCKETRIDE_WEAVIATE_APIKEY",
 			"required": true
 		},
 		"weaviate.serverName": {

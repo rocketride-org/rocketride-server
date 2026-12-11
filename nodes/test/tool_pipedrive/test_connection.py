@@ -64,9 +64,9 @@ def test_the_service_declares_a_pipedrive_connection_for_a_node_with_no_token_on
     assert definitions['pipedrive_connection.apiToken']['secret'] is True
     assert definitions['pipedrive_connection.apiToken']['required'] is True
     assert 'required' not in definitions['pipedrive_connection.companyDomain']
-    # The node keeps its own token, secret, with its environment name; it is optional now, so it can be left empty
+    # The node keeps its own token, secret, filled from no variable; it is optional now, so it can be left empty
     own = definitions['pipedrive.apiToken']
-    assert own['secret'] is True and own['env'] == 'ROCKETRIDE_PIPEDRIVE_TOKEN'
+    assert own['secret'] is True and 'env' not in own
     assert own.get('optional') is True and 'required' not in own
     assert 'pipedrive.apiToken' in services['properties'] and 'pipedrive.companyDomain' in services['properties']
 

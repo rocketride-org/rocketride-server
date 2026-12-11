@@ -665,7 +665,7 @@ def _wire_judged(sql, read_path):
     'sql, words',
     [
         # A function's or procedure's own SET clause of a bound setting; on PostgreSQL the routine's
-        # creation itself is refused first (R528)
+        # creation itself is refused first
         (
             "CREATE FUNCTION big() RETURNS bigint LANGUAGE sql SET work_mem = '1GB' AS "
             "'SELECT count(*) FROM (SELECT g FROM generate_series(1,50000000) g GROUP BY g) s'",

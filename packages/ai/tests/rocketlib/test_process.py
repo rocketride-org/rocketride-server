@@ -138,7 +138,7 @@ def meter():
 @pytest.fixture(autouse=True)
 def pools_definable():
     """
-    Let a test define pools outside a node global's beginGlobal: the test-only way in (R389).
+    Let a test define pools outside a node global's beginGlobal: the test-only way in.
 
     Pools are defined in beginGlobal alone; these tests define them on a
     scope of their own, as beginGlobal would. A test that checks the rule
@@ -1104,7 +1104,7 @@ class TestPools:
             assert meter.holds == {}  # no baseline, no link: nothing it used before is this request's
             scope.put('w', worker)
             if startup_billed:
-                # Only the thread create() ran on may be booked (R389); no process CPU
+                # Only the thread create() ran on may be booked; no process CPU
                 assert [timers for _request, timers in meter.booked if 'cpu_child' in timers] == []
             else:
                 assert meter.booked == []  # start-up unpaid: create() is charged to no request
@@ -1129,7 +1129,7 @@ class TestPools:
         scope.put('w', worker)
         charged = meter.total(11, 'cpu_child')
         if startup_billed:
-            # Made for this take, so its start-up is this request's too (R389), with its 0.5 s job
+            # Made for this take, so its start-up is this request's too, with its 0.5 s job
             assert 400.0 <= charged < 2500.0
         else:
             assert 400.0 <= charged < 1500.0  # its 0.5 s job, not its start-up
@@ -1138,7 +1138,7 @@ class TestPools:
         assert worker.poll() is not None
 
     def test_the_switch_unset_reads_unpaid(self, tmp_path):
-        """Today's billing is the default (R389): an engine started with RR_POOL_STARTUP_BILLED unset reads it unpaid."""
+        """Today's billing is the default: an engine started with RR_POOL_STARTUP_BILLED unset reads it unpaid."""
         script = tmp_path / 'child.py'
         script.write_text(
             "from rocketlib import process\nprint(f'BILLED {process._POOL_STARTUP_BILLED!r}', flush=True)\n",
@@ -1166,7 +1166,7 @@ class TestPools:
 
 
 class TestPoolRules:
-    """Pools are defined in beginGlobal alone, and create() is capped (R389)."""
+    """Pools are defined in beginGlobal alone, and create() is capped."""
 
     def test_a_pool_is_defined_in_begin_global_and_nowhere_else(self, meter):
         defined = []

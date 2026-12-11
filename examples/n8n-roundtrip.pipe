@@ -11,8 +11,7 @@
 			"provider": "tool_n8n",
 			"config": {
 				"type": "tool_n8n",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
+				"authMode": "connection",
 				"workflow": "rocketride-demo",
 				"mode": "sync"
 			},

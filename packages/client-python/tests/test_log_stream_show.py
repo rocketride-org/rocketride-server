@@ -1119,7 +1119,7 @@ def test_a_host_feed_is_tested_as_the_clients_is_another_continuums_event_is_ref
 
 
 def test_a_pinned_stream_refuses_on_the_clients_feed_a_body_that_names_no_version():
-    # It is another run's (R402): the server stamps every control's copy with its version
+    # It is another run's: the server stamps every control's copy with its version
     bodies = [
         _live(1, runKind='deploy', audience='=team/t1', rung='spec'),
         _live(2, runKind='deploy', audience='=team/t1', rung='team', version=3, pinned=True),

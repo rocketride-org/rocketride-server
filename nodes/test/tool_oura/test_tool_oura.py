@@ -399,7 +399,7 @@ def test_date_helpers_reject_non_iso_types():
 
 
 # ---------------------------------------------------------------------------
-# IGlobal token: the node config only (a ${ROCKETRIDE_OURA_TOKEN} reference per call)
+# IGlobal token: the node's Access Token setting, or its Oura connection; never the process env
 # ---------------------------------------------------------------------------
 
 
@@ -441,6 +441,16 @@ def test_begin_global_reads_a_whitespace_only_token_as_none(monkeypatch):
     _no_connection(monkeypatch)
     with pytest.raises(Exception, match='no Oura connection could be had'):
         _begin({'token': '   '})
+
+
+def test_no_token_at_all_names_the_setting_and_the_connection_never_a_variable(monkeypatch):
+    # A connection that gave no token: the start fails naming where a token is written
+    monkeypatch.setattr(glb_mod.IGlobal, '_fetch_connection', lambda self: '')
+    with pytest.raises(Exception) as refused:
+        _begin({})
+    message = str(refused.value)
+    assert "the node's Access Token setting" in message and 'Oura connection' in message
+    assert 'ROCKETRIDE_' not in message and '${' not in message
 
 
 # ---------------------------------------------------------------------------

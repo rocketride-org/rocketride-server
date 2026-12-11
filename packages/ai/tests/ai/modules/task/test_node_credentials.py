@@ -192,6 +192,7 @@ def _engine(*controls, shared=False, self_driven=False):
     engine._bindings = {}
     engine._task_metrics = None
     engine.streams = ChannelStreams()
+    engine.handed_rows = set()
     return engine
 
 
@@ -574,6 +575,48 @@ async def test_two_callers_of_one_control_each_get_their_own_row(keyring):
     assert second['fields']['apikey'] == 'placeholder-b-personal-key'
 
 
+@pytest.mark.asyncio
+async def test_another_callers_own_row_is_recorded_on_the_control_and_the_controls_own_is_not(keyring):
+    """The row a fetch chose for another caller is kept on the control, so a write of it can reach the IGlobal.
+
+    The control's own row is in its credentials already; only the rows its other callers' fetches chose are not.
+    """
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    control = _control('row-a')
+    control.caller_rows = set()
+    engine = _engine(control)
+    engine.admit_binding('cid-a', control.key, _caller('user-a'))
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+
+    await _fetch(engine, 'cid-a')
+    assert control.caller_rows == set()
+
+    await _fetch(engine, 'cid-b')
+    assert control.caller_rows == {'row-b'}
+
+
+@pytest.mark.asyncio
+async def test_every_row_handed_to_an_engine_is_recorded_on_the_engine(keyring):
+    """Failing first: only the control kept the rows, and it goes when its engine stops.
+
+    An engine a stop left running still holds what it was handed, after its controls are gone: the engine keeps
+    every row a fetch handed it, any caller's, so a revocation of one signals its stop again.
+    """
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    control = _control('row-a')
+    engine = _engine(control)
+    engine.handed_rows = set()
+    engine.admit_binding('cid-a', control.key, _caller('user-a'))
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+
+    await _fetch(engine, 'cid-a')
+    await _fetch(engine, 'cid-b')
+
+    assert engine.handed_rows == {'row-a', 'row-b'}
+
+
 # ==== Another caller's row is held to the checks the start made of the control's own ===================
 
 
@@ -839,3 +882,48 @@ def test_the_handler_is_registered_on_the_data_channel():
 
     assert node_credentials.COMMAND == 'credential.get'
     assert 'credential.get' in task_channel._commands
+
+
+# ==== Another caller's row is recorded before it is read, for a write of it that lands meanwhile ==========
+
+
+@pytest.mark.asyncio
+async def test_another_callers_row_is_recorded_on_the_control_before_it_is_read(keyring, monkeypatch):
+    """A write of the row that lands while it is read still finds the control: it is recorded before the read."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    control = _control('row-a')
+    control.caller_rows = set()
+    engine = _engine(control)
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+    seen = []
+    read = node_credentials._read_row
+
+    def reading(*args, **kwargs):
+        seen.append(set(control.caller_rows))
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(node_credentials, '_read_row', reading)
+    await _fetch(engine, 'cid-b')
+
+    assert seen == [{'row-b'}]
+
+
+@pytest.mark.asyncio
+async def test_the_row_is_recorded_on_the_engine_before_it_is_read(keyring, monkeypatch):
+    """Failing first: the engine kept the row after its secret was read, so a revocation landing meanwhile missed it."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    control = _control('row-a')
+    engine = _engine(control)
+    engine.admit_binding('cid-a', control.key, _caller('user-a'))
+    seen = []
+    read = node_credentials._read_row
+
+    def reading(*args, **kwargs):
+        seen.append(set(engine.handed_rows))
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(node_credentials, '_read_row', reading)
+    await _fetch(engine, 'cid-a')
+
+    assert seen == [{'row-a'}]

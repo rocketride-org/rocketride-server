@@ -508,6 +508,7 @@ def test_project_status_fills_the_open_tool_notes_node_id_with_the_controls_sour
 @pytest.mark.asyncio
 async def test_the_opener_is_delivered_first_and_skipped_in_the_fan_out():
     ts = TaskServer.__new__(TaskServer)
+    ts._engines_stopping = set()
     ts._task_control = {'k': object()}
     ts.debug_message = MagicMock()
     order = []
@@ -552,8 +553,15 @@ async def test_a_direct_delivery_needs_no_subscription_but_still_the_permission(
 
     await conn.send_task_event(EVENT_TYPE.SSE, 'k', {'event': 'apaevt_sse', 'body': {'x': 1}}, direct=True)
 
-    conn.verify_permission.assert_called_with('task.data')
+    # The opener's own run reaches a credential holding task.monitor or task.data (run_view 'own')
+    conn.verify_permission.assert_called_with('task.monitor')
     conn.send_event.assert_awaited_once()
+
+    # A credential holding neither is sent nothing, direct or not
+    conn.verify_permission = MagicMock(side_effect=PermissionError('denied'))
+    conn.send_event.reset_mock()
+    await conn.send_task_event(EVENT_TYPE.SSE, 'k', {'event': 'apaevt_sse', 'body': {'x': 1}}, direct=True)
+    conn.send_event.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -711,10 +719,15 @@ def _forms(value):
 
 
 def _logged(engine):
-    """A run-log writer stand-in per holder, recording each appended record (the run log is no store here)."""
+    """
+    A run-log writer stand-in per holder, recording each appended record (the run log is no store here).
+
+    Its runs resolve under no org (``seal_scope``), so there is no run-log key: what it stores is the masked copy.
+    """
     engine._run_log_failed = set()
     engine._run_logs = {
-        key: MagicMock(name=f'run-log {key}', last_offered_seq=0, chapter_begin_seq=0) for key in engine.holds
+        key: MagicMock(name=f'run-log {key}', last_offered_seq=0, chapter_begin_seq=0, seal_scope=('', ''))
+        for key in engine.holds
     }
     return list(engine._run_logs.values())
 
@@ -759,6 +772,43 @@ async def test_a_log_trace_or_error_from_the_engine_is_masked_before_anything_ke
 
 
 @pytest.mark.asyncio
+async def test_a_run_log_key_that_cannot_be_read_masks_the_event_and_loses_nothing(catalog, engines, monkeypatch):
+    """Failing first: a failed read of the org's run-log key raised out of the forward, so the event was lost."""
+    from ai.modules.task import credential_scrub, run_log_seal
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, server_events = _capture(ts)
+    logs = _logged(control.task)
+    for log in logs:
+        log.seal_scope = ('org-1', 'stream')
+
+    asked = []
+
+    def unreadable(org_id):
+        asked.append(org_id)
+        raise RuntimeError('the keyring cannot be read')
+
+    monkeypatch.setattr(run_log_seal.KEYS, 'for_sealing', unreadable)
+    monkeypatch.setattr(run_log_seal.KEYS, 'cached', lambda org_id: None)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    try:
+        await control.task.on_event({'event': 'apaevt_status_message', 'body': {'message': f'using key {HANDED_OUT}'}})
+    finally:
+        credential_scrub.release_control(control.key)
+
+    # Delivered masked, and stored masked: each checked on its own, so losing either fails
+    delivered = _everything_sent(task_events, server_events)
+    stored = '\n'.join(repr(call) for log in logs for call in log.append.call_args_list)
+    for form in _forms(HANDED_OUT):
+        assert form not in delivered and form not in stored, form
+    assert 'using key ***' in delivered
+    assert 'using key ***' in stored
+    # The key read was asked, and failed: the case proves the forward survives it, not that it was skipped
+    assert asked and set(asked) == {'org-1'}
+
+
+@pytest.mark.asyncio
 async def test_a_trace_over_its_cap_is_capped_before_it_is_masked(catalog, engines, monkeypatch):
     """The scan never walks more than a reader can be shown: a 3 MB trace reaches the mask already capped."""
     import json
@@ -793,8 +843,8 @@ async def test_a_trace_over_its_cap_is_capped_before_it_is_masked(catalog, engin
 
 
 @pytest.mark.asyncio
-async def test_status_info_is_consumed_not_shown_and_is_delivered_unaltered(catalog, engines):
-    """Info values are read by what consumes them (a port, an address); masking could change them."""
+async def test_status_info_is_kept_as_it_is_by_the_server_and_reaches_clients_masked(catalog, engines):
+    """The server reads an info value as the node set it; a client receives pipeline data with a held value masked."""
     from ai.modules.task import credential_scrub
 
     ts = _server()
@@ -808,12 +858,13 @@ async def test_status_info_is_consumed_not_shown_and_is_delivered_unaltered(cata
         credential_scrub.release_control(control.key)
 
     assert control.task.info == {'value': HANDED_OUT}
-    assert HANDED_OUT in _everything_sent(task_events, server_events)
+    sent = _everything_sent(task_events, server_events)
+    assert HANDED_OUT not in sent and '***' in sent
 
 
 @pytest.mark.asyncio
-async def test_a_data_event_holding_a_handed_out_credential_is_delivered_unaltered(catalog, engines):
-    """The negative control: masking never alters pipeline data, where a value equal to a secret may be legitimate."""
+async def test_a_data_event_holding_a_handed_out_credential_reaches_clients_masked(catalog, engines):
+    """Pipeline data crosses the server-to-client boundary with every value the control holds read as ***."""
     from ai.modules.task import credential_scrub
 
     ts = _server()
@@ -826,7 +877,8 @@ async def test_a_data_event_holding_a_handed_out_credential_is_delivered_unalter
     finally:
         credential_scrub.release_control(control.key)
 
-    assert HANDED_OUT in _everything_sent(task_events, server_events)
+    sent = _everything_sent(task_events, server_events)
+    assert HANDED_OUT not in sent and '***' in sent
 
 
 @pytest.mark.asyncio
@@ -913,10 +965,13 @@ async def test_a_trees_event_is_masked_with_its_owners_values_only_never_another
 
 
 @pytest.mark.asyncio
-async def test_a_data_reply_masks_its_error_text_with_the_frames_own_controls_values_and_never_its_answer(
+async def test_a_data_reply_masks_its_error_text_and_its_whole_answer_with_the_frames_own_controls_values(
     catalog, engines
 ):
-    """The error a caller receives is masked; the answer a request returns is pipeline data and is not."""
+    """
+    The error a caller receives is masked, and so is the answer a request returns: it is never stored, so the
+    server-to-client boundary for it is here, and every held value of the frame's control reads ``***``.
+    """
     from ai.modules.task import credential_scrub
 
     ts = _server()
@@ -924,7 +979,7 @@ async def test_a_data_reply_masks_its_error_text_with_the_frames_own_controls_va
     engine = control.task
     credential_scrub.register_values(control.key, [HANDED_OUT])
     stamp = {'_caller': {'controlId': control.key}}
-    # The answer holds a field named "error" as data: it is the pipeline's output and arrives as written
+    # The answer holds the value as data too, under a field named "error": it is masked like the rest
     answers = [
         {
             'success': True,
@@ -946,7 +1001,7 @@ async def test_a_data_reply_masks_its_error_text_with_the_frames_own_controls_va
     finally:
         credential_scrub.release_control(control.key)
 
-    assert ok['body'] == {'answer': {'error': HANDED_OUT}, 'error': 'tool said ***'}
+    assert ok['body'] == {'answer': {'error': '***'}, 'error': 'tool said ***'}
     assert str(failed.value) == 'the API refused ***'
 
 
@@ -1079,29 +1134,25 @@ async def test_a_slot_a_request_still_holds_masks_its_teardown_after_the_release
 
 
 # =============================================================================
-# RELEASE MARKS: the engine marks, in its own output, the end of the teardown a release caused
+# A RELEASED CONTROL'S MASKING: it holds to the end of the engine's output
 # =============================================================================
 
-_MARK = 'rr-release-mark '
+#: A line spelled the way the withdrawn release mark was. It means nothing to the server now
+_LOOKS_LIKE_A_MARK = 'rr-release-mark '
 
 
-async def _ended_with_its_release_sent(monkeypatch, marks=True):
+async def _ended_with_its_release_sent(monkeypatch):
     """
     A control whose fetch handed out ``HANDED_OUT`` ends on a running engine: the release frames it sends are kept.
 
     Args:
         monkeypatch: The test's monkeypatch.
-        marks: Whether a full release asks for a release mark (``CONST_RELEASE_MARKS``). The mark logic is tested
-            with it on; the server ships with it off until the engine reports a pipe it kept back.
 
     Returns:
         The control, its engine, the frames sent on the data channel, and the server's broadcast recorders.
     """
     from ai.modules.task import credential_scrub
-    from ai.modules.task import task_engine as task_engine_module
     from ai.modules.task.types import EngineState
-
-    monkeypatch.setattr(task_engine_module, 'CONST_RELEASE_MARKS', marks)
 
     ts = _server()
     control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
@@ -1130,245 +1181,50 @@ async def _engine_line(engine, text, stream='stdout'):
     return body
 
 
-def _token_of(frame):
-    """The release token a release frame carries, or None."""
-    return frame['arguments'].get('releaseMark')
-
-
 @pytest.mark.asyncio
-async def test_the_engines_mark_on_both_streams_ends_an_ended_controls_masking_and_is_never_forwarded(
+async def test_a_full_release_names_the_control_alone_and_the_values_mask_until_the_output_ends(
     catalog, engines, monkeypatch
 ):
     """
-    The full release of an ended control carries a fresh token; the engine writes it on stdout and on stderr once
-    the teardown it caused has printed all it will. The values mask the engine's text until the mark has come on
-    both streams, then go; a line that was only the mark reaches no reader.
-    """
-    from ai.modules.task import credential_scrub
-
-    control, engine, frames, (task_events, server_events) = await _ended_with_its_release_sent(monkeypatch)
-    assert [frame['arguments'].get('subcommand') for frame in frames] == ['release']
-    assert 'globalKey' not in frames[0]['arguments']
-    token = _token_of(frames[0])
-    assert isinstance(token, str) and len(token) == 32 and int(token, 16) >= 0
-
-    teardown = await _engine_line(engine, f'endGlobal closed session {HANDED_OUT}\n')
-    assert teardown['output'] == 'endGlobal closed session ***\n'
-
-    marked = await _engine_line(engine, f'{_MARK}{token}\n')
-    assert marked['output'] == ''
-    assert credential_scrub.held_count(control.key) > 0, 'the mark has come on stdout only'
-
-    await _engine_line(engine, f'{_MARK}{token}\n', 'stderr')
-    assert credential_scrub.held_count(control.key) == 0, 'the mark came on both streams'
-
-    sent = repr(task_events.call_args_list) + repr(server_events.call_args_list)
-    assert 'closed session ***' in sent
-    assert _MARK not in sent and token not in sent
-
-
-@pytest.mark.asyncio
-async def test_a_teardown_line_left_unfinished_before_the_mark_is_masked_before_the_values_go(
-    catalog, engines, monkeypatch
-):
-    """
-    A node's line still unfinished when the mark was written ends with the mark: the node's text stays in the line
-    and is masked with the values still held, and only then do they go.
+    Nothing in an engine's output says the teardown a release caused is done: its ``putPipe`` can keep a pipe back
+    after it returns and run that slot's ``endGlobal`` later, and it tells the server nothing of it. So a full
+    release carries the control and nothing else, and the control's values mask this engine's text to the end of
+    its output - the one place the server knows the control's text is all out.
     """
     from ai.modules.task import credential_scrub
 
     control, engine, frames, _ = await _ended_with_its_release_sent(monkeypatch)
-    token = _token_of(frames[0])
-    await _engine_line(engine, f'{_MARK}{token}\n')
 
-    tail = await _engine_line(engine, f'endGlobal closed session {HANDED_OUT}{_MARK}{token}\n', 'stderr')
+    # The control and the subcommand, and no third key asking the engine to mark anything
+    assert len(frames) == 1
+    assert frames[0]['arguments']['subcommand'] == 'release'
+    assert frames[0]['arguments']['controlId'] == control.key
+    assert set(frames[0]['arguments']) == {'subcommand', 'controlId'}
 
-    assert tail['output'] == 'endGlobal closed session ***\n'
-    assert credential_scrub.held_count(control.key) == 0
-
-
-@pytest.mark.asyncio
-async def test_an_engine_that_never_marks_its_release_keeps_the_values_masking_until_its_output_ends(
-    catalog, engines, monkeypatch
-):
-    """An engine that knows no token writes no mark: the values mask every line until the engine's output ends."""
-    from ai.modules.task import credential_scrub
-
-    control, engine, frames, _ = await _ended_with_its_release_sent(monkeypatch)
-    assert _token_of(frames[0])
-
-    for _ in range(3):
-        late = await _engine_line(engine, f'endGlobal closed session {HANDED_OUT}\n')
-        assert late['output'] == 'endGlobal closed session ***\n'
-    assert credential_scrub.held_count(control.key) > 0
-
-    engine._end_output()
-    assert credential_scrub.held_count(control.key) == 0
-    assert engine._release_marks() == {}
-
-
-@pytest.mark.asyncio
-async def test_a_mark_cut_across_two_lines_or_naming_a_token_never_sent_is_output_and_ends_nothing(
-    catalog, engines, monkeypatch
-):
-    """
-    The stdio reader can deliver a long line in two parts, and a node can print a line that looks like a mark: neither
-    carries a token this engine sent whole, so both are output as they are and the values keep masking.
-    """
-    from ai.modules.task import credential_scrub
-
-    control, engine, frames, _ = await _ended_with_its_release_sent(monkeypatch)
-    token = _token_of(frames[0])
-    lines = [f'{_MARK}{token[:16]}\n', f'{token[16:]}\n', f'{_MARK}{"f" * 32}\n', f'{_MARK}{token}0\n']
-
-    for stream in ('stdout', 'stderr'):
-        for text in lines:
-            body = await _engine_line(engine, text, stream)
-            assert body['output'] == text
-
-    assert credential_scrub.held_count(control.key) > 0
-
-
-@pytest.mark.asyncio
-async def test_a_control_released_twice_keeps_masking_until_both_releases_are_marked(catalog, engines, monkeypatch):
-    """Two full releases of one ended control: the values go only when the marks of both have come on both streams."""
-    from ai.modules.task import credential_scrub
-
-    control, engine, frames, _ = await _ended_with_its_release_sent(monkeypatch)
-    assert await engine.release_globals(control.key) is True
-    first, second = _token_of(frames[0]), _token_of(frames[1])
-    assert first and second and first != second
-
-    for stream in ('stdout', 'stderr'):
-        await _engine_line(engine, f'{_MARK}{first}\n', stream)
-    assert credential_scrub.held_count(control.key) > 0, 'the second release has not been marked yet'
-
-    for stream in ('stdout', 'stderr'):
-        await _engine_line(engine, f'{_MARK}{second}\n', stream)
-    assert credential_scrub.held_count(control.key) == 0
-
-
-@pytest.mark.asyncio
-async def test_an_earlier_departures_mark_never_ends_the_masking_of_a_later_departure(catalog, engines, monkeypatch):
-    """
-    A control lets go of the engine (its release marked with token 1), takes it again, and lets go again; token 1's
-    mark then comes on both streams before the release of the second departure is sent. That mark covers the first
-    departure only: the control keeps masking the engine's text, the second release still carries a token, and its
-    values go only once that release is marked.
-    """
-    from ai.modules.task import credential_scrub
-
-    control, engine, frames, _ = await _ended_with_its_release_sent(monkeypatch)
-    first = _token_of(frames[0])
-
-    # The control takes the engine again, and lets go of it again: a second departure, its release not yet sent
-    engine.acquire(control.key, 0, False)
-    engine.release(control.key)
-    assert control.key in engine.masking_keys()
-
-    for stream in ('stdout', 'stderr'):
-        await _engine_line(engine, f'{_MARK}{first}\n', stream)
-
-    # The second departure's teardown is still masked, and the control is still among the keys that mask
-    assert control.key in engine.masking_keys()
-    late = await _engine_line(engine, f'endGlobal closed session {HANDED_OUT}\n')
-    assert late['output'] == 'endGlobal closed session ***\n'
-    assert credential_scrub.held_count(control.key) > 0
-
-    # The second departure's release carries its own token, and its mark ends the masking
-    assert await engine.release_globals(control.key) is True
-    second = _token_of(frames[-1])
-    assert second and second != first
-    for stream in ('stdout', 'stderr'):
-        await _engine_line(engine, f'{_MARK}{second}\n', stream)
-    assert control.key not in engine.masking_keys()
-    assert credential_scrub.held_count(control.key) == 0
-
-
-@pytest.mark.asyncio
-async def test_a_later_departures_mark_ends_the_masking_even_if_an_earlier_one_came_first(
-    catalog, engines, monkeypatch
-):
-    """Both departures marked, the earlier mark first or last: the values go once both have come."""
-    from ai.modules.task import credential_scrub
-
-    control, engine, frames, _ = await _ended_with_its_release_sent(monkeypatch)
-    first = _token_of(frames[0])
-    engine.acquire(control.key, 0, False)
-    engine.release(control.key)
-    assert await engine.release_globals(control.key) is True
-    second = _token_of(frames[-1])
-
-    for stream in ('stdout', 'stderr'):
-        await _engine_line(engine, f'{_MARK}{second}\n', stream)
-    assert credential_scrub.held_count(control.key) > 0, 'the first release has not been marked yet'
-    for stream in ('stdout', 'stderr'):
-        await _engine_line(engine, f'{_MARK}{first}\n', stream)
-    assert credential_scrub.held_count(control.key) == 0
-
-
-@pytest.mark.asyncio
-async def test_as_shipped_a_full_release_asks_for_no_mark_and_the_values_keep_masking(catalog, engines, monkeypatch):
-    """
-    The server ships with release marks off: the engine can keep a pipe back after putPipe returns and run its
-    teardown later, which it does not yet report. A full release then carries no token, and the control's values
-    mask the engine's text until the engine's output ends.
-    """
-    from ai.modules.task import credential_scrub
-    from ai.modules.task import task_engine as task_engine_module
-
-    # As shipped, before any test turns it on
-    assert task_engine_module.CONST_RELEASE_MARKS is False
-    control, engine, frames, _ = await _ended_with_its_release_sent(monkeypatch, marks=False)
-
-    assert [frame['arguments'].get('subcommand') for frame in frames] == ['release']
-    assert _token_of(frames[0]) is None and engine._release_marks() == {}
+    # Its teardown prints after the release was answered, on both streams: still masked
     for stream in ('stdout', 'stderr'):
         late = await _engine_line(engine, f'endGlobal closed session {HANDED_OUT}\n', stream)
         assert late['output'] == 'endGlobal closed session ***\n'
     assert control.key in engine.masking_keys() and credential_scrub.held_count(control.key) > 0
 
+    # The end of the output is the end of the masking, and the only end of it
     engine._end_output()
     assert credential_scrub.held_count(control.key) == 0
 
 
 @pytest.mark.asyncio
-async def test_as_shipped_a_line_that_looks_like_a_mark_ends_nothing(catalog, engines, monkeypatch):
-    """With no token asked for, a line spelled like a mark is output like any other and the values keep masking."""
+async def test_a_line_that_looks_like_a_release_mark_is_output_like_any_other(catalog, engines, monkeypatch):
+    """
+    No line of an engine's output ends a control's masking, so a line spelled like the withdrawn mark is text
+    like any other: it reaches its readers whole, and the values go on masking.
+    """
     from ai.modules.task import credential_scrub
 
-    control, engine, frames, _ = await _ended_with_its_release_sent(monkeypatch, marks=False)
+    control, engine, _, _ = await _ended_with_its_release_sent(monkeypatch)
     for stream in ('stdout', 'stderr'):
-        body = await _engine_line(engine, f'{_MARK}{"a" * 32}\n', stream)
-        assert body['output'] == f'{_MARK}{"a" * 32}\n'
+        body = await _engine_line(engine, f'{_LOOKS_LIKE_A_MARK}{"a" * 32}\n', stream)
+        assert body['output'] == f'{_LOOKS_LIKE_A_MARK}{"a" * 32}\n'
     assert credential_scrub.held_count(control.key) > 0
-
-
-@pytest.mark.asyncio
-async def test_a_scoped_release_or_one_for_a_control_still_holding_the_engine_carries_no_token(
-    catalog, engines, monkeypatch
-):
-    """Only the full release of a control that let go of the engine is marked: nothing else may end its masking."""
-    from ai.modules.task import task_engine as task_engine_module
-    from ai.modules.task.types import EngineState
-
-    monkeypatch.setattr(task_engine_module, 'CONST_RELEASE_MARKS', True)
-    ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
-    engine = control.task
-    engine.state = EngineState.RUNNING
-    frames = []
-
-    async def send_data(frame):
-        frames.append(frame)
-
-    monkeypatch.setattr(engine, '_send_data', send_data)
-
-    assert await engine.release_globals(control.key, 'retired-configuration') is True
-    assert await engine.release_globals(control.key) is True
-
-    assert [_token_of(frame) for frame in frames] == [None, None]
-    assert engine._release_marks() == {}
 
 
 @pytest.mark.asyncio

@@ -427,7 +427,7 @@ class Store(DocumentStoreBase):
         Check if the collection exists: the store's first call to Pinecone.
 
         Every operation passes here first, so this is where a wrong key or an
-        unreachable service is named (the save no longer probes, R418), and
+        unreachable service is named (the save no longer probes), and
         where an existing index of the other type than the node's is reported,
         once per store.
 

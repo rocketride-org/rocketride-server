@@ -90,6 +90,7 @@ def test_the_pipelines_own_fields_are_read_too():
 @pytest.mark.parametrize(
     'config',
     [
+        # Not the macro: text this check passes, and nothing fills (test_placeholders_as_text.py)
         {'apikey': '${ROCKETRIDE_OPENAI_KEY}'},
         {'apikey': 'sk-literal', 'path': '%execPath%/models', 'note': 'costs $5 per run'},
         {'headers': [{'name': 'X', 'value': 'ENV[not a macro]'}]},

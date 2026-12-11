@@ -88,7 +88,8 @@ def test_services_schema_only_shows_relevant_n8n_fields():
     fields = service['propertyDefinitions']
 
     assert fields['tool_n8n.apiKey']['optional'] is True
-    assert fields['tool_n8n.apiKey']['env'] == 'ROCKETRIDE_N8N_KEY'
+    # No setting reads a ${ROCKETRIDE_*} variable of its own: an n8n connection holds the URL and credentials
+    assert not [name for name, field in fields.items() if 'env' in field]
     assert _selector(service, 'mode') == {
         'sync': ['tool_n8n.syncTimeout'],
         'async': ['tool_n8n.asyncTimeout'],
@@ -112,14 +113,12 @@ def test_services_schema_only_shows_relevant_n8n_fields():
     }
     top_level = {prop for prop in service['properties'] if isinstance(prop, str)}
     assert branch_fields.isdisjoint(top_level)
-    # a credential the selected auth kind sends is required once that branch is selected
-    for field in (
-        'tool_n8n.webhookHeaderName',
-        'tool_n8n.webhookHeaderValue',
-        'tool_n8n.webhookUser',
-        'tool_n8n.webhookToken',
-    ):
-        assert fields[field]['required'] is True, field
+    # The header name is required once its branch is selected. The credential each kind sends is optional in the
+    # schema (signing in with a connection, the node holds none of its own); on its own settings the start refuses
+    # a missing one in the schema's words (test_tool_n8n_connection.py)
+    assert fields['tool_n8n.webhookHeaderName']['required'] is True
+    for field in ('tool_n8n.webhookHeaderValue', 'tool_n8n.webhookUser', 'tool_n8n.webhookToken'):
+        assert 'required' not in fields[field] and fields[field]['optional'] is True, field
 
 
 class _PreventDefault(Exception):
@@ -145,6 +144,8 @@ def _build_import_stubs():
     rocketlib.IGlobalBase = IGlobalBase
     rocketlib.engine = importlib.import_module('rocketlib.engine')
     rocketlib.config = importlib.import_module('rocketlib.config')
+    # IGlobal refuses a missing webhook credential with the engine's own ConfigError, as the schema did
+    rocketlib.ConfigError = rocketlib.config.ConfigError
     rocketlib.Entry = object
     rocketlib.tool_function = lambda **kwargs: lambda f: f  # pass-through decorator
     rocketlib.debug = lambda *a, **kw: None

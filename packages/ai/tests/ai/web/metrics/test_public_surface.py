@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The metering surface node code can reach, and the doors it no longer has (R389).
+The metering surface node code can reach, and the doors it no longer has.
 
 Node code imports ``ai.web.metrics`` and ``rocketlib.process`` like any other
 module and shares the engine's process. Only engine-measured figures are
@@ -33,7 +33,7 @@ request, moves CPU between requests, switches charging off, wipes figures,
 closes a tree or takes the snapshot is the engine's, behind a leading
 underscore.
 
-THE LIMIT (R389). Closed, and tested here: every public call node code can
+THE LIMIT. Closed, and tested here: every public call node code can
 make (metrics, rocketlib.process, rocketlib.gateway, the metering names of
 rocketlib and engLib), and the accidents (a figure, name or event the engine
 could not write, an unbounded snapshot or a line too long for the server's
@@ -143,7 +143,7 @@ def recording(monkeypatch):
 
 
 # ============================================================================
-# THE CLOSED DOORS (R389)
+# THE CLOSED DOORS
 # ============================================================================
 
 
@@ -262,7 +262,7 @@ class TestClosedDoors:
 
 
 # ============================================================================
-# THE SECOND ROUND (R389): the bookings, the snapshot, the binding, our own threads
+# THE SECOND ROUND: the bookings, the snapshot, the binding, our own threads
 # ============================================================================
 
 
@@ -467,7 +467,7 @@ class TestBindings:
 
 
 class TestSecondReview:
-    """The second review of 305 (R389): accidents, a str subclass, the engine's own references, unattributed work."""
+    """The second review of 305: accidents, a str subclass, the engine's own references, unattributed work."""
 
     def test_a_snapshot_carries_the_events_booked_since_the_last_one(self, m):
         """Item 3: a written snapshot clears its events; an event per document never grows the next."""
@@ -781,7 +781,7 @@ class TestLowDoors:
             process._process_api_of(owner).engine.define_pool('pool', create=object, max_items=1)
         with pytest.raises(TypeError):
             process.ProcessApi('nodes.other')
-        # An API with no node type reaches no engine pool at all (R389, second review item 7)
+        # An API with no node type reaches no engine pool at all (second review item 7)
         with pytest.raises(RuntimeError):
             process.ProcessApi().engine.get('pool', timeout=0.1)
         # Nor does a name with ':' read as another node type's key
@@ -1125,7 +1125,7 @@ CONST_CLASS_ALLOWED = {
     '_EngineExecutor': (ThreadPoolExecutor, set()),
 }
 
-#: The public names of ``rocketlib.gateway`` (R389)
+#: The public names of ``rocketlib.gateway``
 CONST_GATEWAY_MODULE_ALLOWED = {
     # The error self.server raises when the engine has no gateway installed
     'GatewayError',
@@ -1155,7 +1155,7 @@ CONST_ROCKETLIB_METERING_ALLOWED = {
     'busyCpuMs',
     # Asks the engine to send its own snapshot now; takes nothing
     'monitorMetrics',
-    # The engine's one call at its start; every later one is refused and logged (R389)
+    # The engine's one call at its start; every later one is refused and logged
     'setNodeGateway',
 }
 CONST_ENGLIB_METERING_ALLOWED = {

@@ -218,7 +218,7 @@ async def test_lane_in_is_checked_against_the_live_catalog(catalog_engine):
 
 @pytest.mark.asyncio
 async def test_an_empty_catalog_refuses_the_node_rather_than_writing_unchecked_values(fake_engine):
-    """With no components, class_type and the lanes cannot be checked, so nothing is written (R480)."""
+    """With no components, class_type and the lanes cannot be checked, so nothing is written."""
     for empty in ({}, {'services': {}}, {'services': {'bare': {}}}):
         fake_engine._services = empty
         result = await _scaffold(fake_engine, class_type='text', lane_out='text')
@@ -233,7 +233,7 @@ HOSTILE = 'te"x}t\\{'
 
 @pytest.mark.asyncio
 async def test_a_quote_or_a_brace_in_a_field_stays_inside_its_json_string(fake_engine):
-    """Every templated value is written as a JSON literal, so the manifest parses to exactly the values given (R480)."""
+    """Every templated value is written as a JSON literal, so the manifest parses to exactly the values given."""
     fake_engine._services = {
         'services': {'odd': {'classType': [HOSTILE], 'lanes': {'text': [HOSTILE]}}},
     }

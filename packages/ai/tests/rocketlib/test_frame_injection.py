@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-No binding, and no write to the engine's stdout or stderr, lets node text forge a frame (R299, parts B and C).
+No binding, and no write to the engine's stdout or stderr, lets node text forge a frame (parts B and C).
 
 Every frame is one line of the engine's stdout. Each test runs a real engine
 child (``--monitor=app``, as the server launches it) on a script that hands
@@ -498,7 +498,7 @@ os.write(1, b'a' * 65536 + b'>EXIT*0*bye\\n')
 
 def test_c_runtime_output_still_buffered_at_the_end_goes_out_before_the_exit_frame(tmp_path):
     """
-    A C puts still in the C runtime's buffer when the engine exits reaches the server before the exit frame (R352).
+    A C puts still in the C runtime's buffer when the engine exits reaches the server before the exit frame.
 
     With stdout on the sink's pipe the C runtime buffers it fully; the drain
     before the exit frame looked only at the pipes, so the line stayed in the
@@ -519,7 +519,7 @@ libc.puts(b'C RUNTIME LINE')
 
 def test_a_slow_drip_with_no_line_end_is_ended_within_the_partial_wait(tmp_path):
     """
-    An unfinished line is ended PartialMs after it STARTED, not after its last byte (R352).
+    An unfinished line is ended PartialMs after it STARTED, not after its last byte.
 
     Ten bytes 100 ms apart: before, each read restarted the 200 ms wait, so the
     drip stayed one held line for its whole second. Now it is ended at least
@@ -614,7 +614,7 @@ print(f'SECONDS {time.monotonic() - start:.3f}', flush=True)
 
 
 # ---------------------------------------------------------------------------
-# A real stderr nobody reads (R352 item 9)
+# A real stderr nobody reads
 # ---------------------------------------------------------------------------
 
 # The C runtime's stderr, as a node's native code would reach it
@@ -713,7 +713,7 @@ def _assert_exits_with_its_frame(child: _Child, code: Optional[int]) -> None:
 
 def test_a_python_thread_blocked_on_stderr_at_the_end_does_not_hold_the_exit(tmp_path):
     """
-    A node thread blocked for good writing the C runtime's stderr no longer stops the exit frame (R352 item 9).
+    A node thread blocked for good writing the C runtime's stderr no longer stops the exit frame.
 
     The child's real stderr is a pipe nobody reads, so the sink's stderr reader
     blocked writing it, fd 2's pipe filled, and the thread's write blocked
@@ -744,7 +744,7 @@ print('FLOODING', flush=True)
 
 def test_a_native_thread_blocked_on_stderr_at_the_end_does_not_hold_the_exit(tmp_path):
     """
-    A thread Python does not know, blocked for good writing stderr, does not hold the process past its frame (R352 item 9).
+    A thread Python does not know, blocked for good writing stderr, does not hold the process past its frame.
 
     perror on a 4 MB string writes stderr from a native thread. Before, the
     frame was written (Python's flush did not wait on it) but the process
@@ -789,7 +789,7 @@ print(f'NATIVE {started}', flush=True)
 
 def test_a_real_stderr_read_late_during_the_run_loses_nothing(tmp_path):
     """
-    During the run a real stderr nobody reads for longer than StallMs holds the node back, and loses nothing (R352 item 9).
+    During the run a real stderr nobody reads for longer than StallMs holds the node back, and loses nothing.
 
     The stall rule applies only once the exit has begun: before it a slow
     reader is back-pressure, as a node's own write to the real stderr was
@@ -824,7 +824,7 @@ print('WROTE', flush=True)
 
 def test_a_stop_while_stderr_is_stalled_still_ends_the_engine(tmp_path):
     """
-    The server's stop ends an engine whose real stderr nobody reads (R352 item 9).
+    The server's stop ends an engine whose real stderr nobody reads.
 
     A node thread is blocked on stderr mid-run and the main thread waits. The
     server stops an engine with ``terminate()``, then ``kill()`` after
@@ -874,7 +874,7 @@ time.sleep(600)
 
 def test_a_clean_exit_writes_every_stderr_byte_before_it_ends(tmp_path):
     """
-    With stderr read, everything written to it reaches it at a normal exit, to the last byte (R352 item 9).
+    With stderr read, everything written to it reaches it at a normal exit, to the last byte.
 
     The writer thread only writes what the reader hands it, and the reader
     waits for each batch (no queue), so when the drain before the exit frame
@@ -912,7 +912,7 @@ print('WROTE', flush=True)
 
 def test_a_slow_reader_of_stderr_during_the_exit_is_not_declared_stalled(tmp_path):
     """
-    Once the exit has begun, a real stderr that keeps taking bytes, however slowly, is not stalled (R352 item 9).
+    Once the exit has begun, a real stderr that keeps taking bytes, however slowly, is not stalled.
 
     The stall rule reads the writer's progress, which moved only when a whole
     batch (up to 128 KiB) was written: a reader taking 16 KiB/s took a 64 KiB
@@ -940,7 +940,7 @@ print('ENDING', flush=True)
 
 def test_a_stall_ends_when_the_real_stderr_takes_the_held_batch(tmp_path):
     """
-    A stalled real stderr that starts taking again gets what is written after it (R352 item 9).
+    A stalled real stderr that starts taking again gets what is written after it.
 
     The stall used to be for good: once set, every later batch was dropped,
     even after the reader came back and the writer got its held batch out.
@@ -977,7 +977,7 @@ print('ENDING', flush=True)
 
 def test_a_scripts_own_exit_work_writing_a_stalled_stderr_does_not_hold_the_exit(tmp_path):
     """
-    The exit's mark precedes the script's own exit work: its non-daemon threads and its atexit handlers (R352 item 9).
+    The exit's mark precedes the script's own exit work: its non-daemon threads and its atexit handlers.
 
     Python's finalization joins the script's non-daemon threads and runs its
     atexit handlers before anything an atexit hook of the engine's could do.

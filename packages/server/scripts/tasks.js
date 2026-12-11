@@ -973,7 +973,7 @@ async function dynamicSymbols(nm, file, undefinedOnly) {
 // dist import must be defined by the staged libc++, libc++abi or libunwind, or
 // by one of those files themselves. The loader resolves them lazily, so a
 // missing one passes every load and kills the process the first time a node
-// reaches it (the azure and msservices nodes' exception_ptr, R361)
+// reaches it (the azure and msservices nodes' exception_ptr)
 async function checkRuntimeLibs() {
 	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
 
@@ -1358,7 +1358,7 @@ function makeSetupTestDepsAction() {
 
 function makeCopyTestDataAction() {
 	return {
-		// One copy per builder invocation (R317). Its promise is published before
+		// One copy per builder invocation. Its promise is published before
 		// the copy's first await, so a run action, or this action asked for again,
 		// starting while the copy is in flight joins it: no copy ever starts while
 		// another is rewriting the binaries a run is about to execute
@@ -1432,7 +1432,7 @@ async function copyTestData(task) {
 }
 
 /**
- * Stage the test binaries and data into dist before a test binary runs (R317).
+ * Stage the test binaries and data into dist before a test binary runs.
  *
  * The binaries run from dist, so a run action invoked on its own (without
  * server:copy-test-data before it) ran whatever binary an earlier copy left
@@ -1468,8 +1468,8 @@ function makeRunEngtestAction(options = {}) {
 			const exe = path.join(DIST_DIR, getExecName('engtest'));
 			// engtest reads its Catch arguments from --testArgs only (engine-lib
 			// test/main.cpp, split on whitespace) and passes nothing else to
-			// Catch, so a bare --catch value was dropped and the whole suite ran
-			// (R317). aptest and nodetest pass their argv to Catch as given
+			// Catch, so a bare --catch value was dropped and the whole suite ran.
+			// aptest and nodetest pass their argv to Catch as given
 			const args = options.catch?.length ? [`--testArgs=${options.catch.join(' ')}`] : [];
 			if (options.trace?.length) {
 				args.push(`--trace=${options.trace.join(',')}`);
@@ -1531,7 +1531,7 @@ function makeBuildAction() {
 			// The engine and every node library are in dist now, compiled or
 			// downloaded: each C++ runtime symbol they import must resolve against
 			// the staged libc++, or the build fails here rather than a node dying
-			// at its first use in a run (R361)
+			// at its first use in a run
 			'server:check-runtime-libs',
 			// The committed constraints lock must record every line those files ask for:
 			// checked, never resolved, so a build does not depend on the day's package index

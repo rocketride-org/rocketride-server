@@ -788,7 +788,7 @@ class _Ordered(_Stub):
 @pytest.mark.asyncio
 async def test_the_end_of_stdout_waits_for_its_exit_line_to_be_judged():
     """
-    A crash frame, then at once the end of the stream: the run ends with the frame's crash, never the signal alone (R348).
+    A crash frame, then at once the end of the stream: the run ends with the frame's crash, never the signal alone.
 
     On Linux the engine abort()s right behind its crash frame, so the end of
     stdout followed the line before its judge heard the exit, and the run ended
@@ -817,7 +817,7 @@ async def test_a_cancelled_reader_does_not_wait_for_an_exit_line_to_be_judged():
     disconnect() cancels the reader before it terminates the process: the reader ends at once, the judge left running.
 
     A process that printed an exit line and kept running would otherwise hold
-    an explicit stop for the judge's whole bound (R348, CodeRabbit on #3703).
+    an explicit stop for the judge's whole bound.
     """
     stream = asyncio.StreamReader()
     stream.feed_data(b'>EXIT*0*a claim*place\n')
@@ -867,7 +867,7 @@ async def test_chn_signal_names_the_closed_connection():
 
 @pytest.mark.parametrize('channel', ['stdout', 'stderr'])
 async def test_an_indented_frame_line_is_output_never_a_frame(channel):
-    """The log's continuation of a multi-line message is indented: a ``>`` line there is plain output, on either stream (R299)."""
+    """The log's continuation of a multi-line message is indented: a ``>`` line there is plain output, on either stream."""
     stream = asyncio.StreamReader()
     stream.feed_data(b'[22MB] x\n       >EXIT*0*bye\r\n\t>SSE*{"traceId":8}\n>CHN*2\r\n')
     stream.feed_eof()

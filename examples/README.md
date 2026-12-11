@@ -19,7 +19,7 @@ Query:      chat -> embedding -> Qdrant -> prompt -> LLM -> response
 
 The file has two source components, so it names the one that starts by default: `"source": "chat_1"`, the query flow. To run the ingestion flow instead, name its source when you start the pipeline: `client.use(filepath='rag-pipeline.pipe', source='webhook_1')` in Python, or `client.use({ filepath: 'rag-pipeline.pipe', source: 'webhook_1' })` in TypeScript. Ingest documents first, or the query flow has nothing to retrieve.
 
-**Required env vars:** `ROCKETRIDE_OPENAI_KEY`. The Qdrant server and its key are not in the file: add a Qdrant connection that lists the collection the file names (`documents`), and choose it for the two Qdrant nodes, in Settings > Agent Connections. The collection is written in, never `${...}`: it is the connection's scope, the same for everyone who runs the file.
+**Required connections:** the LLM node holds no key: choose an OpenAI connection for it in Settings > Agent Connections. The Qdrant server and its key are not in the file either: add a Qdrant connection that lists the collection the file names (`documents`), and choose it for the two Qdrant nodes, in Settings > Agent Connections. The collection is written in, never a `${...}` placeholder: it is the connection's scope, the same for everyone who runs the file.
 
 ---
 
@@ -54,7 +54,7 @@ webhook -> parse -> OCR (images) -> NER -> anonymize -> response
 - Identifies named entities with NER
 - Anonymizes PII (names, addresses, etc.) before returning the cleaned text
 
-**Required env vars:** None (uses local models)
+**Required connections:** None (uses local models)
 
 ---
 
@@ -81,7 +81,7 @@ chat -> orchestrator agent -> response
 - Each agent has its own LLM and memory for independent reasoning
 - The orchestrator uses GPT-4o; the research agent uses Claude
 
-**Required env vars:** `ROCKETRIDE_OPENAI_KEY`, `ROCKETRIDE_ANTHROPIC_KEY`
+**Required connections:** the two LLM nodes hold no key: choose an OpenAI connection for the orchestrator's and an Anthropic connection for the research agent's in Settings > Agent Connections.
 
 ### n8n-roundtrip.pipe
 
@@ -95,11 +95,11 @@ webhook -> tool_n8n (triggers n8n workflow "rocketride-demo") -> response
 - Import the companion `n8n-call-rocketride.workflow.json` into n8n for the other half of an RR→n8n→RR round-trip
 - See the [n8n integration guide](../docs/public/product/connect/n8n.md) for setup, activation, and Docker-reachability notes
 
-**Required env vars:** `ROCKETRIDE_N8N_URL` (e.g. `http://localhost:5678`), `ROCKETRIDE_N8N_KEY` (only for async mode / listing)
+**Configure:** the `tool_n8n` node signs in with an n8n connection (`authMode: "connection"`): create or choose one in Settings > Agent Connections and choose it for the node. The connection holds your n8n instance's URL (e.g. `http://localhost:5678`), the public API key (used only for async mode / listing) and the webhook credential, if the workflow's webhook takes one.
 
 The [`n8n/`](n8n/) subfolder has runnable test pipes covering every mode — `n8n-fanout.pipe` (sync + async + sequential), `n8n-agent.pipe` (agent calls n8n as a tool), and `n8n-roundtrip.pipe` + `n8n-roundtrip-target.pipe` (the full RR→n8n→RR loop).
 
-`n8n-agent.pipe` also has an LLM node (`llm_openai`), which takes its key from a connection, not an env var: before you start it, create or choose an OpenAI connection in Settings > Agent Connections and choose it for that node. Without one the run stops with `TASK_AUTH_REQUIRED`.
+`n8n-agent.pipe` also has an LLM node (`llm_openai`), which takes its key from a connection too: before you start it, create or choose an OpenAI connection in Settings > Agent Connections and choose it for that node. Without one the run stops with `TASK_AUTH_REQUIRED`.
 
 ---
 
@@ -119,7 +119,7 @@ chat -> LlamaIndex agent -> response
 - A LlamaIndex ReAct agent answers questions, calling the HTTP request tool when it helps
 - Backed by Anthropic's Claude (Sonnet 4.6) via the `llm` control channel
 
-**Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`
+**Required connection:** the LLM node holds no key: choose an Anthropic connection for it in Settings > Agent Connections.
 
 ---
 
@@ -143,7 +143,7 @@ chat -> RocketRide agent -> response
 - The store is the team's RocketRide cloud database, so the template runs on RocketRide Cloud or on a self-hosted engine with a database broker; on a local engine use `store_postgres` with your own PostgreSQL instead
 - Seed the store first through a pipeline that writes to the node's `documents` lane using the same embedding model as the queries: the template's `miniLM` profile uses `sentence-transformers/multi-qa-MiniLM-L6-cos-v1`. For an existing store, change the template's embedding profile to match the model that produced its stored vectors, then ask the agent about what is there
 
-**Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`
+**Required connection:** the LLM node holds no key: choose an Anthropic connection for it in Settings > Agent Connections.
 
 ---
 
@@ -163,11 +163,9 @@ chat -> agent (RocketRide Wave) -> response
 - Ask it to announce a result in a channel, or to summarize recent discussion before answering
 - The bot must be invited to any channel it should post to or read (`/invite @your-bot`); see the [tool_slack README](../nodes/src/nodes/tool_slack/README.md) for the app setup and required scopes
 - Bot mode (the default, `webhookUrl` empty) runs on a **Slack connection**: add one in Settings > Agent Connections with the app's bot token (`xoxb-...`, scopes `chat:write`, `channels:read`, `channels:history`) and choose it for the Slack node; the pipe holds no token
-- For zero-scope, post-only setups, set the node's `webhookUrl` (Slack incoming webhook, e.g. `${ROCKETRIDE_SLACK_WEBHOOK_URL}`) instead; webhook mode needs no connection
+- For zero-scope, post-only setups, write the Slack incoming-webhook URL (`https://hooks.slack.com/services/...`) in the node's `webhookUrl` instead; webhook mode needs no connection, but the URL is itself a secret, so prefer bot mode for a pipe you share
 
-**Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY` (plus `ROCKETRIDE_SLACK_WEBHOOK_URL` if you reference it for webhook mode)
-
-**Required connection:** a Slack connection (Settings > Agent Connections) chosen for the Slack node, in bot mode
+**Required connections:** an Anthropic connection chosen for the LLM node, and a Slack connection chosen for the Slack node in bot mode (Settings > Agent Connections)
 
 ### guild-agent.pipe
 
@@ -182,7 +180,7 @@ chat -> Guild.ai -> response
 - Each run starts a billed Guild session. On timeout the step raises but does **not** cancel the session on Guild's side (it keeps running and billing), so re-running the pipeline starts a new one — raise the node's session timeout rather than re-running a slow session
 - See the [tool_guild README](../nodes/src/nodes/tool_guild/README.md) for creating a Guild trigger API key
 
-**Required env vars:** `ROCKETRIDE_GUILD_KEY_ID`, `ROCKETRIDE_GUILD_KEY_SECRET`, `ROCKETRIDE_GUILD_OWNER`, `ROCKETRIDE_GUILD_WORKSPACE`, `ROCKETRIDE_GUILD_AGENT`
+**Configure:** replace the written `owner`, `workspace` and `agent` values (`your-guild-owner`, `your-workspace`, `your-agent`) with your Guild owner, workspace and agent. The node's key id and secret stay empty: add a Guild connection holding the trigger API key in Settings > Agent Connections and choose it for the node.
 
 ### guild-delegate-agent.pipe
 
@@ -200,7 +198,7 @@ chat -> agent (RocketRide Wave) -> response
 - Guild's runtime injects credentials, so the delegated agent acts without the pipeline ever holding the raw keys
 - Each `run_agent` call starts a billed, non-idempotent Guild session; the instructions tell the agent to call it once and not retry blindly
 
-**Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`, `ROCKETRIDE_GUILD_KEY_ID`, `ROCKETRIDE_GUILD_KEY_SECRET`, `ROCKETRIDE_GUILD_OWNER`, `ROCKETRIDE_GUILD_WORKSPACE`, `ROCKETRIDE_GUILD_AGENT`
+**Configure:** replace the Guild node's written `owner`, `workspace` and `agent` values with your own, and leave its key id and secret empty. In Settings > Agent Connections, choose an Anthropic connection for the LLM node and a Guild connection holding the trigger API key for the Guild node.
 
 ### tool-pipe-nested.pipe and tool-pipe-diamond.pipe
 
@@ -212,7 +210,7 @@ The LLM nodes are `llm_openai_api` on a local Ollama server, and hold no key or 
 - choose it for the files' LLM nodes. A run whose node has no connection chosen is refused (`TASK_AUTH_REQUIRED`);
 - run them where the RocketRide server allows private addresses, since `localhost` is one.
 
-**Required env vars:** `ROCKETRIDE_OLLAMA_MODEL` (the Ollama model the LLM nodes run, e.g. `llama3.1`)
+**Model:** the LLM nodes write `llama3.1` as their model; to run another model your Ollama server has pulled, change it in each LLM node's settings.
 
 ### agent-templates/
 
@@ -226,7 +224,7 @@ The `llm_anthropic` nodes hold no key. Run `rocketride validate <template>.pipe`
 ## Getting Started
 
 1. Copy a template to your project directory
-2. Set the required environment variables in your `.env` file
+2. Add the connections the template names in Settings > Agent Connections, choose them for its nodes, and replace any written value it tells you to (your `.env` holds only the client's own `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`; no pipeline reads a variable)
 3. Open the `.pipe` file in VS Code with the RocketRide extension, or run it with the SDK:
 
 **Python:**

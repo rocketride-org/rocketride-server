@@ -138,7 +138,6 @@
 	"propertyDefinitions": {
 		"pinecone.apikey": {
 			"base": "vector.apikey",
-			"env": "ROCKETRIDE_PINECONE_APIKEY",
 			"required": true
 		},
 		"pinecone.collection": {

@@ -31,7 +31,6 @@
 			"title": "Incoming Webhook URL",
 			"description": "Slack incoming-webhook URL for zero-scope setups. Enables ONLY message_post, and messages always go to the channel the webhook was created for. Leave empty to run as a bot on the node's Slack connection (Settings > Agent Connections).",
 			"secret": true,
-			"env": "ROCKETRIDE_SLACK_WEBHOOK_URL",
 			"optional": true
 		}
 	},
@@ -42,8 +41,8 @@
 	//		are this node's own fields, defined above; beginGlobal reads them
 	//		with self.server.credentials('slack'). "when": only bot mode asks
 	//		for a connection, when no webhook URL is set (null: absent, or
-	//		empty once resolved; a ${...} reference counts as set until the
-	//		run resolves it); webhook mode needs none.
+	//		empty once resolved; a ${...} reference is text nothing fills, so
+	//		it counts as set); webhook mode needs none.
 	//
 	"credentials": {
 		"type": "slack",

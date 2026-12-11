@@ -23,15 +23,10 @@
       "provider": "db_arango",
       "name": "ArangoDB",
       "config": {
-        "database": "${ROCKETRIDE_ARANGO_DB}",
-        "endpoint": "${ROCKETRIDE_ARANGO_ENDPOINT}",
-        "userpass": {
-          "user": "${ROCKETRIDE_ARANGO_USER}",
-          "password": "${ROCKETRIDE_ARANGO_PASSWORD}"
-        },
+        "database": "your-database",
         "db_description": "Application database with users, orders and a social graph (people connected by a 'knows' edge collection).",
         "allow_execute": false,
-        "auth_method": "userpass",
+        "auth_method": "connection",
         "max_attempts": 5,
         "max_execute_rows": 25000
       },
