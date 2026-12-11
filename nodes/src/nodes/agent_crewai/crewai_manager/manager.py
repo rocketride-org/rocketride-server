@@ -269,7 +269,7 @@ class CrewManager(CrewBase):
                 # invokes counts toward the manager's require_tool_call guard.
                 invoked_tools=context.invoked_tools,
                 # The sub-agent's binding, captured inside this call, for its
-                # events CrewAI's bus delivers after the kickoff returned (R325)
+                # events CrewAI's bus delivers after the kickoff returned
                 binding=binding_of(d.invoke),
             )
 

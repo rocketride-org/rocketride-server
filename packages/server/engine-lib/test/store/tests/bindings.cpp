@@ -515,7 +515,7 @@ TEST_CASE("store::bindings") {
 }
 
 //-----------------------------------------------------------------------------
-// Calls into a pipe's instances from another thread (R351 items 5, 6, 8). A
+// Calls into a pipe's instances from another thread (6, 8). A
 // node's handle counts its call in on the pipe (inflight) before it checks
 // the binding, and out when it ends; the last call out of a quarantined pipe
 // gives it back (BoundCall, bindings.cpp). Each section stands in for such a
@@ -874,7 +874,7 @@ using Flags = std::vector<bool>;
 std::vector<Text> endedIn;
 
 // fp_neither's instance: the Python filter's own, recording the binding
-// current on the thread as its binding ends (R396)
+// current on the thread as its binding ends
 class RecordingInstance : public engine::store::filter::python::IFilterInstance {
 public:
     using Parent = engine::store::filter::python::IFilterInstance;
@@ -948,7 +948,7 @@ TEST_CASE("store::flushPass") {
     REQUIRE_NO_ERROR(test.connect());
 
     // One request: a pipe with its object open, inside the request's binding
-    // as its opener sets it (R396; checked once the binding ends, below)
+    // as its opener sets it (checked once the binding ends, below)
     auto pipe = test.getPipe();
     REQUIRE_NO_ERROR(pipe);
     const std::string binding = "0123456789abcdef0123456789abcdef";
@@ -1035,7 +1035,7 @@ TEST_CASE("store::flushPass") {
     }
 
     SECTION("a close that raises lets every node after it close, and the close answers its error") {
-        // The first node's close raises (R223): the nodes after it still
+        // The first node's close raises: the nodes after it still
         // close, each releasing what it holds
         raiseIn({"close:fp_flush"});
 
@@ -1067,7 +1067,7 @@ TEST_CASE("store::flushPass") {
     // The binding ends; the endpoint goes
     REQUIRE_NO_ERROR(test.putPipe(*pipe));
 
-    // putPipe's endInstance pass ran inside the request's binding (R396), as
+    // putPipe's endInstance pass ran inside the request's binding, as
     // its calls did, never as the explicit none; and only for the pass
     REQUIRE(endedIn == std::vector<Text>{Text{binding}});
     REQUIRE(egress::currentBinding().empty());
@@ -2412,7 +2412,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
 
     // A binding still being built when putPipe's pass reaches it, ended by
     // the pipe's last call on a thread working for another request: the end
-    // runs in the binding the pass recorded with it (R396), the request's
+    // runs in the binding the pass recorded with it, the request's
     // when the pipe had a caller, the explicit none when it had none, never
     // the binding of the thread that counts out. bindingId empty: no caller
     const auto deferredEnd = [&](const std::string &bindingId) {
@@ -2421,7 +2421,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE_NO_ERROR(pipe);
         ServicePipe held = *pipe;
         // What this section needs is the pipe's BINDING, which putPipe's pass
-        // reads and records with the deferral (R396) — not a caller. Setting a
+        // reads and records with the deferral — not a caller. Setting a
         // caller also keys the node's global slot by that caller
         // (IPythonGlobalBase::acquireSlot: the key is the control, the
         // caller's org and user, and the configuration's fingerprint), and a

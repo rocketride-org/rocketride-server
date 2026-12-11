@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""The raw ``openai`` client of an OpenAI-compatible chat takes the chat model's key, never OPENAI_API_KEY (R424).
+"""The raw ``openai`` client of an OpenAI-compatible chat takes the chat model's key, never OPENAI_API_KEY.
 
 It also sends through an HTTP client that reads nothing from the environment
 and that the chat closes: the driver's own, or one the chat builds.

@@ -26,7 +26,7 @@ The server starts one proxy with itself and stops it on shutdown. Every
 engine launch under spawn registers with it: the proxy mints a per-launch
 token, which the server writes on the launch line the engine reads from its
 stdin, and nowhere else; the task file's ``egress`` block keeps the proxy's
-addresses without it (R294). The launch is known by its engine id,
+addresses without it. The launch is known by its engine id,
 minted at every start. Every end of the run revokes the token, a start that
 fails after registering included, and every release of a hold tells the proxy
 to drop what it cached for that control. The proxy's ``holds`` question is
@@ -71,7 +71,7 @@ CONTROL_ID = '=control/' + 'a' * 32
 @pytest.fixture(autouse=True)
 def bus():
     """
-    A fresh in-process server bus for every test (R320).
+    A fresh in-process server bus for every test.
 
     ``start_egress`` subscribes the server to the process's bus, so a test
     that starts a proxy and never shuts it down would otherwise leave its
@@ -225,7 +225,7 @@ async def test_a_spawn_launch_carries_the_proxys_block_with_the_token_it_registe
     assert set(task) == {'config', 'paths', 'nodeId', 'taskId', 'type', 'egress', 'launchLine'}
     block = _line_egress(spec)
     assert block['runtime'] == 'spawn' and block['host'] == '127.0.0.1'
-    # The file keeps the addresses, the line the token (R294)
+    # The file keeps the addresses, the line the token
     assert task['egress'] == {key: value for key, value in block.items() if key != 'token'}
     # The launch is known by its engine id, minted at this start
     assert service.registered == [str(t.engine_id)]

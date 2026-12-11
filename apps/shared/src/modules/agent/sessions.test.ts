@@ -4,8 +4,8 @@
 // =============================================================================
 
 /**
- * node:test suite for the group delete that keeps a group holding a session
- * (R139): the check and the delete are one read-modify-write of the catalog,
+ * node:test suite for the group delete that keeps a group holding a session:
+ * the check and the delete are one read-modify-write of the catalog,
  * queued behind every earlier one, so a conversation committed while a host
  * decided the group was empty keeps it. Run via `./builder shared:test`.
  */

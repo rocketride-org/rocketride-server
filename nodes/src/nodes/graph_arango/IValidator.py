@@ -25,7 +25,7 @@ ArangoDB save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), and nothing else. A save runs on the server's
-event loop, so nothing here calls ArangoDB (R418): a wrong password,
+event loop, so nothing here calls ArangoDB: a wrong password,
 unreachable host or bad database name is reported when the node starts
 (``IGlobal.beginGlobal``, which opens the database with ``verify=True``).
 
@@ -66,7 +66,7 @@ class IValidator(IValidatorBase):
         """
         Validate the stored config's shape.
 
-        Nothing here leaves the process (R418): a save runs on the server's
+        Nothing here leaves the process: a save runs on the server's
         event loop. ``syntaxOnly`` asks for the shape check alone, which is
         all there is.
 

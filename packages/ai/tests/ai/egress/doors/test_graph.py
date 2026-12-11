@@ -2615,6 +2615,34 @@ def test_a_schema_sample_its_operation_could_never_hold_is_refused_before_it_is_
     assert pool.used == 0
 
 
+def test_each_schema_sample_gives_back_its_wire_bytes_before_the_next_label_is_sampled(monkeypatch):
+    # Failing first: a sample gave back only its shaping bound, so each label's sampled row stayed reserved and the
+    # next label's ceiling check counted every earlier sample: a schema of more labels than the ceiling holds
+    # samples for was refused, though the operation never kept one of them
+    text = '{"k": "' + 'x' * 20_000 + '"}'
+    pool = DoorMemory(256 * 1024 * 1024, 1.0)
+    _pooled(monkeypatch, pool, *_sampled(text, 'A', 'B', 'C', 'D'))
+    wire = 3 * len(text)
+    real = GraphBackend._catalog
+
+    def relayed(self, statement, binds=()):
+        rows = real(self, statement, binds)
+        # As the relay does (PoolGate has none): a fetched row's wire bytes stay reserved after its statement
+        if rows and rows[0][0] == text:
+            assert self._gate.reserve(wire)
+        return rows
+
+    monkeypatch.setattr(GraphBackend, '_catalog', relayed)
+    # Room for one sample's wire bytes and its shaping bound beside two more samples, never three
+    monkeypatch.setattr(graph, 'OPERATION_CEILING', graph._shaping_bound([text]) + 2 * wire)
+    try:
+        body, _ = GraphBackend(TARGET).call('schema', {}, None)
+    except DoorMemoryFailure as e:
+        body = e.kind
+    assert body == {'nodes': {label: [['k', 'str']] for label in 'ABCD'}, 'edges': []}
+    assert pool.used == 0
+
+
 def test_a_wide_label_lists_at_most_the_cap_and_the_reply_says_it_was_cut(connect):
     # Failing first: every property of the sample was listed (100,000 pairs for one label, kept in the cache too),
     # and nothing said the schema was cut

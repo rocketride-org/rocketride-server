@@ -118,7 +118,7 @@ UNBOUND_MODEL = 'model-is-bound-per-call'
 #: The key an OpenAI-compatible client is given for a local server that takes any
 #: key (Ollama and the like). The ``openai`` SDK and LangChain read OPENAI_API_KEY
 #: when the key is None, and refuse an empty one in their own words, so a keyless
-#: endpoint gets this fixed text instead (R424).
+#: endpoint gets this fixed text instead.
 KEYLESS_API_KEY = 'dummy-key'
 
 #: The most handles one chat keeps in its keyed cache (plan 4.1 rule 4: a
@@ -225,7 +225,7 @@ class ChatBase:
     _control_call: Optional[ChatCall] = None
 
     # The node that makes this chat's calls, as its usage counters name it
-    # (R520; set from the provider name in __init__); '' names none, and the
+    # (set from the provider name in __init__); '' names none, and the
     # model's package names the call instead
     usage_provider: str = ''
 
@@ -249,8 +249,8 @@ class ChatBase:
         config = connConfig
         self._config = config
 
-        # The node that makes this chat's calls, as its usage counters name it
-        # (R520): its provider name without the kind (llm_deepseek: deepseek),
+        # The node that makes this chat's calls, as its usage counters name it:
+        # its provider name without the kind (llm_deepseek: deepseek),
         # never the client library it calls through
         self.usage_provider = usage_provider_name(provider)
 

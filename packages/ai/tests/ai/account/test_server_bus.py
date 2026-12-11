@@ -21,7 +21,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""The server bus (R320): a closed set of topics, messages checked as data, in-process delivery, the gap hook, the install."""
+"""The server bus: a closed set of topics, messages checked as data, in-process delivery, the gap hook, the install."""
 
 import json
 from types import SimpleNamespace

@@ -22,7 +22,7 @@
 // =============================================================================
 
 /**
- * The C++ runtime check's pure parts (R361), kept apart from the builder so
+ * The C++ runtime check's pure parts, kept apart from the builder so
  * node's own test runner can load them: reading nm's output, the host's
  * multiarch lib dir, and finding the real compiler behind a ccache link.
  */

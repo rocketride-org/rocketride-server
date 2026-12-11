@@ -650,7 +650,7 @@ class DocumentStoreBase(ABC):
 # Vector DB tool mixin
 # ---------------------------------------------------------------------------
 #
-# Rod's review feedback on PR #524 suggested co-locating the tool definitions
+# Review feedback on PR #524 suggested co-locating the tool definitions
 # with the underlying store so every vectordb node can "morph into a tool"
 # without a separate generic wrapper node. Because the engine dispatches
 # ``invoke`` against the node's ``IInstance`` (not the ``DocumentStoreBase``

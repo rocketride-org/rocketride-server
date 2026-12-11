@@ -48,7 +48,7 @@ class NodePackageInvalid(RuntimeError):
 _STAGING = '.rrnode-staging-'
 
 # Written into an unpacked node: the digest of the package it came from. A folder without it is one the
-# server carries, which the engine's nodes scan also reads (services.cpp, UnpackedDigestFile, R382): a
+# server carries, which the engine's nodes scan also reads (services.cpp, UnpackedDigestFile): a
 # change to one name is a change to both
 DIGEST_FILE = '.rrnode.sha256'
 

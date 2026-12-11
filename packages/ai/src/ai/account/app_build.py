@@ -751,7 +751,7 @@ def _bundle_argv(node: str, rsbuild: str, config_path: str) -> List[str]:
     option the CLI drives, not a config key, so the generated config cannot
     turn it off; the CLI's own ``--no-env`` switch does (rsbuild 2.x:
     ``loadEnv: false !== options.env && {...}``). A store build never reads a
-    developer's env file (R456): public build-time settings live in the app's
+    developer's env file: public build-time settings live in the app's
     own source, not in ``.env`` files.
     """
     return [node, rsbuild, 'build', '--no-env', '--config', config_path]
@@ -1295,7 +1295,7 @@ class AppBuildWorker:
         except Exception as exc:
             raise BuildInfraFailure('materialize', f'retained transport zip unreadable: {exc}')
         archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
-        # A zip retained before the deploy door refused .env files (R456) is
+        # A zip retained before the deploy door refused .env files is
         # refused here by the same rule, before any entry reaches the scratch
         # workspace: the build never reads a developer's env file either. An
         # .npmrc holding a registry credential, retained before the door read
@@ -1523,7 +1523,7 @@ class AppBuildWorker:
             text = _scrub_paths('\n\n'.join(log_parts), scrub_roots or [])
             # write_object stores the UTF-8 bytes as given: the build_log verb reads them back through the handle API
             # (open_read / read_chunk), and write_bytes would store them re-encoded on Azure, so a ✓ or … in the
-            # build output read back garbled there (R447)
+            # build output read back garbled there
             await Store.instance()._store.write_object(f'{content_root}/build.log', text.encode('utf-8'))
         except Exception as exc:
             debug(f'[app_build] build.log write failed: {exc}')
