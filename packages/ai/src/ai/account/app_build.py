@@ -208,13 +208,23 @@ _NEUTRALIZED_CONFIGS = (
 )
 
 # package.json keys REMOVED from every manifest: the loaders read postcss/
-# babel as config (plugins by name); `pnpm` carries pnpm settings (hooks,
-# patches, overrides, ...) that are developer configuration; `browserslist`
-# steers the transpiler's target resolution (the platform sets its own).
+# babel as config (plugins by name); `browserslist` steers the transpiler's
+# target resolution (the platform sets its own).
 # `packageManager` and `devEngines` pin a package manager: a Corepack shim
 # (which _find_pnpm may resolve from PATH) honors the pin and would fetch and
 # run whatever version the app names instead of the platform's pnpm.
-_NEUTRALIZED_PACKAGE_KEYS = ('postcss', 'babel', 'pnpm', 'browserslist', 'packageManager', 'devEngines')
+# `pnpm` and `resolutions` carry pnpm settings: the root manifest's
+# `resolutions` and _PNPM_SETTING_KEYS move to the scratch workspace yaml, the
+# rest are dropped.
+_NEUTRALIZED_PACKAGE_KEYS = (
+    'postcss',
+    'babel',
+    'pnpm',
+    'resolutions',
+    'browserslist',
+    'packageManager',
+    'devEngines',
+)
 
 # Dependency tables whose specs are checked for link:/file: escapes.
 _DEPENDENCY_TABLES = (
@@ -247,6 +257,18 @@ _REMOVED_CONFIG_FILES = (
     '.corepack.env',
 )
 
+# The allowlisted settings pnpm 10 also reads from the root package.json
+# `pnpm` field.
+_PNPM_SETTING_KEYS = (
+    'overrides',
+    'peerDependencyRules',
+    'allowedDeprecatedVersions',
+    'ignoredOptionalDependencies',
+    'supportedArchitectures',
+    'neverBuiltDependencies',
+    'ignoredBuiltDependencies',
+)
+
 # The pnpm-workspace.yaml keys that survive into the scratch workspace —
 # workspace layout and resolution only. Everything else (pnpm 10 accepts
 # any setting here: pnpmfile, configDependencies, modulesDir, storeDir,
@@ -255,9 +277,6 @@ _WORKSPACE_YAML_KEYS = (
     'packages',
     'catalog',
     'catalogs',
-    'overrides',
-    'peerDependencyRules',
-    'allowedDeprecatedVersions',
     'autoInstallPeers',
     'strictPeerDependencies',
     'dedupePeerDependents',
@@ -265,10 +284,7 @@ _WORKSPACE_YAML_KEYS = (
     'linkWorkspacePackages',
     'preferWorkspacePackages',
     'injectWorkspacePackages',
-    'ignoredOptionalDependencies',
-    'supportedArchitectures',
-    'neverBuiltDependencies',
-    'ignoredBuiltDependencies',
+    *_PNPM_SETTING_KEYS,
 )
 
 
@@ -657,18 +673,19 @@ def _resolve_platform_tsc(env_dir: str) -> Optional[str]:
 
 
 def _patched_workspace_yaml(
-    source_text: Optional[str], app_root: str, include_roots: List[str], dropped: Optional[List[str]] = None
+    source_text: Optional[str],
+    app_root: str,
+    include_roots: List[str],
+    dropped: Optional[List[str]] = None,
+    root_settings: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """The scratch workspace yaml: the user's, with platform overrides FORCED.
+    """The scratch workspace yaml.
 
-    The ONE deliberate edit of transported workspace truth — the platform's
-    packages are the platform's to pin, unconditionally: `overrides.shell`
-    and `overrides.rocketride` point at the server's placed tgzs whatever
-    the user's yaml said (a dev tgz override, the in-repo `workspace:*`, or
-    nothing). Only _WORKSPACE_YAML_KEYS survive (dropped names are appended
-    to ``dropped``), and ``packages`` may not reach outside the tree. A pack with NO workspace
-    yaml gets the minimal fallback: the packed importers + the same two
-    overrides (synthesis only where the user had no workspace truth).
+    The upload's yaml reduced to _WORKSPACE_YAML_KEYS (dropped names are
+    appended to ``dropped``), or the packed importers when the pack carried
+    none; the root package.json's pnpm settings (``root_settings``) laid over
+    it; `overrides.shell` and `overrides.rocketride` forced to the server's
+    placed tgzs whatever either file said.
 
     Raises:
         BuildFailure: The yaml is unparseable, ``packages`` is not a list of
@@ -716,6 +733,11 @@ def _patched_workspace_yaml(
         data = {'packages': packages}
     overrides = data.get('overrides')
     overrides = dict(overrides) if isinstance(overrides, dict) else {}
+    # The root package.json's pnpm settings win on the same key; override
+    # entries from both files are kept.
+    root_settings = root_settings or {}
+    data.update(root_settings)
+    overrides.update(root_settings.get('overrides', {}))
     # The alias guard parses each selector the way pnpm does: an override
     # key may scope by parent (`app>typescript`) and version-qualify the
     # target (`typescript@5`, `@scope/name@1`), and EVERY spelling whose
@@ -922,16 +944,18 @@ def _fold_name(name: str) -> str:
     return name.rstrip(' .').upper().casefold()
 
 
-def _neutralize_tool_configs(ws_dir: str, app_dir: str) -> List[str]:
+def _neutralize_tool_configs(ws_dir: str, app_dir: str, root_settings: Optional[Dict[str, Any]] = None) -> List[str]:
     """Make every auto-loaded postcss/babel config in the tree inert.
 
     postcss-load-config searches upward from the app root, and its JSON/YAML
     forms and the package.json ``postcss`` key load plugins by name — all
     developer code. The WHOLE source tree is walked (``app_dir`` lies inside
     ``ws_dir``): existing config files get inert content and the config keys
-    (postcss, babel, pnpm, browserslist, packageManager, devEngines) are stripped from every package.json,
-    whose dependency specs must not use ``link:`` or out-of-tree ``file:``.
-    Absent files are not created.
+    (_NEUTRALIZED_PACKAGE_KEYS) are stripped from every package.json, whose
+    dependency specs must not use ``link:`` or out-of-tree ``file:``.
+    Absent files are not created. The root package.json's pnpm settings (the
+    _PNPM_SETTING_KEYS of its ``pnpm`` field, and ``resolutions`` as
+    overrides) move into ``root_settings``.
 
     Returns:
         The neutralized items, workspace-relative (config files, and
@@ -969,9 +993,20 @@ def _neutralize_tool_configs(ws_dir: str, app_dir: str) -> List[str]:
                 try:
                     for table in _DEPENDENCY_TABLES:
                         _refuse_unsafe_specs(manifest.get(table), rel, package_dir)
+                    moved: List[str] = []
+                    if root_settings is not None and rel == 'package.json':
+                        moved = [key for key in ('pnpm', 'resolutions') if isinstance(manifest.get(key), dict)]
+                        pnpm = manifest['pnpm'] if 'pnpm' in moved else {}
+                        _refuse_unsafe_specs(pnpm.get('overrides'), f'{rel} pnpm.overrides')
+                        tables = [
+                            t for t in (manifest.get('resolutions'), pnpm.get('overrides')) if isinstance(t, dict)
+                        ]
+                        root_settings.update({key: pnpm[key] for key in _PNPM_SETTING_KEYS if key in pnpm})
+                        root_settings['overrides'] = {dep: spec for table in tables for dep, spec in table.items()}
+                        neutralized += [f'{rel}:pnpm.{key}' for key in pnpm if key not in _PNPM_SETTING_KEYS]
                     if any(k in manifest for k in _NEUTRALIZED_PACKAGE_KEYS):
                         for key in _NEUTRALIZED_PACKAGE_KEYS:
-                            if manifest.pop(key, None) is not None:
+                            if manifest.pop(key, None) is not None and key not in moved:
                                 neutralized.append(f'{rel}:{key}')
                         with open(path, 'w', encoding='utf-8') as handle:
                             json.dump(manifest, handle, indent=2)
@@ -1907,21 +1942,22 @@ class AppBuildWorker:
         if not os.path.isfile(os.path.join(app_dir, 'package.json')):
             raise BuildFailure('materialize', f'app package.json missing at {app_root or "."!r} in the source tree')
 
-        # Workspace truth: transported verbatim + the ONE forced-overrides
-        # edit; minimal fallback when the pack carried no workspace yaml.
+        # The scratch workspace yaml: allowlisted keys, the root package.json's
+        # pnpm settings, platform overrides forced; a minimal one when the
+        # pack carried none.
         ws_yaml_path = os.path.join(ws_dir, 'pnpm-workspace.yaml')
         source_yaml = None
         if os.path.isfile(ws_yaml_path):
             with open(ws_yaml_path, 'r', encoding='utf-8') as handle:
                 source_yaml = handle.read()
-        removed = _remove_pnpm_configs(ws_dir)
+        ignored = _remove_pnpm_configs(ws_dir)
         dropped: List[str] = []
-        patched = _patched_workspace_yaml(source_yaml, app_root, include_roots, dropped)
-        if removed or dropped:
-            log_parts.append(
-                '== materialize ==\nignored by the server build: '
-                + ', '.join(removed + [f'pnpm-workspace.yaml:{key}' for key in dropped])
-            )
+        root_settings: Dict[str, Any] = {}
+        ignored += _neutralize_tool_configs(ws_dir, app_dir, root_settings)
+        patched = _patched_workspace_yaml(source_yaml, app_root, include_roots, dropped, root_settings)
+        ignored += [f'pnpm-workspace.yaml:{key}' for key in dropped]
+        if ignored:
+            log_parts.append('== materialize ==\nignored by the server build: ' + ', '.join(ignored))
         with open(ws_yaml_path, 'w', encoding='utf-8') as handle:
             handle.write(patched)
         # pnpm requires a workspace-root package.json; packs without one get
@@ -1932,11 +1968,6 @@ class AppBuildWorker:
                 json.dump({'name': 'rocketride-app-build-ws', 'private': True}, handle, indent=1)
 
         _place_platform_tgzs(ws_dir)
-        neutralized = _neutralize_tool_configs(ws_dir, app_dir)
-        if neutralized:
-            log_parts.append(
-                '== materialize ==\nneutralized by the server build (not applied): ' + ', '.join(neutralized)
-            )
         _link_toolchain(job_dir, env_dir)
         out_dir = os.path.join(job_dir, '.out')
         config_path = _emit_config(os.path.join(job_dir, '.build'), app_dir, out_dir, module_id, env_dir)

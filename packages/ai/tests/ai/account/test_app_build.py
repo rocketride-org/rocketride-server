@@ -1189,12 +1189,20 @@ async def test_npmrc_and_pnpmfiles_removed_and_workspace_yaml_allowlisted(monkey
             'pnpm-workspace.yaml': (
                 'packages:\n  - apps/*\n'
                 'catalog:\n  react: ^18.2.0\n'
+                'overrides:\n  is-odd: 3.0.1\n'
                 'pnpmfile: other.cjs\n'
                 'configDependencies:\n  pnpm-plugin-x: 1.0.0+sha512-AAAA\n'
                 'modulesDir: ../../elsewhere\n'
                 'storeDir: /elsewhere\n'
             ),
-            'package.json': json.dumps({'name': 'ws-root', 'private': True}),
+            'package.json': json.dumps(
+                {
+                    'name': 'ws-root',
+                    'private': True,
+                    'pnpm': {'overrides': {'left-pad': '1.3.0'}, 'patchedDependencies': {'a': 'p.patch'}},
+                    'resolutions': {'is-even': '1.0.0'},
+                }
+            ),
         }
     )
     seen: Dict[str, Any] = {}
@@ -1216,8 +1224,10 @@ async def test_npmrc_and_pnpmfiles_removed_and_workspace_yaml_allowlisted(monkey
     assert set(seen['yaml']) <= set(app_build._WORKSPACE_YAML_KEYS)
     assert seen['yaml']['packages'] == ['apps/*']
     assert seen['yaml']['catalog'] == {'react': '^18.2.0'}
-    for dropped in ('pnpmfile', 'configDependencies', 'modulesDir', 'storeDir'):
+    for dropped in ('pnpmfile', 'configDependencies', 'modulesDir', 'storeDir', 'patchedDependencies'):
         assert dropped not in seen['yaml']
+    # The same pnpm settings are read from either file; the platform's two overrides are forced last.
+    assert set(seen['yaml']['overrides']) == {'is-odd', 'left-pad', 'is-even', 'shell', 'rocketride'}
 
 
 def test_workspace_yaml_refuses_packages_outside_the_tree():
@@ -1783,6 +1793,9 @@ def test_resolutions_table_is_checked_like_overrides(tmp_path):
     )
     with pytest.raises(app_build.BuildFailure):
         app_build._neutralize_tool_configs(str(ws), str(app))
+    (ws / 'package.json').write_text(json.dumps({'pnpm': {'overrides': {'x': 'file:/elsewhere'}}}), encoding='utf-8')
+    with pytest.raises(app_build.BuildFailure):
+        app_build._neutralize_tool_configs(str(ws), str(app), {})
 
 
 @pytest.mark.parametrize(
