@@ -89,7 +89,9 @@ Call the `list_integrations` MCP tool bare for the status of every
 integration, and with a `name` for its detail: a node that runs on a connection
 says whether you have one and where to add it; a node that takes its secret in
 its own setting (`set on the node`) names each secret setting by title and
-path. Values never transit MCP, and a pipeline takes no `${...}` placeholder. See
+path. `list_integrations` returns no secret values (a pipeline you send to
+`validate_pipeline` can still hold a secret setting), and a pipeline takes no
+`${...}` placeholder. See
 [its reference entry](/connect/mcp/http/tools#list_integrations).
 
 ### Why are my replayed traces empty?

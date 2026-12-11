@@ -659,26 +659,20 @@ before it can select a credential or cause a request.
 For an app that needs a different credential per repository or organization. In the canvas
 form the map is a list of rows: **Add** a row, type the repository or owner in **Repository
 or owner** and the credential in **Credential**, a masked field like the token field; the
-delete icon removes a row. In a pipeline file it is the same list of rows, or a JSON object
-of strings, with each credential written as its value (the map is a secret setting):
+delete icon removes a row. In a pipeline file it is the same list of rows, each with a
+`credentialRepository` and a `credentialValue` written as text (the map is a secret
+setting):
 
 ```json
 [
   {"credentialRepository": "acme/payments", "credentialValue": "github_pat_payments..."},
+  {"credentialRepository": "acme/*", "credentialValue": "{\"appId\": \"123456\", \"privateKey\": \"data:application/x-pem-file;base64,LS0t...\", \"installationId\": \"7890123\"}"},
+  {"credentialRepository": "partner-org/*", "credentialValue": "{\"appId\": \"123456\", \"privateKey\": \"data:application/x-pem-file;base64,LS0t...\"}"},
   {"credentialRepository": "*", "credentialValue": "github_pat_default..."}
 ]
 ```
 
-```json
-{
-  "acme/payments": "github_pat_payments...",
-  "acme/*": "{\"appId\": \"123456\", \"privateKey\": \"data:application/x-pem-file;base64,LS0t...\", \"installationId\": \"7890123\"}",
-  "partner-org/*": "{\"appId\": \"123456\", \"privateKey\": \"data:application/x-pem-file;base64,LS0t...\"}",
-  "*": "github_pat_default..."
-}
-```
-
-- **Keys** (a row's repository, or an object's key) are an exact `owner/repo`, an owner
+- **Keys** (a row's repository) are an exact `owner/repo`, an owner
   wildcard `owner/*`, or the default `*`.
   They are not case sensitive, like GitHub names.
 - **Values** are a token or the JSON text of a GitHub App
@@ -687,11 +681,10 @@ of strings, with each credential written as its value (the map is a secret setti
   repository as above. The canvas value input is one line: paste compact JSON with
   the PEM's line breaks escaped as `\n`, or use a data URL for the key. Literal line
   breaks do not belong inside a JSON string pasted into the canvas.
-- **Hand-written pipelines** may write the map as the JSON object above, write an App
-  credential as a JSON object instead of its text, or set the whole field to the JSON
-  text of either form. The node accepts all of these, but the canvas form edits rows
-  only: it shows an object or a whole-map text as an error ("must be array") until the
-  field is rewritten as rows.
+- **Hand-written pipelines** write the map as rows too. The field is a list, so an object
+  of strings or the whole map as JSON text is refused when the pipeline's config is
+  checked ("expects array"), before the node reads it; a row's credential is text, so an
+  App credential is written as its JSON text, not as an object.
 - **Saved secure maps:** when the engine has encrypted the list, the canvas shows
   "Saved securely" and preserves it while other settings are edited, including maps
   stored in the selected profile. "Replace saved entries" starts an empty replacement

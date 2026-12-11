@@ -3890,6 +3890,18 @@ def test_a_node_imported_by_name_from_nodes_is_another_nodes_code(tmp_path):
 #: below fails as soon as the finding is gone and the entry is not.
 IDENTITY_PERSISTERS: dict = {}
 
+#: Nodes whose VENDOR keeps memory per person and is sent the caller's user id
+#: as that person's scope, each with its findings. The vendor's store is not
+#: the server's, so self.state / self.files cannot key it: xTrace Memory
+#: stores and recalls each caller's memory under their own user id by design
+#: (it replaced a configured User id that pooled every caller under one user).
+#: The node reads the id once, in IInstance._call_options, where both findings
+#: sit (passed to SimpleNamespace, stored on ._call); an identity read anywhere
+#: else in the node is a finding the entry does not list, and fails the test.
+VENDOR_USER_SCOPES = {
+    'tool_xtrace_memory': ['tool_xtrace_memory/IInstance.py: identity-persist'] * 2,
+}
+
 #: Test-only nodes that break a rule ON PURPOSE, each with the findings it
 #: exists to make: the doors probe writes into its own caller, and forges the
 #: caller of a sub-pipe it opens, so the rung test can show the runtime refuses
@@ -3998,6 +4010,7 @@ def test_every_catalog_node_is_clean(node):
     findings = LINT.lint_node(node)
     expected = (
         IDENTITY_PERSISTERS.get(node.name, [])
+        + VENDOR_USER_SCOPES.get(node.name, [])
         + BOUNDARY_PROBES.get(node.name, [])
         + STATE_KEY_UNPREFIXED.get(node.name, [])
         + SESSIONS_WITH_THEIR_OWN_POLICY.get(node.name, [])

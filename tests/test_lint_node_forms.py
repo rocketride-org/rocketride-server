@@ -879,6 +879,31 @@ def test_a_member_named_env_that_holds_no_variable_name_is_not_a_declaration(tmp
     assert [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable'] == []
 
 
+def test_a_default_whose_value_names_env_is_not_a_declaration(tmp_path):
+    """A default is the node's value, not field metadata: {"env": "production"} in it is a subprocess environment."""
+    service = form()
+    service['propertyDefinitions']['thing.environment'] = {'type': 'object', 'default': {'env': 'production'}}
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    assert [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable'] == []
+
+
+def test_a_selector_branch_named_default_is_still_searched(tmp_path):
+    """Skipping a field's default value must not skip a selector branch that happens to be called "default"."""
+    service = form()
+    service['propertyDefinitions']['thing.mode'] = {
+        'type': 'string',
+        'enum': {'default': {'properties': [{'name': 'token', 'type': 'string', 'env': 'ROCKETRIDE_THING_TOKEN'}]}},
+    }
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    found = [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable']
+
+    assert [finding.detail.split(' declares ')[0] for finding in found] == [
+        'propertyDefinitions.thing.mode.enum.default.properties[0]'
+    ]
+
+
 def test_no_service_file_in_the_tree_declares_a_variable():
     """Before: 59 declarations in 31 files. A pipeline takes no ${ROCKETRIDE_...}, so no field offers one."""
     found = sorted(

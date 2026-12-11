@@ -83,10 +83,36 @@ def test_plain_http_to_another_machine_is_refused_in_words(url):
     with pytest.raises(CleartextCredentialError) as raised:
         refuse_key_in_clear(url, sender='This Qdrant connection', secret='its API key', field='URL')
     message = str(raised.value)
-    assert message.startswith('This Qdrant connection would send its API key in clear text: its URL is http://')
+    # The sentence names the URL's own scheme and its TLS form: a WebSocket URL is told wss://, not https://
+    plain, secure = ('ws://', 'wss://') if url.lower().startswith('ws:') else ('http://', 'https://')
+    assert message.startswith(
+        f'This Qdrant connection would send its API key in clear text: its URL is {plain}, not {secure}, to a server'
+    )
+    assert f'Use {secure}, or a server on this machine' in message
     assert 'localhost, 127.0.0.1 or ::1' in message
     # The address is the person's own setting, but the sentence names the setting, never its value
     assert 'example.com' not in message and '10.0.0.5' not in message
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'http://example.com\\@localhost/',
+        'http://example.com\\@127.0.0.1:8080/api',
+        'http://example.com\\@[::1]/',
+        'ws://chat.example.com\\@localhost/socket',
+        'http://localhost\\@localhost/',
+    ],
+)
+def test_a_backslash_in_the_authority_is_never_taken_for_this_machine(url):
+    """The host after the backslash is urlsplit's; urllib3 sends to the one before it, so the URL is refused."""
+    from urllib.parse import urlsplit
+
+    # The case is what makes the rule matter: urlsplit alone would call this host loopback
+    assert is_loopback_host(urlsplit(url).hostname)
+    assert key_in_clear(url)
+    with pytest.raises(CleartextCredentialError):
+        refuse_key_in_clear(url, sender='The node')
 
 
 @pytest.mark.parametrize('url', _NOT_CLEAR)

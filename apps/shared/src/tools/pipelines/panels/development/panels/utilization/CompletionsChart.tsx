@@ -22,6 +22,7 @@
 import React, { useEffect, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import type { StatusDataPoint, TimeRange } from './types';
+import { gpuPercentSeries } from './gpuSeries';
 
 import { Chart, ChartDataset, LineController, CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler } from 'chart.js';
 
@@ -431,12 +432,12 @@ export const CompletionsChart: React.FC<CompletionsChartProps> = ({ dataPoints, 
 		const cpuPercentData = filtered.map((p) => p.cpuPercent || 0);
 		const cpuMemoryData = filtered.map((p) => (p.cpuMemoryMb || 0) / 1000);
 		const gpuMemoryData = filtered.map((p) => (p.gpuMemoryMb || 0) / 1000);
-		const gpuPercentData = filtered.map((p) => p.gpuPercent ?? 0);
+		const gpuPercentData = gpuPercentSeries(filtered);
 		const showFailures = hasFailures(filtered);
 		// Absent on every point means there is no GPU reading to draw, so the series stays off
 		const showGpuPercent = filtered.some((p) => typeof p.gpuPercent === 'number');
 
-		const datasets: ChartDataset<'line', number[]>[] = [
+		const datasets: ChartDataset<'line', (number | null)[]>[] = [
 			{
 				label: 'Total Completions',
 				data: totalData,

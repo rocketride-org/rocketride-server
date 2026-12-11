@@ -202,8 +202,9 @@ class IGlobal(StoreGlobalBase):
         the services.json "when" reads it) the string is the MongoDB Atlas connection's, fetched here, in
         ``beginGlobal``; it reaches only the client, which the instance holds until ``endGlobal`` closes it.
 
-        The node's CA certificate, when it names one, is trusted beside the machine's roots and the server's
-        outbound CA, never instead of them.
+        The server's outbound CA (``RR_OUTBOUND_CA_FILE``) and the node's CA certificate, when either is set, are
+        trusted beside the machine's roots, never instead of them. The outbound CA alone never turns TLS on: a
+        string that turns it off (``tls=false``) is connected as it says.
 
         Raises:
             ValueError: The string names a sign-in that would use the engine's own identity or files
@@ -234,15 +235,19 @@ class IGlobal(StoreGlobalBase):
 
         from .atlas import MongoClient
 
-        if not ca:
-            return _client(MongoClient, uri)
-
         # deferred: engine-path imports
         from ai.common.database.tls import pem_file
-        from ai.common.utils.outbound import connection_roots_pem
+        from ai.common.utils.outbound import connection_roots_pem, roots_pem
+
+        # Neither the node's CA nor the server's outbound CA, or only the outbound CA on a string that turns TLS off
+        # (pymongo refuses a tlsCAFile beside tls=false, and keeps the last of a repeated option): pymongo's own
+        # roots stand
+        tls = [value.strip().lower() for name, value in _uri_options(uri) if name in ('tls', 'ssl')]
+        if not ca and (tls[-1:] == ['false'] or not roots_pem(public=False).strip()):
+            return _client(MongoClient, uri)
 
         # pymongo trusts what tlsCAFile holds INSTEAD of the machine's roots, which it verifies with otherwise: the
-        # file holds those roots, the server's outbound CA and the node's CA, so the CA is trusted beside them.
+        # file holds those roots, the server's outbound CA and the node's CA, so each is trusted beside them.
         # endGlobal removes it
         self._ca_file = pem_file(connection_roots_pem(ca, base='system'), prefix='rr-atlas-ca-')
         try:

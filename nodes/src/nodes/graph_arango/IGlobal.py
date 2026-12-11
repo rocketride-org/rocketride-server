@@ -246,9 +246,10 @@ class IGlobal(IGlobalBase):
         # endpoint) excepted. python-arango reads a comma-separated endpoint as several hosts, each sent the login
         token_login = login.get('auth_method') == 'token'
         secret = login.get('token' if token_login else 'password')
-        # The connection's password declares trim: false, so a whitespace-only one is a password and is sent as
-        # given: it is judged as given too, or the refusal below would be skipped for a login that still goes out
-        has_secret = secret not in (None, '') if on_connection else bool(str(secret or '').strip())
+        # Judged on the value as stored, not stripped, on either path: open_database sends it as it is, so a
+        # whitespace password (the connection's declares trim: false) is still a password on the wire; only an
+        # empty or absent one sends nothing
+        has_secret = secret not in (None, '')
         if has_secret:
             for host in endpoint.split(','):
                 refuse_key_in_clear(

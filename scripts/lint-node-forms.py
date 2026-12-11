@@ -911,7 +911,16 @@ def env_declarations(parsed: dict) -> list[Finding]:
     """
     out: list[Finding] = []
 
-    def walk(node, where: str, name: str) -> None:
+    def walk(node, where: str, name: str, branches: bool = False) -> None:
+        """
+        Report every ``"env"`` in one node of a service file, then walk its members.
+
+        Args:
+            node: The node to search: a dict, a list, or a scalar (ignored).
+            where: The node's dotted path in the file, for the finding.
+            name: The service file's name, for the finding.
+            branches: True when ``node`` is a selector's ``enum`` map, whose keys are branch names.
+        """
         if isinstance(node, dict):
             value = node.get('env')
             if isinstance(value, str):
@@ -924,7 +933,12 @@ def env_declarations(parsed: dict) -> list[Finding]:
                     )
                 )
             for key, child in node.items():
-                walk(child, f'{where}.{key}' if where else str(key), name)
+                # A field's default is a value the node receives, not field metadata: an "env" in it is the
+                # application's own (an MCP server's environment map may hold {"env": "production"}). A key
+                # of a selector's enum map is a branch name, so a branch called "default" is still walked
+                if key == 'default' and not branches:
+                    continue
+                walk(child, f'{where}.{key}' if where else str(key), name, key == 'enum')
         elif isinstance(node, list):
             for index, child in enumerate(node):
                 walk(child, f'{where}[{index}]', name)
