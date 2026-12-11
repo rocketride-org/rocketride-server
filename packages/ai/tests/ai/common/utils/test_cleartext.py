@@ -88,6 +88,27 @@ def test_plain_http_to_another_machine_is_refused_in_words(url):
     assert 'example.com' not in message and '10.0.0.5' not in message
 
 
+@pytest.mark.parametrize(
+    'url',
+    [
+        'http://example.com\\@localhost/',
+        'http://example.com\\@127.0.0.1:8080/api',
+        'http://example.com\\@[::1]/',
+        'ws://chat.example.com\\@localhost/socket',
+        'http://localhost\\@localhost/',
+    ],
+)
+def test_a_backslash_in_the_authority_is_never_taken_for_this_machine(url):
+    """The host after the backslash is urlsplit's; urllib3 sends to the one before it, so the URL is refused."""
+    from urllib.parse import urlsplit
+
+    # The case is what makes the rule matter: urlsplit alone would call this host loopback
+    assert is_loopback_host(urlsplit(url).hostname)
+    assert key_in_clear(url)
+    with pytest.raises(CleartextCredentialError):
+        refuse_key_in_clear(url, sender='The node')
+
+
 @pytest.mark.parametrize('url', _NOT_CLEAR)
 def test_tls_and_other_schemes_are_not_judged_here(url):
     assert not key_in_clear(url)

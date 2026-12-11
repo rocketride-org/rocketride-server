@@ -97,8 +97,9 @@ def key_in_clear(url: str) -> bool:
         url: The address the credential would be sent to.
 
     Returns:
-        True for an ``http://`` or ``ws://`` URL whose host is not this machine (or that has no host); False for any
-        other scheme and for a loopback host.
+        True for an ``http://`` or ``ws://`` URL whose host is not this machine (or that has no host), and for one
+        whose authority holds a backslash, whatever host it seems to name; False for any other scheme and for a
+        loopback host.
     """
     try:
         parts = urlsplit(str(url or '').strip())
@@ -108,6 +109,11 @@ def key_in_clear(url: str) -> bool:
         return False
     if parts.scheme.lower() not in CLEAR_SCHEMES:
         return False
+    # urlsplit and the clients disagree on a backslash: in http://example.com\@localhost/ urlsplit reads the host
+    # as localhost, while urllib3 (and a browser's URL rules) end the authority at the backslash and send to
+    # example.com. The host cannot be read the way every client reads it, so it is never taken for this machine
+    if '\\' in parts.netloc:
+        return True
     return not is_loopback_host(host)
 
 
