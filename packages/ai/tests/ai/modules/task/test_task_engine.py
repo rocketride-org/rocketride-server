@@ -4771,6 +4771,35 @@ async def test_completed_is_set_with_the_end_state(exit_code, reported, stop_rea
     assert t._status.status == status
 
 
+@pytest.mark.asyncio
+async def test_the_final_status_carries_no_gpu_reading():
+    """The last status of a task reads zero for the gauges that are zero by data, and ABSENT for the GPU nobody can read any more.
+
+    A task that ended at 97% used to emit ``final: true`` carrying that 97:
+    the process is gone, so no device reading belongs to it, and a chart whose
+    last known value is 97 draws a finished task still burning a GPU. The
+    process's own gauges are different - its CPU and its memory really are
+    zero now, and are stated as zero.
+    """
+    t = _ending_task(0)
+    t._status.metrics.cpu_percent = 42.0
+    t._status.metrics.cpu_memory_mb = 1024.0
+    t._status.metrics.gpu_memory_mb = 2048.0
+    t._status.metrics.gpu_percent = 97.0
+
+    await TaskEngine._terminated(t)
+
+    final = [
+        call.args[1]['body']
+        for call in t._forward_task_event.await_args_list
+        if call.args[1]['event'] == 'apaevt_status_update' and call.args[1]['body'].get('final')
+    ]
+    assert len(final) == 1, 'the final status is the last status-shaped broadcast of the task'
+    metrics = final[0]['metrics']
+    assert (metrics['cpu_percent'], metrics['cpu_memory_mb'], metrics['gpu_memory_mb']) == (0.0, 0.0, 0.0)
+    assert metrics['gpu_percent'] is None, 'no reading, not a measured zero'
+
+
 # ---------------------------------------------------------------------------
 # TaskData — the engine's data channel to the task
 # ---------------------------------------------------------------------------

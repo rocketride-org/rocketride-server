@@ -108,7 +108,7 @@ Oura HTTP errors are mapped to descriptive failures the agent can act on:
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `oura.token` | `string` | **Access Token**<br/>Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data. Leave it empty to use an Oura connection (Settings > Agent Connections) instead. | `""` |
+| `token` | `string` | **Access Token**<br/>Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data. Leave it empty to use an Oura connection (Settings > Agent Connections) instead. |  |
 
 ## Dependencies
 

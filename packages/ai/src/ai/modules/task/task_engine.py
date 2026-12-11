@@ -4285,6 +4285,12 @@ class TaskEngine(DAPBase):
             self._status.metrics.cpu_percent = 0.0
             self._status.metrics.cpu_memory_mb = 0.0
             self._status.metrics.gpu_memory_mb = 0.0
+            # The device's utilization is NOT the task's to zero: it was never
+            # the task's own figure (a GPU reports per device, not per process)
+            # and with the process gone there is nothing to read, so the field
+            # is ABSENT. A 0 would read as an idle GPU somebody measured, and
+            # the reading it carried before read as a task still burning one.
+            self._status.metrics.gpu_percent = None
             final_body = self._status.model_dump()
             final_body['final'] = True
             await self._forward_task_event(
