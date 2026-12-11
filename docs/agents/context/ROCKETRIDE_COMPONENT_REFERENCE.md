@@ -476,7 +476,7 @@ Agent config is flat: `instructions` and `max_waves` go directly in `config`:
 
 ### No Placeholders: Where Values Go
 
-No pipeline takes a `${ROCKETRIDE_<NAME>}` placeholder. Validate and every start refuse a pipeline holding one, with "<component>: <field> holds ${ROCKETRIDE_<NAME>}, which would be read from the environment the run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in the node's setting." A published version holding one is refused at its start (the sentence ends ", and publish it again."), and the engine's `$ENV[...]` macro is refused too. Nothing is rewritten: change the pipeline. The org, team and user variables are still stored and shown on their settings page, but no pipeline reads them. Write every value in one of three places:
+No pipeline takes a `${ROCKETRIDE_<NAME>}` placeholder. Validate and every start refuse a pipeline holding one, with "<component>: <field> holds a ${...} placeholder, which would be read from the environment the run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in the node's setting." A published version holding one is refused at its start (the sentence ends ", and publish it again."), and the engine's `$ENV[...]` macro is refused too. Nothing is rewritten: change the pipeline. The org, team and user variables are still stored and shown on their settings page, but no pipeline reads them. Write every value in one of three places:
 
 ```json
 "config": {
