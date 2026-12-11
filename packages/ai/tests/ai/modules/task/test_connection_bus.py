@@ -151,6 +151,63 @@ async def test_a_revocation_on_one_process_stops_another_processs_control_still_
     assert stopped == [(control.key, 'connection revoked')]
 
 
+class _Keyring:
+    """A keyring stand-in answering ``get`` as the row is now: active rows by id, every other one gone."""
+
+    def __init__(self, *active: str) -> None:
+        self.active = set(active)
+        self.asked: list = []
+
+    def get(self, row_id):
+        self.asked.append(row_id)
+        return object() if row_id in self.active else None
+
+
+@pytest.mark.parametrize('how', HOLDS)
+async def test_a_late_revocation_of_a_row_active_again_releases_and_stops_nothing(
+    catalog, engines, released, monkeypatch, how
+):
+    """Failing first: a revocation heard after the row was enabled again stopped a control running on it.
+
+    The bus keeps no order and may deliver late or twice, so the receiving process reads the row as it is now: an
+    active row's controls are released, as for an edit, and none is stopped.
+    """
+    import ai.egress.keyring
+
+    keyring = _Keyring('row-1')
+    monkeypatch.setattr(ai.egress.keyring, 'keyring_backend', lambda: keyring)
+    writer, other = await _process(), await _process()
+    control = await _start(other, _pipeline())
+    _on_row(control)
+    engine = control.task
+    _hold_old_global(control, monkeypatch, how)
+    stopped = _stops(other, monkeypatch)
+
+    _write(writer, revoked=True)
+    await _settle(writer, other)
+
+    assert stopped == []
+    assert released == [(engine, control.key)]
+
+
+async def test_a_revocation_of_a_row_still_revoked_stops_as_before(catalog, engines, released, monkeypatch):
+    """The row read as it is now is gone (or disabled): the revocation stops the held control, as on the writer."""
+    import ai.egress.keyring
+
+    keyring = _Keyring()
+    monkeypatch.setattr(ai.egress.keyring, 'keyring_backend', lambda: keyring)
+    writer, other = await _process(), await _process()
+    control = await _start(other, _pipeline())
+    _on_row(control)
+    _hold_old_global(control, monkeypatch, 'request')
+    stopped = _stops(other, monkeypatch)
+
+    _write(writer, revoked=True)
+    await _settle(writer, other)
+
+    assert stopped == [(control.key, 'connection revoked')]
+
+
 async def test_a_write_on_another_row_reaches_nothing_on_the_other_process(catalog, engines, released, monkeypatch):
     """The message names the row: a control on another row is neither released nor stopped."""
     writer, other = await _process(), await _process()
