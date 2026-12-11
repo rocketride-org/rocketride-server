@@ -28,7 +28,7 @@ The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the table's name. The node holds no address,
 user or password: its service declares a ``postgres`` credential, and a
 connection is tested from the Agent Connections screens. A save runs on the
-server's event loop, so nothing here opens a database connection (R418), even
+server's event loop, so nothing here opens a database connection, even
 when the node's connection is bound: the login and the pgvector extension are
 checked when the store opens (``postgres.Store.__init__``).
 
@@ -74,7 +74,7 @@ class IValidator(IValidatorBase):
         """
         Validate the stored config: its shape, then, unless ``syntaxOnly``, the table's name.
 
-        Nothing here leaves the process (R418): a save runs on the server's
+        Nothing here leaves the process: a save runs on the server's
         event loop, so the node's connection is not opened even when it is bound.
 
         Args:

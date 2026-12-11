@@ -8,7 +8,7 @@ EaaS answers a task's credit check, ``spend.check`` on the task channel.
 
 The handler asks account.check_spend for the unit the server's record says
 pays: a binding's control's org, or the task's own org for engine-level work
-on a private engine (R525); a failed ledger read is refused with a fixed message, and a refused pipe keeps its
+on a private engine; a failed ledger read is refused with a fixed message, and a refused pipe keeps its
 OUT_OF_CREDITS code on the way back to the client. The same answer is the
 engine-side backstop of the store gate (plan 8.4): a binding whose control
 serves a paid listing is refused with SUBSCRIPTION_REQUIRED when the caller's
@@ -66,7 +66,7 @@ async def test_eaas_answers_with_what_the_account_says_for_the_tasks_own_org(mon
 
 @pytest.mark.asyncio
 async def test_engine_level_work_on_an_engine_with_no_org_is_refused_and_no_limit_is_asked(monkeypatch):
-    """A payer with no org is nobody (R525).
+    """A payer with no org is nobody.
 
     The old expectation was wrong: it asked the limit of the empty org, which
     names no paying unit (a SaaS ledger answers that as out of credit, an OSS
@@ -370,7 +370,7 @@ async def test_work_with_no_binding_id_on_a_shared_engine_is_refused_whatever_or
 
 @pytest.mark.asyncio
 async def test_an_admins_dev_run_on_another_orgs_team_is_checked_on_the_teams_org_that_pays(ledger):
-    """Who is checked now (R525): the run's usage is debited to the team's org, so that org's limit applies.
+    """Who is checked now: the run's usage is debited to the team's org, so that org's limit applies.
 
     Before, the limit checked was the admin's own org, while the usage went to the team's org.
     """
@@ -386,7 +386,7 @@ async def test_an_admins_dev_run_on_another_orgs_team_is_checked_on_the_teams_or
 
 @pytest.mark.asyncio
 async def test_a_caller_who_switched_active_org_is_checked_on_the_org_their_control_pays_from(ledger):
-    """Who is checked now (R525): a control opened before the switch still pays from the org it was opened in.
+    """Who is checked now: a control opened before the switch still pays from the org it was opened in.
 
     Before, the limit checked was the caller's new active org, while the usage went to the control's org.
     """

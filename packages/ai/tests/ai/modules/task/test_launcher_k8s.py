@@ -933,6 +933,36 @@ def test_env_file_leaves_out_a_name_the_shell_cannot_hold():
     assert text == 'export GOOD_1=a\n'
 
 
+def test_k8s_mounts_refuses_a_host_only_name_in_any_spelling(tmp_path):
+    """
+    A variable that describes the engine's host is refused for k8s.mounts in any spelling.
+
+    The refusal is what stops a host directory being copied into every task pod
+    with the variable pointed at it. A spelling must not get round it: an
+    operator who writes the name in lower case means the same variable.
+    """
+    launcher = _launcher(mounts='hf_home')
+    spec = _spec(env={'hf_home': str(tmp_path)})
+
+    with pytest.raises(K8sError, match='describes the engine host') as refused:
+        launcher.mounted_directories(spec)
+
+    # Named as the operator wrote it, so they can find it in their own settings
+    assert 'hf_home' in str(refused.value)
+
+
+def test_a_host_only_name_in_another_spelling_stays_out_of_a_pod(tmp_path):
+    """The pod's environment leaves it out too: one rule, both launchers."""
+    launcher = _launcher()
+    spec = _spec(env={'hf_home': str(tmp_path), 'Xdg_Cache_Home': str(tmp_path), 'LANG': 'C.UTF-8'})
+
+    env = launcher.task_env(spec, {})
+
+    assert 'hf_home' not in env
+    assert 'Xdg_Cache_Home' not in env
+    assert env['LANG'] == 'C.UTF-8'
+
+
 def test_payload_carries_the_mounted_directories(tmp_path):
     mocks = tmp_path / 'mocks'
     (mocks / 'pkg' / 'deep').mkdir(parents=True)
@@ -1960,7 +1990,7 @@ async def test_a_start_that_is_cancelled_deletes_the_job():
 
 
 # ---------------------------------------------------------------------------
-# The launch line (R293, R294)
+# The launch line
 # ---------------------------------------------------------------------------
 
 

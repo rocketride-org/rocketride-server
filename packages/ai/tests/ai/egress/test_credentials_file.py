@@ -728,7 +728,7 @@ def test_a_scope_the_proxy_cannot_match_stored_before_it_was_refused_still_opens
     assert ring.get(stored.id).scopes == tuple(sorted([scope, 'docs']))
 
 
-# ==== add_scopes: one write, merged with what the file holds then (R180) ===============
+# ==== add_scopes: one write, merged with what the file holds then ===============
 
 
 def test_add_scopes_merges_with_what_the_account_holds_and_returns_it(ring, path):
@@ -794,7 +794,7 @@ def test_add_scopes_from_two_writers_at_once_loses_none(path):
     assert set(first.get(stored.id).scopes) == {'docs', *(f'{p}-{n}' for p in 'ab' for n in range(15))}
 
 
-# ==== update's scope_edit: only a form's own changes, in one write (R254) ===============
+# ==== update's scope_edit: only a form's own changes, in one write ===============
 
 
 def test_an_edit_keeps_a_scope_allowed_after_the_form_loaded_and_drops_only_its_own_removal(ring):
@@ -1456,7 +1456,7 @@ def test_the_module_logs_nothing_secret(ring, caplog):
 
 
 # =============================================================================
-# A connection's id (R377)
+# A connection's id
 # =============================================================================
 
 

@@ -24,7 +24,7 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task.
 #
-# It holds configuration only (R7 C7). The store is the instance's: each
+# It holds configuration only. The store is the instance's: each
 # IInstance builds one Store on its own vector door (self.vector, scoped by the
 # config's scope word), because one IGlobal serves every caller of a pipeline
 # configuration and a door names the binding it serves. Nothing here opens,

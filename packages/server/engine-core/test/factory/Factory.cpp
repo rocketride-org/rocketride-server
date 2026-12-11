@@ -128,7 +128,7 @@ TEST_CASE("Factory with an interface derived from the factory root") {
 }
 
 //-----------------------------------------------------------------------------
-// The gate a node module passes at load (R394), handed the stamps a module
+// The gate a node module passes at load, handed the stamps a module
 // would export: no module is built. A module built against another class
 // layout, or exporting no stamp at all, is refused, named, and its
 // initializeNode is never called; a matching one is initialized

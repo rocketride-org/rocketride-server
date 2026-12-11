@@ -51,13 +51,13 @@ FIXTURE = Path(__file__).with_name('credential_types.json')
 BEARER = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
 
 #: The fields the tests' types hold that are secret; a token flow's secret
-#: fields among them, as the shipped types declare them (R318).
+#: fields among them, as the shipped types declare them.
 SECRET_FIELDS = frozenset(
     {'apikey', 'token', 'signing', 'password', 'readPassword', 'clientSecret', 'serviceAccountKey'}
 )
 
 #: The secret fields that keep their whitespace (``"trim": false``), as the shipped
-#: database passwords declare it, which a login type's passwords must (R376).
+#: database passwords declare it, which a login type's passwords must.
 KEPT_FIELDS = frozenset({'password', 'readPassword'})
 
 #: The fields the tests' types hold that are many lines (``"format": "textarea"``), as the shipped

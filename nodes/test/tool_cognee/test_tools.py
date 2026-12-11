@@ -251,7 +251,7 @@ def test_shared_cognee_example_topology_and_documentation():
     }
 
     # No key is written in: every node with a key reaches its service through a
-    # connection, so the example carries no key, not even a variable (R279, R290)
+    # connection, so the example carries no key, not even a variable
     serialized = example_path.read_text(encoding='utf-8')
     assert 'ROCKETRIDE_ANTHROPIC_KEY' not in serialized
     assert 'COGNEE_API_KEY' not in serialized

@@ -22,7 +22,7 @@
 // =============================================================================
 
 // A store listing's README in the catalog's detail panel: a third party wrote
-// it, so its images load only from our artifact store or inline (R259). The
+// it, so its images load only from our artifact store or inline. The
 // panel draws with the host's palette (the public store page hands GTM's), so
 // it keeps its own renderer and takes the rule from the shell
 // (readmeImageAllowed). Rendered without effects, the panel shows the entry's

@@ -27,7 +27,7 @@ Metrics package — public API for pipeline billing and monitoring.
 Exports:
     metrics: Global MetricsManager singleton (used by wrappers and nodes).
 
-The engine's own entry points are private (R389): the C++ lifecycle hooks
+The engine's own entry points are private: the C++ lifecycle hooks
 ``_taskMetricsBegin``, ``_taskMetricsObjectBegin``, ``_taskMetricsObjectEnd``
 and ``_taskMetricsEnd``, the snapshot's ``_build_snapshot`` and
 ``_snapshot_written``, and the process meter registered with
@@ -41,7 +41,7 @@ refuses to start a pipeline task. The meter and the engine's own callers
 hold private references taken at import (``_metrics``), so rebinding a
 public name here redirects nothing the engine calls.
 
-THE LIMIT (R389). Closed: every public call node code can make, and the
+THE LIMIT. Closed: every public call node code can make, and the
 accidents (a figure or a name the engine could not write, an unbounded
 snapshot, a context captured in one request and run in another's step).
 Not closed, and node review's to catch: node code that deliberately
@@ -67,7 +67,7 @@ from .taskhook import _taskMetricsBegin, _taskMetricsObjectBegin, _taskMetricsOb
 
 
 # The engine's own reference, taken at import: rebinding the package's public
-# ``metrics`` name redirects nothing the meter calls (R389)
+# ``metrics`` name redirects nothing the meter calls
 _metrics = metrics
 
 
@@ -107,8 +107,8 @@ class _MetricsProcessMeter:
 # imports it first thing; pipe.global.cpp at the task's start otherwise)
 _set_meter(_MetricsProcessMeter())
 
-# The engine's own entry points, handed to the engine once and held there
-# (R389): the snapshot is built, written and only then marked written, and
+# The engine's own entry points, handed to the engine once and held there:
+# the snapshot is built, written and only then marked written, and
 # the task hooks are called through what is held, never by name
 engLib._bindMetrics(
     _metrics._build_snapshot,

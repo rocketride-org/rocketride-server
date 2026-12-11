@@ -555,7 +555,7 @@ def test_pipes_of_zip_lists_every_runnable_pipe_at_its_zip_path():
 
 
 def test_pipe_record_is_the_record_pipes_of_zip_gives_each_file():
-    """ONE rule for a deploy's zip and the platform seeder's source folder (R303): the same record per file."""
+    """ONE rule for a deploy's zip and the platform seeder's source folder: the same record per file."""
     from ai.account.app_deploy import pipe_record, pipes_of_zip
 
     files = {
@@ -578,7 +578,7 @@ def test_pipe_record_is_the_record_pipes_of_zip_gives_each_file():
 
 @pytest.mark.asyncio
 async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stands(registry, content_store):
-    """metadata.pipes is the server's, listed from the zip, written after the caller's metadata (R252)."""
+    """metadata.pipes is the server's, listed from the zip, written after the caller's metadata."""
     from ai.account.app_deploy import recorded_pipes
 
     conn = _FakeConn()
@@ -695,7 +695,7 @@ async def test_add_rejects_unsafe_zip_entries(registry, content_store):
     assert _written(content_store) == {}
 
 
-#: Paths the env-file rule refuses: every spelling of a developer .env file (R456)
+#: Paths the env-file rule refuses: every spelling of a developer .env file
 _ENV_FILES = (
     '.env',
     '.env.local',
@@ -714,14 +714,14 @@ _ENV_FILES = (
     'cfg/.env/x',
     'cfg/.ENV/settings.json',
     'cfg/.env/.env.example',
-    # The credentials files beside them (R469): exact names, any case, trailing dots/spaces trimmed
+    # The credentials files beside them: exact names, any case, trailing dots/spaces trimmed
     'apps/brandy-ui/.Dev.Vars ',
     '.netrc.',
 )
 
 #: Paths the rule allows: the secret-free templates and names that only resemble an env file
 _NOT_ENV_FILES = (
-    # A token-free .npmrc is legitimate registry config, not refused by name (R469)
+    # A token-free .npmrc is legitimate registry config, not refused by name
     '.npmrc',
     '.env.example',
     '.env.sample',
@@ -753,7 +753,7 @@ def test_is_env_file_allows_the_templates_and_lookalikes(path):
 
 
 # The one table every env-file predicate is tested against (both SDK packers, the agent's predicate and this
-# door), so the copies cannot drift: NTFS stream suffixes and 8.3 short names included (R464)
+# door), so the copies cannot drift: NTFS stream suffixes and 8.3 short names included
 _ENV_FILE_CASES = json.loads(
     (Path(__file__).resolve().parents[5] / 'testdata' / 'contracts' / 'env_file_cases.json').read_text(encoding='utf-8')
 )['cases']
@@ -766,7 +766,7 @@ def test_the_shared_env_file_table_is_read():
 
 @pytest.mark.parametrize('case', _ENV_FILE_CASES, ids=lambda case: repr(case['path']))
 def test_is_env_file_answers_the_shared_table(case):
-    """is_env_file and is_credentials_file give the table's answer for every path (R464)."""
+    """is_env_file and is_credentials_file give the table's answer for every path."""
     from ai.account.file_store import is_credentials_file, is_env_file
 
     assert is_env_file(case['path']) is case['refused']
@@ -775,7 +775,7 @@ def test_is_env_file_answers_the_shared_table(case):
 
 @pytest.mark.parametrize('entry', ['apps/brandy-ui/.Dev.Vars ', '.netrc.', '.netrc'])
 def test_a_credentials_file_is_refused_as_what_it_is(entry):
-    """``.dev.vars`` and ``.netrc`` are refused by name, but the refusal never calls them .env files (R469)."""
+    """``.dev.vars`` and ``.netrc`` are refused by name, but the refusal never calls them .env files."""
     from ai.account.app_deploy import env_file_refusal
 
     assert env_file_refusal(entry) == (
@@ -785,16 +785,16 @@ def test_a_credentials_file_is_refused_as_what_it_is(entry):
 
 
 def test_a_env_file_keeps_the_env_file_refusal():
-    """The .env family keeps its own wording (R456)."""
+    """The .env family keeps its own wording."""
     from ai.account.app_deploy import env_file_refusal
 
     assert env_file_refusal('apps/brandy-ui/.env.local') == _env_refusal('apps/brandy-ui/.env.local')
 
 
 def _env_refusal(entry):
-    """The refusal every door and packer words for an upload carrying a .env file (R456).
+    """The refusal every door and packer words for an upload carrying a .env file.
 
-    A credentials file (``.dev.vars``, ``.netrc``) gets its own wording (R469).
+    A credentials file (``.dev.vars``, ``.netrc``) gets its own wording.
     """
     if re.split(r'[\\/]', entry)[-1].rstrip('. ').lower() in ('.dev.vars', '.netrc'):
         return (
@@ -844,7 +844,7 @@ def _entry_as_read(data, name):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('entry', _ENV_FILES)
 async def test_add_refuses_an_upload_carrying_a_env_file(registry, content_store, entry):
-    """A zip carrying a .env file is refused whole, naming the entry, before any row or byte is stored (R456).
+    """A zip carrying a .env file is refused whole, naming the entry, before any row or byte is stored.
 
     Backslash names are written verbatim (``_raw_zip``), so the door sees
     them as a hand-made zip carries them on every platform.
@@ -874,7 +874,7 @@ async def test_add_refuses_an_upload_carrying_a_env_file(registry, content_store
     ],
 )
 async def test_add_refuses_a_env_file_in_any_entry_shape(registry, content_store, entries, named):
-    """Directory entries, backslash names and duplicate entries are all read by the one rule (R456)."""
+    """Directory entries, backslash names and duplicate entries are all read by the one rule."""
     conn = _FakeConn()
     data = _raw_zip(entries)
     result = await handle_app_add(conn, _add_request(data=data))
@@ -2943,7 +2943,7 @@ async def test_public_pages_gate_fails_closed_without_an_artifact_path(registry,
 
 
 # =============================================================================
-# ONE SESSION PER VERB (R324)
+# ONE SESSION PER VERB
 # =============================================================================
 
 

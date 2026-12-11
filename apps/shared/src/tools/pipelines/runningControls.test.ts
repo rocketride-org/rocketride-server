@@ -5,7 +5,7 @@
 
 /**
  * node:test suite for the lifecycle channel a host keeps beside the stamped
- * live feed (R222): every `apaevt_task` lifecycle event of the project,
+ * live feed: every `apaevt_task` lifecycle event of the project,
  * stamped or not, decides whether a source's dev run is running, and the
  * `running` snapshot seeds it. Run via `./builder shared:test`.
  */
