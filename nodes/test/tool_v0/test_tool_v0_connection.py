@@ -8,12 +8,14 @@ tool_v0 fetches its v0 key when the pipeline starts and builds its own HTTP clie
 
 On the stand-in server: one fetch in beginGlobal, the key in the client's
 constructor, a refused fetch fails beginGlobal, endGlobal closes the client,
-and the node imports nothing of ``ai.egress``.
+the node imports nothing of ``ai.egress``, and a generation that times out
+is sent to v0 once.
 """
 
 import importlib.util
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -26,6 +28,9 @@ _PACKAGE = '_tool_v0_connection_test'
 
 #: The key of the node's v0 connection, as the stand-in server serves it
 KEY = 'v0-test-connection-key'  # gitleaks:allow
+
+#: The real httpx.Client, kept before the fixture records its constructor
+_HTTPX_CLIENT = httpx.Client
 
 
 class _Client:
@@ -102,3 +107,22 @@ def test_a_refused_fetch_fails_begin_global(node, monkeypatch):
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in NODE.glob('*.py'):
         assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
+
+
+def test_a_generation_that_times_out_is_sent_to_v0_once(node, monkeypatch):
+    # v0 may still be generating: sent again it would start another chat
+    sent = []
+
+    def v0(request):
+        sent.append(request.url.path)
+        raise httpx.ReadTimeout('read timed out', request=request)
+
+    monkeypatch.setattr('tenacity.nap.time.sleep', lambda _: None)
+    instance_module = importlib.import_module(f'{_PACKAGE}.IInstance')
+    instance = instance_module.IInstance()
+    with _HTTPX_CLIENT(base_url='https://api.v0.dev/v1', transport=httpx.MockTransport(v0)) as client:
+        instance.IGlobal = SimpleNamespace(client=client)
+        with pytest.raises(RuntimeError, match='v0 request failed: ReadTimeout'):
+            instance._call_v0('/chats', 'a pricing page')
+
+    assert sent == ['/v1/chats']

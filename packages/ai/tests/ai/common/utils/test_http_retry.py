@@ -14,6 +14,9 @@ Run with::
 
 from __future__ import annotations
 
+import socket
+import threading
+
 import pytest
 import requests
 
@@ -52,19 +55,62 @@ def test_returns_response_on_success(monkeypatch):
     assert post_with_retry('https://api.example.com', base_delay=0) is ok
 
 
-def test_retries_timeout_then_succeeds(monkeypatch):
+def test_retries_connect_timeout_then_succeeds(monkeypatch):
     calls = {'n': 0}
     ok = _FakeResp(200, {})
 
     def fake_post(*a, **k):
         calls['n'] += 1
         if calls['n'] == 1:
-            raise requests.exceptions.Timeout()
+            raise requests.exceptions.ConnectTimeout()
         return ok
 
     _patch_post(monkeypatch, fake_post)
     assert post_with_retry('https://api.example.com', base_delay=0) is ok
     assert calls['n'] == 2
+
+
+def test_post_read_timeout_is_raised_without_sending_the_post_again(monkeypatch):
+    # The server may already be acting on the POST (a paid generation): sent again it would run twice
+    calls = {'n': 0}
+
+    def fake_post(*a, **k):
+        calls['n'] += 1
+        raise requests.exceptions.ReadTimeout()
+
+    _patch_post(monkeypatch, fake_post)
+    with pytest.raises(requests.exceptions.ReadTimeout):
+        post_with_retry('https://api.example.com', base_delay=0)
+    assert calls['n'] == 1
+
+
+def test_post_whose_body_stalls_is_raised_without_sending_the_post_again():
+    # requests raises a stalled body's read timeout as a ConnectionError: a real server answers headers, then waits
+    received = []
+    release = threading.Event()
+
+    def serve(listener):
+        while not release.is_set():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            received.append(conn.recv(65536))
+            conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n{')
+            release.wait(5)
+            conn.close()
+
+    with socket.create_server(('127.0.0.1', 0)) as listener:
+        listener.settimeout(5)
+        thread = threading.Thread(target=serve, args=(listener,), daemon=True)
+        thread.start()
+        try:
+            with pytest.raises(requests.exceptions.ConnectionError, match='Read timed out'):
+                post_with_retry(f'http://127.0.0.1:{listener.getsockname()[1]}/', timeout=0.2, base_delay=0)
+        finally:
+            release.set()
+            thread.join(5)
+    assert len(received) == 1
 
 
 def test_retries_429_then_succeeds(monkeypatch):
@@ -144,6 +190,21 @@ def test_get_returns_response_on_success(monkeypatch):
     ok = _FakeResp(200, {'ok': True})
     _patch_get(monkeypatch, lambda *a, **k: ok)
     assert get_with_retry('https://api.example.com', base_delay=0) is ok
+
+
+def test_get_retries_read_timeout_then_succeeds(monkeypatch):
+    calls = {'n': 0}
+    ok = _FakeResp(200, {})
+
+    def fake_get(*a, **k):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            raise requests.exceptions.ReadTimeout()
+        return ok
+
+    _patch_get(monkeypatch, fake_get)
+    assert get_with_retry('https://api.example.com', base_delay=0) is ok
+    assert calls['n'] == 2
 
 
 def test_get_retries_429_then_succeeds(monkeypatch):
