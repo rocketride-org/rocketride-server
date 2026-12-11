@@ -1303,128 +1303,60 @@ def _lock_path_escapes(target: str, base: str) -> bool:
     return resolved == '..' or resolved.startswith('../')
 
 
-def _lock_strings(node: Any):
-    """Yield every string key and value in a decoded YAML tree."""
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if isinstance(key, str):
-                yield key
-            yield from _lock_strings(value)
-    elif isinstance(node, list):
-        for item in node:
-            yield from _lock_strings(item)
-    elif isinstance(node, str):
-        yield node
+_LOCK_PATH_KEYS = ('repo', 'tarball', 'path')
 
 
-def _check_lock_value(value: str, base: str) -> None:
-    lowered = value.strip().lower()
-    for prefix in _LOCK_PATH_PREFIXES:
-        if lowered.startswith(prefix):
-            if _lock_path_escapes(value.strip()[len(prefix) :], base):
-                raise BuildFailure(
-                    'materialize', f'pnpm-lock.yaml resolves a package outside the source tree: {value!r}'
-                )
-            return
-
-
-def _refuse_lockfile_paths(lock_text: str) -> None:
+def _refuse_lockfile_paths(lock_text: str, phase: str = 'materialize') -> None:
     """Raise BuildFailure when the lockfile resolves a package to a local path
-    outside the source tree, or cannot be parsed.
+    outside the source tree, or cannot be read.
 
-    The lockfile is decoded with the YAML parser (so quoting, escapes and
-    flow style read exactly as pnpm reads them) and walked:
-
-    - under ``importers.<dir>``, a ``specifier`` or a ``link:`` version is
-      relative to that importer's directory (a workspace sibling is
-      ``link:../../packages/x`` from ``apps/x``); any other path value
-      (``version: file:``) is relative to the workspace root;
-    - everywhere else (``packages``, ``snapshots``, ...), ``directory:``
-      resolutions and every ``link:``/``file:`` value are relative to the
-      workspace root.
-
-    A path that is absolute, home-relative or lands above the workspace root
-    is refused. The install keeps lockfile resolutions, so the manifest
-    check alone does not cover them.
+    Decoded as YAML, as pnpm reads it. A ``link:`` value or a ``specifier``
+    under ``importers.<dir>`` is relative to that importer; every other
+    ``link:``/``file:``/``git+file:`` value, a ``directory`` and a non-URL
+    ``repo``/``tarball``/``path`` are relative to the workspace root. The
+    install keeps lockfile resolutions, so the manifest check does not cover
+    them.
     """
     import yaml
 
+    def check(text: str, base: str) -> None:
+        if _lock_path_escapes(text, base):
+            raise BuildFailure(phase, f'pnpm-lock.yaml resolves a package outside the source tree: {text!r}')
+
+    def walk(node: Any, base: str, key: Any = None) -> None:
+        if isinstance(node, dict):
+            for name, value in node.items():
+                walk(name, '.')
+                walk(value, base, name)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item, base, key)
+        elif isinstance(node, str):
+            text = node.strip()
+            prefix = next((p for p in _LOCK_PATH_PREFIXES if text.lower().startswith(p)), None)
+            if prefix:
+                check(text[len(prefix) :], base if key == 'specifier' or prefix == 'link:' else '.')
+            elif key == 'directory' or (
+                key in _LOCK_PATH_KEYS and not re.search(r'://|^git@|^(github|gitlab|bitbucket):', text)
+            ):
+                check(text, '.')
+
     try:
-        # pnpm never writes YAML aliases; refusing them up front keeps the
-        # walk linear (a few aliased anchors would otherwise expand
-        # exponentially).
-        for event in yaml.parse(lock_text, Loader=yaml.SafeLoader):
-            if isinstance(event, yaml.AliasEvent):
-                raise BuildFailure('materialize', 'pnpm-lock.yaml uses YAML aliases, which pnpm never writes')
+        # pnpm never writes YAML aliases; refusing them keeps the walk linear.
+        if any(isinstance(event, yaml.AliasEvent) for event in yaml.parse(lock_text, Loader=yaml.SafeLoader)):
+            raise ValueError('YAML aliases, which pnpm never writes')
         documents = [doc for doc in yaml.safe_load_all(lock_text) if doc is not None]
-    except BuildFailure:
-        raise
     except Exception as exc:
-        raise BuildFailure('materialize', f'pnpm-lock.yaml could not be parsed: {exc}')
+        raise BuildFailure(phase, f'pnpm-lock.yaml could not be read: {exc}')
     for data in documents:
         if not isinstance(data, dict):
-            raise BuildFailure('materialize', 'pnpm-lock.yaml is not a mapping')
-        _refuse_lockfile_document_paths(data)
-
-
-def _refuse_lockfile_document_paths(data: Dict[str, Any]) -> None:
-    """Check one decoded lockfile document (see _refuse_lockfile_paths)."""
-    for section, body in data.items():
-        if section == 'importers' and isinstance(body, dict):
-            for importer, tables in body.items():
-                importer_dir = str(importer).strip() or '.'
-                if _lock_path_escapes(importer_dir, '.') and importer_dir != '.':
-                    raise BuildFailure(
-                        'materialize', f'pnpm-lock.yaml importer outside the source tree: {importer_dir!r}'
-                    )
-                for table in tables.values() if isinstance(tables, dict) else []:
-                    if not isinstance(table, dict):
-                        for value in _lock_strings(table):
-                            _check_lock_value(value, '.')
-                        continue
-                    for dep in table.values():
-                        if isinstance(dep, dict):
-                            for key, value in dep.items():
-                                if not isinstance(value, str):
-                                    for nested in _lock_strings(value):
-                                        _check_lock_value(nested, '.')
-                                    continue
-                                relative = key == 'specifier' or value.strip().lower().startswith('link:')
-                                _check_lock_value(value, importer_dir if relative else '.')
-                        else:
-                            for value in _lock_strings(dep):
-                                _check_lock_value(value, '.')
-            continue
-        for node_value in _walk_lock_resolutions(body):
-            if _lock_path_escapes(node_value, '.'):
-                raise BuildFailure(
-                    'materialize', f'pnpm-lock.yaml resolves a package outside the source tree: {node_value!r}'
-                )
-        for value in _lock_strings(body):
-            _check_lock_value(value, '.')
-
-
-_LOCK_LOCAL_PATH_KEYS = ('directory', 'repo', 'tarball', 'path')
-
-
-def _walk_lock_resolutions(node: Any):
-    """Yield every local-path value in the tree: a ``directory`` resolution,
-    and a ``repo`` / ``tarball`` / ``path`` (patched dependency) value that is
-    a filesystem path rather than a URL.
-    """
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if key in _LOCK_LOCAL_PATH_KEYS and isinstance(value, str):
-                text = value.strip()
-                if key == 'directory' or not (
-                    '://' in text or text.startswith(('git@', 'github:', 'gitlab:', 'bitbucket:'))
-                ):
-                    yield text
-            else:
-                yield from _walk_lock_resolutions(value)
-    elif isinstance(node, list):
-        for item in node:
-            yield from _walk_lock_resolutions(item)
+            raise BuildFailure(phase, 'pnpm-lock.yaml is not a mapping')
+        importers = data.pop('importers') if isinstance(data.get('importers'), dict) else {}
+        for importer, tables in importers.items():
+            importer_dir = str(importer).strip() or '.'
+            check(importer_dir, '.')
+            walk(tables, importer_dir)
+        walk(data, '.')
 
 
 # A patched dependency's resolved version carries `(patch_hash=H)`. The
@@ -2014,18 +1946,13 @@ class AppBuildWorker:
         log_parts.append(f'== install ==\n$ {" ".join(argv)}\n{out}')
         if code != 0:
             raise BuildFailure('install', f'pnpm install failed (exit {code})', _tail_errors('install', out))
-        # The install wrote the lockfile the typecheck and bundle will use;
-        # it must resolve nothing outside the tree (the packed one was checked
-        # above, but the install re-resolves). Missing = fail closed.
+        # The install re-resolves, so the lockfile it wrote is checked too.
+        # Missing = fail closed.
         if not os.path.isfile(lock_path):
             raise BuildFailure('install', 'pnpm install did not write pnpm-lock.yaml')
         with open(lock_path, 'r', encoding='utf-8') as handle:
             installed_lock = handle.read()
-        try:
-            _refuse_lockfile_paths(installed_lock)
-        except BuildFailure as exc:
-            # The install wrote this lockfile, so the failure belongs to the install phase.
-            raise BuildFailure('install', str(exc)) from exc
+        _refuse_lockfile_paths(installed_lock, 'install')
         if pins_before:
             drift = _drift_of(pins_before, _lockfile_importer_pins(installed_lock))
             if drift:
