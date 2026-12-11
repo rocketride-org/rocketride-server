@@ -885,9 +885,10 @@ def _under(path: str, roots: Tuple[str, ...]) -> bool:
 
 # The resolved-module guard emitted into the canonical rsbuild config. After
 # the bundler resolves a module, each loader in its chain must be a builtin,
-# the platform css-loader file, or a loader file the generated rules name;
-# rule loaders are accepted only for a request that names no loader. The
-# module itself must live in the job directory or the toolchain env.
+# the platform css-loader file, or a loader file the compiler's own rule set
+# names, including any a toolchain plugin adds; rule loaders are accepted
+# only for a request that names no loader. The module itself must live in
+# one of the module roots _emit_config passes.
 _RESOLVED_GUARD_JS = """// <rr-resolved-module-guard>
 const RR_MODULE_ROOTS = __MODULE_ROOTS__;
 const RR_REQUEST_LOADER = rrReal(__REQUEST_LOADER__);
@@ -992,10 +993,9 @@ def _emit_config(
     resolution for include-root imports, and NO dev-server block. It lives
     OUTSIDE the app dir (`<jobdir>/.build/`), so its imports resolve to the
     baked toolchain layer and can never be captured by installed user
-    devDep toolchains. It also installs the resolved-module guard: modules
-    must resolve inside the job directory (the parent of ``build_dir``) or
-    the toolchain env; a loader must be a builtin, the platform css-loader or
-    a loader file the generated rules name.
+    devDep toolchains. It also installs _RESOLVED_GUARD_JS, with the job
+    directory (the parent of ``build_dir``) and the toolchain env as its
+    module roots.
     """
     os.makedirs(build_dir, exist_ok=True)
     config_path = os.path.join(build_dir, 'rsbuild.config.mjs')
