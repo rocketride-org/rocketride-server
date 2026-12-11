@@ -58,6 +58,19 @@ Definitions resolve as the engine's load resolves them (services.cpp,
 shared one of the same name, each ``base`` layer is merged over the one it
 names, and the merge is the engine's recursive object merge. Each setting is
 identified by the config path the engine registers its secret under.
+
+What these rules do not see. They read each setting's ``"secret"`` flag
+and its name, never a value or a default: a key written into a default, a
+test profile or a stored pipeline passes them. Rule 3's vocabulary
+(``CREDENTIAL_WORDS``, ``CREDENTIAL_PAIRS``) has no ``serviceKey``,
+``sshKey``, ``url``, ``uri``, ``webhookUrl`` or ``*HeaderValue``, so a key
+kept under such a name and not marked secret passes all three: today
+``google.serviceKey`` (``core/services.common.google.json``, a service
+account key file) does. A URL that carries a login
+(``https://user:pass@host``) is judged by no rule here. And a connection's
+own fields (what a node's ``credentials`` block lists, for its own
+credential type) are exempt from all three: they are the connection's, not
+settings. These limits are stated, not closed: the rules are not grown here.
 """
 
 import importlib.util
@@ -505,6 +518,9 @@ def rule_one_problems(services: dict, shared: dict, excused: Collection[str] = (
     With no ``when`` the connection serves every mode, so no secret is allowed. With one, the secrets it
     covers (:func:`_covered`) are refused, unless ``excused`` names one, with its reason.
 
+    A secret is a setting whose ``"secret"`` flag is true: an unflagged key, and any value or default, is not
+    read here (rule 3 reads names; nothing reads values).
+
     Args:
         services: ``where -> (folder, service)``, as :func:`_load_tree` returns it.
         shared: The shared definitions.
@@ -557,6 +573,8 @@ def allow_list_problems(services: dict, shared: dict, allowed: Collection[str]) 
     Per setting, not per folder: a listed folder that gains a secret, or a new services file of one that
     declares any, fails as a new folder does.
 
+    It counts the ``"secret"`` flag, never a value or a default, and never a connection's own fields.
+
     Args:
         services: ``where -> (folder, service)``.
         shared: The shared definitions.
@@ -608,6 +626,9 @@ def credential_named(name: str) -> bool:
     Whether a setting's short name says it holds a key: a word of :data:`CREDENTIAL_WORDS` or a pair of
     :data:`CREDENTIAL_PAIRS`, the name split into camelCase and snake_case words (``botToken``,
     ``apiKeyId``, ``connection_string``; not ``maxTokens`` or ``tokenizer``).
+
+    Only those words: ``serviceKey``, ``sshKey``, ``url``, ``uri``, ``webhookUrl`` and a ``*HeaderValue`` name
+    read as no key here, whatever they hold.
     """
     words = [word.lower() for word in re.findall(r'[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])', name)]
     return any(word in CREDENTIAL_WORDS for word in words) or any(
@@ -659,6 +680,10 @@ def name_problems(services: dict, shared: dict, excused: Collection[str]) -> lis
     Rule 2 pins the settings marked secret; this one closes the door beside it, a key kept in a setting whose
     ``"secret": true`` was simply taken off. It reads names, not the flag, so it still holds once the engine
     ignores the flag.
+
+    It reads names only, never a value or a default, and only the names :func:`credential_named` knows: a key
+    under another name (``google.serviceKey``, ``sshKey``, a URL or a header value) passes it. A connection's
+    own fields are not settings, so it never reads them.
 
     Args:
         services: ``where -> (folder, service)``.
