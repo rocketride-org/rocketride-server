@@ -370,3 +370,39 @@ def test_a_question_with_a_vector_and_a_model_name_is_searched():
     store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'test-model'))
 
     store.searchSemantic.assert_called_once()
+
+
+def _search_results(store, question):
+    pSelf = MagicMock()
+    pSelf.instance.getListeners.return_value = ['documents']
+    store.dispatchSearch(pSelf, question)
+    return pSelf.instance.writeDocuments.call_args.args[0]
+
+
+def test_a_full_document_keeps_its_best_chunk_score():
+    # A later, lower-scoring chunk of the same object replaced the entry and its score.
+    store = _FakeStore(create_result=True)
+    store.searchSemantic = MagicMock(
+        return_value=[
+            Doc(page_content='a', metadata=DocMetadata(objectId='obj', chunkId=0), score=0.9),
+            Doc(page_content='b', metadata=DocMetadata(objectId='obj', chunkId=1), score=0.6),
+        ]
+    )
+    question = _semantic_question([0.1, 0.2, 0.3], 'test-model')
+    question.filter.fullDocuments = True
+
+    docs = _search_results(store, question)
+
+    assert [doc.score for doc in docs] == [0.9]
+
+
+def test_a_get_question_returns_documents_below_the_search_threshold():
+    # GET results carry no similarity, so the search threshold dropped every one of them.
+    store = _FakeStore(create_result=True)
+    store.get = MagicMock(
+        return_value=[Doc(page_content='a', metadata=DocMetadata(objectId='obj', chunkId=0), score=0)]
+    )
+
+    docs = _search_results(store, Question(type=QuestionType.GET))
+
+    assert [doc.metadata.objectId for doc in docs] == ['obj']
