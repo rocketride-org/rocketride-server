@@ -58,6 +58,7 @@ from ai.modules.task.launcher.docker import (
     DockerLauncher,
     DockerStatsSampler,
     docker_config,
+    UV_OFFLINE_INDEX_NAMES,
     is_host_only,
     parse_percent,
     parse_size,
@@ -280,6 +281,43 @@ def test_config_refuses_an_unknown_publish_value(monkeypatch):
     monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
     with pytest.raises(ValueError, match='publish'):
         docker_config({}, {'RR_DOCKER_PUBLISH': 'sometimes'})
+
+
+def test_config_installs_offline_unless_told_otherwise(monkeypatch):
+    """uv_offline is true by default; RR_DOCKER_UV_OFFLINE or the server config turn it off, in any case."""
+    monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
+    assert docker_config({}, {})['uv_offline'] == 'true'
+    assert docker_config({}, {'RR_DOCKER_UV_OFFLINE': 'FALSE'})['uv_offline'] == 'false'
+    assert docker_config({'docker': {'uv_offline': False}}, {})['uv_offline'] == 'false'
+
+
+def test_config_refuses_an_unknown_uv_offline_value(monkeypatch):
+    """RR_DOCKER_UV_OFFLINE takes true or false; anything else is an error, not a guess."""
+    monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
+    with pytest.raises(ValueError, match='uv_offline'):
+        docker_config({}, {'RR_DOCKER_UV_OFFLINE': 'no'})
+
+
+@pytest.mark.parametrize('name', ['UV_INDEX_URL', 'UV_DEFAULT_INDEX'])
+def test_config_refuses_an_index_in_pypis_place_offline(monkeypatch, name):
+    """Offline, a task given an index in PyPI's place finds nothing in the image's cache: refused, unless turned off."""
+    monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
+    mirror = {name: 'https://mirror.example/simple'}
+    with pytest.raises(ValueError, match=f'{name}.*RR_DOCKER_UV_OFFLINE=false'):
+        docker_config({}, mirror)
+    assert docker_config({}, {**mirror, 'RR_DOCKER_UV_OFFLINE': 'false'})['uv_offline'] == 'false'
+    assert docker_config({'docker': {'uv_offline': False}}, mirror)['uv_offline'] == 'false'
+    # PyPI's own index is the one the cache was filled from; with a trailing slash uv files it elsewhere
+    assert docker_config({}, {name: 'https://pypi.org/simple'})['uv_offline'] == 'true'
+    with pytest.raises(ValueError, match=name):
+        docker_config({}, {name: 'https://pypi.org/simple/'})
+
+
+@pytest.mark.parametrize('name', ['UV_EXTRA_INDEX_URL', 'UV_INDEX', 'UV_FIND_LINKS'])
+def test_config_keeps_an_index_added_to_pypis(monkeypatch, name):
+    """An index added to PyPI's, or find-links, leaves the image's cache in reach: offline installs still work."""
+    monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
+    assert docker_config({}, {name: 'https://mirror.example/simple'})['uv_offline'] == 'true'
 
 
 # ---------------------------------------------------------------------------
@@ -563,13 +601,15 @@ async def test_host_only_variables_stay_out_and_the_cli_keeps_its_own():
     """Variables of the engine's host stay out; the CLI itself runs with the engine's PATH, HOME and docker settings."""
     cli = FakeCli()
     spec = _spec()
-    spec.env.update(DOCKER_API_VERSION='1.41', DOCKER_TLS='0')
+    spec.env.update(DOCKER_API_VERSION='1.41', DOCKER_TLS='0', UV_NO_CACHE='1')
     environ = {'PATH': '/usr/bin', 'HOME': '/home/eas', 'DOCKER_API_VERSION': '1.43', 'DOCKER_TLS': '1'}
     await _launcher(cli, environ=environ).start(spec)
     create = cli.call('create')
     names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
     for host_only in ('PATH', 'HOME', 'UV_CACHE_DIR', 'XDG_CACHE_HOME', 'DOCKER_API_VERSION', 'DOCKER_TLS'):
         assert host_only not in names
+    # The engine's own choice to skip its cache: the task installs from the image's
+    assert 'UV_NO_CACHE' not in names
     assert 'LANG' in names
     # The CLI runs with the engine's PATH, HOME and docker settings, not the task's
     assert create.env['PATH'] == '/usr/bin'
@@ -619,6 +659,30 @@ async def test_models_volume_and_hf_home_only_when_configured(tmp_path):
     plain = FakeCli()
     await _launcher(plain).start(_spec())
     assert '-v' not in plain.call('create').args
+
+
+async def test_a_task_installs_its_packages_offline_by_default():
+    """UV_OFFLINE=1 goes in by name, whether the engine passed another value or none: uv uses the image's cache."""
+    cli = FakeCli()
+    await _launcher(cli).start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    create = cli.call('create')
+    names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
+    assert 'UV_OFFLINE' in names
+    assert create.env['UV_OFFLINE'] == '1'
+    assert _launcher().container_env(_spec(), {})['UV_OFFLINE'] == '1'
+
+
+async def test_uv_offline_false_leaves_the_engines_own_choice():
+    """Turned off, the launcher sets nothing: the task gets the engine's UV_OFFLINE, if it passes one."""
+    told = FakeCli()
+    await _launcher(told, uv_offline='false').start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    assert told.call('create').env['UV_OFFLINE'] == '0'
+
+    untold = FakeCli()
+    await _launcher(untold, uv_offline='false').start(_spec())
+    create = untold.call('create')
+    assert 'UV_OFFLINE' not in create.args
+    assert 'UV_OFFLINE' not in create.env
 
 
 async def test_a_relative_models_path_goes_in_absolute(monkeypatch, tmp_path):
@@ -1532,6 +1596,7 @@ def test_parse_size_and_percent_reject_junk():
         'PATH',
         'HOME',
         'UV_CACHE_DIR',
+        'UV_NO_CACHE',
         'XDG_RUNTIME_DIR',
         'SSL_CERT_FILE',
         'HF_HUB_CACHE',
@@ -1735,7 +1800,7 @@ async def test_stats_sampler_returns_none_when_docker_does_not_answer():
 @pytest.fixture
 def _no_docker_environment(monkeypatch):
     """Settings exported in the developer's shell do not reach the launcher."""
-    for name in [n for n in os.environ if n.startswith('RR_DOCKER_')]:
+    for name in [n for n in os.environ if n.startswith('RR_DOCKER_') or n in UV_OFFLINE_INDEX_NAMES]:
         monkeypatch.delenv(name)
 
 

@@ -81,6 +81,7 @@ from .docker import (
     add_nodes,
     engine_version,
     is_host_only,
+    refuse_an_index_offline,
     rewrite_loopback,
     tar_member,
 )
@@ -204,6 +205,8 @@ DEFAULT_CONFIG: Dict[str, str] = {
     'runtime_class': '',
     'start_timeout': '120',
     'ttl': '600',
+    # As docker.uv_offline: a task installs its nodes' packages from the image's wheel cache only
+    'uv_offline': 'true',
 }
 
 IMAGE_PULL_POLICIES = {'always': 'Always', 'ifnotpresent': 'IfNotPresent', 'never': 'Never'}
@@ -343,6 +346,11 @@ def k8s_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict[st
     merged['reach'] = merged['reach'].lower()
     if merged['reach'] not in ('auto', 'pod', 'forward'):
         raise ValueError(f'k8s.reach must be auto, pod or forward, not {merged["reach"]!r}')
+    merged['uv_offline'] = merged['uv_offline'].lower()
+    if merged['uv_offline'] not in ('true', 'false'):
+        raise ValueError(f'k8s.uv_offline must be true or false, not {merged["uv_offline"]!r}')
+    if merged['uv_offline'] == 'true':
+        refuse_an_index_offline(environ, 'k8s')
     if not merged['image']:
         merged['image'] = f'rocketride/node:{engine_version()}'
     # rocketride/node is built and loaded, never published under that name: a pull would
@@ -1451,8 +1459,8 @@ class K8sLauncher(Launcher):
         """
         The task's environment as the pod gets it, in the start stream and nowhere else.
 
-        Host-only variables stay out, and the runtime's own values go on top. No database DSN is in it: a task's
-        environment carries none (``TaskEngine._build_subprocess_env``).
+        Host-only variables stay out, and the runtime's own values (the mounted directories, ``UV_OFFLINE``) go on
+        top. No database DSN is in it: a task's environment carries none (``TaskEngine._build_subprocess_env``).
 
         Args:
             spec: What to launch.
@@ -1462,6 +1470,9 @@ class K8sLauncher(Launcher):
             The pod's environment.
         """
         env = {name: value for name, value in spec.env.items() if not is_host_only(name)}
+        # Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV lists it
+        if self.config['uv_offline'] == 'true':
+            env['UV_OFFLINE'] = '1'
         env.update(overrides)
         return env
 
