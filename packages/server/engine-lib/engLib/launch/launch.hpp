@@ -24,7 +24,7 @@
 #pragma once
 
 //-----------------------------------------------------------------------------
-// LAUNCH: the launch line (R293, R294)
+// LAUNCH: the launch line
 //
 // The server keeps a launch's secrets out of the task file on disk: the
 // egress token and a private engine's env values. It writes them as ONE JSON
