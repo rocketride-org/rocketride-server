@@ -299,15 +299,26 @@ class WebServer:
         else:
             cors_origins = []
 
-        # Fail fast when RR_CORS_ORIGINS is explicitly set but parsed to zero
-        # valid origins — this indicates a misconfiguration (e.g. only whitespace
-        # or empty comma-separated values) and should not silently fall back to
-        # the permissive localhost regex.
+        # When RR_CORS_ORIGINS is explicitly set but parsed to zero valid
+        # origins, it is a misconfiguration (e.g. only whitespace or empty
+        # comma-separated values): say so loudly. The server still starts and
+        # falls back to the localhost regex below.
         if cors_origins_env and not cors_origins:
             debug(
                 f'WARNING: RR_CORS_ORIGINS is set to {cors_origins_env!r} but '
                 f'parsed to zero valid origins. Falling back to localhost regex. '
                 f'Check the value — origins must be comma-separated URLs.'
+            )
+
+        # A '*' entry with allow_credentials=True makes Starlette echo back
+        # whatever Origin the browser sends, so ANY website a signed-in user
+        # visits can make credentialed calls to this server. Behavior is kept
+        # as configured; the warning makes the risk visible to the operator.
+        if '*' in cors_origins:
+            warning(
+                'RR_CORS_ORIGINS contains "*" while credentials are allowed: '
+                'any website can make credentialed requests to this server. '
+                'List the exact origins instead.'
             )
 
         if cors_origins:

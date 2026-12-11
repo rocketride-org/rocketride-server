@@ -117,7 +117,9 @@ class FaceDetectorLoader(BaseLoader):
 
         url = MODEL_URLS[profile]
         cache_dir = model_cache_dir('face_detector')
-        digest = hashlib.sha1(url.encode('utf-8')).hexdigest()[:16]
+        # A cache file name, not a security check: usedforsecurity=False keeps it
+        # working on FIPS-mode hosts and tells scanners the weak hash is intended.
+        digest = hashlib.sha1(url.encode('utf-8'), usedforsecurity=False).hexdigest()[:16]
         local_path = os.path.join(cache_dir, f'{digest}_{os.path.basename(url) or "model.tflite"}')
 
         if not os.path.exists(local_path):

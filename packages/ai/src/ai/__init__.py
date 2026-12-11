@@ -30,8 +30,17 @@ from depends import depends  # type: ignore
 # Ensure HuggingFace shows download progress
 os.environ['HF_HUB_DISABLE_PROGRESS_BARS'] = '0'
 
-# PyTorch 2.6+ security: disable weights_only enforcement for trusted HuggingFace models
-os.environ['TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD'] = '1'
+# PyTorch 2.6+ loads checkpoints with weights_only=True, which refuses pickled
+# Python objects. This engine turns that off by default so older checkpoints
+# keep loading; the cost is that a malicious .bin/.pt file can run code when
+# loaded (only where the caller did not pass weights_only itself;
+# transformers passes True). An operator keeps PyTorch's protection on by
+# setting TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=0, or TORCH_FORCE_WEIGHTS_ONLY_LOAD=1,
+# before the engine starts: the value is only set here when the environment
+# has none, and never beside TORCH_FORCE_WEIGHTS_ONLY_LOAD (PyTorch refuses
+# every load when both are on).
+if os.environ.get('TORCH_FORCE_WEIGHTS_ONLY_LOAD', '0').lower() not in ('1', 'y', 'yes', 'true'):
+    os.environ.setdefault('TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD', '1')
 
 # Suppress tokenizers parallelism warning
 os.environ['TOKENIZERS_PARALLELISM'] = 'false'

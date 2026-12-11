@@ -17,6 +17,7 @@ from rocketlib import debug
 from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from .remote_code import apply_remote_code_default, explain_remote_code_refusal
 from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.transformers')
@@ -102,12 +103,17 @@ class TransformersLoader(BaseLoader):
 
         exclude_gpus = exclude_gpus or []
 
-        if task:
-            # Pipeline - estimate and load directly to GPU (can't do CPU-first)
-            return TransformersLoader._load_pipeline(task, model_name, device, allocate_gpu, exclude_gpus, **kwargs)
-        else:
-            # Model - CPU-first loading for accurate measurement
-            return TransformersLoader._load_model(model_name, device, allocate_gpu, exclude_gpus, model_class, **kwargs)
+        try:
+            if task:
+                # Pipeline - estimate and load directly to GPU (can't do CPU-first)
+                return TransformersLoader._load_pipeline(task, model_name, device, allocate_gpu, exclude_gpus, **kwargs)
+            else:
+                # Model - CPU-first loading for accurate measurement
+                return TransformersLoader._load_model(
+                    model_name, device, allocate_gpu, exclude_gpus, model_class, **kwargs
+                )
+        except ValueError as exc:
+            raise explain_remote_code_refusal(model_name, exc) from exc
 
     @staticmethod
     def _load_model(
@@ -122,8 +128,9 @@ class TransformersLoader(BaseLoader):
         from transformers import AutoModel
         from ai.common.torch import torch
 
-        # Enable trust_remote_code by default (can be overridden via kwargs)
-        kwargs.setdefault('trust_remote_code', True)
+        # Run the model repo's own code only for models the operator allowed
+        # (RR_TRUST_REMOTE_CODE_MODELS); an explicit kwarg from engine code wins.
+        apply_remote_code_default(model_name, kwargs)
 
         logger.info(f'Loading Transformers model {model_name}...')
 
@@ -194,8 +201,9 @@ class TransformersLoader(BaseLoader):
         from transformers import pipeline as hf_pipeline
         from ai.common.torch import torch
 
-        # Enable trust_remote_code by default (can be overridden via kwargs)
-        kwargs.setdefault('trust_remote_code', True)
+        # Run the model repo's own code only for models the operator allowed
+        # (RR_TRUST_REMOTE_CODE_MODELS); an explicit kwarg from engine code wins.
+        apply_remote_code_default(model_name, kwargs)
 
         if allocate_gpu:
             # === SERVER MODE: Estimate, allocate, load ===

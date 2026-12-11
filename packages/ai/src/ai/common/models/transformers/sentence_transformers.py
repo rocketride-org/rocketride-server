@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from .remote_code import apply_remote_code_default, explain_remote_code_refusal
 from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.sentence_transformers')
@@ -134,15 +135,19 @@ class SentenceTransformerLoader(BaseLoader):
         if model_name.startswith('sentence-transformer/'):
             model_name = model_name[21:]
 
-        # Enable trust_remote_code by default (can be overridden via kwargs)
-        kwargs.setdefault('trust_remote_code', True)
+        # Run the model repo's own code only for models the operator allowed
+        # (RR_TRUST_REMOTE_CODE_MODELS); an explicit kwarg from engine code wins.
+        apply_remote_code_default(model_name, kwargs)
 
         exclude_gpus = exclude_gpus or []
 
         if allocate_gpu:
             # === SERVER MODE: CPU-first for accurate memory measurement ===
             logger.info(f'Loading SentenceTransformer {model_name} to CPU...')
-            model = ST(model_name_or_path=model_name, device='cpu', **kwargs)
+            try:
+                model = ST(model_name_or_path=model_name, device='cpu', **kwargs)
+            except ValueError as exc:
+                raise explain_remote_code_refusal(model_name, exc) from exc
             model.eval()
 
             memory_gb = SentenceTransformerLoader._get_memory_footprint(model)
@@ -162,7 +167,10 @@ class SentenceTransformerLoader(BaseLoader):
                 device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
             logger.info(f'Loading SentenceTransformer {model_name} to {device}')
-            model = ST(model_name_or_path=model_name, device=device, **kwargs)
+            try:
+                model = ST(model_name_or_path=model_name, device=device, **kwargs)
+            except ValueError as exc:
+                raise explain_remote_code_refusal(model_name, exc) from exc
             model.eval()
 
             gpu_index = int(device.split(':')[1]) if ':' in device else (0 if device == 'cuda' else -1)
