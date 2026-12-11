@@ -605,8 +605,8 @@ async def test_send_updates_no_new_bits_is_noop():
 
 
 def _deny_monitor(perm):
-    """Stand in for verify_permission on a credential that lacks task.monitor (a data key)."""
-    if perm == 'task.monitor':
+    """Stand in for verify_permission on a data key: it holds task.data and nothing else (no task.monitor, team.admin)."""
+    if perm != 'task.data':
         raise PermissionError(f'Permission {perm!r} denied')
 
 

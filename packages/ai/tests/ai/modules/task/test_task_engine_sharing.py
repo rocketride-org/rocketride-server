@@ -1688,7 +1688,9 @@ async def test_status_shows_stopped_then_running(catalog, engines, clock, servin
     ts = _server()
     control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
     conn = SimpleNamespace(
+        _account_info=_account('user-a'),
         get_control=MagicMock(return_value=control),
+        verify_permission=lambda perm: None,
         build_response=lambda request, body: {'body': body},
         debug_message=MagicMock(),
         verify_team_permission=lambda team_id, perm: None,
@@ -1782,6 +1784,7 @@ def _lister(ts, user):
     lister = SimpleNamespace(
         _server=ts,
         _account_info=_account(user),
+        verify_permission=lambda perm: None,
         build_response=lambda request, body: {'body': body},
         debug_message=MagicMock(),
         verify_team_permission=lambda team_id, perm: None,
@@ -1929,7 +1932,9 @@ async def test_status_shows_starting_while_in_the_start_gate(catalog, engines, c
     control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
     other = await _start(ts, _copy(), user='user-a', ttl=3600)
     conn = SimpleNamespace(
+        _account_info=_account('user-a'),
         get_control=MagicMock(return_value=control),
+        verify_permission=lambda perm: None,
         build_response=lambda request, body: {'body': body},
         debug_message=MagicMock(),
         verify_team_permission=lambda team_id, perm: None,

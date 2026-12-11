@@ -940,7 +940,9 @@ async def test_status_the_token_lookup_and_the_monitors_answer_on_the_same_id(ca
     ts._connections = {1: watcher}
     account = _account('user-a')
     status_conn = SimpleNamespace(
+        _account_info=account,
         get_control=lambda request, perm: ts.control_by_id(request['arguments']['token'], account, perm),
+        verify_permission=lambda perm: None,
         build_response=lambda request, body: {'body': body},
         debug_message=MagicMock(),
     )
