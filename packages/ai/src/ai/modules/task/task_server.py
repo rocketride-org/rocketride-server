@@ -1089,6 +1089,9 @@ class TaskServer(DAPBase):
         # Initialize registries for connection and task management
         self._task_control = ControlRegistry()  # Control registry: control id, with the name index inside
         self._engines = EngineRegistry()  # Engine pool: content key -> engine, start lock inside
+        # Engines a stop left running beside a newer engine of their key, which keeps the key: in no pool, kept here
+        # until a stop ends them, so a revoked connection still reaches them (_stop_engine_now, connection_changed)
+        self._left_beside: Set[TaskEngine] = set()
         self._engine_unavailable: Dict[str, Tuple[str, str]] = {}  # Control key -> (engineKey, reason)
         # Which control each live request tree belongs to, by wire traceId (plan 7.5)
         self.trace_owners = TraceOwners()
@@ -3860,7 +3863,9 @@ class TaskServer(DAPBase):
         a new start of its pipeline is refused (``_require_not_left_running``;
         such an engine's key names its control, R199), and
         ``stop_engine(key)`` reaches it to signal it again. A later stop that ends it takes it out. An engine
-        started under the key while the stop still signalled keeps the key.
+        started under the key while the stop still signalled keeps the key; the one left running beside it is in no
+        pool, and is kept apart (``_left_beside``) until a stop ends it, so a revoked connection it was handed still
+        signals its stop again (:meth:`connection_changed`).
         Every engine stop comes here: the take-back and the pool removal after
         the stop live only here.
 
@@ -3872,13 +3877,17 @@ class TaskServer(DAPBase):
         await engine.stop_task(reason)
         if not engine.left_running:
             self._engines.unregister(engine)
+            self._left_beside_engines().discard(engine)
             return
         key = engine.engine_key
         current = self._engines.get(key)
         if current is None or not (current.accepting_holds or current.left_running):
             self._engines.register(key, engine)
+            self._left_beside_engines().discard(engine)
             self.debug_message(f'Engine "{key}" keeps its key while it runs')
         elif current is not engine:
+            # In no pool now: kept here, so a revoked connection it was handed still signals its stop again
+            self._left_beside_engines().add(engine)
             self.debug_message(f'Engine "{key}" is left running beside a newer engine of its key, which keeps the key')
 
     async def remove_task(self, key: str, *, reason: str = 'user') -> TaskControl:
@@ -4499,7 +4508,10 @@ class TaskServer(DAPBase):
         ended them, and its next start fetches the row again. It is not counted. The one exception is a self-driven
         source still starting: it may already have fetched the connection for its own work, and no release reaches
         an engine before it runs, so a revocation stops it (counted in ``stillHeld`` and ``ended``, not
-        ``released``).
+        ``released``). An engine a stop gave up on and left running (``TaskEngine.left_running``) is the other: it
+        takes no release, yet still holds what its nodes were handed (``TaskEngine.handed_rows``), its controls
+        gone or not. On a revocation of a row it was handed, its stop is signalled again, whether it keeps its key or
+        was left beside a newer engine of it; it is counted once in ``stillHeld`` and ``ended``.
 
         A control is also reached by a row another caller's fetch chose (their own row, recorded on the control as
         ``caller_rows`` when it was served): its IGlobals are released the same way, but a revocation of such a row
@@ -4568,12 +4580,36 @@ class TaskServer(DAPBase):
                     named.append(control.id)
             except Exception as error:  # noqa: BLE001 - the release went; only this control's counts are short
                 self.debug_message(f'Connection row {row_id}: a control could not be counted ({type(error).__name__})')
+
+        # Step 4: an engine a stop left running holds what it was handed and takes no release; on a revocation its
+        # stop is signalled again, whether it keeps its key or was left beside a newer engine of it. Counted as held
+        # and ended, once per engine
+        if revoked:
+            for engine in self._left_running_engines():
+                if row_id in getattr(engine, 'handed_rows', ()):
+                    still_held += 1
+                    ended += 1
+                    self._in_background(
+                        self._stop_engine_now(engine, 'connection revoked'), f'stop of engine {engine.engine_key}'
+                    )
         if released:
             self.debug_message(
                 f'Connection row {row_id} changed: {released} control(s) released, {still_held} still held'
                 + (f', {ended} ended' if ended else '')
             )
         return {'released': released, 'stillHeld': still_held, 'ended': ended, 'controls': named}
+
+    def _left_running_engines(self) -> List[TaskEngine]:
+        """Every engine a stop left running: those keeping their key, and those beside a newer one (ended ones dropped)."""
+        beside = self._left_beside_engines()
+        for engine in [engine for engine in beside if not getattr(engine, 'left_running', False)]:
+            beside.discard(engine)
+        pooled = [self._engines[key] for key in list(self._engines)]
+        return [engine for engine in pooled if getattr(engine, 'left_running', False)] + list(beside)
+
+    def _left_beside_engines(self) -> Set[TaskEngine]:
+        """The engines left running beside a newer engine of their key (``_left_beside``), created on first use."""
+        return self.__dict__.setdefault('_left_beside', set())
 
     async def _release_or_stop(self, engine: TaskEngine, control: TaskControl) -> None:
         """
@@ -6594,7 +6630,7 @@ class TaskServer(DAPBase):
         # Step 1: one gate per key, removed when its last user leaves
         async with self._engines.start_lock(key):
             # Step 2: the live engine of the key, if any; none beside one a stop left running
-            engine = self._engines.get(key)
+            previous = engine = self._engines.get(key)
             self._require_not_left_running(engine, address)
             if engine is not None and not engine.accepting_holds:
                 engine = None
@@ -6607,8 +6643,12 @@ class TaskServer(DAPBase):
 
             # Step 4: start the engine this caller built; a failed start, or
             # one cancelled part way (its run ended by the start itself),
-            # leaves the pool before the next waiter looks
+            # leaves the pool before the next waiter looks. An engine a stop
+            # left running under the key leaves the pool here too: it is kept
+            # apart, so a revoked connection it was handed still reaches it
             if started:
+                if previous is not None and getattr(previous, 'left_running', False):
+                    self._left_beside_engines().add(previous)
                 self._engines.register(key, engine)
                 self._schedule_engine(engine)
                 try:

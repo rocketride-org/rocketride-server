@@ -456,6 +456,11 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # each user-like plain field paired with each secret as an HTTP Basic pair, in every encoded form
     handed = [value for name, value in fields.items() if name in secret_names]
     register_values(control.key, handed_forms(handed, user_values(fields, secret_names)))
+    # The engine keeps the row too: its controls go when it stops, and one a stop left running still holds the
+    # secret (TaskServer.connection_changed signals its stop again on a revocation). An engine that keeps no such
+    # record is served the same
+    if isinstance(getattr(task, 'handed_rows', None), set):
+        task.handed_rows.add(account.row_id)
 
     # Step 5: a record of what was served to whom, at the level the failure line uses: ids and the type only,
     # never a field's value nor the row's scopes

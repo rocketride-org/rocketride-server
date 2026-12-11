@@ -2455,6 +2455,10 @@ class TaskEngine(DAPBase):
         self._stop_count = 0
         # A stop gave up: its signals not taken, or the launch still starting (left_running)
         self._gave_up = False
+        # The keyring rows whose secrets a node's credential fetch handed this engine, any caller's, any launch's
+        # (node_credentials). Read when a row is disabled or deleted: an engine a stop left running still holds what
+        # it was handed, and its stop is signalled again (TaskServer.connection_changed)
+        self.handed_rows: Set[str] = set()
         # WHY the stop was requested ('user' | 'ttl'); None until requested.
         # A ttl-window expiry is SUCCESS (the run stayed up exactly as
         # configured), so the run-log outcome derives from this.
