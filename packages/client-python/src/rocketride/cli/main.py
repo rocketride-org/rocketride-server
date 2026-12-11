@@ -268,7 +268,7 @@ def setup_parser() -> argparse.ArgumentParser:
         dest='max_concurrent',
         type=positive_count,
         default=5,
-        help='Maximum concurrent uploads (accepted for parity; the Python client parallelizes automatically)',
+        help='Maximum number of concurrent file uploads (default: %(default)s)',
     )
     upload_parser.add_argument(
         '--args', dest='pipeline_args', nargs=argparse.REMAINDER, help='Additional pipeline arguments'

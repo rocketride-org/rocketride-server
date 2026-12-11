@@ -114,8 +114,7 @@ rocketride stop --token TASK_TOKEN                         # terminate a task
 - `upload` options: `--pipeline <file>` or `--token <token>` (one required), `--threads <num>` (default 4), `--max-concurrent <num>` (default 5), `--args <args...>`
 - In the Python package, `--args` takes every argument after it, flags
   included, so put the other flags first:
-  `rocketride start --pipeline p.pipe --json --args a b`. Its `upload`
-  accepts `--max-concurrent` but ignores it.
+  `rocketride start --pipeline p.pipe --json --args a b`.
 
 There is no live-monitor command: continuous monitoring belongs to the
 platform's event monitor and server monitor apps — the CLI is one-shot,
