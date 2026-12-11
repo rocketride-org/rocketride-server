@@ -1877,20 +1877,20 @@ class GraphBackend:
 
     def _shaped(self, bound: int) -> None:
         """
-        Give back the whole of a shaping bound :meth:`_shape_row` reserved, for a value nothing of which is kept.
+        Give back what a value nothing of which is kept holds: the shaping bound :meth:`_shape_row` reserved and the
+        statement's wire bytes, down to what the operation keeps.
 
         A schema sample's pairs go to the schema (and its cache, bounded by
-        :data:`SCHEMA_CACHE_BYTES`), not to a reply's rows. Nothing without a
-        gate.
+        :data:`SCHEMA_CACHE_BYTES`), not to a reply's rows, so an earlier
+        label's sample never counts against the next. Nothing without a gate.
 
         Args:
             bound: What was reserved before the value was decoded.
         """
         gate = self._gate
-        held = getattr(gate, 'held', None)
-        if getattr(gate, 'reserve', None) is None or held is None or bound <= 0:
+        if getattr(gate, 'reserve', None) is None or getattr(gate, 'held', None) is None or bound <= 0:
             return
-        gate.settle(max(0, int(held) - bound))
+        gate.settle(self._kept)
 
     def _shape_row_now(self, bound: int, kept: int) -> bool:
         """
