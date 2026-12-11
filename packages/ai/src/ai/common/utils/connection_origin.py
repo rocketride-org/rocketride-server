@@ -34,8 +34,9 @@ The rule, for the connection's URL and for every request URL alike:
   never sent over plain http, and one saved for an http server is sent over http only.
 - A user name or password written before the host (``user:password@``) is not part of the origin: it is neither
   compared nor shown, and the origin's URL (:attr:`ConnectionOrigin.url`) leaves it out.
-- **No backslash, space or control character before the path**: in ``https://evil.example\\@host`` urlsplit reads
-  one host and the HTTP clients connect to another, so such a URL is refused on either side.
+- **No backslash, space or control character anywhere**, read on the text as given: in
+  ``https://evil.example\\@host`` urlsplit reads one host and requests connects to another, and urlsplit drops
+  or strips a tab, a line break or a space that the HTTP client is still handed.
 - **The same host, exactly.** Compared as DNS names: lower-cased, a non-ASCII name IDNA-encoded the way the HTTP
   clients encode it (IDNA 2008 with the UTS 46 mapping, so ``faß.de`` is ``xn--fa-hia.de``, never ``fass.de``, and a
   look-alike in another script, ``аpi.example.com`` with a Cyrillic ``а``, is ``xn--pi-...`` and a different host),
@@ -91,20 +92,22 @@ def _parts(url: object, what: str) -> SplitResult:
     """The URL split, refused when it is no http or https URL with a host."""
     if not isinstance(url, str) or not url.strip():
         raise ConnectionOriginError(f'{what} is not a URL')
-    if any(ch in url for ch in '\r\n\t'):
-        raise ConnectionOriginError(f'{what} holds a line break or a tab')
+    # Read on the raw text, before urlsplit, which drops a tab, a carriage return and a line feed anywhere and
+    # strips a leading or trailing space: what the HTTP client is handed is the text as given. requests
+    # percent-encodes such a character inside the authority and httpx refuses it; neither may be a key's address
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        raise ConnectionOriginError(f'{what} holds a space, a tab, a line break or a control character')
+    # urlsplit and httpx read the host of https://evil.example\@host after the @, while requests (urllib3) ends
+    # the authority at the backslash and connects to evil.example: a backslash is refused wherever it stands
+    if '\\' in url:
+        raise ConnectionOriginError(f'{what} holds a backslash')
     try:
-        parts = urlsplit(url.strip())
+        parts = urlsplit(url)
         parts.port  # noqa: B018 - parsed here so a bad port is refused now, not at the first request
     except ValueError:
         raise ConnectionOriginError(f'{what} is not a valid URL') from None
     if parts.scheme.lower() not in _DEFAULT_PORTS:
         raise ConnectionOriginError(f'{what} must be an http or https URL')
-    # The parsers disagree on such an authority: in https://evil.example\@host urlsplit reads the host after the @,
-    # while requests and urllib3 end the authority at the backslash and connect to evil.example. Its host cannot be
-    # read the way every client reads it, so it is never an origin, nor a URL a key may go to
-    if any(ch == '\\' or ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in parts.netloc):
-        raise ConnectionOriginError(f'{what} holds a backslash, a space or a control character before its path')
     if not parts.hostname:
         raise ConnectionOriginError(f'{what} names no host')
     # Port 0 names no server (nothing listens on it), and a falsy port must never read as "no port written", where
