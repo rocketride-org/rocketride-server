@@ -212,6 +212,9 @@ class StoreGlobalBase(IGlobalBase, ABC):
         self._stores_lock = threading.Lock()
         self._stores = OrderedDict()
 
+        # The node's config is resolved first: one its node's schema refuses stops the start here
+        _ = self.config
+
         creds = None
         if self.CREDENTIAL_TYPE:
             creds = self.server.credentials(self.CREDENTIAL_TYPE)
