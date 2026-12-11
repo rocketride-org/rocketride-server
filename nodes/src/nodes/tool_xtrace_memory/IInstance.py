@@ -105,6 +105,9 @@ class IInstance(IInstanceBase):
         """
         if self._call is None:
             settings = self.settings
+            # The caller's user id is xTrace's per-person scope, a store the server cannot key for the node: it is
+            # read here and nowhere else, the two identity-persist findings the catalog lint test lists for this
+            # node (VENDOR_USER_SCOPES in tests/test_lint_node_code.py)
             self._call = SimpleNamespace(
                 user_id=self.caller.userId,
                 agent_id=self.IGlobal.agent_id,
