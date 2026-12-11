@@ -1479,6 +1479,15 @@ def test_table_from_data_never_narrows_a_column_once_a_value_was_seen(rows, expe
     assert columns['a'][0] == expected
 
 
+def test_create_table_from_data_keeps_the_rows_own_id(base):
+    """Rows with an id create a table that stores it (was: a second 'id' column, so no table was created)."""
+    with base.engine.begin() as conn:
+        created = base._createTableFromData(conn, 'with_id', [{'id': 7, 'name': 'a'}])
+        assert created == {'id': ('INTEGER', ''), 'name': ('VARCHAR(255)', '')}
+        conn.exec_driver_sql("INSERT INTO with_id (id, name) VALUES (7, 'a')")
+        assert conn.exec_driver_sql('SELECT id, name FROM with_id').fetchall() == [(7, 'a')]
+
+
 def test_create_table_from_data_empty_input_returns_none(base):
     """An empty sample list yields None (no table created)."""
     with base.engine.begin() as conn:
