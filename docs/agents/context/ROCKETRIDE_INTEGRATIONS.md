@@ -627,7 +627,7 @@ non-zero exit — parse that instead of scraping text).
 
 | Command | What it does | Exit code |
 |---|---|---|
-| `rocketride start --pipeline <file>` | Starts a pipeline, prints its task token, exits | 0 on start, 1 on any error |
+| `rocketride start --pipeline <file>` | Starts a pipeline, prints its task token, exits | 0 on start, 1 on any error (2 for a wrong command line) |
 | `rocketride upload <files...> --pipeline <file>` | Starts the pipeline, uploads the files, **terminates the run** | 0 / 1 |
 | `rocketride upload <files...> --token <token>` | Uploads into an already-running task (does not stop it) | 0 / 1 |
 | `rocketride list` | One-shot list of your active tasks | 0 / 1 |

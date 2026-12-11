@@ -276,11 +276,5 @@ export function registerValidateCommands(program: Command): void {
 			await runCliCommand(options, (out) => executeValidate(files, options, out));
 		});
 
-	// Usage errors (e.g. missing <files...>) must exit with code 2 — commander's
-	// default would be 1, which the CI contract reserves for "invalid pipeline".
-	validateCmd.exitOverride((err) => {
-		process.exit(err.exitCode === 0 ? 0 : 2);
-	});
-
 	addConnectionOptions(validateCmd);
 }

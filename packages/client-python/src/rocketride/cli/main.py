@@ -734,22 +734,22 @@ async def _dispatch(args) -> int:
                 'Error: Profile subcommand is required (start, stop, run, status, list, report, threads, tree)',
                 file=sys.stderr,
             )
-            return 1
+            return 2
         return await run_profile(args)
     if args.command == 'store':
         if not getattr(args, 'store_subcommand', None):
             print('Error: Store subcommand is required (dir, type, write, rm, mkdir, stat)', file=sys.stderr)
-            return 1
+            return 2
         return await run_store(args)
     if args.command == 'app':
         if not getattr(args, 'app_subcommand', None):
             print('Error: App subcommand is required (create, deploy, verify)', file=sys.stderr)
-            return 1
+            return 2
         return await run_app(args)
     if args.command == 'pipe':
         if not getattr(args, 'pipe_subcommand', None):
             print('Error: Pipe subcommand is required (new)', file=sys.stderr)
-            return 1
+            return 2
         return await run_pipe(args)
     if args.command == 'deploy':
         if not getattr(args, 'deploy_subcommand', None):
@@ -757,10 +757,10 @@ async def _dispatch(args) -> int:
                 'Error: Deploy subcommand is required (add, list, get, versions, history, publish, run, artifact, enable, disable, remove, delete, log, schedule)',
                 file=sys.stderr,
             )
-            return 1
+            return 2
         if args.deploy_subcommand == 'schedule' and not getattr(args, 'schedule_subcommand', None):
             print('Error: Schedule subcommand is required (set, pause, resume, preview)', file=sys.stderr)
-            return 1
+            return 2
         return await run_deploy(args)
     print(f'Unknown command: {args.command}', file=sys.stderr)
     return 1
@@ -811,8 +811,8 @@ def main() -> None:
     args = parser.parse_args()
 
     if not args.command:
-        parser.print_help()
-        sys.exit(1)
+        parser.print_help(sys.stderr)
+        sys.exit(2)
 
     try:
         exit_code = asyncio.run(_dispatch(args))
