@@ -595,6 +595,27 @@ async def test_another_callers_own_row_is_recorded_on_the_control_and_the_contro
     assert control.caller_rows == {'row-b'}
 
 
+@pytest.mark.asyncio
+async def test_every_row_handed_to_an_engine_is_recorded_on_the_engine(keyring):
+    """Failing first: only the control kept the rows, and it goes when its engine stops.
+
+    An engine a stop left running still holds what it was handed, after its controls are gone: the engine keeps
+    every row a fetch handed it, any caller's, so a revocation of one signals its stop again.
+    """
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    control = _control('row-a')
+    engine = _engine(control)
+    engine.handed_rows = set()
+    engine.admit_binding('cid-a', control.key, _caller('user-a'))
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+
+    await _fetch(engine, 'cid-a')
+    await _fetch(engine, 'cid-b')
+
+    assert engine.handed_rows == {'row-a', 'row-b'}
+
+
 # ==== Another caller's row is held to the checks the start made of the control's own ===================
 
 
