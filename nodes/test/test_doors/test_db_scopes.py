@@ -36,7 +36,7 @@ them, on all three doors:
 - a team of the caller's org the caller is no member of;
 - a caller of another org naming a team of the publisher's org: the name
   resolves in the CALLER's org, where there is none;
-- a request source's binding admitted with no caller (R7 C20): refused on
+- a request source's binding admitted with no caller: refused on
   every door, never served as the owner, while a scan's binding with no
   caller is served as its rung's;
 - the scope boundaries, as SQLite holds them: an ATTACH of another

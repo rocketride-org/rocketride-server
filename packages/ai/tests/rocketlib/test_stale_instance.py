@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-A node's ``self.instance`` acts only for the call that built it (R325).
+A node's ``self.instance`` acts only for the call that built it.
 
 The engine's filter instance is the slot's and serves every binding the slot
 takes, so before R325 an instance a node kept past its call acted for
@@ -146,7 +146,7 @@ loader.endLoad()
 
 def test_an_instance_kept_past_the_endpoints_teardown_is_refused_never_read(tmp_path):
     """
-    A handle used after endLoad finds its filter instance gone and is refused (R351, item 1).
+    A handle used after endLoad finds its filter instance gone and is refused.
 
     The handle held a raw pointer to the slot's filter instance, freed with
     the endpoint: a use after endLoad read freed memory (CodeRabbit on #3703).
@@ -202,7 +202,7 @@ CHAIN = {
 
 def test_a_call_in_flight_when_the_pipe_is_put_back_finishes_in_its_own_binding(tmp_path):
     """
-    A worker's write still inside the next node when the call's pipe is put back: putPipe waits for it (R325).
+    A worker's write still inside the next node when the call's pipe is put back: putPipe waits for it.
 
     The write passed the binding's check before the put, so it is let finish,
     and it lands in the first binding's tree; the pipe serves the second
@@ -268,7 +268,7 @@ loader.endLoad()
 
 def test_a_call_during_the_endinstance_pass_never_builds_a_node_the_pass_has_passed(tmp_path):
     """
-    A worker's touch of a node putPipe has already ended is refused, never a new instance left bound (R351, item 2).
+    A worker's touch of a node putPipe has already ended is refused, never a new instance left bound.
 
     The pass ends the chain's nodes in order. While a later node's endInstance
     runs (here it sleeps, letting the worker run), a worker holding the
@@ -342,7 +342,7 @@ loader.endLoad()
 
 def test_a_pipe_whose_late_call_outlives_the_bound_is_quarantined_then_given_back(tmp_path):
     """
-    A call still running when putPipe's wait gives up keeps its pipe out of the pool until it ends (R351, item 3).
+    A call still running when putPipe's wait gives up keeps its pipe out of the pool until it ends.
 
     Before, the pipe was handed out again with the call still inside its
     instances (CodeRabbit on #3703). Now the next getPipe takes another pipe
@@ -425,7 +425,7 @@ loader.endLoad()
 
 def test_a_sub_pipe_kept_past_its_put_acts_for_no_caller(tmp_path):
     """
-    A pipe from getPipe is held to its binding: kept and used after putPipe, or put back twice, it is refused (R351, item 4a).
+    A pipe from getPipe is held to its binding: kept and used after putPipe, or put back twice, it is refused.
 
     Before, getPipe returned the slot's raw pipe: a kept one wrote into
     whichever binding the slot served next, and a second putPipe ended that
@@ -462,7 +462,7 @@ loader.endLoad()
     assert _case(lines, 'inside-write') == 'written'
     assert _case(lines, 'kept-write') == 'refused RuntimeError'
     assert _case(lines, 'kept-after-reuse') == 'refused RuntimeError'
-    # A RuntimeError, as every other use of an ended binding is (R367)
+    # A RuntimeError, as every other use of an ended binding is
     for name in ('put-twice', 'put-the-other-callers'):
         assert _case(lines, name) == 'refused RuntimeError', name
     # The refused put did not end the caller now on the slot
@@ -524,7 +524,7 @@ loader.endLoad()
 
 def test_a_node_cannot_put_back_the_pipe_that_is_serving_it(tmp_path):
     """
-    A node's putPipe of its own pipe, from inside the call it serves, is refused (R367, CodeRabbit on #3710).
+    A node's putPipe of its own pipe, from inside the call it serves, is refused.
 
     putPipe takes any handle since R351 item 4a, so a node could put back the
     pipe serving it (``self.instance``, or ``self.instance.pipe``) while the
@@ -586,7 +586,7 @@ loader.endLoad()
 
 def test_a_pipe_is_put_back_only_on_the_endpoint_that_gave_it(tmp_path):
     """
-    A putPipe on another endpoint than the pipe's is refused, and ends nothing of either (R367, CodeRabbit on #3710).
+    A putPipe on another endpoint than the pipe's is refused, and ends nothing of either.
 
     putPipe ends the bindings of the slot the pipe's id names on the endpoint
     it is called on, and frees the pipe there. Called on another endpoint, it
@@ -746,7 +746,7 @@ def _api(*classes) -> dict:
 
 
 def test_the_handle_carries_the_instance_api_member_for_member():
-    """IBoundInstance declares every member a node's IFilterInstance has, with the same signature (R325)."""
+    """IBoundInstance declares every member a node's IFilterInstance has, with the same signature."""
     engLib = pytest.importorskip('engLib')
     raw = _api(engLib.IFilterInstance, engLib.IServiceFilterInstance)
     bound = _api(engLib.IBoundInstance)

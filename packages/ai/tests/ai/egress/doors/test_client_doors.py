@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Unit tests for ai.egress.client.NodeGateway.door_request: the engine's side of the doors (R7 §7.2).
+Unit tests for ai.egress.client.NodeGateway.door_request: the engine's side of the doors.
 
 A stub listener on loopback speaks the doors' framing (:mod:`ai.egress.doors`):
 it checks the hello's token and answers each request as the test scripts it,
