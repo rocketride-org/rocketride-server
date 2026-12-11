@@ -110,7 +110,7 @@
 	"properties": ["type", "tool_daytona.apikey", "tool_daytona.api_url", "tool_daytona.target", "tool_daytona.snapshot", "tool_daytona.language", "tool_daytona.auto_stop_minutes", "tool_daytona.exec_timeout_secs", "tool_daytona.max_output_chars"],
 	"test": {
 		"profiles": ["default"],
-		"connection": { "secretFields": { "apikey": "placeholder-not-a-daytona-key" } }, // gitleaks:allow (a test placeholder, never a key)
+		"connection": { "secretFields": { "apikey": "test" } },
 		"outputs": [],
 		"cases": [
 			{
