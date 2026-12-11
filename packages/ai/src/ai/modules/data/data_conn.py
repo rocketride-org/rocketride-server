@@ -1873,8 +1873,8 @@ class DataConn(DAPConn):
         global_key = args.get('globalKey')
         if not isinstance(global_key, str):
             global_key = ''
-        # Step 2: the engine ends or marks that control's slots on every node,
-        # off the event loop: a node's endGlobal may take as long as it likes
+        # Step 2: the engine ends that control's slots on every node, off the
+        # event loop: a node's endGlobal may take as long as it likes
         await asyncio.to_thread(releaseGlobals, control_id, global_key)
         self.debug_message(
             f'Released the IGlobals of the control {control_id}'
