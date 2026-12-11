@@ -307,6 +307,10 @@ def test_config_refuses_an_index_in_pypis_place_offline(monkeypatch, name):
         docker_config({}, mirror)
     assert docker_config({}, {**mirror, 'RR_DOCKER_UV_OFFLINE': 'false'})['uv_offline'] == 'false'
     assert docker_config({'docker': {'uv_offline': False}}, mirror)['uv_offline'] == 'false'
+    # The server config wins over the variable: the way out it names is the config's key
+    with pytest.raises(ValueError, match=f'{name}.*docker.uv_offline to false in the server configuration') as refused:
+        docker_config({'docker': {'uv_offline': True}}, {**mirror, 'RR_DOCKER_UV_OFFLINE': 'false'})
+    assert 'RR_DOCKER_UV_OFFLINE' not in str(refused.value)
     # PyPI's own index is the one the cache was filled from; with a trailing slash uv files it elsewhere
     assert docker_config({}, {name: 'https://pypi.org/simple'})['uv_offline'] == 'true'
     with pytest.raises(ValueError, match=name):

@@ -158,15 +158,16 @@ sets `UV_INDEX_URL` or `UV_DEFAULT_INDEX` to another index than PyPI's own
 `https://pypi.org/simple` (spelled exactly so): the engine logs that the task
 runtime is not ready, each task start fails with an error naming the variable,
 and containers an earlier run left behind stay until the engine starts with a
-setting it can use. Set `RR_DOCKER_UV_OFFLINE` (or
-`RR_K8S_UV_OFFLINE`) to `false` to have tasks download from that index, or
-remove the index variable. An index added to PyPI's
+setting it can use. Set `RR_DOCKER_UV_OFFLINE` (or `RR_K8S_UV_OFFLINE`) to
+`false` to have tasks download from that index; where the server configuration
+sets `uv_offline` under its `docker` (or `k8s`) key, set it there, since it wins
+over the variable. Or remove the index variable. An index added to PyPI's
 (`UV_EXTRA_INDEX_URL`, `UV_INDEX`) and `UV_FIND_LINKS` leave offline installs
 working.
 
 An image of your own (`RR_DOCKER_IMAGE`, `RR_K8S_IMAGE`) needs such a cache too,
-holding its nodes' packages at the image's `UV_CACHE_DIR`; without one, set the
-variable to `false`.
+holding its nodes' packages at the image's `UV_CACHE_DIR`; without one, set
+`uv_offline` to `false`.
 
 The cache leaves out the local inference runtimes, torch and onnxruntime: a
 task is meant to run its models on a model server (`--modelserver`). Without

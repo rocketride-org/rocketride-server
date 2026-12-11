@@ -404,6 +404,10 @@ def test_config_installs_offline_unless_told_otherwise(monkeypatch):
     # An index in PyPI's place goes with false only; one added to PyPI's keeps the image's cache in reach
     mirror = 'https://mirror.example/simple'
     assert k8s_config({}, {'UV_INDEX_URL': mirror, 'RR_K8S_UV_OFFLINE': 'false'})['uv_offline'] == 'false'
+    # The server config wins over the variable: the way out it names is the config's key
+    with pytest.raises(ValueError, match='k8s.uv_offline to false in the server configuration') as refused:
+        k8s_config({'k8s': {'uv_offline': 'true'}}, {'UV_INDEX_URL': mirror, 'RR_K8S_UV_OFFLINE': 'false'})
+    assert 'RR_K8S_UV_OFFLINE' not in str(refused.value)
     assert k8s_config({}, {'UV_EXTRA_INDEX_URL': mirror, 'UV_INDEX': mirror})['uv_offline'] == 'true'
 
 

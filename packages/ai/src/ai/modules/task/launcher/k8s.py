@@ -350,7 +350,7 @@ def k8s_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict[st
     if merged['uv_offline'] not in ('true', 'false'):
         raise ValueError(f'k8s.uv_offline must be true or false, not {merged["uv_offline"]!r}')
     if merged['uv_offline'] == 'true':
-        refuse_an_index_offline(environ, 'k8s')
+        refuse_an_index_offline(environ, 'k8s', (config.get('k8s') or {}).get('uv_offline') not in (None, ''))
     if not merged['image']:
         merged['image'] = f'rocketride/node:{engine_version()}'
     # rocketride/node is built and loaded, never published under that name: a pull would

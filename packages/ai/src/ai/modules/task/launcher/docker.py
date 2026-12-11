@@ -288,13 +288,15 @@ UV_OFFLINE_INDEX_NAMES = ('UV_INDEX_URL', 'UV_DEFAULT_INDEX')
 PYPI_INDEX_URL = 'https://pypi.org/simple'
 
 
-def refuse_an_index_offline(environ: Mapping[str, str], runtime: str) -> None:
+def refuse_an_index_offline(environ: Mapping[str, str], runtime: str, configured: bool) -> None:
     """
     Refuse a package index in PyPI's place while tasks install offline from the image's wheel cache.
 
     Args:
         environ: The engine's environment.
         runtime: ``docker`` or ``k8s``: names the setting and its variable in the message.
+        configured: Whether the server config sets ``uv_offline``: it wins over the variable, so the message names
+            the config's key in its place.
 
     Raises:
         ValueError: If ``UV_INDEX_URL`` or ``UV_DEFAULT_INDEX`` names an index other than PyPI's; the message
@@ -302,11 +304,15 @@ def refuse_an_index_offline(environ: Mapping[str, str], runtime: str) -> None:
     """
     named = ' and '.join(name for name in UV_OFFLINE_INDEX_NAMES if environ.get(name, '') not in ('', PYPI_INDEX_URL))
     if named:
+        setting = (
+            f'{runtime}.uv_offline to false in the server configuration'
+            if configured
+            else f'RR_{runtime.upper()}_UV_OFFLINE=false'
+        )
         raise ValueError(
             f"{runtime}.uv_offline is true, but the engine's environment sets {named}, a package index in PyPI's "
             "place: a task installs offline from the node image's wheel cache, filled from PyPI, and would find "
-            f'nothing. Set RR_{runtime.upper()}_UV_OFFLINE=false to have tasks download from that index, or unset '
-            f'{named}'
+            f'nothing. Set {setting} to have tasks download from that index, or unset {named}'
         )
 
 
@@ -362,7 +368,7 @@ def docker_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict
     if merged['uv_offline'] not in ('true', 'false'):
         raise ValueError(f'docker.uv_offline must be true or false, not {merged["uv_offline"]!r}')
     if merged['uv_offline'] == 'true':
-        refuse_an_index_offline(environ, 'docker')
+        refuse_an_index_offline(environ, 'docker', (config.get('docker') or {}).get('uv_offline') not in (None, ''))
     if not merged['image']:
         merged['image'] = f'rocketride/node:{engine_version()}'
     # Stable across restarts, or the startup sweep finds nothing to remove
