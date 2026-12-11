@@ -25,6 +25,7 @@ heavy dependencies stubbed, and a recording double stands in for the model.
 
 import importlib.util
 import os
+import re
 import sys
 import threading
 import time
@@ -154,7 +155,7 @@ def make_recognizer(model):
 
 def build_text(marker_positions, marker='ACME', total_length=4000):
     """Filler text with the marker placed at each requested absolute offset."""
-    body = ['.'] * total_length
+    body = [' '] * total_length
     for position in marker_positions:
         for index, character in enumerate(marker):
             body[position + index] = character
@@ -246,6 +247,33 @@ def test_empty_text_yields_no_results():
 
     assert make_recognizer(model).predict('', ['organization']) == []
     assert model.calls == 0
+
+
+class _TruncatingModel(_MarkerModel):
+    """Reads only the first ``max_len`` words of a chunk, as GLiNER does."""
+
+    # gliner.data_processing.tokenizer.WhitespaceTokenSplitter
+    WORD = re.compile(r'\w+(?:[-_]\w+)*|\S')
+
+    def __init__(self, max_len=384):
+        super().__init__()
+        self.max_len = max_len
+
+    def predict_entities(self, chunk, labels):
+        words = list(self.WORD.finditer(chunk))
+        if len(words) > self.max_len:
+            chunk = chunk[: words[self.max_len - 1].end()]
+        return super().predict_entities(chunk, labels)
+
+
+def test_dense_text_past_the_word_limit_is_still_read():
+    """A chunk of 1024 one-character words holds more than GLiNER reads; the tail must still be seen (#4318)."""
+    position = 900
+    text = '.' * position + 'ACME' + '.' * 1100
+
+    results = make_recognizer(_TruncatingModel()).predict(text, ['organization'])
+
+    assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
 
 
 # -----------------------------------------------------------------------------
