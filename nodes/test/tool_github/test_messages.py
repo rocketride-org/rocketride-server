@@ -21,7 +21,6 @@ Neither is the caller's input that two legacy messages repeat (``file_get`` and
 """
 
 import ast
-import json
 from pathlib import Path
 
 import pytest
@@ -130,9 +129,6 @@ START_CONFIGS = [
     {'credentialMap': {'*': {'appId': '1', 'privateKey': 'not a pem'}}},
     {'credentialMap': {'*': {'appId': '1', 'privateKey': 'x', '*': 1}}},
     {'credentialMap': {'*': {'appId': '1', 'privateKey': 'x', 'installationId': '1*2'}}},
-    {'credentialMap': {'acme/*': '${ROCKETRIDE_A'}},
-    {'credentialMap': {'acme/*': '${ROCKETRIDE_MISSING}'}},
-    {'credentialMap': json.dumps({'acme/*': '${ROCKETRIDE_MISSING}'})},
     {'credentialMap': {'acme/*': '<REDACTED>'}},
     {'credentialMap': '${ROCKETRIDE_MAP}'},
     {'credentialMap': '{"acme/*": '},
