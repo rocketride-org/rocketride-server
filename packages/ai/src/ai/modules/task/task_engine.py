@@ -101,7 +101,6 @@ from ai.constants import (
     CONST_CHANNEL_MAX_INFLIGHT,
     CONST_CHANNEL_REDIAL_DELAY,
     CONST_FRAME_REFUSAL_REPORT_SECONDS,
-    CONST_RELEASE_MARK_PREFIX,
 )
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common import node_release
@@ -965,22 +964,6 @@ CONST_DOTENV_DISABLED_ENV = 'PYTHON_DOTENV_DISABLED'
 # providers, whoami): those find no environment token there (never passed) and
 # only a file the host left in HF_HOME.
 CONST_HF_IMPLICIT_TOKEN_ENV = 'HF_HUB_DISABLE_IMPLICIT_TOKEN'
-
-# Whether a full release of a control that let go of an engine asks the engine
-# for a release mark, so that control's values stop masking the engine's text
-# as soon as its teardown is over (release_globals, _settle_release_mark).
-# OFF: no release asks for one, no mark is written, and a control that let go
-# keeps masking the engine's text until the engine's output ends (_end_output).
-# The cost is only that: that control's values stay masked in that engine's
-# later output. Why off: the engine's putPipe() can keep a pipe back
-# (quarantined) after it returns, while a call is still in flight or an
-# instance's end is deferred, and run that endInstance, and the slot's
-# endGlobal, later. Python is told nothing of it, so a mark could be written
-# before that teardown prints. The mark waits for the engine to report it:
-# putPipe() saying a pipe was kept back, and the pipe's true give-back being
-# reported. Turning this on then is this line and that wiring; the mark logic
-# and its cases run with it on in the tests until then.
-CONST_RELEASE_MARKS = False
 
 
 def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
@@ -2326,23 +2309,14 @@ class TaskEngine(DAPBase):
 
         # Controls that let go of this engine while it may still print their
         # credentials (their IGlobals' teardown, the exit message): their values
-        # keep masking this engine's text until the engine has marked, on both
-        # of its streams, the end of the teardown of their full release
-        # (_release_marks), or until its output ends (_end_output). The answer
-        # to the release does not end it: the answer comes on the data channel
-        # and the teardown on stdout and stderr, so a teardown line can still
-        # be unread when the answer lands; the mark comes on the streams
-        # themselves, after it. The pin token names this engine OBJECT in the
-        # masking registry (credential_scrub.pin)
+        # keep masking this engine's text until its output ends (_end_output),
+        # which is the only end of it. The answer to the release does not end
+        # it: the answer comes on the data channel and the teardown on stdout
+        # and stderr, so a teardown line can still be unread when the answer
+        # lands, and the engine may defer part of that teardown past it (a pipe
+        # its putPipe kept back runs its endGlobal later). The pin token names
+        # this engine OBJECT in the masking registry (credential_scrub.pin)
         self._lingering: Set[str] = set()
-        # The full releases sent for lingering controls, by their token: the control, the streams that have
-        # shown the release's mark so far, and the control's departure the release covers (_departures)
-        self._release_mark_tokens: Dict[str, Tuple[str, Set[str], int]] = {}
-        # Each lingering control's departures from this engine, counted, and the latest of them a settled mark
-        # covers: a control stops lingering only once a mark covers its latest departure, so a mark of an earlier
-        # departure (sent before the control took the engine again) never ends the masking of a later one
-        self._departures: Dict[str, int] = {}
-        self._covered_departures: Dict[str, int] = {}
         self._output_over = False
         self._pin_token = secrets.token_hex(16)
 
@@ -3408,15 +3382,6 @@ class TaskEngine(DAPBase):
         arguments: Dict[str, Any] = {'subcommand': 'release', 'controlId': control_id}
         if global_key:
             arguments['globalKey'] = global_key
-        elif CONST_RELEASE_MARKS and control_id in self._lingering_controls():
-            # A full release of a control that let go of this engine: the engine marks the end of the teardown it
-            # causes in its output, and the control's values stop masking there (_take_release_mark). A token is
-            # kept even when the send fails, as the frame may have gone: a mark that never comes leaves the values
-            # masking until the output ends, and an engine that knows no token writes none. The release ends every
-            # slot of the control so far, so its mark covers every departure of it up to now
-            token = secrets.token_hex(16)
-            self._release_marks()[token] = (control_id, set(), self._departure_counts().get(control_id, 0))
-            arguments['releaseMark'] = token
         frame = {'command': 'rrext_process', 'arguments': arguments}
         try:
             await self._send_data(frame)
@@ -3667,93 +3632,6 @@ class TaskEngine(DAPBase):
         """
         return credential_scrub.mask(text, self.masking_keys())
 
-    def _release_marks(self) -> Dict[str, Tuple[str, Set[str], int]]:
-        """
-        The full releases sent for lingering controls, by token.
-
-        Returns:
-            ``{token: (control, streams that showed its mark, the control's departure it covers)}``.
-        """
-        return self.__dict__.setdefault('_release_mark_tokens', {})
-
-    def _departure_counts(self) -> Dict[str, int]:
-        """Each lingering control's departures from this engine, counted (``_departures``)."""
-        return self.__dict__.setdefault('_departures', {})
-
-    def _covered_departure_counts(self) -> Dict[str, int]:
-        """Each lingering control's latest departure a settled mark covers (``_covered_departures``)."""
-        return self.__dict__.setdefault('_covered_departures', {})
-
-    def _take_release_mark(self, event_type: str, body: Any) -> Optional[str]:
-        """
-        Take a release's mark out of an output line of the engine, and note the stream that showed it.
-
-        The engine writes ``CONST_RELEASE_MARK_PREFIX`` and the release's token
-        as a plain line on stdout and on stderr, once every slot the release
-        reached has printed all it will (``data_conn._ControlPipes``). A line
-        of a node left unfinished when it was written ends with it: the
-        node's text stays in the event and is masked as any other, the mark
-        goes. A line that only looks like a mark (no token this engine sent,
-        a token cut across two lines) is output like any other.
-
-        Args:
-            event_type: The event's type.
-            body: The event's body; an ``output`` loses its mark here.
-
-        Returns:
-            The token when the line carried a mark, else None.
-        """
-        marks = self.__dict__.get('_release_mark_tokens')
-        if not marks or event_type != 'output' or not isinstance(body, dict):
-            return None
-        text = body.get('output')
-        if not isinstance(text, str):
-            return None
-        line = text[:-1] if text.endswith('\n') else text
-        at = line.rfind(CONST_RELEASE_MARK_PREFIX)
-        if at < 0:
-            return None
-        token = line[at + len(CONST_RELEASE_MARK_PREFIX) :]
-        mark = marks.get(token)
-        if mark is None:
-            return None
-        mark[1].add('stderr' if body.get('category') == 'stderr' else 'stdout')
-        rest = line[:at]
-        body['output'] = f'{rest}\n' if rest else ''
-        return token
-
-    def _settle_release_mark(self, token: str) -> None:
-        """
-        A stream showed a release's mark: once both have, no other release of the control waits, and the mark covers
-        the control's latest departure, it stops masking.
-
-        Called after the line that carried the mark was masked, so its own text is masked with the values still
-        held. A control that took this engine again meanwhile is not lingering, and nothing changes for it. One
-        that took it again and let go of it again lingers for that later departure: a mark sent before it (which
-        covers an earlier departure only) settles, but the control keeps masking until a release sent after it is
-        marked too, or the output ends. The engine handles release frames in order, and a mark waits for the
-        control's last pipe, so a mark covers every departure up to the one it was sent for.
-
-        Args:
-            token: The release's token.
-        """
-        marks = self._release_marks()
-        mark = marks.get(token)
-        if mark is None or mark[1] != {'stdout', 'stderr'}:
-            return
-        del marks[token]
-        control_key, _, departure = mark
-        covered = self._covered_departure_counts()
-        covered[control_key] = max(covered.get(control_key, 0), departure)
-        if any(other[0] == control_key for other in marks.values()):
-            return
-        if covered[control_key] < self._departure_counts().get(control_key, 0):
-            return
-        # Nothing of the control is left to mark: its counts start again at its next departure
-        covered.pop(control_key, None)
-        self._departure_counts().pop(control_key, None)
-        self._unlinger(control_key)
-
     def _unlinger(self, control_key: str) -> None:
         """Stop masking this engine's text with the control's values: nothing more of the control's prints here."""
         lingering = self._lingering_controls()
@@ -3764,9 +3642,6 @@ class TaskEngine(DAPBase):
     def _end_output(self) -> None:
         """The engine prints nothing more: every control that let go of it stops masking here."""
         self._output_over = True
-        self._release_marks().clear()
-        self._departure_counts().clear()
-        self._covered_departure_counts().clear()
         for control_key in list(self._lingering_controls()):
             self._unlinger(control_key)
 
@@ -5509,17 +5384,10 @@ class TaskEngine(DAPBase):
         # data is never masked. A trace is capped first (cap_trace_payload, the same cap the flow below applies,
         # which then passes it through): the scan never walks more than the 1 MB a reader can be shown, and a value
         # the cut splits is masked at the preview's end (credential_scrub.mask_event)
-        # A release's mark comes out of its line first; the rest of the line is masked with the control's
-        # values still held, and only then may they go. A line that was the mark alone goes no further
-        mark = self._take_release_mark(event_type, body)
         if event_type in credential_scrub.TEXT_MEMBERS:
             if event_type == 'apaevt_trace' and isinstance(body, dict) and body.get('trace'):
                 body['trace'] = cap_trace_payload(body['trace'])
             credential_scrub.mask_event(event_type, body, self._event_masking_keys(body))
-        if mark is not None:
-            self._settle_release_mark(mark)
-            if not body.get('output'):
-                return
 
         # A trace id from the engine is its bare counter, an integer, which
         # _forward_task_event prefixes with this engine's id, so it can name a
@@ -6035,9 +5903,6 @@ class TaskEngine(DAPBase):
             live = getattr(self, 'state', None) in (EngineState.STARTING, EngineState.RUNNING, EngineState.STOPPING)
             if live and not getattr(self, '_output_over', False):
                 self._lingering_controls().add(control_key)
-                # A departure of its own: only a mark sent after it ends its masking (_settle_release_mark)
-                departures = self._departure_counts()
-                departures[control_key] = departures.get(control_key, 0) + 1
             else:
                 credential_scrub.unpin(control_key, self.pin_ref())
         return len(self._holds)

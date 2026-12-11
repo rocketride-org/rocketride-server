@@ -83,7 +83,6 @@ def _make_data_conn_uninitialized():
     conn._server = MagicMock()
     conn._server._target = None
     # The table __init__ makes for what runs once a request's reply has been sent
-    conn._after_reply = {}
     return conn
 
 
