@@ -73,7 +73,7 @@ This field holds a JSON array of sources. Each source becomes one pipeline objec
 | `url` / `urls` | all | One URL, or a list of URLs. Each entry may be a string or `{url, name, extra}`. |
 | `platform` | all | Value for the `platform` column. |
 | `maxItems` | all | Item cap for the source, split evenly across its URLs (default: **Max items per source**). |
-| `headers` | all | Request headers, sent as written. The Sources setting is saved in the pipeline as written and is not a secret setting, so a key placed here is stored and shown in clear; use headers only for values that are not secret. |
+| `headers` | all | Request headers, sent as written once the template tokens listed below the table (`{today}`, `{now}`, ...) are filled in. The Sources setting is saved in the pipeline as written and is not a secret setting, so a key placed here is stored and shown in clear; use headers only for values that are not secret. |
 | `extra` | all | Static columns added to every row (for example `{"category": "ai-lab"}`); reserved column names are rejected. |
 | `enabled` | all | `false` skips the source. |
 | `method`, `body` | json | Use `POST` with a JSON `body`, for example a GraphQL query. |
