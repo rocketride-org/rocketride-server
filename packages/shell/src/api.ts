@@ -112,7 +112,8 @@ import { useAppState, AppStateProvider } from './components/contexts/AppStateCon
 import { createToolChannel, asToolStateMessage, asToolEventMessage } from './components/workspace/toolChannel';
 import { createToolOpClient, createToolOpServer, asToolCallMessage, asToolReplyMessage, DEFAULT_OP_TIMEOUT_MS } from './components/workspace/toolOps';
 import { typedToolChannel, useToolState, useConnectionReady, publishHostConnectionState, HOST_CONNECTION_TOPIC } from './components/workspace/toolProtocol';
-import { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub, usePref } from './components/workspace/prefsStore';
+import { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub } from './components/workspace/prefsStore';
+import { usePref } from './components/workspace/usePref';
 import { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from './workspace/devToolPins';
 import { appPartition } from './workspace/workspaceStore';
 import { ToolHostProvider, useToolHost, createLoopbackPeer } from './components/workspace/toolHost';
@@ -254,7 +255,8 @@ export type { IChoiceOption, IChoiceDialogProps } from './components/modal/Choic
 // the shell types its SYSTEM partition (ShellPrefsMap); each app privately
 // types its own keys and receives a pre-scoped partition (scopedPrefs) —
 // isolation by construction, no shared flat bag.
-export { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub, prefsTopic, usePref } from './components/workspace/prefsStore';
+export { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub, prefsTopic } from './components/workspace/prefsStore';
+export { usePref } from './components/workspace/usePref';
 export type { IPrefsBus, IPrefsHub } from './components/workspace/prefsStore';
 // The retained topic carrying one partition's setting overrides (prefsTopic's twin)
 export { settingsTopic } from './components/workspace/prefsStore';

@@ -21,8 +21,8 @@
 // =============================================================================
 
 import { getLogger } from './shared/util/output';
-import { appPartition } from 'shell/src/workspace/workspaceStore';
-import type { WorkspaceStore } from 'shell/src/workspace/workspaceStore';
+import { appPartition } from 'shell/core';
+import type { WorkspaceStore } from 'shell/core';
 import { PIPELINES_TOOL_SETTINGS, TOOL_SETTINGS_OWNER } from 'shared/tools/toolSettings';
 import { INTEGRATIONS_SETTINGS, INTEGRATION_SETTING_KEYS, INTEGRATIONS_APP_ID } from './shared/integrationsSettings';
 import type { ConfigManager, WorkspaceSettingsValues } from './config';
