@@ -27,19 +27,12 @@
 // =============================================================================
 
 import * as vscode from 'vscode';
-// Deep imports on purpose — the barrel drags .tsx into the extension
-// host's no-DOM compile; busOps/busBridge are the sanctioned ext-host-safe
-// .ts leaves (same rule as toolRelay).
-import { createOpBus, registerOpHandlers } from 'shell/src/ops/busOps';
-import type { IOpBus } from 'shell/src/ops/busOps';
-import { createBusRouter } from 'shell/src/ops/busBridge';
-import { createRetainedRegistry } from 'shell/src/ops/retained';
-import type { IRetainedRegistry } from 'shell/src/ops/retained';
-import type { ClientOpMap } from 'shell/src/ops/clientOps';
-import { CLIENT_EVENT_OP, CLIENT_LOGOUT_OP } from 'shell/src/ops/clientOps';
-import { encodeMessageData } from 'shell/src/connection/binaryWire';
+// The shell's DOM-free entry, not the barrel: the barrel drags .tsx into
+// the extension host's no-DOM compile. 'shell/core' carries the op bus,
+// the workspace model and their pure helpers, and reaches no React.
+import { CLIENT_EVENT_OP, CLIENT_LOGOUT_OP, createBusRouter, createOpBus, createRetainedRegistry, encodeMessageData, registerOpHandlers } from 'shell/core';
+import type { ClientOpMap, IBusEndpoint, IBusRouter, IOpBus, IRetainedRegistry, SummonLookup, WorkspaceStore } from 'shell/core';
 import type { DAPMessage } from 'rocketride';
-import type { IBusEndpoint, IBusRouter, SummonLookup } from 'shell/src/ops/busBridge';
 import type { ConnectionManager } from '../../connection/connection';
 import { isCloudConnected } from '../../connection/connection';
 import { DeployManager } from '../../connection/deploy-manager';
@@ -49,7 +42,6 @@ import { getLogger } from '../../shared/util/output';
 import { startPrefsMirror } from './prefsMirror';
 import { FIRST_CONNECT_BACKSTOP_MS, FirstConnectWatch } from '../../connection/firstConnect';
 import { createSignOutEdge, credentialPresent } from '../../shared/util/signOutEdge';
-import type { WorkspaceStore } from 'shell/src/workspace/workspaceStore';
 
 /** The bus envelope key (must match shell busBridge.ts). */
 const BUS_ENVELOPE = '__rrbus';

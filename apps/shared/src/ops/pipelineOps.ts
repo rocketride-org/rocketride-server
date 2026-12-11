@@ -18,7 +18,7 @@
 // fields reassign it mid-session), so it is never a wire key.
 // =============================================================================
 
-import type { ShellOpMap, ShellOpSpec } from 'shell/src/ops/busOps';
+import type { ShellOpMap, ShellOpSpec } from 'shell/core';
 import type { IMintedEndpointKey } from '../tools/pipelines/components/pipeline-actions/endpointKey';
 import type { NewPipelineIdentity } from '../tools/pipelines/types';
 import type { TaskRunRef } from '../tools/pipelines/sidebar/types';

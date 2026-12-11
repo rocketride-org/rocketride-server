@@ -29,7 +29,7 @@ import { APP_BINDING_WATCH_GLOBS, APP_RESCAN_DEBOUNCE_MS, buildWorkspaceAppRows 
 import type { IWorkspaceAppRow } from './scan';
 // Leaf import: these modules also compile in the VS Code EXTENSION HOST
 // program, which must not resolve the shell's React barrel.
-import type { WorkspaceFs } from 'shell/src/workspace/workspaceFs';
+import type { WorkspaceFs } from 'shell/core';
 
 /**
  * Runs the AppDev controller's discovery loop against a host's workspace-FS

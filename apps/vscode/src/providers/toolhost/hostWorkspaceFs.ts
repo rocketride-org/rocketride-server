@@ -38,7 +38,7 @@ import * as vscode from 'vscode';
 // compile must never see. workspaceFs is the pure capability contract.
 // Deep leaf import: the extension host must not pull the shell's React
 // barrel; the capability interface lives in a dependency-free module.
-import type { WorkspaceFs } from 'shell/src/workspace/workspaceFs';
+import type { WorkspaceFs } from 'shell/core';
 
 /** The extension host's workspace-FS capability (direct access, no RPC). */
 export const hostWorkspaceFs: WorkspaceFs = {

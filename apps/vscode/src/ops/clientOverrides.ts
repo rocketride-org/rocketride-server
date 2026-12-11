@@ -17,9 +17,9 @@
 // refcounting is broker state, not host policy.)
 // =============================================================================
 
-// Deep imports on purpose — ext-host-safe .ts leaves (see busHost.ts).
-import { registerOpHandlers } from 'shell/src/ops/busOps';
-import type { IOpBus, OpImplTable } from 'shell/src/ops/busOps';
+// The shell's DOM-free entry (see busHost.ts).
+import { registerOpHandlers } from 'shell/core';
+import type { IOpBus, OpImplTable } from 'shell/core';
 import type { HostOpMap } from 'shared/ops/hostOps';
 import type { ConnectionManager } from '../connection/connection';
 import { DeployManager } from '../connection/deploy-manager';

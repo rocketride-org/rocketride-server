@@ -207,10 +207,16 @@ export default tseslint.config(
 	// =========================================================================
 	// SHELL-UNIFICATION IMPORT CONTRACT
 	// =========================================================================
-	// Two legal import forms, declared by the specifier itself:
+	// Three legal import forms, declared by the specifier itself:
 	//   Form 1 - bare 'shell':      runtime-bound platform surface (barrel-only)
-	//   Form 2 - 'shared/<group>':  statically bundled library (deep specs only)
+	//   Form 2 - 'shell/core':      the shell's DOM-free entry - types and pure
+	//                               helpers, for a realm that cannot take the
+	//                               React barrel (the extension host) and for
+	//                               any code compiled into one
+	//   Form 3 - 'shared/<group>':  statically bundled library (deep specs only)
 	// The bare 'shared' root barrel and the old 'shell-ui' name do not exist.
+	// 'shell/src/<leaf>' is not a form at all any more: the package exports no
+	// src/ subpath, so there is no per-leaf list to keep in step with it.
 	{
 		files: ['**/*.{ts,tsx,mts}'],
 		rules: {
@@ -222,7 +228,7 @@ export default tseslint.config(
 				patterns: [
 					// The SDK surface lives in the 'rocketride' package now; the
 					// shell exposes no subpaths besides the theme stylesheet.
-					{ group: ['shell/*'], message: "The shell surface is barrel-only: import the name from 'shell' (SDK values/types come from 'rocketride')." },
+					{ group: ['shell/*', '!shell/core'], message: "The shell has two doors: 'shell' for the app-facing surface, 'shell/core' for types and pure helpers (no DOM, no React). Nothing else of it is importable; SDK values/types come from 'rocketride'." },
 					{ group: ['shell-ui/*'], message: "Renamed: import from 'shell'." },
 				],
 			}],
@@ -241,18 +247,19 @@ export default tseslint.config(
 					{ name: 'shell-ui', message: "Renamed package: use relative imports." },
 				],
 				patterns: [
-					// The in-tree STATIC path form is legal here: bundled component copies are
-					// bundled copies (no self-barrel in shell). gitignore semantics:
-					// un-ignore the src DIR itself, then its subtree.
-					{ group: ['shell/*', '!shell/src', '!shell/src/**'], message: "Only shell package sources are deep-importable in-tree (shell/src/<group>); everything else is relative (in-package) or the barrel (elsewhere)." },
+					// No specifier addresses this package from inside it: every
+					// import within the shell is relative, and nothing here imports
+					// 'shell/...' at all (checked when the src/* export went).
+					{ group: ['shell/*'], message: "Inside the shell every import is relative. The barrel and 'shell/core' are the doors OUT, for everyone else." },
 				],
 			}],
 		},
 	},
 
 	// The vscode extension consumes the INSTALLED shell package (shell.tgz)
-	// like any workspace app, so the barrel is the legal form here - along
-	// with the one exported theme stylesheet subpath.
+	// like any workspace app, so the barrel is the legal form in its WEBVIEW
+	// realms - along with the one exported theme stylesheet subpath. The
+	// extension host is plain Node and takes 'shell/core' instead.
 	{
 		files: ['apps/vscode/**/*.{ts,tsx,mts}'],
 		rules: {
@@ -265,15 +272,14 @@ export default tseslint.config(
 					// gitignore semantics: a file under an excluded dir cannot be
 					// re-included, so un-ignore shell/themes first, then re-ban its
 					// contents except the one exported stylesheet.
-					// EXCEPTIONS: the dependency-free leaves the EXTENSION HOST
-					// types against (it cannot resolve the React barrel) —
-					// toolRelay (the relay policy + host:connection payload),
-					// toolWorkspaceFs (the fs capability interface), the
-					// prefs/settings leaves (prefsStore, settingsRegistry,
-					// types), the workspace leaves (workspaceStore,
-					// devToolPins, workspaceFs), the ops leaves and the
-					// binary wire codec.
-					{ group: ['shell/*', '!shell/themes', 'shell/themes/*', '!shell/themes/rocketride-default.css', '!shell/src', 'shell/src/*', '!shell/src/components', 'shell/src/components/*', '!shell/src/components/workspace', 'shell/src/components/workspace/*', '!shell/src/components/workspace/toolRelay', '!shell/src/components/workspace/toolWorkspaceFs', '!shell/src/components/workspace/prefsStore', '!shell/src/components/workspace/settingsRegistry', '!shell/src/components/workspace/types', '!shell/src/ops', 'shell/src/ops/*', '!shell/src/ops/busOps', '!shell/src/ops/busBridge', '!shell/src/ops/clientOps', '!shell/src/ops/retained', '!shell/src/workspace', 'shell/src/workspace/*', '!shell/src/workspace/workspaceStore', '!shell/src/workspace/devToolPins', '!shell/src/workspace/workspaceFs', '!shell/src/connection', 'shell/src/connection/*', '!shell/src/connection/binaryWire'], message: "The shell surface is barrel-only: import the name from 'shell' (the theme stylesheet is the one exported subpath; SDK values/types come from 'rocketride'; the listed ext-host-safe leaves are the sanctioned deep imports)." },
+					// The extension host cannot resolve the React barrel, so it
+					// takes 'shell/core': the shell's DOM-free entry, carrying the
+					// op bus, the workspace model, the app-configuration shapes
+					// and their pure helpers. ONE door replaces the per-leaf list
+					// this rule used to carry - a list that had drifted, still
+					// naming toolRelay, toolWorkspaceFs and settingsRegistry,
+					// which nothing had imported for some time.
+					{ group: ['shell/*', '!shell/themes', 'shell/themes/*', '!shell/themes/rocketride-default.css', '!shell/core'], message: "The shell has two doors: 'shell' (the barrel — webview realms only) and 'shell/core' (types and pure helpers, no DOM, no React), plus the one exported stylesheet. Per-leaf deep imports are gone: if the host needs a name, export it from packages/shell/src/core.ts." },
 				],
 			}],
 		},
@@ -320,7 +326,9 @@ export default tseslint.config(
 	},
 
 	// shared (the static library): imports the surface from 'shell' (Form 1)
-	// and non-surface stock internals via the in-tree path form.
+	// and the DOM-free entry from 'shell/core' (Form 2). The extension host
+	// imports modules of this library, so whatever they pull in reaches the
+	// host as well - which is why the ops and tool leaves here take Form 2.
 	{
 		files: ['apps/shared/**/*.{ts,tsx,mts}'],
 		rules: {
@@ -330,11 +338,7 @@ export default tseslint.config(
 					{ name: 'shell-ui', message: "Renamed: import from 'shell'." },
 				],
 				patterns: [
-					// gitignore semantics: un-ignore the src DIR itself, then its
-					// whole subtree — '!shell/src/*' alone cannot re-include files
-					// beneath an excluded directory (same pitfall as the vscode
-					// block documents).
-					{ group: ['shell/*', '!shell/src', '!shell/src/**'], message: "Only shell package sources are deep-importable in-tree (shell/src/<group>)." },
+					{ group: ['shell/*', '!shell/core'], message: "Two forms only: 'shell' for the app-facing surface, 'shell/core' for types and pure helpers (no DOM, no React). If a name is missing from the DOM-free entry, export it from packages/shell/src/core.ts." },
 				],
 			}],
 		},

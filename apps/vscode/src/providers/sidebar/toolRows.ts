@@ -19,9 +19,9 @@
 import type * as vscode from 'vscode';
 import type { ConnectionManager } from '../../connection/connection';
 import type { DevToolStore } from '../DevToolStore';
-// Deep imports on purpose — ext-host-safe .ts leaves (see busHost.ts).
+// The shell's DOM-free entry (see busHost.ts).
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
-import { DEFAULT_STORE_TOOL_PINS } from 'shell/src/workspace/devToolPins';
+import { DEFAULT_STORE_TOOL_PINS } from 'shell/core';
 import { getLogger } from '../../shared/util/output';
 
 /** workspaceState key for the last-known pinned tool rows (name + inlined
