@@ -268,3 +268,29 @@ def test_the_save_of_a_node_with_no_string_names_no_problem_with_it(monkeypatch)
     )
     validator.validateConfig()
     assert len(warnings) == 1 and warnings[0].startswith('Database name contains invalid characters')
+
+
+# ==== A string pymongo cannot read ===================================================================
+
+
+@pytest.mark.parametrize('on_connection', [True, False], ids=['connection', 'own-string'])
+def test_a_string_pymongo_cannot_parse_is_refused_in_fixed_words_never_its_own(monkeypatch, on_connection):
+    """A password holding an unescaped / ends the host inside it: pymongo's words quote that part of the password.
+
+    The server masks whole values only, so a fragment would reach the caller; the node says, in fixed words, that the
+    string could not be read and what to check.
+    """
+    fragment = 'conn-pw-start'
+    uri = f'mongodb+srv://{USER}:{fragment}/rest-of-it@{CLUSTER}/?retryWrites=true'
+    _served(monkeypatch, {'host': uri})
+    glb, mongo_client = _start(monkeypatch, {} if on_connection else {'host': uri})
+    # pymongo's own wording for a port it cannot read (uri_parser.parse_host)
+    mongo_client.side_effect = ValueError(f"Port must be an integer between 0 and 65535: '{fragment}'")
+
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+
+    message = str(refused.value)
+    assert message.startswith('MongoDB Atlas: ') and 'could not be read' in message
+    assert fragment not in message and 'rest-of-it' not in message and CLUSTER not in message
+    assert glb.client is None

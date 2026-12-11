@@ -78,6 +78,32 @@ def _hosts(uri: str) -> List[str]:
     return hosts
 
 
+def _client(client_class: Any, uri: str, **options: Any) -> Any:
+    """
+    Build the MongoClient; a string pymongo cannot parse is refused in fixed words (:data:`URI_UNREADABLE`).
+
+    pymongo parses the string as it builds the client and names what it could not read, which for a password
+    holding an unescaped /, ? or # is part of that password; the server's mask covers whole values only.
+
+    Args:
+        client_class: pymongo's MongoClient (passed in: the node imports it on the engine path only).
+        uri: The connection string.
+        **options: The client's other options.
+
+    Returns:
+        The client.
+
+    Raises:
+        ValueError: :data:`URI_UNREADABLE`, when pymongo cannot parse the string.
+    """
+    from pymongo.errors import InvalidURI
+
+    try:
+        return client_class(uri, **options)
+    except (ValueError, InvalidURI):
+        raise ValueError(URI_UNREADABLE) from None
+
+
 def cleartext_refusal(uri: str) -> Optional[str]:
     """
     The refusal for a connection's string whose password would cross a network unencrypted, or None.
@@ -104,6 +130,15 @@ def cleartext_refusal(uri: str) -> Optional[str]:
     )
     # The decision is the shared one every node's rule takes (which hosts may take a login in the clear)
     return CONNECTION_IN_CLEAR_REFUSED if login_in_clear(encrypted=tls, hosts=_hosts(uri)) else None
+
+
+#: What a caller is told when pymongo, or the checks before it, cannot read the connection string: a parser's own
+#: words could quote part of the password (one holding an unescaped /, ? or # ends the host inside it), and the
+#: server masks only whole values
+URI_UNREADABLE = (
+    'MongoDB Atlas: the connection string could not be read; check that a password holding /, ?, #, @ or : is '
+    'percent-encoded'
+)
 
 
 class IGlobal(StoreGlobalBase):
@@ -135,13 +170,17 @@ class IGlobal(StoreGlobalBase):
         if on_connection:
             uri = self._fetch_connection()
         # Refused before pymongo reads the string: pymongo would fetch what the engine holds and send it to the
-        # server the string names. The connection's string takes the same checks as the node's own
-        refusal = auth_refusal(uri)
-        if refusal and on_connection:
-            refusal += CONNECTION_STRING_NOTE
-        if not refusal and on_connection:
-            # The plain-text rule, on the connection's string; a string of the node's own runs as it always did
-            refusal = cleartext_refusal(uri)
+        # server the string names. The connection's string takes the same checks as the node's own. A string the
+        # checks cannot parse is refused in fixed words, never the parser's (they could quote the password)
+        try:
+            refusal = auth_refusal(uri)
+            if refusal and on_connection:
+                refusal += CONNECTION_STRING_NOTE
+            if not refusal and on_connection:
+                # The plain-text rule, on the connection's string; a string of the node's own runs as it always did
+                refusal = cleartext_refusal(uri)
+        except ValueError:
+            raise ValueError(URI_UNREADABLE) from None
         if refusal:
             raise ValueError(refusal)
 
@@ -149,7 +188,7 @@ class IGlobal(StoreGlobalBase):
 
         ca = str(self.config.get('caCertificate') or '').strip()
         if not ca:
-            return MongoClient(uri)
+            return _client(MongoClient, uri)
 
         # deferred: engine-path imports
         from ai.common.database.tls import pem_file
@@ -160,7 +199,7 @@ class IGlobal(StoreGlobalBase):
         # endGlobal removes it
         self._ca_file = pem_file(connection_roots_pem(ca, base='system'), prefix='rr-atlas-ca-')
         try:
-            return MongoClient(uri, tlsCAFile=self._ca_file)
+            return _client(MongoClient, uri, tlsCAFile=self._ca_file)
         except BaseException:
             # A start that fails here never reaches endGlobal: the file goes now
             self._remove_ca_file()
