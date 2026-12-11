@@ -1073,9 +1073,16 @@ def stand_in(monkeypatch):
             yield backwards_item
             raise LookupError('read past the first item')
 
+    class Shadowed(dict):
+        """A dict whose item read answers another value than the one it holds."""
+
+        def __getitem__(self, key):
+            return 2
+
     backwards_item = [9]
     module.BACKWARDS = Backwards([[1], [2]])
     module.ONCE = Once([[1]])
+    module.SHADOWED = Shadowed(a=1)
 
     class Holder:
         shared = [0]
@@ -1448,6 +1455,13 @@ def test_reversed_of_a_value_from_outside_uses_its_own_reverse_order_lazily(stan
     )
     assert out['exit_code'] == 0, out['stderr']
     assert out['result'] == [[[9]], [0], [9]]
+
+
+def test_dict_of_a_dict_subclass_from_outside_copies_what_it_holds_as_python_does(stand_in):
+    """dict() copies the entries a dict subclass holds, as Python's does, not what its own __getitem__ answers."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\nresult = dict(h.SHADOWED)', allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == {'a': 1}
 
 
 def test_mro_of_type_held_by_a_module_is_refused(stand_in):

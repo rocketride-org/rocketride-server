@@ -1105,12 +1105,13 @@ def _run_builtins(granted: FrozenSet[str], foreign: Dict[int, Any], admitted: Di
         if hasattr(source, 'keys'):
             if not outside(source):
                 return args, kwargs
+            if source is _BUILTINS_DICT:
+                raise SandboxRefusal('The builtins are not available in the sandbox')
+            # Python's own copy first, so a dict subclass gives what it holds, as in Python; then each key and value
+            # is checked
             items = [
-                (
-                    _outside_item(key, granted, foreign, admitted),
-                    _guarded_getitem(source, key, granted=granted, foreign=foreign, admitted=admitted),
-                )
-                for key in source.keys()
+                (_outside_item(key, granted, foreign, admitted), _outside_item(value, granted, foreign, admitted))
+                for key, value in dict(source).items()
             ]
             return (items,), kwargs
         # Pairs: a pair from outside (in the script's own list too) is unpacked through the guard
