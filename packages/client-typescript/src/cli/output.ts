@@ -63,12 +63,12 @@ export class Output {
 	 * Create the channel from the command's `--json` option value.
 	 *
 	 * @param json - Commander's `--json [file]` value: undefined (human
-	 *   mode), true (JSON on stdout), or a file path (JSON to file).
+	 *   mode), true or '-' (JSON on stdout), or a file path (JSON to file).
 	 */
 	constructor(json: JsonOption) {
 		if (json === undefined || json === false) {
 			this.mode = 'human';
-		} else if (json === true) {
+		} else if (json === true || json === '-') {
 			this.mode = 'stdout';
 		} else {
 			this.mode = 'file';
