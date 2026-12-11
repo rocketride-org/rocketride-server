@@ -329,7 +329,7 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
   - `'full'` adds payloads such as model requests, tool input and output, and answers.
   - A `use()` that reuses a running control (`reused` is true, as with `useExisting: true`) keeps that control's trace level and ignores this one; terminate the run and start it again to change the level
 - `name?: string` — display name for the task (shown in dashboards); derived from the filename when `filepath` is used
-- `env?: Record<string, string>` — accepted, so code written for earlier releases still compiles, and not sent: the client ignores it and sends none of its values
+- `env?: Record<string, string>` — deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection
 - `appId?: string` — the app this pipeline is run for: its registry name `developerId.slug` (see "Running a pipeline for an app" below; in an app on the shell, the app's client adds it). Omit it outside an app
 - `app?: AppPipeRef` — an app's OWN pipe, by reference, in place of `pipeline`/`filepath`: `{ appId, pipe, version }` (see "Running an app's own pipe by reference" below). No `token` or `appId` with it
 
