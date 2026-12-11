@@ -41,8 +41,8 @@ class IInstance(IInstanceBase):
 
         The resolver has applied the defaults and typed every value; the codes
         are stripped because the fact comparison is textual. Read through
-        ``settings`` (never ``IGlobal.config``) so a caller's env placeholder
-        resolves to that caller's value on a shared engine.
+        ``settings`` (never ``IGlobal.config``) so a caller's own values apply
+        on a shared engine.
         """
         cached = getattr(self, '_conversion_cache', None)
         if cached is not None:

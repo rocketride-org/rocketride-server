@@ -61,7 +61,10 @@ Provide the base URL of the Aparavi server, including its scheme, for example
 https://aparavi.example.com. The node removes a trailing slash before adding
 its database-query path. Change this value when the target Aparavi deployment
 changes; an empty or unreachable URL leaves the tool client uninitialized or
-causes its HTTP calls to return errors after a 30-second timeout.
+causes its HTTP calls to return errors after a 30-second timeout. With a
+password set (the node's own or its connection's), an `http://` URL is accepted
+only for a server on this machine (`localhost`, `127.0.0.1` or `::1`); use
+`https://` for any other server.
 
 ### Username and password
 

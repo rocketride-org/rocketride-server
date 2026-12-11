@@ -242,7 +242,7 @@ export interface ValidationError {
  * `lists_no_target` (a per-call node's chosen connection lists no target of
  * its own to choose from per call: it comes with `level` and `connection`).
  * Not looked up: `no_project_id`, `single_component`,
- * `signed_out`, `keyring_silent`, `session_changed`, `scope_from_environment`,
+ * `signed_out`, `keyring_silent`, `session_changed`,
  * `pipeline_key_too_long`, `node_error` (the node's own credential settings
  * are refused in `errors`).
  */
@@ -259,7 +259,6 @@ export type CredentialBindingReason =
 	| 'signed_out'
 	| 'keyring_silent'
 	| 'session_changed'
-	| 'scope_from_environment'
 	| 'pipeline_key_too_long'
 	| 'node_error';
 

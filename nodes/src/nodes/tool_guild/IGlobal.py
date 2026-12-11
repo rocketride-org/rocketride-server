@@ -106,8 +106,8 @@ class IGlobal(IGlobalBase):
     def beginGlobal(self) -> None:
         # The resolved config: the key halves, owner and workspace required by the
         # schema, the TLS switch and the session cap (agent, resultMode and timeout are
-        # per call), no process-env fallback (the credentials arrive as
-        # ${ROCKETRIDE_GUILD_*} references resolved per call)
+        # per call), no process-env fallback (the key halves are written in the
+        # node's settings or come from its Guild connection)
         cfg = self.config
 
         # NOTE: deliberately NOT validated via validate_public_url - Guild offers
@@ -124,7 +124,8 @@ class IGlobal(IGlobalBase):
         raw_id, raw_secret = str(cfg.apiKeyId or ''), str(cfg.apiKeySecret or '')
         key_id, key_secret = raw_id.strip(), raw_secret.strip()
         ca_pem = ''
-        if not raw_id and not raw_secret:
+        on_connection = not raw_id and not raw_secret
+        if on_connection:
             # Neither key half in the node: the key, endpoint and CA of its Guild connection, held on this instance
             key_id, key_secret, self.base_url, ca_pem = self._fetch_connection(self.base_url)
         elif not raw_id or not raw_secret:
@@ -153,6 +154,20 @@ class IGlobal(IGlobalBase):
         # requests never exhaust another's. An absent or None cap is the
         # schema's default; anything else outside 1..MAX_SESSIONS fails the start
         self.max_sessions = read_max_sessions(cfg.get('maxSessions'))
+
+        # Every call carries the key as HTTP Basic auth, readable in transit on plain http://; refused before the
+        # session holding it is built, a Guild server on this machine excepted. A whitespace-only half sends nothing
+        # (each call fails by name), so it has nothing to refuse
+        if key_id and key_secret:
+            # deferred: a cross-node lane test imports this module against an ai.common.utils stand-in without it
+            from ai.common.utils import refuse_key_in_clear
+
+            refuse_key_in_clear(
+                self.base_url,
+                sender='This Guild connection' if on_connection else 'The Guild node',
+                secret='its API key',
+                field='custom endpoint' if on_connection else 'Guild base URL',
+            )
 
         # One HTTP session for every call this caller makes, with the key as Basic
         # auth, trusting a connection's own CA beside the usual roots

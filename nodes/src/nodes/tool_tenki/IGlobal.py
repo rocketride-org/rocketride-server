@@ -74,7 +74,7 @@ from luxor_ai import (
 )
 
 # The Tenki-era names and their warnings live with the validator, which the editor loads without the SDK
-from .IValidator import _effective_base_url, _gateway_problem, _retired_names
+from .IValidator import _DEFAULT_BASE_URL, _effective_base_url, _gateway_problem, _retired_names
 from .sdk_shims import bound_file_calls, calls_until, control_plane_rpc, reset_data_plane, stop_keeping_output
 
 # The deadline of every control-plane and file call; git clones share it, so it never drops below the exec timeout.
@@ -95,6 +95,28 @@ _GONE_STATES = frozenset({'TERMINATING', 'TERMINATED', 'USER_SHUTDOWN'})
 TOOL_GROUPS = frozenset({'execution', 'filesystem', 'git'})
 # The longest node state keeps a value: the saved session id lives no longer, whatever the session's own lifetime.
 _STATE_MAX_TTL_SECS = 7 * 24 * 3600
+
+#: The credential type a node with no API key of its own asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'tenki'
+
+
+def _endpoint_of(base_url: str) -> tuple:
+    """
+    The API a URL names, for comparing two spellings: scheme (https when none) and host in any case, the default port
+    as none, the path without its trailing slash; empty and Tenki's API host are Luxor's public API.
+    """
+    url = _effective_base_url(base_url.strip() or _DEFAULT_BASE_URL)
+    if '://' not in url:
+        url = f'https://{url}'
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return (url,)
+    scheme = parts.scheme.lower()
+    if port == {'https': 443, 'http': 80}.get(scheme):
+        port = None
+    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
 
 
 def _gateway_url(base_url: str) -> str:
@@ -475,15 +497,31 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """Read and check the resolved config and build the client; no session is created here."""
-        # Step 1: the resolved config: every integer typed and ranged by the schema, the key a required secret
-        # (a ${ROCKETRIDE_TENKI_KEY} reference resolved per call). What the schema cannot express (the
-        # allowlist grammar, the secret wiring, the label, the sizing floors) is checked below.
+        # Step 1: the resolved config: every integer typed and ranged by the schema, the key a secret. What the
+        # schema cannot express (the allowlist grammar, the secret wiring, the label, the sizing floors) is checked
+        # below.
         cfg = self.config
         apikey = str(cfg.apikey or '').strip()
-        # Given an empty key the SDK falls back to LUXORAI_API_KEY, TENKI_API_KEY and the like, letting the engine host's
-        # environment decide which workspace is billed.
-        if not apikey:
-            raise Exception('tool_tenki: apikey is required')
+        base_url = str(cfg.base_url or '').strip()
+        gateway_url = str(cfg.gateway_url or '').strip()
+        # Decided on the stripped key, as the services.json "when" decides it (the server reads a whitespace-only
+        # setting as empty): absent, empty or whitespace is the connection mode, so the node fetches exactly when the
+        # server holds a connection for it
+        on_connection = not apikey
+        if on_connection:
+            # No key of the node's own: the key, API URL and gateway of its Luxor Sandbox connection; the client built
+            # on them below is held on this instance and closed in endGlobal. The fetch refuses an empty key, so the
+            # key is never empty past here: given one the SDK would fall back to LUXORAI_API_KEY, TENKI_API_KEY and
+            # the like, letting the engine host's environment decide which workspace is billed
+            apikey, base_url, gateway_url = self._fetch_connection(base_url, gateway_url)
+        # A login written into either address (https://user:pass@host) would be sent, and printed wherever the
+        # address is (the retired-host warning below quotes the API URL): refused first, on either path. Imported
+        # here as refuse_key_in_clear is, below
+        from ai.common.utils import refuse_url_userinfo
+
+        sender = 'This Luxor Sandbox connection' if on_connection else 'The Luxor Sandbox node'
+        refuse_url_userinfo(base_url, sender=sender, field='API URL')
+        refuse_url_userinfo(gateway_url, sender=sender, field='sandbox gateway URL')
         if not apikey.startswith(('lx_', 'tk_')):
             warning('tool_tenki: apikey must be a Luxor workspace API key, which starts with lx_')
 
@@ -509,8 +547,8 @@ class IGlobal(IGlobalBase):
 
         # Step 3: the endpoint. The schema's minLength counts whitespace, so a blank value passes it; given an
         # empty endpoint the SDK reads LUXORAI_API_ENDPOINT, TENKI_API_ENDPOINT and the like, letting the engine
-        # host's environment pick the endpoint.
-        base_url = cfg.base_url.strip()
+        # host's environment pick the endpoint. On a connection it is the connection's, Luxor's public API when it
+        # names none.
         if not base_url:
             raise Exception('tool_tenki: base_url is required')
         for retired in _retired_names(apikey, base_url):
@@ -523,12 +561,22 @@ class IGlobal(IGlobalBase):
         # tenki.gateway_url is where those variables' values go now; blank takes the SDK's own derivation. The
         # derivation runs either way, so an unparseable base_url is still refused naming its field.
         derived_gateway = _gateway_url(base_url)
-        gateway_url = str(cfg.gateway_url or '').strip()
         problem = _gateway_problem(gateway_url)
         if problem:
             # Warned, not refused, as the editor does: luxor-ai 1.5.2 dials the gateway only for SSH, which this
             # node never opens, so a malformed value stops nothing the node does
             warning(f'tool_tenki: {problem}')
+
+        # Step 4b: the key crossing a network unencrypted is refused before the connection that carries it is built;
+        # a Luxor on this machine (how the node is run in development) is excepted: the rule every node keeps. The
+        # gateway is checked only when it is configured: the one derived from an http:// API URL is ws://, and the
+        # API URL's own check covers it. A connection's addresses are checked as the node's own are. Imported here so
+        # the node's tests that stand in for the utils still load it
+        from ai.common.utils import refuse_key_in_clear
+
+        refuse_key_in_clear(base_url, sender=sender, secret='its API key', field='API URL')
+        if gateway_url:
+            refuse_key_in_clear(gateway_url, sender=sender, secret='its API key', field='sandbox gateway URL')
 
         # Step 5: the client, and the name a caller's session of this configuration is kept under, hashed so
         # no key appears in the caller's state. The control-plane connection, which carries the key, is built by
@@ -556,6 +604,46 @@ class IGlobal(IGlobalBase):
         # account holds (they live behind base_url and the key), so changing it must not strand a caller's session
         shape = [apikey, base_url, self.create_kwargs()]
         self.area = hashlib.sha256(json.dumps(shape, sort_keys=True).encode('utf-8')).hexdigest()[:16]
+
+    def _fetch_connection(self, node_base_url: str, node_gateway_url: str) -> tuple[str, str, str]:
+        """
+        The Luxor Sandbox connection's API key, API URL and sandbox gateway, fetched from the server for this control.
+
+        The key goes only to the connection's API URL (Luxor's public API when it names none) and its gateway (the one
+        derived from that API URL when it names none). An API URL or gateway set on the node beside a connection is
+        refused rather than either one silently deciding where the key goes; the node's default API URL (Luxor's
+        public API, in any spelling) is no setting of its own.
+
+        Args:
+            node_base_url: The node's API URL as resolved, stripped (its default when unset).
+            node_gateway_url: The node's sandbox gateway URL as resolved, stripped.
+
+        Returns:
+            ``(apikey, base_url, gateway_url)``, each stripped; the gateway empty when the connection names none.
+
+        Raises:
+            ValueError: An API URL or gateway of the node's own beside the connection, no connection to be had (the
+                server's words, and what to do), or a connection whose key is empty. Never quotes the key.
+        """
+        if _endpoint_of(node_base_url) != _endpoint_of(_DEFAULT_BASE_URL) or node_gateway_url:
+            raise ValueError(
+                'tool_tenki runs on a Luxor Sandbox connection, so its API URL and sandbox gateway are the '
+                "connection's; clear the node's API URL (or set it back to https://api.luxor.ai) and its Sandbox "
+                'gateway URL, and set them on the connection instead'
+            )
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'tool_tenki has no API key of its own, and no Luxor Sandbox connection could be had ({e}); set its '
+                'API key, or choose a connection for this node in its settings, or add one under Settings > Agent '
+                'Connections'
+            ) from None
+        apikey = str(fields.get('apikey') or '').strip()
+        if not apikey:
+            raise ValueError("tool_tenki: the Luxor Sandbox connection's API key is empty")
+        base_url = str(fields.get('base_url') or '').strip() or _DEFAULT_BASE_URL
+        return apikey, base_url, str(fields.get('gateway_url') or '').strip()
 
     def create_kwargs(self) -> dict:
         """The arguments a caller's new session is created with, all of them this configuration's."""

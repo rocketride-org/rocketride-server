@@ -6,18 +6,18 @@
       "name": "Discord Bot",
       "config": {
         "type": "discord",
+        "authMode": "connection",
         "parameters": {
-          "botToken": "${ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN}",
           "guildIds": [
-            "${ROCKETRIDE_DISCORD_GUILD_ID}"
+            "your-guild-id"
           ],
           "channelIds": [
-            "${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}"
+            "your-support-channel-id"
           ],
           "threadName": "{content}",
           "threadAutoArchiveMinutes": 1440,
           "allowedMentionRoleIds": [
-            "${ROCKETRIDE_DISCORD_TEAM_ROLE_ID}"
+            "your-team-role-id"
           ],
           "emitNoReply": true,
           "emitOutbound": true,

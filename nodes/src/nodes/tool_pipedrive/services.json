@@ -18,7 +18,6 @@
 			"title": "API Token",
 			"description": "Pipedrive API token (Settings -> Personal preferences -> API), or an OAuth access token. Tokens starting with a JWT-style prefix are sent as a Bearer header; everything else is sent as the api_token query parameter. Leave it empty to use a Pipedrive connection (Settings > Agent Connections) instead.",
 			"secret": true,
-			"env": "ROCKETRIDE_PIPEDRIVE_TOKEN",
 			"optional": true
 		},
 		"pipedrive.companyDomain": {

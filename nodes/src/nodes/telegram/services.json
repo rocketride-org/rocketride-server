@@ -39,7 +39,6 @@
 			"title": "Bot Token",
 			"description": "Telegram bot token from @BotFather (e.g. 123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11). Leave it empty when signing in with a Telegram connection.",
 			"secret": true,
-			"env": "ROCKETRIDE_TELEGRAM_BOT_TOKEN",
 			"optional": true
 		},
 		"telegram_connection.token": {

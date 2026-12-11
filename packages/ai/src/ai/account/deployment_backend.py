@@ -453,7 +453,8 @@ class FileDeploymentBackend:
 
         Returns:
             The new registry entry (version, sha256, publishedBy, ...). A pipe
-            without its format marker (the root ``schema: 2``) is refused.
+            without its format marker (the root ``schema: 2``) is refused, and
+            so is one holding a ``${...}`` placeholder or ``$ENV[...]``.
         """
         _safe_id(org_id, 'org_id')
         _safe_id(project_id, 'project_id')
@@ -477,7 +478,11 @@ class FileDeploymentBackend:
                 node_rule_problems,
                 reached_ids,
             )
-            from ai.modules.task.pipeline import format_marker_problem
+            from ai.modules.task.pipeline import (
+                engine_env_macro_errors,
+                format_marker_problem,
+                validate_placeholders,
+            )
 
             name = validate_pipe_name(project_id, 'project_id')
             _assert_file_id_matches(pipeline, name.pipe_id)
@@ -486,6 +491,11 @@ class FileDeploymentBackend:
             problem = format_marker_problem(pipeline)
             if problem is not None:
                 raise ValueError(problem)
+            # Every start refuses a ${...} placeholder and the engine's $ENV[...] macro, so publish refuses them
+            # too, in validate's words
+            placeholders = validate_placeholders(pipeline) + engine_env_macro_errors(pipeline)
+            if placeholders:
+                raise ValueError('placeholders: ' + '; '.join(e['message'] for e in placeholders))
             # What its first start would refuse in a component refuses the publish, in validate's words:
             # no provider, one no node serves, a config its node's schema refuses
             refused = component_problems(pipeline.get('components'), structural=True)

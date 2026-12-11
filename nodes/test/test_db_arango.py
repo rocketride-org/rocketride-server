@@ -30,6 +30,8 @@ import pytest
 import rocketlib as _real_rocketlib
 from rocketride import QuestionType as _RealQuestionType
 
+from ._real_utils import real_utils
+
 # ---------------------------------------------------------------------------
 # Capture lists for the stubbed loggers.
 # ---------------------------------------------------------------------------
@@ -160,6 +162,10 @@ def _build_import_stubs() -> dict:
     # (nodes/test/graph_arango/test_arango_no_environment.py reads it through the real libraries)
     ai_utils = types.ModuleType('ai.common.utils')
     ai_utils.no_cookie_session = lambda: SimpleNamespace()
+    # The start checks the endpoint before it sends the login: the REAL check, so a test's endpoint is
+    # judged as the engine judges it
+    ai_utils.refuse_key_in_clear = real_utils('cleartext').refuse_key_in_clear
+    ai_utils.refuse_url_userinfo = real_utils('cleartext').refuse_url_userinfo
 
     return {
         'rocketlib': rocketlib,

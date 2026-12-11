@@ -23,5 +23,5 @@
 /** The PACKAGE page (named-pipes mockups 2.3–2.10, 1.8b): Identity, API Params, Assets, Store, Requirements, Review. */
 export { default as PackagePanel } from './PackagePanel';
 export type { IPackagePanelProps, IPackageProject, IPackageSource, PackageSection } from './PackagePanel';
-export { callerNeedsOf, deployRequirements, publicParametersOf, requirementsLead, storeLadder } from './requirements';
+export { deployRequirements, publicParametersOf, requirementsLead, storeLadder } from './requirements';
 export type { IPublicParameter, IRequirementsProject, IRequirementsVersion } from './requirements';

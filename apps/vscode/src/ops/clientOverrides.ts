@@ -41,14 +41,7 @@ function slotClient(connectionManager: ConnectionManager, connection?: 'dev' | '
 export function registerVscodeClientOverrides(bus: IOpBus, connectionManager: ConnectionManager): void {
 	const impls: OpImplTable<HostOpMap> = {
 		'host.env.get': async (p) => slotClient(connectionManager, p.connection).account.getEnv(p.scope, p.scopeId),
-		'host.env.set': async (p) => {
-			const result = await slotClient(connectionManager, p.connection).account.setEnv(p.scope, p.env, p.scopeId);
-			// Env-gate consumers (ProjectProvider) watch the slot's manager.
-			const manager = p.connection === 'deploy' ? DeployManager.getDeployInstance() : connectionManager;
-			// eslint-disable-next-line @typescript-eslint/no-explicit-any
-			(manager as any).emit?.('shell:envKeysChanged');
-			return result;
-		},
+		'host.env.set': async (p) => slotClient(connectionManager, p.connection).account.setEnv(p.scope, p.env, p.scopeId),
 	};
 	registerOpHandlers<HostOpMap>(bus, impls);
 }

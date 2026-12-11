@@ -23,6 +23,7 @@ Covers:
 
 from __future__ import annotations
 
+import runpy
 import sys
 import types
 from pathlib import Path
@@ -30,6 +31,9 @@ from pathlib import Path
 import pytest
 
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_mem0'
+
+#: The clear-text rule's own file: the node's start refuses the key on plain http:// to another machine with it
+_CLEARTEXT_PATH = _NODE_DIR.parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'cleartext.py'
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +80,8 @@ def _ensure_ai_common() -> None:
     sys.modules['ai.common'].__path__ = []
     sys.modules['ai.common.utils'].normalize_tool_input = _passthrough
     sys.modules['ai.common.utils'].no_cookie_session = _stand_in_session
+    sys.modules['ai.common.utils'].refuse_key_in_clear = runpy.run_path(str(_CLEARTEXT_PATH))['refuse_key_in_clear']
+    sys.modules['ai.common.utils'].refuse_url_userinfo = runpy.run_path(str(_CLEARTEXT_PATH))['refuse_url_userinfo']
 
 
 def _stand_in_session():
@@ -553,6 +559,21 @@ def test_every_request_goes_through_the_session_opened_at_start(monkeypatch):
     glb.endGlobal()
     assert session.closed is True
     assert glb.session is None
+
+
+def test_a_blank_key_names_the_setting_never_a_variable():
+    """A whitespace-only key with no connection to be had fails the start naming the API key setting, not a variable.
+
+    A whitespace-only key is the connection mode, as the server's "when" reads it; this stand-in has no server, so
+    the start fails as a missing connection does.
+    """
+    glb = _make_global()
+    glb.config = types.SimpleNamespace(api_key='   ', base_url='https://api.mem0.ai/')
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+    message = str(refused.value)
+    assert 'set its API key' in message and 'Settings > Agent Connections' in message
+    assert 'ROCKETRIDE_' not in message and '${' not in message
 
 
 def test_a_self_hosted_server_is_checked_against_the_system_trust_store():

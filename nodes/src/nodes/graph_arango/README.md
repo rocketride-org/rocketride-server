@@ -50,7 +50,11 @@ Configure the endpoint, database, credentials, and an accurate database descript
 
 ## Authentication
 
-The default `userpass` method uses `user` and `password`; a blank user falls back to `root`. The `token` method passes the configured bearer/JWT token to the ArangoDB client. Startup verifies the configured database and performs a `RETURN 1` probe, so connection and permission failures surface before processing questions.
+The default `userpass` method uses `user` and `password`; a blank user falls back to `root`. The `token` method passes the configured bearer/JWT token to the ArangoDB client.
+
+The `connection` method signs in with an ArangoDB connection, chosen in Settings > Agent Connections. The connection holds the server's endpoint (several hosts of one cluster separated by commas), a user (empty is `root`), and exactly one of a password or a bearer/JWT token. The node fetches it once when it starts and sends the login only to the connection's endpoint; the node's own `endpoint` is not used, and its `database` still is. Only this method asks for a connection: a node on `userpass` (an empty password included, a login ArangoDB accepts) or `token` uses its own settings and runs as before.
+
+With a password or token set, whether the node's own or its connection's, an `http://` endpoint is accepted only for a server on this machine (`localhost`, `127.0.0.1` or `::1`, as in the default `http://localhost:8529`); use `https://` for any other server. Startup verifies the configured database and performs a `RETURN 1` probe, so connection and permission failures surface before processing questions.
 
 The client sends on an HTTP session of the node's own. It reads no proxy setting (`HTTPS_PROXY`, `HTTP_PROXY`), certificate bundle (`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`) or `.netrc` login from the engine's environment, and keeps no cookie. TLS is verified against the certificate roots the HTTP library ships with.
 
@@ -79,7 +83,7 @@ Every question on the `questions` lane takes the natural-language path, whatever
 | `arangodb.auth_method` | `string` | **Authentication** | `"userpass"` |
 | `arangodb.database` | `string` | **Database name**<br/>Name of the ArangoDB database to query. '_system' is the built-in default — point this at your application database. | `"_system"` |
 | `arangodb.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its collections, graphs and domain — this helps the LLM generate more accurate AQL queries. | `""` |
-| `arangodb.endpoint` | `string` | **Connection endpoint**<br/>HTTP(S) endpoint for the ArangoDB server. Use http://host:8529 for self-host/Docker, or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud (TLS). | `"http://localhost:8529"` |
+| `arangodb.endpoint` | `string` | **Connection endpoint**<br/>HTTP(S) endpoint for the ArangoDB server: http://localhost:8529 for a server on this machine, https://<host>:8529 for a self-hosted server elsewhere (a password or token is never sent over plain http:// to another machine), or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud. | `"http://localhost:8529"` |
 | `arangodb.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated AQL query | `5` |
 | `arangodb.max_execute_rows` | `integer` | **Max result rows**<br/>Maximum number of rows returned by a query, at most 25,000. Also caps the execute tool's raw AQL; a statement that exceeds it fails rather than streaming unbounded results. | `25000` |
 | `arangodb.password` | `string` | **Password**<br/>Password to authenticate with the ArangoDB instance. |  |

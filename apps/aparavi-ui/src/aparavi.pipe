@@ -87,9 +87,6 @@
       "provider": "aparavi_aql",
       "name": "Aparavi AQL",
       "config": {
-        "url": "${ROCKETRIDE_APARAVI_URL}",
-        "user": "${ROCKETRIDE_APARAVI_USER}",
-        "password": "${ROCKETRIDE_APARAVI_PASSWORD}",
         "db_description": "Enterprise file metadata — documents, emails, images, and other files from connected data sources."
       },
       "ui": {

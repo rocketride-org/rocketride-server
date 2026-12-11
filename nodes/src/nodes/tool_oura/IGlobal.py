@@ -58,16 +58,17 @@ class IGlobal(IGlobalBase):
 
         load_depends(__file__)
 
-        # The token reaches the node through its config (a ${ROCKETRIDE_OURA_TOKEN}
-        # reference resolved per call), or, left empty, from its Oura connection, held
-        # on this instance; there is no process-env fallback
+        # The token reaches the node through its config (written in its Access Token
+        # setting), or, left empty, from its Oura connection, held on this instance;
+        # there is no process-env fallback
         token = str(self.config.token or '').strip()
         if not token:
             token = self._fetch_connection()
         self.token = token
         if not self.token:
             raise Exception(
-                'tool_oura: token is required (set it in the node config, a ${ROCKETRIDE_OURA_TOKEN} reference)'
+                "tool_oura: token is required - write it in the node's Access Token setting, or choose an Oura "
+                'connection for the node'
             )
 
         # The one client (base URL and bearer) every request of this configuration goes through

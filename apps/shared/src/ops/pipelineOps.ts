@@ -25,7 +25,7 @@ import type { TaskRunRef } from '../tools/pipelines/sidebar/types';
 
 /**
  * What `host.pipeline.load` answers: the document's full boot state. The
- * framework-global facts (connection, services, env keys, cloud setup) ride
+ * framework-global facts (connection, services, cloud setup) ride
  * their own topics — this is only what is PER-DOCUMENT.
  *
  * `doc` kinds: a document URI for the editor, or `task:<projectId>.<sourceId>`
@@ -44,7 +44,6 @@ export interface PipelineLoadPayload {
 	isNew: boolean;
 	isReadonly?: boolean;
 	oauthReturnUrl?: string;
-	envKeys?: string[];
 }
 
 // RETAINED TOPICS / SIGNALS the pipeline page rides (host = the writer,
@@ -56,7 +55,7 @@ export interface PipelineLoadPayload {
 //                               after applying (the one sanctioned
 //                               consumer-retract: the value is a one-shot
 //                               credential, not state)
-//   pipeline:env / pipeline:cloudSetup — see steps above (global retained)
+//   pipeline:cloudSetup — see steps above (global retained)
 
 /** The pipeline editor's host-verb op map. */
 export interface PipelineHostOpMap extends ShellOpMap {
@@ -91,9 +90,6 @@ export interface PipelineHostOpMap extends ShellOpMap {
 	 *  the registry holds exactly what is on disk. Rejects with the failure
 	 *  message — the bus carries the error, so no result correlation. */
 	'host.pipeline.publish': ShellOpSpec<{ doc: string; comment?: string; deployTo?: string }, void>;
-	/** ROCKETRIDE_* refs the canvas found that are not in the env — the host
-	 *  offers the add-variables flow. */
-	'host.pipeline.missingEnv': ShellOpSpec<{ keys: string[] }, void>;
 	/** Opens a docs URL in the system browser (scheme-allowlisted). A node's
 	 *  front end is never a URL: that is `host.pipeline.openTool`. */
 	'host.pipeline.openLink': ShellOpSpec<{ url: string }, void>;

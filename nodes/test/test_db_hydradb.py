@@ -153,6 +153,9 @@ def _install_stubs():
     # The node's client keeps no cookies through the engine's own helper: the REAL one, loaded from
     # its file with the module it imports (_real_utils), so the test cannot pass on a policy it invented
     ai_common_utils.no_cookies = real_utils('no_env_http').no_cookies
+    # The start checks the connection's endpoint before it sends the key: the REAL check, so a test's
+    # endpoint is judged as the engine judges it
+    ai_common_utils.refuse_key_in_clear = real_utils('cleartext').refuse_key_in_clear
 
     ai.common = ai_common
     ai_common.utils = ai_common_utils

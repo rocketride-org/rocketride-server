@@ -11,12 +11,31 @@
 	"documentation": "https://docs.rocketride.ai/nodes/tool_redis",
 	"description": ["Namespaced Redis and Valkey GET, SET, TTL, EXPIRE, INCR, SCAN and DELETE tools. Read-only by default; bounded UTF-8 data and explicit expiry."],
 	"lanes": {},
+	//
+	// Optional:
+	//		Local property definitions. Signing in with a Redis connection
+	//		(authMode "connection"), the host, port, username, password and TLS
+	//		switch are the connection's (the tool_redis_connection.* fields, which
+	//		only the credentials block below uses); the key prefix, database,
+	//		write gate, timeouts and limits stay the node's. authMode is a root
+	//		setting, as a credentials block's "when" names root settings only.
+	//
 	"propertyDefinitions": {
+		"tool_redis.authMode": {
+			"type": "string",
+			"title": "Sign in with",
+			"description": "Where the Redis host and login come from: the settings below, or a Redis connection (Settings > Agent Connections). On a connection the node's own host, port, username and TLS switch are not used, and its own password must be left empty.",
+			"default": "settings",
+			"enum": [
+				["settings", "The host and login in these settings"],
+				["connection", "A Redis connection (Settings > Agent Connections)"]
+			]
+		},
 		"tool_redis.host": {
 			"type": "string",
 			"title": "Host",
 			"default": "localhost",
-			"description": "Redis host reachable from the engine, or rediss://host:port for TLS. Cloud requires TLS and exclusively public addresses; local engines allow localhost."
+			"description": "Redis host reachable from the engine, or rediss://host:port for TLS. Cloud requires TLS and exclusively public addresses; local engines allow localhost. Not used when signing in with a Redis connection: the connection's host is."
 		},
 		"tool_redis.port": {
 			"type": "integer",
@@ -44,9 +63,8 @@
 			"type": "string",
 			"title": "Password",
 			"default": "",
-			"description": "Redis password or a RocketRide secret reference. Stored as a secure credential field.",
+			"description": "The Redis password, written in this setting. Leave it empty for a server with no password, and when signing in with a Redis connection.",
 			"secret": true,
-			"env": "ROCKETRIDE_REDIS_PASSWORD",
 			"required": false
 		},
 		"tool_redis.use_tls": {
@@ -54,6 +72,38 @@
 			"title": "Use TLS",
 			"default": false,
 			"description": "Enable TLS with required certificate and hostname verification."
+		},
+		"tool_redis_connection.host": {
+			"type": "string",
+			"title": "Host",
+			"description": "The Redis or Valkey server's host name or address, such as redis.example.com, or rediss://host:port to use TLS. The node sends this connection's login only to this server. A hosted engine requires TLS and exclusively public addresses; a local engine allows localhost.",
+			"required": true
+		},
+		"tool_redis_connection.port": {
+			"type": "integer",
+			"title": "Port",
+			"default": 6379,
+			"description": "The port the server answers on: 6379 unless the server says otherwise. A rediss://host:port host gives its own.",
+			"minimum": 1,
+			"maximum": 65535
+		},
+		"tool_redis_connection.username": {
+			"type": "string",
+			"title": "Username (optional)",
+			"description": "The Redis ACL user the node signs in as. Leave it empty for the default user."
+		},
+		"tool_redis_connection.password": {
+			"type": "string",
+			"title": "Password (optional)",
+			"secret": true,
+			"trim": false,
+			"description": "The password the node signs in with. Leave it empty for a server with no password."
+		},
+		"tool_redis_connection.use_tls": {
+			"type": "boolean",
+			"title": "Use TLS",
+			"default": false,
+			"description": "Connect with TLS, with required certificate and hostname verification. A rediss:// host always uses TLS."
 		},
 		"tool_redis.key_prefix": {
 			"type": "string",
@@ -116,7 +166,26 @@
 			"maximum": 65536
 		}
 	},
-	"properties": ["tool_redis.host", "tool_redis.port", "tool_redis.db", "tool_redis.username", "tool_redis.password", "tool_redis.use_tls", "tool_redis.key_prefix", "tool_redis.allow_writes", "tool_redis.default_ttl_seconds", "tool_redis.socket_connect_timeout", "tool_redis.socket_timeout", "tool_redis.max_connections", "tool_redis.max_value_bytes"],
+	"properties": ["tool_redis.authMode", "tool_redis.host", "tool_redis.port", "tool_redis.db", "tool_redis.username", "tool_redis.password", "tool_redis.use_tls", "tool_redis.key_prefix", "tool_redis.allow_writes", "tool_redis.default_ttl_seconds", "tool_redis.socket_connect_timeout", "tool_redis.socket_timeout", "tool_redis.max_connections", "tool_redis.max_value_bytes"],
+	//
+	// Optional:
+	//		The connection mode (authMode "connection"): a Redis connection the
+	//		server holds, its host, port, username, password and TLS switch. The
+	//		node fetches it when it starts, with self.server.credentials('redis'),
+	//		and sends the login only to the connection's host, under the same host
+	//		policy as its own host; the key prefix, database, write gate, timeouts
+	//		and limits stay the node's. The node's own password is read there only
+	//		to refuse one set beside the connection. The settings mode (an empty
+	//		password included: a server with no authentication), and a stored
+	//		pipeline with no authMode, ask for no connection and run as before.
+	//
+	"credentials": {
+		"type": "redis",
+		"label": "Redis",
+		"description": "A Redis or Valkey server: its host and port, with an optional ACL username and password and the TLS switch (a rediss:// host uses TLS). The node sends the login only to that server.",
+		"properties": ["tool_redis_connection.host", "tool_redis_connection.port", "tool_redis_connection.username", "tool_redis_connection.password", "tool_redis_connection.use_tls"],
+		"when": { "authMode": ["connection"] }
+	},
 	"test": {
 		"config": {
 			"port": 6381

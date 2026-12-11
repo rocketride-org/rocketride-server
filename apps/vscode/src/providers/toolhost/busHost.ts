@@ -400,8 +400,7 @@ export class BusHost {
 		this.disposables.push({ dispose: () => this.connectionManager.off('shell:connected', resubscribe) });
 	}
 
-	/** Fire-and-forget op to EVERY attached realm (host pushes like the
-	 *  Environment page's prefill ride this). */
+	/** Fire-and-forget op to EVERY attached realm (host pushes ride this). */
 	public broadcastEmitOp(op: string, params: unknown): void {
 		this.router.broadcastEmitOp(op, params);
 	}

@@ -1,5 +1,5 @@
 {
-	"comment": "Every component the rewrite of the shipped pipelines into the current format changed: the values its old file ran with (the old node-config format read the way the old node read it, profiles applied) that are settings of its node now, which the new file must resolve to through the node schema, defaults filled in (test_bundled_pipe_scopes). \"equivalent\" names a member whose form changed while its meaning did not; \"notASettingNow\" names the old members its node no longer takes (moved to its connection, or removed). Taken from the files before the rewrite.",
+	"comment": "Every component the rewrite of the shipped pipelines into the current format changed: the values its old file ran with (the old node-config format read the way the old node read it, profiles applied) that are settings of its node now, which the new file must resolve to through the node schema, defaults filled in (test_bundled_pipe_scopes). \"equivalent\" names a member whose form changed while its meaning did not; \"notASettingNow\" names the old members its node no longer takes (moved to its connection, or removed). Taken from the files before the rewrite. A value an old file took from a ${ROCKETRIDE_...} placeholder, which no pipeline takes now, is the value the file writes in its place, or is left out where the node takes it from its connection.",
 	"cases": [
 		{
 			"file": "apps/aparavi-ui/src/aparavi.pipe",
@@ -51,11 +51,13 @@
 			"id": "aparavi_aql_1",
 			"provider": "aparavi_aql",
 			"ran": {
-				"db_description": "Enterprise file metadata — documents, emails, images, and other files from connected data sources.",
-				"password": "${ROCKETRIDE_APARAVI_PASSWORD}",
-				"url": "${ROCKETRIDE_APARAVI_URL}",
-				"user": "${ROCKETRIDE_APARAVI_USER}"
-			}
+				"db_description": "Enterprise file metadata — documents, emails, images, and other files from connected data sources."
+			},
+			"notASettingNow": [
+				"password",
+				"url",
+				"user"
+			]
 		},
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/agentic-chat.pipe",
@@ -811,14 +813,11 @@
 			"provider": "db_arango",
 			"ran": {
 				"allow_execute": false,
-				"auth_method": "userpass",
-				"database": "${ROCKETRIDE_ARANGO_DB}",
+				"auth_method": "connection",
+				"database": "your-database",
 				"db_description": "Application database with users, orders and a social graph (people connected by a 'knows' edge collection).",
-				"endpoint": "${ROCKETRIDE_ARANGO_ENDPOINT}",
 				"max_attempts": 5,
-				"max_execute_rows": 25000,
-				"password": "${ROCKETRIDE_ARANGO_PASSWORD}",
-				"user": "${ROCKETRIDE_ARANGO_USER}"
+				"max_execute_rows": 25000
 			}
 		},
 		{
@@ -900,17 +899,12 @@
 				"allow_writes": false,
 				"db_description": "Social graph: Person nodes connected by KNOWS relationships, and Person-[:LIVES_IN]->City.",
 				"graph": "smoke",
-				"host": "${ROCKETRIDE_FALKORDB_HOST}",
 				"max_attempts": 5,
 				"max_execute_rows": 25000,
 				"max_rows": 250,
-				"mode": "manual",
-				"password": "${ROCKETRIDE_FALKORDB_PASSWORD}",
-				"port": 6379,
-				"profile": "default",
-				"query_timeout_ms": 30000,
-				"tls": false,
-				"username": "${ROCKETRIDE_FALKORDB_USER}"
+				"mode": "connection",
+				"profile": "connection",
+				"query_timeout_ms": 30000
 			}
 		},
 		{
@@ -938,17 +932,15 @@
 			"id": "tool_guild_1",
 			"provider": "tool_guild",
 			"ran": {
-				"agent": "${ROCKETRIDE_GUILD_AGENT}",
-				"apiKeyId": "${ROCKETRIDE_GUILD_KEY_ID}",
-				"apiKeySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}",
+				"agent": "your-agent",
 				"baseUrl": "https://app.guild.ai",
 				"maxSessions": 10,
-				"owner": "${ROCKETRIDE_GUILD_OWNER}",
+				"owner": "your-guild-owner",
 				"resultMode": "wait",
 				"timeout": 300,
 				"type": "tool_guild",
 				"verifyTls": true,
-				"workspace": "${ROCKETRIDE_GUILD_WORKSPACE}"
+				"workspace": "your-workspace"
 			}
 		},
 		{
@@ -996,17 +988,15 @@
 			"id": "tool_guild_1",
 			"provider": "tool_guild",
 			"ran": {
-				"agent": "${ROCKETRIDE_GUILD_AGENT}",
-				"apiKeyId": "${ROCKETRIDE_GUILD_KEY_ID}",
-				"apiKeySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}",
+				"agent": "your-agent",
 				"baseUrl": "https://app.guild.ai",
 				"maxSessions": 10,
-				"owner": "${ROCKETRIDE_GUILD_OWNER}",
+				"owner": "your-guild-owner",
 				"resultMode": "wait",
 				"timeout": 300,
 				"type": "tool_guild",
 				"verifyTls": true,
-				"workspace": "${ROCKETRIDE_GUILD_WORKSPACE}"
+				"workspace": "your-workspace"
 			}
 		},
 		{
@@ -1043,7 +1033,7 @@
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1061,7 +1051,7 @@
 			"id": "sub_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1070,7 +1060,7 @@
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1088,7 +1078,7 @@
 			"id": "sub_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1097,7 +1087,7 @@
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1115,7 +1105,7 @@
 			"id": "sub_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1124,7 +1114,7 @@
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1151,7 +1141,7 @@
 			"id": "sub_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1160,7 +1150,7 @@
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1178,7 +1168,7 @@
 			"id": "main_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1348,8 +1338,7 @@
 			"id": "tool_n8n_1",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1414,8 +1403,7 @@
 			"id": "tool_n8n_1",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1444,8 +1432,7 @@
 			"id": "n8n_sync",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1464,9 +1451,8 @@
 			"id": "n8n_async",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
 				"asyncTimeout": 120,
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "async",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1484,8 +1470,7 @@
 			"id": "n8n_seq1",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1504,8 +1489,7 @@
 			"id": "n8n_seq2",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1544,8 +1528,7 @@
 			"id": "tool_n8n_1",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1661,7 +1644,7 @@
 			"id": "chroma_1",
 			"provider": "chroma",
 			"ran": {
-				"collection": "${ROCKETRIDE_COLLECTION_NAME}",
+				"collection": "documents",
 				"serverName": "chroma"
 			},
 			"notASettingNow": [
@@ -1694,7 +1677,7 @@
 			"id": "chroma_2",
 			"provider": "chroma",
 			"ran": {
-				"collection": "${ROCKETRIDE_COLLECTION_NAME}",
+				"collection": "documents",
 				"serverName": "chroma",
 				"top_k": 50
 			},
@@ -1856,7 +1839,7 @@
 			"id": "agent_llm_1",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1874,7 +1857,7 @@
 			"id": "sub_llm_1",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1883,7 +1866,7 @@
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1901,7 +1884,7 @@
 			"id": "agent_2_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1919,7 +1902,7 @@
 			"id": "sub_llm2",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1942,7 +1925,7 @@
 				"instructions": [
 					"You are a Google Sheets assistant. Use the attached Google Sheets tools to read and write spreadsheets for the user.",
 					"Choose the right tool for the requested operation and available identifiers, such as a spreadsheet id, sheet id, or A1 range: spreadsheet_get (metadata + sheet ids), values_get / values_batch_get (read), values_update / values_append / values_clear (write cells), spreadsheet_create, sheet_add / sheet_delete / sheet_duplicate / sheet_copy_to (tabs), or batch_update (formatting/charts/structure). Call check_connection first if a call fails with a scope or permission error.",
-					"Report what the invoked tool returns and summarize the result, including operation-specific identifiers such as spreadsheet id, sheet id, or range when present; do not assume or invent an A1 range. If a call fails with an auth error, tell the user to complete Google sign-in in the node config or raise the access tier."
+					"Report what the invoked tool returns and summarize the result, including operation-specific identifiers such as spreadsheet id, sheet id, or range when present; do not assume or invent an A1 range. If a call fails with an auth error, tell the user to check the Google Sheets connection chosen for the node and that the spreadsheet is shared with its service account's email, or to raise the access tier."
 				],
 				"max_waves": 10,
 				"require_tool_call": false,
@@ -1976,8 +1959,7 @@
 			"provider": "tool_sheets",
 			"ran": {
 				"access": "write",
-				"authType": "user",
-				"userAuth": "${ROCKETRIDE_GOOGLE_SHEETS_USER_TOKEN}"
+				"authType": "connection"
 			},
 			"notASettingNow": [
 				"adminEmail",
@@ -2036,11 +2018,11 @@
 				"search_limit": 10,
 				"search_mode": "compose",
 				"type": "tool_xtrace_memory",
-				"user_id": "demo-user",
 				"wait": true
 			},
 			"notASettingNow": [
-				"show_advanced"
+				"show_advanced",
+				"user_id"
 			]
 		},
 		{
@@ -2374,16 +2356,16 @@
 			"ran": {
 				"allowedBotIds": [],
 				"allowedMentionRoleIds": [
-					"${ROCKETRIDE_DISCORD_TEAM_ROLE_ID}"
+					"your-team-role-id"
 				],
-				"botToken": "${ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN}",
+				"authMode": "connection",
 				"channelIds": [
-					"${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}"
+					"your-support-channel-id"
 				],
 				"emitNoReply": true,
 				"emitOutbound": true,
 				"guildIds": [
-					"${ROCKETRIDE_DISCORD_GUILD_ID}"
+					"your-guild-id"
 				],
 				"replyMode": "reply",
 				"requireMentionChannelIds": [],
@@ -2466,7 +2448,7 @@
 			"ran": {
 				"agent_description": "",
 				"instructions": [
-					"You are a git agent with access to a pre-configured repository via the ROCKETRIDE_GIT_REPO_PATH environment variable.",
+					"You are a git agent with access to a pre-configured repository: the one the git tool node's Repository path names.",
 					"",
 					"Carry out whatever the user asks using the available git tools. Use your judgement to decide which tools to call and in what order.",
 					"",
@@ -2506,13 +2488,11 @@
 			"id": "tool_git_1",
 			"provider": "tool_git",
 			"ran": {
-				"authType": "token",
+				"authType": "connection",
 				"readOnlyMode": true,
-				"repoPath": "${ROCKETRIDE_GIT_REPO_PATH}",
+				"repoPath": "/path/to/your/repository",
 				"safeMode": true,
-				"token": "${ROCKETRIDE_GITHUB_TOKEN}",
-				"type": "tool_git",
-				"username": "git"
+				"type": "tool_git"
 			},
 			"notASettingNow": [
 				"sshKey",

@@ -44,11 +44,11 @@ Takes no arguments. Deletes the caller's sandbox, with its files and installed p
 
 ## Configuration
 
-Provide the API key, then keep the defaults unless a particular sandbox workload needs a different image, language, lifetime, or output budget.
+Provide the API key (or a Daytona connection, below), then keep the defaults unless a particular sandbox workload needs a different image, language, lifetime, or output budget.
 
 ### API URL, Target Region, and Snapshot
 
-Leave **API URL** blank to use Daytona's cloud API (`https://app.daytona.io/api`); set it only for a different Daytona endpoint. Leave **Target Region** blank to use the organization's default target, or select a target for a specific region: a blank target is the organization's default region; the Daytona SDK then reads `DAYTONA_TARGET` if the operator passed it to tasks. **Snapshot** is also optional and is passed when creating the sandbox; use it when a known snapshot supplies the runtime state your workload requires.
+Leave **API URL** blank to use Daytona's cloud API (`https://app.daytona.io/api`); set it only for a different Daytona endpoint. Because the node sends its API key to that endpoint, an `http://` API URL is accepted only for a Daytona on this machine (`localhost`, `127.0.0.1` or `::1`); anywhere else it must be `https://`, and the node refuses to start, in words, before the key is sent. Leave **Target Region** blank to use the organization's default target, or select a target for a specific region: a blank target is the organization's default region; the Daytona SDK then reads `DAYTONA_TARGET` if the operator passed it to tasks. **Snapshot** is also optional and is passed when creating the sandbox; use it when a known snapshot supplies the runtime state your workload requires.
 
 ### Language
 
@@ -64,7 +64,11 @@ Both `run_code` and `run_command` use **Execution Timeout**, which defaults to 1
 
 ## Authentication
 
-Provide a Daytona API key in **API Key**. The node fails pipeline startup when the key is empty.
+Provide a Daytona API key in **API Key**, or leave **API Key** empty and use a Daytona connection (below).
+
+### Agent Connections
+
+With **API Key** empty, the node holds no key of its own: it uses the one a **Daytona** connection holds (Settings > Agent Connections > Add connection > Daytona, then choose it for the node, for yourself, your team or the workspace). The connection holds the API key and, optionally, an **API URL** (empty is Daytona's cloud API, `https://app.daytona.io/api`) and the **Target Region** the key is scoped to. The node fetches the connection when the pipeline starts and keeps its client until the pipeline ends; the key goes only to the connection's API URL, under the same `http://` rule as the node's own (only a Daytona on this machine may take it over plain `http://`). On a connection the API URL is the connection's: an **API URL** set on the node (other than Daytona's cloud API) fails the start saying so. The region is the connection's when it names one, and the node's own **Target Region** otherwise; a node **Target Region** other than the connection's fails the start. A pipeline whose node has neither a key nor a connection fails to start with a sentence naming what to do. Every pipeline saved with a key runs exactly as before and asks for no connection.
 
 ## Notes
 
@@ -86,7 +90,7 @@ What ends a sandbox is Daytona's auto-stop, or `end_sandbox`: nothing tells the 
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `tool_daytona.api_url` | `string` | **API URL**<br/>Daytona API endpoint. Leave empty for the default cloud (https://app.daytona.io/api); set for self-hosted Daytona. | `""` |
-| `tool_daytona.apikey` | `string` | **API Key**<br/>Daytona API key (app.daytona.io → Keys). | `""` |
+| `tool_daytona.apikey` | `string` | **API Key**<br/>Daytona API key (app.daytona.io → Keys). Leave it empty to use a Daytona connection (Settings > Agent Connections) instead. | `""` |
 | `tool_daytona.auto_stop_minutes` | `integer` | **Auto-stop (minutes)**<br/>How long a caller's sandbox lives without use: after this many idle minutes Daytona stops it and, being ephemeral, deletes it with its files. Until then the caller's later requests reconnect to it. This is what ends a sandbox nobody uses any more. | `5` |
 | `tool_daytona.exec_timeout_secs` | `integer` | **Execution Timeout (seconds)**<br/>Max seconds a single run_code/run_command call may take. | `120` |
 | `tool_daytona.language` | `string` | **Language**<br/>Language runtime for run_code in the sandbox. | `"python"` |

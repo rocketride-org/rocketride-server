@@ -23,10 +23,10 @@
 """The global key and the release of IGlobals (plan 4.1 rule 1).
 
 Every control carries a GLOBAL KEY: the SHA-256 of the canonical JSON of its
-resolved configuration with its env filled in (``resolved_caller_config()``),
-so two controls of one resolved configuration carry the same one however their
-specs spell it, and a control of another configuration (another value, another
-env value) carries its own.
+resolved configuration as written (``resolved_caller_config()``), so two
+controls of one resolved configuration carry the same one however their specs
+spell it and whoever runs them, and a control of another configuration carries
+its own.
 
 It is no longer what an IGlobal is SHARED by. The engine keys an IGlobal by
 control, org, user and this key, so one caller's IGlobal is never another's
@@ -157,7 +157,7 @@ async def test_two_controls_of_one_resolved_configuration_have_the_same_fingerpr
 @pytest.mark.asyncio
 async def test_the_key_hashes_each_nodes_resolved_values_and_nothing_the_resolver_skips(catalog, engines, monkeypatch):
     """
-    The bytes are the resolved config by stack index: defaults in, env filled, a skipped key nowhere.
+    The bytes are the resolved config by stack index: defaults in, a skipped key nowhere.
 
     The resolver skips a stale ``secureParameters`` block a saved pipeline
     may still carry (``LEGACY_ENGINE_KEYS``), and nothing puts it back: specs
@@ -234,44 +234,34 @@ async def test_two_specs_apart_only_in_a_stale_block_are_one_control(catalog, en
 
 
 @pytest.mark.asyncio
-async def test_a_different_env_value_is_a_different_key(catalog, engines, deployments, monkeypatch):
-    """One spec, one config hash, two team contexts: the opens carry two values, so two keys."""
-
-    async def merged(user_id, org_id, team_id):
-        return {'ROCKETRIDE_TONE': f'tone-of-{team_id}'}
-
-    monkeypatch.setattr(deployments, 'get_merged_env', merged)
+async def test_the_key_is_the_same_in_every_team_context_and_with_any_env_sent(catalog, engines):
+    """One spec in two team contexts, and once with an ``env`` sent: the config as written is one key."""
     ts = _server()
-    a = await _start(ts, _pipeline(instructions=['${ROCKETRIDE_TONE}']), user='user-a', team='team-1')
-    b = await _start(
-        ts, _pipeline(project_id='other', instructions=['${ROCKETRIDE_TONE}']), user='user-a', team='team-2'
-    )
-    same = await _start(
-        ts, _pipeline(project_id='third', instructions=['${ROCKETRIDE_TONE}']), user='user-a', team='team-1'
+    a = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a', team='team-1')
+    b = await _start(ts, _pipeline(project_id='other', instructions=['Be brief.']), user='user-a', team='team-2')
+    sent = await _start(
+        ts, _pipeline(project_id='third', instructions=['Be brief.']), user='user-a', env={'ROCKETRIDE_TONE': 'warm'}
     )
 
     assert a.task is b.task and a.config_hash == b.config_hash
-    assert a.global_key != b.global_key
-    # The same env value is the same key
-    assert same.global_key == a.global_key
+    assert a.global_key == b.global_key == sent.global_key
+    # Another written value is another key
+    other = await _start(ts, _pipeline(project_id='fourth', instructions=['Be thorough.']), user='user-a')
+    assert other.global_key != a.global_key
 
 
 @pytest.mark.asyncio
-async def test_the_key_is_recomputed_when_the_env_changes(catalog, engines, deployments, monkeypatch):
-    """``refresh_global_key`` is the one place a new env or config becomes a new key."""
-
-    async def merged(user_id, org_id, team_id):
-        return {'ROCKETRIDE_TONE': 'dry'}
-
-    monkeypatch.setattr(deployments, 'get_merged_env', merged)
+async def test_the_key_is_recomputed_when_the_config_changes(catalog, engines):
+    """``refresh_global_key`` is the one place a new config becomes a new key."""
     ts = _server()
-    control = await _start(ts, _pipeline(instructions=['${ROCKETRIDE_TONE}']))
+    control = await _start(ts, _pipeline(instructions=['Be brief.']))
     before = control.global_key
+    prompt = control.index_map.to_index('prompt_1')
 
-    control.env = {'ROCKETRIDE_TONE': 'warm'}
+    control.config[prompt] = {'instructions': ['Be thorough.']}
     assert control.refresh_global_key() == control.global_key != before
 
-    control.env = {'ROCKETRIDE_TONE': 'dry'}
+    control.config[prompt] = {'instructions': ['Be brief.']}
     assert control.refresh_global_key() == before
 
 
@@ -358,10 +348,10 @@ async def test_a_restart_in_place_releases_the_controls_iglobals_only_when_its_c
     An unchanged restart keeps the IGlobals, as it always did. A changed one
     releases them, and that is now the only thing standing between a caller
     and a client - or a credential - built from a configuration that is gone.
-    Each frame names the configuration it retires: the control's old key and
-    each caller's old fingerprint, never the key the control runs on now, so
-    the engine ends what was built from the old configuration and keeps a
-    slot already built from the new one.
+    The frame names the configuration it retires, the control's old key,
+    never the key the control runs on now, so the engine ends what was built
+    from the old configuration and keeps a slot already built from the new
+    one.
     """
     ts = _server()
     dev = await _start(ts, _pipeline())
@@ -383,18 +373,14 @@ async def test_a_restart_in_place_releases_the_controls_iglobals_only_when_its_c
     await _drain(ts)
     assert same['token'] == dev.control_id and dev.global_key == first_key and seen == []
 
-    # A caller with values of their own runs on a fingerprint of their own, computed for this configuration
-    dev._caller_keys[(first_key, (('ROCKETRIDE_K', 'theirs'),))] = 'c' * 64
-
     # Another configuration: the slots built from the old one go from the
-    # engine the control keeps, the control's and that caller's, and nothing
-    # names the key the control runs on now
+    # engine the control keeps, and nothing names the key the control runs on now
     changed = await ts.restart_task(
         {'arguments': {'token': dev.control_id, 'pipeline': _pipeline(instructions='second draft')}}, conn=conn
     )
     await _drain(ts)
     assert changed['token'] == dev.control_id and dev.task is engine and dev.global_key != first_key
-    assert seen == [(dev.key, first_key), (dev.key, 'c' * 64)]
+    assert seen == [(dev.key, first_key)]
     assert all(key != dev.global_key for _, key in seen)
 
 
@@ -518,7 +504,7 @@ async def test_a_dormant_controls_end_sends_nothing(catalog, engines, clock, rel
 
 @pytest.mark.asyncio
 async def test_a_changed_configuration_releases_that_controls_iglobals_and_no_others(catalog, engines, released):
-    """The environment-swap seam: each control's own, as soon as its configuration changes."""
+    """The configuration-change seam: each control's own, as soon as its configuration changes."""
     ts = _server()
     a = await _start(ts, _pipeline())
     b = await _start(ts, _copy())
@@ -547,39 +533,6 @@ async def test_a_changed_configuration_releases_that_controls_iglobals_and_no_ot
     # Each release names the configuration it retires (the old fingerprint), so the engine ends
     # only the slots built from it: slots already built from the new configuration stay
     assert released.keys == [shared, shared]
-
-
-@pytest.mark.asyncio
-async def test_a_changed_configuration_releases_the_callers_fingerprints_built_from_it_too(catalog, engines, released):
-    """A caller with values of their own runs on a fingerprint of their own: a change retires it beside the control's."""
-    ts = _server()
-    a = await _start(ts, _pipeline())
-    engine = a.task
-    old_key = a.global_key
-    a._caller_keys[(old_key, (('ROCKETRIDE_K', 'theirs'),))] = 'c' * 64
-    caller_keys = a.caller_fingerprints()
-    assert caller_keys == ['c' * 64]
-
-    # The control's key changed: its own old key and the caller's old fingerprint go
-    a.global_key = 'a' * 64
-    ts.global_key_changed(a, old_key, caller_keys, config_changed=True)
-    await _drain(ts)
-    assert released == [(engine, a.key), (engine, a.key)]
-    assert released.keys == [old_key, 'c' * 64]
-
-    # The control's key unchanged but the stored configuration changed: the callers' go, the current key stays
-    released.clear()
-    released.keys.clear()
-    ts.global_key_changed(a, a.global_key, ['d' * 64], config_changed=True)
-    await _drain(ts)
-    assert released.keys == ['d' * 64]
-
-    # Nothing changed: nothing goes
-    released.clear()
-    released.keys.clear()
-    ts.global_key_changed(a, a.global_key, ['e' * 64], config_changed=False)
-    await _drain(ts)
-    assert released == []
 
 
 @pytest.mark.asyncio

@@ -879,11 +879,55 @@ def test_a_set_api_url_and_target_are_passed_as_given(monkeypatch):
 
 
 @pytest.mark.parametrize('apikey', ['', '   '])
-def test_a_blank_key_is_refused_in_the_nodes_words(monkeypatch, apikey):
-    """No key, no client: the refusal names the node's field, never DAYTONA_API_KEY."""
+def test_a_blank_key_with_no_connection_is_refused_in_the_nodes_words(monkeypatch, apikey):
+    """No key, no connection, no client: the refusal names the node's key and Agent Connections, not the env."""
+    from rocketlib.testing.credentials import StandInServer
+
     monkeypatch.setenv('DAYTONA_API_KEY', 'key-from-environment')
-    with pytest.raises(Exception, match=r"^Daytona: no API key: set the node's API key\.$"):
+    monkeypatch.setattr(glb_mod.IGlobal, 'server', StandInServer(), raising=False)
+    with pytest.raises(ValueError) as refused:
         _begin(monkeypatch, _FakeClient(), apikey=apikey)
+    message = str(refused.value)
+    assert "set the node's API key" in message and 'Settings > Agent Connections' in message
+    assert 'DAYTONA_API_KEY' not in message and 'key-from-environment' not in message
+
+
+# The key goes over plain http:// only to a Daytona on this machine
+# ---------------------------------------------------------------------------
+
+#: A Daytona that is not this machine.
+_REMOTE_HOST = 'daytona.example.net'
+
+
+def test_a_key_over_http_to_another_machine_is_refused_before_the_sdk_is_given_it(monkeypatch):
+    """The refusal names the node's API URL in words, never the key or the address, and no client is built."""
+    handed = []
+    monkeypatch.setattr(glb_mod, 'DaytonaConfig', lambda **kwargs: handed.append(kwargs) or kwargs)
+    monkeypatch.setattr(glb_mod, 'Daytona', lambda config: handed.append(config) or _FakeClient())
+    glb = type('_Global', (glb_mod.IGlobal,), {'config': None})()
+    glb.config = SimpleNamespace(**{**_CFG, 'api_url': f'http://{_REMOTE_HOST}/api'})
+
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+
+    message = str(refused.value)
+    assert 'clear text' in message
+    assert 'API URL' in message, 'the sentence names the setting'
+    assert _CFG['apikey'] not in message, 'the sentence never carries the key'
+    assert _REMOTE_HOST not in message, 'the sentence never carries the address'
+    assert handed == [] and glb.client is None, 'the SDK was never handed the key'
+
+
+@pytest.mark.parametrize('api_url', ['http://localhost:3000/api', 'http://127.0.0.1:3000/api'])
+def test_a_key_over_http_to_this_machine_reaches_the_sdk(monkeypatch, api_url):
+    kwargs = _config_kwargs(monkeypatch, api_url=api_url)
+    assert (kwargs['api_url'], kwargs['api_key']) == (api_url, _CFG['apikey'])
+
+
+def test_a_key_over_https_to_another_machine_reaches_the_sdk(monkeypatch):
+    api_url = f'https://{_REMOTE_HOST}/api'
+    kwargs = _config_kwargs(monkeypatch, api_url=api_url)
+    assert (kwargs['api_url'], kwargs['api_key']) == (api_url, _CFG['apikey'])
 
 
 def _real_client(monkeypatch, **cfg):

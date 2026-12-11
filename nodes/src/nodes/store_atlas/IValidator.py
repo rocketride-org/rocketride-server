@@ -89,6 +89,22 @@ TLS_FILE_REFUSED = {
     for name in ('tlsCertificateKeyFile', 'tlsCAFile', 'tlsCRLFile')
 }
 TLS_FILE_REFUSED['tlscafile'] += ", and give the CA's PEM certificate in the node's CA certificate setting instead"
+# The TLS options that turn the check of the server's certificate, or of its name, off (pymongo/common.py:
+# tlsInsecure implies the other two). With either check off, anyone on the path may pose as the cluster and take the
+# password the string signs in with, so each is refused, as the options that read the engine's disk are. A value of
+# false keeps the check and passes; any other value, pymongo's spellings of true included, is refused.
+TLS_CHECK_OFF_REFUSED = {
+    name.lower(): (
+        f"MongoDB Atlas: the connection string's {name} turns off the check of the cluster's certificate, so anyone "
+        'on the path could pose as the cluster and take its password: remove it'
+    )
+    for name in ('tlsInsecure', 'tlsAllowInvalidCertificates', 'tlsAllowInvalidHostnames')
+}
+# tls=false (or its older name ssl=false) turns TLS off whole: the password would cross the network unencrypted
+TLS_OFF_REFUSED = (
+    "MongoDB Atlas: the connection string's tls option is false, so its password would cross the network "
+    'unencrypted: remove it'
+)
 SECOND_QUESTION_MARK_REFUSED = (
     "MongoDB Atlas: the connection string's options hold a second '?', which pymongo's parsers have not all "
     'read the same way: write it as %3F'
@@ -139,10 +155,13 @@ def auth_refusal(uri: str) -> Optional[str]:
     password in the string (pymongo would fetch the engine's AWS
     credentials); and an ``authMechanismProperties`` naming ENVIRONMENT or a
     token file; a TLS option pymongo reads from the engine's disk
-    (``tlsCertificateKeyFile``, ``tlsCAFile``, ``tlsCRLFile``); and an option
-    part holding a second ``?``, which a parser that splits elsewhere could
-    read as hiding an option from this check. SCRAM and no authentication
-    pass. ``tlsInsecure`` is not judged here.
+    (``tlsCertificateKeyFile``, ``tlsCAFile``, ``tlsCRLFile``); a TLS option
+    that turns the check of the cluster's certificate or name off
+    (``tlsInsecure``, ``tlsAllowInvalidCertificates``,
+    ``tlsAllowInvalidHostnames``, any value but false); ``tls`` (or ``ssl``)
+    set to false; and an option part holding a second ``?``, which a parser
+    that splits elsewhere could read as hiding an option from this check.
+    SCRAM and no authentication pass.
 
     Args:
         uri: The node's connection string, stripped.
@@ -155,6 +174,10 @@ def auth_refusal(uri: str) -> Optional[str]:
     for name, value in _uri_options(uri):
         if name in TLS_FILE_REFUSED:
             return TLS_FILE_REFUSED[name]
+        if name in TLS_CHECK_OFF_REFUSED and unquote_plus(value).strip().lower() != 'false':
+            return TLS_CHECK_OFF_REFUSED[name]
+        if name in ('tls', 'ssl') and unquote_plus(value).strip().lower() == 'false':
+            return TLS_OFF_REFUSED
         if name == 'authmechanism':
             mechanism = unquote_plus(value).strip().upper()
             if mechanism not in SIGN_IN_MECHANISMS:
@@ -181,7 +204,9 @@ def probe_connection(config: Mapping) -> None:
     ``mongodb+srv`` URI shape and that the database and collection names
     respect MongoDB naming restrictions. Reports problems with ``warning()``
     and never raises: the user is still editing the node. The start refuses
-    the same strings (``IGlobal._build_client``).
+    the same strings (``IGlobal._build_client``). An empty connection string
+    is the connection mode: its string is the connection's, checked at the
+    start, so only the names are checked here.
 
     Args:
         config: The resolved node config (host, database, collection).
@@ -190,18 +215,21 @@ def probe_connection(config: Mapping) -> None:
     database = (config['database'] or '').strip()
     collection = (config['collection'] or '').strip()
 
-    # Before the shape: a string that would sign in as the engine is named for that, whatever its shape
-    refusal = auth_refusal(host)
-    if refusal:
-        warning(refusal)
-        return
+    # No string of the node's own is the connection mode (services.json "when"): the string is the MongoDB Atlas
+    # connection's, which only a start fetches, and the start checks it. The names below are still the node's
+    if host:
+        # Before the shape: a string that would sign in as the engine is named for that, whatever its shape
+        refusal = auth_refusal(host)
+        if refusal:
+            warning(refusal)
+            return
 
-    if not MONGODB_SRV_RE.match(host):
-        warning(
-            'Host must be a valid MongoDB SRV URI '
-            "(e.g., 'mongodb+srv://user:pass@cluster.abc12.mongodb.net/?retryWrites=true')"
-        )
-        return
+        if not MONGODB_SRV_RE.match(host):
+            warning(
+                'Host must be a valid MongoDB SRV URI '
+                "(e.g., 'mongodb+srv://user:pass@cluster.abc12.mongodb.net/?retryWrites=true')"
+            )
+            return
 
     if not database:
         warning('Database name is required and cannot be empty')

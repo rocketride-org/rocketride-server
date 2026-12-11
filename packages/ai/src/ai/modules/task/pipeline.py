@@ -1,15 +1,7 @@
-"""Pipeline utility functions for source resolution and variable substitution."""
+"""Pipeline utility functions: the format marker, source resolution, and the refusals of what no pipeline holds."""
 
-import json
 import re
-from typing import Dict, Any, Optional
-
-# Only environment variables with this prefix are permitted to resolve in pipelines.
-# All other env vars are blocked to prevent exfiltration of secrets via ${VAR} expansion.
-ALLOWED_ENV_PREFIX = 'ROCKETRIDE_'
-
-# A ``${NAME}`` placeholder in the serialized pipeline
-PLACEHOLDER = re.compile(r'\$\{([^}]+)\}')
+from typing import Any, Callable, Dict, Optional
 
 #: The pipeline format marker: every pipeline document carries it as its root ``schema``.
 PIPELINE_FORMAT_SCHEMA = 2
@@ -50,81 +42,51 @@ class MultipleSourcesError(ValueError):
     """Source inference requires an explicit choice between multiple source components."""
 
 
-def resolve_pipeline_env(pipeline: Dict[str, Any], env: Dict[str, str]) -> Dict[str, Any]:
-    """Replace ``${KEY}`` placeholders in a pipeline dict with environment values.
+#: Why no pipeline takes a ``${...}`` placeholder. Fixed: it names the component and the field, never a value.
+ENV_PLACEHOLDER_REFUSED = (
+    '{where} holds a ${{...}} placeholder, which would be read from the environment the run happens in; no pipeline '
+    "takes one. Choose a connection for the node for a secret, or write the value in the node's setting."
+)
 
-    Only variables whose names start with :data:`ALLOWED_ENV_PREFIX` are
-    resolved.  All other references are replaced with ``<REDACTED>`` to
-    prevent secret exfiltration.
+#: The same refusal for a registry version being started, which is published again once written.
+ENV_PLACEHOLDER_REFUSED_VERSION = (
+    '{where} holds a ${{...}} placeholder, which would be read from the environment the run happens in; no pipeline '
+    "takes one. Choose a connection for the node for a secret, or write the value in the node's setting, and "
+    'publish it again.'
+)
+
+
+def _holds_placeholder(text: str) -> bool:
+    """
+    Whether ``text`` holds a ``${...}`` placeholder: a ``${`` followed anywhere later by a ``}`` (``${}`` included).
+
+    Read in one pass: the first ``${`` opens a placeholder when a ``}`` follows it, and when none follows it, none
+    follows a later one either.
+    """
+    start = text.find('${')
+    return start >= 0 and text.find('}', start + 2) >= 0
+
+
+def validate_placeholders(pipeline: Dict[str, Any], version: bool = False) -> list:
+    """
+    Every place a pipeline holds a ``${...}`` placeholder: no pipeline takes one, whatever its name.
+
+    A placeholder would be filled from the environment the run happens in, so the same pipeline would do one
+    thing for one caller and another for the next, and a value kept outside the pipeline (a secret among them)
+    would ride into it. A secret belongs in the node's connection, and any other value is written in the
+    node's setting. A saved or published pipeline holding one is refused, never rewritten. Keys and values are
+    both read, at any depth, in the whole pipeline (components, their config, and the pipeline's own fields),
+    one entry per field (:func:`_field_errors`).
 
     Args:
-        pipeline: Pipeline configuration dictionary.
-        env: Merged environment dict (e.g. .env → org → team → user secrets).
+        pipeline: The pipeline dict, as written.
+        version: The pipeline is a registry version being started, whose refusal says to publish it again.
 
     Returns:
-        New dictionary with resolved environment variables.
+        Error entries ``{id, message}``; empty when the pipeline holds none.
     """
-    pipeline_str = json.dumps(pipeline)
-
-    def replacer(match: re.Match) -> str:
-        env_var = match.group(1)
-        if env_var.startswith(ALLOWED_ENV_PREFIX):
-            value = env.get(env_var, match.group(0))
-            if value == match.group(0):
-                return value  # placeholder not found — keep as-is
-            return json.dumps(value)[1:-1]  # escape but strip outer quotes
-        return '<REDACTED>'
-
-    resolved_str = PLACEHOLDER.sub(replacer, pipeline_str)
-    return json.loads(resolved_str)
-
-
-def validate_placeholders(pipeline: Dict[str, Any]) -> list:
-    """
-    Check where a pipeline uses ``${...}`` placeholders (plan 6.2).
-
-    A placeholder is legal in exactly one place: a component's CONFIG value,
-    naming a ``ROCKETRIDE_*`` variable the caller's environment fills at run
-    time. Anywhere else (a component id, a provider, a connection, the source)
-    it would change what the pipeline IS per caller, which a shared engine
-    cannot be; a name outside the ``ROCKETRIDE_`` prefix would reach into the
-    server's own environment.
-
-    Args:
-        pipeline: The pipeline dict.
-
-    Returns:
-        Error entries ``{id, message}``; empty when every placeholder is legal.
-    """
-    errors = []
-    components = pipeline.get('components') or []
-    # Step 1: the pipeline's STRUCTURE outside the components: the source
-    # names a component and is part of the address, so it cannot vary per
-    # caller (display fields such as name/description are not checked here;
-    # diagnostics a client sends along are not pipeline content)
-    for name in PLACEHOLDER.findall(json.dumps({'source': pipeline.get('source')})):
-        errors.append(
-            {'id': 'pipeline', 'message': f'placeholder ${{{name}}} is only allowed in a component config value'}
-        )
-    for component in components:
-        if not isinstance(component, dict):
-            continue
-        component_id = str(component.get('id') or component.get('provider') or 'component')
-        shell = {k: v for k, v in component.items() if k != 'config'}
-        for name in PLACEHOLDER.findall(json.dumps(shell)):
-            errors.append(
-                {'id': component_id, 'message': f'placeholder ${{{name}}} is only allowed in a component config value'}
-            )
-        # Step 2: inside config values, the name must be the caller's environment
-        for name in PLACEHOLDER.findall(json.dumps(component.get('config') or {})):
-            if not name.startswith(ALLOWED_ENV_PREFIX):
-                errors.append(
-                    {
-                        'id': component_id,
-                        'message': f'placeholder ${{{name}}} must name a {ALLOWED_ENV_PREFIX}* variable',
-                    }
-                )
-    return errors
+    sentence = ENV_PLACEHOLDER_REFUSED_VERSION if version else ENV_PLACEHOLDER_REFUSED
+    return _field_errors(pipeline, _holds_placeholder, sentence)
 
 
 #: The engine's environment macro, lower-cased: a string the engine's macro expansion
@@ -141,8 +103,7 @@ _ENGINE_VAR_MACRO = re.compile(r'%[^%]*%')
 #: Why every engine refuses an environment macro. Fixed: it names the component and the field, never a value.
 ENGINE_ENV_MACRO_REFUSED = (
     '{where} holds $ENV[...], which the engine would read from its own environment; no engine takes '
-    'one. Put the value in the node’s settings or its connection, or name a ROCKETRIDE_ variable of your org, '
-    'team or user as ${{ROCKETRIDE_NAME}}.'
+    'one. Put the value in the node’s settings or its connection.'
 )
 
 
@@ -227,20 +188,42 @@ def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
     Returns:
         Error entries ``{id, message}``; empty when no string holds the macro.
     """
+    return _field_errors(pipeline, _holds_engine_env_macro, ENGINE_ENV_MACRO_REFUSED)
+
+
+def _field_errors(pipeline: Dict[str, Any], refused: Callable[[str], bool], sentence: str) -> list:
+    """
+    One refusal per string of the pipeline that ``refused`` refuses: each key and value, at any depth.
+
+    Every component is walked whole and named by its id; then everything else the pipeline holds, named
+    ``pipeline``. A field is named by its component and path, never by its text: a refused key is named
+    ``<key N>`` (its 0-based position in its mapping), in its own entry and in the path of everything under it.
+
+    Args:
+        pipeline: The pipeline dict.
+        refused: Whether a string holds what is refused.
+        sentence: The refusal, with ``{where}`` (``<component>: <path>``).
+
+    Returns:
+        Error entries ``{id, message}``, in the pipeline's order.
+    """
     errors: list = []
 
-    def walk(value: Any, owner: str, path: str) -> None:
+    def add(owner: str, path: str) -> None:
+        errors.append({'id': owner, 'message': sentence.format(where=f'{owner}: {path}')})
+
+    def walk(value: Any, owner: str, path: str) -> None:  # noqa: ANN401
         if isinstance(value, str):
-            if _holds_engine_env_macro(value):
-                errors.append({'id': owner, 'message': ENGINE_ENV_MACRO_REFUSED.format(where=f'{owner}: {path}')})
+            if refused(value):
+                add(owner, path)
         elif isinstance(value, dict):
             for position, (key, item) in enumerate(value.items()):
-                # A key holding the macro is named by its position, never its text, here and below it
-                matched = isinstance(key, str) and _holds_engine_env_macro(key)
-                segment = f'<key {position}>' if matched else str(key)
+                # A key holding something refused is named by its position, never its text, here and below it
+                held = isinstance(key, str) and refused(key)
+                segment = f'<key {position}>' if held else str(key)
                 child = f'{path}.{segment}' if path else segment
-                if matched:
-                    errors.append({'id': owner, 'message': ENGINE_ENV_MACRO_REFUSED.format(where=f'{owner}: {child}')})
+                if held:
+                    add(owner, child)
                 walk(item, owner, child)
         elif isinstance(value, (list, tuple)):
             for index, item in enumerate(value):
@@ -256,14 +239,6 @@ def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
     # Step 2: everything else the pipeline holds
     walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
     return errors
-
-
-def references_env(pipeline: Dict[str, Any]) -> bool:
-    """Whether the pipeline has a ``${...}`` placeholder that resolves from the environment.
-
-    Others are redacted by :func:`resolve_pipeline_env` whatever the environment holds.
-    """
-    return any(name.startswith(ALLOWED_ENV_PREFIX) for name in PLACEHOLDER.findall(json.dumps(pipeline)))
 
 
 def _json_kind(value: Any) -> str:  # noqa: ANN401
@@ -334,13 +309,3 @@ def resolve_implied_source(pipeline: Dict[str, Any]) -> Optional[str]:
             seen_source = True
             source_id = component.get('id', None)
     return source_id
-
-
-def substituted_env(pipeline: Dict[str, Any], env: Dict[str, str]) -> Dict[str, str]:
-    """Map each ``${NAME}`` that :func:`resolve_pipeline_env` fills in ``pipeline`` to its value."""
-    found = {}
-    for name in PLACEHOLDER.findall(json.dumps(pipeline)):
-        reference = '${' + name + '}'
-        if name.startswith(ALLOWED_ENV_PREFIX) and env.get(name, reference) != reference:
-            found[name] = env[name]
-    return found

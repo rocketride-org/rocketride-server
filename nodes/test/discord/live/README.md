@@ -73,12 +73,14 @@ python3 -m pytest nodes/test/discord -q
 DISCORD_LIVE=1 DISCORD_LIVE_TOKEN_FILE=<token file> DISCORD_LIVE_IDS_FILE=<ids file> \
   python3 -m pytest nodes/test/discord/live -v -s -p no:cacheprovider
 
-# L3, against an engine that has the node and the ROCKETRIDE_DISCORD_* variables
+# L3, against an engine that has the node
 DISCORD_LIVE=1 DISCORD_LIVE_IDS_FILE=<ids file> ROCKETRIDE_URI=<engine uri> \
+  ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN=<token of the bot under test> \
   python3 -m pytest nodes/test/discord/live/test_engine_e2e.py -v -s -p no:cacheprovider
 
 # L4 (long; restarts the task many times)
 DISCORD_LIVE=1 DISCORD_E2E_FULL=1 DISCORD_LIVE_IDS_FILE=<ids file> ROCKETRIDE_URI=<engine uri> \
+  ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN=<token of the bot under test> \
   python3 -m pytest nodes/test/discord/live/test_engine_full.py \
   --confcutdir=nodes/test/discord/live -v -s -p no:cacheprovider
 ```
@@ -99,6 +101,7 @@ path, id or token is stored in the repo.
 | `DISCORD_LIVE_IDS_FILE` | all | JSON file with the id map below |
 | `DISCORD_LIVE_<KEY>` | L1, L2 | overrides one top-level key of the id map, e.g. `DISCORD_LIVE_GUILDID` |
 | `ROCKETRIDE_URI` | L3, L4 | engine to run the pipes on |
+| `ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN` | L3, L4 | token of the bot under test, written into the node's settings of each pipe the harness starts |
 | `DISCORD_E2E_<KEY>` | L3, L4 | overrides one key of the id map's `engine` block, e.g. `DISCORD_E2E_SUPPORTCHANNELID` |
 | `DISCORD_E2E_FULL` | L4 | `1` to run the full suite |
 | `DISCORD_E2E_ENGINE_LOG` | L4, optional; required for F34 | engine log file, grepped for evidence |
@@ -139,28 +142,17 @@ skips the rest with a reason):
 }
 ```
 
-In L3 and L4 the harness never holds the token of the bot under test: the engine
-resolves `${ROCKETRIDE_*}` in the pipes from its own environment.
+In L3 and L4 the harness starts every pipe with the discord node in settings
+mode: the token of the bot under test (`ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN`
+in the harness's environment) goes in the node's Bot Token, and the guild and
+support channel ids (and, in L3, `teamRoleId` as the role the answers may
+mention) come from the id map's `engine` block. Nothing is set on the engine
+for them. L3's OpenAI node (`llm_openai_1` in `engine_min.pipe`) takes its key
+from an OpenAI connection chosen for it in Settings > Agent Connections.
 
-### Engine variables
-
-L3 and L4 need these variables set on the engine (not in the harness's
-environment):
-
-| Variable | Used by | What it is |
-|---|---|---|
-| `ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN` | L3, L4 | token of the bot under test |
-| `ROCKETRIDE_DISCORD_GUILD_ID` | L3, L4 | the test server's id (the id map's `engine.guildId`) |
-| `ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID` | L3, L4 | the channel the driver posts in (the id map's `engine.supportChannelId`) |
-| `ROCKETRIDE_DISCORD_TEAM_ROLE_ID` | L3 | a role the answers may mention (`allowedMentionRoleIds` in `engine_min.pipe`) |
-| `ROCKETRIDE_OPENAI_KEY` | L3 | OpenAI key for the model in `engine_min.pipe` |
-
-`ROCKETRIDE_DISCORD_PG_PASSWORD` (the password of `DISCORD_E2E_PG_USER`) is not
-an engine variable: F32..F34 read it from the harness's environment and put it
-in the capture node's keyring connection.
-
-`ROCKETRIDE_DISCORD_E2E_NO_SUCH_TOKEN` must stay unset: L4 uses it to check
-that an unset variable in the token fails the start with a message naming it.
+`ROCKETRIDE_DISCORD_PG_PASSWORD` (the password of `DISCORD_E2E_PG_USER`) is
+read from the harness's environment too: F32..F34 put it in the capture node's
+keyring connection.
 
 Point the `DISCORD_E2E_PG_*` variables only at a database you can throw away.
 

@@ -468,7 +468,7 @@ import { awaitsSubscription } from './util/appServing';
 // The node-config form: the one form handler over a service's resolved
 // property model (plan §5.6.5) — a recursive render over get/set/delete(path),
 // ghost defaults, selector recursion, descriptor validation, secret masking,
-// `${ROCKETRIDE_*}` autocomplete, upload and OAuth widgets, the expose chip.
+// upload and OAuth widgets, the expose chip.
 // MULTI-TOOL by design: the pipeline canvas's config panel, sql-ui's
 // connection editor and Agent Connections all render service configs
 // through it. It depends on no tool code; hosts that support consent flows

@@ -6,7 +6,7 @@
 """Amazon Bedrock validates without leaving the process (R418).
 
 ``validateConfig`` runs on the server's event loop, so it keeps the schema check
-and the checks that need no provider (an unfilled ${...} key, the model id's
+and the checks that need no provider (a ${...} placeholder key, the model id's
 shape) and calls nothing: no ChatBedrock, no boto3 client or session, no
 dependency install, no socket, whatever the keys hold. The tests make importing
 boto3, botocore or langchain_aws fail outright, so a save that so much as
@@ -150,14 +150,22 @@ def test_the_sdk_imports_fail_under_the_fixture(offline):
 # --- a wrong type is a warning, never an exception --------------------------
 
 
-@pytest.mark.parametrize('tokens', ['', '${ROCKETRIDE_BEDROCK_TOKENS}'], ids=['blank', 'unfilled-variable'])
-def test_a_token_limit_the_schema_lets_through_as_text_is_a_warning(offline, monkeypatch, tokens):
-    # The schema passes a blank value and a ${...} untyped; comparing either with 0 used to raise
+def test_a_token_limit_the_schema_lets_through_as_text_is_a_warning(offline, monkeypatch):
+    # The schema passes a blank value (empty means absent); comparing it with 0 used to raise
     config = _config()
-    config['custom'] = dict(config['custom'], modelTotalTokens=tokens)
+    config['custom'] = dict(config['custom'], modelTotalTokens='')
     validator, warned = _validator(monkeypatch, config)
     validator.validateConfig(syntaxOnly=False)
     assert warned == ['Token limit must be greater than 0 for custom models']
+
+
+def test_a_placeholder_token_limit_fails_the_schema_check(offline, monkeypatch):
+    # Nothing fills a ${...} value, so it is typed as written: text where a number belongs
+    config = _config()
+    config['custom'] = dict(config['custom'], modelTotalTokens='${ROCKETRIDE_BEDROCK_TOKENS}')
+    validator, _warned = _validator(monkeypatch, config)
+    with pytest.raises(ConfigError, match='modelTotalTokens" expects number, got str'):
+        validator.validateConfig(syntaxOnly=False)
 
 
 class _View(dict):

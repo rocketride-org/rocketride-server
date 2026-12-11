@@ -28,7 +28,7 @@ connection until you call `attach()`, `login()`, or
 | --- | --- | --- | --- |
 | `auth` | `string` | — | Initial API key. Optional: omit and use `env.ROCKETRIDE_APIKEY`, or pass a credential directly to `login()`/`connect()`. |
 | `uri` | `string` | RocketRide Cloud | Initial server URI (e.g. `https://api.rocketride.ai` or `ws://localhost:5565`). Optional: omit and use `env.ROCKETRIDE_URI` or the built-in Cloud default; `attach()`, `login()`, and `connect()` accept URI overrides. |
-| `env` | `Record<string, string>` | `process.env` strings | Environment override used for `${ROCKETRIDE_*}` substitution and credential/URI defaults. In Node the SDK copies string values from `process.env`; it does **not** load `.env` files. |
+| `env` | `Record<string, string>` | `process.env` strings | Environment override the client reads its own credential/URI defaults (`ROCKETRIDE_APIKEY`, `ROCKETRIDE_URI`) from; nothing from it is sent to a run. In Node the SDK copies string values from `process.env`; it does **not** load `.env` files. |
 | `persist` | `boolean` | `false` | Automatic reconnection with capped linear backoff. See [Reconnection](#reconnection). |
 | `maxRetryTime` | `number` | — | Accepted for backward compatibility but **ignored**. Reconnection has no time limit; stop it explicitly with `detach()` or `disconnect()` (`logout()` keeps the anonymous attachment reconnecting). |
 | `requestTimeout` | `number` | — | Default timeout in **ms** per request; overridable per `request()` call. |
@@ -80,8 +80,13 @@ Authentication failures are **not** retried automatically — fix credentials an
 | `ROCKETRIDE_APIKEY` | API key, consulted by `login()` when no explicit credential is supplied |
 | `ROCKETRIDE_TOKEN` | User token, accepted by the [CLI](/connect/cli) as an alternative credential |
 
-The same map drives `${ROCKETRIDE_*}` substitution inside pipeline configs passed to
-`use()` (`validate()` does not substitute). Replace it at runtime with `setEnv()`.
+The client reads these only for its own connection; nothing from them is sent to a run.
+Replace the map at runtime with `setEnv()`. No pipeline takes a `${...}` placeholder:
+validate and every start refuse one. A secret is the node's connection (Settings > Agent
+Connections), any other value is written in the node's setting, and a per-request value
+is a [pipeline parameter](/clients/typescript/pipelines). A node that still declares its
+own key field (`llm_bedrock`'s `accessKey` and `secretKey`) takes the key in that setting,
+so the `.pipe` file holds it.
 
 ## Timeouts
 

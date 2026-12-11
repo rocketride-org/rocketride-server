@@ -125,7 +125,7 @@ class TaskCommands(DAPConn):
         """
         pass
 
-    async def on_execute(self, request: Dict[str, Any], *, apply_env: bool = False) -> Dict[str, Any]:
+    async def on_execute(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Handle DAP 'execute' command to start a task without debugging.
 
@@ -148,11 +148,10 @@ class TaskCommands(DAPConn):
                   caller, and the control is marked as the app's
                   (index key ``...@<appId>#ref.<version>``, connection choices
                   under ``app:<appId>/<project_id>``). No ``pipeline``,
-                  ``token`` or ``appId`` beside it
-            apply_env: Set by ``submit`` only, never by the DAP dispatch: a
-                live ``@spec`` control of the same spec with other
-                environment values takes the call's values in place
-                (``TaskServer.start_task``)
+                  ``token`` or ``appId`` beside it. An ``env`` an older
+                  client still sends is applied to nothing and refuses
+                  nothing: the reply lists it in ``ignored``
+                  (``TaskServer.start_task``)
 
         Returns:
             Dict[str, Any]: Execute response with the task address and initialization event
@@ -183,7 +182,7 @@ class TaskCommands(DAPConn):
             # the trusted in-process dispatch (start_server_task_as_team sets
             # it on its connection), never DAP arguments, so a remote client
             # can neither spoof a deploy run nor pick the team, org or user it
-            # is billed under or whose environment it runs with
+            # is billed under or whose team layer it runs with
             trusted = getattr(self, '_trusted_attribution', None)
 
             # A deployment run never names an app's pipe (R252): its artifact is the pipe
@@ -202,8 +201,7 @@ class TaskCommands(DAPConn):
 
             if trusted is not None:
                 # The dispatch computed the whole row: owner, payer, ledger
-                # user and team, environment, caller. Nothing of the caller's
-                # own env rides a name call (plan 1)
+                # user and team, team layer, caller
                 response = await self._server.start_task(
                     request,
                     self,
@@ -241,15 +239,15 @@ class TaskCommands(DAPConn):
             # The session org's developer id, read with the snapshot (no await between)
             developer_id = _developer_id_of(self) or ''
 
-            # Verify task.control on the run team BEFORE any secret handling,
-            # since the control's environment pulls that team's secrets.
+            # Verify task.control on the run team BEFORE anything is resolved
+            # for the run on that team (its nodes' connections).
             self.verify_team_permission(team_id, 'task.control')
 
             # Resolve the org that owns the TARGET team: members via their
             # own org, sys.admin/internal via the account backend — the task
             # file must never carry an empty
-            # orgId as trusted identity, and the environment's org layer must
-            # be the TARGET team's real org.
+            # orgId as trusted identity, and the run's org must be the
+            # TARGET team's real org.
             org_id = await self.resolve_org_for_team(team_id)
 
             # An app's own pipe, named by reference (R252): the server loads
@@ -267,15 +265,6 @@ class TaskCommands(DAPConn):
                 request = with_loaded_pipeline(request, pipeline)
                 args = request['arguments']
                 self.verify_plans(info, pipeline)
-
-            # The caller's own ROCKETRIDE_* values: the top layer of the
-            # control's environment chain (plan 6.2), which start_task
-            # resolves once for the control and, for its private engine, at
-            # each (re)start: one chain. Placeholders resolve from saved
-            # org/team/user secrets only; the server's own RR_* settings are
-            # never a layer, sys.admin included.
-            raw_env = args.get('env', {})
-            caller_env = {k: v for k, v in raw_env.items() if k.startswith('ROCKETRIDE_')}
 
             # The app the spec is run for, when the call names one:
             # attribution only. Nothing is checked but its grammar: the
@@ -312,10 +301,8 @@ class TaskCommands(DAPConn):
                 team_id=team_id,
                 org_id=org_id,
                 developer_id=developer_id,
-                caller_env=caller_env,
                 env_team=home_team(info) or team_id,
                 owner_account=info,
-                apply_env=apply_env,
                 app_id=app_id,
                 by_reference=by_reference,
             )
@@ -395,7 +382,8 @@ class TaskCommands(DAPConn):
         Args:
             request (Dict[str, Any]): Restart request whose arguments carry
                 the control id in ``token``, the ``pipeline`` and optionally
-                ``env``, ``ttl`` and ``pipelineTraceLevel``
+                ``ttl`` and ``pipelineTraceLevel``; an ``env`` is applied to
+                nothing
 
         Returns:
             Dict[str, Any]: The control's identity stamps
@@ -410,10 +398,10 @@ class TaskCommands(DAPConn):
             # task.control holder restart other teams' tasks.
             control = self.get_control(request, 'task.control')
 
-            # A restart decrypts the team's CURRENT secrets again (the task loads
-            # its ${...} values at every start), so re-check access to the team as
-            # on_execute does: get_control gives a run's owner access without
-            # asking whether they are still on the team.
+            # A restart resolves the run's node connections on the team again,
+            # so re-check access to the team as on_execute does: get_control
+            # gives a run's owner access without asking whether they are still
+            # on the team.
             self.verify_team_permission(control.teamId, 'task.control')
 
             # The new spec goes on the control in place; nothing is started

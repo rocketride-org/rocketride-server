@@ -20,19 +20,20 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""The rung table (plan 8.3, C.34, C.35): owner, payer, ledger user and team, environment and watchers.
+"""The rung table (plan 8.3, C.34, C.35): owner, payer, ledger user and team, team layer and watchers.
 
 Every row of both tables, the way a request reaches it: a caller's name call
 through ``TaskServer.resolve_target`` (the first table), and a run with no
 caller through the trusted dispatch the scheduler and run-now take (the
 second table). Each row asserts the control's owner, the paying org, the
-ledger user and team (``TaskControl.billing``), the environment chain the
-account was asked for, and who may watch the run.
+ledger user and team (``TaskControl.billing``), the run's team layer
+(``env_team``, the team its doors and node connections resolve through),
+and who may watch the run.
 """
 
 from __future__ import annotations
 
-from typing import List, Tuple
+from typing import Tuple
 
 import pytest
 
@@ -56,8 +57,8 @@ deployments = sharing.deployments
 engines = sharing.engines
 serving = sharing.serving
 
-#: A pipeline whose prompt reads one placeholder: the control asks the account for its environment.
-TONED = _pipeline(instructions=['${ROCKETRIDE_TONE}'])
+#: A pipeline whose prompt holds one written instruction.
+TONED = _pipeline(instructions=['Be brief.'])
 
 #: The publications' artifact, the same pipeline.
 NAME = 'acme.docBrain'
@@ -66,19 +67,6 @@ NAME = 'acme.docBrain'
 # =============================================================================
 # HELPERS
 # =============================================================================
-
-
-@pytest.fixture
-def env_asked(deployments, monkeypatch) -> List[Tuple[str, str, str]]:
-    """Record every environment chain the account is asked for; each user brings their own value."""
-    asked: List[Tuple[str, str, str]] = []
-
-    async def merged(user_id, org_id, team_id):
-        asked.append((user_id, org_id, team_id))
-        return {'ROCKETRIDE_TONE': f'tone-of-{user_id or team_id or org_id}'}
-
-    monkeypatch.setattr(deployments, 'get_merged_env', merged)
-    return asked
 
 
 def _member(user_id='user-a', *, order=('development', 'production'), org_admin=False) -> AccountInfo:
@@ -91,13 +79,13 @@ def _member(user_id='user-a', *, order=('development', 'production'), org_admin=
 
 
 def _row(control) -> Tuple[str, str, str, str, str, str]:
-    """The control's row: owner kind and id, payer, ledger user, ledger team, environment team."""
+    """The control's row: owner kind and id, payer, ledger user, ledger team, team layer."""
     return (control.owner_kind, control.owner_id, control.orgId, control.userId, control.teamId, control.env_team)
 
 
 def _publish(deployments, slot, **kwargs) -> None:
     """Publish the toned pipeline to ``slot``."""
-    deployments.deploy(slot, pipeline=_pipeline(instructions=['${ROCKETRIDE_TONE}']), **kwargs)
+    deployments.deploy(slot, pipeline=_pipeline(instructions=['Be brief.']), **kwargs)
 
 
 # =============================================================================
@@ -106,22 +94,20 @@ def _publish(deployments, slot, **kwargs) -> None:
 
 
 @pytest.mark.asyncio
-async def test_spec_is_the_callers_own_billed_to_their_home_team(catalog, engines, env_asked):
-    """@spec | the caller | the caller's org | the caller | the home team | org, home team, user | the caller."""
+async def test_spec_is_the_callers_own_billed_to_their_home_team(catalog, engines):
+    """@spec | the caller | the caller's org | the caller | the home team | the home team | the caller."""
     ts = _server()
     control = await _start(ts, TONED, user='user-a', team='development')
 
     assert _row(control) == ('user', 'user-a', 'org-1', 'user-a', 'development', 'development')
     assert control.caller_id == 'user-a' and control.rung == 'spec'
-    assert env_asked == [('user-a', 'org-1', 'development')]
-    assert control.env == {'ROCKETRIDE_TONE': 'tone-of-user-a'}
     assert resolve_run_permissions(_member('user-a'), control) and not resolve_run_permissions(
         _member('user-b'), control
     )
 
 
 @pytest.mark.asyncio
-async def test_a_members_personal_dev_run_is_seen_by_no_org_or_team_admin(catalog, engines, env_asked):
+async def test_a_members_personal_dev_run_is_seen_by_no_org_or_team_admin(catalog, engines):
     """A personal dev run carries its org (the launch's team's org), yet no org admin sees it, of that org or another.
 
     A team admin of the run's billing team does not either: a personal dev run is the person's.
@@ -141,14 +127,11 @@ async def test_a_members_personal_dev_run_is_seen_by_no_org_or_team_admin(catalo
 
 
 @pytest.mark.asyncio
-async def test_me_is_the_callers_billed_to_the_stamp_with_the_current_home_team(
-    catalog, engines, deployments, env_asked
-):
-    """@me | the caller | the caller's org | the caller | the billing stamp | org, home team, user | the caller.
+async def test_me_is_the_callers_billed_to_the_stamp_with_the_current_home_team(catalog, engines, deployments):
+    """@me | the caller | the caller's org | the caller | the billing stamp | the home team | the caller.
 
-    After a team reorder the run takes its environment from the CURRENT home
-    team and its ledger team from the stamp; a private engine starts with
-    that same one environment (the owner's chain, which is the caller's).
+    After a team reorder the run takes its team layer from the CURRENT home
+    team and its ledger team from the stamp, on a private engine of its own.
     """
     _publish(deployments, '=user/user-a', billing='stamp-team')
     deployments.artifacts[('org-1', NAME, 1)]['source'] = 'prompt_1'
@@ -164,21 +147,19 @@ async def test_me_is_the_callers_billed_to_the_stamp_with_the_current_home_team(
         'user-a',
         'stamp-team',
     )
-    # One environment: the control's and the private engine's default are one chain
+    # The owner's private engine
     engine = control.task
     assert not engine.shared and engine.engine_key.endswith(':user-a')
-    assert await engine._env_source() == {'ROCKETRIDE_TONE': 'tone-of-user-a'}
-    assert set(env_asked) == {('user-a', 'org-1', 'production')}
     assert not resolve_run_permissions(_member('user-b'), control)
 
 
 @pytest.mark.asyncio
-async def test_a_development_member_calling_production_is_a_row_on_production(catalog, engines, deployments, env_asked):
-    """@<team> | the team (one control per caller) | the caller's org | the caller | that team | org, home team, user.
+async def test_a_development_member_calling_production_is_a_row_on_production(catalog, engines, deployments):
+    """@<team> | the team (one control per caller) | the caller's org | the caller | that team | the home team.
 
     The exit of C.34: a Development member calling Production's publication
-    is a row on Production with the member as user, run with Development's
-    variables; watchers are the members with task.monitor on Production.
+    is a row on Production with the member as user, its team layer
+    Development's; watchers are the members with task.monitor on Production.
     """
     _publish(deployments, '=team/production', billing='production')
     ts = _server()
@@ -187,21 +168,19 @@ async def test_a_development_member_calling_production_is_a_row_on_production(ca
 
     assert control.rung == 'team' and control.index_key == control_key('team', 'production', ADDRESS, 'user-a')
     assert _row(control) == ('team', 'production', 'org-1', 'user-a', 'production', 'development')
-    assert env_asked == [('user-a', 'org-1', 'development')]
-    assert control.env == {'ROCKETRIDE_TONE': 'tone-of-user-a'}
     # The watchers: Production's members with task.monitor; nobody outside it
     assert 'task.monitor' in resolve_run_permissions(_member('user-z', order=('production',)), control)
     assert not resolve_run_permissions(_caller('user-x', dev_team='staging', teams=('staging',)), control)
 
 
 @pytest.mark.asyncio
-async def test_two_members_of_one_team_publication_get_two_controls_each_with_their_environment(
-    catalog, engines, deployments, env_asked
+async def test_two_members_of_one_team_publication_get_two_controls_each_with_their_attribution(
+    catalog, engines, deployments
 ):
-    """One control per caller (plan 8.3): two members are two controls, two attributions, two environments.
+    """One control per caller (plan 8.3): two members are two controls, two attributions.
 
     With C.25 the published shape's engine is shared and started as nobody:
-    neither caller's environment is on it, each rides its own control.
+    neither caller is on it, each rides its own control.
     """
     _publish(deployments, '=team/production', billing='production')
     ts = _server()
@@ -213,16 +192,15 @@ async def test_two_members_of_one_team_publication_get_two_controls_each_with_th
         f'team.production.user-a.{ADDRESS}',
         f'team.production.user-b.{ADDRESS}',
     )
-    assert (a.env, b.env) == ({'ROCKETRIDE_TONE': 'tone-of-user-a'}, {'ROCKETRIDE_TONE': 'tone-of-user-b'})
     assert (a.billing.user_id, b.billing.user_id) == ('user-a', 'user-b')
-    assert await a.task._env_source() == {}
+    assert (a.task.client_id, a.task.team_id, a.task.org_id) == ('', '', '')
     # Each resolves their own again; nobody attaches to the other's
     assert await _resolve(ts, ADDRESS, _member('user-b', order=('production',)), 'task.data') is b
 
 
 @pytest.mark.asyncio
-async def test_the_org_rung_is_the_orgs_paid_by_it_with_no_ledger_team(catalog, engines, deployments, env_asked):
-    """@org | the org (one control per caller) | the org | the caller | none | org, home team, user | org admins."""
+async def test_the_org_rung_is_the_orgs_paid_by_it_with_no_ledger_team(catalog, engines, deployments):
+    """@org | the org (one control per caller) | the org | the caller | none | the home team | org admins."""
     _publish(deployments, '=org/org-1')
     ts = _server()
     member = _member('user-a')
@@ -231,7 +209,7 @@ async def test_the_org_rung_is_the_orgs_paid_by_it_with_no_ledger_team(catalog, 
 
     assert control.rung == 'org' and control.index_key == f'org.org-1.user-a.{ADDRESS}'
     assert _row(control) == ('org', 'org-1', 'org-1', 'user-a', '', 'development')
-    assert control.owner == '=org/org-1' and env_asked == [('user-a', 'org-1', 'development')]
+    assert control.owner == '=org/org-1'
     # The org's admins act on it; the caller uses their own control and acts on nothing more
     assert 'task.monitor' in resolve_run_permissions(_member('user-z', org_admin=True), control)
     assert resolve_run_permissions(member, control) == ['task.data']
@@ -261,25 +239,24 @@ async def test_the_ladder_takes_the_org_between_the_teams_and_the_store(catalog,
 
 
 @pytest.mark.asyncio
-async def test_public_is_the_callers_with_no_ledger_team_and_their_own_keys(catalog, engines, deployments, env_asked):
-    """@public | the caller | the caller's org | the caller | none | org, home team, user | the caller.
+async def test_public_is_the_callers_with_no_ledger_team_and_their_own_team_layer(catalog, engines, deployments):
+    """@public | the caller | the caller's org | the caller | none | the home team | the caller.
 
-    A caller whose keys are only at user level runs a @public pipe and the
-    keys reach it: on the control and on every frame's caller stamp.
+    A caller of another org runs a @public pipe on their own team layer: the
+    control's and every frame's caller stamp, which carries no env.
     """
     from ai.modules.task.caller_stamp import mint
 
     deployments.publish(org='org-1')
-    deployments.artifacts[('org-1', NAME, 1)] = _pipeline(instructions=['${ROCKETRIDE_TONE}'])
+    deployments.artifacts[('org-1', NAME, 1)] = _pipeline(instructions=['Be brief.'])
     ts = _server()
     stranger = _caller('user-z', dev_team='team-z', teams=('team-z',), org='org-2', developer_id='globex')
 
     control = await _resolve(ts, ADDRESS, stranger, 'task.data')
 
     assert _row(control) == ('user', 'user-z', 'org-2', 'user-z', '', 'team-z')
-    assert env_asked == [('user-z', 'org-2', 'team-z')]
     stamp = mint(stranger, control, correlation_id='c1', subcommand='open')
-    assert stamp['env'] == {'ROCKETRIDE_TONE': 'tone-of-user-z'} and stamp['teamId'] == 'team-z'
+    assert 'env' not in stamp and stamp['teamId'] == 'team-z'
 
 
 # =============================================================================
@@ -303,26 +280,23 @@ async def _unattended(ts, deployments, audience, *, billing=''):
 
 
 @pytest.mark.asyncio
-async def test_an_unattended_me_run_is_the_publishers_billed_to_the_stamp(catalog, engines, deployments, env_asked):
-    """@me | the publisher | the publisher's org | the publisher | the billing stamp | org, the stamp, the publisher."""
+async def test_an_unattended_me_run_is_the_publishers_billed_to_the_stamp(catalog, engines, deployments):
+    """@me | the publisher | the publisher's org | the publisher | the billing stamp | the stamp."""
     control = await _unattended(_server(), deployments, '=user/user-a', billing='stamp-team')
 
     assert _row(control) == ('user', 'user-a', 'org-1', 'user-a', 'stamp-team', 'stamp-team')
     assert control.caller_id == '' and control.rung == 'me' and control.trigger == 'schedule'
-    assert env_asked == [('user-a', 'org-1', 'stamp-team')]
     assert control.owner == '=user/user-a' and run_log.scope_paths(control.owner)[0] == '=user/user-a/'
 
 
 @pytest.mark.asyncio
-async def test_a_scheduled_team_run_writes_a_row_with_the_team_and_no_user(catalog, engines, deployments, env_asked):
-    """@<team> | the team | the org | none | that team | org, that team | members with task.monitor on that team."""
+async def test_a_scheduled_team_run_writes_a_row_with_the_team_and_no_user(catalog, engines, deployments):
+    """@<team> | the team | the org | none | that team | that team | members with task.monitor on that team."""
     ts = _server()
     control = await _unattended(ts, deployments, '=team/production', billing='production')
 
     assert _row(control) == ('team', 'production', 'org-1', '', 'production', 'production')
     assert (control.billing.org_id, control.billing.user_id, control.billing.team_id) == ('org-1', '', 'production')
-    # A run with no caller borrows no user layer
-    assert env_asked == [('', 'org-1', 'production')]
     assert control.index_key == f'team.production.-.{ADDRESS}'
     # ...and never answers a caller: a member's name call gets their own control
     mine = await _resolve(ts, ADDRESS, _member('user-a', order=('production',)), 'task.data')
@@ -331,25 +305,23 @@ async def test_a_scheduled_team_run_writes_a_row_with_the_team_and_no_user(catal
 
 
 @pytest.mark.asyncio
-async def test_an_org_schedule_bills_the_org_alone(catalog, engines, deployments, env_asked):
-    """@org | the org | the org | none | none | org | org admins."""
+async def test_an_org_schedule_bills_the_org_alone(catalog, engines, deployments):
+    """@org | the org | the org | none | none | none | org admins."""
     control = await _unattended(_server(), deployments, '=org/org-1')
 
     assert _row(control) == ('org', 'org-1', 'org-1', '', '', '')
-    assert env_asked == [('', 'org-1', '')]
     assert run_log.scope_paths(control.owner)[0] == '=org/org-1/'
     assert resolve_run_permissions(_member('user-z', org_admin=True), control)
     assert not resolve_run_permissions(_member('user-a'), control)
 
 
 @pytest.mark.asyncio
-async def test_a_public_schedule_is_org_owned_and_logs_in_the_org_tree(catalog, engines, deployments, env_asked):
-    """@public | the org | the org | none | none | org | org admins."""
+async def test_a_public_schedule_is_org_owned_and_logs_in_the_org_tree(catalog, engines, deployments):
+    """@public | the org | the org | none | none | none | org admins."""
     control = await _unattended(_server(), deployments, '@public')
 
     assert control.rung == 'public'
     assert _row(control) == ('org', 'org-1', 'org-1', '', '', '')
-    assert env_asked == [('', 'org-1', '')]
     assert control.owner == '=org/org-1' and run_log.scope_paths(control.owner)[0] == '=org/org-1/'
 
 

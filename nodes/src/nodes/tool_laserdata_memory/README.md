@@ -73,6 +73,7 @@ Default: **Your own Apache Iggy server** (`local`).
 |---|---|---|
 | `local` **(default)** | Your own Apache Iggy server | Uses the local connection-string field |
 | `cloud` | LaserData Cloud | Uses the cloud connection-string field |
+| `connection` | LaserData connection | Uses the connection string of a LaserData memory connection chosen in Settings > Agent Connections |
 
 ### SDK contract provenance
 
@@ -99,9 +100,8 @@ pattern as the Qdrant node) and switches the visible fields and defaults:
 **Your own Apache Iggy server** (`local`, the default):
 
 - `connection_string`: `user:password@host:port`, e.g. `iggy:iggy@localhost:8090` (Iggy's
-  default dev credentials). Secure, required field; the `ROCKETRIDE_LASERDATA_CONNECTION_STRING`
-  account variable the field references can supply it, and there is no process-environment
-  fallback. A containerized engine needs an address reachable from the container
+  default dev credentials). Secure, required field, written in the node's settings; there
+  is no process-environment fallback. A containerized engine needs an address reachable from the container
   (e.g. `host.docker.internal`). No token exists in this mode.
 - The server must be a **VSR-enabled** Iggy build (rc20+ wheels speak only the VSR clustering
   protocol): use [laserdata/laser-stack](https://github.com/laserdata/laser-stack)
@@ -114,14 +114,26 @@ pattern as the Qdrant node) and switches the visible fields and defaults:
 
 - `connection_string`: `user:password@<deployment-domain>:8090` — the user/password from the
   deployment's **Credentials** tab, the domain and TCP port from its **Overview** tab (secure;
-  supplied through the `ROCKETRIDE_LASERDATA_CONNECTION_STRING` account variable). TLS is automatic for `*.laserdata.cloud` hosts (the SDK ships LaserData's
+  written in the node's settings). TLS is automatic for `*.laserdata.cloud` hosts (the SDK ships LaserData's
   root CA — no certificate file, no extra flags). There is no separate API token — all auth
   travels in the connection string. The deployment must serve VSR: created on/after 2026-07-31;
   recreate older ones (all verified against a live Cloud deployment).
 - `folded` defaults to `true` — the folded (in-process) recall path is the one verified live
   against Cloud; turn it off only on a deployment serving a managed KV view.
 
-Shared by both modes:
+**LaserData connection** (`connection`):
+
+- The connection string is a **LaserData memory** connection's, chosen in Settings > Agent
+  Connections: one secret field holding `user:password@host:port` for a LaserData Cloud deployment
+  or an Apache Iggy server of your own (the same string the other two modes take, with the same
+  VSR requirement). The node fetches it when the pipeline starts and connects with it only, sending
+  the login only to the server that string names; the namespace, stream and recall settings below
+  stay the node's own. A connection string over plain `http://` goes only to a server on this
+  machine.
+- The `local` and `cloud` modes never use a connection: a node keeps its own connection string and
+  runs as before, and an empty one there is refused as before.
+
+Shared by every mode:
 
 - `namespace`: default memory scope for all connected agents; required here or per call.
 - `stream`: the Iggy stream the memory topics live in, pinned as the connection's

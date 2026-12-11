@@ -138,7 +138,14 @@ shims = importlib.import_module('nodes.tool_tenki.sdk_shims')
 for _name in _added:
     sys.modules.pop(_name, None)
 
-_SERVICES = json.loads((_NODES_SRC / 'nodes' / 'tool_tenki' / 'services.json').read_text())
+# JSON with ``//`` comment lines (the connection block's), which the engine reads and plain json does not.
+_SERVICES = json.loads(
+    '\n'.join(
+        line
+        for line in (_NODES_SRC / 'nodes' / 'tool_tenki' / 'services.json').read_text(encoding='utf-8').splitlines()
+        if not line.strip().startswith('//')
+    )
+)
 
 
 def _raise(error):
@@ -715,8 +722,13 @@ _CUT = 'session_terminated:terminate_requested: termination requested'
 
 
 def test_a_missing_key_stops_startup_before_a_client_exists(monkeypatch, logs):
+    # A blank key is the connection mode, as the server's "when" reads it: with no connection to be had the start
+    # stops naming the key setting, before the SDK is given an empty key (it would read one from the environment)
+    from rocketlib.testing.credentials import StandInServer
+
+    monkeypatch.setattr(mod.IGlobal, 'server', StandInServer())
     glb, built = _global(monkeypatch, {'apikey': '  '})
-    with pytest.raises(Exception, match='apikey is required'):
+    with pytest.raises(ValueError, match='no Luxor Sandbox connection could be had'):
         glb.beginGlobal()
     assert built == []
 
@@ -790,7 +802,7 @@ def test_a_close_that_fails_after_the_client_refused_keeps_the_clients_error(mon
 
 @pytest.mark.parametrize(
     ('base_url', 'constructor'),
-    [('https://api.luxor.ai', 'secure_channel'), ('http://api.localhost:9000', 'insecure_channel')],
+    [('https://api.luxor.ai', 'secure_channel'), ('http://localhost:9000', 'insecure_channel')],
 )
 def test_the_control_plane_channel_follows_no_environment_proxy_and_keeps_the_sdks_options(
     monkeypatch, logs, base_url, constructor
@@ -899,6 +911,77 @@ def test_the_editor_says_nothing_about_a_websocket_gateway(monkeypatch, gateway)
     assert _editor_warnings(monkeypatch, {'gateway_url': gateway}) == []
 
 
+# The key goes over plain http:// (or ws://) only to a Luxor on this machine; the key is required, so every start
+# has one to send and there is no keyless case to allow
+
+
+def _no_control_plane(monkeypatch):
+    """Record each control-plane connection the node would build (the one that carries the key)."""
+    opened = []
+    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: opened.append(kwargs) or _ControlPlane(**kwargs))
+    return opened
+
+
+@pytest.mark.parametrize(
+    ('cfg', 'field'),
+    [
+        ({'base_url': 'http://luxor.example:9000'}, 'API URL'),
+        ({'base_url': 'http://0.0.0.0:9000'}, 'API URL'),
+        ({'base_url': 'https://luxor.example', 'gateway_url': 'ws://luxor.example:9001'}, 'sandbox gateway URL'),
+    ],
+)
+def test_the_key_over_http_to_another_machine_is_refused_before_a_connection_exists(monkeypatch, logs, cfg, field):
+    """http:// (or ws://) to another machine is refused in words, naming the setting, before the key's channel opens."""
+    glb, built = _global(monkeypatch, {'apikey': _KEY, **cfg})
+    opened = _no_control_plane(monkeypatch)
+
+    with pytest.raises(ValueError) as caught:
+        glb.beginGlobal()
+
+    message = str(caught.value)
+    assert 'clear text' in message
+    assert field in message
+    assert _KEY not in message
+    assert 'luxor.example' not in message and '0.0.0.0' not in message
+    assert opened == [] and built == []
+
+
+@pytest.mark.parametrize(
+    'cfg',
+    [
+        {'base_url': 'http://localhost:9000'},
+        {'base_url': 'http://127.0.0.1:9000'},
+        {'base_url': 'http://[::1]:9000', 'gateway_url': 'ws://localhost:9001'},
+    ],
+)
+def test_the_key_over_http_to_this_machine_is_sent(monkeypatch, logs, cfg):
+    """A Luxor on this machine (how the node runs in development) still gets the key over http://."""
+    glb, built = _global(monkeypatch, {'apikey': _KEY, **cfg})
+    opened = _no_control_plane(monkeypatch)
+
+    glb.beginGlobal()
+
+    assert [(kwargs['auth_token'], kwargs['base_url']) for kwargs in built] == [(_KEY, cfg['base_url'])]
+    assert [kwargs['auth_token'] for kwargs in opened] == [_KEY]
+    if 'gateway_url' in cfg:
+        assert built[0]['gateway_url'] == cfg['gateway_url']
+
+
+def test_the_key_over_https_to_another_machine_is_sent(monkeypatch, logs):
+    """https:// and wss:// to another machine are allowed."""
+    glb, built = _global(
+        monkeypatch, {'apikey': _KEY, 'base_url': 'https://luxor.example', 'gateway_url': 'wss://gw.luxor.example'}
+    )
+    opened = _no_control_plane(monkeypatch)
+
+    glb.beginGlobal()
+
+    assert [(kwargs['auth_token'], kwargs['base_url'], kwargs['gateway_url']) for kwargs in built] == [
+        (_KEY, 'https://luxor.example', 'wss://gw.luxor.example')
+    ]
+    assert [kwargs['auth_token'] for kwargs in opened] == [_KEY]
+
+
 @pytest.mark.parametrize(
     ('cfg', 'retired'),
     [
@@ -927,16 +1010,6 @@ def test_a_blank_endpoint_stops_startup_before_a_client_exists(monkeypatch, logs
     """The schema minLength counts whitespace; an empty endpoint would let the SDK read TENKI_API_ENDPOINT."""
     glb, built = _global(monkeypatch, {'apikey': _KEY, 'base_url': '   '})
     with pytest.raises(Exception, match='base_url is required'):
-        glb.beginGlobal()
-    assert built == []
-
-
-def test_a_blank_key_is_a_schema_error_before_a_client_exists(monkeypatch, logs):
-    """The schema requires the key (a ${ROCKETRIDE_TENKI_KEY} reference per call); the resolver names the leaf."""
-    from rocketlib.config import ConfigError
-
-    glb, built = _global(monkeypatch, {})
-    with pytest.raises(ConfigError, match='"apikey" is required'):
         glb.beginGlobal()
     assert built == []
 
@@ -2870,7 +2943,8 @@ def test_the_session_field_lists_every_value_the_node_reports():
 
 def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_secret():
     source = (_NODES_SRC / 'nodes' / 'tool_tenki' / 'IGlobal.py').read_text()
-    fields = _SERVICES['propertyDefinitions']
+    # The node's own settings; the connection's fields (tenki_connection.*) are checked in test_tool_tenki_connection.py
+    fields = {name: field for name, field in _SERVICES['propertyDefinitions'].items() if name.startswith('tenki.')}
     unread = [
         name
         for name in fields
@@ -2878,7 +2952,8 @@ def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_s
     ]
     assert unread == []
     assert [name for name, field in fields.items() if field.get('secret')] == ['tenki.apikey']
-    assert fields['tenki.apikey']['required'] is True and fields['tenki.apikey']['env'] == 'ROCKETRIDE_TENKI_KEY'
+    # Optional, so a node can leave it empty and run on its connection; no environment name
+    assert 'required' not in fields['tenki.apikey'] and 'env' not in fields['tenki.apikey']
     arrays = {name for name, field in fields.items() if field['type'] == 'array'}
     assert arrays == {'tenki.secret_policies', 'tenki.allow_domains', 'tenki.toolGroups'}
     assert set(_SERVICES['properties']) == {'type', *fields}

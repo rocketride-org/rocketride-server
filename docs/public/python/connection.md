@@ -106,4 +106,10 @@ Use `on_disconnected` for "we were connected and then dropped"; use
 `get_connection_info()` returns `{'connected': bool, 'transport': str, 'uri': str}`
 — useful for a "Connected to …" display. `get_apikey()` returns the key in use
 (debugging only; avoid logging it). `set_env()` replaces the client's environment
-map used for `${ROCKETRIDE_*}` substitution and credential lookup.
+map. From then on its `ROCKETRIDE_APIKEY` is the credential the next `login()` or
+`connect()` sends when given none, ahead of the client's own `auth`, as TypeScript's
+`setEnv` does; the server address is not changed (it is read once, when the client
+is created), and nothing from the map is sent to a run. A map without the key, such as
+`set_env({})`, leaves the credential the client holds: its `auth` until a login
+replaces it, then the credential of its last login or the `userToken` the server
+answered with, else the process environment's `ROCKETRIDE_APIKEY`.

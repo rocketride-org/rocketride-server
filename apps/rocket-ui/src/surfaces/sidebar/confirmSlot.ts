@@ -26,7 +26,7 @@
 //
 // The sidebar shows one confirm dialog at a time; the caller that opened it
 // awaits a promise whose resolver waits here until a choice settles it. A
-// second confirmation (a refused Play's restart offer over an open Delete)
+// second confirmation (a refused Play's connections offer over an open Delete)
 // replaces the dialog, and the first caller must still get an answer, or it
 // waits forever and its action is dropped without a word.
 // =============================================================================

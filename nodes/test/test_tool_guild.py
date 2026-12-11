@@ -230,14 +230,11 @@ def test_services_declares_a_dual_data_tool_node():
 
 def test_services_marks_both_credential_halves_secret():
     fields = _services()['propertyDefinitions']
-    for key, env in (
-        ('tool_guild.apiKeyId', 'ROCKETRIDE_GUILD_KEY_ID'),
-        ('tool_guild.apiKeySecret', 'ROCKETRIDE_GUILD_KEY_SECRET'),
-    ):
+    for key in ('tool_guild.apiKeyId', 'tool_guild.apiKeySecret'):
         assert fields[key].get('secret') is True, f'{key} must be secret'
         # Optional: both halves left empty, the node runs on its Guild connection (one alone fails the start)
         assert fields[key].get('optional') is True and 'required' not in fields[key], key
-        assert fields[key]['env'] == env, f'{key} names the account variable that supplies it'
+        assert 'env' not in fields[key], f'{key} declares no variable it is filled from'
         assert 'default' not in fields[key], f'{key} must not ship a default'
 
 
@@ -1111,7 +1108,7 @@ def test_begin_global_reads_config():
 
 
 def test_begin_global_has_no_process_env_fallback(monkeypatch):
-    """The credentials arrive through the node config (a ${ROCKETRIDE_GUILD_*} reference per call) or a connection."""
+    """The credentials arrive through the node config (written in its settings) or a connection."""
     from rocketlib.config import ConfigError
 
     for name, val in [

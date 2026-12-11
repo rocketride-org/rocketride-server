@@ -23,9 +23,9 @@
 """
 The launch line, the server's half (R293, R294).
 
-A launch's secrets, the egress token and a private engine's env values, never
-enter the task file on disk: ``TaskEngine._build_task`` puts them on a
-``LaunchLine``, the task says ``launchLine: 1``, and the subprocess runtime
+A launch's secret, the egress token, never enters the task file on disk:
+``TaskEngine._build_task`` puts the whole egress block on a ``LaunchLine``,
+the task says ``launchLine: 1``, and the subprocess runtime
 writes the line to the engine's stdin from a task of its own after spawn,
 with ``--launch-line`` on the command line. A runtime that cannot deliver
 the line, or a line over its cap, refuses the start before anything is
@@ -66,29 +66,19 @@ ADDRESSES = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'c
 #: The egress block as ``TaskServer.egress_admit`` returns it.
 EGRESS = {**ADDRESSES, 'token': TOKEN}
 
-#: A private engine's default env: every value on the line, none on disk.
-ENV = {
-    'ROCKETRIDE_OPENAI_KEY': 'sk-env-value-91ad-never-on-disk',
-    'ROCKETRIDE_PROMPT': 'a prompt value 5e2b never on disk',
-}
+#: A credential value a self-driven engine's task file carries in a component's config: never shown in a repr.
+APIKEY = 'sk-config-value-91ad-never-shown'
 
-#: A spec whose configs reference the env, as the engine runs it.
+#: A spec as the engine runs it: every value written in the node's setting.
 SPEC = {
     'schema': 2,
     'source': 'c',
-    'components': [
-        {
-            'id': 'c',
-            'provider': 'prompt',
-            # old shape on purpose: which placeholders reach the launch line; never started
-            'config': {'instructions': '${ROCKETRIDE_PROMPT}', 'apikey': '${ROCKETRIDE_OPENAI_KEY}'},
-        }
-    ],
+    'components': [{'id': 'c', 'provider': 'prompt', 'config': {'instructions': ['Be brief.']}}],
 }
 
 
 def _engine(shared: bool = False) -> TaskEngine:
-    """A request source's engine, private (its owner's env) or shared (no env)."""
+    """A request source's engine, private (its owner's) or shared."""
     return TaskEngine(
         server=MagicMock(),
         id='t',
@@ -98,53 +88,40 @@ def _engine(shared: bool = False) -> TaskEngine:
         address='acme.p.s',
         pipeline={},
         shared=shared,
-        env_source=AsyncMock(return_value=dict(ENV)),
     )
 
 
 def _secrets_in(data: bytes) -> list:
     """Every secret of this launch that ``data`` holds."""
-    return [secret for secret in (TOKEN, *ENV.values()) if secret.encode('utf-8') in data]
+    return [secret for secret in (TOKEN, APIKEY) if secret.encode('utf-8') in data]
 
 
 # ---------------------------------------------------------------------------
-# _build_task: the secrets go on the line, the task says one is due
+# _build_task: the secret goes on the line, the task says one is due
 # ---------------------------------------------------------------------------
 
 
-async def test_a_private_engines_task_holds_no_token_and_no_env_value_and_the_line_holds_both():
-    """The task keeps the addresses, an empty env and ``launchLine: 1``; the line has the whole block and the env.
+@pytest.mark.parametrize('shared', [False, True])
+async def test_the_task_holds_no_token_and_the_line_holds_the_whole_egress_block(shared):
+    """The task keeps the addresses, an empty env and ``launchLine: 1``; the line has the whole block, on either engine.
 
     Today: ``_build_task`` takes no ``line`` (TypeError), and the task it
-    builds carries the token in ``egress`` and the values in ``config.env``.
+    builds carries the token in ``egress``.
     """
     line = LaunchLine()
-    task = _engine()._build_task(SPEC, dict(ENV), egress=dict(EGRESS), line=line)
+    task = _engine(shared=shared)._build_task(SPEC, egress=dict(EGRESS), line=line)
 
     assert _secrets_in(json.dumps(task).encode('utf-8')) == []
     assert task['config']['env'] == {}
     assert task['egress'] == ADDRESSES
     assert task['launchLine'] == 1
-    assert line.due and line.egress == EGRESS and line.env == ENV
+    assert line.due and line.egress == EGRESS
 
 
-async def test_a_shared_engine_has_no_env_but_its_token_still_rides_a_line():
-    """A shared engine's file had an empty env already; its token moves to the line all the same.
-
-    Today: the token is in the task's ``egress`` section.
-    """
-    line = LaunchLine()
-    task = _engine(shared=True)._build_task(SPEC, dict(ENV), egress=dict(EGRESS), line=line)
-
-    assert _secrets_in(json.dumps(task).encode('utf-8')) == []
-    assert task['launchLine'] == 1 and task['egress'] == ADDRESSES
-    assert line.egress == EGRESS and line.env == {}
-
-
-async def test_no_proxy_and_no_env_means_no_line():
+async def test_no_proxy_means_no_line():
     """Nothing secret to carry: the task names no line and none is due (today's file for such a launch)."""
     line = LaunchLine()
-    task = _engine()._build_task(SPEC, {}, egress=None, line=line)
+    task = _engine()._build_task(SPEC, egress=None, line=line)
 
     assert 'launchLine' not in task and 'egress' not in task
     assert not line.due
@@ -157,22 +134,31 @@ def test_the_secret_members_are_the_ones_egress_cpp_masks():
 
 
 def test_the_line_is_one_compact_json_line_and_its_repr_holds_nothing():
-    """``{"v":1,"env":{...},"egress":{...}}`` and one newline, a value's own newline escaped; no field in the repr.
+    """``{"v":1,"egress":{...}}`` and one newline, a value's own newline escaped; no field in the repr.
 
     Today: ``LaunchLine`` does not exist (ImportError).
     """
-    line = LaunchLine(
-        egress=dict(EGRESS), env={**ENV, 'ROCKETRIDE_PEM': '-----BEGIN-----\nAB\n-----END-----', 'ROCKETRIDE_U': 'é'}
-    )
+    egress = {**EGRESS, 'ca': '-----BEGIN-----\nAB\n-----END-----', 'host': 'é.example'}
+    line = LaunchLine(egress=egress)
     data = line.encode()
 
     assert data.endswith(b'\n') and data.count(b'\n') == 1
-    assert data.startswith(b'{"v":1,"env":{')
-    assert json.loads(data) == {'v': 1, 'env': line.env, 'egress': EGRESS}
+    assert data.startswith(b'{"v":1,"egress":{')
+    assert json.loads(data) == {'v': 1, 'egress': egress}
     assert data.isascii()
     assert _secrets_in(repr(line).encode('utf-8')) == []
-    # No egress block: the member is left out
-    assert json.loads(LaunchLine(env={'ROCKETRIDE_A': 'a'}).encode()) == {'v': 1, 'env': {'ROCKETRIDE_A': 'a'}}
+    # No egress block: the member is left out, and nothing is due
+    assert LaunchLine().encode() == b'{"v":1}\n' and not LaunchLine().due
+
+
+def test_the_line_carries_no_environment():
+    """No pipeline takes a ``${...}`` placeholder, so the line has no ``env`` member and the object no such field."""
+    line = LaunchLine(egress=dict(EGRESS))
+
+    assert 'env' not in json.loads(line.encode())
+    assert not hasattr(line, 'env')
+    with pytest.raises(TypeError):
+        LaunchLine(env={'ROCKETRIDE_A': 'a'})
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +180,7 @@ def test_the_flag_is_on_the_command_line_exactly_when_a_line_is_due_and_the_line
 
     Today: ``LaunchSpec`` takes no ``launch_line`` (TypeError).
     """
-    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    line = LaunchLine(egress=dict(EGRESS)).encode()
     with_line = task_argv(_spec(launch_line=line), 'node.py', 'task.json', 5, '127.0.0.1', None)
     without = task_argv(_spec(), 'node.py', 'task.json', 5, '127.0.0.1', None)
 
@@ -204,15 +190,13 @@ def test_the_flag_is_on_the_command_line_exactly_when_a_line_is_due_and_the_line
 
 
 def test_the_specs_repr_holds_neither_the_task_file_nor_the_line():
-    """A self-driven engine's task file holds its component configs, env placeholders filled (R286): no repr shows it.
+    """A self-driven engine's task file holds its component configs, a credential value among them (R286): no repr shows it.
 
     Today: ``task_file`` is in the repr, so a log line of the spec prints
     the configs, the credential value among them.
     """
-    task_file = json.dumps(
-        {'config': {'pipeline': {'schema': 2, 'components': [{'config': {'apikey': ENV['ROCKETRIDE_OPENAI_KEY']}}]}}}
-    )
-    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    task_file = json.dumps({'config': {'pipeline': {'schema': 2, 'components': [{'config': {'apikey': APIKEY}}]}}})
+    line = LaunchLine(egress=dict(EGRESS)).encode()
     shown = repr(_spec(task_file=task_file.encode('utf-8'), launch_line=line))
 
     assert 'task_file' not in shown and 'launch_line' not in shown
@@ -233,7 +217,7 @@ def test_a_line_over_the_cap_is_refused_naming_the_size_and_the_cap_never_a_valu
     at_cap = b'x' * CONST_LAUNCH_LINE_MAX_BYTES + b'\n'
     check_launch_line(SubprocessLauncher(MagicMock()), at_cap)
 
-    over = b'{"v":1,"env":{"ROCKETRIDE_X":"' + b'secret' * (CONST_LAUNCH_LINE_MAX_BYTES // 6) + b'"}}\n'
+    over = b'{"v":1,"egress":{"token":"' + b'secret' * (CONST_LAUNCH_LINE_MAX_BYTES // 6) + b'"}}\n'
     with pytest.raises(RuntimeError) as refused:
         check_launch_line(SubprocessLauncher(MagicMock()), over)
     assert str(refused.value) == (
@@ -302,7 +286,7 @@ async def test_the_runtime_writes_exactly_the_one_line_and_keeps_stdin_open(laun
     Today: ``LaunchSpec`` takes no ``launch_line``, and nothing is ever
     written to the child's stdin.
     """
-    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    line = LaunchLine(egress=dict(EGRESS)).encode()
     launch = await SubprocessLauncher(_server()).start(_spec(launch_line=line))
     try:
         await launch._delivery
@@ -340,7 +324,7 @@ async def test_spawn_never_waits_for_the_engine_to_read_a_long_line(monkeypatch,
     monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
     monkeypatch.setattr(SubprocessLauncher, 'task_data_path', str(tmp_path))
 
-    line = LaunchLine(env={'ROCKETRIDE_PROMPT': 'p' * (512 * 1024)}).encode()
+    line = LaunchLine(egress={**EGRESS, 'ca': 'p' * (512 * 1024)}).encode()
     launch = await asyncio.wait_for(SubprocessLauncher(_server()).start(_spec(launch_line=line)), timeout=5)
     try:
         await asyncio.sleep(0)
@@ -365,9 +349,7 @@ async def test_an_engine_that_ends_before_reading_the_line_is_logged_by_the_erro
     monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
     monkeypatch.setattr(SubprocessLauncher, 'task_data_path', str(tmp_path))
 
-    launch = await SubprocessLauncher(_server()).start(
-        _spec(launch_line=LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode())
-    )
+    launch = await SubprocessLauncher(_server()).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS)).encode()))
     try:
         await launch._delivery
         assert logged == ['The launch line was not delivered to the engine: BrokenPipeError']
@@ -386,7 +368,7 @@ async def test_cleanup_stops_a_write_still_waiting_on_the_pipe(monkeypatch, tmp_
     monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
     monkeypatch.setattr(SubprocessLauncher, 'task_data_path', str(tmp_path))
 
-    launch = await SubprocessLauncher(_server()).start(_spec(launch_line=LaunchLine(env=dict(ENV)).encode()))
+    launch = await SubprocessLauncher(_server()).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS)).encode()))
     delivery = launch._delivery
     await asyncio.sleep(0)
     await launch.cleanup()
@@ -400,7 +382,7 @@ async def test_the_runtime_refuses_an_over_cap_line_before_it_takes_anything(lau
     Today: there is no cap, and the spec cannot carry a line.
     """
     server = _server()
-    over = LaunchLine(env={'ROCKETRIDE_PROMPT': 'q' * (CONST_LAUNCH_LINE_MAX_BYTES + 1)}).encode()
+    over = LaunchLine(egress={**EGRESS, 'ca': 'q' * (CONST_LAUNCH_LINE_MAX_BYTES + 1)}).encode()
 
     with pytest.raises(RuntimeError, match=f'over its cap of {CONST_LAUNCH_LINE_MAX_BYTES}$'):
         await SubprocessLauncher(server).start(_spec(launch_line=over))
@@ -435,16 +417,15 @@ async def test_a_runtime_that_cannot_deliver_the_line_refuses_before_it_takes_an
 # ---------------------------------------------------------------------------
 
 
-async def test_the_task_file_on_disk_of_a_private_engine_with_env_and_a_proxy_holds_no_secret(monkeypatch):
-    """The bytes the runtime wrote to the 0600 file: neither the token nor any env value; the line is due.
+async def test_the_task_file_on_disk_of_a_private_engine_with_a_proxy_holds_no_secret(monkeypatch):
+    """The bytes the runtime wrote to the 0600 file: no token, and an empty env; the line is due.
 
     Read at spawn, while the file exists (the stubbed spawn then stops the
     launch, and the runtime removes the file). Today: the file carries the
-    token in ``egress`` and every value in ``config.env``.
+    token in ``egress``.
     """
     t, _ = engine_tests._startable_task(monkeypatch)
     del t._task_file_bytes  # the real writer
-    t._default_env = AsyncMock(return_value=dict(ENV))
     t._server.egress_admit = lambda engine, runtime: dict(EGRESS)
     seen = {}
 
@@ -471,11 +452,12 @@ async def test_the_task_file_on_disk_of_a_private_engine_with_env_and_a_proxy_ho
 async def test_start_task_refuses_a_runtime_that_cannot_deliver_the_line_before_it_launches(monkeypatch):
     """The engine's own check, for every runtime: a line is due and the runtime says it cannot carry it.
 
-    Today: the start launches, the secrets in the task file.
+    Today: the start launches, the secret in the task file.
     """
     t, _ = engine_tests._startable_task(monkeypatch)
     del t._task_file_bytes
-    t._default_env = AsyncMock(return_value=dict(ENV))
+    # A proxy runs: the launch's token makes a line due
+    t._server.egress_admit = lambda engine, runtime: dict(EGRESS)
     start = AsyncMock()
     t._launcher = SimpleNamespace(name='docker', task_data_path=t._launcher.task_data_path, start=start)
 

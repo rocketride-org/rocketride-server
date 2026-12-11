@@ -56,8 +56,9 @@ its ID in the resulting error. Starting a session is not retried, avoiding dupli
 ## Configuration
 
 Configure the connection, workspace identity, and default agent before enabling either face.
-The connection fields and run options are read from the node config only. Supply the
-credentials as `${ROCKETRIDE_GUILD_*}` references in the fields, as the example pipeline does.
+The connection fields and run options are read from the node config only. Write the key in
+the node's fields, or leave both key halves empty to use a Guild connection (see
+[Agent Connections](#agent-connections)).
 
 ### Agent and Result mode
 
@@ -219,7 +220,7 @@ Example: [`examples/guild-delegate-agent.pipe`](../../../../examples/guild-deleg
 
 | Field | Type | Description |
 |---|---|---|
-| Guild Base URL | `string` | Default `https://app.guild.ai`. Override only for an enterprise or self-hosted deployment. |
+| Guild Base URL | `string` | Default `https://app.guild.ai`. Override only for an enterprise or self-hosted deployment. With an API key set, an `http://` address (here or as a connection's custom endpoint) is accepted only for a Guild server on this machine (`localhost`, `127.0.0.1` or `::1`); use `https://` for any other server. |
 | API Key ID | `string` | The id half of a Guild trigger API key - the HTTP Basic username. Stored as a secure field. |
 | API Key Secret | `string` | The secret half - the Basic password. Shown once when the key is created. Stored as a secure field. |
 | Workspace owner | `string` | The owner segment of the workspace URL (`app.guild.ai/<owner>/<workspace>`). |
@@ -231,10 +232,9 @@ Example: [`examples/guild-delegate-agent.pipe`](../../../../examples/guild-deleg
 | Verify TLS certificate | `boolean` | Default on. Disable only for a self-hosted Guild with a self-signed certificate. |
 
 The connection fields are read from the node config only; there is no process-environment
-fallback. To take the values from the account variables, put `${ROCKETRIDE_GUILD_KEY_ID}`,
-`${ROCKETRIDE_GUILD_KEY_SECRET}`, `${ROCKETRIDE_GUILD_OWNER}`, `${ROCKETRIDE_GUILD_WORKSPACE}`
-and `${ROCKETRIDE_GUILD_AGENT}` references in the fields, as the example pipeline does. The run
-options (result mode, session timeout, max sessions, verify TLS) are read from the node config too.
+fallback. The owner, workspace and agent are written in their fields; the key is written in
+the API Key ID and API Key Secret fields or, with both left empty, is the Guild connection's.
+The run options (result mode, session timeout, max sessions, verify TLS) are read from the node config too.
 
 Out-of-range or non-numeric timeouts fall back to their defaults rather than failing the run.
 

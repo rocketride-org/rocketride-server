@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-11T01:01:41.906Z
-// Source commit: 8ae45fb2b01b6b9712b56a1a8c6878a053633da7
+// Generated:     2026-12-11T02:10:51.674Z
+// Source commit: daf66e0d980d62b2d0c6595b300699eedcad3eaa
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -180,10 +180,7 @@ export declare class DAPException extends Error {
      * Machine-readable error code sent by the server, when the failure has one.
      *
      * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
-     * `TASK_COMPLETED`, `TASK_STOPPED`, and `TASK_ENV_CHANGED` when a `use()`
-     * of a pipeline already running with other `ROCKETRIDE_*` values is
-     * refused: restart the task to apply them, or pass `useExisting`; that
-     * refusal lists the variables in `names`; `TASK_AUTH_REQUIRED` when nodes
+     * `TASK_COMPLETED`, `TASK_STOPPED`; `TASK_AUTH_REQUIRED` when nodes
      * have no connection to use, listed in `missing`, with `authUrl` and
      * `pipelineKey`); classify on it rather than on the message text, which
      * is written for people and may be reworded.
@@ -197,25 +194,12 @@ export declare class DAPException extends Error {
      */
     readonly hint?: string;
     /**
-     * The names the server's error packet lists beside its code, as structured
-     * values to read instead of the message.
-     *
-     * A `TASK_ENV_CHANGED` refusal lists the `ROCKETRIDE_*` variables whose
-     * values differ from those the running pipeline uses (names only, never a
-     * value), so a caller can show them without parsing the message. Every
-     * exception this SDK constructs sets the field: an empty array when the
-     * packet lists none (any other failure, or a server that predates the
-     * field). It is declared optional only so that an exception type of an
-     * older contract, which predates the field, stays assignable to this one;
-     * under strict typing read it as `err.names ?? []`.
-     */
-    readonly names?: readonly string[];
-    /**
      * The nodes a `TASK_AUTH_REQUIRED` refusal names: every node of the
      * pipeline that has no connection it may use, one entry each, so a caller
      * asks for them all at once. Every exception this SDK constructs sets the
-     * field: an empty array for any other failure. Optional in the type for
-     * the same older contracts as `names`; read it as `err.missing ?? []`.
+     * field: an empty array for any other failure. It is declared optional only
+     * so that an exception type of an older contract, which predates the field,
+     * stays assignable to this one; read it as `err.missing ?? []`.
      */
     readonly missing?: readonly MissingCredential[];
     /**
@@ -252,7 +236,7 @@ export declare class DAPException extends Error {
     readonly fields?: string[];
     /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey`,
+     * its `code`, `hint`, `missing`, `authUrl`, `pipelineKey`,
      * `field` and `requires` are read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
@@ -2302,7 +2286,7 @@ export interface SUBMIT_RESULT {
     engineKey: string;
     /** `'none'` when an existing control answered, `'started'` when this call created one */
     converged: "none" | "started";
-    /** Server-controlled arguments a name call passed (threads/args/env/ttl/appId) */
+    /** Arguments the server did not apply: the server-controlled ones a name call passed (threads/args/ttl/appId), and `env` on any start that carried one */
     ignored: string[];
     /** The app the spec run was started for (absent for a name call and for a spec run started for no app) */
     appId?: string;
@@ -3083,7 +3067,8 @@ export interface RocketRideClientConfig {
     /** Server URI (will be converted to WebSocket URI automatically) */
     uri?: string;
     /**
-     * Environment variables dictionary for configuration and variable substitution.
+     * Environment variables dictionary for the client's own connection
+     * (`ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`); nothing from it is sent to a run.
      * If provided, it is copied and used instead of process.env. If omitted in
      * Node.js, string values are copied from process.env. The SDK does not load .env files.
      */
@@ -4335,11 +4320,11 @@ export interface ValidationError {
  * `lists_no_target` (a per-call node's chosen connection lists no target of
  * its own to choose from per call: it comes with `level` and `connection`).
  * Not looked up: `no_project_id`, `single_component`,
- * `signed_out`, `keyring_silent`, `session_changed`, `scope_from_environment`,
+ * `signed_out`, `keyring_silent`, `session_changed`,
  * `pipeline_key_too_long`, `node_error` (the node's own credential settings
  * are refused in `errors`).
  */
-export type CredentialBindingReason = "none_chosen" | "no_connection_of_type" | "disabled" | "chosen_unusable" | "no_keyring" | "connection_mismatch" | "lists_no_target" | "no_project_id" | "single_component" | "signed_out" | "keyring_silent" | "session_changed" | "scope_from_environment" | "pipeline_key_too_long" | "node_error";
+export type CredentialBindingReason = "none_chosen" | "no_connection_of_type" | "disabled" | "chosen_unusable" | "no_keyring" | "connection_mismatch" | "lists_no_target" | "no_project_id" | "single_component" | "signed_out" | "keyring_silent" | "session_changed" | "pipeline_key_too_long" | "node_error";
 /**
  * Whether one node that needs a credential has one bound for the caller, as
  * `validate()` found it: the lookup a start makes, stopped before any secret
@@ -7433,9 +7418,11 @@ export declare class RocketRideClient extends DAPClient {
      *
      * `config.env` is copied as the configured environment map when provided;
      * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
-     * `config.uri` overrides `ROCKETRIDE_URI`; `config.auth` supplies the fallback
-     * credential used when `login()` receives no credential and the configured environment
-     * has no `ROCKETRIDE_APIKEY`.
+     * The map is read only for the client's own connection (`ROCKETRIDE_URI`,
+     * `ROCKETRIDE_APIKEY`); nothing from it is sent to a run. `config.uri` overrides
+     * `ROCKETRIDE_URI`; `config.auth` supplies the fallback credential used when
+     * `login()` receives no credential and the configured environment has no
+     * `ROCKETRIDE_APIKEY`.
      *
      * The client does not load `.env` files; load them into `process.env` before construction
      * (for example, start Node with `--env-file=.env`).
@@ -7444,7 +7431,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param config.auth - Optional initial API key; `login()` can also use
      *   `ROCKETRIDE_APIKEY` from the configured environment
      * @param config.uri - Server URI (default: CONST_DEFAULT_WEB_CLOUD)
-     * @param config.env - Environment variables dictionary for configuration and substitution
+     * @param config.env - Environment variables dictionary for the client's own connection
      * @param config.onEvent - Callback for server events
      * @param config.onConnected - Callback when connection is established
      * @param config.onDisconnected - Callback when connection is lost
@@ -7467,8 +7454,7 @@ export declare class RocketRideClient extends DAPClient {
      * const client = new RocketRideClient({
      *   env: {
      *     ROCKETRIDE_APIKEY: 'your-api-key',
-     *     ROCKETRIDE_URI: 'wss://your-server.com',
-     *     ROCKETRIDE_PROJECT_ID: 'my-project'
+     *     ROCKETRIDE_URI: 'wss://your-server.com'
      *   }
      * });
      * ```
@@ -7604,13 +7590,13 @@ export declare class RocketRideClient extends DAPClient {
      */
     disconnect(): Promise<void>;
     /**
-     * Update the environment variables used for pipeline substitution.
+     * Update the environment variables the client reads for its own connection.
      *
      * Replaces the client's env dictionary (seeded from `config.env` or, in
-     * Node, from `process.env`) with a copy of the given map. {@link use} reads
-     * it to build the `ROCKETRIDE_*` substitution env sent with the pipeline.
-     * `login()` also consults `ROCKETRIDE_APIKEY` from it when no explicit
-     * credential is supplied. Mirrors the Python SDK's `set_env`.
+     * Node, from `process.env`) with a copy of the given map. `login()`
+     * consults `ROCKETRIDE_APIKEY` from it when no explicit credential is
+     * supplied. Nothing from it is sent to a run. Mirrors the Python SDK's
+     * `set_env`.
      *
      * @param env - The new environment map; copied, so later caller-side
      *   mutations have no effect.
@@ -7680,8 +7666,9 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Start an RocketRide pipeline for processing data.
      *
-     * This method loads a pipeline configuration and sends the client's configured
-     * `ROCKETRIDE_*` values plus any per-use overrides to the server for substitution.
+     * This method loads a pipeline configuration and sends it to the server. No
+     * environment values go with it: no pipeline takes a `${...}` placeholder
+     * (validate and every start refuse one).
      *
      * When loading from a file via `filepath`, the client automatically unwraps `.pipe` files
      * that use the `{ "pipeline": { ... } }` wrapper format. If the file contains a top-level
@@ -7738,6 +7725,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.args - Command line arguments to pass to pipeline
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
+     * @param options.env - Accepted and not sent: a pipeline takes no environment from its client
      * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
      *
@@ -7772,7 +7760,7 @@ export declare class RocketRideClient extends DAPClient {
         pipelineTraceLevel?: PipelineTraceLevel;
         /** Optional display name for the task (e.g. shown in dashboard). */
         name?: string;
-        /** Unfiltered per-use values merged over the filtered `ROCKETRIDE_*` client environment. */
+        /** Accepted and not sent: a pipeline takes no environment from its client. Kept so code written for earlier releases still compiles. */
         env?: Record<string, string>;
         /** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
         appId?: string;
@@ -7797,7 +7785,7 @@ export declare class RocketRideClient extends DAPClient {
      * is REQUIRED on a spec call (`invalid_argument` naming the field).
      *
      * The pipeline stays up after the call and expires on its idle ttl.
-     * `threads`/`args`/`env`/`ttl`/`appId` apply to spec calls only; a name call
+     * `threads`/`args`/`ttl`/`appId` apply to spec calls only; a name call
      * ignores them and lists them in `ignored`. `appId` names the app a spec is
      * run for, exactly as on `use()`: attribution only, the server runs the
      * spec in the app's namespace and stamps the usage with it; a named
@@ -7827,7 +7815,6 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.threads - Engine threads (spec calls only)
      * @param options.args - Engine arguments (spec calls only)
      * @param options.ttl - Idle ttl in seconds (spec calls only)
-     * @param options.env - `ROCKETRIDE_*` overrides (spec calls only)
      * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
@@ -7853,7 +7840,6 @@ export declare class RocketRideClient extends DAPClient {
         threads?: number;
         args?: string[];
         ttl?: number;
-        env?: Record<string, string>;
         pipelineTraceLevel?: PipelineTraceLevel;
         /** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
         appId?: string;
@@ -7890,20 +7876,14 @@ export declare class RocketRideClient extends DAPClient {
      * open finish on what they opened on. The IDEs' Restart action is this
      * call (Play is `use()`).
      *
-     * Your own dev run restarts with the environment `use()` sends: the
-     * client's `ROCKETRIDE_*` values with `options.env` laid over them, the
-     * top layer of its environment chain. A one-off value passed to an
-     * earlier `use()` or `submit()` is not kept: pass it in `options.env`
-     * again, where it keeps its precedence. A team's DEPLOYED run (`teamId`)
-     * takes no caller environment: the client's values are not sent for it,
-     * and an `env` passed is forwarded as given and not applied.
+     * No environment values go with a restart: the pipeline carries its own
+     * settings, and the client's environment is read only for its own connection.
      *
      * @param options.token - The existing control id. Optional in the type, as it was in SDK 1.x, where the server looked the run up; a restart now needs it, so a call without one throws before anything is sent. Resolve it with `getTaskToken()` first when you hold only project/source.
      * @param options.projectId - The project identifier.
      * @param options.source - The source component identifier.
      * @param options.pipeline - The pipeline configuration to restart with.
      * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
-     * @param options.env - `ROCKETRIDE_*` overrides laid over the client's own values, as `use()` takes them (your own dev run only).
      * @throws Error when `options.token` is missing or empty.
      */
     restart(options: {
@@ -7912,7 +7892,6 @@ export declare class RocketRideClient extends DAPClient {
         source: string;
         pipeline: Record<string, unknown>;
         teamId?: string;
-        env?: Record<string, string>;
     }): Promise<void>;
     /**
      * Get the current status of a running pipeline.
@@ -7956,8 +7935,7 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Returns the unresolved pipeline for a running task.
      *
-     * The pipeline is returned exactly as stored — ${ROCKETRIDE_*} placeholders are
-     * NOT substituted, so no secrets are included in the response.
+     * The pipeline is returned exactly as stored.
      *
      * @param token - The control id returned by {@link getTaskToken} or a `use()` result.
      * A run of another organization's published pipeline is refused: only the
@@ -18827,8 +18805,6 @@ interface INodeConfigFormProps {
     onSubmit: (config: IConfigTree) => void;
     /** Fired with the problems on a failed submit. Optional. */
     onError?: (problems: IConfigProblem[]) => void;
-    /** Env-var names for the `${}` autocomplete (and the hint line). Optional. */
-    envKeys?: string[];
     /** Disables every field (e.g. while the container saves). Optional. */
     disabled?: boolean;
     /** The node's logical type (OAuth scope lookup). Optional. */

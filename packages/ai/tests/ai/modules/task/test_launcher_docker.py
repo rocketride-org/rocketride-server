@@ -41,7 +41,7 @@ import os
 import sys
 import tarfile
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from rocketride import TASK_STATE
@@ -68,8 +68,7 @@ from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_home import CONST_MODEL_CACHE_NAMES, CONST_TASK_HOME_NAMES, CONST_TASK_HOME_PREFIXES
 from ai.modules.task.types import EngineState
 
-from . import test_task_engine as engine_tests
-from .test_launch_line import EGRESS, ENV, _secrets_in, _Stdin
+from .test_launch_line import EGRESS, _secrets_in, _Stdin
 
 LINUX_ENGINE = {'OSType': 'linux', 'OperatingSystem': 'Ubuntu 22.04.4 LTS'}
 DOCKER_DESKTOP = {'OSType': 'linux', 'OperatingSystem': 'Docker Desktop (containerized)'}
@@ -1400,7 +1399,7 @@ async def test_the_launch_line_goes_to_the_attached_stdin_once_after_the_contain
     cli = FakeCli()
     # The first look finds the container only created: the start gives the loop a turn before it runs
     cli.states = ['created', 'running']
-    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    line = LaunchLine(egress=dict(EGRESS)).encode()
     launch = await _launcher(cli).start(_spec(launch_line=line))
     try:
         assert cli.attached == [['start', '-a', '-i', 'c0ffee']]
@@ -1417,7 +1416,7 @@ async def test_a_launch_line_over_its_cap_is_refused_before_any_docker_command()
     """The runtime's own check, as spawn's: no container and no port, so nothing to give back."""
     cli = FakeCli()
     server = _server()
-    over = LaunchLine(env={'ROCKETRIDE_PROMPT': 'q' * (CONST_LAUNCH_LINE_MAX_BYTES + 1)}).encode()
+    over = LaunchLine(egress={**EGRESS, 'token': 'q' * (CONST_LAUNCH_LINE_MAX_BYTES + 1)}).encode()
 
     with pytest.raises(RuntimeError, match=f'over its cap of {CONST_LAUNCH_LINE_MAX_BYTES}$'):
         await _launcher(cli, server=server, publish='true').start(_spec(launch_line=over))
@@ -1432,7 +1431,7 @@ async def test_the_launch_line_reaches_the_attached_stdin_and_nothing_else(monke
     monkeypatch.setattr(dk, 'debug', said.append)
     monkeypatch.setattr(spawn, 'debug', said.append)
     cli = FakeCli()
-    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    line = LaunchLine(egress=dict(EGRESS)).encode()
     launch = await _launcher(cli, publish='true').start(_spec(launch_line=line))
     try:
         await asyncio.wait_for(launch._delivery, timeout=5)
@@ -1453,7 +1452,7 @@ async def test_cleanup_stops_a_launch_line_write_the_engine_never_took():
     cli = FakeCli()
     gate = asyncio.Event()
     cli.stdin = _Stdin(gate=gate)
-    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(env=dict(ENV)).encode()))
+    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS)).encode()))
     delivery = launch._delivery
     try:
         await asyncio.sleep(0)
@@ -1471,38 +1470,12 @@ async def test_an_engine_that_ends_before_reading_the_launch_line_is_logged_by_t
     monkeypatch.setattr(spawn, 'debug', said.append)
     cli = FakeCli()
     cli.stdin = _Stdin(fail=BrokenPipeError(32, 'Broken pipe'))
-    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()))
+    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS)).encode()))
     try:
         await asyncio.wait_for(launch._delivery, timeout=5)
         assert said == ['The launch line was not delivered to the engine: BrokenPipeError']
     finally:
         await launch.cleanup()
-
-
-async def test_start_task_under_docker_takes_a_private_engines_line_and_its_values_stay_out_of_the_container(
-    monkeypatch,
-):
-    """The engine's own check lets the launch through; the task file, the argv and the environment hold no value.
-
-    Before: start_task refused every docker launch of a private engine whose pipeline references an env value.
-    """
-    t, _ = engine_tests._startable_task(monkeypatch)
-    del t._task_file_bytes  # the real writer
-    t._default_env = AsyncMock(return_value=dict(ENV))
-    cli = FakeCli()
-    # Stopped at docker start: the task file is in the container by then
-    cli.attach_error = engine_tests._LaunchStop()
-    t._launcher = _launcher(cli, server=t._server)
-
-    with pytest.raises(engine_tests._LaunchStop):
-        await TaskEngine.start_task(t)
-
-    task_file = tarfile.open(fileobj=io.BytesIO(cli.call('cp').stdin)).extractfile('task.json').read()
-    create = cli.call('create')
-    assert json.loads(task_file)['launchLine'] == 1
-    assert CONST_LAUNCH_LINE_FLAG in create.args
-    assert _secrets_in(task_file) == []
-    assert _secrets_in(json.dumps([create.args, create.env]).encode('utf-8')) == []
 
 
 # ---------------------------------------------------------------------------

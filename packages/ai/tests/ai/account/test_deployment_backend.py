@@ -217,6 +217,36 @@ class TestPublish:
         assert await backend.versions('org-1', 'acme.proj-1') == []
 
     @pytest.mark.asyncio
+    async def test_a_pipe_holding_a_placeholder_is_refused_as_every_start_refuses_it(self, backend):
+        """A ``${...}`` placeholder in a setting is refused in validate's words, naming the field; nothing is stored."""
+        from ai.modules.task.pipeline import ENV_PLACEHOLDER_REFUSED
+
+        # A pipe every other publish check passes: only the placeholder in the prompt's instruction refuses it
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'source': 'webhook_1',
+            'components': [
+                {'id': 'webhook_1', 'provider': 'webhook', 'config': {}},
+                {
+                    'id': 'prompt_1',
+                    'provider': 'prompt',
+                    'config': {'instructions': ['${ROCKETRIDE_X}']},
+                    'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+                },
+            ],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert str(refused.value) == 'placeholders: ' + ENV_PLACEHOLDER_REFUSED.format(
+            where='prompt_1: config.instructions[0]'
+        )
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
+    @pytest.mark.asyncio
     async def test_a_component_with_no_config_is_published_as_a_start_takes_it(self, backend):
         """A start gives a component with no config an empty one, so publish takes it too, and stores it as sent."""
         pipe = {

@@ -362,6 +362,45 @@ def test_a_custom_endpoints_ca_is_trusted_beside_the_usual_roots_and_the_sdks_ow
     assert 'verify' not in public and 'verify' not in no_ca
 
 
+# The connection's key goes over plain http:// only to a server on this machine; the key is required by the
+# connection, so there is no keyless case to allow
+
+_REMOTE_HOST = 'twelvelabs.example.com'
+
+
+@pytest.mark.parametrize('endpoint', [f'http://{_REMOTE_HOST}:8080', 'http://0.0.0.0:8080'])
+def test_the_key_over_http_to_another_machine_is_refused_before_a_client_holds_it(node, monkeypatch, endpoint):
+    iglobal = _iglobal(node, monkeypatch, {'apikey': _KEY, 'customEndpoint': endpoint})
+    with pytest.raises(ValueError) as caught:
+        iglobal.beginGlobal()
+
+    message = str(caught.value)
+    assert 'clear text' in message
+    assert 'custom endpoint' in message
+    assert _KEY not in message
+    assert _REMOTE_HOST not in message and '0.0.0.0' not in message
+    assert node.built == []
+    assert iglobal.client is None and iglobal._http_client is None
+
+
+@pytest.mark.parametrize('endpoint', ['http://localhost:8080', 'http://127.0.0.1:8080', 'http://[::1]:8080'])
+def test_the_key_over_http_to_this_machine_is_sent(node, monkeypatch, endpoint):
+    """A server on this machine (an emulator in development) still gets the key over http://."""
+    iglobal = _iglobal(node, monkeypatch, {'apikey': _KEY, 'customEndpoint': endpoint})
+    iglobal.beginGlobal()
+    iglobal.endGlobal()
+
+    assert node.built[0]['api_key'] == _KEY and node.built[0]['base_url'] == endpoint + _BASE
+
+
+def test_the_key_over_https_to_another_machine_is_sent(node, monkeypatch):
+    iglobal = _iglobal(node, monkeypatch, {'apikey': _KEY, 'customEndpoint': f'https://{_REMOTE_HOST}'})
+    iglobal.beginGlobal()
+    iglobal.endGlobal()
+
+    assert node.built[0]['api_key'] == _KEY and node.built[0]['base_url'] == f'https://{_REMOTE_HOST}{_BASE}'
+
+
 def test_twelvelabs_base_url_changes_nothing_the_node_sends(node, monkeypatch, tmp_path):
     """The base client reads no environment: with the variable set, every request still goes to the connection's URL."""
     monkeypatch.setenv('TWELVELABS_BASE_URL', 'http://127.0.0.1:9/elsewhere/v1.3')

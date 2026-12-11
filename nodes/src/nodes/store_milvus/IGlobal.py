@@ -27,6 +27,7 @@
 import os
 
 from typing import Any, Dict, Mapping
+from urllib.parse import urlsplit
 
 from ai.common.store import StoreGlobalBase
 
@@ -34,6 +35,29 @@ from ai.common.store import StoreGlobalBase
 #: gRPC reads ``grpc_proxy``, ``https_proxy`` and ``http_proxy`` unless a channel turns that off, and
 #: pymilvus merges what the node gives it into the options of every channel it builds.
 NO_ENVIRONMENT_PROXY = {'grpc.enable_http_proxy': 0}
+
+#: The refusal of a token bound for a URL with neither https:// nor http://: pymilvus reaches such an address
+#: (tcp://, grpc://, ...) over plain gRPC, and the clear-text rule judges only http:// and ws://
+NO_HTTP_SCHEME = (
+    'This Milvus connection would send its API key or token in clear text: its URL does not start with https:// '
+    'or http://, and Milvus is reached over plain gRPC at such a URL. Start the URL with https://, or with http:// '
+    'for a server on this machine (localhost, 127.0.0.1 or ::1).'
+)
+
+
+def is_local_milvus(url: str) -> bool:
+    """
+    Whether a connection's URL names a Milvus that no network carries the token to.
+
+    Args:
+        url: The connection's URL, as pymilvus is handed it.
+
+    Returns:
+        True for a Milvus Lite database file (a path ending in ``.db``, no ``://``), which pymilvus opens on this
+        machine, and for a ``unix:`` socket; False for every network address.
+    """
+    text = str(url or '').strip()
+    return ('://' not in text and text.lower().endswith('.db')) or text.lower().startswith('unix:')
 
 
 class IGlobal(StoreGlobalBase):
@@ -47,10 +71,27 @@ class IGlobal(StoreGlobalBase):
         """Build the Milvus client from the connection's URL, its token if it has one, and its CA if it names one."""
         from .milvus import DEFAULT_TIMEOUT, MilvusClient, connect_failure
 
-        token = str(creds.fields.get('apikey') or '')
-        tls: Dict[str, Any] = {}
-        # deferred: an engine-path import
+        # deferred: engine-path imports
+        from ai.common.utils import CleartextCredentialError, refuse_key_in_clear
         from ai.common.utils.outbound import connection_roots_pem, current
+
+        url = creds.fields['url']
+        token = str(creds.fields.get('apikey') or '')
+        if token.strip() and not is_local_milvus(url):
+            # pymilvus sends the token with every call: over plain http:// it is readable in transit, so only a
+            # Milvus on this machine (how the node is run in development) may take it unencrypted. Checked before
+            # the CA file is written, so a refusal leaves nothing to remove. pymilvus secures only https://, and
+            # reaches tcp:// or grpc:// over plain gRPC, which the rule cannot judge: such a URL is refused first.
+            # A Milvus Lite file or a unix socket is this machine's, and no network carries the token
+            try:
+                scheme = urlsplit(str(url or '').strip()).scheme.lower()
+            except ValueError:
+                # Not a URL pymilvus could reach either: its own error refuses it, as before
+                scheme = 'http'
+            if scheme not in ('http', 'https'):
+                raise CleartextCredentialError(NO_HTTP_SCHEME)
+            refuse_key_in_clear(url, sender='This Milvus connection', secret='its API key or token')
+        tls: Dict[str, Any] = {}
 
         ca = str(creds.fields.get('caCertificate') or '').strip()
         operator = current()
@@ -65,7 +106,7 @@ class IGlobal(StoreGlobalBase):
             tls['server_pem_path'] = self._ca_file
         try:
             return MilvusClient(
-                uri=creds.fields['url'],
+                uri=url,
                 token=token,
                 timeout=DEFAULT_TIMEOUT,
                 grpc_options=dict(NO_ENVIRONMENT_PROXY),

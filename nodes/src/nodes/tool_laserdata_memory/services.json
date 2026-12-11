@@ -13,9 +13,13 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The deployment is the selector; each branch
-	//		carries its own connection string (a required secret the account variable
-	//		supplies), the rest is shared and hoists beside the selector.
+	//		Local property definitions. The deployment is the selector; the local
+	//		and cloud branches each carry their own connection string (a required
+	//		secret), and the "connection" branch carries none: its connection
+	//		string is the node's LaserData connection's (the
+	//		laserdata_connection.* field, which only the credentials block below
+	//		uses). The rest is listed in every branch and hoists beside the
+	//		selector.
 	//
 	"propertyDefinitions": {
 		"laserdata.local.connection_string": {
@@ -23,7 +27,6 @@
 			"title": "Connection string",
 			"description": "Apache Iggy connection string in the form <code>user:password@host:port</code>, e.g. <code>iggy:iggy@localhost:8090</code>. The server must be a VSR-enabled Iggy build: use <a href='https://github.com/laserdata/laser-stack' target='_blank'>laser-stack</a> (its <code>./scripts/up</code> prints a ready connection string); stock pre-VSR Iggy images cannot talk to this SDK. A containerized engine needs an address reachable from the container, e.g. <code>host.docker.internal</code>.",
 			"secret": true,
-			"env": "ROCKETRIDE_LASERDATA_CONNECTION_STRING",
 			"required": true
 		},
 		"laserdata.cloud.connection_string": {
@@ -31,7 +34,13 @@
 			"title": "Connection string",
 			"description": "LaserData Cloud endpoint in the form <code>user:password@host:port</code>: the user and password from your deployment's <b>Credentials</b> tab, the domain and TCP port from its <b>Overview</b> tab. TLS is automatic for <code>*.laserdata.cloud</code> hosts (the SDK ships the LaserData root CA). The deployment must serve VSR, created on/after 2026-07-31; recreate older ones.",
 			"secret": true,
-			"env": "ROCKETRIDE_LASERDATA_CONNECTION_STRING",
+			"required": true
+		},
+		"laserdata_connection.connection_string": {
+			"type": "string",
+			"title": "Connection string",
+			"description": "The LaserData deployment or Apache Iggy server to connect to, in the form <code>user:password@host:port</code>: for LaserData Cloud the user and password from the deployment's <b>Credentials</b> tab and the domain and TCP port from its <b>Overview</b> tab, for a server of your own its login and address, e.g. <code>iggy:iggy@localhost:8090</code>. The server must serve VSR (a LaserData Cloud deployment created on/after 2026-07-31, or a VSR-enabled Iggy build such as laser-stack). The node sends the login only to the server this string names.",
+			"secret": true,
 			"required": true
 		},
 		"laserdata.namespace": {
@@ -97,7 +106,7 @@
 		{
 			"name": "profile",
 			"title": "LaserData deployment",
-			"description": "Connect to...",
+			"description": "Connect to... With a LaserData connection the connection string is the connection's (Settings > Agent Connections); the namespace, stream and recall settings are still the node's own.",
 			"type": "string",
 			"default": "local",
 			"enum": {
@@ -108,6 +117,12 @@
 				"cloud": {
 					"title": "LaserData Cloud",
 					"properties": ["laserdata.cloud.connection_string", "laserdata.namespace", "laserdata.stream", "laserdata.allow_namespace_override", "laserdata.folded", "laserdata.recall_limit", "laserdata.op_timeout"]
+				},
+				// The connection string is the node's LaserData connection's: the
+				// branch lists no connection string of its own
+				"connection": {
+					"title": "LaserData connection (Settings > Agent Connections)",
+					"properties": ["laserdata.namespace", "laserdata.stream", "laserdata.allow_namespace_override", "laserdata.folded", "laserdata.recall_limit", "laserdata.op_timeout"]
 				}
 			}
 		}
@@ -122,5 +137,21 @@
 				"text": "test"
 			}
 		]
+	},
+	//
+	// Optional:
+	//		The connection mode (profile "connection"): a LaserData connection the
+	//		server holds, its connection string (user:password@host:port). The
+	//		node fetches it when it starts, with self.server.credentials('laserdata'),
+	//		and connects with it only; the namespace, stream and recall settings
+	//		stay the node's. The local and cloud profiles ask for no connection and
+	//		run as before. "when" names the selector only.
+	//
+	"credentials": {
+		"type": "laserdata",
+		"label": "LaserData memory",
+		"description": "A LaserData Cloud deployment or an Apache Iggy server of your own (a VSR-enabled build), with its connection string: user:password@host:port. The node sends the login only to the server that string names.",
+		"properties": ["laserdata_connection.connection_string"],
+		"when": { "profile": ["connection"] }
 	}
 }

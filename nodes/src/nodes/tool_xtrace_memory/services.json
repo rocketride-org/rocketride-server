@@ -9,14 +9,19 @@
 	"prefix": "xtrace",
 	"icon": "xtrace.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_xtrace_memory",
-	"description": ["Long-term, shared agent memory exposed as tools, backed by xTrace Memory Manager.", "Exposes two agent tools: 'remember' stores conversation turns and 'recall' returns the relevant, ready-to-inject context. Choose an xTrace connection (its API key and org id) and it works; point several agents at the same org (and group) to share one memory.", "The API key and the org id are the node's xTrace connection's (Agent Connections), fetched when the pipeline starts."],
+	"description": ["Long-term, shared agent memory exposed as tools, backed by xTrace Memory Manager.", "Exposes two agent tools: 'remember' stores conversation turns and 'recall' returns the relevant, ready-to-inject context. Choose an xTrace connection (its API key and org id) and it works. The memory belongs to the person calling the agent, under their own user id; point several agents at the same org and group ids to share one memory across everyone who calls them.", "The API key and the org id are the node's xTrace connection's (Agent Connections), fetched when the pipeline starts."],
 	"tile": [],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions: the memory scope and the ingest and
-	//		recall options, each call's. The key, the org id and the endpoint
-	//		are the node's connection's (see "credentials"), never its config's.
+	//		Local property definitions: the node's shared memory scope (group,
+	//		agent and app ids) and the ingest and recall options, each call's.
+	//		The user is never a setting: it is each call's caller. The old
+	//		user_id stays declared and hidden (listed, so the engine's schema
+	//		holds it, as only a listed name is resolved) only so a pipeline
+	//		saved with it empty still starts; beginGlobal refuses a non-empty
+	//		one. The key, the org id and the endpoint are the node's
+	//		connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
 		"xtrace_memory.apikey": {
@@ -56,17 +61,17 @@
 			"role": "ca"
 		},
 		"xtrace_memory.user_id": {
+			"hidden": true,
 			"type": "string",
 			"optional": true,
-			"title": "User id",
-			"description": "Who this memory belongs to (used to store and recall). The node's setting: neither a call nor the agent can name another user.",
-			"default": ""
+			"title": "User id (no longer used)",
+			"description": "No longer used, and must be empty: each caller's memory is kept under their own user. Declared, hidden, so a pipeline saved with the old empty setting still starts; one that sets a user id is refused at start."
 		},
 		"xtrace_memory.group_ids": {
 			"type": "string",
 			"optional": true,
 			"title": "Group ids (shared memory)",
-			"description": "Optional. Comma-separated group ids (grp_...) to share memory across users/agents. Leave empty for private memory. The node's setting: neither a call nor the agent can name another group.",
+			"description": "Optional. Comma-separated group ids (grp_...) for memory shared by everyone who calls this node. Leave empty for memory private to each caller. The node's setting: neither a call nor the agent can name another group.",
 			"default": ""
 		},
 		"xtrace_memory.agent_id": {
@@ -137,7 +142,7 @@
 			"maximum": 100
 		}
 	},
-	"properties": ["type", "xtrace_memory.user_id", "xtrace_memory.group_ids", "xtrace_memory.agent_id", "xtrace_memory.app_id", "xtrace_memory.wait", "xtrace_memory.ingest_timeout", "xtrace_memory.extract_artifacts", "xtrace_memory.search_mode", "xtrace_memory.search_limit"],
+	"properties": ["type", "xtrace_memory.group_ids", "xtrace_memory.agent_id", "xtrace_memory.app_id", "xtrace_memory.wait", "xtrace_memory.ingest_timeout", "xtrace_memory.extract_artifacts", "xtrace_memory.search_mode", "xtrace_memory.search_limit", "xtrace_memory.user_id"],
 	//
 	// Optional:
 	//		The fields of this node's xTrace connection: its API key, the
