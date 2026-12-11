@@ -34,12 +34,14 @@ Three layers:
 """
 
 import json
+import os
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import NullPool
 
@@ -59,13 +61,14 @@ from ai.common.database.sql_session import (
     EngineSqlSession,
     SqlSession,
     _isDbFailure,
+    catch_up_sequences,
     contiguous_runs,
     insert_values,
 )
 from ai.common.schema import Answer, Question
 
 from ._pipe_harness import committed as _committed
-from ._pipe_harness import make_global
+from ._pipe_harness import SqliteGlobal, make_global
 from ._pipe_harness import pipe as _pipe
 
 
@@ -164,11 +167,16 @@ def test_execute_settings_reads_the_gate_and_the_cap_as_every_node_does():
 
 
 def test_table_from_data_builds_the_create_without_sending_it():
-    """The insert lane's table: an id key first, types inferred from every row, the data columns as its map."""
+    """The insert lane's table: an id key first, types inferred from every row, all its columns as its map."""
     built = table_from_data('w', [{'n': 1, 'label': 'a', 'when': '2026-12-04'}, {'n': 2.5, 'label': None}])
     sql_table, columns = built
     assert [column.name for column in sql_table.columns] == ['id', 'n', 'label', 'when']
-    assert columns == {'n': ('FLOAT', ''), 'label': ('VARCHAR(255)', ''), 'when': ('DATETIME', '')}
+    assert columns == {
+        'id': ('INTEGER', ''),
+        'n': ('FLOAT', ''),
+        'label': ('VARCHAR(255)', ''),
+        'when': ('DATETIME', ''),
+    }
     assert table_from_data('w', []) is None and table_from_data('w', [['a']]) is None
 
 
@@ -450,6 +458,65 @@ def test_the_engine_session_inserts_the_lanes_batch_as_before(glb):
     pipe.writeAnswers(answer)
     assert _committed(glb) == ['one', 'two']
     pipe.endInstance()
+
+
+def test_a_later_batch_keeps_its_id_after_a_first_batch_of_null_ids(tmp_path):
+    """The table the first batch created keeps a later row's own id (was: replaced by a generated one)."""
+    glb = SqliteGlobal(tmp_path / 'new.db', table='n')
+    glb.beginGlobal()
+    pipe = _pipe(glb)
+    for rows in ([{'id': None, 'name': 'a'}], [{'id': 7, 'name': 'b'}]):
+        answer = Answer()
+        answer.setAnswer(json.dumps(rows))
+        pipe.writeAnswers(answer)
+    pipe.endInstance()
+    with glb.engine.connect() as conn:
+        assert conn.execute(text('SELECT id, name FROM n ORDER BY id')).fetchall() == [(1, 'a'), (7, 'b')]
+
+
+def test_a_batch_that_binds_its_own_ids_moves_the_postgresql_sequence_to_the_highest():
+    """On PostgreSQL the generated key's sequence is moved up to the batch's highest own id; elsewhere nothing runs."""
+    table = Table('n', MetaData(), Column('id', Integer, primary_key=True), Column('name', String(10)))
+    rows = [{'id': 2, 'name': 'a'}, {'name': 'b'}, {'id': 9, 'name': 'c'}]
+    # The third case: a key the database does not fill is the caller's, and no sequence is touched
+    cases = (
+        ('postgresql', {'id'}, [{'top': 9, 'tab': 'n', 'col': 'id'}]),
+        ('sqlite', {'id'}, []),
+        ('postgresql', set(), []),
+    )
+    for dialect, generated, expected in cases:
+        sent = []
+        quote = SimpleNamespace(format_table=lambda t: t.name)
+        conn = SimpleNamespace(
+            dialect=SimpleNamespace(name=dialect, identifier_preparer=quote),
+            execute=lambda statement, params: sent.append(params),
+        )
+        catch_up_sequences(conn, table, rows, generated)
+        assert sent == expected
+
+
+def test_live_postgres_a_batch_without_ids_after_one_with_its_own_gets_free_ids(tmp_path):
+    """Generated key, then a batch giving id 2, then one giving none: the sequence skips 2 (was: duplicate key)."""
+    dsn = os.environ.get('RR_TEST_PG_DSN')
+    if not dsn:
+        pytest.skip('Set RR_TEST_PG_DSN to run against a live PostgreSQL server')
+    table = f'rr_own_id_{uuid4().hex[:12]}'
+    glb = SqliteGlobal(tmp_path / 'unused.db', url=dsn, table=table)
+    glb.beginGlobal()
+    try:
+        pipe = _pipe(glb)
+        for rows in ([{'name': 'a'}], [{'id': 2, 'name': 'b'}], [{'name': 'c'}]):
+            answer = Answer()
+            answer.setAnswer(json.dumps(rows))
+            pipe.writeAnswers(answer)
+        pipe.endInstance()
+        with glb.engine.connect() as conn:
+            got = conn.execute(text(f'SELECT id, name FROM {table} ORDER BY id')).fetchall()
+        assert got == [(1, 'a'), (2, 'b'), (3, 'c')]
+    finally:
+        with glb.engine.begin() as conn:
+            conn.exec_driver_sql(f'DROP TABLE IF EXISTS {table}')
+        glb.engine.dispose()
 
 
 def test_the_engine_session_words_a_failure_as_the_node_does(glb, monkeypatch):

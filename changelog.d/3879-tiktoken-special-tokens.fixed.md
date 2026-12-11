@@ -1,0 +1,1 @@
+- **chunker (#3879)**: the `token` strategy failing with a tiktoken `ValueError` (`Encountered text corresponding to disallowed special token`) on a document that quotes text like `<|endoftext|>` no longer happens: it encodes that text as plain text.
