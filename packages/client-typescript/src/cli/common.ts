@@ -185,7 +185,7 @@ export function hintFor(err: unknown, uri?: string): string {
 	if (/invalid api key|not authenticated|unauthorized|authentication failed|account is waitlisted/i.test(message)) {
 		return `credentials for ${uri || 'the server'} were rejected — run 'rocketride login' to re-authenticate`;
 	}
-	if (/econnrefused|enotfound|timed? ?out|cannot reach|connection (failed|refused|closed)/i.test(message)) {
+	if (/econnrefused|enotfound|getaddrinfo|e(host|net)unreach|timed? ?out|cannot reach|connection (failed|refused|closed)/i.test(message)) {
 		return `is the server at ${uri || 'the configured URI'} running?`;
 	}
 	return '';

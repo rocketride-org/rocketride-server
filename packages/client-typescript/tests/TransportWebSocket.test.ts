@@ -808,3 +808,21 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 		expect(harness.listenerCount(newSocket)).toBe(0);
 	});
 });
+
+test('a refused connect to a host with two addresses names both address errors', async () => {
+	const harness = new NodeHarness();
+	await harness.start();
+	const transport = new TransportWebSocket(harness.uri('two-addresses'));
+	const connected = outcome(transport.connect(CONNECT_TIMEOUT_MS));
+	await harness.waitForAttempts('two-addresses');
+	// Node reports localhost (::1 and 127.0.0.1) as an AggregateError: an empty message and one error per address
+	const errors = [new Error('connect ECONNREFUSED ::1:9'), new Error('connect ECONNREFUSED 127.0.0.1:9')];
+	harness.error(harness.currentSocket(transport), Object.assign(new Error(''), { errors }));
+
+	await expect(connected).resolves.toMatchObject({
+		status: 'rejected',
+		error: { message: `Failed to connect to ${harness.uri('two-addresses')}: connect ECONNREFUSED ::1:9, connect ECONNREFUSED 127.0.0.1:9` },
+	});
+	await transport.disconnect();
+	await harness.cleanup();
+});

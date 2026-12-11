@@ -35,6 +35,7 @@ This module is the behavioral twin of the TypeScript CLI's
 import argparse
 import getpass
 import re
+import ssl
 import sys
 from typing import Any, Awaitable, Callable, List, Optional
 
@@ -132,7 +133,15 @@ def hint_for(err: Exception, uri: Optional[str] = None) -> str:
         re.IGNORECASE,
     ):
         return f"credentials for {uri or 'the server'} were rejected — run 'rocketride login' to re-authenticate"
-    if re.search(
+    # The SDK re-raises a failed connect as ConnectionError(str(e)) inside its except block, so the OS
+    # error underneath is its __context__: a refused or unreachable address, asyncio's "Multiple
+    # exceptions" for a host with several addresses (localhost), or a failed name lookup. A TLS error
+    # is an OSError too, but it does not mean the server is down.
+    cause = err.__cause__ or err.__context__
+    socket_failed = (
+        isinstance(err, ConnectionError) and isinstance(cause, OSError) and not isinstance(cause, ssl.SSLError)
+    )
+    if socket_failed or re.search(
         r'refused|unreachable|timed? ?out|cannot reach|connection (failed|refused|closed)|getaddrinfo',
         message,
         re.IGNORECASE,
