@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The RocketRide cloud vector store node on the vector door (R7).
+The RocketRide cloud vector store node on the vector door.
 
 The node's Store is a DocumentStoreBase whose primitives are calls on the
 instance's vector door (``self.vector.scope(<config scope>)``), one Store per

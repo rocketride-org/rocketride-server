@@ -496,9 +496,11 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
         trace = body.get('trace')
         if isinstance(trace, dict) and 'data' in trace:
             trace['data'] = {'__truncated': True, '__originalBytes': len(line)}
-        # Output events: the output text itself is the carrier.
+        # Output events: the output text itself is the carrier. Only a sealed record holds tokens to keep whole; any
+        # other is still raw text, where a private-use character is the text's own.
         if 'output' in body and isinstance(body['output'], str):
-            body['output'] = _cut_whole(body['output'], 1024) + '…[truncated]'
+            output = body['output']
+            body['output'] = (_cut_whole(output, 1024) if is_sealed_record(message) else output[:1024]) + '…[truncated]'
         # Status snapshots: notes/pipeflow can balloon.
         if 'pipeflow' in body:
             body['pipeflow'] = {'__truncated': True}

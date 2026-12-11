@@ -47,7 +47,7 @@
 // VS Code resolves against the workspace folder.
 // =============================================================================
 
-// Deep on purpose (R433): the VS Code extension host's Node-only program imports this module and cannot take the barrel's type graph
+// Deep on purpose: the VS Code extension host's Node-only program imports this module and cannot take the barrel's type graph
 import type { AppConfiguration, SettingSchema } from 'shell/src/components/workspace/types';
 import type { Grant } from '../modules/agent/grants';
 import { DEFAULT_MODEL_SETTING } from '../modules/agent/model';

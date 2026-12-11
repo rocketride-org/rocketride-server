@@ -35,7 +35,7 @@
  * Code editing lives OUTSIDE this screen on every host (VSCode edits
  * natively; the web edits through the workspace Explorer's file tabs).
  *
- * Hosts mount this ONE component in exactly one of two ways (decision D7):
+ * Hosts mount this ONE component in exactly one of two ways:
  * rocket-ui direct-mounts it with an adapter over the live client; the
  * VSCode `page-app` webview mounts it with an adapter that bridges every
  * accessor/action over useMessaging to the extension host. The preview

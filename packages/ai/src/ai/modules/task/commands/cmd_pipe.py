@@ -307,7 +307,7 @@ class DeployPipeCommands(_DeployBase):
         # team audiences bill themselves; @me stamps the publisher's dev
         # team or refuses; @org and @public bill no team. Runs read the stamp
         # and never resolve. Read with the org and the actor, one session's,
-        # before the first await (R314): the store gate below awaits, and the
+        # before the first await: the store gate below awaits, and the
         # pointer must never carry this session's org beside the next
         # session's dev team or actor
         billing_team = self._billing_team_of(team_id)
@@ -348,7 +348,7 @@ class DeployPipeCommands(_DeployBase):
         """
         org_id = self._org_id()
         # The org and the visible slice are one session's, read before the
-        # first await, and the rows go back only to that session (R314): a
+        # first await, and the rows go back only to that session: a
         # second `auth` during the query never filters this org's rows by the
         # next session's teams, nor receives them
         standing = session_standing(getattr(self, '_account_info', None))
@@ -409,7 +409,7 @@ class DeployPipeCommands(_DeployBase):
         project_id = self._registry_id(args.get('projectId'))
         team_id = self._require_team(args, 'task.control')
         org_id = self._org_id()
-        # One session's org and actor (R314): the audit row names who flipped it
+        # One session's org and actor: the audit row names who flipped it
         standing, actor = self._session_snapshot()
 
         dep = await account.deployments_set_state(org_id, team_id, project_id, state, actor)
@@ -462,7 +462,7 @@ class DeployPipeCommands(_DeployBase):
 
         team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
-        # One session's org and actor, before the artifact check awaits (R314)
+        # One session's org and actor, before the artifact check awaits
         standing, actor = self._session_snapshot()
 
         # The source must exist in the deployed artifact — a schedule for a
@@ -511,7 +511,7 @@ class DeployPipeCommands(_DeployBase):
             raise ValueError('sourceId is required')
         team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
-        # One session's org and actor, before the resumable check awaits (R314)
+        # One session's org and actor, before the resumable check awaits
         standing, actor = self._session_snapshot()
 
         # A schedule its source no longer takes stays paused
@@ -552,7 +552,7 @@ class DeployPipeCommands(_DeployBase):
         team_id = self._require_team(args, 'task.control')
         org_id = self._org_id()
 
-        # One session's org and actor, before the artifact check awaits (R314)
+        # One session's org and actor, before the artifact check awaits
         standing, actor = self._session_snapshot()
 
         # Same artifact-membership guard as schedule_set (shared argument).
@@ -609,7 +609,7 @@ class DeployPipeCommands(_DeployBase):
             raise ValueError('sourceId is required')
         team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
-        # One session's org and actor, before the first await (R314): the run
+        # One session's org and actor, before the first await: the run
         # starts only while that session is the connection's, and its audit
         # row names who fired it
         standing, actor = self._session_snapshot()
@@ -796,7 +796,7 @@ class DeployPipeCommands(_DeployBase):
         if account_info is None:
             raise PermissionError('Not authenticated')
         # The resolution is for this session: one replaced while it awaits
-        # (a second `auth`) gets no permission check and no map (R314)
+        # (a second `auth`) gets no permission check and no map
         standing = session_standing(getattr(self, '_account_info', None))
         refuse_team_option(args)
 

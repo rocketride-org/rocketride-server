@@ -586,7 +586,7 @@ Error init() noexcept {
     if (auto ccode = checkStatus(::Py_InitializeFromConfig(&g_config)))
         return ccode;
 
-    // The exit begins when the script's main has returned (R352 item 9):
+    // The exit begins when the script's main has returned:
     // Py_RunMain finalizes Python before the engine writes its exit frame,
     // and that finalization's work (joining the script's non-daemon threads,
     // its atexit handlers, the C runtime's flush in call_ll_exitfuncs) can

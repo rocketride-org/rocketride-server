@@ -284,7 +284,7 @@ def test_task_execute_on_loopback_engine_keeps_sdk_env(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# initModule: the /task routes (R7)
+# initModule: the /task routes
 # ---------------------------------------------------------------------------
 
 

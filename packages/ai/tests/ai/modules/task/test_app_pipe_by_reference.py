@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""An app runs its own pipe BY REFERENCE (R252, plan Appendix S).
+"""An app runs its own pipe BY REFERENCE.
 
 ``app: {appId, pipe, version}`` on ``execute`` and ``rrext_submit``: the
 server loads the pipe from a version it serves the caller, checks it is one

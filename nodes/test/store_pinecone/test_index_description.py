@@ -28,7 +28,7 @@ Index descriptions are plain dicts on older clients and ``IndexModel``
 objects (attributes, no ``.get()``) from v7, and a pod-based ``IndexSpec``
 still carries a ``serverless`` key set to None. The store reads both shapes
 and the value, not the key, when it compares an existing index's type with
-the node's (the save no longer lists the indexes, R418).
+the node's (the save no longer lists the indexes).
 """
 
 from __future__ import annotations

@@ -27,7 +27,7 @@ Pipeline billing hooks called by C++ rocketlib at well-defined lifecycle points.
 These four functions are invoked by the C++ engine at task/object boundaries,
 through the objects the package hands it once (``engLib._bindMetrics``);
 their signatures must not change without ``pipe.global.cpp`` (they are part
-of the C++/Python contract). They are private (R389): the
+of the C++/Python contract). They are private: the
 first wipes every figure on the engine and the last closes every request
 tree, so node code that called them would leave the work booked after
 unpaid. Node code shares the process and can still reach a private name;
@@ -44,7 +44,7 @@ Lifecycle::
 The ``>MET*`` protocol emits cumulative metric snapshots to stdout via
 ``rocketlib.monitorMetrics()``: the engine builds the snapshot itself
 (``_metrics._build_snapshot``, bound once), writes it, and only then marks it
-written (R389), so no caller hands it one and no unwritten one loses a tree.
+written, so no caller hands it one and no unwritten one loses a tree.
 The parent process (``TaskMetrics``) replaces its previous snapshot on each
 report — values are running totals.
 
@@ -69,7 +69,7 @@ from ai.constants import CONST_BILLING_REPORT_INTERVAL
 from .cpu import EngineCpuReader
 
 # The engine's own reference, taken at import: rebinding a public name
-# redirects nothing the hooks book or send (R389)
+# redirects nothing the hooks book or send
 from .metrics import metrics as _metrics
 
 

@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-ServerBus: one server process's word to every other process of the same server (R320).
+ServerBus: one server process's word to every other process of the same server.
 
 Most of what a server process knows is its own: its connections, its engines.
 A few changes must reach every process, because each keeps its own copy of

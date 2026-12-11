@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Node-behavior test: text audio_transcribe decodes after its call ended reaches no caller (R325).
+"""Node-behavior test: text audio_transcribe decodes after its call ended reaches no caller.
 
 A stream whose END never came leaves ffmpeg running on the reader's data thread
 after the call returns, and its segments would reach ``_segment_callback`` then,
