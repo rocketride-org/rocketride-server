@@ -29,6 +29,7 @@ from ai.constants import CONST_DATA_OPEN_TARGET_WAIT, CONST_DATA_PIPE_TIMEOUT, C
 from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
 from ai.common.schema import Question, Doc, Answer
+from ai.common.tool_result import reports_failure
 from rocketlib import (
     APERR,
     AVI_ACTION,
@@ -1293,7 +1294,7 @@ class DataConn(DAPConn):
                             component,
                             {
                                 'lane': 'tool',
-                                'result': 'continue',
+                                'result': 'error' if reports_failure(param.output) else 'continue',
                                 'data': {
                                     'durationMs': round((time.perf_counter() - started) * 1000, 1),
                                     'output': _trim_tool_data(param.output),

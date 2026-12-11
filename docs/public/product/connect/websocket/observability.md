@@ -50,8 +50,9 @@ reconnect, resubscribe.
 
 ### Event types
 
-`types` accepts case-insensitive `EVENT_TYPE` strings (or the equivalent integer
-bitmask, e.g. `36` = `SUMMARY | TASK`):
+`types` accepts case-insensitive `EVENT_TYPE` strings or the equivalent integer
+bitmask (for example, `36` for `SUMMARY | TASK`). If the list contains an unknown
+name, the server returns the valid names and preserves the current subscription.
 
 | String      | Bit  | What you get                                                         |
 | ----------- | ---- | -------------------------------------------------------------------- |
