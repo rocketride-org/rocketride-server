@@ -93,3 +93,42 @@ test('a multi-line error hint falls through to the message-based hint', () => {
 	assert.ok(expected);
 	assert.equal(hintFor(error, 'http://x'), expected);
 });
+
+/** A client over a mocked transport that records the key each auth frame carries; the server answers with a session. */
+function keyClient(auth: string | undefined, envKey: string): { client: RocketRideClient; sent: unknown[] } {
+	jest.spyOn(TransportWebSocket.prototype, 'connect').mockResolvedValue();
+	jest.spyOn(TransportWebSocket.prototype, 'disconnect').mockResolvedValue();
+	const client = new RocketRideClient({ uri: 'http://127.0.0.1:1', ...(auth !== undefined ? { auth } : {}), env: { ROCKETRIDE_APIKEY: envKey }, persist: false });
+	const sent: unknown[] = [];
+	jest.spyOn(client, 'request').mockImplementation(async (request) => {
+		if (request.command === 'auth') sent.push(request.arguments?.auth);
+		return { type: 'response', command: request.command, seq: 1, request_seq: 0, success: true, body: { userToken: 'session' } };
+	});
+	return { client, sent };
+}
+
+test.each([
+	// [connect() credential, constructor auth, ROCKETRIDE_APIKEY, key sent]: a key passed in code wins, as in Python
+	[undefined, 'CTOR', 'ENV', 'CTOR'],
+	['', 'CTOR', 'ENV', 'CTOR'],
+])('connect(%p) with auth %p and ROCKETRIDE_APIKEY %p sends %p', async (arg, auth, envKey, expected) => {
+	const { client, sent } = keyClient(auth, envKey);
+	try {
+		await client.connect(arg);
+		assert.deepEqual(sent, [expected]);
+	} finally {
+		await client.detach();
+	}
+});
+
+test('after logout(), login() with no key sends the session from the earlier login, as in Python', async () => {
+	const { client, sent } = keyClient(undefined, 'ENV');
+	try {
+		await client.connect();
+		await client.logout();
+		await client.login();
+		assert.deepEqual(sent, ['ENV', 'session']);
+	} finally {
+		await client.detach();
+	}
+});

@@ -26,7 +26,7 @@ connection until you call `attach()`, `login()`, or
 
 | Property | Type | Default | Description |
 | --- | --- | --- | --- |
-| `auth` | `string` | — | Initial API key. Optional: omit and use `env.ROCKETRIDE_APIKEY`, or pass a credential directly to `login()`/`connect()`. |
+| `auth` | `string` | — | Initial API key. Optional: omit and use `env.ROCKETRIDE_APIKEY`, or pass a credential directly to `login()`/`connect()`. See [Which API key is used](/clients#which-api-key-is-used). |
 | `uri` | `string` | RocketRide Cloud | Initial server URI (e.g. `https://api.rocketride.ai` or `ws://localhost:5565`). Optional: omit and use `env.ROCKETRIDE_URI` or the built-in Cloud default; `attach()`, `login()`, and `connect()` accept URI overrides. |
 | `env` | `Record<string, string>` | `process.env` strings | Environment override used for `${ROCKETRIDE_*}` substitution and credential/URI defaults. In Node the SDK copies string values from `process.env`; it does **not** load `.env` files. |
 | `persist` | `boolean` | `false` | Automatic reconnection with capped linear backoff. See [Reconnection](#reconnection). |
@@ -77,7 +77,7 @@ Authentication failures are **not** retried automatically — fix credentials an
 | Variable | Description |
 | --- | --- |
 | `ROCKETRIDE_URI` | Server URI (e.g. `wss://api.rocketride.ai` or `ws://localhost:5565`) |
-| `ROCKETRIDE_APIKEY` | API key, consulted by `login()` when no explicit credential is supplied |
+| `ROCKETRIDE_APIKEY` | API key, consulted by `login()` when no credential is passed and the client holds none (no `auth`, no earlier login) |
 | `ROCKETRIDE_TOKEN` | User token, accepted by the [CLI](/connect/cli) as an alternative credential |
 
 The same map drives `${ROCKETRIDE_*}` substitution inside pipeline configs passed to

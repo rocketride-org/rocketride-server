@@ -171,7 +171,7 @@ new RocketRideClient(config?: RocketRideClientConfig)
 
 **Configuration options (`RocketRideClientConfig`):**
 
-- `auth?: string` — API key/token; fallback credential when `login()` receives none and the environment has no `ROCKETRIDE_APIKEY`
+- `auth?: string` — API key/token; used when `login()` receives none, and wins over `ROCKETRIDE_APIKEY` in the environment (an empty `auth` falls through to it). See the key order in ROCKETRIDE_CONCEPTS.md
 - `uri?: string` — server URI (default: `https://api.rocketride.ai`; also `ROCKETRIDE_URI`)
 - `env?: Record<string, string>` — environment dictionary; when provided it is copied and used instead of `process.env`
 - `onEvent?: (event: DAPMessage) => Promise<void>` — handler for server events
@@ -192,7 +192,7 @@ new RocketRideClient(config?: RocketRideClientConfig)
 
 ##### `connect(credential?, options?): Promise<ConnectResult>`
 
-Connect and authenticate in a single call — a wrapper around `attach()` + `login()`. `credential` is an API key string, an `rr_` user token, a Zitadel access token, **or** an OAuth PKCE object `{ code, verifier, redirectUri }`; `options` is `{ uri?, timeout? }` per-call overrides. Returns a `ConnectResult` with the full identity payload (user, organization, teams, apps, capabilities); throws `AuthenticationException` when the server rejects the credential. Credential resolution checks the argument, then the configured environment (`ROCKETRIDE_APIKEY`), then stored client state (seeded by `config.auth`, updated after each successful auth).
+Connect and authenticate in a single call — a wrapper around `attach()` + `login()`. `credential` is an API key string, an `rr_` user token, a Zitadel access token, **or** an OAuth PKCE object `{ code, verifier, redirectUri }`; `options` is `{ uri?, timeout? }` per-call overrides. Returns a `ConnectResult` with the full identity payload (user, organization, teams, apps, capabilities); throws `AuthenticationException` when the server rejects the credential. Credential resolution checks the argument, then stored client state (seeded by `config.auth`, updated after each successful auth), then the configured environment (`ROCKETRIDE_APIKEY`); an empty value counts as not given.
 
 ```typescript
 // API key
@@ -263,7 +263,7 @@ await client.detach();              // close transport
 - `getOrgId(): string | undefined` — the user's organization ID (shortcut for `getAccountInfo()?.organization?.id`)
 - `getConnectionInfo(): { connected: boolean; transport: string; uri: string }` — connection snapshot
 - `getApiKey(): string | undefined` — the current credential. After authentication this holds the server-issued `rr_` session token, which persist-mode reconnects replay
-- `setEnv(env: Record<string, string>): void` — replace the client's environment map (seeded from `config.env` or `process.env`). `use()` reads it to build the `ROCKETRIDE_*` substitution environment; `login()` consults its `ROCKETRIDE_APIKEY` when no explicit credential is supplied. The map is copied — later caller-side mutations have no effect
+- `setEnv(env: Record<string, string>): void` — replace the client's environment map (seeded from `config.env` or `process.env`). `use()` reads it to build the `ROCKETRIDE_*` substitution environment; `login()` consults its `ROCKETRIDE_APIKEY` when no credential is passed and the client holds none (no `auth`, no earlier login). The map is copied — later caller-side mutations have no effect
 - `ping(token?: string): Promise<void>` — lightweight connectivity test; pass a task token to ping through a task context
 
 With `persist: true`, a dropped connection reconnects automatically and replays all active monitor subscriptions; `onConnected`/`onDisconnected`/`onConnectError` report the lifecycle. Call `disconnect()` to stop reconnection.
