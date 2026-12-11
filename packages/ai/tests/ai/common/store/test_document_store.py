@@ -456,6 +456,60 @@ def test_a_question_encoded_with_another_model_is_refused():
     store.searchSemantic.assert_not_called()
 
 
+def _search_results(store, question):
+    pSelf = MagicMock()
+    pSelf.instance.getListeners.return_value = ['documents']
+    store.dispatchSearch(pSelf, question)
+    return pSelf.instance.writeDocuments.call_args.args[0]
+
+
+def test_a_full_document_keeps_its_best_chunk_score():
+    # A later, lower-scoring chunk of the same object replaced the entry and its score.
+    store = _FakeStore(create_result=True)
+    store.searchSemantic = MagicMock(
+        return_value=[
+            Doc(page_content='a', metadata=DocMetadata(objectId='obj', chunkId=0), score=0.9),
+            Doc(page_content='b', metadata=DocMetadata(objectId='obj', chunkId=1), score=0.6),
+        ]
+    )
+    question = _semantic_question([0.1, 0.2, 0.3], 'test-model')
+    question.filter.fullDocuments = True
+
+    docs = _search_results(store, question)
+
+    assert [doc.score for doc in docs] == [0.9]
+
+
+def test_a_get_question_returns_documents_below_the_search_threshold():
+    # GET results carry no similarity, so the search threshold dropped every one of them.
+    store = _FakeStore(create_result=True)
+    store.get = MagicMock(
+        return_value=[Doc(page_content='a', metadata=DocMetadata(objectId='obj', chunkId=0), score=0)]
+    )
+
+    docs = _search_results(store, Question(type=QuestionType.GET))
+
+    assert [doc.metadata.objectId for doc in docs] == ['obj']
+
+
+def test_a_keyword_question_returns_matches_below_the_search_threshold():
+    # Keyword matches carry no similarity: a driver gives them 0 or a fetch score, and the threshold dropped them.
+    store = _FakeStore(create_result=True)
+    store.threshold_search = 0.7
+    store.searchKeyword = MagicMock(
+        return_value=[
+            Doc(page_content='red fox', metadata=DocMetadata(objectId='a', chunkId=0), score=0.0),
+            Doc(page_content='red car', metadata=DocMetadata(objectId='b', chunkId=0), score=-0.2),
+        ]
+    )
+    question = Question(type=QuestionType.KEYWORD)
+    question.addQuestion('red')
+
+    docs = _search_results(store, question)
+
+    assert sorted(doc.metadata.objectId for doc in docs) == ['a', 'b']
+
+
 @pytest.mark.parametrize('found', [[], [_control_doc(), _control_doc()]], ids=['missing', 'duplicated'])
 def test_a_semantic_question_searches_a_collection_whose_model_cannot_be_read(found):
     # Such a collection is read by every other path; the unreadable model skips the check, not the search.
@@ -541,3 +595,58 @@ def test_a_failed_read_of_the_collections_model_is_tried_again_on_the_next_quest
 
     with pytest.raises(Exception, match='collection uses test-model but the question was encoded with other-model'):
         store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'other-model'))
+
+
+class _PermissionedStore(_FakeStore):
+    """A store whose get applies the filter as drivers do: object, table and permission ids."""
+
+    def __init__(self, chunks):
+        super().__init__(create_result=True)
+        self._chunks = chunks
+
+    def get(self, docFilter, checkCollection=True):
+        found = []
+        for chunk in self._chunks:
+            meta = chunk.metadata
+            if docFilter.objectIds and meta.objectId not in docFilter.objectIds:
+                continue
+            if docFilter.isTable is not None and meta.isTable != docFilter.isTable:
+                continue
+            if docFilter.tableIds and meta.tableId not in docFilter.tableIds:
+                continue
+            if docFilter.permissions is not None and meta.permissionId not in docFilter.permissions:
+                continue
+            found.append(chunk.model_copy(deep=True))
+        return found
+
+
+def _permissioned_get(**filter_fields):
+    question = Question(type=QuestionType.GET)
+    question.filter.permissions = [1]
+    for name, value in filter_fields.items():
+        setattr(question.filter, name, value)
+    return question
+
+
+@pytest.mark.parametrize('isTable', [False, True], ids=['full-document', 'full-table'])
+def test_a_full_read_joins_only_the_chunks_the_question_may_see(isTable):
+    # One object whose chunks carry different permission ids: the second read dropped the question's permissions.
+    store = _PermissionedStore(
+        [
+            Doc(
+                page_content='open ',
+                metadata=DocMetadata(objectId='obj', chunkId=0, permissionId=1, isTable=isTable, tableId=0),
+                score=0,
+            ),
+            Doc(
+                page_content='restricted',
+                metadata=DocMetadata(objectId='obj', chunkId=1, permissionId=2, isTable=isTable, tableId=0),
+                score=0,
+            ),
+        ]
+    )
+    question = _permissioned_get(fullTables=True) if isTable else _permissioned_get(fullDocuments=True)
+
+    docs = _search_results(store, question)
+
+    assert [doc.page_content for doc in docs] == ['open ']

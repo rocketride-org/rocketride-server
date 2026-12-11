@@ -248,7 +248,9 @@ class DocumentStoreBase(ABC):
     def _getTableKey(self, doc: Doc) -> Tuple[str, int]:
         return (doc.metadata.objectId, doc.metadata.tableId)
 
-    def _processFullTables(self, documents: Dict[Tuple[str, int], Doc]) -> Dict[Tuple[str, int], Doc]:
+    def _processFullTables(
+        self, documents: Dict[Tuple[str, int], Doc], questionFilter: DocFilter
+    ) -> Dict[Tuple[str, int], Doc]:
         """
         Process tables.
 
@@ -297,8 +299,10 @@ class DocumentStoreBase(ABC):
 
         # Now, we can do our queries
         for objectId in tableIds.keys():
-            # Build the filter
-            tableFilter = DocFilter(isTable=True, objectIds=[objectId], tableIds=tableIds[objectId])
+            # Build the filter; keep the question's permissions so only chunks the caller may see are joined
+            tableFilter = DocFilter(
+                isTable=True, objectIds=[objectId], tableIds=tableIds[objectId], permissions=questionFilter.permissions
+            )
 
             # Get all the table chunks for these tables in
             # the document
@@ -357,7 +361,9 @@ class DocumentStoreBase(ABC):
         # Return the new document list
         return newDocs
 
-    def _processFullDocuments(self, documents: Dict[Tuple[str, int], Doc]) -> Dict[Tuple[str, int], Doc]:
+    def _processFullDocuments(
+        self, documents: Dict[Tuple[str, int], Doc], questionFilter: DocFilter
+    ) -> Dict[Tuple[str, int], Doc]:
         # Make sure we only read it once
         objectIds: Dict[str, Doc] = {}
 
@@ -370,7 +376,7 @@ class DocumentStoreBase(ABC):
             if objectId in objectIds:
                 if doc.score > objectIds[objectId].score:
                     objectIds[objectId].score = doc.score
-                    continue
+                continue
 
             # We will be filling this all in
             doc.page_content = ''
@@ -382,8 +388,8 @@ class DocumentStoreBase(ABC):
         # Now, we have a collection of object ids we need to retrieve
         newDocs: Dict[Tuple[str, int], Doc] = {}
         for objectId in objectIds.keys():
-            # Build the filter
-            docFilter = DocFilter(objectIds=[objectId])
+            # Build the filter; keep the question's permissions so only chunks the caller may see are joined
+            docFilter = DocFilter(objectIds=[objectId], permissions=questionFilter.permissions)
 
             # Get all the table chunks for these tables in
             # the document
@@ -418,8 +424,8 @@ class DocumentStoreBase(ABC):
             documents[key] = doc
 
         def _addDoc(doc: Doc):
-            # If it doesn't meet our score threshold, skip it
-            if doc.score < self.threshold_search:
+            # If it doesn't meet our score threshold, skip it; GET and keyword results carry no similarity score
+            if type not in (QuestionType.GET, QuestionType.KEYWORD) and doc.score < self.threshold_search:
                 return
 
             # Get the key for this document
@@ -492,11 +498,11 @@ class DocumentStoreBase(ABC):
 
         # Process full table request
         if question.filter.fullTables and not question.filter.fullDocuments:
-            documents = self._processFullTables(documents)
+            documents = self._processFullTables(documents, question.filter)
 
         # Process full document request
         if question.filter.fullDocuments:
-            documents = self._processFullDocuments(documents)
+            documents = self._processFullDocuments(documents, question.filter)
 
         # Get the resulting documents as a list
         documentList = list(documents.values())

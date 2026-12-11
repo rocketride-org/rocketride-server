@@ -1,0 +1,1 @@
+- **vector stores**: a full-document result carries the score of its best chunk, and a GET or keyword question returns its matching chunks at any retrieval score. Before, a later lower-scoring chunk replaced the document's score, and GET and keyword results, which have no similarity score (most drivers give a keyword match 0), were dropped by the search threshold (#4189)
