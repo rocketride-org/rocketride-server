@@ -532,7 +532,7 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 
 	/**
 	 * Sweeps the store after a commit or an undo spent every layer. The files are already written by
-	 * then, so a sweep an unverified store refuses (R450: another tab stored newer pending changes)
+	 * then, so a sweep an unverified store refuses (another tab stored newer pending changes)
 	 * leaves those stored changes in place and does not fail the commit; any other failure propagates.
 	 */
 	private async sweepAfterSpent(): Promise<void> {
