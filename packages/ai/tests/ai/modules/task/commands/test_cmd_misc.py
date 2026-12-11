@@ -31,7 +31,7 @@ from ai.modules.task import task_credentials
 from ai.modules.task.commands import cmd_misc
 from ai.modules.task.commands.cmd_misc import MiscCommands
 from ai.modules.task.task_control import TaskControl
-from ai.modules.task.pipeline import ENV_PLACEHOLDER_REFUSED, FORMAT_MARKER_MISSING
+from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
 from ai.modules.task.task_credentials import pipeline_key
 
 
@@ -773,8 +773,8 @@ async def test_on_rrext_validate_single_component_returns_submitted_config(monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('single', [False, True])
-async def test_on_rrext_validate_names_a_component_id_written_as_a_placeholder(monkeypatch, single):
-    """An id holding ${...} is one field that holds a placeholder: its entry names it as written, and so does the reply."""
+async def test_on_rrext_validate_echoes_a_component_id_holding_dollar_brace_as_written(monkeypatch, single):
+    """An id holding ${...} is text: the reply carries it as written."""
     monkeypatch.setattr(cmd_misc, 'validatePipeline', _fake_validator)
     conn = _validate_conn(monkeypatch)
     component = _llm('${ROCKETRIDE_NODE_ID}', 'llm_opnai')
@@ -782,11 +782,6 @@ async def test_on_rrext_validate_names_a_component_id_written_as_a_placeholder(m
 
     reply = await _reply(conn, copy.deepcopy(pipeline))
 
-    entry = {
-        'id': '${ROCKETRIDE_NODE_ID}',
-        'message': ENV_PLACEHOLDER_REFUSED.format(where='${ROCKETRIDE_NODE_ID}: id', name='ROCKETRIDE_NODE_ID'),
-    }
-    assert entry in reply['errors']
     echoed = reply['component'] if single else reply['pipeline']['components'][0]
     assert echoed['id'] == '${ROCKETRIDE_NODE_ID}'
 
@@ -814,28 +809,6 @@ async def test_on_rrext_validate_drops_diagnostics_the_caller_sends(monkeypatch)
     assert 'warnings' not in calls[0]
     assert reply['errors'] == [{'message': 'checked', 'id': 'llm_1'}]
     assert 'warnings' not in reply
-
-
-@pytest.mark.asyncio
-async def test_on_rrext_validate_refuses_a_placeholder_in_the_parameters_map(monkeypatch):
-    """A placeholder in a parameters target is refused as one anywhere else is, named where it was written."""
-    monkeypatch.setattr(
-        cmd_misc, 'validatePipeline', lambda payload, custom=(): {'pipeline': payload['pipeline'], 'errors': []}
-    )
-    conn = _validate_conn(monkeypatch)
-    pipeline = {
-        'schema': 2,
-        'components': [_llm('llm_1', 'llm_opnai')],
-        'parameters': {'model': '${ROCKETRIDE_TARGET}'},
-    }
-
-    result = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
-
-    errors = result['body'].get('errors') or []
-    assert {
-        'id': 'pipeline',
-        'message': ENV_PLACEHOLDER_REFUSED.format(where='pipeline: parameters.model', name='ROCKETRIDE_TARGET'),
-    } in errors, result['body']
 
 
 @pytest.mark.asyncio
@@ -2347,11 +2320,6 @@ def _qdrant(node_id, collection):
     return {'id': node_id, 'provider': 'qdrant', 'config': {'collection': collection}}
 
 
-def _placeholder_entry(node_id, field, name):
-    """Validate's entry for a node whose config ``field`` holds ``${name}``."""
-    return {'id': node_id, 'message': ENV_PLACEHOLDER_REFUSED.format(where=f'{node_id}: config.{field}', name=name)}
-
-
 @pytest.mark.asyncio
 async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_validating(monkeypatch, connections):
     """Spec §6: V2 and V3 from the .pipe alone; V4 and what the chosen connection allows, from theirs."""
@@ -2404,47 +2372,23 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
     assert ('user', 'dev:docBrain', 'unchosen_1') in asked and ('team', 'dev:docBrain', 'unchosen_1') in asked
     refused = ('empty_1', 'named_1', 'percent_1', 'slash_1', 'qdrant.store')
     assert not [node for *_, node in connections.asked if node in refused]
-    # Nothing holds a placeholder: what the pipeline needs is recorded, and no warning is given
+    # What the pipeline needs is recorded, and no warning is given
     cmd_misc.record_requirements.assert_awaited_once()
     assert not reply['body'].get('warnings')
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_validate_names_a_scope_field_written_as_a_placeholder_and_records_nothing(
-    monkeypatch, connections
-):
-    """The placeholder's entry names the node and the field; the other nodes' own refusals stay, and no requirement
-    row is recorded for a pipeline every start refuses.
-    """
-    conn = _validate_conn(monkeypatch, schemas=True)
-    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
-    components = [
-        _qdrant('slash_1', 'a/b'),
-        _qdrant('placeholder_1', '${ROCKETRIDE_COLLECTION}'),
-        _qdrant('allowed_1', 'docs'),
-    ]
-    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'allowed_1', 'components': components}
-
-    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
-
-    errors = reply['body']['errors']
-    assert _placeholder_entry('placeholder_1', 'collection', 'ROCKETRIDE_COLLECTION') in errors
-    assert {'id': 'slash_1', 'message': f'Node "slash_1": {target_refusal("collection")}'} in errors
-    cmd_misc.record_requirements.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_on_rrext_validate_checks_a_lone_component_from_the_pipe_alone(monkeypatch, connections):
-    """The node editor's single-component form names no pipeline: V1 to V3 and the placeholders, and no connection read."""
+    """The node editor's single-component form names no pipeline: V1 to V3 from the .pipe, and no connection read."""
     conn = _validate_conn(monkeypatch, schemas=True)
     conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
 
     reply = await MiscCommands.on_rrext_validate(
         conn,
-        {'arguments': {'pipeline': {'version': 1, 'component': _qdrant('placeholder_1', '${ROCKETRIDE_COLLECTION}')}}},
+        {'arguments': {'pipeline': {'version': 1, 'component': _qdrant('slash_1', 'a/b')}}},
     )
 
-    assert _placeholder_entry('placeholder_1', 'collection', 'ROCKETRIDE_COLLECTION') in reply['body']['errors']
+    assert {'id': 'slash_1', 'message': f'Node "slash_1": {target_refusal("collection")}'} in reply['body']['errors']
     assert connections.asked == []
 
 
@@ -2539,11 +2483,11 @@ async def test_on_rrext_validate_answers_no_keyring_finding_when_the_session_cha
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_validate_names_a_placeholder_in_a_config_that_does_not_fit_its_schema(monkeypatch, connections):
-    """Node 1's score is no value its enum lists, and its collection is ${...}: both are reported, and nothing is recorded."""
+async def test_on_rrext_validate_names_a_config_that_does_not_fit_its_schema(monkeypatch, connections):
+    """Node 1's score is no value its enum lists: it is reported against the node."""
     conn = _validate_conn(monkeypatch, schemas=True)
     conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
-    broken = {'id': 'placeholder_1', 'provider': 'qdrant', 'config': {'collection': '${ROCKETRIDE_X}', 'score': 0.5}}
+    broken = {'id': 'placeholder_1', 'provider': 'qdrant', 'config': {'collection': 'docs', 'score': 0.5}}
     pipeline = {
         'schema': 2,
         'project_id': 'docBrain',
@@ -2556,8 +2500,6 @@ async def test_on_rrext_validate_names_a_placeholder_in_a_config_that_does_not_f
     errors = reply['body']['errors']
     messages = [entry['message'] for entry in errors if entry.get('id') == 'placeholder_1']
     assert any('"score" must be one of' in message for message in messages)
-    assert _placeholder_entry('placeholder_1', 'collection', 'ROCKETRIDE_X') in errors
-    cmd_misc.record_requirements.assert_not_awaited()
 
 
 @pytest.mark.asyncio

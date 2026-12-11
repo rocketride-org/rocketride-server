@@ -22,18 +22,17 @@
 # =============================================================================
 
 """
-An OpenSearch credential written as a ${...} placeholder never reaches the server; Elasticsearch holds none.
+An OpenSearch credential is sent as written, a ${...} in it included; Elasticsearch holds none.
 
 The node reads the resolved config: the OpenSearch password is on the
-basic-auth branch. Nothing fills a placeholder, so one stops the store before
-the client is built, naming it, and a save (which never contacts the server,
-R418) warns with the same sentence. Elasticsearch's two Elastic Cloud types hold
+basic-auth branch. Nothing fills a ${...}, and no check refuses one: the
+password reaches the client as its text, and a save (which never contacts the
+server) warns of nothing about it. Elasticsearch's two Elastic Cloud types hold
 no key (their cluster's URL and key are the node's Elasticsearch connection's,
 tested in store_elasticsearch/test_connection.py), and a self-managed cluster
 is reached with no key, as before.
 """
 
-import re
 import sys
 import types
 from types import SimpleNamespace
@@ -44,16 +43,11 @@ import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
 
 from ai.common import config as config_module
-from ai.common.config import UnresolvedCredentialError
 
 import nodes.store_elasticsearch.IValidator as validator
 from nodes.store_elasticsearch.IGlobal import IGlobal
 
 PLACEHOLDER = '${ROCKETRIDE_SEARCH_SECRET}'
-MISSING = (
-    f'is set to {PLACEHOLDER}, a placeholder that is never filled. '
-    'Enter the key itself in the node settings or in its connection.'
-)
 
 
 def _resolve(logical_type, conn_config):
@@ -86,21 +80,24 @@ def opensearch_client(monkeypatch):
 
 @pytest.fixture
 def warnings(monkeypatch):
-    """Warnings from the save-time helper, which logs through ai.common.config."""
+    """Warnings from the validator, and from the shared save-time helper while it existed."""
     captured = []
-    monkeypatch.setattr(config_module, 'warning', captured.append)
+    monkeypatch.setattr(config_module, 'warning', captured.append, raising=False)
+    monkeypatch.setattr(validator, 'warning', captured.append)
     return captured
 
 
-def test_opensearch_with_basic_auth_stops_on_an_unfilled_password(opensearch_client):
-    """With basic auth on, a placeholder password stops the node before the client is built."""
+def test_opensearch_with_basic_auth_sends_a_password_holding_dollar_brace_as_written(opensearch_client):
+    """With basic auth on, the password reaches the client as its text."""
     stored = {'basic': {'password': PLACEHOLDER}}
     config = _resolve('opensearch', stored)
 
-    with pytest.raises(UnresolvedCredentialError, match=re.escape(MISSING)):
+    try:
         _iglobal('opensearch', stored)._begin_opensearch(config)
+    except ValueError as refused:
+        pytest.fail(f'the store refused the password: {refused}')
 
-    opensearch_client.assert_not_called()
+    assert opensearch_client.call_args.kwargs['password'] == PLACEHOLDER
 
 
 def test_opensearch_without_basic_auth_has_no_password(opensearch_client):
@@ -119,11 +116,11 @@ def test_the_opensearch_password_is_required_with_basic_auth():
         _resolve('opensearch', {})
 
 
-def test_the_opensearch_save_time_ping_is_not_sent_with_an_unfilled_password(opensearch_client, warnings):
-    """The save-time ping is not sent with a placeholder password; a warning names the placeholder."""
+def test_a_save_says_nothing_of_a_password_holding_dollar_brace(opensearch_client, warnings):
+    """A save warns of nothing about the password's text, and sends nothing to the server."""
     _validator('opensearch', {'basic': {'password': PLACEHOLDER}}).validateConfig()
 
-    assert any(MISSING in line for line in warnings)
+    assert not [line for line in warnings if PLACEHOLDER in line or 'placeholder' in line]
     opensearch_client.assert_not_called()
 
 

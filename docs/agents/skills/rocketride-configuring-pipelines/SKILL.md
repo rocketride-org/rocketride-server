@@ -27,7 +27,7 @@ For every node in the approved topology, in order:
    Settings > Agent Connections: write no key at all. A node that can also take its own key
    (`telegram`'s `botToken` with `authMode: "connection"`, `tool_masky`'s `apikey` left empty)
    runs on its connection too — never a literal key in a shared pipeline, never a
-   `${ROCKETRIDE_...}` placeholder (validate and every start refuse one). A node with no connection
+   `${ROCKETRIDE_...}` placeholder (nothing fills one). A node with no connection
    (no `credentials` block, such as `llm_bedrock` or `store_pinecone`) takes its key in its own
    setting (`accessKey`/`secretKey`, `apikey`). Every other value is written in the node's setting. Secret **values** never travel through tools or the model: over MCP,
    credentials are configured out-of-band — `list_integrations` reports per-integration readiness
@@ -91,7 +91,7 @@ Hand the validated `.pipe` to `rocketride-running-pipelines`.
 | "I'll run the checklist once at the end" | Per node, as a gate, stated yes/no. A checklist skimmed once is a checklist skipped. |
 | "validate() erred but I fixed it in the text" | A fix you didn't re-validate is a guess. Re-call validate() until errors == []. |
 | "Zero errors but warnings — ship it" | Read each warning; fix or justify. Warnings are often the real bug. |
-| "Hardcode the key just for the test" | Never on a node with a connection: its key is the connection chosen for it, and a literal key leaks. A node with no connection takes its key in its own setting. A `${...}` placeholder is refused at validate. |
+| "Hardcode the key just for the test" | Never on a node with a connection: its key is the connection chosen for it, and a literal key leaks. A node with no connection takes its key in its own setting. A `${...}` placeholder is never filled. |
 | "Skip the cost gate, it's a small run" | Present Gate C.5 regardless; let the user decide. |
 
 ## Supporting files

@@ -81,8 +81,8 @@ PG_USER = os.environ.get('DISCORD_E2E_PG_USER', '')
 PG_DATABASE = os.environ.get('DISCORD_E2E_PG_DATABASE', '')
 PG_PASSWORD = os.environ.get('ROCKETRIDE_DISCORD_PG_PASSWORD', '')
 #: The token of the bot under test, from the tester's environment: the suite writes it into the pipelines it
-#: starts, with the guild and channel ids of the id map's engine block (no pipeline takes a placeholder, so
-#: nothing is filled in on the server)
+#: starts, with the guild and channel ids of the id map's engine block (nothing fills a ${...} on the
+#: server)
 BOT_TOKEN = os.environ.get('ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN', '')
 AI_PIPE = os.environ.get('DISCORD_E2E_AI_PIPE', '')
 

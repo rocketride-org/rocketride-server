@@ -24,12 +24,10 @@
 """
 The server's own settings live under ``RR_*``; ``ROCKETRIDE_*`` is not theirs.
 
-``ROCKETRIDE_*`` is the pipeline-facing namespace and what clients read (the
-SDKs, the CLIs and the extension take ``ROCKETRIDE_URI`` and
-``ROCKETRIDE_APIKEY``). Every ``ROCKETRIDE_*`` variable in the server's
-environment is a value a pipeline may reference (``${ROCKETRIDE_*}``) and one
-every engine process inherits, so a setting the server reads for itself is an
-``RR_*`` name, which neither reaches.
+``ROCKETRIDE_*`` is what clients read (the SDKs, the CLIs and the extension
+take ``ROCKETRIDE_URI`` and ``ROCKETRIDE_APIKEY``), so a setting the server
+reads for itself is an ``RR_*`` name and the two never mix. No pipeline reads
+either: a ``${ROCKETRIDE_*}`` in a pipeline is text nothing fills.
 
 A retired spelling of a server setting is a hard error at startup, never a
 fallback, as ``STORE_URL`` -> ``RR_STORE_URL`` is (``ai.account.store``): a

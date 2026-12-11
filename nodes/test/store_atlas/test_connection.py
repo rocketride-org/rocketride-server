@@ -9,10 +9,8 @@ MongoDB Atlas on a MongoDB Atlas connection: a node with no connection string of
 A node whose connection string is absent, or empty once resolved, asks the server for its ``atlas`` connection when
 the control starts and builds its one MongoClient, held on the IGlobal instance until ``endGlobal``, on the
 connection's string. The connection's string takes the sign-in checks the node's own takes
-(``IValidator.auth_refusal``) and the plain-text rule in its MongoDB form: a ``mongodb://`` string that leaves TLS off
-is refused unless it names this machine. Every stored configuration with a string of its own asks for no connection
-and runs exactly as before. The server is rocketlib's stand-in and the driver's MongoClient a mock: nothing reaches a
-network.
+(``IValidator.auth_refusal``). Every stored configuration with a string of its own asks for no connection and runs
+exactly as before. The server is rocketlib's stand-in and the driver's MongoClient a mock: nothing reaches a network.
 """
 
 from __future__ import annotations
@@ -128,7 +126,6 @@ def test_a_node_with_its_own_string_asks_for_no_connection_and_builds_its_client
 
 
 def test_a_mongodb_string_of_the_nodes_own_runs_as_it_always_did(monkeypatch):
-    # The plain-text rule is the connection's: a stored string of the node's own is not judged by it
     served = _served(monkeypatch)
     own = 'mongodb://u:p@cluster/'
     glb, mongo_client = _start(monkeypatch, {'host': own})
@@ -205,34 +202,7 @@ def test_a_connections_string_that_signs_in_as_the_engine_is_refused_at_the_star
     _assert_names_nothing_of(message, uri)
 
 
-# ==== The plain-text rule on the connection's string =====================================
-
-
-@pytest.mark.parametrize(
-    'uri',
-    [
-        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@db.example.com:27017/', id='remote'),
-        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@db.example.com/?tls=false', id='tls-false'),
-        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@db.example.com/?retryWrites=true', id='no-tls-option'),
-        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@localhost:27017,db.example.com:27017/', id='one-remote'),
-        pytest.param('MONGODB://conn-user:conn-PASSWORD-secret@db.example.com/', id='scheme-upper-case'),
-        # An empty value is no value to pymongo: it turns no TLS on
-        pytest.param(
-            'mongodb://conn-user:conn-PASSWORD-secret@db.example.com/?tlsCertificateKeyFilePassword=',
-            id='empty-tls-option',
-        ),
-    ],
-)
-def test_a_connections_string_without_tls_to_another_machine_is_refused_in_words(monkeypatch, uri):
-    _served(monkeypatch, {'host': uri})
-    message, _client, _glb = _refused(monkeypatch, {})
-    assert message.startswith('MongoDB Atlas: ')
-    if 'tls=false' in uri:
-        # tls=false is refused for every string, by the sign-in checks that run first (IValidator.TLS_OFF_REFUSED)
-        assert "the connection string's tls option is false" in message and 'unencrypted' in message
-    else:
-        assert 'TLS off' in message and 'unencrypted' in message
-    assert uri not in message
+# ==== The connection's string builds the client =========================================
 
 
 @pytest.mark.parametrize(
@@ -240,14 +210,12 @@ def test_a_connections_string_without_tls_to_another_machine_is_refused_in_words
     [
         pytest.param(CONNECTION_STRING, id='srv'),
         pytest.param('mongodb://conn-user:conn-PASSWORD-secret@db.example.com:27017/?tls=true', id='tls-true'),
-        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@db.example.com/?ssl=true', id='ssl-true'),
+        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@db.example.com:27017/', id='mongodb'),
+        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@db.example.com/?tls=false', id='tls-false'),
         pytest.param('mongodb://conn-user:conn-PASSWORD-secret@localhost:27017/', id='localhost'),
-        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@127.0.0.1:27017,localhost/', id='loopback-hosts'),
-        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@[::1]:27017/', id='ipv6-loopback'),
-        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@%2Ftmp%2Fmongodb-27017.sock/', id='unix-socket'),
     ],
 )
-def test_a_connections_string_with_tls_or_to_this_machine_builds_the_client(monkeypatch, uri):
+def test_a_connections_string_builds_the_client_from_it(monkeypatch, uri):
     served = _served(monkeypatch, {'host': uri})
     glb, mongo_client = _start(monkeypatch, {})
     glb.beginGlobal()
@@ -255,31 +223,8 @@ def test_a_connections_string_with_tls_or_to_this_machine_builds_the_client(monk
     mongo_client.assert_called_once_with(uri)
 
 
-def _refusal_of(glb) -> str | None:
-    """Build the node's client as its start does; return the refusal's words, or None when the client was built."""
-    try:
-        glb.client = glb._build_client(None)
-    except ValueError as refused:
-        return str(refused)
-    return None
-
-
-@pytest.mark.parametrize(
-    'option',
-    ['tlsAllowInvalidCertificates', 'tlsAllowInvalidHostnames', 'tlsInsecure', 'tlsDisableOCSPEndpointCheck'],
-)
-def test_a_remote_mongodb_string_whose_tls_option_is_false_has_tls_on_and_builds_the_client(monkeypatch, option):
-    """Red on the code that read only tls and ssl: pymongo turns TLS on for each of these options set to false."""
-    uri = f'mongodb://conn-user:conn-PASSWORD-secret@db.example.com:27017/?{option}=false'
-    _served(monkeypatch, {'host': uri})
-    glb, mongo_client = _start(monkeypatch, {})
-
-    assert _refusal_of(glb) is None
-    mongo_client.assert_called_once_with(uri)
-
-
-def test_a_remote_mongodb_string_with_the_nodes_ca_certificate_has_tls_on_and_builds_the_client(monkeypatch):
-    """Red on the code that refused before reading the CA setting, which pymongo takes as tlsCAFile (TLS on)."""
+def test_a_connections_string_with_the_nodes_ca_certificate_builds_the_client_with_it(monkeypatch):
+    """The node's CA certificate is used for the connection's cluster as for its own string: pymongo gets tlsCAFile."""
     from .._operator_ca import private_ca
 
     uri = 'mongodb://conn-user:conn-PASSWORD-secret@db.example.com:27017/'
@@ -288,7 +233,7 @@ def test_a_remote_mongodb_string_with_the_nodes_ca_certificate_has_tls_on_and_bu
     # The resolved config as the node reads it, as test_client_lifecycle sets it: no string of its own, a CA
     glb._config_restricted = {'host': '', 'caCertificate': private_ca('MongoDB Atlas connection test CA')}
     try:
-        assert _refusal_of(glb) is None
+        glb.client = glb._build_client(None)
         assert served.fetches == [('atlas', ())]
         assert mongo_client.call_args.args == (uri,)
         assert mongo_client.call_args.kwargs['tlsCAFile']

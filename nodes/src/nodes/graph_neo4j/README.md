@@ -148,11 +148,6 @@ start fetches the connection. Only this method asks for a connection: a node on
 authentication off) or **Bearer Token** uses its own settings and runs as
 before.
 
-With a password or token set, whether the node's own or its connection's, an
-`http://` URI is accepted only for a server on this machine (`localhost`,
-`127.0.0.1` or `::1`); Bolt URIs (`neo4j://`, `bolt://` and their `+s` forms)
-are passed to the driver as before.
-
 ## Limitations
 
 The `noremote` capability pins this node to the local worker because it holds a

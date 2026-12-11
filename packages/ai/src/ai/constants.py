@@ -283,14 +283,6 @@ CONST_EXIT_FRAME_WAIT_SECONDS = 5.0
 # since the last report.
 CONST_FRAME_REFUSAL_REPORT_SECONDS = 60.0
 
-# The start of the line an engine writes on its stdout and its stderr once the
-# IGlobals a release of a control reached have printed all they will; the
-# rest of the line is the release's token, 32 hex digits the server minted
-# for that release (TaskEngine.release_globals, data_conn._ControlPipes). The
-# server unpins the control's values when it has read the line on both
-# streams, and never forwards it.
-CONST_RELEASE_MARK_PREFIX = 'rr-release-mark '
-
 # =============================================================================
 # Model Server Configuration
 # =============================================================================

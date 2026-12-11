@@ -217,11 +217,8 @@ class TestPublish:
         assert await backend.versions('org-1', 'acme.proj-1') == []
 
     @pytest.mark.asyncio
-    async def test_a_pipe_holding_a_placeholder_is_refused_as_every_start_refuses_it(self, backend):
-        """A ``${...}`` placeholder in a setting is refused in validate's words, naming the field; nothing is stored."""
-        from ai.modules.task.pipeline import ENV_PLACEHOLDER_REFUSED
-
-        # A pipe every other publish check passes: only the placeholder in the prompt's instruction refuses it
+    async def test_a_pipe_holding_dollar_brace_text_is_published_as_written(self, backend):
+        """A ``${...}`` in a setting is text: the publish takes it, and the stored version holds it unchanged."""
         pipe = {
             'schema': 2,
             'project_id': 'proj-1',
@@ -238,13 +235,13 @@ class TestPublish:
             ],
         }
 
-        with pytest.raises(ValueError) as refused:
-            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+        try:
+            entry = await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+        except ValueError as refused:
+            pytest.fail(f'the publish was refused: {refused}')
 
-        assert str(refused.value) == 'placeholders: ' + ENV_PLACEHOLDER_REFUSED.format(
-            where='prompt_1: config.instructions[0]'
-        )
-        assert await backend.versions('org-1', 'acme.proj-1') == []
+        artifact = await backend.artifact('org-1', 'acme.proj-1', entry['version'])
+        assert artifact['components'][1]['config'] == {'instructions': ['${ROCKETRIDE_X}']}
 
     @pytest.mark.asyncio
     async def test_a_component_with_no_config_is_published_as_a_start_takes_it(self, backend):

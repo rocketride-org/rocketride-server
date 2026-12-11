@@ -52,8 +52,8 @@ the ``filesystem://`` root ``RR_STORE_URL`` names) to show:
 - a sub-pipe is the same call (caller, request tree, control, params); a
   forged sub-pipe caller only mislabels, a forged binding reaches nothing,
   and nesting stops at the engine's depth guard;
-- a pipe holding a ``${...}`` placeholder, whatever its name, is refused at
-  the start; a request's env changes nothing and the reply lists it as
+- a pipe holding a ``${...}``, whatever its name, starts, and the node reads
+  the text as written; a request's env changes nothing and the reply lists it as
   ignored; a caller carries no env; and the engine process holds none of the
   server's own settings.
 
@@ -87,7 +87,6 @@ import pytest_asyncio
 from rocketlib.doors import FILES_URL_EXPIRES_IN
 
 from ai.constants import CONST_STATE_MAX_KEYS_PER_SCOPE, CONST_STATE_MAX_TTL_SECONDS, CONST_STATE_MAX_VALUE_BYTES
-from ai.modules.task.pipeline import ENV_PLACEHOLDER_REFUSED
 
 # ==== Constants ==================================================================
 
@@ -1339,14 +1338,13 @@ async def test_sub_pipes_nest_no_deeper_than_the_engine_allows(rig, rung):
 @pytest.mark.parametrize(
     'name', ['ROCKETRIDE_DIST_ROOT', 'ROCKETRIDE_UNSET', 'PATH', 'HOME', 'RR_SIGNING_KEY', 'RR_STORE_URL']
 )
-async def test_a_pipe_holding_a_placeholder_is_refused_at_the_start(rig, name):
+async def test_a_pipe_holding_a_placeholder_starts_and_the_node_reads_it_as_written(rig, name):
     # Whatever the name, set or not, in the clients' namespace or not: nothing fills
-    # a placeholder, so the start door refuses the pipe and says where it holds one
-    pipe = _pipeline(f'doorsprobe_placeholder_{rig.nonce}', label='${' + name + '}')
-    sentence = ENV_PLACEHOLDER_REFUSED.format(where=f'{NODE_ID}: config.label', name=name)
-    with pytest.raises(Exception) as refused:
-        await rig.call('spec', [{'op': 'report'}], pipe=pipe)
-    assert f'placeholders: {sentence}' in str(refused.value), str(refused.value)
+    # a ${...}, so the pipe starts and the node reads the text exactly as written
+    text = '${' + name + '}'
+    pipe = _pipeline(f'doorsprobe_placeholder_{rig.nonce}', label=text)
+    report = (await rig.call('spec', [{'op': 'report'}], pipe=pipe)).value(0)
+    assert report['global']['label'] == text and report['configLabel'] == text, report
 
 
 @pytest.mark.parametrize('rung', RUNGS)
