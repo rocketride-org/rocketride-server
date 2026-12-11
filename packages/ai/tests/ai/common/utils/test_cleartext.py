@@ -158,9 +158,18 @@ def test_nothing_is_looked_up_on_the_network(monkeypatch):
         ('X-Access-Key', True),
         ('X-Session-Id', True),
         ('X-Authorization', True),
+        # "key" as a whole word of the name carries one, whatever word comes before it
+        ('X-RapidAPI-Key', True),
+        ('X-Functions-Key', True),
+        ('DD-APPLICATION-KEY', True),
+        ('X-Master-Key', True),
+        ('X-Key', True),
         ('X-Tenant', False),
-        # Whole words of the name, never text inside one: a key or auth inside a word carries no credential
+        # ...except the named headers whose key is a request's or a handshake's own, never a credential
         ('Idempotency-Key', False),
+        ('X-Idempotency-Key', False),
+        ('Sec-WebSocket-Key', False),
+        # Whole words of the name, never text inside one: a key or auth inside a word carries no credential
         ('X-Author', False),
         ('X-Keyword', False),
         ('X-Request-Id', False),
