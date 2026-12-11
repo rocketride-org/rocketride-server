@@ -59,10 +59,13 @@ def _make_tiktoken_stub() -> types.ModuleType:
         def __init__(self, name: str = 'cl100k_base') -> None:
             self.name = name
 
-        def encode(self, text: str):
+        def encode(self, text: str, disallowed_special='all'):
+            # Like tiktoken, refuse special-token text unless the caller disables the check.
+            if disallowed_special == 'all' and '<|endoftext|>' in text:
+                raise ValueError("Encountered text corresponding to disallowed special token '<|endoftext|>'")
             return text.split() if text else []
 
-        def decode(self, tokens) -> str:
+        def decode(self, tokens, errors='replace') -> str:
             return ' '.join(tokens)
 
     def get_encoding(name: str = 'cl100k_base') -> Encoding:
@@ -366,6 +369,10 @@ class TestTokenCounting:
         count = optimizer.count_tokens('   ')
         assert count >= 0  # may be 0 or small
 
+    def test_special_token_text_is_counted(self, optimizer):
+        """Text quoting '<|endoftext|>' is counted as plain text, not refused (#3879)."""
+        assert optimizer.count_tokens('What does <|endoftext|> mean in GPT training data?') > 0
+
 
 # ===========================================================================
 # Budget allocation tests
@@ -468,6 +475,19 @@ class TestTruncation:
         text = 'Just one sentence.'
         result = optimizer.truncate_to_budget(text, 10000)
         assert result == text
+
+    def test_special_token_text_token_level_cut(self, optimizer):
+        """The token-level fallback cuts text quoting '<|endoftext|>' instead of raising (#3879)."""
+        text = 'one two three <|endoftext|> four five six seven eight nine ten'
+        result = optimizer.truncate_to_budget(text, 3)
+        assert 0 < optimizer.count_tokens(result) <= 3
+
+    @pytest.mark.skipif(not _HAS_REAL_TIKTOKEN, reason='needs real BPE to cut inside a multi-byte character')
+    def test_token_level_cut_inside_character_stays_in_budget(self, optimizer):
+        """A token cut inside 'ष' drops the partial bytes instead of decoding to U+FFFD over budget (#3879)."""
+        result = optimizer.truncate_to_budget('क्ष<|endoftext|>', 2, 'cl100k_base')
+        assert '�' not in result
+        assert optimizer.count_tokens(result, 'cl100k_base') <= 2
 
 
 # ===========================================================================

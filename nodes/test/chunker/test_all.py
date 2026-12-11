@@ -161,7 +161,7 @@ class _CharTokenEncoder:
     built-in module.
     """
 
-    def encode(self, text):
+    def encode(self, text, **kwargs):
         return [ord(character) for character in text]
 
     def decode(self, tokens, **kwargs):
@@ -330,7 +330,7 @@ class TestTokenChunker:
         encoded_lengths: list[int] = []
 
         class TrackingEncoder(_CharTokenEncoder):
-            def encode(self, text):
+            def encode(self, text, **kwargs):
                 call_counts['encode'] += 1
                 encoded_lengths.append(len(text))
                 return super().encode(text)
@@ -354,6 +354,46 @@ class TestTokenChunker:
         for i in range(1, len(chunks)):
             assert chunks[i]['metadata']['start_char'] > chunks[i - 1]['metadata']['start_char']
         assert chunks[0]['metadata']['start_char'] == 0
+
+    def test_real_tokenizer_chunks_text_quoting_special_tokens(self):
+        """A document quoting '<|endoftext|>' is chunked as plain text, not refused (#3879)."""
+        tiktoken = pytest.importorskip('tiktoken')
+        if getattr(tiktoken, '__file__', None) is None:  # the context_optimizer suite's stand-in, not the library
+            pytest.skip('tiktoken is a test stand-in')
+        try:
+            encoder = tiktoken.get_encoding('cl100k_base')
+        except OSError as exc:  # requests' errors are OSErrors: the BPE file could not be fetched
+            pytest.skip(f'cl100k_base BPE file unavailable (no network?): {exc}')
+        text = 'GPT training data separates documents with <|endoftext|>. ' * 40
+        chunker = TokenChunker(chunk_size=32, chunk_overlap=4, encoder=encoder)
+
+        chunks = chunker.chunk(text)
+
+        assert chunks[-1]['metadata']['end_char'] == len(text)
+        assert all('\ufffd' not in chunk['text'] for chunk in chunks)
+
+    def test_a_window_search_over_special_token_text_does_not_raise(self):
+        """The narrowing search re-encodes slices quoting '<|endoftext|>' as plain text too (#3879)."""
+
+        class MergingEncoder(_CharTokenEncoder):
+            # Refuses special-token text as tiktoken does; a slice costs two tokens a character, so no estimate fits
+            whole = None
+
+            def encode(self, text, disallowed_special='all'):
+                if disallowed_special != () and '<|endoftext|>' in text:
+                    raise ValueError('disallowed special token')
+                if self.whole is None:
+                    self.whole = text
+                return super().encode(text) * (1 if text == self.whole else 2)
+
+        text = 'see <|endoftext|> here ' * 3
+        chunker = TokenChunker(chunk_size=40, chunk_overlap=0)
+        chunker._encoder = MergingEncoder()
+
+        chunks = chunker.chunk(text)
+
+        assert ''.join(chunk['text'] for chunk in chunks) == text
+        assert any('<|endoftext|>' in chunk['text'] for chunk in chunks)
 
     def test_rejects_token_bytes_that_do_not_match_source(self):
         """Never emit invented text when a tokenizer violates its byte contract."""
