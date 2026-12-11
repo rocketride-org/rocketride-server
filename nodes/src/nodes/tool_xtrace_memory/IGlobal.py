@@ -7,9 +7,10 @@
 xTrace Memory node - global (per-pipe) state.
 
 Holds the control's HTTP client on the node's xTrace connection, and the
-memory scope every call uses: the user id and the shared group ids are the
-node's settings, read here; a call does not set them. The ingest/recall
-options are each call's settings (``IInstance._call_options``).
+shared part of the memory scope: the group ids and the agent and app ids are
+the node's settings, read here; a call does not set them. Whose memory a call
+stores and recalls is the call's caller, never a setting, and the ingest and
+recall options are each call's settings (both in ``IInstance._call_options``).
 
 The node fetches its key, org id and endpoint when the pipeline starts.
 """
@@ -20,7 +21,12 @@ from typing import List, Optional
 
 import httpx
 
-from rocketlib import IGlobalBase
+from rocketlib import ConfigError, IGlobalBase
+
+#: The refusal of a pipeline that still sets the retired User id
+USER_ID_RETIRED = (
+    "xTrace Memory no longer takes a User id: each caller's memory is kept under their own user; remove the setting"
+)
 
 #: xTrace's regions; a connection's custom endpoint is used in their place
 XTRACE_REGIONS = {
@@ -39,11 +45,9 @@ def split_group_ids(raw: object) -> List[str]:
 
 
 class IGlobal(IGlobalBase):
-    """Global state for xtrace_memory: the connection's HTTP client and the memory scope every call uses."""
+    """Global state for xtrace_memory: the connection's HTTP client and the node's shared memory scope."""
 
     client: Optional[httpx.Client] = None
-    #: Whose memory every call stores and recalls: the node's setting ('' when none is configured)
-    user_id: str = ''
     #: The shared groups every call stores into and recalls from: the node's setting
     group_ids: tuple = ()
     #: The agent scope stamped on what is stored and narrowing every recall: the node's setting
@@ -53,25 +57,31 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """
-        Read the memory scope, fetch the node's xTrace connection and build the HTTP client from its fields.
+        Read the node's memory scope, fetch its xTrace connection and build the HTTP client from its fields.
 
         A custom endpoint's CA, when the connection names one, is trusted beside the usual roots.
 
         Raises:
             ConfigError: The stored config does not fit the schema (an ingest
-                timeout or recall limit out of range, a recall mode not listed).
+                timeout or recall limit out of range, a recall mode not listed),
+                or it sets the retired User id.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
-        from ai.common.utils import no_cookies
+        from ai.common.utils import no_cookies, refuse_key_in_clear
         from ai.common.utils.outbound import connection_httpx_kwargs
 
         # The resolved config, read first: a stored value off the schema stops the
         # node at start, as it did before the connection
         config = self.config
 
-        # The memory scope is the node's setting, not a param: a call does not set it.
-        # An absent or None value is no scope on that axis
-        self.user_id = str(config.get('user_id') or '').strip()
+        # The retired User id: the schema still declares it (hidden) so a pipeline saved with the old empty value
+        # starts; a value would mean the person expects one user's memory for every caller, which the node no longer
+        # keeps, so it is refused rather than ignored. The value is not quoted: it is that person's id
+        if str(config.get('user_id') or '').strip():
+            raise ConfigError(USER_ID_RETIRED)
+
+        # The groups and the agent and app ids are the node's setting, not a param: a call does not set them.
+        # The user is not among them: it is each call's caller. An absent or None value is no scope on that axis
         self.group_ids = tuple(split_group_ids(config.get('group_ids')))
         self.agent_id = str(config.get('agent_id') or '').strip()
         self.app_id = str(config.get('app_id') or '').strip()
@@ -84,6 +94,12 @@ class IGlobal(IGlobalBase):
         base_url = custom or XTRACE_REGIONS[fields.get('region') or 'production']
         # A custom endpoint's own CA; xTrace's regions hold public certificates, so with none it is not used
         ca = str(fields.get('caCertificate') or '').strip() if custom else ''
+        if fields['apikey']:
+            # The key crossing a network unencrypted is refused before a client holds it; an xTrace on this machine
+            # (an emulator in development) is excepted: the rule every node keeps. Only a custom endpoint can be http://
+            refuse_key_in_clear(
+                base_url, sender='This xTrace connection', secret='its API key', field='custom endpoint'
+            )
         self.client = httpx.Client(
             # certifi's roots, which httpx verified with before, with the server's outbound CA and the connection's
             # own beside them

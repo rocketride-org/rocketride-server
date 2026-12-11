@@ -71,10 +71,12 @@ class IGlobal(IGlobalBase):
         Raises:
             ValueError: The configured collection is absent or blank after
                 trimming; the start fails before the connection is fetched.
+            CleartextCredentialError: The connection's key would go over plain
+                http:// to a server that is not this machine.
         """
         # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
         # roots, the server's outbound CA and the connection's own CA
-        from ai.common.utils import no_cookies
+        from ai.common.utils import no_cookies, refuse_key_in_clear
         from ai.common.utils.outbound import connection_httpx_kwargs
 
         config = self.config
@@ -95,6 +97,13 @@ class IGlobal(IGlobalBase):
         # A deployment that names its CA is trusted through it and the server's outbound CA only; one naming none
         # through certifi's roots and the server's outbound CA
         ca = str(fields.get('caCertificate') or '')
+        base_url = (fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/')
+        if str(fields.get('apikey') or '').strip():
+            # Every request carries the key as a Bearer header; refused before the client holding it is built
+            # when it would cross a network unencrypted, a HydraDB on this machine excepted
+            refuse_key_in_clear(
+                base_url, sender='This HydraDB connection', secret='its API key', field='custom endpoint'
+            )
 
         # One httpx client, its base URL the connection's endpoint and the key on every request, shared by every
         # call of this control
@@ -102,7 +111,7 @@ class IGlobal(IGlobalBase):
             # Nothing from the environment, the operator's outbound proxy, and those roots
             **connection_httpx_kwargs(ca, base='system' if ca else 'certifi', pinned=True),
             cookies=no_cookies(),
-            base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
+            base_url=base_url,
             headers={'Authorization': f'Bearer {fields["apikey"]}'},
         )
         self.client = HydraDBClient(self.database, self._http_client)

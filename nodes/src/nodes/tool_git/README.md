@@ -103,7 +103,9 @@ analysis-only agents.
 
 For HTTPS, set **Authentication Type** to `token`, then provide **Username** and
 **Token / Password**. For SSH, select `ssh` and provide the PEM private key plus an optional
-passphrase. Secret fields are stored as secure configuration fields.
+passphrase. Secret fields are stored as secure configuration fields. With a token set, an
+`http://` repository URL or remote is accepted only for a Git server on this machine
+(`localhost`, `127.0.0.1` or `::1`); use `https://` for any other server.
 
 When a remote asks for credentials, the token or key is given only for a URL on the
 configured repository's scheme, host and port: the remote URL in **Repository Path**, or the

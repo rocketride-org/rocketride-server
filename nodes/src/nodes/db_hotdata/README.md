@@ -61,7 +61,7 @@ The record is kept under a digest of the connection's key, workspace and API and
 
 The node has no `apikey`, `workspace_id` or `api_url` field and holds no key. Its service declares a `hotdata` credential, so the key is the one held by an **Agent Connections** connection of the Hotdata type: add one in Settings → Agent Connections with your Hotdata API key and **Workspace ID**, then choose it for the node (for yourself, your team or the workspace). The node fetches the connection when the pipeline starts and sends its key (`Authorization: Bearer`) and workspace (`X-Workspace-Id`) with each request. A key that serves two workspaces is two connections.
 
-For one of Hotdata's alternate environments (the node's former **API URL**), set its address as the connection's **Custom endpoint**, and for one behind a private CA, that CA as its **CA certificate**. The node reaches every database and table the key can.
+For one of Hotdata's alternate environments (the node's former **API URL**), set its address as the connection's **Custom endpoint**, and for one behind a private CA, that CA as its **CA certificate**. Since the key goes with every request, an `http://` Custom endpoint is accepted only for an API on this machine (`localhost`, `127.0.0.1` or `::1`); use `https://` for any other. The node reaches every database and table the key can.
 
 A pipeline started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 

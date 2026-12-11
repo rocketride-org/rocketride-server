@@ -32,6 +32,8 @@ from __future__ import annotations
 
 from rocketlib import IGlobalBase
 
+from ai.common.utils import refuse_key_in_clear
+
 from .aql_client import AqlClient
 
 #: The credential type a node with no server URL and no password asks the server for (services.json "credentials")
@@ -57,6 +59,7 @@ class IGlobal(IGlobalBase):
         Raises:
             Exception: No URL beside a password, or (on a connection) no connection to be had, an unusable one, or a
                 username of the node's own that is not the connection's. Never quotes the password.
+            CleartextCredentialError: A password would go over plain http:// to a server that is not this machine.
         """
         cfg = self.config
         # Decided on the URL as stored, so every stored configuration starts as it did: an absent or empty URL was
@@ -65,12 +68,23 @@ class IGlobal(IGlobalBase):
         url = raw_url.strip()
         user = cfg.user or ''
         password = cfg.password or ''
-        if not raw_url and not password:
+        on_connection = not raw_url and not password
+        if on_connection:
             url, user, password = self._fetch_connection(user)
         elif not raw_url:
             raise Exception(
                 'aparavi_aql: the Aparavi Server URL is required (leave the URL and the password empty to use an '
                 'Aparavi connection)'
+            )
+
+        if password:
+            # Every query carries the login as HTTP Basic auth, readable in transit on plain http://; refused before
+            # the session holding it is built, an Aparavi server on this machine excepted
+            refuse_key_in_clear(
+                url,
+                sender='This Aparavi connection' if on_connection else 'The Aparavi AQL node',
+                secret='its password',
+                field='Aparavi Server URL',
             )
 
         # Create the HTTP client

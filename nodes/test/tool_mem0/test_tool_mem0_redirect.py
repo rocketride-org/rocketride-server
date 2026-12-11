@@ -36,6 +36,7 @@ server, nothing further.
 from __future__ import annotations
 
 import importlib
+import runpy
 import sys
 import types
 from pathlib import Path
@@ -45,6 +46,7 @@ import requests  # noqa: F401  (real; imported first so nothing replaces it)
 from .._redirect import real_no_cookie_session, redirect_server
 
 _NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_mem0'
+_CLEARTEXT_PATH = _NODE_DIR.parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'cleartext.py'
 
 
 def _real_iglobal():
@@ -66,6 +68,8 @@ def _real_iglobal():
         utils = types.ModuleType('ai.common.utils')
         utils.no_cookie_session = real_no_cookie_session()
         utils.normalize_tool_input = lambda value, **kwargs: value
+        # The real clear-text rule from its own file: the node's start reads it beside the session helper
+        utils.refuse_key_in_clear = runpy.run_path(str(_CLEARTEXT_PATH))['refuse_key_in_clear']
         sys.modules['ai.common.utils'] = utils
 
         package = types.ModuleType('tool_mem0')

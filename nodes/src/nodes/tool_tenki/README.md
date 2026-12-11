@@ -108,6 +108,9 @@ Create a Luxor workspace API key (`lx_...`) in the Luxor dashboard
 ([Luxor: migrate to Luxor](https://luxor.ai/docs/migrate-to-luxor)); the node warns about one until
 it is replaced. An **API URL** of `https://api.tenki.cloud` is read as `https://api.luxor.ai`, the
 same service, so a deployed pipeline keeps working past that date once its key is a Luxor key.
+Since the key is always set, an `http://` **API URL** (or a `ws://` **Sandbox gateway URL**) is
+accepted only for a server on this machine (`localhost`, `127.0.0.1` or `::1`); any other server
+needs `https://` (or `wss://`).
 Secret policies also need **Allow Secrets access**, chosen when the key is created
 ([Luxor: access permissions](https://luxor.ai/docs/secrets/manage-secrets#access-permissions)).
 That access can change every secret and policy in the workspace, so give the node its own key.

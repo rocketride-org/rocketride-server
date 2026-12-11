@@ -31,7 +31,7 @@
 			"title": "n8n Base URL",
 			"default": "http://localhost:5678",
 			"minLength": 1,
-			"description": "Base URL of your n8n instance, e.g. http://localhost:5678 or https://n8n.example.com. If RocketRide runs in Docker, use http://host.docker.internal:5678 (or the n8n container name): 'localhost' would point at the container."
+			"description": "Base URL of your n8n instance, e.g. http://localhost:5678 or https://n8n.example.com. With an API key or a webhook credential set, http:// is accepted only for an n8n on this machine; any other address needs https://. If RocketRide runs in Docker, 'localhost' points at the container: reach n8n at https://host.docker.internal:5678 or by its container name over https://."
 		},
 		"tool_n8n.apiKey": {
 			"type": "string",

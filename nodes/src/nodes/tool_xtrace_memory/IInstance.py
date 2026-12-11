@@ -15,9 +15,11 @@ Exposes two agent tools backed by the xTrace Memory Manager HTTP API:
              'compose' mode the server returns a ready-to-inject markdown
              ``context`` block; in 'retrieve' mode it returns ranked rows.
 
-Unlike the run-scoped ``memory_internal`` node, this store is persistent and
-shared: every agent/run pointing at the same org (and groups) reads and writes
-the same memory. The store is therefore never cleared on open.
+Unlike the run-scoped ``memory_internal`` node, this store is persistent:
+each person's memory is stored and recalled under their own user id, the
+call's caller set by the server, and every agent/run pointing at the same org
+and groups shares the groups' memory. The store is therefore never cleared on
+open.
 
 Every request goes through the control's client (``IGlobal.client``), which
 carries the connection's key and org id.
@@ -55,22 +57,27 @@ KEY_REFUSED = f'{NODE_TITLE}: xTrace refused the key: {CONNECTION_FIX}'
 # Every request's headers; the key and org id are the client's.
 _HEADERS: Dict[str, str] = {'accept': 'application/json', 'content-type': 'application/json'}
 
-#: The memory scope is the node's setting: a tool call that names either is refused
+#: The memory scope is the caller's and the node's, never a tool argument: a tool call that names either is refused
 _SCOPE_ARGS = ('user_id', 'group_ids')
 
 #: The answer to a tool call that names the scope
 _SCOPE_REFUSED = (
-    'user_id and group_ids are set on the node, not by a call: leave them out; '
-    'the node stores and recalls in its configured scope'
+    'user_id and group_ids are not set by a call: leave them out; '
+    'the user is the caller of this call and the group ids are set on the node'
+)
+
+#: The answer to a remember on a call with no caller: memory is stored only under the caller's user id
+_NO_USER = 'a user id is required to store memory: this call has no caller (a run started by no person)'
+
+#: The answer to a recall with neither a caller's user id nor the node's group ids
+_NO_RECALL_SCOPE = (
+    'recall needs a scope: this call has no caller (a run started by no person) and the node sets no Group ids; '
+    'an Agent id or App id narrows a scope and is not one by itself'
 )
 
 
-#: The answer to a recall on a node with neither a user id nor group ids
-_NO_RECALL_SCOPE = "set the node's User id or Group ids; an Agent id or App id narrows a scope and is not one by itself"
-
-
 def _names_the_scope(args: Dict[str, Any]) -> bool:
-    """Whether a tool call's arguments name the memory scope, which only the node's settings set."""
+    """Whether a tool call's arguments name the memory scope, which only the caller and the node's settings set."""
     return any(key in args for key in _SCOPE_ARGS)
 
 
@@ -87,17 +94,22 @@ class IInstance(IInstanceBase):
         """
         This call's memory scope and its ingest and recall options.
 
-        The memory scope (user id, group ids, agent and app ids) is the node's setting
-        (``IGlobal``); the ingest and recall options (wait, ingest timeout, artifact
-        extraction, search mode and limit) are the call's settings.
+        The user id is the call's caller (``self.caller``, bound by the engine; '' when the
+        call has none): each person stores and recalls their own memory, and neither the
+        node, a call nor the agent can name another user. The group ids and the agent and
+        app ids are the node's settings (``IGlobal``); the ingest and recall options (wait,
+        ingest timeout, artifact extraction, search mode and limit) are the call's settings.
 
         Returns:
             The options, read once per call.
         """
         if self._call is None:
             settings = self.settings
+            # The caller's user id is xTrace's per-person scope, a store the server cannot key for the node: it is
+            # read here and nowhere else, the two identity-persist findings the catalog lint test lists for this
+            # node (VENDOR_USER_SCOPES in tests/test_lint_node_code.py)
             self._call = SimpleNamespace(
-                user_id=self.IGlobal.user_id,
+                user_id=self.caller.userId,
                 agent_id=self.IGlobal.agent_id,
                 app_id=self.IGlobal.app_id,
                 group_ids=list(self.IGlobal.group_ids),
@@ -149,7 +161,7 @@ class IInstance(IInstanceBase):
                     'description': 'Conversation anchor. Defaults to a per-session id.',
                 },
             },
-            # The memory scope (user, groups) is the node's setting, never an argument
+            # The memory scope (the caller's user, the node's groups) is never an argument
             'additionalProperties': False,
         },
         output_schema={
@@ -170,7 +182,7 @@ class IInstance(IInstanceBase):
         cfg = self.IGlobal
         call = self._call_options()
 
-        # The scope is the node's: a call that names it is refused, not followed
+        # The scope is the caller's and the node's: a call that names it is refused, not followed
         if _names_the_scope(args):
             return {'success': False, 'status': 'failed', 'error': _SCOPE_REFUSED}
 
@@ -182,13 +194,10 @@ class IInstance(IInstanceBase):
                 'error': 'provide "messages" (array of {role, content}) or "content"',
             }
 
+        # Memory is stored only under the caller's user id: a call with no caller stores nothing
         user_id = call.user_id
         if not user_id:
-            return {
-                'success': False,
-                'status': 'failed',
-                'error': "a user id is required to store memory: set the node's User id",
-            }
+            return {'success': False, 'status': 'failed', 'error': _NO_USER}
 
         conv_id = str(args.get('conv_id') or self._conv_id or '').strip()
         if not conv_id:
@@ -251,7 +260,7 @@ class IInstance(IInstanceBase):
                     'description': 'Max rows to retrieve. Defaults to the node config value.',
                 },
             },
-            # The memory scope (user, groups) is the node's setting, never an argument
+            # The memory scope (the caller's user, the node's groups) is never an argument
             'additionalProperties': False,
         },
         output_schema={
@@ -272,7 +281,7 @@ class IInstance(IInstanceBase):
         cfg = self.IGlobal
         call = self._call_options()
 
-        # The scope is the node's: a call that names it is refused, not followed
+        # The scope is the caller's and the node's: a call that names it is refused, not followed
         if _names_the_scope(args):
             return {'success': False, 'context': '', 'results': [], 'count': 0, 'error': _SCOPE_REFUSED}
 
@@ -289,8 +298,8 @@ class IInstance(IInstanceBase):
         user_id = call.user_id
         group_ids = call.group_ids
 
-        # A user id or group ids are the scope; an agent or app id only narrows it, never
-        # a whole scope by itself
+        # The caller's user id or the node's group ids are the scope (group ids alone serve a call
+        # with no caller); an agent or app id only narrows it, never a whole scope by itself
         if not user_id and not group_ids:
             return {
                 'success': False,
@@ -309,35 +318,37 @@ class IInstance(IInstanceBase):
             raw_limit = call.search_limit
         limit = max(1, min(100, raw_limit))
 
-        payload: Dict[str, Any] = {'query': query, 'mode': mode, 'limit': limit}
+        # xTrace ANDs every filter in one search, so the caller's user id beside the groups would find only the
+        # caller's own group memories. Two scopes, searched apart: the caller's own memory under their user id,
+        # and the groups' memory, shared by everyone who calls the node, with no user filter
+        scopes: List[Dict[str, Any]] = []
         if user_id:
-            payload['user_id'] = user_id
+            scopes.append({'user_id': user_id})
         if group_ids:
-            payload['group_ids'] = group_ids
-        if call.agent_id:
-            payload['agent_id'] = call.agent_id
-        if call.app_id:
-            payload['app_id'] = call.app_id
+            scopes.append({'group_ids': group_ids})
 
-        try:
-            resp = _request_with_retry('POST', '/v1/memories/search', cfg.client, payload=payload)
-        except RuntimeError as exc:
-            return {'success': False, 'context': '', 'results': [], 'count': 0, 'error': str(exc)}
+        contexts: List[str] = []
+        rows: List[Dict[str, Any]] = []
+        for scope in scopes:
+            payload: Dict[str, Any] = {'query': query, 'mode': mode, 'limit': limit, **scope}
+            if call.agent_id:
+                payload['agent_id'] = call.agent_id
+            if call.app_id:
+                payload['app_id'] = call.app_id
 
-        data = resp.get('data') or []
-        results = [
-            {
-                'id': row.get('id', ''),
-                'type': row.get('type', ''),
-                'text': row.get('text', ''),
-                'score': row.get('score'),
-            }
-            for row in data
-            if isinstance(row, dict)
-        ]
+            try:
+                resp = _request_with_retry('POST', '/v1/memories/search', cfg.client, payload=payload)
+            except RuntimeError as exc:
+                return {'success': False, 'context': '', 'results': [], 'count': 0, 'error': str(exc)}
+
+            if resp.get('context'):
+                contexts.append(str(resp['context']))
+            rows.extend(row for row in resp.get('data') or [] if isinstance(row, dict))
+
+        results = _merge_rows(rows, limit, merged=len(scopes) > 1)
         return {
             'success': True,
-            'context': resp.get('context') or '',
+            'context': '\n\n'.join(contexts),
             'results': results,
             'count': len(results),
         }
@@ -387,6 +398,54 @@ def _coerce_messages(messages: Any, content: Any, role: Any) -> List[Dict[str, s
     if not out and content is not None and str(content).strip():
         out.append({'role': str(role or 'user'), 'content': str(content)})
     return out
+
+
+def _merge_rows(rows: List[Dict[str, Any]], limit: int, *, merged: bool) -> List[Dict[str, Any]]:
+    """Shape a recall's search rows for the tool, each memory once.
+
+    One search's rows keep xTrace's order. Rows from two searches (the caller's
+    own and the groups') are one ranking: highest score first, a row with no
+    score after every scored one, ties in the order they came; a memory both
+    searches found is kept once, at its first place, and the list is cut to the
+    recall's limit, which each search also had.
+
+    Args:
+        rows: The searches' rows, in the order the searches answered.
+        limit: The most rows a recall returns.
+        merged: Whether the rows come from more than one search.
+
+    Returns:
+        The rows as ``{id, type, text, score}``.
+    """
+    shaped: List[Dict[str, Any]] = []
+    seen = set()
+    for row in rows:
+        row_id = row.get('id', '')
+        # A row with no id cannot be matched to another: it is kept as it came
+        if row_id not in (None, ''):
+            if str(row_id) in seen:
+                continue
+            seen.add(str(row_id))
+        shaped.append(
+            {
+                'id': row_id,
+                'type': row.get('type', ''),
+                'text': row.get('text', ''),
+                'score': row.get('score'),
+            }
+        )
+    if not merged:
+        return shaped
+
+    def _rank(row: Dict[str, Any]) -> tuple:
+        """Sort key: scored rows by score, highest first, then the unscored."""
+        score = row['score']
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            return (0, -score)
+        return (1, 0)
+
+    # sorted is stable: equal scores keep the order the searches answered in
+    return sorted(shaped, key=_rank)[:limit]
 
 
 def _request_with_retry(

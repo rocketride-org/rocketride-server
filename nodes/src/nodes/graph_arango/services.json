@@ -96,7 +96,7 @@
 			"title": "Connection endpoint",
 			"default": "http://localhost:8529",
 			"minLength": 1,
-			"description": "HTTP(S) endpoint for the ArangoDB server. Use http://host:8529 for self-host/Docker, or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud (TLS).",
+			"description": "HTTP(S) endpoint for the ArangoDB server: http://localhost:8529 for a server on this machine, https://<host>:8529 for a self-hosted server elsewhere (a password or token is never sent over plain http:// to another machine), or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud.",
 			"env": "ROCKETRIDE_GRAPH_ARANGO_ENDPOINT"
 		},
 		"arangodb.user": {

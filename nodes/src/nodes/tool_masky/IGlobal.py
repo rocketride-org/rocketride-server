@@ -24,15 +24,12 @@ import urllib.parse
 from collections.abc import Mapping
 from typing import Any, Dict, List
 
+from ai.common.utils import key_in_clear
 from rocketlib import IGlobalBase, warning
 
 from .masky_client import MaskyClient, normalize_base_url
 from .masky_core import LIMITS, MASKY_BASE_URL
 from .masky_driver import MaskyDriver
-
-# Plain http is accepted only for these hosts (a local mock server), so the API
-# key, sent as a Bearer header on every request, never crosses a network unencrypted.
-LOCAL_HOSTS = ('localhost', '127.0.0.1', '::1')
 
 # A ${NAME} placeholder, which no pipeline takes, or the <REDACTED> put in
 # place of one: neither is a key to send anywhere
@@ -53,7 +50,10 @@ def validate_base_url(raw: str) -> str:
     scheme = parts.scheme.lower() if parts else ''
     if scheme == 'https' and host:
         return url
-    if scheme == 'http' and host in LOCAL_HOSTS:
+    # Plain http only to a host on this machine (a local mock server), decided where every node decides it
+    # (ai.common.utils.key_in_clear): the API key, sent as a Bearer header on every request, never crosses a
+    # network unencrypted
+    if scheme == 'http' and host and not key_in_clear(url):
         return url
     raise ValueError(
         'baseUrl must start with https:// (plain http is allowed only for localhost, 127.0.0.1 or ::1), '
