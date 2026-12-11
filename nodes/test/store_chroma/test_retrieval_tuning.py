@@ -326,7 +326,7 @@ def test_coerce_top_k_unresolved_placeholder_falls_back_to_caller_limit(value, m
     assert Store._coerceTopK(value) is None
 
     assert messages, 'a placeholder should be reported via debug()'
-    assert 'the Top K setting holds a placeholder no pipeline takes' in messages[0]
+    assert 'the Top K setting holds a placeholder nothing fills' in messages[0]
 
 
 def test_a_top_k_placeholder_is_reported_naming_the_setting_never_a_variable(monkeypatch):

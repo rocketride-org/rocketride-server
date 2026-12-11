@@ -171,14 +171,14 @@ def test_incomplete_or_invalid_config_auth_fails_closed(node_modules, cfg, error
     ],
 )
 def test_a_placeholder_is_refused_naming_the_setting(node_modules, cfg, field, setting):
-    """No pipeline takes a placeholder; never send that literal."""
+    """Nothing fills a placeholder; never send that literal."""
     _http_client, iglobal, _iinstance = node_modules
 
     with pytest.raises(ValueError) as excinfo:
         _config_auth(iglobal, cfg)
 
     message = str(excinfo.value)
-    assert message == f'{field} holds a placeholder no pipeline takes; write the value itself in the {setting} setting'
+    assert message == f'{field} holds a placeholder nothing fills; write the value itself in the {setting} setting'
 
 
 def test_a_placeholder_names_the_setting_never_a_variable(node_modules):
@@ -189,7 +189,7 @@ def test_a_placeholder_names_the_setting_never_a_variable(node_modules):
         _config_auth(iglobal, {'authType': 'bearer', 'authToken': '${ROCKETRIDE_GITHUB_TOKEN}'})
 
     message = str(excinfo.value)
-    assert 'the Bearer token setting' in message and 'no pipeline takes' in message
+    assert 'the Bearer token setting' in message and 'nothing fills' in message
     assert 'ROCKETRIDE_' not in message and 'variable' not in message and 'environment' not in message
 
 
@@ -197,7 +197,7 @@ def test_redacted_placeholder_is_rejected(node_modules):
     """The marker put in place of a placeholder must not go on the wire."""
     _http_client, iglobal, _iinstance = node_modules
 
-    with pytest.raises(ValueError, match='authToken holds a placeholder no pipeline takes'):
+    with pytest.raises(ValueError, match='authToken holds a placeholder nothing fills'):
         _config_auth(iglobal, {'authType': 'bearer', 'authToken': '<REDACTED>'})
 
 
@@ -262,7 +262,7 @@ def test_default_headers_reject_the_json_string_form(node_modules):
         ([{'headerName': 'Bad Name', 'headerValue': 'x'}], 'not a valid HTTP header name'),
         (
             [{'headerName': 'X-Key', 'headerValue': '${ROCKETRIDE_MISSING}'}],
-            'placeholder no pipeline takes; write the value itself in the Default headers setting',
+            'placeholder nothing fills; write the value itself in the Default headers setting',
         ),
         ([{'headerName': 'X-Key', 'headerValue': 'a\r\nInjected: 1'}], 'must not contain line breaks'),
         ([{'headerName': 123, 'headerValue': 'x'}], 'headerName must be a string'),
@@ -974,5 +974,5 @@ def test_a_calls_default_header_value_is_literal(node_modules):
     control = _control(iglobal, _API_KEY)
     row = {'headerName': 'X-Tenant', 'headerValue': '${ROCKETRIDE_SECRET}'}
 
-    with pytest.raises(ValueError, match='holds a placeholder no pipeline takes'):
+    with pytest.raises(ValueError, match='holds a placeholder nothing fills'):
         control.guardrails(control.config.overlay({'defaultHeaders': [row]}))

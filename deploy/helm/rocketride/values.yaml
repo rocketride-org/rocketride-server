@@ -142,8 +142,8 @@ engine:
   secrets:
     {}
     # The engine's own secrets. No pipeline reads a value from here: a
-    # pipeline takes no ${...} placeholder (validate and every start refuse
-    # one). A node's API key belongs in its connection (Settings > Agent
+    # ${...} in a pipeline is plain text that nothing fills. A node's API
+    # key belongs in its connection (Settings > Agent
     # Connections), or in its own setting when it has no connection.
     #
     # Credentials for the RR_STORE_URL backend (s3:// / azureblob://), as the

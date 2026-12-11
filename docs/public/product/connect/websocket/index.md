@@ -216,11 +216,10 @@ Validation accepts a full pipeline or a `{version, component}` payload and
 returns the config as submitted, not normalized; a full pipeline gets only its
 `version` and resolved `source` added.
 
-A pipeline holding a `${ROCKETRIDE_...}` placeholder is refused, as it is at
-every start: "<component>: <field> holds a ${...} placeholder, which would be
-read from the environment the run happens in; no pipeline takes one. Choose a
-connection for the node for a secret, or write the value in the node's
-setting." Nothing is rewritten.
+A `${ROCKETRIDE_...}` placeholder, like any `${...}`, is ordinary text:
+validation accepts it, as every start does, and nothing fills it. Choose a
+connection for the node for a secret, and write any other value in the node's
+setting.
 
 ### Events
 

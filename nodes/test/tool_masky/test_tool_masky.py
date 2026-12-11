@@ -733,7 +733,7 @@ def test_config_warnings_clean_config_is_silent():
 
 def test_config_warnings_unfilled_key_placeholder():
     msgs = _config_warnings({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
-    assert any("the node's API Key setting holds a placeholder no pipeline takes" in m for m in msgs)
+    assert any("the node's API Key setting holds a placeholder nothing fills" in m for m in msgs)
 
 
 @pytest.mark.parametrize(
@@ -919,9 +919,9 @@ def test_services_every_setting_read_settings_reads_has_a_default_or_is_optional
 
 
 def test_begin_global_rejects_a_key_placeholder(stubs, http, monkeypatch):
-    """A ${...} placeholder, which no pipeline takes, must stop the node, not reach Masky as the key."""
+    """A ${...} placeholder, which nothing fills, must stop the node, not reach Masky as the key."""
     ig = _iglobal({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
-    with pytest.raises(ValueError, match="the node's API Key setting holds a placeholder no pipeline takes"):
+    with pytest.raises(ValueError, match="the node's API Key setting holds a placeholder nothing fills"):
         ig.beginGlobal()
     assert ig.driver is None and http['calls'] == []
 

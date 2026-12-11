@@ -64,8 +64,8 @@ generated form schema names dotted `services.json` field ids (for example
 widgets also read are legacy and are never written by this flow.
 
 The token is a value written in the node's config and stored with the
-pipeline. No account variable or `${...}` placeholder carries it: no pipeline
-takes a placeholder (validate and every start refuse one), so "Login with
+pipeline. No account variable or `${...}` placeholder carries it: nothing
+fills a placeholder in a pipeline, so "Login with
 Google" on the node is the way a node signs in as a person. A node that should
 run as a service account instead (Google Sheets) takes a Google Sheets
 connection (`authType: "connection"`), chosen in Settings > Agent Connections.

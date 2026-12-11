@@ -55,7 +55,6 @@ from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.common.scopes import target_refusal
 from ai.modules.task import task_engine
 from ai.modules.task.launcher.base import LaunchLine
-from ai.modules.task.pipeline import ENV_PLACEHOLDER_REFUSED, validate_placeholders
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
     PER_CALL_SCOPE,
@@ -2001,55 +2000,6 @@ async def test_nodes_without_a_row_and_nodes_needing_access_are_named_in_one_ref
 # =============================================================================
 
 
-def _placeholder_refusal(node_id: str, field: str, name: str) -> str:
-    """The start door's refusal of one field of a node's config holding ``${name}``."""
-    return 'placeholders: ' + ENV_PLACEHOLDER_REFUSED.format(where=f'{node_id}: config.{field}', name=name)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'config, field, name',
-    [
-        ({'collection': '${ROCKETRIDE_COLLECTION}'}, 'collection', 'ROCKETRIDE_COLLECTION'),
-        ({'access': '${ROCKETRIDE_ACCESS}'}, 'access', 'ROCKETRIDE_ACCESS'),
-    ],
-    ids=['a target', 'a mapped field'],
-)
-async def test_a_start_refuses_a_scope_field_written_as_a_placeholder_before_any_keyring_read(
-    catalog, engines, stores, keyring, config, field, name
-):
-    """The placeholder refusal, never an access request: the node and the field, as written."""
-    ts = _proxied()
-
-    with pytest.raises(TaskError) as refused:
-        await _start(ts, _stored(_node(**config)))
-
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'pipeline'
-    assert str(refused.value) == _placeholder_refusal('store_1', field, name)
-    assert 'missing' not in _wire(refused.value)
-    # Refused before anything is read or recorded: no requirement row, no choice asked for
-    assert keyring.calls == []
-    assert len(ts._task_control) == 0
-
-
-@pytest.mark.asyncio
-async def test_a_restart_refuses_a_scope_field_written_as_a_placeholder_and_keeps_the_control(
-    catalog, engines, stores, keyring
-):
-    ts = _proxied()
-    control = await _start(ts, _stored(_node(collection='docs')))
-    keyring.calls.clear()
-
-    with pytest.raises(TaskError) as refused:
-        await _restart(ts, control, _stored(_node(collection='${ROCKETRIDE_COLLECTION}')))
-
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'pipeline'
-    assert str(refused.value) == _placeholder_refusal('store_1', 'collection', 'ROCKETRIDE_COLLECTION')
-    assert keyring.calls == []
-    # The control keeps running on what it had
-    assert control.credentials['store_1'].scopes == NodeScopes(('read', 'points_read'), ('docs',))
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('collection', ['a/b', 'a%62'], ids=['a slash', 'an escape'])
 async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_match_alike(
@@ -2134,38 +2084,6 @@ async def test_a_validation_whose_first_lookup_fails_warns_and_finds_nothing(sto
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'nodes, node_id, field, name',
-    [
-        # A bad literal target beside a placeholder in the same node
-        ([_node('store_1', collection='a/b', access='${ROCKETRIDE_ACCESS}')], 'store_1', 'access', 'ROCKETRIDE_ACCESS'),
-        # A bad literal target on node 1, a placeholder on node 2
-        (
-            [_node('store_1', collection='a/b'), _node('store_2', collection='${ROCKETRIDE_X}')],
-            'store_2',
-            'collection',
-            'ROCKETRIDE_X',
-        ),
-    ],
-    ids=['one node', 'two nodes'],
-)
-async def test_a_placeholder_is_refused_ahead_of_a_bad_literal_target_and_validate_names_its_field_alone(
-    catalog, engines, stores, keyring, nodes, node_id, field, name
-):
-    """A start refuses the placeholder before any node's scopes are read, and no keyring is read."""
-    with pytest.raises(TaskError) as refused:
-        await _start(_proxied(), _stored(*nodes))
-
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'pipeline'
-    assert str(refused.value) == _placeholder_refusal(node_id, field, name)
-    assert 'a/b' not in str(refused.value) and keyring.calls == []
-    # Validate names the one field holding it, once
-    assert validate_placeholders(_stored(*nodes)) == [
-        {'id': node_id, 'message': ENV_PLACEHOLDER_REFUSED.format(where=f'{node_id}: config.{field}', name=name)}
-    ]
-
-
-@pytest.mark.asyncio
 async def test_a_bad_literal_target_alone_is_the_target_refusal_at_a_start_and_a_validation(
     catalog, engines, stores, keyring
 ):
@@ -2179,24 +2097,6 @@ async def test_a_bad_literal_target_alone_is_the_target_refusal_at_a_start_and_a
 
     assert str(refused.value) == f'Node "store_1": {target_refusal("collection")}'
     assert check.errors == [{'id': 'store_1', 'message': str(refused.value)}]
-
-
-@pytest.mark.asyncio
-async def test_one_placeholder_stops_every_keyring_read_at_a_start(catalog, engines, stores, keyring):
-    """The whole pipeline is refused before any keyring read: the written node beside it is not looked up either."""
-    nodes = [_node('store_1', collection='docs'), _node('store_2', collection='${ROCKETRIDE_X}')]
-
-    with pytest.raises(TaskError) as refused:
-        await _start(_proxied(), _stored(*nodes))
-
-    assert str(refused.value) == _placeholder_refusal('store_2', 'collection', 'ROCKETRIDE_X')
-    assert keyring.calls == []
-
-    # Every field written: the validation reaches the person's connections
-    await check_credentials(
-        nodes[:1], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, told=_caller('user-a')
-    )
-    assert keyring.named('choice')
 
 
 @pytest.mark.asyncio

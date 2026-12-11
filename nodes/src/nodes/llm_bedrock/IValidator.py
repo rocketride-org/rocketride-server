@@ -62,7 +62,7 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
 
-        # A key that holds a ${...} placeholder, which no pipeline takes, is warned of
+        # A key that holds a ${...} placeholder is text nothing fills, so it is warned of
         warn_if_credential_unresolved(self.config.node.provider, 'accessKey', config.get('accessKey'))
         warn_if_credential_unresolved(self.config.node.provider, 'secretKey', config.get('secretKey'))
 

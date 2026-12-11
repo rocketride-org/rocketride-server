@@ -159,9 +159,7 @@ from .engine_key import (
 from .interfaces import source_kind
 from .pipeline import (
     _holds_engine_env_macro,
-    _holds_placeholder,
     engine_env_macro_errors,
-    validate_placeholders,
 )
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
@@ -273,9 +271,8 @@ class AdmittedBinding(NamedTuple):
 # No ROCKETRIDE_* name passes, by default or by opt-in, on any engine
 # (CONST_SUBPROCESS_ENV_CLIENT_PREFIX): that is the clients' namespace (the
 # address and key an SDK, a CLI or the extension reads), and a client may write
-# it (the account set_env command). No pipeline takes a ${...} placeholder
-# (pipeline.validate_placeholders), so no value of that namespace reaches a
-# node by any other road either.
+# it (the account set_env command). Nothing fills a ${...} in a pipeline, so
+# no value of that namespace reaches a node by any other road either.
 #
 # RR_SUBPROCESS_ENV is a comma- or space-separated list of extra names; a
 # trailing '*' passes a prefix ('SLACK_BOT_TOKEN,GH_*'). A bare '*' hands the
@@ -980,23 +977,6 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
     return macros[0]['message'] if macros else None
 
 
-def _placeholder_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
-    """
-    The first place ``pipeline`` holds a ``${...}`` placeholder, as its refusal words it, or None.
-
-    No pipeline takes one, on any engine (``pipeline.validate_placeholders``). Asked of the spec as written:
-    a placeholder the server fills would no longer show once filled.
-
-    Args:
-        pipeline: The spec as written.
-
-    Returns:
-        The refusal, or None.
-    """
-    placeholders = validate_placeholders(pipeline)
-    return placeholders[0]['message'] if placeholders else None
-
-
 # Nodes a hosted (SaaS) engine refuses to launch. The canvas already hides
 # `nosaas` services, but a pipeline can reach the engine without the canvas,
 # so the engine enforces the same rule itself. Any service built on the MCP
@@ -1260,10 +1240,9 @@ def _arg_macro_refusal(arg: str) -> Optional[str]:
     """
     Why one pipeline argument that reads an environment refuses the start, or None.
 
-    Two ways, each refused on every engine, hosted or not. The engine's macro expansion reads its own
-    environment for a ``$ENV[...]`` in a variable's value, and an option becomes such a variable (``--trace``
-    is ``%trace%``). A ``${...}`` placeholder would be read from the environment the run happens in, which no
-    pipeline takes (``pipeline.validate_placeholders``), its arguments included.
+    Refused on every engine, hosted or not: the engine's macro expansion reads its own environment for a
+    ``$ENV[...]`` in a variable's value, and an option becomes such a variable (``--trace`` is ``%trace%``).
+    A ``${...}`` is text the engine does not expand, and passes.
 
     Args:
         arg: One token.
@@ -1278,11 +1257,6 @@ def _arg_macro_refusal(arg: str) -> Optional[str]:
             f'{named} holds $ENV[...], which the engine would read from its own environment; no engine takes one. '
             'Remove it from the arguments.'
         )
-    if _holds_placeholder(arg):
-        return (
-            f'{named} holds a ${{...}} placeholder, which would be read from the environment the run happens '
-            'in; no pipeline takes one. Remove it from the arguments.'
-        )
     return None
 
 
@@ -1290,7 +1264,7 @@ def pipeline_args_macro_refusal(args: Iterable[str]) -> Optional[str]:
     """
     On EVERY engine, the first pipeline argument that reads an environment, as its refusal, or None.
 
-    One that could spell ``$ENV[...]``, or that holds a ``${...}`` placeholder (``_arg_macro_refusal``).
+    One that could spell ``$ENV[...]`` (``_arg_macro_refusal``).
 
     A self-hosted engine's part of the arguments policy (a hosted or shared-host engine applies the whole of it,
     ``hosted_pipeline_args_refusal``, which begins with the same question). Each token after the shell split
@@ -1658,8 +1632,7 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     environment still sets a variable it once read (``engine_env_violation``),
     a test node outside a development layout (``refused_test_node``), and a
     string that holds the engine's ``$ENV[...]`` macro
-    (``pipeline.engine_env_macro_errors``) or a ``${...}`` placeholder
-    (``pipeline.validate_placeholders``): a pipeline reads no environment, a
+    (``pipeline.engine_env_macro_errors``): a pipeline reads no environment, a
     self-hosted engine's included. On a hosted engine only: the
     hosted policy (nosaas nodes, the stdio MCP transport;
     ``saas_pipeline_violation``). The name is the hosted policy's, which came
@@ -1690,9 +1663,8 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     refusal = refusal or refused_test_node(pipeline, get_service)
 
     # Step 2: on every engine, no string may hold the engine's $ENV[...] macro, which the engine would expand
-    # from the task's own environment, nor a ${...} placeholder, which would be read from the environment the
-    # run happens in (a caller passes the spec as written for this; see _placeholder_refusal)
-    refusal = refusal or _env_macro_refusal(pipeline) or _placeholder_refusal(pipeline)
+    # from the task's own environment
+    refusal = refusal or _env_macro_refusal(pipeline)
     if refusal or not _is_saas_engine():
         return refusal
 
@@ -1814,8 +1786,8 @@ def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, An
 
     The config is RESOLVED (defaults applied, the active branch only), so a
     spec that spells out a default and one that leaves it out are one
-    control. ``${ROCKETRIDE_*}`` placeholders stay unexpanded: the identity
-    never depends on whose environment would fill them. The kind is the
+    control. A ``${...}`` is text like any other: nothing expands it, so the
+    identity never depends on an environment. The kind is the
     service's declared ``sourceKind`` as ``interfaces.source_kind`` reads it,
     the one rule for what a source is (the schedule rule reads the same);
     the key reads it for the entry source only (a ``request`` source shares
@@ -2544,7 +2516,7 @@ class TaskEngine(DAPBase):
         pipeline code, so it only inherits the allowlist in
         :func:`filter_subprocess_env` (runtime baseline + the services the
         child reaches itself + operator opt-ins), and no ``ROCKETRIDE_*`` name,
-        the clients' namespace (no pipeline takes a ``${...}`` placeholder, so
+        the clients' namespace (nothing fills a ``${...}`` in a pipeline, so
         no node reads one of its values either). Anything the
         engine process was started with that the allowlist does not name —
         identity provider, platform database, encryption keys, the object
@@ -2820,9 +2792,8 @@ class TaskEngine(DAPBase):
                 'parameters': pipeline.get('parameters') or {},
             },
             'threadCount': self._threads,
-            # The engine's environment section, always empty: no pipeline
-            # holds a ${...} placeholder (pipeline.validate_placeholders), so
-            # no engine has a value to give one
+            # The engine's environment section, always empty: nothing fills a
+            # ${...} in a pipeline, so no engine has a value to give one
             'env': {},
             # The engine DEFAULT level, for work outside any binding; the
             # per-binding level rides getPipe() (plan 7.4)
@@ -6260,8 +6231,7 @@ class TaskEngine(DAPBase):
             # transport or the HydraDB endpoint; the server checks every
             # control's own config before it holds it
             if not self.shared:
-                # A placeholder first, on the spec as written
-                refusal = _placeholder_refusal(self._pipeline) or hosted_refusal(checked)
+                refusal = hosted_refusal(checked)
                 if refusal:
                     raise ValueError(refusal)
 

@@ -30,7 +30,7 @@ from .masky_client import MaskyClient, normalize_base_url
 from .masky_core import LIMITS, MASKY_BASE_URL
 from .masky_driver import MaskyDriver
 
-# A ${NAME} placeholder, which no pipeline takes, or the <REDACTED> put in
+# A ${NAME} placeholder, which nothing fills, or the <REDACTED> put in
 # place of one: neither is a key to send anywhere
 _UNRESOLVED_CREDENTIAL = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|<REDACTED>')
 
@@ -84,11 +84,11 @@ def check_api_key(value: Any, *, connection: bool = False) -> str:
     if _UNRESOLVED_CREDENTIAL.search(key):
         if connection:
             raise ValueError(
-                "tool_masky: the Masky connection's API key holds a placeholder no pipeline takes; write the key "
+                "tool_masky: the Masky connection's API key holds a placeholder nothing fills; write the key "
                 'itself in the connection (Settings > Agent Connections)'
             )
         raise ValueError(
-            "tool_masky: the node's API Key setting holds a placeholder no pipeline takes; write the key itself in "
+            "tool_masky: the node's API Key setting holds a placeholder nothing fills; write the key itself in "
             'it, or leave it empty to use a Masky connection'
         )
     return key
@@ -283,7 +283,7 @@ class IGlobal(IGlobalBase):
 
         try:
             if str(cfg.apikey or '').strip():
-                # A ${...} placeholder, which no pipeline takes, must not reach Masky as the key.
+                # A ${...} placeholder, which nothing fills, must not reach Masky as the key.
                 api_key = check_api_key(cfg.apikey)
                 base_url = validate_base_url(cfg.baseUrl)
             else:

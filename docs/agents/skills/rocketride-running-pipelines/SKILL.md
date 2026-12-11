@@ -78,7 +78,7 @@ connection drops (~60s) with `Connection closed` / `Connection closed unexpected
 equivalents. The client's own `ROCKETRIDE_URI` / `ROCKETRIDE_APIKEY` come from the environment
 (or `.env`), never from code; a pipeline's keys are the connections chosen for its nodes
 (Settings > Agent Connections), or the node's own key setting for a node with no connection,
-never a `${...}` placeholder (validate and every start refuse one).
+never a `${...}` placeholder (nothing fills one).
 
 ## Gate D — after a successful run (optional, menu)
 > Run succeeded. Result: <summary>. What next? (save to cloud / publish as an app / nothing / debug)

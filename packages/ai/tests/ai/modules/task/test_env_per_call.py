@@ -22,8 +22,8 @@
 
 """No environment per call: every caller runs the pipeline as written.
 
-No pipeline holds a ``${...}`` placeholder (``pipeline.validate_placeholders``),
-so nothing is filled from any environment. An ``env`` a request still sends
+Nothing fills a ``${...}`` in a pipeline: it is text, passed on as written, and
+nothing is filled from any environment. An ``env`` a request still sends
 (an older client's) refuses nothing and fills nothing: the reply lists it in
 ``ignored``. No control keeps an env, no frame's ``_caller`` carries one, and
 the task file and the engine key are the same whoever starts or calls the run.

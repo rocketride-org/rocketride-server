@@ -58,10 +58,9 @@ no credential.
 
 A field a scope reads holds a literal value in the ``.pipe`` (§2 rule 6): a
 scope is what the ``.pipe`` says, the same for every caller and every call,
-and validate computes it from the ``.pipe`` alone. Nothing fills a ``${...}``
-placeholder: a pipeline holding one is refused before it runs
-(``pipeline.validate_placeholders``), so every value read here is the
-``.pipe``'s own.
+and validate computes it from the ``.pipe`` alone. Nothing fills a ``${...}``:
+it is text like any other, so every value read here is the ``.pipe``'s own,
+as written.
 
 Every name and target a node needs must be among its connection's scopes (a
 type with no scopes allows none): a node whose needs are not is one entry of

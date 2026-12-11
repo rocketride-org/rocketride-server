@@ -2959,8 +2959,8 @@ async def test_only_a_self_driven_engines_task_file_carries_config(catalog, engi
 async def test_a_self_driven_engines_file_and_launch_line_carry_no_env(catalog, engines, monkeypatch, tmp_path):
     """A self-driven engine's file writes its control's config as written; its launch line carries the egress alone.
 
-    No pipeline holds a ``${...}`` placeholder, so no start has a value to
-    fill one with: the file's env section is empty, and the line written to
+    Nothing fills a ``${...}`` in a pipeline, so no start has a value to
+    give one: the file's env section is empty, and the line written to
     the engine's stdin is ``{"v":1,"egress":...}`` with no env beside it.
     """
     import json

@@ -81,8 +81,8 @@ Authentication failures are **not** retried automatically — fix credentials an
 | `ROCKETRIDE_TOKEN` | User token, accepted by the [CLI](/connect/cli) as an alternative credential |
 
 The client reads these only for its own connection; nothing from them is sent to a run.
-Replace the map at runtime with `setEnv()`. No pipeline takes a `${...}` placeholder:
-validate and every start refuse one. A secret is the node's connection (Settings > Agent
+Replace the map at runtime with `setEnv()`. Nothing fills a `${...}` placeholder:
+it reaches the node as written. A secret is the node's connection (Settings > Agent
 Connections), any other value is written in the node's setting, and a per-request value
 is a [pipeline parameter](/clients/typescript/pipelines). A node that still declares its
 own key field (`llm_bedrock`'s `accessKey` and `secretKey`) takes the key in that setting,

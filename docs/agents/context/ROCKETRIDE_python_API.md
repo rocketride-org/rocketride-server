@@ -90,7 +90,7 @@ The `.env` file is parsed separately and does not modify your system environment
 
 ### Pipeline Settings and Secrets
 
-No pipeline takes a `${...}` placeholder: validate and every start refuse one. A value reaches a node one of three ways:
+Nothing fills a `${...}` placeholder: a pipeline holding one reaches the node with it as written text. A value reaches a node one of three ways:
 
 - **A secret is the node's connection.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare.
 - **Any other value is written in the node's setting.** That includes a node that still declares its own key field (`llm_bedrock`'s AWS `accessKey` and `secretKey`, `tool_masky`), and a field a credential scope reads, such as Azure Blob Storage's `containers`. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list.
@@ -335,7 +335,7 @@ started = await client.use(pipeline=pipeline, use_existing=True, app_id='acme.br
 - A control started for an app is that app's alone. The same spec without `app_id`, or with another app's, is another control on another engine, and `use_existing` attaches only inside the same app. Keep the control id (`token`) `use()` returned: `get_task_token()` and a bare address do not find a control started for an app, so recover it with the same `use(..., use_existing=True, app_id=...)`.
 - `app_id` is for spec calls. A named pipeline's usage is attributed to its own publication whoever calls it, so `submit(name=..., app_id=...)` ignores the argument and lists `appId` in `ignored`.
 
-A spec call addresses your own `@spec` rung: the server reuses your live control with the same `project_id` and the same resolved configuration (the same `token` comes back) or creates one. A spec whose configuration differs under the same `project_id` is a NEW control on the same engine; the earlier one lives until it is stopped or its idle ttl ends. There is no change policy to pass: Play in the IDEs is this same spec call, so a changed configuration starts a new control beside the earlier one; putting a new configuration on a running control is the IDEs' Restart action, `restart()`. With `use_existing=True` the result's `ignored` lists `pipeline` when the running spec differs. No environment values go with a start: no pipeline takes a `${...}` placeholder (validate and every start refuse one), and a start that still carries a non-empty `env` (this client sends none) gets `env` listed in `ignored`.
+A spec call addresses your own `@spec` rung: the server reuses your live control with the same `project_id` and the same resolved configuration (the same `token` comes back) or creates one. A spec whose configuration differs under the same `project_id` is a NEW control on the same engine; the earlier one lives until it is stopped or its idle ttl ends. There is no change policy to pass: Play in the IDEs is this same spec call, so a changed configuration starts a new control beside the earlier one; putting a new configuration on a running control is the IDEs' Restart action, `restart()`. With `use_existing=True` the result's `ignored` lists `pipeline` when the running spec differs. No environment values go with a start: nothing fills a `${...}` placeholder in a pipeline, and a start that still carries a non-empty `env` (this client sends none) gets `env` listed in `ignored`.
 
 **Returns:** Dictionary containing `token` (the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send`/`pipe`/`terminate`/`get_task_status` and the monitor verbs take; never persist it, it dies with the control; a restart keeps the control and its id), `address` (the task address `developerId.pipelineId[.source]`, the stable identity beside the id) and other startup metadata.
 
@@ -1118,7 +1118,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 new_key = await client.account.create_key(name='ci-runner')
 ```
 
-No pipeline reads a value from these layers: a pipeline takes no `${...}` placeholder (validate and every start refuse one). A node's key is its connection, chosen in Settings > Agent Connections.
+No pipeline reads a value from these layers: nothing fills a `${...}` placeholder in a pipeline. A node's key is its connection, chosen in Settings > Agent Connections.
 
 #### What members can do vs admins
 
@@ -1469,4 +1469,4 @@ except RuntimeError as e:
 8. **Stream large datasets with pipes** instead of one giant `send()` to bound memory usage.
 9. **Enable `persist=True`** for long-running applications so the client reconnects without your intervention.
 10. **Validate before you deploy**: `client.validate()` for pipeline configs, `client.deploy.preview()` for cron — both use the server's own evaluators, so they can never disagree with execution.
-11. **Keep secrets in connections** (Settings > Agent Connections): only a node with no connection takes its key in its own setting. No pipeline takes a `${...}` placeholder (validate and every start refuse one), and deployed artifacts are immutable and auditable, so never hard-code keys. Any other value is written in the node's setting; a per-request value is a pipeline parameter.
+11. **Keep secrets in connections** (Settings > Agent Connections): only a node with no connection takes its key in its own setting. Nothing fills a `${...}` placeholder in a pipeline, and deployed artifacts are immutable and auditable, so never hard-code keys. Any other value is written in the node's setting; a per-request value is a pipeline parameter.

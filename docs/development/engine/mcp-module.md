@@ -81,8 +81,8 @@ The catalog behind the integration-readiness tools is derived, at call time,
 from the service definitions the engine already returns — there is no second
 file to keep in sync and no generator to run.
 
-A pipeline takes no account variable (no `${...}` placeholder), so the
-catalog reads none and proposes none: no reply carries a `wiring`.
+A pipeline reads no account variable (nothing fills a `${...}` placeholder),
+so the catalog reads none and proposes none: no reply carries a `wiring`.
 `credentials.catalog_from_definitions` lists a node in one of two ways.
 
 A node that takes its secret in its own setting has no `credentials` block and

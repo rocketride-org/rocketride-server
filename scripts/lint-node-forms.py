@@ -900,7 +900,7 @@ def env_declarations(parsed: dict) -> list[Finding]:
     Every ``"env"`` a service file declares on a field, anywhere in it.
 
     A field's ``"env"`` named the variable a pipeline was to fill it from, as ``${ROCKETRIDE_<NAME>}``; the node
-    form offered the placeholder and the integrations catalog wrote it into pipelines. No pipeline takes a
+    form offered the placeholder and the integrations catalog wrote it into pipelines. Nothing fills a
     placeholder, so no field declares one.
 
     Args:
@@ -929,7 +929,7 @@ def env_declarations(parsed: dict) -> list[Finding]:
                     Finding(
                         'env-variable',
                         name,
-                        f'{where or "the file"} declares "env": "{value}": no pipeline takes a variable; a secret '
+                        f'{where or "the file"} declares "env": "{value}": nothing fills a variable; a secret '
                         "is the node's connection's, or, for a node with no credentials block, a setting marked "
                         '"secret": true; any other value is written in the node\'s setting',
                     )

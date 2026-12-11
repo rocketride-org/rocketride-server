@@ -135,7 +135,7 @@ class Store(DocumentStoreBase):
 
         Accepts an int, a whole-number float, or an integer string, rejecting
         bool. A stored config may hold the value as text, a '${...}'
-        placeholder included, which no pipeline takes.
+        placeholder included, which nothing fills.
 
         Returns None -- meaning "no override", so retrieval falls back to the
         incoming DocFilter limit -- for an unset/blank value and for a
@@ -175,12 +175,12 @@ class Store(DocumentStoreBase):
             text = value.strip()
             if not text:
                 return None
-            # A '${...}' placeholder, which no pipeline takes, is not a limit
+            # A '${...}' placeholder, which nothing fills, is not a limit
             # the author chose, so it falls back to the caller's limit rather
             # than failing the node.
             if re.fullmatch(r'\$\{[^{}]+\}', text):
                 debug(
-                    "chroma: the Top K setting holds a placeholder no pipeline takes; using the caller's "
+                    "chroma: the Top K setting holds a placeholder nothing fills; using the caller's "
                     'DocFilter.limit (write a whole number in Top K to override it)'
                 )
                 return None

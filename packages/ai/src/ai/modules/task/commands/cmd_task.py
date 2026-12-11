@@ -606,8 +606,8 @@ class TaskCommands(DAPConn):
                     'only its publisher reads its source'
                 )
 
-            # Step 4: return the spec THIS control submitted, unresolved
-            # (${...} placeholders intact). The engine may hold a spec of
+            # Step 4: return the spec THIS control submitted, as written. The
+            # engine may hold a spec of
             # another control with the same content key.
             return self.build_response(request, body={'pipeline': control.pipeline})
 

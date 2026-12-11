@@ -5,9 +5,8 @@ import os
 from typing import Dict, Any
 from rocketlib import warning
 
-# A ${...} in a credential value. Nothing fills one: a pipeline holding one is refused
-# before it runs, but a node can still be handed the text another way (the engine's
-# validation of a pipeline as written, a connection's stored field).
+# A ${...} in a credential value. Nothing fills one: it reaches the node as written,
+# and as a key it would only be sent to the provider as text.
 _PLACEHOLDER = re.compile(r'\$\{([^}]*)\}')
 
 

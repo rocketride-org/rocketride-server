@@ -30,8 +30,7 @@ resolves against its node's current schema with no member it does not know,
 and each component whose service declares a
 ``credentials`` block must resolve against its node's current schema and give
 its scopes from literals, the way a start, a restart and a validation read
-them. A scope field holding a ``${...}`` placeholder is refused at every one of
-them, as any placeholder is (no pipeline takes one).
+them. Nothing fills a ``${...}``, so a scope is the text as written.
 """
 
 import json
@@ -44,7 +43,7 @@ import pytest
 from rocketlib import ConfigError, IJson, resolveConfig
 
 from ai.common.node_config import node_schema
-from ai.modules.task.pipeline import ENV_PLACEHOLDER_REFUSED, format_marker_problem, validate_placeholders
+from ai.modules.task.pipeline import format_marker_problem
 from ai.modules.task.task_credentials import read_scopes, service_credential
 
 try:
@@ -207,9 +206,6 @@ def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
     """
     What the current format refuses in a pipeline: no format marker, or a component config its node's schema refuses.
 
-    A setting holding a ``${ROCKETRIDE_*}`` placeholder is judged for its shape only: the placeholder is refused on
-    its own (``validate_placeholders``), so the resolver's complaint about that setting's value is set aside.
-
     Args:
         name: What the problems are named by (the file, or the doc and its block).
         pipeline: The pipeline as it is written.
@@ -249,14 +245,7 @@ def _component_problems(name: str, component: Any) -> List[str]:
     try:
         resolveConfig(schema, IJson.toDict(config))
     except (ConfigError, ValueError) as error:
-        # A ${ROCKETRIDE_*} value is refused by the placeholder rule, not here, so the complaint about that one
-        # setting is set aside; every other complaint (another setting's value, an unknown or misplaced key) is a
-        # problem
-        filled = _filled_later(config)
         for part in str(error).split('; '):
-            named = re.match(r'"([^"]+)"', part)
-            if named and named.group(1).split('[')[0] in filled and 'unknown config key' not in part:
-                continue
             problems.append(f'{name} {component.get("id")}: {part}')
     return problems
 
@@ -283,19 +272,6 @@ def _doc_fragments() -> List[Tuple[str, Dict[str, Any]]]:
             for item in parsed if isinstance(parsed, list) else [parsed]:
                 if isinstance(item, dict) and isinstance(item.get('config'), dict):
                     found.append((f'{path.relative_to(REPO_ROOT).as_posix()}#{index}', item))
-    return found
-
-
-def _filled_later(config: Any, prefix: str = '') -> set:
-    """The settings of a config whose value holds a ``${ROCKETRIDE_*}`` placeholder, by dotted path and short name."""
-    found = set()
-    if isinstance(config, dict):
-        for key, value in config.items():
-            path = f'{prefix}{key}'
-            if isinstance(value, dict):
-                found |= _filled_later(value, f'{path}.')
-            elif '${ROCKETRIDE_' in json.dumps(value):
-                found |= {path, key}
     return found
 
 
@@ -404,65 +380,12 @@ def test_the_shipped_set_is_the_one_the_stamp_covers():
     assert len(_doc_pipelines()) >= 10
 
 
-def _qdrant_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
-    """A webhook -> Qdrant pipeline, the store configured with ``config``."""
-    return {
-        'schema': 2,
-        'project_id': 'scopeGuard',
-        'source': 'hook',
-        'components': [
-            {'id': 'hook', 'provider': 'webhook', 'config': {}},
-            {'id': 'store_1', 'provider': 'qdrant', 'config': config, 'input': [{'lane': 'documents', 'from': 'hook'}]},
-        ],
-    }
-
-
-def _postgres_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
-    """A webhook -> PostgreSQL pipeline, the database node configured with ``config``."""
-    return {
-        'schema': 2,
-        'project_id': 'scopeGuard',
-        'source': 'hook',
-        'components': [
-            {'id': 'hook', 'provider': 'webhook', 'config': {}},
-            {
-                'id': 'db_1',
-                'provider': 'db_postgres',
-                'config': config,
-                'input': [{'lane': 'questions', 'from': 'hook'}],
-            },
-        ],
-    }
-
-
-def test_a_scope_field_holding_a_placeholder_is_refused():
-    """A scope field holding a placeholder never passes: the placeholder rule names the node and the field."""
-    errors = validate_placeholders(_postgres_pipeline({'database': '${ROCKETRIDE_DATABASE}'}))
-
-    assert errors == [
-        {
-            'id': 'db_1',
-            'message': ENV_PLACEHOLDER_REFUSED.format(where='db_1: config.database', name='ROCKETRIDE_DATABASE'),
-        }
-    ]
-
-
-def test_a_per_call_collection_holding_a_placeholder_is_refused_too():
-    """Qdrant's collection is a per-call scope, which takes no part in the grant; a placeholder in it is refused all the same."""
-    errors = validate_placeholders(_qdrant_pipeline({'collection': '${ROCKETRIDE_COLLECTION}'}))
-
-    assert errors == [
-        {
-            'id': 'store_1',
-            'message': ENV_PLACEHOLDER_REFUSED.format(where='store_1: config.collection', name='ROCKETRIDE_COLLECTION'),
-        }
-    ]
-
-
 @pytest.mark.parametrize('relpath', [path for path in _bundled() if path.startswith('apps/')])
 def test_no_app_pipe_holds_a_placeholder(relpath):
-    """An app starts its own pipe as written, so it holds no ``${...}``: its servers and keys are connections."""
-    assert validate_placeholders(_pipeline(relpath)) == []
+    """An app starts its own pipe as written and nothing fills a ``${...}``, so it holds none: its servers and keys
+    are connections.
+    """
+    assert '${' not in json.dumps(_pipeline(relpath))
 
 
 @pytest.mark.parametrize('relpath', [path for path in _bundled() if path.endswith('.pipe')])

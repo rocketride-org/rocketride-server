@@ -45,7 +45,7 @@ from ai.common.utils import decode_data_url
 from . import credentials, github_client
 
 _INSTALLATION_ID_RE = re.compile(r'[0-9]+')
-# A whole credentialMap that is one complete ${...} placeholder: no pipeline takes one, so it is
+# A whole credentialMap that is one complete ${...} placeholder: nothing fills one, so it is
 # refused as a placeholder rather than as text that is not JSON. A "${" anywhere in a value is
 # refused the same way, without printing what follows it, which may be the rest of the map,
 # tokens included.
@@ -188,13 +188,13 @@ def _entry_name(pattern: str) -> str:
 def _check_filled(where: str, value: str) -> None:
     """Refuse a credentialMap value that holds a placeholder, never printing the value.
 
-    No pipeline takes a ``${...}`` placeholder, so one left in a value (or the ``<REDACTED>``
+    Nothing fills a ``${...}`` placeholder, so one left in a value (or the ``<REDACTED>``
     put in place of one) is not a credential to send. The message names the entry and the
     node's Credential map setting, never a variable and never what follows the ``${``.
     """
     if '${' in value or '<REDACTED>' in value:
         raise ValueError(
-            f'tool_github: {where} holds a placeholder no pipeline takes; write the credential itself in the '
+            f'tool_github: {where} holds a placeholder nothing fills; write the credential itself in the '
             "node's Credential map setting"
         )
 
@@ -216,7 +216,7 @@ def read_credential_map(raw):
         text = raw.strip()
         if not text:
             return None
-        # The whole map is one placeholder, which no pipeline takes.
+        # The whole map is one placeholder, which nothing fills.
         if _PLACEHOLDER_RE.fullmatch(text) or text == '<REDACTED>':
             _check_filled('credentialMap', text)
         try:

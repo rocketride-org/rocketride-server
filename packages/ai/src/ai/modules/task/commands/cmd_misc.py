@@ -69,7 +69,6 @@ from ..pipeline import (
     format_marker_problem,
     engine_env_macro_errors,
     resolve_implied_source,
-    validate_placeholders,
 )
 from .. import node_store, services_catalog
 from .cmd_monitor import owner_key, owner_wildcard_key
@@ -275,8 +274,7 @@ class MiscCommands(DAPConn):
         Validates pipeline structure using rocketlib's validatePipeline function.
 
         The pipeline is checked as written: nothing in it is filled from any
-        environment, and a ``${...}`` placeholder anywhere in it is an error
-        (``pipeline.validate_placeholders``), as it is at every start.
+        environment, and a ``${...}`` in it is text like any other.
         A whole pipeline without its format marker (the root ``schema: 2``)
         is refused before anything reads it; the single-component form is
         not a pipeline and carries none. The reply returns the config as
@@ -461,15 +459,12 @@ class MiscCommands(DAPConn):
                     'components': [pipeline.get('component') or {}],
                 }
             )
-            # No pipeline takes a ${...} placeholder: one entry per field holding one, as written (an app's pipe
-            # is a registry version, whose entry says to publish it again)
-            placeholders = validate_placeholders(as_pipeline, version=bool(by_reference))
             # Every engine refuses the engine's $ENV[...] macro at every start (task_engine.hosted_refusal), so
             # validate says so too, each named as written
-            placeholder_errors = placeholders + engine_env_macro_errors(as_pipeline)
-            if placeholder_errors:
+            macro_errors = engine_env_macro_errors(as_pipeline)
+            if macro_errors:
                 data = dict(data)
-                data['errors'] = list(data.get('errors') or []) + placeholder_errors
+                data['errors'] = list(data.get('errors') or []) + macro_errors
 
             # Credentials (spec §6), from the .pipe as written: V1 to V3, then
             # the person's connection for each node (V4) and what it allows.
@@ -478,10 +473,8 @@ class MiscCommands(DAPConn):
 
             # What the pipeline's credentialed nodes need, recorded for the
             # Agent Connections screens under the key its dev run reads its
-            # choices under; the single-component form names no pipeline. A
-            # pipeline holding a ${...} placeholder is refused at every start,
-            # so none of its requirements is recorded
-            if 'components' in pipeline and not placeholders:
+            # choices under; the single-component form names no pipeline
+            if 'components' in pipeline:
                 await self._record_validated_requirements(pipeline, identity, key=app_key, served_org=app_org)
 
             # The last await is behind: the credential findings were read from
