@@ -97,7 +97,7 @@ runs on its own Base URL, API key and webhook credential, as it always has.
 With **an n8n connection**, chosen in **Settings > Agent Connections**, it uses
 the connection: the instance's URL, an optional public API key, and the
 webhook credential (basic username and password, header value, or bearer/JWT
-token), sent only to the connection's URL. The node's own Base URL is not used
+token), sent to the connection's URL. The node's own Base URL is not used
 then, and its own API key and webhook credential must be left empty: one set
 beside the connection is refused rather than either one silently winning. The
 webhook auth mode, its header name, TLS verification and the workflow stay the
@@ -123,6 +123,7 @@ activate or deactivate workflows.
 - **Triggering is webhook-only.** The target workflow needs a **Webhook** trigger node. Manual/cron/event-triggered workflows can't be triggered over HTTP directly — wrap them with a webhook **dispatcher** (Execute Sub-Workflow); see the [n8n integration guide](https://docs.rocketride.ai/connect/n8n).
 - **Activate the workflow.** A production webhook (`/webhook/...`) only exists once the workflow is **activated/published** in n8n — otherwise the call 404s and the node tells you to activate it. While editing, set `test_mode` to use the editor's one-shot `/webhook-test/...` route.
 - **Return a result.** For `sync` mode, the workflow must end in a **"Respond to Webhook"** node (or set the Webhook node to respond when the last node finishes); otherwise n8n only returns a "workflow started" ack and the node warns you.
+- **Redirects are followed.** When the n8n instance answers with a redirect, the node follows it, as an HTTP client does, and the request's headers go with it: a redirect to another host receives the API key (`X-N8N-API-KEY`) and a webhook's header credential; only an `Authorization` header is dropped when the host changes. Give the node the instance's final address, the one that answers without a redirect.
 - **Docker reachability.** If RocketRide runs in a container, `localhost` points at the container, not your machine. Use `http://host.docker.internal:5678` (Docker Desktop, or add `extra_hosts: ["host.docker.internal:host-gateway"]` on Linux), or run n8n on the same Docker network and use `http://n8n:5678`. The node detects this and suggests the fix.
 
 ### Round-trips (n8n → RocketRide)
