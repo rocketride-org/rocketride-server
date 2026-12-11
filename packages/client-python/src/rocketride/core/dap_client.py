@@ -212,7 +212,7 @@ class DAPClient(DAPBase):
             self.raise_exception(RuntimeError("Request message must include a 'seq' field"))
 
         # Verify connection
-        if not self._transport.is_connected():
+        if not self.is_connected():
             self.raise_exception(RuntimeError('Server is not connected'))
 
         # Get sequence number for correlation
