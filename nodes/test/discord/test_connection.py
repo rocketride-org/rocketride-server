@@ -237,7 +237,11 @@ def test_the_monitor_shows_no_part_of_the_bot_token(monkeypatch):
         endpoint._pipeline_executor.shutdown(wait=False)
 
     shown.assert_called_once()
-    text = repr(shown.call_args)
+    [info] = shown.call_args.args[0]
     token = CONNECTION['botToken']
-    leaked = [token[i : i + 4] for i in range(len(token) - 3) if token[i : i + 4] in text]
+    # The key shown says only that one is set; the label ("Bot Token") is left out of the search, since the stand-in
+    # token's own words would match it
+    assert info['auth-key'] == '(set)'
+    shown_values = repr({name: value for name, value in info.items() if name != 'auth-text'})
+    leaked = [token[i : i + 4] for i in range(len(token) - 3) if token[i : i + 4] in shown_values]
     assert leaked == []
