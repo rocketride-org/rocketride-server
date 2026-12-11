@@ -179,7 +179,7 @@
 	"properties": ["type", "tenki.apikey", "tenki.base_url", "tenki.gateway_url", "tenki.cpu_cores", "tenki.memory_mb", "tenki.disk_size_gb", "tenki.max_duration_minutes", "tenki.pause_retention_hours", "tenki.exec_timeout_secs", "tenki.max_output_chars", "tenki.image", "tenki.label", "tenki.secret_policies", "tenki.allow_domains", "tenki.git_auth_url", "tenki.git_auth_secret", "tenki.toolGroups"],
 	"test": {
 		"profiles": ["default"],
-		"connection": { "secretFields": { "apikey": "lx_placeholder-not-a-luxor-key" } }, // gitleaks:allow (a test placeholder, never a key)
+		"connection": { "secretFields": { "apikey": "lx_test" } },
 		"outputs": [],
 		"cases": [
 			{
