@@ -24,5 +24,5 @@ import type { StatusDataPoint } from './types';
  * @returns Each point's percent, or null where the point carried no reading.
  */
 export function gpuPercentSeries(points: StatusDataPoint[]): (number | null)[] {
-	return points.map((point) => point.gpuPercent ?? 0);
+	return points.map((point) => (typeof point.gpuPercent === 'number' ? point.gpuPercent : null));
 }
