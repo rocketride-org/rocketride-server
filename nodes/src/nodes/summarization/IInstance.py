@@ -138,6 +138,15 @@ class IInstance(IInstanceBase):
         # Return the question
         return question
 
+    @staticmethod
+    def _formatKeyPoint(keyPoint) -> str:
+        """Render a key point, plain or {title, summary}, as one line of text."""
+        if isinstance(keyPoint, dict):
+            title = keyPoint.get('title', '')
+            summary = keyPoint.get('summary', '')
+            return f'{title}: {summary}'
+        return f'{keyPoint}'
+
     def _extractSummary(self, text: str) -> Answer:
         """
         Extract summary of a document using the LLM.
@@ -261,20 +270,15 @@ class IInstance(IInstanceBase):
             # Gather up all the summaries, key points and entities
             for result in results:
                 if 'summary' in result and self.settings.numberOfSummaryWords:
-                    summaries += '    ' + result['summary'] + '\n\n'
+                    summaries += f'    {result["summary"]}\n\n'
 
                 if 'keyPoints' in result and result['keyPoints'] and self.settings.numberOfKeyPointWords:
                     for keyPoint in result['keyPoints']:
-                        if isinstance(keyPoint, dict):
-                            title = keyPoint.get('title', '')
-                            summary = keyPoint.get('summary', '')
-                            keyPoints += f'   - {title}: {summary}\n'
-                        else:
-                            keyPoints += f'   - {keyPoint}\n'
+                        keyPoints += f'   - {self._formatKeyPoint(keyPoint)}\n'
 
                 if 'entities' in result and result['entities'] and self.settings.numberOfEntities:
                     for entity in result['entities']:
-                        entities += '   -' + entity + '\n'
+                        entities += f'   -{entity}\n'
 
             # Add them all together
             text = ''
@@ -307,27 +311,27 @@ class IInstance(IInstanceBase):
             for result in results:
                 if 'summary' in result and self.settings.numberOfSummaryWords:
                     text = str('Summary:\n')
-                    text += result['summary'] + '\n'
+                    text += f'{result["summary"]}\n'
 
-                    doc = Doc(page_content=text, type='Document', metadata=metadata)
+                    doc = Doc(page_content=text, type='Document', metadata=metadata.model_copy())
                     documents.append(doc)
                     metadata.chunkId = metadata.chunkId + 1
 
                 if 'keyPoints' in result and result['keyPoints'] and self.settings.numberOfKeyPointWords:
                     text = 'Key Points:'
                     for keyPoint in result['keyPoints']:
-                        text += '- ' + keyPoint + '\n'
+                        text += f'- {self._formatKeyPoint(keyPoint)}\n'
 
-                    doc = Doc(page_content=text, type='Document', metadata=metadata)
+                    doc = Doc(page_content=text, type='Document', metadata=metadata.model_copy())
                     documents.append(doc)
                     metadata.chunkId = metadata.chunkId + 1
 
                 if 'entities' in result and result['entities'] and self.settings.numberOfEntities:
                     text = 'Entities:\n'
                     for entity in result['entities']:
-                        text += '- ' + entity + '\n'
+                        text += f'- {entity}\n'
 
-                    doc = Doc(page_content=text, type='Document', metadata=metadata)
+                    doc = Doc(page_content=text, type='Document', metadata=metadata.model_copy())
                     documents.append(doc)
                     metadata.chunkId = metadata.chunkId + 1
 
