@@ -66,6 +66,12 @@ DEFAULT_PORT = 6379
 DEFAULT_GRAPH = 'agent'
 # Schemes falkordb-py accepts: falkor(s):// are its own aliases for redis(s)://.
 URL_SCHEMES = ('falkor://', 'falkors://', 'redis://', 'rediss://', 'unix://')
+#: What a caller is told when the URL cannot be parsed: the parser's own words could quote part of the password (one
+#: holding an unescaped /, ? or # ends the host inside it, and the rest is read as a port), and the server masks
+#: only whole values
+URL_UNREADABLE = (
+    'FalkorDB: the connection URL could not be read; check that a password holding /, ?, #, @ or : is percent-encoded'
+)
 DEFAULT_TIMEOUT_MS = 30000
 DEFAULT_ROW_CAP = 250
 # Statistics lines that describe how a statement ran, not what it changed.
@@ -482,12 +488,16 @@ class IGlobal(GraphGlobalBase):
 
         # Do NOT strip the password — whitespace is valid in passwords.
         password = str(config.get('password') or '')
-        if not password:
-            return FalkorDB.from_url(url, **trust)
+        # A URL the parser cannot read is refused in fixed words: its own could quote part of the password
+        try:
+            if not password:
+                return FalkorDB.from_url(url, **trust)
 
-        # A filled-in password field is the one that counts, so drop whatever the
-        # URL embeds: redis-py would otherwise prefer the URL and ignore the field.
-        return FalkorDB.from_url(_url_without_password(url), password=password, **trust)
+            # A filled-in password field is the one that counts, so drop whatever the
+            # URL embeds: redis-py would otherwise prefer the URL and ignore the field.
+            return FalkorDB.from_url(_url_without_password(url), password=password, **trust)
+        except ValueError:
+            raise ValueError(URL_UNREADABLE) from None
 
     @staticmethod
     def _client_kwargs(config: Dict[str, Any]) -> Dict[str, Any]:
