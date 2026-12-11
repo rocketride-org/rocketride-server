@@ -10,7 +10,8 @@
  * request reaches it, its title and the lanes it declares on `_source`.
  *
  * A source's KIND is its service's `sourceKind` (the server reads a service
- * that declares none as a scan); only a `request` source is ever sent to.
+ * that declares none as a scan); a CALLER-DRIVEN source is sent to, a
+ * `request` one or a `dispatched` one, and the other two never are.
  * What a source TAKES is a stand-in until the server works it out from how
  * the pipeline is wired (Playground plan v2, section 3): the lanes its
  * service declares on `_source`.
@@ -23,6 +24,24 @@ import type { AgentSource, SourceEntry, SourceKind, TypedLane } from './model';
 // =============================================================================
 // CONSTANTS
 // =============================================================================
+
+/**
+ * The kinds whose work arrives WITH the start, so the Playground can be the
+ * caller: `request` (its callers start it) and `dispatched` (the start
+ * carries the work, so a schedule can be the caller too).
+ */
+const CALLER_DRIVEN_KINDS: ReadonlySet<SourceKind> = new Set<SourceKind>(['request', 'dispatched']);
+
+/**
+ * Whether a source can be sent to: caller-driven, and entered by data
+ * rather than by tool calls.
+ *
+ * @param source - The source to judge.
+ * @returns True when the Playground may send to it.
+ */
+export function isWayIn(source: AgentSource): boolean {
+	return CALLER_DRIVEN_KINDS.has(source.kind) && source.entry === 'data';
+}
 
 /** Typed-input lanes, in the order typed text prefers them. */
 const TYPED_LANES: TypedLane[] = ['questions', 'text', 'json'];
@@ -101,7 +120,7 @@ export function pickSource(sources: AgentSource[], address: string, defaultSourc
 		const byDefault = sources.find((s) => s.nodeId === defaultSource || s.address.endsWith(`.${defaultSource}`));
 		if (byDefault) return byDefault;
 	}
-	return sources.find((s) => s.kind === 'request' && s.entry === 'data') ?? sources[0] ?? null;
+	return sources.find(isWayIn) ?? sources[0] ?? null;
 }
 
 /**
@@ -109,21 +128,21 @@ export function pickSource(sources: AgentSource[], address: string, defaultSourc
  *
  * @param sources - The agent's sources.
  * @param current - The connection's source.
- * @returns The request sources entered by data, other than `current`.
+ * @returns The caller-driven sources entered by data, other than `current`.
  */
 export function otherWaysIn(sources: AgentSource[], current: AgentSource | null): AgentSource[] {
-	return sources.filter((s) => s !== current && s.kind === 'request' && s.entry === 'data');
+	return sources.filter((s) => s !== current && isWayIn(s));
 }
 
 /**
- * Every way in a caller can send to: the request sources entered by data,
- * in the contract read's order (the header's switcher, W6).
+ * Every way in a caller can send to: the caller-driven sources entered by
+ * data, in the contract read's order (the header's switcher, W6).
  *
  * @param sources - The agent's sources.
  * @returns The ways in.
  */
 export function waysIn(sources: AgentSource[]): AgentSource[] {
-	return sources.filter((s) => s.kind === 'request' && s.entry === 'data');
+	return sources.filter(isWayIn);
 }
 
 /**

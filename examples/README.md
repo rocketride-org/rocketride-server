@@ -212,6 +212,65 @@ The LLM nodes are `llm_openai_api` on a local Ollama server, and hold no key or 
 
 **Model:** the LLM nodes write `llama3.1` as their model; to run another model your Ollama server has pulled, change it in each LLM node's settings.
 
+### research-brief.pipe
+
+**An agent that answers now and every morning** — one deployment, two doors.
+
+```
+agent (source) -> agent_rocketride -> response (answers)
+                      |  llm (Claude), memory, Exa search
+                  onComplete / onError -> Gmail (notify)
+```
+
+- The **Agent** source (`sourceKind: dispatched`) takes the question with the
+  start: `client.submit(name='<address>', data='Research IBM Q4')` asks it now,
+  and a schedule's fire asks the one the deployment stores. Nothing on the
+  canvas differs between the two.
+- **Gmail is on the delivery slots, not in the toolbox.** It is wired to
+  `onComplete` and `onError`, so the source calls its `notify(envelope)` itself
+  after the run, over the same pipe. The model never sees it as a callable
+  tool and cannot decide to send mail mid-run.
+- **`notifyEmail` is a required parameter** targeting `tool_gmail_1.defaultTo`:
+  one published pipeline, one stored address per subscriber. The model, the
+  tool list and the wave limit stay the publisher's.
+- `require_tool_call` makes the run search before it answers; the brief is
+  told to cite a link per claim.
+
+**Required connections:** a Google connection with the `send` tier for
+`tool_gmail_1`, an Anthropic connection for `llm_anthropic_1` and an Exa
+connection for `tool_exa_search_1`, chosen in Settings > Agent Connections.
+
+**Ask it now** (Python):
+
+```python
+answer = await client.submit(name='acme.researchBrief', data='Research IBM Q4 and cite sources.')
+```
+
+**Ask it every weekday at 07:00**, with the question and the address stored on
+the deployment:
+
+```python
+await client.deploy.set_source_config(
+    'researchBrief', 'agent_1', '=team/team-1',
+    payload='Research current trends in the AI industry and write a one-page brief with sources.',
+    params={'notifyEmail': 'briefs@example.com'},
+)
+await client.deploy.set_schedule('researchBrief', 'agent_1', '0 7 * * 1-5', '=team/team-1')
+```
+
+**Try the stored brief off-schedule**, or ask one question once without storing
+it:
+
+```python
+await client.deploy.run('researchBrief', 'agent_1', '=team/team-1')
+await client.deploy.run('researchBrief', 'agent_1', '=team/team-1', payload="Research IBM's Q4.")
+```
+
+`deploy.run` answers when the run STARTED: the brief arrives by mail, and the
+run's events carry its progress.
+
+---
+
 ### agent-templates/
 
 **Six runnable agent templates** (support-triage, review-loop, research-assistant, nightly-report, booking, lead-qualification) and a shared `run.py` that runs any of them.

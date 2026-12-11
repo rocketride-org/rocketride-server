@@ -268,6 +268,11 @@ export const deploymentActions = {
 	},
 	setSchedule: (projectId: string, teamId: string, sourceId: string, cron: string | null, ttl?: number | null) => needClient().deploy.setSchedule(projectId, sourceId, cron, teamId, { ...(ttl !== null && ttl !== undefined ? { ttl } : {}) }),
 	setSourceConfig: (projectId: string, teamId: string, sourceId: string, traceLevel: string | null, debugOut: boolean) => needClient().deploy.setSourceConfig(projectId, sourceId, teamId, { ...(traceLevel ? { traceLevel: traceLevel as 'none' | 'metadata' | 'summary' | 'full' } : {}), debugOut }),
+	/** The DISPATCH a `dispatched` source's firings carry: the question and the
+	    parameter values, stored on this deployment and on no other (package 2).
+	    Written on its own, so a trace-level change never touches it. */
+	setSourceDispatch: (projectId: string, teamId: string, sourceId: string, payload: string, params: Record<string, unknown>) =>
+		needClient().deploy.setSourceConfig(projectId, sourceId, teamId, { payload, params }),
 	setSchedulePaused: (projectId: string, teamId: string, sourceId: string, paused: boolean) => (paused ? needClient().deploy.pauseSchedule(projectId, sourceId, teamId) : needClient().deploy.resumeSchedule(projectId, sourceId, teamId)),
 	/** Cron preview — THE single evaluator; teamId-free. */
 	preview: (cron: string, count: number) => needClient().deploy.preview(cron, count),

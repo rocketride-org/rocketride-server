@@ -61,10 +61,13 @@
 # deploy.
 # =============================================================================
 
+import json
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
 from croniter import croniter
+
+from ai.constants import CONST_DISPATCH_PAYLOAD_MAX
 
 from ai.account import account
 from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, user_audience
@@ -231,7 +234,8 @@ class DeployPipeCommands(_DeployBase):
         ``fires`` (``'schedule'`` or ``'run'``): the source must be one that
         takes a schedule (of run window ``window``) or a run-now, by its
         provider's ``sourceKind`` (``interfaces.schedule_refusal``): never a
-        request source, and a listener's schedule only with a window.
+        request source, a listener's schedule only with a window, and a
+        ``dispatched`` source both (its schedule carries the dispatch).
         """
         from .. import services_catalog
         from ..interfaces import schedule_refusal
@@ -534,8 +538,61 @@ class DeployPipeCommands(_DeployBase):
         self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
+    @staticmethod
+    def _dispatch_args(args: Mapping[str, Any]) -> Dict[str, Any]:
+        """The stored dispatch out of a request's arguments, validated (plan package 2).
+
+        The work a ``dispatched`` source's fire carries: ``payload``, the
+        question to ask, and ``params``, the values to ask it with by the
+        public name the pipeline exposes. Both are optional, and absent
+        means "leave what is stored" — only ``''`` and ``{}`` clear them.
+
+        A param value is a scalar or a whole list, the same rule the open's
+        own admission applies (``TaskControl.check_params``), so a value
+        refused at fire time is refused here instead, where whoever stores
+        it is listening. The size is bounded because this rides a deployment
+        record, not a pipe.
+
+        Args:
+            args: The request's arguments.
+
+        Returns:
+            The keyword arguments for the store call: ``payload`` and
+            ``params``, each present only when the request named it.
+
+        Raises:
+            ValueError: A payload that is not a string or is too long; a
+                params map that is not a mapping, names an empty name,
+                carries a value that is neither a scalar nor a list, or is
+                too long.
+        """
+        out: Dict[str, Any] = {}
+
+        payload = args.get('payload')
+        if payload is not None:
+            if not isinstance(payload, str):
+                raise ValueError('payload must be a string: the text the dispatch writes')
+            if len(payload) > CONST_DISPATCH_PAYLOAD_MAX:
+                raise ValueError(f'payload is longer than {CONST_DISPATCH_PAYLOAD_MAX} characters')
+            out['payload'] = payload
+
+        params = args.get('params')
+        if params is not None:
+            if not isinstance(params, Mapping):
+                raise ValueError('params must be a mapping of public parameter name to value')
+            for name, value in params.items():
+                if not isinstance(name, str) or not name:
+                    raise ValueError('every param name must be a non-empty string')
+                if isinstance(value, (dict, tuple, set)):
+                    raise ValueError(f'the value of {name} must be a scalar or a whole list')
+            if len(json.dumps(dict(params), default=str)) > CONST_DISPATCH_PAYLOAD_MAX:
+                raise ValueError(f'params are longer than {CONST_DISPATCH_PAYLOAD_MAX} characters')
+            out['params'] = dict(params)
+
+        return out
+
     async def _deploy_source_config(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
-        """Set one source's execution settings (trace level + debug output)."""
+        """Set one source's execution settings, and the dispatch its fires carry."""
         project_id = self._registry_id(args.get('projectId'))
         source_id = args.get('sourceId')
         if not source_id:
@@ -549,6 +606,10 @@ class DeployPipeCommands(_DeployBase):
             )
         debug_out = bool(args.get('debugOut', False))
 
+        # The work a dispatched source's fire carries, refused here if its
+        # shape or size is wrong rather than at fire time
+        dispatch = self._dispatch_args(args)
+
         team_id = self._require_team(args, 'task.control')
         org_id = self._org_id()
 
@@ -560,7 +621,7 @@ class DeployPipeCommands(_DeployBase):
 
         self._require_same_session(standing)
         dep = await account.deployments_source_config_set(
-            org_id, team_id, project_id, source_id, trace_level, debug_out, actor
+            org_id, team_id, project_id, source_id, trace_level, debug_out, actor, **dispatch
         )
         await account.audit(
             actor['userId'],
@@ -572,6 +633,10 @@ class DeployPipeCommands(_DeployBase):
                 'sourceId': source_id,
                 'traceLevel': trace_level,
                 'debugOut': debug_out,
+                # The dispatch's own text is not audited: a stored prompt is
+                # the publisher's content, and the row says only that it moved
+                **({'payloadChars': len(dispatch['payload'])} if 'payload' in dispatch else {}),
+                **({'paramNames': sorted(dispatch['params'])} if 'params' in dispatch else {}),
             },
             org_id=org_id,
         )
@@ -591,6 +656,48 @@ class DeployPipeCommands(_DeployBase):
     # RUN — manual trigger (the smoke-test / run-now path)
     # =========================================================================
 
+    async def _run_dispatch(
+        self,
+        pipeline: Dict[str, Any],
+        source_id: str,
+        dep: Dict[str, Any],
+        args: Dict[str, Any],
+    ) -> 'tuple[Optional[str], Optional[Dict[str, Any]]]':
+        """The dispatch this run-now carries, or ``(None, None)`` for a source that takes none.
+
+        The stored dispatch is the deployment's own (``source_config``); the
+        call's ``payload`` and ``params`` replace it, params by NAME, so a
+        caller may change the topic and keep the stored recipient.
+
+        Args:
+            pipeline: The artifact being started.
+            source_id: The source it starts at.
+            dep: The deployment record (its stored dispatch).
+            args: The run request's arguments.
+
+        Returns:
+            ``(payload, params)`` for a dispatched source; ``(None, None)``
+            otherwise.
+
+        Raises:
+            ValueError: The call's payload or params are the wrong shape.
+        """
+        from .. import services_catalog
+        from ..interfaces import CONST_DISPATCHED_SOURCE_KIND, source_kind_of
+
+        # Step 1: only a dispatched source takes one. Its kind is its
+        # provider's, read by the one reader of that fact
+        kind = await source_kind_of(pipeline, source_id, services_catalog.get_service)
+        if kind != CONST_DISPATCHED_SOURCE_KIND:
+            return None, None
+
+        # Step 2: the stored dispatch, and this call's values over it
+        stored = (dep.get('schedules') or {}).get(source_id) or {}
+        asked = self._dispatch_args(args)
+        payload = asked.get('payload', stored.get('payload') or '')
+        params = {**(stored.get('params') or {}), **asked.get('params', {})}
+        return str(payload), params
+
     async def _deploy_run(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Start one deployed source NOW.
 
@@ -602,6 +709,13 @@ class DeployPipeCommands(_DeployBase):
         ``@public`` publication now. Without this a deployment could only
         ever run from a cron tick — no way to smoke-test a version or fire an
         unscheduled source on demand.
+
+        A ``dispatched`` source's run-now carries the work, like its
+        schedule's fire (plan package 2): the stored ``payload`` and
+        ``params``, with this call's own replacing them by name. So "run the
+        research agent on IBM's Q4 right now" is the deployment's own
+        question, asked once with a different topic, and nothing of it is
+        stored.
         """
         project_id = self._registry_id(args.get('projectId'))
         source_id = args.get('sourceId')
@@ -643,6 +757,12 @@ class DeployPipeCommands(_DeployBase):
             pipeline = dict(await account.deployments_artifact(org_id, project_id, dep['version']))
             pipeline['source'] = source_id
 
+            # A dispatched source's start carries the work: the stored
+            # dispatch, with this call's own values over it. Every other
+            # kind of source starts with nothing (None, not '': a source
+            # that takes no dispatch must be given no pipe to answer)
+            dispatch_payload, dispatch_params = await self._run_dispatch(pipeline, source_id, dep, args)
+
             # Function-level import: the facade imports TaskConn, and this
             # module is a TaskConn mixin — a top-level import would be circular.
             from ..task_server_facade import start_server_task_as_team
@@ -677,6 +797,8 @@ class DeployPipeCommands(_DeployBase):
                 trace_level=sched.get('traceLevel') or 'full',
                 debug_out=bool(sched.get('debugOut')),
                 listing=listing,
+                dispatch_payload=dispatch_payload,
+                dispatch_params=dispatch_params,
             )
         except BaseException:
             # The start never completed — free the reservation so a retry (or

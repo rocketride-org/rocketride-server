@@ -38,18 +38,22 @@ depends(requirements)
 # component listens on them, so they say nothing about what the pipeline reads.
 LIFECYCLE_METHODS = frozenset({'open', 'closing', 'close'})
 
-# The logical types this endpoint serves whose services declare
-# "sourceKind": "request" and take their requests as data (services.chat.json,
-# services.dropper.json and services.webhook.json beside this file): every
-# unit of work arrives as a caller's request, so the Playground can be that
-# caller and each of them carries its button (P4). The Tools endpoint is a
-# request source too, but it is entered by tool calls (its "tool" invoke
-# channel), which the Playground does not make yet (plan P1b); it gets its
-# button then. test_startup_notes pins this set against the declarations.
-REQUEST_SOURCES = frozenset({'chat', 'dropper', 'webhook'})
+# The logical types this endpoint serves whose services are CALLER-DRIVEN and
+# take their work as data (services.chat.json, services.dropper.json,
+# services.webhook.json and services.agent.json beside this file): the unit of
+# work arrives with a caller's request or dispatch, so the Playground can be
+# that caller and each of them carries its button (P4). Two declarations are
+# caller-driven: "sourceKind": "request" (its callers start it, and nothing
+# runs at fire time) and "sourceKind": "dispatched" (the start carries the
+# work, so a schedule can be the caller too). The Tools endpoint is a request
+# source as well, but it is entered by tool calls (its "tool" invoke channel),
+# which the Playground does not make yet (plan P1b); it gets its button then.
+# test_startup_notes pins this set against the declarations.
+CALLER_DRIVEN_SOURCES = frozenset({'agent_source', 'chat', 'dropper', 'webhook'})
 
 # The ready message each logical type reports once it serves.
 READY_STATUS = {
+    'agent_source': 'Agent ready - system is ready to accept prompts',
     'chat': 'Chat ready - system is ready to accept questions',
     'dropper': 'Dropper ready - system is ready to process files',
     'tools': 'Tools ready - system is ready to accept tool calls',
@@ -169,10 +173,11 @@ class IEndpoint(IEndpointBase):
                 )
 
             # The node's button is the `open-tool` note (plan 3.6). Every
-            # request source opens the Playground, the one front end for
+            # caller-driven source opens the Playground, the one front end for
             # every agent (P4): the webhook too, beside its door, which stays
-            # the endpoint the Endpoint Info panel shows.
-            if logical_type in REQUEST_SOURCES:
+            # the endpoint the Endpoint Info panel shows; and the Agent
+            # source, whose whole interaction IS a prompt and an answer.
+            if logical_type in CALLER_DRIVEN_SOURCES:
                 notes.append(_playgroundNote())
 
             if notes:

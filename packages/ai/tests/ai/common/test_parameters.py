@@ -81,7 +81,25 @@ def test_parse_target_splits_on_the_first_dot_and_keeps_the_key_path():
     assert parameters.parse_target('depth_1.service.model') == ('depth_1', 'service.model')
 
 
-@pytest.mark.parametrize('target', ['depth_1', 'depth_1.', '.max_edge', 'a..b', {'node': 'depth_1'}, 7, None])
+def test_parse_target_reads_the_object_form_too():
+    """Every reader of the map goes through here, so the object form costs them nothing."""
+    assert parameters.parse_target({'target': 'depth_1.max_edge'}) == ('depth_1', 'max_edge')
+    assert parameters.parse_target({'target': 'depth_1.max_edge', 'required': True}) == ('depth_1', 'max_edge')
+
+
+def test_only_an_object_that_says_so_is_required():
+    """A string parameter is never required: that is what the plain form means."""
+    assert parameters.required_of({'target': 'depth_1.max_edge', 'required': True}) is True
+    assert parameters.required_of({'target': 'depth_1.max_edge', 'required': False}) is False
+    assert parameters.required_of({'target': 'depth_1.max_edge'}) is False
+    assert parameters.required_of('depth_1.max_edge') is False
+    assert parameters.required_of(None) is False
+
+
+@pytest.mark.parametrize(
+    'target',
+    ['depth_1', 'depth_1.', '.max_edge', 'a..b', {'node': 'depth_1'}, {'target': 7}, {}, 7, None],
+)
 def test_parse_target_refuses_anything_but_two_or_more_segments(target):
     assert parameters.parse_target(target) is None
 
@@ -106,8 +124,37 @@ def test_public_names_are_identifier_like(catalog, name):
 
 
 def test_a_target_must_be_a_node_dot_key_string(catalog):
-    errors = parameters.validate_parameters(_pipeline(parameters={'maxEdge': {'node': 'depth_1', 'key': 'max_edge'}}))
+    errors = parameters.validate_parameters(_pipeline(parameters={'maxEdge': 7}))
     assert len(errors) == 1 and 'nodeId.configKey' in errors[0]['message']
+    # The object form is judged by its own target, not by being an object
+    errors = parameters.validate_parameters(_pipeline(parameters={'maxEdge': {'target': 'depth_1'}}))
+    assert len(errors) == 1 and 'nodeId.configKey' in errors[0]['message']
+
+
+def test_a_required_parameter_is_a_valid_map(catalog):
+    """The object form is the SAME parameter: it may say nothing a string one may not, but `required`."""
+    assert (
+        parameters.validate_parameters(
+            _pipeline(parameters={'maxEdge': {'target': 'depth_1.max_edge', 'required': True}})
+        )
+        == []
+    )
+    assert parameters.validate_parameters(_pipeline(parameters={'maxEdge': {'target': 'depth_1.max_edge'}})) == []
+
+
+def test_an_object_parameter_takes_target_and_required_only(catalog):
+    """A misspelled member must be named as the member it is, or an author reads it as a bad target."""
+    errors = parameters.validate_parameters(_pipeline(parameters={'maxEdge': {'node': 'depth_1', 'key': 'max_edge'}}))
+    assert len(errors) == 1
+    assert 'carries key, node' in errors[0]['message']
+    assert 'target and required only' in errors[0]['message']
+
+
+def test_required_must_be_a_boolean(catalog):
+    errors = parameters.validate_parameters(
+        _pipeline(parameters={'maxEdge': {'target': 'depth_1.max_edge', 'required': 'yes'}})
+    )
+    assert len(errors) == 1 and 'required must be true or false' in errors[0]['message']
 
 
 def test_a_target_must_name_an_existing_component(catalog):
@@ -278,6 +325,29 @@ def test_an_entry_that_names_no_parameter_leaf_is_left_out(catalog):
     )
     # An unknown component, a secret, a leaf without the param flag and a malformed target tell nothing
     assert [entry['name'] for entry in parameters.describe_parameters(pipeline)] == ['maxEdge']
+
+
+def test_a_required_parameter_says_so_and_no_other_does(catalog):
+    """A form built from this answer refuses to save without a required value, so the flag has to reach it.
+
+    Only when it is true: an older reader of this answer sees exactly what it
+    saw before, and `required` absent is what every parameter that was ever
+    described carried.
+    """
+    pipeline = _pipeline(
+        parameters={
+            'maxEdge': {'target': 'depth_1.max_edge', 'required': True},
+            'alsoEdge': 'depth_1.max_edge',
+        }
+    )
+
+    described = {entry['name']: entry for entry in parameters.describe_parameters(pipeline)}
+
+    assert described['maxEdge']['required'] is True
+    assert 'required' not in described['alsoEdge']
+    # And the rest of the entry is the leaf's, unchanged by the form it was written in
+    assert described['maxEdge']['default'] == described['alsoEdge']['default'] == 640
+    assert described['maxEdge']['type'] == 'integer'
 
 
 def test_a_pipeline_without_a_map_has_no_parameters(catalog):

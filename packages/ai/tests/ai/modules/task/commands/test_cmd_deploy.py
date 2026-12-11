@@ -816,6 +816,8 @@ class TestReads:
             trace_level=None,
             debug_out=False,
             listing=None,
+            dispatch_payload=None,
+            dispatch_params=None,
         ):
             dispatched.update(
                 pipeline=pipeline,
@@ -826,6 +828,8 @@ class TestReads:
                 trace_level=trace_level,
                 debug_out=debug_out,
                 listing=listing,
+                dispatch_payload=dispatch_payload,
+                dispatch_params=dispatch_params,
             )
             return '=control/c0ffee00c0ffee00c0ffee00c0ffee00'
 
@@ -897,6 +901,10 @@ class TestReads:
         conn._test_scheduler.register_manual_run.assert_called_once_with(
             '=team/team-1', 'acme.proj-1', 'webhook_1', '=control/c0ffee00c0ffee00c0ffee00c0ffee00'
         )
+        # This source is not a dispatched one, so the start carries no work:
+        # only an Agent source's run-now writes a payload to its own run
+        assert dispatched['dispatch_payload'] is None
+        assert dispatched['dispatch_params'] is None
 
     @pytest.mark.asyncio
     async def test_run_refuses_while_source_run_active(self, account_stub, monkeypatch):
@@ -1668,7 +1676,14 @@ class TestStateAndSchedules:
 # ============================================================================
 
 #: The services' declared ``sourceKind``, as the catalog serves them
-SOURCE_KINDS = {'webhook': 'request', 'chat': 'request', 'filesys': 'scan', 'telegram': 'listener'}
+SOURCE_KINDS = {
+    'webhook': 'request',
+    'chat': 'request',
+    'filesys': 'scan',
+    'telegram': 'listener',
+    # The one kind whose start carries the work (package 2)
+    'agent_source': 'dispatched',
+}
 
 #: A deployed version with one source of each kind, and a custom node the catalog does not know
 KINDS_ARTIFACT = {
@@ -1679,6 +1694,7 @@ KINDS_ARTIFACT = {
         {'id': 'files_1', 'provider': 'filesys'},
         {'id': 'telegram_1', 'provider': 'telegram'},
         {'id': 'custom_1', 'provider': 'my_custom_source'},
+        {'id': 'agent_1', 'provider': 'agent_source', 'name': 'Research agent'},
     ],
 }
 
@@ -1764,6 +1780,129 @@ class TestWhatTakesASchedule:
         )
         await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'telegram_1', 'teamId': '=team/team-1'})
         dispatched.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_dispatched_source_takes_both_a_schedule_and_a_run_now(self, account_stub, kinds, monkeypatch):
+        """Its callers start it like a request source's, AND its schedule's fire carries a dispatch of its own."""
+        conn = _make_conn(_account_info())
+        dispatched = AsyncMock(return_value='=control/' + 'c' * 32)
+        monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatched)
+        conn._server.control_by_key = MagicMock(
+            return_value=SimpleNamespace(address='acme.proj-1.agent_1', control_id='=control/' + 'c' * 32)
+        )
+
+        await conn._deploy_schedule_set({}, _schedule('agent_1'))
+        assert account_stub.deployments_schedule_set.await_args.args[3] == 'agent_1'
+
+        await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'agent_1', 'teamId': '=team/team-1'})
+        dispatched.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_run_now_dispatches_the_stored_work_with_this_calls_values_over_it(
+        self, account_stub, kinds, monkeypatch
+    ):
+        """One deployment, asked its own question now with a different topic: the stored values stay, the named one changes."""
+        conn = _make_conn(_account_info())
+        dispatched = AsyncMock(return_value='=control/' + 'c' * 32)
+        monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatched)
+        conn._server.control_by_key = MagicMock(
+            return_value=SimpleNamespace(address='acme.proj-1.agent_1', control_id='=control/' + 'c' * 32)
+        )
+        account_stub.deployments_get.return_value = {
+            **account_stub.deployments_get.return_value,
+            'schedules': {
+                'agent_1': {
+                    'cron': '0 7 * * 1-5',
+                    'payload': 'Summarize the week.',
+                    'params': {'notifyEmail': 'me@example.com', 'topic': 'AI'},
+                }
+            },
+        }
+
+        await conn._deploy_run(
+            {},
+            {
+                'projectId': 'proj-1',
+                'sourceId': 'agent_1',
+                'teamId': '=team/team-1',
+                'payload': "Research IBM's Q4.",
+                'params': {'topic': 'IBM'},
+            },
+        )
+
+        kwargs = dispatched.await_args.kwargs
+        assert kwargs['dispatch_payload'] == "Research IBM's Q4."
+        # The stored recipient survives; only the named value is replaced
+        assert kwargs['dispatch_params'] == {'notifyEmail': 'me@example.com', 'topic': 'IBM'}
+
+    @pytest.mark.asyncio
+    async def test_a_run_now_of_another_kind_of_source_dispatches_nothing(self, account_stub, kinds, monkeypatch):
+        """A listener waits for its own work: a payload written to it would be an object nobody sent."""
+        conn = _make_conn(_account_info())
+        dispatched = AsyncMock(return_value='=control/' + 'c' * 32)
+        monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatched)
+        conn._server.control_by_key = MagicMock(
+            return_value=SimpleNamespace(address='acme.proj-1.telegram_1', control_id='=control/' + 'c' * 32)
+        )
+
+        await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'telegram_1', 'teamId': '=team/team-1'})
+
+        kwargs = dispatched.await_args.kwargs
+        assert kwargs['dispatch_payload'] is None and kwargs['dispatch_params'] is None
+
+    @pytest.mark.asyncio
+    async def test_the_stored_dispatch_is_validated_before_anything_persists(self, account_stub, kinds):
+        """A shape refused at fire time would refuse out of sight, every tick: it is refused where the author is listening."""
+        from ai.constants import CONST_DISPATCH_PAYLOAD_MAX
+
+        conn = _make_conn(_account_info())
+        config = {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 'agent_1'}
+
+        with pytest.raises(ValueError, match='payload must be a string'):
+            await conn._deploy_source_config({}, {**config, 'payload': 7})
+        with pytest.raises(ValueError, match='payload is longer than'):
+            await conn._deploy_source_config({}, {**config, 'payload': 'x' * (CONST_DISPATCH_PAYLOAD_MAX + 1)})
+        with pytest.raises(ValueError, match='params must be a mapping'):
+            await conn._deploy_source_config({}, {**config, 'params': ['topic']})
+        with pytest.raises(ValueError, match='must be a scalar or a whole list'):
+            await conn._deploy_source_config({}, {**config, 'params': {'topic': {'nested': 1}}})
+        with pytest.raises(ValueError, match='non-empty string'):
+            await conn._deploy_source_config({}, {**config, 'params': {'': 'AI'}})
+        account_stub.deployments_source_config_set.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_stored_dispatch_is_written_and_audited_without_its_text(self, account_stub, kinds):
+        """A stored prompt is the publisher's own content: the audit row says that it moved, never what it says."""
+        conn = _make_conn(_account_info())
+
+        await conn._deploy_source_config(
+            {},
+            {
+                'projectId': 'proj-1',
+                'teamId': '=team/team-1',
+                'sourceId': 'agent_1',
+                'payload': 'Summarize the week.',
+                'params': {'notifyEmail': 'me@example.com'},
+            },
+        )
+
+        kwargs = account_stub.deployments_source_config_set.await_args.kwargs
+        assert kwargs == {'payload': 'Summarize the week.', 'params': {'notifyEmail': 'me@example.com'}}
+        audited = account_stub.audit.await_args.kwargs['request_data']
+        assert audited['payloadChars'] == len('Summarize the week.')
+        assert audited['paramNames'] == ['notifyEmail']
+        assert 'payload' not in audited and 'params' not in audited
+
+    @pytest.mark.asyncio
+    async def test_a_settings_only_call_names_no_dispatch_at_all(self, account_stub, kinds):
+        """Absent means "as it was": a trace-level change that sent payload='' would wipe the stored question."""
+        conn = _make_conn(_account_info())
+
+        await conn._deploy_source_config(
+            {}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 'agent_1', 'traceLevel': 'none'}
+        )
+
+        assert account_stub.deployments_source_config_set.await_args.kwargs == {}
 
     @pytest.mark.asyncio
     async def test_resume_meets_the_same_rule_as_a_set(self, account_stub, kinds):

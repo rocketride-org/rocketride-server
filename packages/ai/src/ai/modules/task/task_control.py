@@ -679,8 +679,9 @@ class EngineShape:
         self_driven: True when the entry source drives itself (its service
             declares ``sourceKind`` ``listener`` or ``scan``, or none:
             ``EngineContent.self_driven``): the engine runs work no caller
-            sent, on the configs its task file carries. A ``request`` source (a
-            webhook, a chat, the Pipeline Tool) is False. The engine key
+            sent, on the configs its task file carries. A caller-driven source
+            (a webhook, a chat, the Pipeline Tool, the Agent source:
+            ``request`` or ``dispatched``) is False. The engine key
             implies it (the source's provider is part of the shape), so it
             never decides equality.
         nodes: The published nodes the spec resolved, unpacked before the

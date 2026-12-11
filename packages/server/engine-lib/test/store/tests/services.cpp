@@ -2109,14 +2109,19 @@ TEST_CASE("store::Services::custom") {
     SECTION("custom services: sourceKind rides the listing") {
         auto source = customNode("custom_src");
         source["sourceKind"] = "listener";
-        auto scope = IServices::withCustomServices(
-            customList({source, customNode("custom_plain")}));
+        auto dispatched = customNode("custom_disp");
+        dispatched["sourceKind"] = "dispatched";
+        auto scope = IServices::withCustomServices(customList(
+            {source, dispatched, customNode("custom_plain")}));
         REQUIRE_NO_ERROR(scope);
 
         auto schemas = IServices::getServiceSchemas();
         REQUIRE_NO_ERROR(schemas);
         CHECK((*schemas)["services"]["custom_src"]["sourceKind"].asString() ==
               "listener");
+        // The start carries the work: a caller's dispatch or a schedule's
+        CHECK((*schemas)["services"]["custom_disp"]["sourceKind"].asString() ==
+              "dispatched");
         CHECK_FALSE(
             (*schemas)["services"]["custom_plain"].isMember("sourceKind"));
     }
@@ -2376,7 +2381,7 @@ TEST_CASE("store::Services::custom") {
             customList({R"({"lane": "text", "output": "text"})"_json});
         auto badTile = customNode("custom_x");
         badTile["tile"] = customList({R"({})"_json});
-        // A source kind is one of three words
+        // A source kind is one of four words
         auto badKindWord = customNode("custom_ka");
         badKindWord["sourceKind"] = "remote";
         auto badKindType = customNode("custom_kt");

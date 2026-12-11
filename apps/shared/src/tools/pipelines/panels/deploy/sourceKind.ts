@@ -20,6 +20,11 @@
  * - `scan`: it reads a store on its own and finishes; it takes both. A
  *   service that declares no kind, or one the catalog does not know (a custom
  *   node), is a scan, so it stays schedulable.
+ * - `dispatched`: the start carries the work (the Agent source). Its callers
+ *   start it as a request source's do, but a schedule of it carries a
+ *   dispatch of its own, which IS the work the firing does, so it takes both
+ *   a schedule and a run-now like a scan. This is the kind that lets one
+ *   published agent answer a question asked now and one asked every morning.
  *
  * A source the UI knows only from a stored schedule has no kind here (its
  * component is not in the pipeline held): its controls stay as they are and
@@ -34,7 +39,7 @@
 // =============================================================================
 
 /** How work reaches a source, as its service declares it. */
-export type SourceKind = 'request' | 'listener' | 'scan';
+export type SourceKind = 'request' | 'listener' | 'scan' | 'dispatched';
 
 /** What a where-live source row shows for its schedule. */
 export interface IScheduleControls {
@@ -61,7 +66,7 @@ export interface IScheduleEditorRules {
 // =============================================================================
 
 /** The kinds a service may declare. */
-const SOURCE_KINDS: ReadonlySet<string> = new Set<SourceKind>(['request', 'listener', 'scan']);
+const SOURCE_KINDS: ReadonlySet<string> = new Set<SourceKind>(['request', 'listener', 'scan', 'dispatched']);
 
 /** The kind of a source whose service declares none: it reads on its own. */
 export const DEFAULT_SOURCE_KIND: SourceKind = 'scan';
@@ -74,6 +79,12 @@ export const REQUEST_SOURCE_PILL_NOTE = "won't fire: request source";
 
 /** Why a listener's schedule needs a run window, in one line. */
 export const LISTENER_WINDOW_NOTE = 'A listener does not finish on its own: each run lasts until its window closes, so its schedule needs a fixed window.';
+
+/** What a dispatched source's schedule carries, said where the editor shows it. */
+export const DISPATCHED_PAYLOAD_NOTE = 'The start carries the work: each firing asks the question stored below, with the parameter values stored beside it.';
+
+/** Why a dispatched source's schedule cannot be saved without a question. */
+export const DISPATCHED_PAYLOAD_PROBLEM = 'This source is asked a question at every firing: write the prompt the schedule should send.';
 
 // =============================================================================
 // RULES
@@ -160,7 +171,11 @@ export function scheduleEditorRulesOf(kind: SourceKind | undefined, sourceName: 
 	// Step 2: a listener's schedule needs a window to end each run
 	if (kind === 'listener') return { clearOnly: false, windowRequired: true, note: LISTENER_WINDOW_NOTE };
 
-	// Step 3: a scan, or a source of unknown kind, is unrestricted
+	// Step 3: a dispatched source's firing carries its own work, and the run
+	// ends when that round trip does — no window, but a question
+	if (kind === 'dispatched') return { clearOnly: false, windowRequired: false, note: DISPATCHED_PAYLOAD_NOTE };
+
+	// Step 4: a scan, or a source of unknown kind, is unrestricted
 	return { clearOnly: false, windowRequired: false, note: '' };
 }
 
@@ -171,14 +186,20 @@ export function scheduleEditorRulesOf(kind: SourceKind | undefined, sourceName: 
  * @param kind - The source's kind; undefined when unknown.
  * @param cron - The staged cron ('' clears).
  * @param ttl - The staged run window in seconds; null for none.
+ * @param payload - The staged dispatch's text, for a kind whose firing
+ *                  carries one; ignored for every other kind.
  * @returns The problem in one sentence, or null.
  */
-export function scheduleSaveProblem(kind: SourceKind | undefined, cron: string, ttl: number | null): string | null {
+export function scheduleSaveProblem(kind: SourceKind | undefined, cron: string, ttl: number | null, payload?: string): string | null {
 	// Step 1: clearing a schedule is always allowed
 	if (!cron.trim()) return null;
 
 	// Step 2: a request source takes none; a listener's needs a window
 	if (kind === 'request') return 'A request source takes no schedule: clear it instead.';
 	if (kind === 'listener' && !ttl) return 'A listener needs a run window: choose a fixed window before saving.';
+
+	// Step 3: a dispatched source's firing IS a dispatch, and a dispatch with
+	// no payload would run the pipeline with nothing to answer
+	if (kind === 'dispatched' && !payload?.trim()) return DISPATCHED_PAYLOAD_PROBLEM;
 	return null;
 }

@@ -1,0 +1,123 @@
+{
+	//
+	// Required:
+	//		The displayable name of this node
+	//
+	"title": "Agent",
+	//
+	// Required:
+	//		The protocol is the endpoint protocol
+	//
+	"protocol": "agent_source://",
+	//
+	// Required:
+	//		Class type of the node - what it does. "source" alone: the node
+	//		belongs in the source catalog, not beside the agent filters
+	//		(agent_rocketride and the rest), which are what it drives
+	//
+	"classType": ["source"],
+	//
+	// Required for a source:
+	//		How work reaches this source: the START carries it. A caller's
+	//		dispatch brings the prompt and the run's parameters, and a
+	//		schedule's fire brings its own, so one published agent is run
+	//		on demand and on a schedule without its prompt ever living in
+	//		this node's configuration. That is what "dispatched" is for:
+	//		caller-driven like a request source, so the engine is shared by
+	//		shape and the configuration rides the control's first open, but
+	//		schedulable like a scan, because the firing's dispatch IS the work
+	//
+	"sourceKind": "dispatched",
+	//
+	// Required:
+	//		Capabilities are flags that change the behavior of the underlying
+	//		engine. "invoke": this source invokes its delivery slots itself,
+	//		on the control plane, over the pipe its dispatch is running on
+	//
+	"capabilities": ["invoke", "noinclude"],
+	//
+	// Optional:
+	//		Register is either filter, endpoint or ignored if not specified. If the
+	//		type is specified, a factory is registered of that given type
+	//
+	"register": "endpoint",
+	//
+	// Optional:
+	//		The node is the actual physical node to instantiate - if
+	//		not specified, the protocol will be used
+	//
+	"node": "python",
+	//
+	// Optional:
+	//		The path is the executable/script code - it is node dependent
+	// 		and is optional for most node
+	//
+	"path": "nodes.webhook",
+	//
+	// Required:
+	//		The prefix map when added/removed when convertting URLs <=> paths
+	//
+	"prefix": "Agent",
+	//
+	// Optional:
+	//		Description to of this driver
+	//
+	"description": [
+		"The entry point of an agent: it takes a prompt from whoever starts it and ",
+		"answers with what the pipeline produced. A caller sends one (the CLI, the ",
+		"Playground, an SDK call) and a schedule fires its own, so the same ",
+		"published pipeline serves a question asked now and a morning briefing ",
+		"asked every day. The prompt rides the start - a caller's payload, a ",
+		"schedule's stored one - and never this node's configuration, so one ",
+		"shared agent runs with every team's own question. ",
+		"Connect a delivery tool to onComplete or onError and the answer, or the ",
+		"failure, is sent where it belongs without the agent ever holding that tool."
+	],
+	//
+	//	Optional:
+	//	  The icon is the icon to display in the UI for this node
+	//
+	"icon": "agent.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/webhook/agent",
+	//
+	// Optional:
+	//		Control-plane slots. These are NOT the agent's toolbox: a tool on a
+	//		delivery slot is called by this source alone, after the run, so no
+	//		model can decide to send mail in the middle of one. Each is invoked
+	//		between the pipe's flush pass and its close pass, where every node
+	//		has finished producing output and none has released what it holds
+	//
+	"invoke": {
+		"onComplete": {
+			"description": "Where a finished run's answer is delivered (an email, a Slack post): called with {params, results} once the run has produced its output",
+			"min": 0,
+			"max": 1
+		},
+		"onError": {
+			"description": "Where a failed run is reported: called with {params, error} instead of onComplete when the object failed or a node threw",
+			"min": 0,
+			"max": 1
+		}
+	},
+	//
+	//	Optional:
+	//		As a pipe component, define what this pipe component takes
+	//		and what it produces
+	//
+	"lanes": {
+		"_source": ["questions", "text"]
+	},
+	//
+	// Required:
+	//		Defines the fields shown in the node's config panel, in order. The
+	//		same three the chat source shows, and nothing else: this node has no
+	//		configuration of its own. The prompt is the dispatch's (a caller's
+	//		payload, a schedule's stored one), which is what lets one published
+	//		agent run with every team's own question
+	//
+	"properties": [
+		"hideForm",
+		"type",
+		"source.mode"
+	]
+}

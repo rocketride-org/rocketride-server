@@ -648,9 +648,12 @@ async def run_init(args) -> int:
             uri = login['uri']
             apikey = login['apikey']
 
-        # step: services catalog + schemas over one connection
+        # step: services catalog + schemas over one connection. The FULL
+        # definitions (definitions=True): the schema files are what a
+        # generator, a builder or an agent reads to know what a component
+        # takes, and a summary carries no configuration schema at all
         client = await connect_client(uri, apikey)
-        services_response = await client.get_services()
+        services_response = await client.get_services(definitions=True)
         services = services_response.get('services', {}) or {}
         sync_service_catalog(workspace_root, services, out.line)
         await disconnect_all()

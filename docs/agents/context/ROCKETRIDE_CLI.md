@@ -169,6 +169,49 @@ A declared or referenced file that is missing, or that resolves outside
 the pipe's directory, fails the deploy by name (ROCKETRIDE_PIPELINES.md,
 "The `store` block").
 
+## Agent commands (`rocketride agent ...`)
+
+One prompt in, the answer out. Both packages ship the command.
+
+- `rocketride agent ask <address> "<prompt>" [--source <id>] [--param name=value]... [--quiet] [--json]`
+  — ask a published pipeline one question and print its answer.
+- `rocketride agent ask --pipeline <file> "<prompt>" [...]` — ask a local
+  `.pipe` the same question, under your own `@spec` control.
+
+Both forms go through `submit`, the server's one-request door: nothing is
+started and torn down, the control that answers expires on its own idle ttl,
+and a second `ask` reuses it. The call runs until the pipeline answers or
+fails — the server adds no deadline and neither does the command.
+
+What the prompt is sent **as** comes from the source itself, from the lanes
+its service declares: a source that reads `questions` is sent a question
+(`application/rocketride-question`), one that reads `text` is sent the text,
+and one that reads neither is refused by name rather than sent something it
+cannot read. A source that is not caller-driven is refused too, saying what
+it is: `"<name>" is a listener source: it waits on its own channel, so a
+caller does not send to it`, and the same sentence for a scan. An **Agent**
+source (`sourceKind: dispatched`) and a request source are both asked
+normally.
+
+`--param name=value` sets one of the parameters the pipeline exposes
+(`interfaces()` lists them, and a required one must be given); repeat the
+flag per parameter. Values are sent as text — a pipeline whose parameter is
+a number or a boolean reads it through its own descriptor.
+
+Progress lines come from the run itself (its SSE narration) unless `--quiet`
+or `--json` is given; `--json` prints the whole close body, which is the CLI
+envelope and not `Question.expectJson`.
+
+```bash
+rocketride agent ask acme.researchBrief "Research IBM Q4 and cite sources"
+rocketride agent ask acme.researchBrief "Research IBM Q4" --param notifyEmail=me@example.com
+rocketride agent ask --pipeline pipelines/brief/brief.pipe "What changed this week?" --json
+```
+
+A deployment's own stored question, on the other hand, is the schedule's:
+`rocketride deploy source-config` stores it and the schedule fires it (see
+the deploy commands).
+
 ## App commands (`rocketride app ...`)
 
 The terminal twin of the App Builder. Every lifecycle verb (`deploy`,

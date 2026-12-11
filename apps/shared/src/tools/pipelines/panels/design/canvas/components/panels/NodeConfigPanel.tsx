@@ -81,6 +81,7 @@ import { probeDisabled, probeTarget } from './probeTarget';
 import { formProblemsText } from './formProblemsText';
 import { Banner, Button, ConfirmDialog, ConnectionTestView, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, useClient, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
 import type { IConfigProblem, IConfigTree, IConnectionTestResult, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
+import { entryFor, requiredOf, targetMap, targetOf } from 'shared/tools/pipelines/panels/params/parameterTarget';
 
 // =============================================================================
 // Constants
@@ -412,18 +413,24 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 		return {
 			nodeId: node.id,
 			nodeTitle: name || service?.title || node.data.provider,
-			parameters,
+			// The chip binds NAMES; what the pipeline asks of a caller
+			// (`required`) is the API Params page's column, so the shell is
+			// given the targets alone and the flag is preserved below
+			parameters: targetMap(parameters),
 			onExpose: (path, publicName) => {
 				const target = `${node.id}.${path}`;
-				// One name per target: drop the previous name of this target, then bind
-				const next = Object.fromEntries(Object.entries(parameters).filter(([, candidate]) => candidate !== target));
-				next[publicName] = target;
+				// One name per target: drop the previous name of this target, then
+				// bind — keeping whatever that name asked of a caller, so renaming
+				// an exposure does not quietly make a required parameter optional
+				const previous = Object.entries(parameters).find(([, candidate]) => targetOf(candidate) === target);
+				const next = Object.fromEntries(Object.entries(parameters).filter(([, candidate]) => targetOf(candidate) !== target));
+				next[publicName] = entryFor(target, requiredOf(previous?.[1]));
 				setParameters(next);
 				onContentUpdated();
 			},
 			onUnexpose: (path) => {
 				const target = `${node.id}.${path}`;
-				setParameters(Object.fromEntries(Object.entries(parameters).filter(([, candidate]) => candidate !== target)));
+				setParameters(Object.fromEntries(Object.entries(parameters).filter(([, candidate]) => targetOf(candidate) !== target)));
 				onContentUpdated();
 			},
 			describeTarget: (target) => {

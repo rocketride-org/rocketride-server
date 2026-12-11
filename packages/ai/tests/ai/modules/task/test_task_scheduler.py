@@ -737,3 +737,97 @@ async def test_a_fire_that_starts_records_nothing(scheduler, account_stub, dispa
 
     dispatch.assert_awaited_once()
     recorded.assert_not_awaited()
+
+
+# ============================================================================
+# _start_run — the dispatch a `dispatched` source's fire carries (package 2)
+# ============================================================================
+
+
+@pytest.fixture
+def agent_kinds(monkeypatch, account_stub):
+    """A catalog in which ``agent_source`` is dispatched and ``filesys`` scans, with src-1 the agent."""
+
+    async def get_service(name):
+        """The entry of ``name``: its declared kind, or nothing for an unknown provider."""
+        kind = {'agent_source': 'dispatched', 'filesys': 'scan'}.get(name)
+        return {'sourceKind': kind} if kind else None
+
+    monkeypatch.setattr(sched_mod.services_catalog, 'get_service', get_service)
+    account_stub.deployments_artifact.return_value = _artifact('agent_source')
+    # A pause would be the scheduler's other answer to an unfit schedule: the
+    # cases assert it is NOT taken, so the stub has to exist
+    account_stub.deployments_schedule_set_paused = AsyncMock(return_value=_dep())
+    return account_stub
+
+
+#: A schedule row of a dispatched source: the cron, and the work the fire carries.
+_STORED = {
+    'cron': '* * * * *',
+    'paused': False,
+    'payload': "Summarize this week's trends in the AI industry.",
+    'params': {'notifyEmail': 'me@example.com'},
+}
+
+
+@pytest.mark.asyncio
+async def test_a_dispatched_sources_fire_carries_the_stored_payload_and_params(
+    scheduler, account_stub, dispatch, agent_kinds
+):
+    """A dispatched source has nothing to do until its pipe is written: the stored question IS the firing's work."""
+    account_stub.deployments_get.return_value = _dep(schedules={'src-1': _STORED})
+    entry = _entry(scheduler)
+
+    await scheduler._start_run(entry)
+
+    kwargs = dispatch.await_args.kwargs
+    assert kwargs['dispatch_payload'] == _STORED['payload']
+    assert kwargs['dispatch_params'] == {'notifyEmail': 'me@example.com'}
+
+
+@pytest.mark.asyncio
+async def test_a_dispatched_source_with_no_stored_question_is_refused_instead_of_fired(
+    scheduler, account_stub, dispatch, agent_kinds, monkeypatch
+):
+    """An empty dispatch would answer nothing and look like a run that worked: the publisher is told instead."""
+    recorded = AsyncMock(return_value=True)
+    monkeypatch.setattr(sched_mod.deployment_failures, 'record', recorded)
+    account_stub.deployments_get.return_value = _dep(schedules={'src-1': {'cron': '* * * * *', 'paused': False}})
+
+    await scheduler._start_run(_entry(scheduler))
+
+    dispatch.assert_not_awaited()
+    recorded.assert_awaited_once()
+    assert recorded.await_args.kwargs['text'] == sched_mod.NO_QUESTION
+    # The schedule keeps its cadence: this is a refusal, not a pause
+    account_stub.deployments_schedule_set_paused.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_scan_sources_fire_dispatches_nothing(scheduler, account_stub, dispatch, agent_kinds):
+    """A scan source goes and reads its own work: a payload written to it would be a second, invented object."""
+    account_stub.deployments_artifact.return_value = _artifact('filesys')
+    account_stub.deployments_get.return_value = _dep(schedules={'src-1': _STORED})
+
+    await scheduler._start_run(_entry(scheduler))
+
+    kwargs = dispatch.await_args.kwargs
+    assert kwargs['dispatch_payload'] is None
+    assert kwargs['dispatch_params'] is None
+
+
+@pytest.mark.asyncio
+async def test_a_refused_parameter_records_the_refusal(scheduler, account_stub, dispatch, agent_kinds, monkeypatch):
+    """The published version may no longer expose a stored name: the admission happens inside the start, and refuses it."""
+    from ai.modules.task.types import TaskError
+
+    recorded = AsyncMock(return_value=True)
+    monkeypatch.setattr(sched_mod.deployment_failures, 'record', recorded)
+    account_stub.deployments_get.return_value = _dep(schedules={'src-1': _STORED})
+    dispatch.side_effect = TaskError(TaskError.PARAM_REJECTED, 'params rejected: notifyEmail')
+
+    await scheduler._start_run(_entry(scheduler))
+
+    recorded.assert_awaited_once()
+    assert recorded.await_args.args[4] == 'schedule_refused'
+    assert 'notifyEmail' in recorded.await_args.kwargs['text']

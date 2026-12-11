@@ -35,6 +35,7 @@ Command surface (kept in exact parity with the TypeScript client's CLI):
     store dir/type/write/...   File store operations
     app create/deploy/verify   App lifecycle
     pipe new                   Pipeline scaffold (no connection)
+    agent ask                  Ask an agent one question (prompt in, answer out)
     deploy add/list/publish/.. Deploy lifecycle (deployment target)
     profile run/start/tree/..  Profile the server process or a pipeline
 
@@ -568,6 +569,27 @@ def setup_parser() -> argparse.ArgumentParser:
     pipe_new_parser.add_argument('--dir', help='Pipelines directory, relative to the workspace (default: pipelines)')
     pipe_new_parser.add_argument('--workspace', help='Workspace root (default: current directory)')
 
+    # ── agent ────────────────────────────────────────────────────────────
+    agent_parser = subparsers.add_parser('agent', help='Ask an agent a question (one prompt in, the answer out)')
+    agent_subparsers = agent_parser.add_subparsers(dest='agent_subcommand', help='Agent commands', metavar='COMMAND')
+
+    agent_ask = agent_subparsers.add_parser(
+        'ask',
+        help='Ask an agent one question and print its answer (--pipeline asks a local .pipe under your own control)',
+    )
+    _add_connection_args(agent_ask)
+    agent_ask.add_argument('address', nargs='?', help='The pipe address to ask (omit with --pipeline)')
+    agent_ask.add_argument('prompt', help='The question to ask')
+    agent_ask.add_argument('--pipeline', help='Ask a local .pipe instead of a published address')
+    agent_ask.add_argument('--source', help="The source component to ask (default: the pipeline's own)")
+    agent_ask.add_argument(
+        '--param',
+        action='append',
+        metavar='NAME=VALUE',
+        help='A per-call parameter the pipeline exposes; repeatable',
+    )
+    agent_ask.add_argument('--quiet', action='store_true', help='Print the answer only (no progress lines)')
+
     # ── deploy ───────────────────────────────────────────────────────────
     deploy_parser = subparsers.add_parser('deploy', help='Deploy lifecycle operations (deployment target)')
     deploy_subparsers = deploy_parser.add_subparsers(
@@ -710,6 +732,7 @@ async def _dispatch(args) -> int:
         Exit code.
     """
     # Imported here so `rocketride --help` stays fast and .env is loaded
+    from .commands.agent import run_agent
     from .commands.app import run_app
     from .commands.auth import run_init, run_login
     from .commands.deploy import run_deploy
@@ -762,6 +785,11 @@ async def _dispatch(args) -> int:
             print('Error: Pipe subcommand is required (new)', file=sys.stderr)
             return 1
         return await run_pipe(args)
+    if args.command == 'agent':
+        if not getattr(args, 'agent_subcommand', None):
+            print('Error: Agent subcommand is required (ask)', file=sys.stderr)
+            return 1
+        return await run_agent(args)
     if args.command == 'deploy':
         if not getattr(args, 'deploy_subcommand', None):
             print(

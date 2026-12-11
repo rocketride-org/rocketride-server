@@ -45,7 +45,15 @@
 			"param": true,
 			"tool": false,
 			"default": false
+		},
+		"defaultTo": {
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"title": "Deliver to",
+			"default": "",
+			"description": "The recipient of a run delivered to this node's notify function (an Agent source's onComplete or onError slot). Expose it as a pipeline parameter so every deployment sets its own; the agent's own message_send is unaffected."
 		}
 	},
-	"properties": ["type", "google.authType", "access", "allowHardDelete"]
+	"properties": ["type", "google.authType", "access", "allowHardDelete", "defaultTo"]
 }

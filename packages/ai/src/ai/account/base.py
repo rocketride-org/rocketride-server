@@ -1562,10 +1562,12 @@ class AccountBase(ABC):
         trace_level: 'str | None',
         debug_out: bool,
         actor: dict,
+        payload: 'str | None' = None,
+        params: 'dict | None' = None,
     ) -> dict:
-        """Set one source's execution settings (trace level + debug output)."""
+        """Set one source's execution settings, and the dispatch its fires carry (payload + params)."""
         return await self._deployment_backend().source_config_set(
-            org_id, team_id, project_id, source_id, trace_level, debug_out, actor
+            org_id, team_id, project_id, source_id, trace_level, debug_out, actor, payload=payload, params=params
         )
 
     async def deployments_schedule_set_paused(

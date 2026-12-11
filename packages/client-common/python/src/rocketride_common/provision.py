@@ -283,7 +283,15 @@ def sync_service_catalog(
 
     Writes one schema file per component, removes schemas for components
     the server no longer has, and writes the master catalog (name,
-    classType, first-sentence description, lanes, optional invoke).
+    classType, first-sentence description, lanes, and the optional
+    ``invoke``, ``sourceKind`` and ``capabilities``).
+
+    The schema file is the definition VERBATIM: pass the full definitions
+    (``get_services(definitions=True)``) and every component's own
+    configuration schema is vendored with it, which is what anything
+    writing a ``.pipe`` — a generator, a builder, an agent — reads to know
+    what a component takes. Pass summaries and the files carry display
+    fields alone.
 
     Args:
         workspace_root: Workspace directory.
@@ -323,6 +331,12 @@ def sync_service_catalog(
         }
         if definition.get('invoke') is not None:
             entry['invoke'] = definition['invoke']
+        # How work reaches a source, and the engine flags a component
+        # declares: a chooser cannot derive either from the fields above
+        if definition.get('sourceKind') is not None:
+            entry['sourceKind'] = definition['sourceKind']
+        if definition.get('capabilities') is not None:
+            entry['capabilities'] = definition['capabilities']
         catalog.append(entry)
     write_if_changed(
         os.path.join(workspace_root, '.rocketride', 'services-catalog.json'),

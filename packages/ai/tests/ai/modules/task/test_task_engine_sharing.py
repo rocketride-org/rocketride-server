@@ -100,12 +100,14 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
     'local_tool': {'depth': 1},
     'rocketride_sql': {'scope': 'org'},
     'tool_pipe': {'tool_description': '', 'return_type': 'text'},
+    'agent_source': {'type': 'agent_source', 'mode': 'Source', 'hideForm': True, 'prompt': ''},
 }
 PATHS = {
     'webhook': 'nodes.webhook',
     'prompt': 'nodes.prompt',
     'local_tool': 'nodes.local_tool',
     'tool_pipe': 'nodes.tool_pipe',
+    'agent_source': 'nodes.webhook',
 }
 #: The catalog's ``classType`` words, as the services declare them.
 CLASSES = {
@@ -114,11 +116,12 @@ CLASSES = {
     'local_tool': ['tool'],
     'rocketride_sql': ['database'],
     'tool_pipe': ['tool'],
+    'agent_source': ['source'],
 }
 #: The ``sourceKind`` each service declares: the webhook and the Pipeline Tool
 #: are request sources; a service that declares none (a prompt, a tool) is a
 #: scan, so as the entry source it drives itself (a listener's shape).
-KINDS = {'webhook': 'request', 'tool_pipe': 'request'}
+KINDS = {'webhook': 'request', 'tool_pipe': 'request', 'agent_source': 'dispatched'}
 #: The keys each provider flags ``param`` (what a pipeline may expose per call).
 PARAMS = {'prompt': ('instructions',)}
 #: The declared type of each leaf, as a leaf descriptor would say it.
@@ -386,6 +389,22 @@ def test_the_source_and_the_wiring_are_content(catalog):
     base = engine_content(_pipeline(), 'webhook_1', component_facts).content_hash
     assert engine_content(rewired, 'webhook_1', component_facts).content_hash != base
     assert engine_content(_pipeline(), 'prompt_1', component_facts).content_hash != base
+
+
+def test_a_dispatched_source_shares_by_shape_like_a_door_source(catalog):
+    """Caller-driven, so NOT self-driven: one published agent serves every caller on one engine (plan 4.4)."""
+    extra = {'id': 'agent_1', 'provider': 'agent_source', 'config': {}}
+    agent = engine_content(_pipeline(extra=extra), 'agent_1', component_facts)
+
+    assert agent.source_kind == 'dispatched'
+    # The whole point: its work arrives WITH the start, so its
+    # configuration rides the control's first open and a repeated firing
+    # pays no process start
+    assert not agent.self_driven
+    for rung in ('me', 'team', 'public'):
+        assert agent.key(rung=rung, owner_id='user-a') == agent.key_hash
+    # Two owners' controls of one shape hold the ONE engine
+    assert agent.key(rung='public', owner_id='user-b') == agent.key(rung='public', owner_id='user-a')
 
 
 def test_a_door_source_shares_and_a_self_driven_source_keeps_its_owner(catalog):

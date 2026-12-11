@@ -177,12 +177,13 @@ class SubmitCommands(DAPConn):
         # (plan 5.4 item 5; a name the pipeline does not expose is refused,
         # never dropped). They ride the inline open's _caller; the streaming
         # fallback carries them on the SDK's own open.
-        params = control.resolve_params(control.check_params(args.get('params')))
+        admitted = control.check_params(args.get('params'))
+        params = control.resolve_params(admitted)
 
         # Step 4: deliver inline, or hand the control id back for streaming
         body: Dict[str, Any] = {}
         if data is not None:
-            body = await self._deliver(control, args, data, params, session=(info, epoch))
+            body = await self._deliver(control, args, data, params, admitted, session=(info, epoch))
         # The control (and the delivery's answer) are the snapshot session's:
         # a session that replaced it during any await above gets neither
         require_session(self, epoch, _SESSION_CHANGED)
@@ -263,6 +264,7 @@ class SubmitCommands(DAPConn):
         args: Dict[str, Any],
         data: bytes,
         params: Optional[Dict[str, Any]] = None,
+        param_names: Optional[Dict[str, Any]] = None,
         *,
         session: Optional[Tuple[Any, int]] = None,
     ) -> Dict[str, Any]:
@@ -270,7 +272,10 @@ class SubmitCommands(DAPConn):
         Open a pipe, write ``data``, close it, in process; the close body.
 
         ``params`` (already admitted by the control) ride the open, the one
-        door every per-call value enters by (plan 3.1).
+        door every per-call value enters by (plan 3.1). ``param_names``
+        is the same set by the PUBLIC name the pipeline exposes, which a
+        delivery slot's envelope carries (``{params, results}``) so the
+        tool on it reads the caller's own names, never a node id.
 
         The open carries a server-minted ``correlationId`` (idempotent open,
         ALB seam 7). A failure after the open closes the pipe before raising.
@@ -305,7 +310,13 @@ class SubmitCommands(DAPConn):
         def _stamped(arguments: Dict[str, Any]) -> Dict[str, Any]:
             """One data request carrying the server's _caller (plan 5.3, one mint point)."""
             prepared = caller_stamp.prepare(
-                self, control, arguments, correlation_id=correlation_id, params=params, caller=caller
+                self,
+                control,
+                arguments,
+                correlation_id=correlation_id,
+                params=params,
+                param_names=param_names,
+                caller=caller,
             )
             return self._data_request(prepared)
 

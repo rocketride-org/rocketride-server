@@ -50,6 +50,7 @@ from rocketlib import (
     AVI_ACTION,
     Ec,
     Entry,
+    IInvoke,
     IInvokeTool,
     IJson,
     IServiceEndpoint,
@@ -70,6 +71,42 @@ if TYPE_CHECKING:
 
 # A character the engine's trace component does not take (emitTrace)
 _NOT_TRACE_COMPONENT = re.compile(r'[^A-Za-z0-9_.:\-/@()]')
+
+# ==== Delivery slots ========================================================
+#
+# A source may declare DELIVERY SLOTS in its service's "invoke" block and a
+# pipeline wire one node to each (the Agent source declares both). They are
+# not the agent's toolbox: the tool on a slot is called by the request's own
+# close, after the run, so no model can decide to send mail in the middle of
+# one. The slot name IS the control link's classType, which is the lane the
+# control goes on: a control sent on 'tool' instead is refused with "No
+# control listeners registered for tool", because a node is registered under
+# the classType its link names.
+#
+# The close normally FUSES the pipe's two passes (close() runs the flush pass
+# itself). A pipeline that wires a slot has them SPLIT instead, so the
+# delivery lands where every node has finished producing its output and none
+# has released what it holds: closing(), read the outcome, invoke, close().
+# A pipeline that wires none is closed exactly as before -- the split costs a
+# second flush pass, which a node that emits on flush would emit twice, so it
+# is paid only where a slot asked for it.
+
+#: Where a finished run's answer is delivered, and where a failed run is
+#: reported instead. Declared by the source's service; the pipeline wires at
+#: most one node to each.
+SLOT_COMPLETE = 'onComplete'
+SLOT_ERROR = 'onError'
+
+#: The slots looked for on every close, in the order the outcome chooses from.
+DELIVERY_SLOTS = (SLOT_COMPLETE, SLOT_ERROR)
+
+#: The one function a delivery tool implements: notify(envelope), where the
+#: envelope is {params, results} or {params, error}. One function, one
+#: argument -- that is the whole contract, so the tool needs to know nothing
+#: about the source and the source nothing about the tool. The run's resolved
+#: parameters ride it by PUBLIC NAME (_caller.paramNames), so a mail tool
+#: reads the address it was given without knowing any node id.
+SLOT_FUNCTION = 'notify'
 
 # The binding of each request tree open here (R396): the server-minted
 # correlationId the binding's caller carries, by the tree's bare traceId. Set
@@ -812,6 +849,100 @@ class DataConn(DAPConn):
         else:
             # Other lanes don't need framing
             pass
+
+    def _slot_targets(self, pipe: Any) -> Dict[str, List[str]]:
+        """
+        What this pipeline wires to its delivery slots, by slot; empty for one that wires none.
+
+        Asked once per close, before the flush pass, because the answer
+        decides whether the close's two passes are split at all: a pipeline
+        with no slot is closed exactly as it was before slots existed.
+
+        Args:
+            pipe: The request's pipe.
+
+        Returns:
+            ``{slot: [nodeId, ...]}`` for the slots that have listeners.
+        """
+        found: Dict[str, List[str]] = {}
+        for slot in DELIVERY_SLOTS:
+            try:
+                node_ids = [str(one) for one in (pipe.getControllerNodeIds(slot) or [])]
+            except Exception as e:
+                # An engine without the lookup, or a pipe past its life: a
+                # pipeline with no delivery closes as it always did
+                self.debug_message(f'Could not read the {slot} slot: {e}')
+                continue
+            if node_ids:
+                found[slot] = node_ids
+        return found
+
+    def _deliver_to_slot(self, conn_pipe: DataConnPipe, targets: Dict[str, List[str]]) -> None:
+        """
+        Invoke the delivery slot the object's OUTCOME names, between the flush and close passes.
+
+        The outcome is read off the very object the request opened: after
+        the flush pass a node that threw has had its error recorded on it,
+        and a node that failed the object itself has set its completion
+        code, so ``objectFailed`` is the one question to ask. A failed
+        object goes to ``onError`` with its completion error, a clean one to
+        ``onComplete`` with the pipeline's results.
+
+        A delivery that RAISES fails the object: a run whose answer was
+        never delivered is not a run that succeeded, and a caller told
+        otherwise would never learn the mail was lost. The first error
+        stands, so a failed object keeps the failure it already had.
+
+        A CANCELLED request delivers nothing at all: the cancel fails the
+        object, so the outcome would otherwise choose ``onError`` and
+        report a run the caller stopped on purpose.
+
+        Args:
+            conn_pipe: The request's binding, its pipe between the two passes.
+            targets: The wired slots (``_slot_targets``).
+        """
+        # A request its caller CANCELLED delivers nothing. The cancel fails
+        # the object, so the outcome below would choose onError and mail
+        # someone about a run they stopped themselves. A cancel accepted
+        # during the flush pass lands before this line (the engine sets the
+        # flag in the step it accepts the cancel), and nothing is awaited
+        # between the flush and here, so the flag is set by now
+        if conn_pipe.cancelled:
+            self.debug_message('The request was cancelled: no delivery slot is invoked')
+            return
+
+        entry = conn_pipe.entry
+        failed = bool(getattr(entry, 'objectFailed', False))
+        slot = SLOT_ERROR if failed else SLOT_COMPLETE
+        node_ids = targets.get(slot) or []
+        if not node_ids:
+            # Nothing is wired to the outcome's own slot: a pipeline may
+            # deliver its answer and leave its failures to the caller
+            return
+
+        # The envelope: one shape for every tool. The run's parameters by
+        # the PUBLIC name the pipeline exposes, so the tool parses the
+        # address it was given and this code knows no tool's arguments
+        envelope: Dict[str, Any] = {'params': dict((conn_pipe.caller or {}).get('paramNames') or {})}
+        if failed:
+            envelope['error'] = entry.completionError
+        else:
+            envelope['results'] = entry.response.toDict()
+
+        for node_id in node_ids:
+            param = IInvokeTool.Invoke(tool_name=SLOT_FUNCTION, input=envelope)
+            try:
+                # The LANE is the slot: the node is registered under the
+                # classType its control link names
+                conn_pipe.pipe.control(slot, IInvoke(param=param, result=None), nodeId=node_id)
+                self.debug_message(f'Delivered {slot} to {node_id}.{SLOT_FUNCTION}')
+            except Exception as e:
+                self.debug_message(f'The {slot} delivery to {node_id}.{SLOT_FUNCTION} failed: {e}')
+                conn_pipe.has_failed = True
+                try:
+                    entry.completionCode(f'The {slot} delivery to {node_id}.{SLOT_FUNCTION} failed: {e}')
+                except Exception as mark:
+                    self.debug_message(f'Could not record the failed {slot} delivery: {mark}')
 
     def _end(self, pipe_conn: DataConnPipe):
         """
@@ -2010,6 +2141,20 @@ class DataConn(DAPConn):
                         # exception is caught below); its close pass always
                         # runs, so every node releases what it holds.
                         pipe = conn_pipe.pipe
+                        # A pipeline that wires a DELIVERY SLOT has the two
+                        # passes split, so the slot is invoked where the
+                        # output exists and nothing has been released yet.
+                        # A flush that raises must not skip the delivery:
+                        # the error path is exactly when it is needed, and
+                        # the outcome is on the object either way
+                        targets = self._slot_targets(pipe)
+                        if targets:
+                            try:
+                                pipe.closing()
+                            except Exception as flush:
+                                conn_pipe.has_failed = True
+                                self.debug_message(f'A node raised during the flush pass: {flush}')
+                            self._deliver_to_slot(conn_pipe, targets)
                         pipe.close()
 
                 except Exception as e:

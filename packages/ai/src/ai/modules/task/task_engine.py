@@ -1790,8 +1790,9 @@ def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, An
     identity never depends on an environment. The kind is the
     service's declared ``sourceKind`` as ``interfaces.source_kind`` reads it,
     the one rule for what a source is (the schedule rule reads the same);
-    the key reads it for the entry source only (a ``request`` source shares
-    by shape, a ``listener`` or ``scan`` does not; ``EngineContent.self_driven``),
+    the key reads it for the entry source only (a ``request`` or
+    ``dispatched`` source shares by shape, a ``listener`` or ``scan`` does
+    not; ``EngineContent.self_driven``),
     and a service that declares none is a ``scan``. The key itself is computed
     by ``engine_key.engine_content``; this is its one impure input (plan 7.2,
     ALB seam 1).
@@ -2213,8 +2214,9 @@ class TaskEngine(DAPBase):
                 dispatch stamps manual/schedule); stamped on the
                 run-begin marker
             self_driven: The entry source drives itself (its declared
-                ``sourceKind`` is ``listener`` or ``scan``): the engine runs
-                work no caller sent (``EngineShape.self_driven``)
+                ``sourceKind`` is ``listener`` or ``scan``, never ``request``
+                or ``dispatched``): the engine runs work no caller sent
+                (``EngineShape.self_driven``)
             app_id: The app the starting control's spec run was started for
                 ('' for none, and on a shared engine). A private engine is
                 keyed by it (``TaskServer._engine_shape``), so every control
@@ -5620,9 +5622,10 @@ class TaskEngine(DAPBase):
         that as started when the entry source runs by itself (its declared
         ``sourceKind`` is ``listener`` or ``scan``, ``self_driven``): a scan of
         a small folder finishes before the first poll, and it succeeded. A
-        request source that completes before it could take data never served
-        anything, and a request waiting to be served (``start=False``) needs a
-        live engine either way: both raise ``TASK_COMPLETED`` as before. A run
+        caller-driven source (``request`` or ``dispatched``) that completes
+        before it could take data never served anything, and a request
+        waiting to be served (``start=False``) needs a live engine either
+        way: both raise ``TASK_COMPLETED`` as before. A run
         that failed never reads COMPLETED (a non-zero exit or a crash reads
         CANCELLED) and raises its own failure below.
 
@@ -6084,8 +6087,8 @@ class TaskEngine(DAPBase):
         """
         Whether this private engine runs its own source's run: its whole run, after service-up, is busy (``TaskMetrics``).
 
-        A source that drives itself (``self_driven``) and is not a listener
-        is a ``scan``: it reads on its own from service-up until it ends, and
+        A source that drives itself (``self_driven``: never a ``request`` or
+        a ``dispatched`` one) and is not a listener is a ``scan``: it reads on its own from service-up until it ends, and
         nothing of it passes through a request the server forwards, so the
         run itself is the server's measure of work in progress. A request
         source's work arrives as requests the server forwards

@@ -5,13 +5,14 @@
 
 """The readiness notes a source publishes: the node's button is an `open-tool` note.
 
-Pins plan 3.6 / B2: a request source names the front end that talks to it
-(`open-tool` = the app id) with its own node id beside it, so the host opens
-that app's document bound to the running control; no page URL is composed
-any more (the button's link and the page servers are gone). P4: every
-request source carries the Playground's note, the webhook too, beside the
-data door it keeps; the set of request sources is the services' own
-`sourceKind` declarations.
+Pins plan 3.6 / B2: a caller-driven source names the front end that talks to
+it (`open-tool` = the app id) with its own node id beside it, so the host
+opens that app's document bound to the running control; no page URL is
+composed any more (the button's link and the page servers are gone). P4:
+every caller-driven source carries the Playground's note, the webhook too,
+beside the data door it keeps; the set of them is the services' own
+`sourceKind` declarations -- `request` (its callers start it) and
+`dispatched` (the start carries the work, so a schedule can be the caller).
 """
 
 import importlib.util
@@ -97,14 +98,21 @@ def _read_service(path):
     return json.loads(re.sub(r',\s*([}\]])', r'\1', ''.join(out)), strict=False)
 
 
-def _request_source_services():
-    """Every source service under nodes/src/nodes that declares `sourceKind: request`, by file."""
+#: The declared kinds whose work arrives WITH the start, so the Playground can
+#: be the caller (``engine_key.CALLER_DRIVEN_SOURCE_KINDS``, declared there for
+#: the server and here for the nodes, which do not import it).
+CALLER_DRIVEN_KINDS = ('request', 'dispatched')
+
+
+def _caller_driven_source_services():
+    """Every source service under nodes/src/nodes whose `sourceKind` is caller-driven, by file."""
+    pattern = re.compile(r'"sourceKind"\s*:\s*"(?:' + '|'.join(CALLER_DRIVEN_KINDS) + r')"')
     found = {}
     for path in sorted(NODES_ROOT.rglob('services*.json')):
-        if not re.search(r'"sourceKind"\s*:\s*"request"', path.read_text(encoding='utf-8')):
+        if not pattern.search(path.read_text(encoding='utf-8')):
             continue
         service = _read_service(path)
-        if service.get('sourceKind') == 'request' and 'source' in service.get('classType', []):
+        if service.get('sourceKind') in CALLER_DRIVEN_KINDS and 'source' in service.get('classType', []):
             found[path.relative_to(NODES_ROOT).as_posix()] = service
     return found
 
@@ -114,9 +122,12 @@ def _request_source_services():
     [
         ('chat', 'rocketride.playground', 'Open in Playground'),
         ('dropper', 'rocketride.playground', 'Open in Playground'),
+        # The Agent source has no door of its own either: it is reached by
+        # address, and its whole interaction is a prompt and an answer
+        ('agent_source', 'rocketride.playground', 'Open in Playground'),
     ],
 )
-def test_door_less_request_sources_publish_the_open_tool_note(source_module, logical_type, app_id, label):
+def test_door_less_caller_driven_sources_publish_the_open_tool_note(source_module, logical_type, app_id, label):
     """The note names the app and the node; the node id is the control's source placeholder."""
     notes = _notes_of(source_module, logical_type)
     assert len(notes) == 1
@@ -160,8 +171,8 @@ def test_a_source_entered_by_tool_calls_has_no_button_yet(source_module):
     assert _usr_calls(source_module, 'tools') == []
 
 
-def test_a_source_that_is_not_a_request_source_has_no_button(source_module):
-    """The legacy toolchain door is not a request source: its door only."""
+def test_a_source_that_is_not_caller_driven_has_no_button(source_module):
+    """The legacy toolchain door is not a caller-driven source: its door only."""
     notes = _notes_of(source_module, 'adtoolchain')
     assert len(notes) == 1
     assert 'open-tool' not in notes[0]
@@ -175,6 +186,7 @@ def test_a_source_that_is_not_a_request_source_has_no_button(source_module):
         ('dropper', 'Dropper ready - system is ready to process files'),
         ('tools', 'Tools ready - system is ready to accept tool calls'),
         ('webhook', 'Webhook ready - system is ready to accept requests'),
+        ('agent_source', 'Agent ready - system is ready to accept prompts'),
     ],
 )
 def test_each_source_reports_it_is_ready(source_module, logical_type, status):
@@ -184,23 +196,27 @@ def test_each_source_reports_it_is_ready(source_module, logical_type, status):
     source_module.monitorStatus.assert_called_once_with(status)
 
 
-def test_every_request_source_is_served_here_and_carries_the_button(source_module):
-    """The request sources taking data are the services' own declarations: each one runs this endpoint and has its note."""
-    services = _request_source_services()
+def test_every_caller_driven_source_is_served_here_and_carries_the_button(source_module):
+    """The caller-driven sources taking data are the services' own declarations: each one runs this endpoint and has its note."""
+    services = _caller_driven_source_services()
     # Guard against a vacuous pass: a moved directory would check nothing
-    assert services, f'no request source services found under {NODES_ROOT}'
+    assert services, f'no caller-driven source services found under {NODES_ROOT}'
+    # And against a pattern that silently stops matching one of the kinds
+    assert set(CALLER_DRIVEN_KINDS) == {service['sourceKind'] for service in services.values()}, (
+        'every caller-driven kind must be declared by some service, or this test stops covering it'
+    )
     served = set()
     for relpath, service in services.items():
-        # A request source anywhere else would publish no button: it must
-        # run this endpoint, or carry the note itself (and join this test)
+        # A caller-driven source anywhere else would publish no button: it
+        # must run this endpoint, or carry the note itself (and join this test)
         assert service.get('path') == 'nodes.webhook', (
-            f'{relpath} declares a request source that IEndpoint.py does not serve'
+            f'{relpath} declares a caller-driven source that IEndpoint.py does not serve'
         )
         # Entered by tool calls (a "tool" invoke channel, as the server's
         # interfaces() reads it): no button until the Playground makes them
         if 'tool' in (service.get('invoke') or {}):
             continue
         served.add(service['protocol'].split(':', 1)[0])
-    assert served == source_module.REQUEST_SOURCES
+    assert served == source_module.CALLER_DRIVEN_SOURCES
     for logical_type in sorted(served):
         assert any(note.get('open-tool') == 'rocketride.playground' for note in _notes_of(source_module, logical_type))

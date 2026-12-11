@@ -23,7 +23,7 @@
 """
 The pipeline ``parameters`` map and the per-call values it admits (plan 5.2, 5.4).
 
-A ``.pipe`` exposes per-call parameters as a pure string map::
+A ``.pipe`` exposes per-call parameters as a map::
 
     "parameters": {"maxEdge": "depth_estimate_1.max_edge"}
 
@@ -36,12 +36,27 @@ which those are from the engine's ``params`` descriptors, and the engine
 refuses the flag on credential-shaped leaves at load, so the same check
 covers them here.
 
+A value may instead be an OBJECT naming the same target and saying the
+parameter is required::
+
+    "parameters": {"notifyEmail": {"target": "mail_1.defaultTo", "required": true}}
+
+``required`` is a statement about the PUBLICATION, not about the node's schema:
+it says a run of this pipeline must be given the value, so the screen that
+stores a deployment's dispatch (and any other form built from
+``interfaces()``) refuses to save without one. The leaf still has its own
+default, which is what an unrequired parameter falls back to. The two forms
+are the same parameter: a string is the object with ``required`` false, and
+every reader goes through :func:`target_of`, so an older artifact's pure
+string map keeps working unchanged.
+
 Two readers, one rule:
 
 - ``validate_parameters`` checks the MAP itself, at validate, execute and
   publish (plan 5.4 items 1, 3, 4): well-formed, public names
   ``[A-Za-z0-9_]+``, every target naming an existing component and a
-  ``param``-flagged leaf of it, in whichever branch.
+  ``param``-flagged leaf of it, in whichever branch, and an object form
+  carrying nothing but ``target`` and a boolean ``required``.
 - ``resolve_call_params`` turns the caller's ADMITTED params (public name ->
   value, already filtered by name against the map) into the per-node map the
   engine applies (``{nodeId: {path: value}}``) through the node's own
@@ -66,22 +81,67 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 #: A public parameter name (plan 5.4 item 1).
 PUBLIC_NAME = re.compile(r'^[A-Za-z0-9_]+$')
 
+#: The members a parameter's object form may carry. ``target`` is the same
+#: ``nodeId.configKey`` the string form is; ``required`` says a run must be
+#: given the value.
+TARGET_MEMBER = 'target'
+REQUIRED_MEMBER = 'required'
+OBJECT_MEMBERS = (TARGET_MEMBER, REQUIRED_MEMBER)
+
 
 # ==== Helpers ====================================================================
 
 
-def parse_target(target: Any) -> Optional[Tuple[str, str]]:
+def target_of(value: Any) -> Any:
     """
-    Split a map value ``nodeId.configKey`` into its component id and key.
+    The target a map value names, whichever form it is written in.
 
     Args:
-        target: The map value.
+        value: The map value: the target string, or an object carrying it.
+
+    Returns:
+        The target, as the value gives it (not necessarily a string: what it
+        is is :func:`parse_target`'s judgement).
+    """
+    if isinstance(value, Mapping):
+        return value.get(TARGET_MEMBER)
+    return value
+
+
+def required_of(value: Any) -> bool:
+    """
+    Whether a map value says a run must be given this parameter.
+
+    Only the object form can say so, and only with ``true``: a string
+    parameter is never required, and neither is one whose object omits the
+    member.
+
+    Args:
+        value: The map value.
+
+    Returns:
+        True when the parameter is required.
+    """
+    return isinstance(value, Mapping) and value.get(REQUIRED_MEMBER) is True
+
+
+def parse_target(value: Any) -> Optional[Tuple[str, str]]:
+    """
+    Split a map value's ``nodeId.configKey`` into its component id and key.
+
+    Takes either form: the target string, or the object that names it under
+    ``target`` (:func:`target_of`), so every reader of the map reads both.
+
+    Args:
+        value: The map value.
 
     Returns:
         ``(node_id, key)`` (the key keeps its own dots), or None when the
-        value is not a string of at least two non-empty dot-separated segments.
+        target is not a string of at least two non-empty dot-separated
+        segments.
     """
-    # Step 1: only a string can be a target (the object form {node, key} is refused)
+    # Step 1: the target, out of whichever form the value is written in
+    target = target_of(value)
     if not isinstance(target, str):
         return None
     # Step 2: the FIRST dot separates the component id from the key; the key
@@ -159,20 +219,40 @@ def validate_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
         if not isinstance(name, str) or not PUBLIC_NAME.match(name):
             errors.append({'id': 'parameters', 'message': f'parameter name {label!r} must match [A-Za-z0-9_]+'})
             continue
-        # Step 3: the target is nodeId.configKey, nothing else
+        # Step 3: the object form carries the target and nothing but a
+        # boolean `required` beside it. Checked before the target, so a
+        # misspelled member is named as the member it is, not as a bad target
+        if isinstance(target, Mapping):
+            unknown = sorted(str(member) for member in target if member not in OBJECT_MEMBERS)
+            if unknown:
+                errors.append(
+                    {
+                        'id': 'parameters',
+                        'message': f'parameter {label!r} carries {", ".join(unknown)}: '
+                        f'an object parameter takes {TARGET_MEMBER} and {REQUIRED_MEMBER} only',
+                    }
+                )
+                continue
+            if REQUIRED_MEMBER in target and not isinstance(target[REQUIRED_MEMBER], bool):
+                errors.append(
+                    {'id': 'parameters', 'message': f'parameter {label!r}: {REQUIRED_MEMBER} must be true or false'}
+                )
+                continue
+
+        # Step 4: the target is nodeId.configKey, nothing else
         parsed = parse_target(target)
         if parsed is None:
             errors.append(
                 {'id': 'parameters', 'message': f'parameter {label!r} must target nodeId.configKey, got {target!r}'}
             )
             continue
-        # Step 4: the component must exist in THIS pipeline
+        # Step 5: the component must exist in THIS pipeline
         node_id, key = parsed
         component = components.get(node_id)
         if component is None:
             errors.append({'id': 'parameters', 'message': f'parameter {label!r} targets unknown component {node_id!r}'})
             continue
-        # Step 5: the key must be a leaf of the node, in whichever branch, and
+        # Step 6: the key must be a leaf of the node, in whichever branch, and
         # a param-flagged one; the resolver decides both (credential-shaped
         # leaves are never param-flagged, so one membership test covers the
         # engine's refusals)
@@ -206,6 +286,9 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
     type, title, description, enum and bounds (the node's own params
     descriptor) and the default, which is what a call gets when it omits the
     parameter: the component's configured value, else the node's default.
+    ``required`` rides a parameter the map declares as required, and only
+    then, so a form built from this answer refuses to save without a value
+    while an older reader sees exactly what it saw before.
     The target (nodeId.configKey) is NOT told: the pipeline's interior is
     the publisher's. A parameter is never credential-shaped (the engine
     refuses the flag on secret, env, oauth2, upload and constant leaves), so
@@ -215,8 +298,8 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
         pipeline: The pipeline dict (components, optional parameters).
 
     Returns:
-        [{name, type, title, description, default, enum?, minimum?,
-        maximum?}]; an entry whose target does not resolve to a
+        [{name, type, title, description, default, required?, enum?,
+        minimum?, maximum?}]; an entry whose target does not resolve to a
         param-flagged leaf is left out (the map's own validation reports
         it at validate and publish).
     """
@@ -258,6 +341,10 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
                 default = values[short]
                 break
         entry: Dict[str, Any] = {'name': name, 'default': default}
+        # A parameter the PIPELINE requires, which is not a fact about the
+        # leaf: the node has its own default and runs happily without a call
+        if required_of(target):
+            entry[REQUIRED_MEMBER] = True
         for member in _DESCRIBED:
             if descriptor.get(member) is not None:
                 entry[member] = descriptor[member]

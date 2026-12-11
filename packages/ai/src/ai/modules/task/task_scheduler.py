@@ -62,7 +62,7 @@ from ai.account import account
 from ai.account.pipe_deploy import listing_of
 from . import deployment_failures, services_catalog
 from .deploy_events import broadcast_deploy_changed
-from .interfaces import schedule_refusal
+from .interfaces import CONST_DISPATCHED_SOURCE_KIND, schedule_refusal, source_kind_of
 from .task_control import DeploymentRef, unattended_attribution
 from .task_server_facade import start_server_task_as_team
 from .types import TaskError
@@ -99,6 +99,11 @@ class ScheduledRun:
     org_id: str = field(compare=False)
     cron: str = field(compare=False)
     cancelled: bool = field(default=False, compare=False)
+
+
+#: Why a dispatched source's firing is refused: its schedule stores the
+#: question each firing asks, and there is none to ask.
+NO_QUESTION = 'The schedule carries no question to ask: store a prompt for this source before it fires.'
 
 
 class TaskScheduler:
@@ -431,6 +436,23 @@ class TaskScheduler:
                 await self._pause_unfit(org_id, entry.key, refusal)
                 return
 
+            # A dispatched source's fire carries the work (plan package 2):
+            # the question this deployment stores for the source, and the
+            # values to ask it with. Nothing is dispatched for any other
+            # kind: a listener waits and a scan reads, and None says so
+            kind = await source_kind_of(pipeline, source_id, services_catalog.get_service)
+            dispatched = kind == CONST_DISPATCHED_SOURCE_KIND
+            dispatch_payload = str(sched.get('payload') or '') if dispatched else None
+            dispatch_params = dict(sched.get('params') or {}) if dispatched else None
+
+            # A firing with nothing to ask is not a run worth starting: the
+            # pipeline would answer an empty object and the history would show
+            # a run that worked. The editor refuses to save one; a record
+            # written before that rule, or by hand, is refused here instead
+            if dispatched and not (dispatch_payload or '').strip():
+                await self._record_refusal(entry.key, org_id, dep, NO_QUESTION)
+                return
+
             # The run's row of the unattended rung table (plan 8.3): a personal
             # (@me) pointer's run is the publisher's, billed to the stamp
             # written at pointer time (fires only ever read it); a team
@@ -467,6 +489,12 @@ class TaskScheduler:
                     trace_level=sched.get('traceLevel') or 'full',
                     debug_out=bool(sched.get('debugOut')),
                     listing=listing,
+                    # The work, for the one kind of source whose start
+                    # carries it: admitted before the start returns, so a
+                    # value the published version no longer exposes is a
+                    # refusal recorded below, not a run that answers nothing
+                    dispatch_payload=dispatch_payload,
+                    dispatch_params=dispatch_params,
                 )
             except PermissionError as e:
                 # Permission-shaped failures are permanent until a human acts —

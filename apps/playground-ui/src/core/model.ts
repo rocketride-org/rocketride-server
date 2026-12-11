@@ -17,11 +17,12 @@
 /**
  * How work reaches a source, as its service declares it (`sourceKind`):
  * every unit arrives as a caller's request, it listens on an outside
- * channel, or it reads a store on its own.
+ * channel, it reads a store on its own, or the start carries the work (the
+ * Agent source, which a caller dispatches and a schedule fires).
  */
-export type SourceKind = 'request' | 'listener' | 'scan';
+export type SourceKind = 'request' | 'listener' | 'scan' | 'dispatched';
 
-/** How a request reaches a request source. */
+/** How a request reaches a caller-driven source. */
 export type SourceEntry = 'data' | 'tool';
 
 /** The lane typed input is sent on, and the MIME type that selects it. */
@@ -69,6 +70,8 @@ export interface AgentListing {
 export interface AgentParameter {
 	name: string;
 	default: unknown;
+	/** The pipeline REQUIRES a value: the form refuses to send without one. */
+	required?: boolean;
 	type?: string;
 	title?: string;
 	description?: string;

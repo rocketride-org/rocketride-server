@@ -52,7 +52,8 @@ owns it, holds the one engine, each with its own IGlobal set. Nothing else
 decides sharing, with one conservative exception: a shape that can serve
 only one owner keeps ``hash:ownerId`` on every rung. Its entry source driving
 itself (``EngineContent.self_driven``, read from the source's declared
-``sourceKind``, which the caller hands in) is decided here; any other reason
+``sourceKind``, which the caller hands in: every kind but the caller-driven
+``request`` and ``dispatched``) is decided here; any other reason
 the caller states through ``private``. A RocketRide cloud database node is
 not one: its engine holds no DSN, and each handle is authorized at its open,
 so its shape shares like any other.
@@ -89,6 +90,18 @@ OWNER_QUALIFIED_RUNGS = frozenset({'spec'})
 #: declared by the services and read by ``interfaces.source_kind``, the one
 #: rule for what a source is; the caller hands the kind in through ``facts``.
 CONST_REQUEST_SOURCE_KIND = 'request'
+
+#: The declared kinds whose work arrives THROUGH THE SERVER rather than being
+#: found by the source itself, so their engines share by shape: ``request``
+#: and ``dispatched``. A ``dispatched`` source (the Agent source) is called
+#: the way a request source is -- the dispatch carries its payload and the
+#: run's parameters, and its configuration rides the control's first open --
+#: and differs only in having something to do at fire time, which is a
+#: schedule rule (``interfaces.schedule_refusal``), not an engine one. So it
+#: is deliberately NOT self-driven: a published agent is one shared artifact
+#: that many controls run with their own prompts, and a repeated firing pays
+#: no process start.
+CALLER_DRIVEN_SOURCE_KINDS = frozenset({CONST_REQUEST_SOURCE_KIND, 'dispatched'})
 
 #: Separates the hash from the digest of off-policy engine properties, and
 #: the owner from what precedes it, in an engine key.
@@ -718,15 +731,16 @@ class EngineContent:
         control: it is keyed by its owner and by that control on every rung
         (``key``), so two of one owner's controls of the same shape never
         share one (and the engine-level work of a scan, answered only on an
-        engine one control holds, is never refused for sharing). A ``request``
-        source (:data:`CONST_REQUEST_SOURCE_KIND`: a webhook, a chat, the
-        Pipeline Tool) receives its work from the server, each request stamped
-        with its control, and shares by shape. A service that declares no kind
-        is a ``scan`` by ``interfaces.source_kind``, and any kind but
-        ``request`` (one this module was not handed, '' for a spec without its
-        source) is taken as self-driven: the conservative reading.
+        engine one control holds, is never refused for sharing). A
+        caller-driven source (:data:`CALLER_DRIVEN_SOURCE_KINDS`: a webhook, a
+        chat, the Pipeline Tool, the Agent source) receives its work from the
+        server, each request or dispatch stamped with its control, and shares
+        by shape. A service that declares no kind is a ``scan`` by
+        ``interfaces.source_kind``, and any other kind (one this module was
+        not handed, '' for a spec without its source) is taken as self-driven:
+        the conservative reading.
         """
-        return self.source_kind != CONST_REQUEST_SOURCE_KIND
+        return self.source_kind not in CALLER_DRIVEN_SOURCE_KINDS
 
     def key(
         self,

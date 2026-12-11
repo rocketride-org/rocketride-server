@@ -59,6 +59,7 @@ import { registerTaskCommands } from './commands/tasks';
 import { registerStoreCommands } from './commands/store';
 import { registerValidateCommands } from './commands/validate';
 import { registerAppCommands } from './commands/app';
+import { registerAgentCommands } from './commands/agent';
 import { registerDeployCommands } from './commands/deploy';
 import { registerPipeCommands } from './commands/pipe';
 import { registerProfileCommands } from './commands/profile';
@@ -123,6 +124,7 @@ Getting started:
   rocketride app dev clock --open                  live preview; updates on save
   rocketride app deploy clock --publish @me        deploy and put it on your desktop
   rocketride pipe new ingest                       new pipeline in ./pipelines/ingest/
+  rocketride agent ask acme.brief "What changed?"    ask an agent one question
 
 Connections (.env, written by 'rocketride login' / 'init'):
   ROCKETRIDE_URI / ROCKETRIDE_APIKEY                 development: start, upload, validate,
@@ -140,6 +142,7 @@ Run 'rocketride <command> --help' for details, e.g. 'rocketride app --help'.`,
 	registerAppCommands(program);
 	registerPipeCommands(program);
 	registerDeployCommands(program);
+	registerAgentCommands(program);
 	registerProfileCommands(program);
 	return program;
 }

@@ -61,6 +61,7 @@ import { sourceKindOf } from './panels/deploy/sourceKind';
 import type { SourceKind } from './panels/deploy/sourceKind';
 import { sourceInputLanes } from './panels/params/callBody';
 import { paramTargetProviders, pipelineExampleParams } from './panels/params/callExamples';
+import { pipelineParameters } from 'shared/components/parameter-form';
 import type { ServiceParamDescriptor } from 'rocketride';
 
 
@@ -461,6 +462,13 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 		};
 	}, []);
 	const targetedProviders = useMemo(() => paramTargetProviders(project?.parameters, components), [project?.parameters, components]);
+	// What a CALLER is told about this pipeline's parameters (the same rule the
+	// server's interfaces() applies): the schedule editor's form renders from
+	// it, and it never carries the node or field behind a public name
+	const publicParameters = useMemo(
+		() => pipelineParameters(project ?? undefined, (provider) => servicesJson?.[provider]?.params),
+		[project, servicesJson]
+	);
 	useEffect(() => {
 		// Step 1: the targeted providers the summary does not describe and nobody asked for yet
 		if (!getNodeSchema) return;
@@ -753,6 +761,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 				<DeployTab
 					{...(deploy ? { deploy } : {})}
 					sources={sources}
+					parameters={publicParameters}
 					pipelineName={project?.name ?? ''}
 					isReadonly={isReadonly}
 					isDirty={isDirty}

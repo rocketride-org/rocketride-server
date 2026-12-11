@@ -100,10 +100,12 @@ export interface ServiceSummary {
 	invoke?: Record<string, ServiceInvokeSlot>;
 	/**
 	 * How work reaches a source: every unit of work arrives as a caller's
-	 * request, it listens on an outside channel, or it reads a store on its
-	 * own. Declared by sources only; a source that declares none is a scan.
+	 * `request`, it is a `listener` on an outside channel, it is a `scan`
+	 * that reads a store on its own, or it is `dispatched` — the start
+	 * carries the work, which is how a source is both called and scheduled.
+	 * Declared by sources only; a source that declares none is a scan.
 	 */
-	sourceKind?: 'request' | 'listener' | 'scan';
+	sourceKind?: 'request' | 'listener' | 'scan' | 'dispatched';
 	/** Tile/card rendering hint for the pipeline editor. */
 	tile?: Record<string, unknown>;
 	/**

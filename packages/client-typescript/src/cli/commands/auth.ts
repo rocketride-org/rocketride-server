@@ -560,9 +560,12 @@ pair unless --no-deploy.`,
 					apikey = login.apikey;
 				}
 
-				// step: services catalog + schemas over one connection
+				// step: services catalog + schemas over one connection. The FULL
+				// definitions: the schema files are what a generator, a builder
+				// or an agent reads to know what a component takes, and a
+				// summary carries no configuration schema at all
 				const client = await connectClient({ uri, apikey });
-				const servicesResponse = await client.getServices();
+				const servicesResponse = await client.getServices({ definitions: true });
 				const services = (servicesResponse.services || {}) as Record<string, unknown>;
 				syncServiceCatalog(workspaceRoot, services, (line) => out.line(line));
 				await disconnectAll();

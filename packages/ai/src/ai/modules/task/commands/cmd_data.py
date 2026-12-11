@@ -104,11 +104,14 @@ class _Frame:
             binding; the recorded engine for a frame of an open pipe).
         correlation_id: The server-minted request id of the binding.
         params: The admitted per-call params, per node (an open only).
+        param_names: The same admitted params by public name (an open only):
+            what a delivery slot's envelope carries.
     """
 
     engine: 'TaskEngine'
     correlation_id: str
     params: Optional[Dict[str, Dict[str, Any]]] = None
+    param_names: Optional[Dict[str, Any]] = None
     record: Optional[OpenPipe] = None
 
 
@@ -409,7 +412,8 @@ class DataCommands(DAPConn):
         # against the control's parameters map, then by value against the
         # node's descriptors (plan 5.4 item 5); a rejected key never reaches
         # the engine
-        params = control.resolve_params(control.check_params(arguments.pop('params', None)))
+        admitted = control.check_params(arguments.pop('params', None))
+        params = control.resolve_params(admitted)
 
         # Step 4: credit, on the control's paying unit, before any bytes reach
         # the subprocess (plan 0 S9); the engine-side gate stays for the
@@ -418,7 +422,12 @@ class DataCommands(DAPConn):
 
         # Step 5: a server-minted request id; a client never names another
         # request's binding (ALB seam 7)
-        return _Frame(engine=engine, correlation_id=uuid.uuid4().hex, params=params)
+        return _Frame(
+            engine=engine,
+            correlation_id=uuid.uuid4().hex,
+            params=params,
+            param_names=admitted,
+        )
 
     @staticmethod
     def _attached_binding(
@@ -534,6 +543,7 @@ class DataCommands(DAPConn):
             arguments,
             correlation_id=frame.correlation_id,
             params=frame.params,
+            param_names=frame.param_names,
             caller=caller,
         )
         # An open carries its request id in the clear too: the engine's

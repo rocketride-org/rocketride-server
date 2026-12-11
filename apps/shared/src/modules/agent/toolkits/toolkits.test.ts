@@ -558,7 +558,7 @@ test('the cards of a published deployment name its audience in words: you, team 
 			'Pause the schedule of Nightly digest (cron_1) for you',
 			'Resume the schedule of Nightly digest (cron_1) for team Support',
 			'Run Nightly digest (webhook_1) for team Support now',
-			'Change tracing of Nightly digest (webhook_1) for everyone',
+			'Change the run settings of Nightly digest (webhook_1) for everyone',
 		]
 	);
 });
