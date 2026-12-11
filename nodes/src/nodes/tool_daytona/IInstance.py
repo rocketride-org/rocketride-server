@@ -57,7 +57,9 @@ _SESSION_NOTE = (
 
 #: A user name and password written after a URL's scheme, up to its @: the API URL may carry one, and an SDK
 #: error can quote that URL whole (a parse failure)
-_URL_LOGIN = re.compile(r'(?<=://)[^\s/?#@]+@')
+#: To the LAST @ before the path, as the clients read the host (rpartition('@'), as Mem0's and ArangoDB's
+#: _without_login do): a password may hold a raw @, and cutting at the first one would show its tail
+_URL_LOGIN = re.compile(r'(?<=://)[^\s/?#]*@')
 
 
 def _said(error: BaseException) -> str:
