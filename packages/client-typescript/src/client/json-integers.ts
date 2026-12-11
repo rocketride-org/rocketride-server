@@ -31,11 +31,12 @@
  * client -- reading the same file with Python's arbitrary-precision ints -- gets
  * the value that was written. One file, two clients, two answers.
  *
- * `packPipe` is the caller, and it reads a file someone else owns, so it may not
+ * `packPipe` is the first caller, and it reads a file someone else owns, so it may not
  * round it: it ships the pipe's own bytes in the zip while sending a dict parsed
  * from those same bytes beside it, so a rounded literal makes the artifact and the
  * dict disagree about the pipeline they describe -- and the zip, which carries the
  * exact digits, is the one the server snapshots.
+ * The CLI's two pipeline loaders (`validate`, and `start`/`upload --pipeline`) call it too.
  *
  * Lives in `src/client` because that is the one directory both the CLI's tsconfig
  * and the package's own tsconfig compile.

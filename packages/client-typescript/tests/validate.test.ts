@@ -141,6 +141,21 @@ describe('loadPipelineFile', () => {
 		expect(result.config).toBeUndefined();
 		expect(result.error).toContain('File not found');
 	});
+
+	it.each(['1e400', '-1e400', '1e-400', '9007199254740993'])('refuses %s, a number this client cannot read back as written, before anything is sent', (literal) => {
+		const file = path.join(tmpDir, 'number.pipe');
+		fs.writeFileSync(file, `{"schema": 2, "components": [{"id": "llm_1", "config": {"temperature": ${literal}}}], "project_id": "p1"}`);
+		const result = loadPipelineFile(file);
+		expect(result.config).toBeUndefined();
+		expect(result.error).toContain(`Invalid JSON in ${file}: `);
+		expect(result.error).toContain(`${literal} in the file `);
+	});
+
+	it.each(['1e400', '9007199254740993'])('start and upload --pipeline refuse %s the same way (loadPipelineConfig)', (literal) => {
+		const file = path.join(tmpDir, 'number.pipe');
+		fs.writeFileSync(file, `{"pipeline": {"components": [{"id": "llm_1", "config": {"temperature": ${literal}}}]}}`);
+		expect(() => common.loadPipelineConfig(file)).toThrow(new RegExp(`Invalid JSON format in .*\\.pipe: the (number|integer) ${literal} in the file `));
+	});
 });
 
 // ── validateExitCode ─────────────────────────────────────────────────────────
