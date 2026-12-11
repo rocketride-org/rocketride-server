@@ -105,6 +105,9 @@ class IInstance(IInstanceBase):
         """
         if self._call is None:
             settings = self.settings
+            # The caller's user id is xTrace's per-person scope, a store the server cannot key for the node: it is
+            # read here and nowhere else, the two identity-persist findings the catalog lint test lists for this
+            # node (VENDOR_USER_SCOPES in tests/test_lint_node_code.py)
             self._call = SimpleNamespace(
                 user_id=self.caller.userId,
                 agent_id=self.IGlobal.agent_id,
@@ -315,35 +318,37 @@ class IInstance(IInstanceBase):
             raw_limit = call.search_limit
         limit = max(1, min(100, raw_limit))
 
-        payload: Dict[str, Any] = {'query': query, 'mode': mode, 'limit': limit}
+        # xTrace ANDs every filter in one search, so the caller's user id beside the groups would find only the
+        # caller's own group memories. Two scopes, searched apart: the caller's own memory under their user id,
+        # and the groups' memory, shared by everyone who calls the node, with no user filter
+        scopes: List[Dict[str, Any]] = []
         if user_id:
-            payload['user_id'] = user_id
+            scopes.append({'user_id': user_id})
         if group_ids:
-            payload['group_ids'] = group_ids
-        if call.agent_id:
-            payload['agent_id'] = call.agent_id
-        if call.app_id:
-            payload['app_id'] = call.app_id
+            scopes.append({'group_ids': group_ids})
 
-        try:
-            resp = _request_with_retry('POST', '/v1/memories/search', cfg.client, payload=payload)
-        except RuntimeError as exc:
-            return {'success': False, 'context': '', 'results': [], 'count': 0, 'error': str(exc)}
+        contexts: List[str] = []
+        rows: List[Dict[str, Any]] = []
+        for scope in scopes:
+            payload: Dict[str, Any] = {'query': query, 'mode': mode, 'limit': limit, **scope}
+            if call.agent_id:
+                payload['agent_id'] = call.agent_id
+            if call.app_id:
+                payload['app_id'] = call.app_id
 
-        data = resp.get('data') or []
-        results = [
-            {
-                'id': row.get('id', ''),
-                'type': row.get('type', ''),
-                'text': row.get('text', ''),
-                'score': row.get('score'),
-            }
-            for row in data
-            if isinstance(row, dict)
-        ]
+            try:
+                resp = _request_with_retry('POST', '/v1/memories/search', cfg.client, payload=payload)
+            except RuntimeError as exc:
+                return {'success': False, 'context': '', 'results': [], 'count': 0, 'error': str(exc)}
+
+            if resp.get('context'):
+                contexts.append(str(resp['context']))
+            rows.extend(row for row in resp.get('data') or [] if isinstance(row, dict))
+
+        results = _merge_rows(rows, limit, merged=len(scopes) > 1)
         return {
             'success': True,
-            'context': resp.get('context') or '',
+            'context': '\n\n'.join(contexts),
             'results': results,
             'count': len(results),
         }
@@ -393,6 +398,54 @@ def _coerce_messages(messages: Any, content: Any, role: Any) -> List[Dict[str, s
     if not out and content is not None and str(content).strip():
         out.append({'role': str(role or 'user'), 'content': str(content)})
     return out
+
+
+def _merge_rows(rows: List[Dict[str, Any]], limit: int, *, merged: bool) -> List[Dict[str, Any]]:
+    """Shape a recall's search rows for the tool, each memory once.
+
+    One search's rows keep xTrace's order. Rows from two searches (the caller's
+    own and the groups') are one ranking: highest score first, a row with no
+    score after every scored one, ties in the order they came; a memory both
+    searches found is kept once, at its first place, and the list is cut to the
+    recall's limit, which each search also had.
+
+    Args:
+        rows: The searches' rows, in the order the searches answered.
+        limit: The most rows a recall returns.
+        merged: Whether the rows come from more than one search.
+
+    Returns:
+        The rows as ``{id, type, text, score}``.
+    """
+    shaped: List[Dict[str, Any]] = []
+    seen = set()
+    for row in rows:
+        row_id = row.get('id', '')
+        # A row with no id cannot be matched to another: it is kept as it came
+        if row_id not in (None, ''):
+            if str(row_id) in seen:
+                continue
+            seen.add(str(row_id))
+        shaped.append(
+            {
+                'id': row_id,
+                'type': row.get('type', ''),
+                'text': row.get('text', ''),
+                'score': row.get('score'),
+            }
+        )
+    if not merged:
+        return shaped
+
+    def _rank(row: Dict[str, Any]) -> tuple:
+        """Sort key: scored rows by score, highest first, then the unscored."""
+        score = row['score']
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            return (0, -score)
+        return (1, 0)
+
+    # sorted is stable: equal scores keep the order the searches answered in
+    return sorted(shaped, key=_rank)[:limit]
 
 
 def _request_with_retry(

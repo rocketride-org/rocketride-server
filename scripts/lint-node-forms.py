@@ -47,6 +47,11 @@ rule:
                        engine refuses it.
   base-cycle           a listed field whose ``base`` leads back to itself.
   duplicate-field      two listed names that resolve to the same field.
+  one-of               a ``oneOf`` the server would refuse
+                       (credential_types.read_one_of): not a list of two or
+                       more non-empty groups of the form's short field names,
+                       a name in two groups (or twice in one), a name the form
+                       has no field for, or a field the form requires.
   type-agrees          two files of one credential type must offer the same
                        form: the same label and description, the same fields
                        in the same order (the engine refuses two forms of
@@ -621,6 +626,39 @@ def _differs(one: dict, other: dict) -> list[str]:
     return sorted(key for key in set(one) | set(other) if one.get(key) != other.get(key))
 
 
+def one_of_problem(raw, fields: dict) -> str | None:
+    """
+    What the server would refuse in a block's ``oneOf``, as ``credential_types.read_one_of`` reads it, or None.
+
+    Args:
+        raw: The block's ``oneOf`` as written.
+        fields: The form's resolved fields by short name.
+
+    Returns:
+        The sentence a person reads, or None when the groups are ones the server takes.
+    """
+    if not isinstance(raw, list) or len(raw) < 2:
+        return '"oneOf" is not a list of two or more groups of field names'
+    seen: set = set()
+    for group in raw:
+        if not isinstance(group, list) or not group:
+            return '"oneOf" holds a group that is not a non-empty list of field names'
+        for one in group:
+            if not isinstance(one, str) or not one:
+                return '"oneOf" holds a group that is not a non-empty list of field names'
+            if one in seen:
+                return f'"oneOf" names {one} twice'
+            seen.add(one)
+    # Short names, as the server matches them: a dotted definition name is no field of the type
+    unknown = [one for group in raw for one in group if one not in fields]
+    if unknown:
+        return f'"oneOf" names {", ".join(unknown)}, which the form has no field for'
+    required = [one for group in raw for one in group if fields[one].get('required') is True]
+    if required:
+        return f'"oneOf" names {", ".join(required)}, which the form requires: a connection holds one group or another'
+    return None
+
+
 def check_form(name: str, service: dict, context: Context, forms: dict) -> list[Finding]:
     """
     Check one node's connection form: its block, its two sentences, and its fields.
@@ -724,6 +762,12 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
     # so a flag a central definition of the same name lends today is not counted as the form's own
     after = resolve_form(listed, own, context.survives)
     by_name = {field.get('name'): field for field in after.values()}
+
+    # The server refuses a oneOf it cannot read when the node loads: reported here, so a form is not taken unread
+    if 'oneOf' in block:
+        problem = one_of_problem(block['oneOf'], by_name)
+        if problem:
+            out.append(Finding('one-of', name, f'its {kind} block {problem}'))
 
     # A field the committed list holds secret must say so, with or without the central file
     for one in context.secrets.get(kind, []):
@@ -867,7 +911,16 @@ def env_declarations(parsed: dict) -> list[Finding]:
     """
     out: list[Finding] = []
 
-    def walk(node, where: str, name: str) -> None:
+    def walk(node, where: str, name: str, branches: bool = False) -> None:
+        """
+        Report every ``"env"`` in one node of a service file, then walk its members.
+
+        Args:
+            node: The node to search: a dict, a list, or a scalar (ignored).
+            where: The node's dotted path in the file, for the finding.
+            name: The service file's name, for the finding.
+            branches: True when ``node`` is a selector's ``enum`` map, whose keys are branch names.
+        """
         if isinstance(node, dict):
             value = node.get('env')
             if isinstance(value, str):
@@ -880,7 +933,12 @@ def env_declarations(parsed: dict) -> list[Finding]:
                     )
                 )
             for key, child in node.items():
-                walk(child, f'{where}.{key}' if where else str(key), name)
+                # A field's default is a value the node receives, not field metadata: an "env" in it is the
+                # application's own (an MCP server's environment map may hold {"env": "production"}). A key
+                # of a selector's enum map is a branch name, so a branch called "default" is still walked
+                if key == 'default' and not branches:
+                    continue
+                walk(child, f'{where}.{key}' if where else str(key), name, key == 'enum')
         elif isinstance(node, list):
             for index, child in enumerate(node):
                 walk(child, f'{where}[{index}]', name)

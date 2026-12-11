@@ -168,12 +168,27 @@ def test_the_connection_profile_asks_once_and_connects_with_the_connections_host
     assert node.connection is None and node.client is None
 
 
-def test_the_nodes_own_password_is_not_read_beside_a_connection(opened):
+@pytest.mark.parametrize('password', ['own-password', ' '])
+def test_a_password_of_the_nodes_own_beside_a_connection_is_refused_before_any_fetch(opened, password):
+    """Red on the code that dropped the node's own password unseen and connected with the connection's."""
     served = StandInServer({'falkordb': {**HOST_CONNECTION, 'password': ''}})
-    node = _node({**ON_CONNECTION, 'password': 'own-password'}, served)
+    node = _node({**ON_CONNECTION, 'password': password}, served)
+    with pytest.raises(ValueError, match='its own Password must be empty') as refused:
+        node.beginGlobal()
+    assert 'own-password' not in str(refused.value)
+    assert served.fetches == []
+    assert opened == [] and node.client is None and node.connection is None
+
+
+@pytest.mark.parametrize('password', ['', None])
+def test_an_empty_password_of_the_nodes_own_keeps_the_connection_profile_valid(opened, password):
+    served = StandInServer({'falkordb': HOST_CONNECTION})
+    node = _node({**ON_CONNECTION, 'password': password}, served)
     node.beginGlobal()
     assert served.fetches == [('falkordb', ())]
-    assert opened == [('kwargs', {'host': 'db.example.com', 'port': 6380, 'username': 'default', 'ssl': True})]
+    assert opened == [
+        ('kwargs', {'host': 'db.example.com', 'port': 6380, 'username': 'default', 'password': SECRET, 'ssl': True})
+    ]
     node.endGlobal()
 
 
@@ -265,6 +280,22 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_no_client_i
     assert 'Settings > Agent Connections' in message
     assert not isinstance(refused.value, CredentialRefused)
     assert opened == [] and node.client is None and node.connection is None
+
+
+def test_a_start_that_fails_after_the_client_opened_closes_it_and_lets_the_login_go(opened, monkeypatch):
+    """Red on the code that left the client and the connection set when the graph list failed after the connect."""
+    closed: list = []
+
+    def unreachable(client):
+        raise ConnectionError('the server went away')
+
+    monkeypatch.setattr(_glb_mod.FalkorDB, 'list_graphs', unreachable)
+    monkeypatch.setattr(_glb_mod.FalkorDB, 'close', lambda client: closed.append(client))
+    node = _node(ON_CONNECTION, StandInServer({'falkordb': HOST_CONNECTION}))
+    with pytest.raises(ConnectionError):
+        node.beginGlobal()
+    assert len(opened) == 1 and len(closed) == 1
+    assert node.client is None and node.connection is None
 
 
 @pytest.mark.parametrize(

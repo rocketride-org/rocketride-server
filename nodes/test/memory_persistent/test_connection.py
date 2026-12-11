@@ -132,6 +132,13 @@ def test_a_connection_with_no_login_reaches_a_server_with_no_authentication_on_t
     assert built == [{'host': 'cache.example.com', 'port': 6379, 'password': None, 'username': None, 'ssl': False}]
 
 
+@pytest.mark.parametrize(('port', 'expected'), [(None, 6379), ('', 6379), (6380, 6380), (6380.0, 6380), ('6380', 6380)])
+def test_a_connection_port_is_the_default_only_when_absent_and_else_its_whole_number(built, port, expected):
+    served = StandInServer({'memory_redis': {'host': 'cache.example.com', 'port': port}})
+    _node(ON_CONNECTION, served).beginGlobal()
+    assert built[0]['port'] == expected
+
+
 def test_the_connection_password_keeps_its_whitespace(built):
     served = StandInServer({'memory_redis': {'host': 'cache.example.com', 'password': f' {SECRET} '}})
     _node(ON_CONNECTION, served).beginGlobal()
@@ -187,8 +194,26 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_opens_no_po
         ({'host': '  ', 'password': SECRET}, 'holds no host'),
         ({'host': 'cache.example.com', 'port': 70000, 'password': SECRET}, 'not a port number'),
         ({'host': 'cache.example.com', 'port': 'six', 'password': SECRET}, 'not a port number'),
+        # Red on the code that read a falsy port as absent and truncated a fraction: 0 became 6379, 6379.5 6379
+        ({'host': 'cache.example.com', 'port': 0, 'password': SECRET}, 'not a port number'),
+        ({'host': 'cache.example.com', 'port': '0', 'password': SECRET}, 'not a port number'),
+        ({'host': 'cache.example.com', 'port': -1, 'password': SECRET}, 'not a port number'),
+        ({'host': 'cache.example.com', 'port': 65536, 'password': SECRET}, 'not a port number'),
+        ({'host': 'cache.example.com', 'port': 6379.5, 'password': SECRET}, 'not a port number'),
+        ({'host': 'cache.example.com', 'port': True, 'password': SECRET}, 'not a port number'),
     ],
-    ids=['no-host', 'blank-host', 'port-out-of-range', 'port-not-a-number'],
+    ids=[
+        'no-host',
+        'blank-host',
+        'port-out-of-range',
+        'port-not-a-number',
+        'port-zero',
+        'port-zero-string',
+        'port-negative',
+        'port-above-range',
+        'port-fractional',
+        'port-a-switch',
+    ],
 )
 def test_an_unusable_connection_is_refused_without_quoting_its_password(built, fields, words):
     node = _node(ON_CONNECTION, StandInServer({'memory_redis': fields}))

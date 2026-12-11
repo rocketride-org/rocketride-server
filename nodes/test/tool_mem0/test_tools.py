@@ -561,13 +561,17 @@ def test_every_request_goes_through_the_session_opened_at_start(monkeypatch):
 
 
 def test_a_blank_key_names_the_setting_never_a_variable():
-    """A whitespace-only key fails the start naming the node's API Key setting, not a variable to set."""
+    """A whitespace-only key with no connection to be had fails the start naming the API key setting, not a variable.
+
+    A whitespace-only key is the connection mode, as the server's "when" reads it; this stand-in has no server, so
+    the start fails as a missing connection does.
+    """
     glb = _make_global()
     glb.config = types.SimpleNamespace(api_key='   ', base_url='https://api.mem0.ai/')
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
     message = str(refused.value)
-    assert "the node's API Key setting" in message
+    assert 'set its API key' in message and 'Settings > Agent Connections' in message
     assert 'ROCKETRIDE_' not in message and '${' not in message
 
 
