@@ -642,12 +642,18 @@ def _release_later(pool: DoorMemory, hog: Holder, size: int, seconds: float) -> 
     return timer
 
 
+#: How long a wait in the ceiling tests below takes to be served. Every ceiling and bound there is a multiple of it,
+#: with half a step between a wait that is served and one that is refused: a thread woken late on a loaded machine
+#: (0.1 s and more seen in CI) must not decide which side a wait falls on
+_STEP = 1.0
+
+
 def test_one_operations_waits_share_one_ceiling_so_the_third_is_refused_when_it_runs_out():
     # Rule 3, per operation: a FETCH that reserves a row and then its parts waits at most the ceiling in all. Each
-    # wait here would be served after 0.2 s; the ceiling of 0.5 s covers two of them, and the third has 0.1 s left.
-    # A bound per call (the defect) served all three: 0.6 s of waiting in one operation
+    # wait here would be served after one step; the ceiling of 2.5 steps covers two of them, and the third has half
+    # a step left. A bound per call (the defect) served all three: 3 steps of waiting in one operation
     async def run():
-        pool = _pool(100, 1.0, wait=0.5)
+        pool = _pool(100, 1.0, wait=2.5 * _STEP)
         hog = Holder('a')
         assert pool.try_reserve(hog, 100)
         op = Holder('b')
@@ -655,12 +661,12 @@ def test_one_operations_waits_share_one_ceiling_so_the_third_is_refused_when_it_
         results = []
         started = time.monotonic()
         for _ in range(3):
-            _release_later(pool, hog, 10, 0.2)
+            _release_later(pool, hog, 10, _STEP)
             results.append(await pool.reserve(op, 10, _later(30)))
         took = time.monotonic() - started
         assert results == [True, True, False], results
-        assert 0.45 <= op.waited <= 0.5 + 0.1, op.waited
-        assert took < 0.5 + 0.2, took
+        assert 2.25 * _STEP <= op.waited <= 3 * _STEP, op.waited
+        assert took < 3.5 * _STEP, took
         assert op.limit == op.wait_limit == 'pool' and op.held == 20
 
     asyncio.run(run())
@@ -668,10 +674,10 @@ def test_one_operations_waits_share_one_ceiling_so_the_third_is_refused_when_it_
 
 def test_the_mutation_pair_each_operation_gets_a_whole_ceiling_of_its_own():
     # Rule 3's reset: the door begins each operation, so what an earlier one waited never shortens the next. Two
-    # operations each wait the whole ceiling (neither is refused at once); three operations of one wait each are
-    # served
+    # operations each wait the whole ceiling of 1.5 steps (neither is refused at once); three operations of one
+    # step's wait each are served
     async def run():
-        pool = _pool(100, 1.0, wait=0.3)
+        pool = _pool(100, 1.0, wait=1.5 * _STEP)
         hog = Holder('a')
         assert pool.try_reserve(hog, 100)
         op = Holder('b')
@@ -679,16 +685,16 @@ def test_the_mutation_pair_each_operation_gets_a_whole_ceiling_of_its_own():
             pool.begin(op)
             started = time.monotonic()
             assert not await pool.reserve(op, 10, _later(30))
-            assert 0.25 <= time.monotonic() - started < 1.0
-            assert 0.25 <= op.waited < 1.0
-        pool = _pool(100, 1.0, wait=0.3)
+            assert 1.25 * _STEP <= time.monotonic() - started < 5 * _STEP
+            assert 1.25 * _STEP <= op.waited < 5 * _STEP
+        pool = _pool(100, 1.0, wait=1.5 * _STEP)
         hog = Holder('a')
         assert pool.try_reserve(hog, 100)
         results = []
         for _ in range(3):
             pool.begin(op)
             assert op.waited == 0.0 and op.wait_limit is None
-            _release_later(pool, hog, 10, 0.2)
+            _release_later(pool, hog, 10, _STEP)
             results.append(await pool.reserve(op, 10, _later(30)))
         assert results == [True, True, True], results
 
@@ -736,25 +742,27 @@ def _bare_gate(pool: DoorMemory, holder: Holder, loop: asyncio.AbstractEventLoop
 def test_a_gates_door_reservation_and_its_relays_waits_share_the_operations_ceiling():
     # The two reserve paths of one FETCH of a chunked row: the door's whole-row reservation (Gate.reserve, on the
     # door's thread) and the relay's part reservations once the row's credit ran out (Gate._reserve, on the gate's
-    # loop). Each wait here is served after 0.2 s; with a ceiling of 0.5 s the third, the door's again, is refused
+    # loop). Each wait here is served after one step; with a ceiling of 2.5 steps the third, the door's again, is
+    # refused
     loop = _thread_loop()
     try:
-        pool = _pool(100, 1.0, wait=0.5)
+        pool = _pool(100, 1.0, wait=2.5 * _STEP)
         hog = Holder('a')
         assert pool.try_reserve(hog, 100)
         gate = _bare_gate(pool, Holder('b'), loop)
         gate.begin_operation()
         started = time.monotonic()
-        _release_later(pool, hog, 10, 0.2)
+        _release_later(pool, hog, 10, _STEP)
         assert gate.reserve(10, _later(30)) is True
-        _release_later(pool, hog, 10, 0.2)
+        _release_later(pool, hog, 10, _STEP)
         cycle = pg_gate._Cycle(10, 'keep', _later(30))
         assert asyncio.run_coroutine_threadsafe(gate._reserve(cycle, 10, lambda: None), loop).result(5) is True
-        late = _release_later(pool, hog, 10, 0.2)
+        late = _release_later(pool, hog, 10, _STEP)
         assert gate.reserve(10, _later(30)) is False
         took = time.monotonic() - started
-        assert took < 0.5 + 0.2, took
-        assert 0.45 <= gate.pool_waited() <= 0.6 and gate.wait_limit() == gate.memory_limit() == 'pool'
+        assert took < 3.5 * _STEP, took
+        assert 2.25 * _STEP <= gate.pool_waited() <= 3 * _STEP
+        assert gate.wait_limit() == gate.memory_limit() == 'pool'
         # What the refused wait would have been served from comes back too late; the pool is full again
         late.join(5)
         assert pool.try_reserve(hog, 10)
@@ -762,9 +770,9 @@ def test_a_gates_door_reservation_and_its_relays_waits_share_the_operations_ceil
         # The mutation pair: the door's next operation has a whole ceiling again, and a wait in it is served
         gate.begin_operation()
         assert gate.pool_waited() == 0.0
-        _release_later(pool, hog, 10, 0.2)
+        _release_later(pool, hog, 10, _STEP)
         assert gate.reserve(10, _later(30)) is True
-        assert 0.15 <= gate.pool_waited() < 0.5
+        assert 0.75 * _STEP <= gate.pool_waited() < 2.5 * _STEP
     finally:
         loop.call_soon_threadsafe(loop.stop)
 
