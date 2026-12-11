@@ -802,8 +802,8 @@ def _place_platform_tgzs(ws_dir: str) -> None:
 
 
 def _neutralize_tool_configs(ws_dir: str, app_dir: str, root_settings: Optional[Dict[str, Any]] = None) -> List[str]:
-    """Empty every auto-loaded postcss/babel config file in the tree and strip
-    the config keys (_NEUTRALIZED_PACKAGE_KEYS) from every package.json.
+    """Empty the config files _NEUTRALIZED_CONFIGS names, anywhere in the tree,
+    and strip the config keys (_NEUTRALIZED_PACKAGE_KEYS) from every package.json.
 
     postcss-load-config searches upward from the app root, so the WHOLE source
     tree is walked (``app_dir`` lies inside ``ws_dir``). The root
