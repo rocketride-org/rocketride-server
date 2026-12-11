@@ -332,6 +332,8 @@ class Rig:
         else:
             arguments['name'] = self.target(rung, pipe)
         if 'env' in options:
+            # As submit() does: the payload goes on the wire as bytes
+            arguments['data'] = arguments['data'].encode('utf-8')
             response = await self.client.request(self.client.build_request(command='rrext_submit', arguments=arguments))
             assert not self.client.did_fail(response), response.get('message')
             result = response.get('body') or {}
