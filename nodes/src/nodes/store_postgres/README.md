@@ -155,7 +155,11 @@ transaction rolls back and the previous rows remain in place.
 |---|---|---|---|
 | `postgres.profile` | `string` | **Type of PostgreSQL host**<br/>Connect to... | `"local"` |
 | `postgres.provider` | `string` |  | const: `"postgres"` |
+<<<<<<< Updated upstream
 | `postgres.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names postgres.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"postgres"` |
+=======
+| `postgres.serverName` | `string` | **Tool Server Name**<br/>Namespace for agent-facing tool names, e.g. 'postgres' exposes tools as postgres.search / postgres.upsert / postgres.delete. Change this when running multiple Postgres nodes in the same pipeline so their tool names do not collide. | `"postgres"` |
+>>>>>>> Stashed changes
 | `vector.collection` | `string` | **Table**<br/>Name of the table to store vectors. | `"rocketride"` |
 | `vector.local.database` | `string` | **Database**<br/>Name of the database. The node's connection must allow it. | `"postgres"` |
 | `vector.similarity` | `string` | **Similarity Metric**<br/>The similarity metric to use for vector search | `"cosine"` |

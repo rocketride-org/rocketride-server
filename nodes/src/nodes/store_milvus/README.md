@@ -115,7 +115,11 @@ Rendering retrieves an object's chunks in `chunkId` order and sends joined text 
 |---|---|---|---|
 | `milvus.profile` | `string` | **Type of Milvus host**<br/>Connect to... | `"cloud"` |
 | `milvus.provider` | `string` |  | const: `"milvus"` |
+<<<<<<< Updated upstream
 | `milvus.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names milvus.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"milvus"` |
+=======
+| `milvus.serverName` | `string` | **Tool Server Name**<br/>Namespace for agent-facing tool names, e.g. 'milvus' exposes tools as milvus.search / milvus.upsert / milvus.delete. Change this when running multiple Milvus nodes in the same pipeline so their tool names do not collide. | `"milvus"` |
+>>>>>>> Stashed changes
 | `vector.cloud.host` |  | Enter the server IP address e.g. <your-instance-name>.<region>.zillizcloud.com |  |
 | `vector.cloud.port` |  |  | `443` |
 | `vector.local.host` |  |  | `"localhost"` |

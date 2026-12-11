@@ -96,6 +96,11 @@ Simultaneous writes may overlap. The node provides no transaction, serialization
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `cognee.allow_dataset_override` | `boolean` | **Allow dataset override**<br/>Allow agents to select a dataset per call. Leave off when several agents should share one operator-controlled memory scope. | `false` |
+<<<<<<< Updated upstream
+=======
+| `cognee.api_key` | `string` | **API Key**<br/>Cognee API key sent as the <code>X-Api-Key</code> header. Falls back to <code>COGNEE_API_KEY</code>. Self-hosted servers with access control disabled can leave this blank. | `""` |
+| `cognee.base_url` | `string` | **Server URL**<br/>Base URL of the Cognee server. Self-hosted Cognee defaults to <b>http://localhost:8000</b>. For Cognee Cloud, use the instance URL from <a href='https://platform.cognee.ai' target='_blank'>platform.cognee.ai</a>. | `"http://localhost:8000"` |
+>>>>>>> Stashed changes
 | `cognee.dataset` | `string` | **Dataset**<br/>Default Cognee dataset used by all agent tools. Tool calls stay in this operator-controlled scope unless per-call overrides are enabled. | `"main"` |
 | `cognee.request_timeout` | `integer` | **Request timeout (s)**<br/>Maximum seconds to wait for one Cognee request. | `120` |
 | `cognee.search_type` | `string` | **Default recall strategy**<br/>How recall retrieves memory. Graph completion decomposition is the semantic default; the agent can override it per call. | `"GRAPH_COMPLETION_DECOMPOSITION"` |
@@ -103,7 +108,11 @@ Simultaneous writes may overlap. The node provides no transaction, serialization
 
 ## Dependencies
 
+<<<<<<< Updated upstream
 - `httpx`
+=======
+- `requests` `>=2.34.2`
+>>>>>>> Stashed changes
 - `tenacity`
 
 ## Source
