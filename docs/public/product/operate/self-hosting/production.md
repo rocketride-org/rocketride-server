@@ -38,8 +38,9 @@ links it hands out (`/task/fetch` URLs) with `RR_SIGNING_KEY`:
   a link last longer than its expiry.
 - Every engine that shares a store needs the same key, or a link one engine
   signed fails on the others.
-- S3 and Azure stores with credentials presign their own links and do not sign
-  with it, but a value that is set is still checked at startup.
+- An S3 store, and an Azure store whose credentials include the account key,
+  presign their own links and do not sign with it. A value that is set is
+  still checked at startup on every store.
 - Pipeline tasks never receive it.
 
 ## Public pages
