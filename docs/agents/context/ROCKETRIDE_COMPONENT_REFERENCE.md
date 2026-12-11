@@ -484,7 +484,7 @@ No pipeline takes a `${ROCKETRIDE_<NAME>}` placeholder. Validate and every start
 }
 ```
 
-- **A secret (API key, token, password) is the node's connection.** A node that takes its credentials from a connection (the LLM, embedding and store nodes, among others, and `telegram`, `tool_masky`, `mcp_client` and `http_request` in their connection mode) gets its API key or password from the connection chosen for it in Settings > Agent Connections; the node's own secret setting (`telegram`'s `botToken`, `tool_masky`'s `apikey`) is left empty. Google nodes sign in with the node's own "Login with Google", which writes the token into its `userAuth` field.
+- **A secret (API key, token, password) is the node's connection.** A node that takes its credentials from a connection (one with a `credentials` block: most LLM, embedding and store nodes, and `telegram`, `tool_masky`, `mcp_client` and `http_request` in their connection mode) gets its API key or password from the connection chosen for it in Settings > Agent Connections; the node's own secret setting (`telegram`'s `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such as `store_pinecone` or `llm_bedrock`, has no connection: its secret is written in its own setting. Google nodes sign in with the node's own "Login with Google", which writes the token into its `userAuth` field.
 - **Any other value is written in the node's setting:** model name, URL, collection, ids, paths, prompts.
 - **A value that should vary per request is a pipeline parameter:** a field the node marks `"param": true`, mapped in the pipeline's `parameters` and passed per call with `submit`/`pipe`/`send` params. Only a param field can be one, never a secret.
 
@@ -499,8 +499,8 @@ type: the user adds one in Settings > Agent Connections and chooses it for the
 node; the `config` takes no key for it. A node that takes its secret in its own
 setting reports `set on the node`, and its `setup.settings` names each secret
 setting by `title` and `path`: the secret is written in the node's config.
-Values never transit MCP, and no reply proposes a placeholder: a pipeline takes
-no `${...}`.
+`list_integrations` returns no secret value, and no reply proposes a
+placeholder: a pipeline takes no `${...}`.
 
 ---
 

@@ -414,11 +414,14 @@ reads them.
 Every value goes in one of three places:
 
 1. **A secret (API key, token, password) is the node's connection.** A node that takes its
-   credentials from a connection (the LLM, embedding and store nodes, among others, and
-   `telegram`, `tool_masky`, `mcp_client` and `http_request` in their connection mode) reaches its
+   credentials from a connection (one whose `services.json` has a `credentials` block: most LLM,
+   embedding and store nodes, and `telegram`, `tool_masky`, `mcp_client` and `http_request` in
+   their connection mode) reaches its
    service through the connection chosen for it (Settings > Agent Connections; over MCP,
    `list_integrations` gives the setup steps). The node's own secret setting (`telegram`'s
-   `botToken`, `tool_masky`'s `apikey`) is left empty. Google nodes sign in as a person with the
+   `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such
+   as `store_pinecone` (`apikey`) or `llm_bedrock` (`accessKey`, `secretKey`), has no connection:
+   its secret is written in its own setting. Google nodes sign in as a person with the
    node's own "Login with Google", which writes the token into the node's config (no variable
    carries it); Google Sheets can instead run as a service account on a Google Sheets connection
    (`authType: "connection"`).
@@ -903,7 +906,7 @@ Three distinct mechanisms — choose deliberately:
 | --- | --- | --- |
 | `memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{}`. Required (exactly 1) by `agent_rocketride` only |
 | `memory_persistent` | Experimental; does not carry chat history yet | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. It keys sessions by a `session_id` in question metadata, but `Question` has no metadata field, so it stores nothing today. `backend`: `memory` (in-process, default), `redis`. Do not use it for conversation memory |
-| `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus `api_key` (Mem0 has no connection type, so its key is written in the node's API Key setting, never a `${...}` placeholder) and `user_id`. Exposes `<nodeId>.remember` / `<nodeId>.recall`. Complements — does not replace — the agent's required `memory` node |
+| `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus `user_id`; leave `api_key` empty and choose a Mem0 connection (`mem0`) for the node in Settings > Agent Connections (a key written in `api_key` is used instead of a connection). Exposes `<nodeId>.remember` / `<nodeId>.recall`. Complements — does not replace — the agent's required `memory` node |
 
 Conversation memory: `memory_internal` lasts for one question and the engine keeps nothing
 between messages. To continue a conversation, send the earlier messages with each question

@@ -844,7 +844,7 @@ ENGINE_CONFIG_KEYS = {
     'supportChannelId': '',
     'teamRoleId': '',
     'driverBotId': '',
-    # The bot under test (the identity behind the engine's token variable).
+    # The bot under test (the identity behind ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN).
     # Optional: the full engine suite needs it to @mention the bot.
     'botUserId': '',
     'driverTokenEnvFile': '',

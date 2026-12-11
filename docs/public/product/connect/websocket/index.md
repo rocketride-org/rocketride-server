@@ -213,9 +213,8 @@ once a command is in flight.
 ### Validation (`rrext_validate`)
 
 Validation accepts a full pipeline or a `{version, component}` payload and
-returns the submitted template config in the response. The echoed config
-receives the usual structural normalization when its submitted field types
-permit it.
+returns the config as submitted, not normalized; a full pipeline gets only its
+`version` and resolved `source` added.
 
 A pipeline holding a `${ROCKETRIDE_...}` placeholder is refused, as it is at
 every start: "<component>: <field> holds ${ROCKETRIDE_<NAME>}, which would be
