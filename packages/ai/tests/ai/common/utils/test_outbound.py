@@ -747,9 +747,11 @@ def test_a_store_directory_that_cannot_be_listed_is_passed_over(tmp_path, monkey
     store.mkdir()
     (store / '0a1b2c3d.0').write_text(root, encoding='ascii')
     listdir = outbound.os.listdir
+    refused_name = str(refused)
 
     def listing(path):
-        if Path(path) == refused:
+        # Compared as text: with os.name set to posix for the call, Path() here would build a PosixPath, never equal
+        if str(path) == refused_name:
             raise PermissionError(13, 'Permission denied', str(path))
         return listdir(path)
 
