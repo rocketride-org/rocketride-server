@@ -1179,7 +1179,7 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 
 **Transactions and usage:**
 
-- `async get_transactions(org_id, scope='org', scope_id=None, page=1, page_size=50, since=None, sort=None, filters=None, search=None) -> TransactionsResult` — paginated credit-ledger detail. `scope` is `'org'`, `'team'`, or `'user'` (with `scope_id` for the latter two); `since` is an ISO datetime; `sort`/`filters`/`search` follow the platform list convention (`field__gte`/`field__lte` for ranges).
+- `async get_transactions(org_id, scope=None, scope_id=None, page=None, page_size=None, since=None, sort=None, filters=None, search=None) -> TransactionsResult` — paginated credit-ledger detail. `scope` is `'org'`, `'team'`, or `'user'` (with `scope_id` for the latter two); an option left as None is not sent and the server's default applies (scope `'org'`, page 1, 50 rows); `since` is an ISO datetime; `sort`/`filters`/`search` follow the platform list convention (`field__gte`/`field__lte` for ranges).
 - `async get_transaction_distinct(org_id: str, field: str) -> list` — distinct values of one ledger column (e.g. `'type'`) for checklist filters.
 - `async get_usage_by_user(org_id: str)` / `async get_usage_by_team(org_id: str) -> list[UsageRollup]` — per-user / per-team consumption rollups, descending.
 - `async get_lots(org_id: str, resource: str | None = None) -> list[TokenLot]` — the org's token lots (any member): the open ones in the order they are used (`order` 1 is used next), then the ones used up or expired in the last 180 days; each `{id, grantedAt, source, resource, units, remaining, paidCents, expiresAt, order}` (a lot holds ONE resource: `units` and `remaining` are amounts of `resource`, tokens only when it is `"tokens"`; `paidCents` is `None` for a free lot).
@@ -1405,8 +1405,9 @@ tree = await client.cprofile_report_tree(target=token)  # call tree
 - `cprofile_status(target=None)` — active/inactive, owner, runtime.
 - `cprofile_report(target=None)` — the full pstats text report of the last
   completed session.
-- `cprofile_report_tree(target=None, max_depth=50, min_pct=0.1,
-  include_system=True, thread=None)` — the call tree with `total_time`,
+- `cprofile_report_tree(target=None, max_depth=None, min_pct=None,
+  include_system=None, thread=None)` — the call tree (an option left as
+  None is not sent; the server's defaults are 50, 0.1 and True) with `total_time`,
   `total_calls` and `functions` (exact per-function totals, as the text
   report prints them; a function under several callers splits its numbers
   between its copies in the tree); raise `min_pct` or lower `max_depth` to
