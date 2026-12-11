@@ -86,6 +86,46 @@ def test_a_client_that_never_calls_set_env_logs_in_as_before(monkeypatch):
     assert _login_sends(RocketRideClient(uri='http://127.0.0.1:9', env={})) == 'from-process'
 
 
+def test_an_unchanged_login_after_set_env_keeps_its_session():
+    client = RocketRideClient(uri='http://127.0.0.1:9', auth='k1', env={})
+    client.set_env({'ROCKETRIDE_APIKEY': 'k2'})
+    calls = []
+
+    async def attach(timeout=None):
+        return None
+
+    async def internal_login(timeout=None):
+        calls.append(('login', client._apikey))
+        # As the real login does: the server's userToken replaces the key, for reconnects
+        client._authenticated = True
+        client._connect_result = {'userToken': 'session-token'}
+        client._apikey = 'session-token'
+        return client._connect_result
+
+    async def internal_logout():
+        calls.append(('logout', None))
+        client._authenticated = False
+
+    async def login_twice():
+        await client.login()
+        await client.login()
+
+    client.is_attached = lambda: True
+    client._internal_attach = attach
+    client._internal_login = internal_login
+    client._internal_logout = internal_logout
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(login_twice())
+    finally:
+        loop.close()
+
+    # The second login sends the same key: it returns the session, without a logout or a second login
+    assert calls == [('login', 'k2')]
+    # and the reconnect token stays
+    assert client._apikey == 'session-token'
+
+
 def test_set_env_without_the_key_falls_back_as_before(monkeypatch):
     monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
     client = RocketRideClient(uri='http://127.0.0.1:9', auth='k1', env={})

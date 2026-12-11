@@ -84,7 +84,9 @@ The client reads these only for its own connection; nothing from them is sent to
 Replace the map at runtime with `setEnv()`. No pipeline takes a `${...}` placeholder:
 validate and every start refuse one. A secret is the node's connection (Settings > Agent
 Connections), any other value is written in the node's setting, and a per-request value
-is a [pipeline parameter](/clients/typescript/pipelines).
+is a [pipeline parameter](/clients/typescript/pipelines). A node that still declares its
+own key field (`llm_bedrock`'s `accessKey` and `secretKey`) takes the key in that setting,
+so the `.pipe` file holds it.
 
 ## Timeouts
 

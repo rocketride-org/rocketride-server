@@ -651,8 +651,8 @@ class ConnectionMixin(DAPClient):
         logs out (best-effort) before logging in with the new credential.
         If already authenticated with the same credential, this is a no-op.
         """
-        # The credential: this call's, else the key the last set_env() gave, else the one the client was created with
-        # (its auth, or ROCKETRIDE_APIKEY from its environment then), else the process environment's
+        # The credential: this call's, else the key the last set_env() gave, else the one the client holds (its auth
+        # until a login replaces it with that login's credential or userToken), else the process environment's
         resolved = (
             credential or getattr(self, '_env_apikey', None) or self._apikey or os.environ.get('ROCKETRIDE_APIKEY', '')
         )
@@ -669,13 +669,17 @@ class ConnectionMixin(DAPClient):
         if not self.is_attached():
             await self._internal_attach(timeout)
 
-        # Auth change → logout first (best-effort)
-        if resolved != self._apikey and self._authenticated:
+        # Auth change → logout first (best-effort). The session's credential is the one it logged in with, or the
+        # userToken the server answered with, which _apikey keeps for reconnects: neither is a change
+        unchanged = resolved in (self._apikey, getattr(self, '_login_credential', None))
+        if not unchanged and self._authenticated:
             try:
                 await self._internal_logout()
             except Exception:
                 pass
-        self._set_auth(resolved)
+        if not (unchanged and self._authenticated):
+            self._set_auth(resolved)
+            self._login_credential = resolved
 
         # Already authenticated with same credential → no-op
         if self._authenticated:
@@ -807,8 +811,10 @@ class ConnectionMixin(DAPClient):
         it is given none, ahead of the ``auth`` the client was created with.
         That is the TypeScript SDK's order at login (``credential ??
         envCredential ?? config.auth``, its ``setEnv``). A map without the key
-        leaves the credential as it was before: the client's own ``auth``, else
-        the process environment's. The server address is not changed: it is
+        leaves the credential the client holds: the ``auth`` it was created
+        with until a login replaces it, then the credential of its last login
+        (or the ``userToken`` the server answered it with), else the process
+        environment's ``ROCKETRIDE_APIKEY``. The server address is not changed: it is
         read once, when the client is created, as in TypeScript. A client on
         which ``set_env`` is never called resolves its credential as before.
         Nothing from the map is sent to a run.

@@ -44,7 +44,9 @@ segment of the address (the pipeline's `project_id`). Pass the pipeline config
 server with no environment values. No pipeline takes a `${...}` placeholder:
 validate and every start refuse one. A secret is the node's connection (Settings >
 Agent Connections), any other value is written in the node's setting, and a
-per-request value is a pipeline parameter (`params` on `submit()` and `send()`). The
+per-request value is a pipeline parameter (`params` on `submit()` and `send()`). A
+node that still declares its own key field (`llm_bedrock`'s `accessKey` and
+`secretKey`) takes the key in that setting, so the `.pipe` file holds it. The
 client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` only for its own connection.
 The config's `project_id` is **required**: a spec without one is refused with
 `invalid_argument` naming the field.
