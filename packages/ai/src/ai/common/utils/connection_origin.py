@@ -34,6 +34,8 @@ The rule, for the connection's URL and for every request URL alike:
   never sent over plain http, and one saved for an http server is sent over http only.
 - A user name or password written before the host (``user:password@``) is not part of the origin: it is neither
   compared nor shown, and the origin's URL (:attr:`ConnectionOrigin.url`) leaves it out.
+- **No backslash, space or control character before the path**: in ``https://evil.example\\@host`` urlsplit reads
+  one host and the HTTP clients connect to another, so such a URL is refused on either side.
 - **The same host, exactly.** Compared as DNS names: lower-cased, a non-ASCII name IDNA-encoded the way the HTTP
   clients encode it (IDNA 2008 with the UTS 46 mapping, so ``faß.de`` is ``xn--fa-hia.de``, never ``fass.de``, and a
   look-alike in another script, ``аpi.example.com`` with a Cyrillic ``а``, is ``xn--pi-...`` and a different host),
@@ -98,6 +100,11 @@ def _parts(url: object, what: str) -> SplitResult:
         raise ConnectionOriginError(f'{what} is not a valid URL') from None
     if parts.scheme.lower() not in _DEFAULT_PORTS:
         raise ConnectionOriginError(f'{what} must be an http or https URL')
+    # The parsers disagree on such an authority: in https://evil.example\@host urlsplit reads the host after the @,
+    # while requests and urllib3 end the authority at the backslash and connect to evil.example. Its host cannot be
+    # read the way every client reads it, so it is never an origin, nor a URL a key may go to
+    if any(ch == '\\' or ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in parts.netloc):
+        raise ConnectionOriginError(f'{what} holds a backslash, a space or a control character before its path')
     if not parts.hostname:
         raise ConnectionOriginError(f'{what} names no host')
     # Port 0 names no server (nothing listens on it), and a falsy port must never read as "no port written", where

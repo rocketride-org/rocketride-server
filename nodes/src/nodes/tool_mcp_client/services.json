@@ -89,7 +89,7 @@
 		"mcp_client.connectionUrl": {
 			"type": "string",
 			"title": "Server URL",
-			"description": "The MCP server's URL, http or https: its host, and optionally the path every endpoint stays under (https://mcp.example.com, or https://mcp.example.com/v1). The node sends the connection's token only to this server and port, over the same scheme, under this path; the node's endpoint must be there.",
+			"description": "The MCP server's URL, http or https: its host, and optionally the path every endpoint stays under (https://mcp.example.com, or https://mcp.example.com/v1). The node sends the connection's token only to this server and port, over the same scheme, under this path; the node's endpoint must be there. A user name or password written in it is not used: the credential goes in its own field.",
 			"format": "url",
 			"required": true
 		},

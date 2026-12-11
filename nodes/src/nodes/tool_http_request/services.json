@@ -140,7 +140,7 @@
 		"http_request.apiUrl": {
 			"type": "string",
 			"title": "API URL",
-			"description": "The API's URL, http or https: its server, and optionally the path every request stays under (https://api.example.com/v2). The node sends the connection's credential only to this server and port, over the same scheme, under this path.",
+			"description": "The API's URL, http or https: its server, and optionally the path every request stays under (https://api.example.com/v2). The node sends the connection's credential only to this server and port, over the same scheme, under this path. A user name or password written in it is not used: the credential goes in its own field.",
 			"format": "url",
 			"required": true
 		},
