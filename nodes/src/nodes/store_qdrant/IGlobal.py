@@ -46,17 +46,13 @@ class IGlobal(StoreGlobalBase):
         """Build the Qdrant client from the connection's URL, its key if it has one, and its CA if it names one."""
         # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
         # roots, the server's outbound CA and the connection's own CA
-        from ai.common.utils import no_cookies, refuse_key_in_clear
+        from ai.common.utils import no_cookies
         from ai.common.utils.outbound import connection_httpx_kwargs
 
         from .qdrant import QdrantClient
 
         url = str(creds.fields['url'])
         key = str(creds.fields.get('apikey') or '').strip() or None
-        if key:
-            # The SDK only warns; a key crossing a network unencrypted is refused, a Qdrant on this machine
-            # (how the node is run in development) excepted: the rule every node keeps
-            refuse_key_in_clear(url, sender='This Qdrant connection', secret='its API key')
         ca = str(creds.fields.get('caCertificate') or '').strip()
         return QdrantClient(
             url=url,

@@ -103,9 +103,7 @@ node (for yourself, your team or the workspace).
 DashScope API keys are region-specific, so the key and the URL in one connection must
 come from the same region. Another DashScope host that serves `/compatible-mode/v1`
 (another Alibaba Cloud region, for instance) is reached the same way, with its host as the
-connection's URL. The URL takes `https://`: an `http://` URL is accepted only for a server
-on this machine (`localhost`, `127.0.0.1` or `::1`), and the node refuses to start rather
-than send the key in clear text to any other.
+connection's URL.
 
 The node fetches its key when the pipeline starts. A pipeline started with no
 connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no

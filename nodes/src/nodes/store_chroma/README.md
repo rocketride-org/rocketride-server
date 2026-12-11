@@ -94,7 +94,7 @@ The node's configuration names no server and no token. It declares that it needs
 
 Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection does not list the node's tenant and database, does not start: the refusal names the node and what is missing.
 
-On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network. When the connection holds a token (`apikey` or `bearerToken`), an `http://` URL is accepted only for a server on this machine (`localhost`, `127.0.0.1` or `::1`); any other server takes `https://`, and the node refuses to start rather than send the token in clear text.
+On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network.
 
 The token is the connection's, kept encrypted in the server's keyring. The node fetches its connection when the pipeline starts and opens chromadb's own client on it, which sends every request straight to the connection's URL with the token in `X-Chroma-Token` (or `Authorization: Bearer`). Opening asks Chroma for its identity, the tenant and the database, so a server that cannot be reached, or a token, tenant or database it refuses, fails the pipeline's start. What the node can do in Chroma is what its token can: give the token only the tenants and databases the node should reach.
 

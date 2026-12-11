@@ -39,7 +39,7 @@
 		"tool_daytona_connection.api_url": {
 			"type": "string",
 			"title": "API URL",
-			"description": "The Daytona API: its https URL. Empty, Daytona's cloud API (https://app.daytona.io/api); set it for a self-hosted Daytona. The node sends the key only to this API.",
+			"description": "The Daytona API: its URL. Empty, Daytona's cloud API (https://app.daytona.io/api); set it for a self-hosted Daytona. The node sends the key only to this API.",
 			"format": "url",
 			"default": "https://app.daytona.io/api"
 		},

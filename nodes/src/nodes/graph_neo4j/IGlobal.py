@@ -53,7 +53,6 @@ from rocketlib import error, warning
 from ai.common.egress_chat import sanitize_provider_message
 
 from ai.common.graph import GraphGlobalBase, is_cypher_safe, max_execute_rows, strip_cypher_literals
-from ai.common.utils import refuse_key_in_clear, refuse_url_userinfo
 from ai.common.utils.outbound import connection_context, roots_pem
 
 DEFAULT_URI = 'neo4j://localhost:7687'
@@ -151,8 +150,6 @@ class IGlobal(GraphGlobalBase):
             ValueError: On the connection method, no connection could be had
                 (the server's words), or it holds no URI, or neither or both of
                 a password and a token.
-            CleartextCredentialError: The password or token would go over plain
-                http:// to a server that is not this machine; no driver is built.
         """
         self.allow_execute = self.config.get('allow_execute') is True
         try:
@@ -224,15 +221,6 @@ class IGlobal(GraphGlobalBase):
         login = self.connection or config
         self.uri = str(login.get('uri') or DEFAULT_URI).strip() or DEFAULT_URI
         self.database = str(config.get('database') or DEFAULT_DATABASE).strip() or DEFAULT_DATABASE
-        on_connection = self.connection is not None
-        # A login written into the URI (neo4j+s://user:pass@host) would be handed to the driver and printed wherever
-        # the URI is: refused before either, on either path, whether or not a login is set
-        refuse_url_userinfo(
-            self.uri,
-            sender='This Neo4j connection' if on_connection else 'The Neo4j node',
-            field='URI' if on_connection else 'Connection URI',
-        )
-        _refuse_login_in_clear(self.uri, login, on_connection=on_connection)
 
         try:
             uri, trust = _with_operator_ca(self.uri)
@@ -267,9 +255,6 @@ class IGlobal(GraphGlobalBase):
 
         tmp_driver = None
         try:
-            # Warned below in the same fixed words a start refuses with, and no driver is handed the login
-            refuse_url_userinfo(uri, sender='The Neo4j node', field='Connection URI')
-            _refuse_login_in_clear(uri, config, on_connection=False)
             uri, trust = _with_operator_ca(uri)
             tmp_driver = neo4j.GraphDatabase.driver(uri, auth=self._build_auth(config), connection_timeout=5, **trust)
             tmp_driver.verify_connectivity()
@@ -467,31 +452,6 @@ class IGlobal(GraphGlobalBase):
 # ---------------------------------------------------------------------------
 # Module-level helpers
 # ---------------------------------------------------------------------------
-
-
-def _refuse_login_in_clear(uri: str, login: Mapping[str, Any], *, on_connection: bool) -> None:
-    """Refuse, in words, a password or token that would go over plain http:// to a server that is not this machine.
-
-    A Bolt URI (``neo4j://``, ``bolt://`` and their ``+s`` forms) is not judged here; an ``http://`` one is, so a
-    login is never handed to a driver for an address the rule refuses. Nothing is refused when there is no login.
-
-    Args:
-        uri: The address the login would be sent to.
-        login: The node's own config or its connection's login, as ``_build_auth`` reads it.
-        on_connection: True when the login is the node's Neo4j connection's.
-
-    Raises:
-        CleartextCredentialError: The URI is http:// to another machine and a password or token would go there.
-    """
-    token_login = str(login.get('auth_method') or 'userpass').strip() == 'token'
-    if not str(login.get('token' if token_login else 'password') or '').strip():
-        return
-    refuse_key_in_clear(
-        uri,
-        sender='This Neo4j connection' if on_connection else 'The Neo4j node',
-        secret='its token' if token_login else 'its password',
-        field='URI' if on_connection else 'Connection URI',
-    )
 
 
 def _needs_auto_commit(query: str) -> bool:

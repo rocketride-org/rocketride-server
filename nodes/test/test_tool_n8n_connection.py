@@ -29,10 +29,10 @@ Such a node asks the server for its ``n8n`` connection when the control starts, 
 and webhook credential on the IGlobal instance, and sends them only to that URL; the webhook auth mode, its header
 name and TLS verification stay the node's, and its own base URL is not used. An API key or webhook credential of the
 node's own beside the connection is refused. A stored configuration with no ``authMode`` (or "settings") asks for no
-connection and runs exactly as before, its missing webhook credential refused in the schema's words as before. The
-clear-text rule holds on the connection's URL. Engine-free at the top level: the node is imported inside the tests,
-its server is rocketlib's ``StandInServer`` and its HTTP session a stand-in that records what would be sent; nothing
-reaches a network.
+connection and runs exactly as before, its missing webhook credential refused in the schema's words as before. A
+login written into the URL is never quoted in a message or a returned link. Engine-free at the top level: the node is
+imported inside the tests, its server is rocketlib's ``StandInServer`` and its HTTP session a stand-in that records
+what would be sent; nothing reaches a network.
 """
 
 from __future__ import annotations
@@ -369,63 +369,50 @@ def test_a_connection_missing_the_webhook_credential_the_mode_sends_is_refused(g
     assert _Session.built == []
 
 
-# ==== The clear-text rule on the connection's URL =========================================
-
-
-@pytest.mark.parametrize(
-    'credential',
-    [{'apikey': _API_KEY}, {'webhookToken': _TOKEN}],
-    ids=['api key', 'webhook token'],
-)
-def test_a_connection_credential_over_http_to_another_machine_is_refused(gmod, monkeypatch, credential):
-    _serve(monkeypatch, gmod, {'n8n': {'url': f'http://{_REMOTE_HOST}:5678', **credential}})
-    stored = dict(_ON_CONNECTION) if 'apikey' in credential else {**_ON_CONNECTION, 'webhookAuth': 'bearer'}
-    message = _refusal(gmod, stored)
-    assert 'clear text' in message and 'This n8n connection' in message and 'URL' in message
-    assert _REMOTE_HOST not in message
-    # Refused before anything could be sent: no session was opened
-    assert _Session.built == []
-
-
-@pytest.mark.parametrize('url', ['http://localhost:5678', 'http://127.0.0.1:5678', 'http://[::1]:5678'])
-def test_a_connection_credential_over_http_to_this_machine_is_sent(gmod, monkeypatch, url):
-    _serve(monkeypatch, gmod, {'n8n': {'url': url, 'apikey': _API_KEY}})
-    glb = _begin(gmod, dict(_ON_CONNECTION))
-    assert glb.base_url == url and glb.api_key == _API_KEY
-    assert glb.http is _Session.built[0]
-    glb.endGlobal()
-
-
-def test_a_connection_with_no_credential_may_name_an_http_url_elsewhere(gmod, monkeypatch):
-    _serve(monkeypatch, gmod, {'n8n': {'url': f'http://{_REMOTE_HOST}:5678'}})
-    glb = _begin(gmod, dict(_ON_CONNECTION))
-    assert glb.base_url == f'http://{_REMOTE_HOST}:5678'
-    assert glb.api_key == '' and glb.webhook_auth is None
-    glb.endGlobal()
-
-
 # ==== A login written into the URL ====================================================
 
-#: A user name and password written into a URL: requests would send them as Basic auth, and the node print them
+#: A user name and password written into a URL: requests sends them as Basic auth, and no message may print them
 _URL_USER, _URL_PASSWORD = 'url-user-not-for-the-message', 'url-password-not-for-the-message'
+_LOGIN_URL = f'https://{_URL_USER}:{_URL_PASSWORD}@{_REMOTE_HOST}'
+
+
+class _NotFound(_Response):
+    """n8n's answer to a webhook that does not exist."""
+
+    status_code = 404
+    ok = False
+    reason = 'Not Found'
 
 
 @pytest.mark.parametrize(
-    'stored, grants, words',
+    'stored, grants',
     [
-        (
-            dict(_ON_CONNECTION),
-            {'n8n': {'url': f'https://{_URL_USER}:{_URL_PASSWORD}@{_REMOTE_HOST}/', 'apikey': _API_KEY}},
-            "This n8n connection's URL",
-        ),
-        ({'baseUrl': f'https://{_URL_USER}:{_URL_PASSWORD}@{_REMOTE_HOST}/'}, None, "The n8n node's base URL"),
+        (dict(_ON_CONNECTION), {'n8n': {'url': f'{_LOGIN_URL}/', 'apikey': _API_KEY}}),
+        ({'baseUrl': f'{_LOGIN_URL}/'}, None),
     ],
     ids=['connection', 'own settings'],
 )
-def test_a_url_with_a_login_before_its_host_is_refused_naming_neither(gmod, monkeypatch, stored, grants, words):
-    """Red on the code before the check: the start succeeded, and the URL (login included) became the base URL."""
+def test_a_url_with_a_login_before_its_host_starts_and_no_message_or_link_quotes_the_login(
+    gmod, monkeypatch, stored, grants
+):
+    """The URL is accepted as given; the unreachable and 404 messages and an execution's link leave the login out."""
     _serve(monkeypatch, gmod, grants)
-    message = _refusal(gmod, stored)
-    assert words in message and 'user name or password' in message
-    assert _URL_USER not in message and _URL_PASSWORD not in message and _REMOTE_HOST not in message
-    assert _Session.built == []
+    glb = _begin(gmod, stored)
+    assert glb.base_url == _LOGIN_URL
+    client = gmod.n8n_client
+
+    unreachable = client._unreachable_message(glb.base_url, ConnectionError())
+    assert f'https://{_REMOTE_HOST}' in unreachable
+
+    monkeypatch.setattr(glb.http, 'request', lambda method, url, **kwargs: _NotFound())
+    with pytest.raises(ValueError) as caught:
+        client.trigger_webhook(glb.http, glb.base_url, 'flow')
+    not_found = str(caught.value)
+    assert f'https://{_REMOTE_HOST}/webhook/flow' in not_found
+
+    link = client.clean_execution({'id': '7', 'workflowId': 'w1'}, base_url=glb.base_url)['url']
+    assert link == f'https://{_REMOTE_HOST}/workflow/w1/executions/7'
+
+    for shown in (unreachable, not_found, link):
+        assert _URL_USER not in shown and _URL_PASSWORD not in shown, shown
+    glb.endGlobal()

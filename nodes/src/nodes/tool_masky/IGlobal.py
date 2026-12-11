@@ -9,7 +9,7 @@ Masky node - global (shared) state.
 Reads the resolved node configuration and creates the ``MaskyDriver`` that
 serves the ``masky.*`` tools. The schema types, bounds and pins every setting
 and requires the API key; this module keeps the semantic checks the schema
-cannot express (an https base URL, a finite credit cap, a placeholder that was
+cannot express (an http(s) base URL, a finite credit cap, a placeholder that was
 never filled), so a bad value fails the pipeline at start rather than on the
 first record.
 """
@@ -24,7 +24,6 @@ import urllib.parse
 from collections.abc import Mapping
 from typing import Any, Dict, List
 
-from ai.common.utils import key_in_clear
 from rocketlib import IGlobalBase, warning
 
 from .masky_client import MaskyClient, normalize_base_url
@@ -40,7 +39,7 @@ CONNECTION_TYPE = 'masky'
 
 
 def validate_base_url(raw: str) -> str:
-    """Return the base URL if it is https, or http to a loopback host; raise ValueError otherwise."""
+    """Return the base URL if it is http:// or https:// with a host; raise ValueError otherwise."""
     url = (raw or '').strip()
     try:
         parts = urllib.parse.urlsplit(url)
@@ -48,17 +47,9 @@ def validate_base_url(raw: str) -> str:
     except ValueError:
         parts, host = None, ''
     scheme = parts.scheme.lower() if parts else ''
-    if scheme == 'https' and host:
+    if scheme in ('https', 'http') and host:
         return url
-    # Plain http only to a host on this machine (a local mock server), decided where every node decides it
-    # (ai.common.utils.key_in_clear): the API key, sent as a Bearer header on every request, never crosses a
-    # network unencrypted
-    if scheme == 'http' and host and not key_in_clear(url):
-        return url
-    raise ValueError(
-        'baseUrl must start with https:// (plain http is allowed only for localhost, 127.0.0.1 or ::1), '
-        'so the API key is never sent unencrypted.'
-    )
+    raise ValueError('baseUrl must be an http:// or https:// address with a host name.')
 
 
 def _endpoint_of(base_url: str) -> tuple:
@@ -337,8 +328,8 @@ class IGlobal(IGlobalBase):
 
         Raises:
             ValueError: A node base URL beside the connection, no connection to be had (the server's words, and what
-                to do), or a connection whose key is blank or a placeholder, or whose endpoint is not https (or http
-                to a loopback host). Never quotes the key.
+                to do), or a connection whose key is blank or a placeholder, or whose endpoint is not an http(s)
+                address. Never quotes the key.
         """
         if _endpoint_of(str(node_base_url or '').strip()) != _endpoint_of(MASKY_BASE_URL):
             raise ValueError(

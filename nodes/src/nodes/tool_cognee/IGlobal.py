@@ -58,11 +58,9 @@ class IGlobal(IGlobalBase):
             ConfigError: The stored config does not fit the schema (a top_k or
                 request_timeout out of range, a recall strategy not listed).
             ValueError: The dataset is blank once trimmed; nothing is fetched or built.
-            CleartextCredentialError: The connection has a key and its URL is http:// to a server that is not this
-                machine; no client is built.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
-        from ai.common.utils import no_cookies, refuse_key_in_clear
+        from ai.common.utils import no_cookies
         from ai.common.utils.outbound import connection_httpx_kwargs
 
         # The resolved config, read first: a stored value off the schema stops
@@ -88,10 +86,6 @@ class IGlobal(IGlobalBase):
 
         # A keyless Cognee gets no X-Api-Key at all
         headers = {'X-Api-Key': fields['apikey']} if fields.get('apikey') else {}
-        if headers:
-            # Every call carries the key in a header: over plain http:// it is readable in transit, so only a
-            # Cognee on this machine (how the node is run in development) may take it unencrypted
-            refuse_key_in_clear(fields['url'], sender='This Cognee connection', secret='its API key')
 
         # A connection that names its private CA trusts it and the server's outbound CA only; one naming none
         # trusts httpx's own roots (verify=True), as before

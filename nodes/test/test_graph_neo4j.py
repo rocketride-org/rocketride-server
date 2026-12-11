@@ -45,7 +45,6 @@ import pytest
 import rocketlib as _real_rocketlib
 
 from ._operator_ca import common_names, private_ca
-from ._real_utils import real_utils
 
 _REPO = Path(__file__).resolve().parents[2]
 _GRAPH_PKG = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'graph'
@@ -128,9 +127,6 @@ def _install_stubs() -> None:
     utils.parse_bool = config_utils.parse_bool
     utils.config_int = config_utils.config_int
     utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
-    # The real plain-http rule: the node holds every address a password or token reaches to it
-    utils.refuse_key_in_clear = real_utils('cleartext').refuse_key_in_clear
-    utils.refuse_url_userinfo = real_utils('cleartext').refuse_url_userinfo
 
     neo4j = types.ModuleType('neo4j')
     neo4j.READ_ACCESS = 'READ'

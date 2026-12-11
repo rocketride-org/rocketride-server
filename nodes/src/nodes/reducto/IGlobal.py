@@ -48,7 +48,7 @@ class IGlobal(IGlobalBase):
         custom endpoint's CA, when the connection names one, is trusted beside the usual roots.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
-        from ai.common.utils import no_cookies, refuse_key_in_clear
+        from ai.common.utils import no_cookies
         from ai.common.utils.outbound import connection_httpx_kwargs
 
         debug('Reducto Global: Starting global initialization')
@@ -68,13 +68,6 @@ class IGlobal(IGlobalBase):
         base_url = custom or REDUCTO_API_BASE
         # A custom endpoint's own CA; Reducto's public API holds a public certificate, so with none it is not used
         ca = str(creds.fields.get('caCertificate') or '').strip() if custom else ''
-        apikey = creds.fields['apikey']
-        if apikey:
-            # Every upload and parse carries the key: one crossing a network unencrypted is refused before the
-            # client exists, a Reducto on this machine excepted
-            refuse_key_in_clear(
-                base_url, sender='This Reducto connection', secret='its API key', field='custom endpoint'
-            )
 
         # One httpx client, shared by every parse's Reducto client: certifi's roots, which httpx verified with
         # before, with the server's outbound CA and the connection's own beside them
@@ -82,7 +75,7 @@ class IGlobal(IGlobalBase):
 
         # Initialize the parser on the connection
         debug('Reducto Global: Initializing parser')
-        self.parser = Parser(self.config.node.provider, bag, apikey, base_url, self._http_client)
+        self.parser = Parser(self.config.node.provider, bag, creds.fields['apikey'], base_url, self._http_client)
 
     def ensureDependencies(self):
         """Ensure the dependencies are installed."""

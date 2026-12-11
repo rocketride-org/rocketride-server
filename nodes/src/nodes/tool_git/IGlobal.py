@@ -111,14 +111,7 @@ class IGlobal(IGlobalBase):
         self.ssh_key = str(cfg.get('sshKey') or '').strip()
         self.ssh_passphrase = str(cfg.get('sshPassphrase') or '').strip()
 
-        # Step 2: the token mode: libgit2 sends the user name and token as HTTP Basic auth, readable in transit on
-        # plain http://, so a configured remote URL there is refused before anything is cloned, a Git server on this
-        # machine excepted. A local path, and an ssh or git URL, carry no token over http and are not judged here;
-        # the credential call refuses the same for a local repository's own remotes
-        if self.auth_type == 'token' and self.token and self.is_remote:
-            self._refuse_token_in_clear()
-
-        # Step 3: the connection mode: the user name and token are the Git connection's, given only to its origin;
+        # Step 2: the connection mode: the user name and token are the Git connection's, given only to its origin;
         # a configured remote URL must be on it (a local path is opened in place, its remotes checked as it pushes)
         if self.auth_type == 'connection':
             self.username, self.token, self.origin = self._fetch_connection()
@@ -127,22 +120,6 @@ class IGlobal(IGlobalBase):
                     self.origin.require(self.repo_path, 'The repository URL')
                 except ValueError as exc:
                     raise ValueError(f'tool_git: {exc}') from None
-
-    def _refuse_token_in_clear(self) -> None:
-        """
-        Refuse the node's own token for a configured remote URL on plain http:// to a server that is not this machine.
-
-        Raises:
-            ValueError: The repository URL is http:// to another machine. The message names the setting, never the
-                URL or the token.
-        """
-        # Deferred: the stubbed unit suite imports this module without the engine's packages
-        from ai.common.utils import refuse_key_in_clear
-
-        try:
-            refuse_key_in_clear(self.repo_path, sender='The Git node', secret='its token', field='repository path')
-        except ValueError as exc:
-            raise ValueError(f'tool_git: {exc}') from None
 
     def _fetch_connection(self) -> tuple:
         """
