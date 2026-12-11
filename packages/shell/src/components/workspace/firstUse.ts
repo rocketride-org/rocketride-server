@@ -42,7 +42,8 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { ConnectionManager } from '../../connection/connection';
 import { SHELL_PARTITION } from '../../workspace/workspaceStore';
-import { realmPrefsHub, typedPrefs, usePref } from './prefsStore';
+import { realmPrefsHub, typedPrefs } from './prefsStore';
+import { usePref } from './usePref';
 import type { FirstUseRecord, ShellPrefsMap } from './prefsStore';
 import { useOptionalWorkspace } from './WorkspaceContext';
 

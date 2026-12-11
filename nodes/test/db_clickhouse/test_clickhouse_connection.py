@@ -316,7 +316,7 @@ def test_a_connection_host_holding_dsn_delimiters_is_refused_before_any_engine(I
 
 
 def test_a_plain_native_host_on_this_machine_is_allowed_with_a_password(IGlobal, engines):
-    """The plain-http rule judges http(s) addresses only; a native host:port with TLS off is not refused here."""
+    """A native host:port with TLS off is not refused: whether the login is encrypted is the TLS switch."""
     served = StandInServer({'clickhouse': {'host': 'localhost', 'port': 9000, 'user': 'u', 'password': SECRET}})
     _node(IGlobal, {'authMode': 'connection'}, served, engines).beginGlobal()
 

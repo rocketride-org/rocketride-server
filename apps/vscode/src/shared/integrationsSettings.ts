@@ -38,7 +38,7 @@
 // leaf, like shared/tools/toolSettings.ts.
 // =============================================================================
 
-import type { AppConfiguration } from 'shell/src/components/workspace/types';
+import type { AppConfiguration } from 'shell/core';
 
 /** The contribution's identity: the section id AND the owner whose partition
  *  file (`rocketride.vscode.workspace.json`) holds the deltas. The owner is

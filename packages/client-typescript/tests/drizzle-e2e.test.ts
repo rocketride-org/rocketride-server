@@ -56,7 +56,7 @@ import { RocketRideClient } from '../src/client';
 import { drizzle } from '../src/client/drizzle/index';
 import { inArray, sql } from 'drizzle-orm';
 import { pgTable, serial, text } from 'drizzle-orm/pg-core';
-import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, afterAll, jest } from '@jest/globals';
 import { PG_CONFIG, addPostgresConnection, removePostgresConnection } from './postgresConnection';
 
 // ---------------------------------------------------------------------------
@@ -72,8 +72,11 @@ const RUN = process.env.ROCKETRIDE_E2E === '1';
 const TEST_CONFIG = {
 	uri: process.env.ROCKETRIDE_URI || 'http://localhost:5565',
 	auth: process.env.ROCKETRIDE_APIKEY || 'MYAPIKEY',
-	timeout: 120000,
+	// A hang guard, not a speed bound: on a shared CI runner a pipeline's engine has taken about 110 s to come up
+	timeout: 300000,
 };
+// Every case of this file, the ones that name no limit of their own included
+jest.setTimeout(TEST_CONFIG.timeout);
 
 /** Stable isolation table name — separate from other suites to avoid collisions. */
 const TEST_TABLE = 'rr_drizzle_e2e_tx_smoke';

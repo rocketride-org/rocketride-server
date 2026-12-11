@@ -358,9 +358,9 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     // never happens. A task that came as text had that pass in json::parse.
     //
     // AND AFTER launch::merge, deliberately. merge copies one thing into the
-    // tree - the launch line's `env` section, into config.env (launch.cpp) -
-    // and those are the values the server composed from the caller's org,
-    // team and user variables: tenant data, not text the engine wrote. The
+    // tree - the launch line's `env` section, into config.env (launch.cpp).
+    // The server sends none (its line carries the egress section only), but
+    // a line that held one would carry data, not text the engine wrote. The
     // line below walks config.env like everything else, and expandEnvInplace
     // reads the HOST's process environment, so a tenant env value holding
     // the macro would put the host's secret into the task. Checking before

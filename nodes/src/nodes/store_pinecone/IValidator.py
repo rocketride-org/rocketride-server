@@ -26,7 +26,7 @@ Pinecone save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no provider: the key is
-not a ${...} placeholder nor blank, and the collection (index) name follows
+not blank, and the collection (index) name follows
 Pinecone's rules. A save runs on the server's event loop, so nothing here calls
 Pinecone: a wrong key or an index of the other type is reported by the
 store's first call (``pinecone.Store._doesCollectionExist``).
@@ -36,8 +36,6 @@ import re
 from typing import Mapping
 
 from rocketlib import IValidatorBase, warning
-
-from ai.common.config import warn_if_credential_unresolved
 
 
 def check_collection(config: Mapping) -> None:
@@ -94,9 +92,7 @@ class IValidator(IValidatorBase):
         config = self._resolved()
         if syntaxOnly:
             return
-        # An unfilled reference is reported as such, naming the missing variable
         apikey = config.get('apikey')
-        warn_if_credential_unresolved(self.config.node.provider, 'apikey', apikey)
         # The schema refuses an empty key, but a key of spaces passes it; the start
         # refuses it in these words (IGlobal.beginGlobal), so the save names it first
         if not isinstance(apikey, str) or not apikey.strip():

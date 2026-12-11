@@ -2934,16 +2934,30 @@ Error IServices::loadServices(const Path &path, const Text &mask) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The nodes tree init() serves (see the declaration)
+//-------------------------------------------------------------------------
+Path IServices::nodesRoot(const Path &projectDir,
+                          const Path &execDir) noexcept {
+    // The sources path if the engine/engtest is running in the dev mode: the
+    // server's own tree, the rocketride-server submodule's in a project that
+    // holds the server as one (the rule python/init.cpp's paths follow)
+    if (projectDir) {
+        auto sources =
+            application::serverSourceDir(projectDir) / "nodes/src/nodes";
+        if (file::exists(sources) && file::isDir(sources)) return sources;
+    }
+
+    // The exec path if the engine is running in the prod mode
+    return execDir / "nodes";
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Loads all the service definitions
 //-------------------------------------------------------------------------
 Error IServices::init() noexcept {
-    // The sources path if the engine/engtest is running in the dev mode
-    auto rootPath = application::projectDir()
-                        ? application::projectDir() / "nodes/src/nodes"
-                        : "";
-    if (!rootPath || !file::exists(rootPath) || !file::isDir(rootPath))
-        // The exec path if the engine is running in the prod mode
-        rootPath = application::execDir() / "nodes";
+    auto rootPath =
+        nodesRoot(application::projectDir(), application::execDir());
     if (!file::exists(rootPath) || !file::isDir(rootPath)) {
         // Said in the default log: an engine that serves no node at all is
         // otherwise silent about why (the Services category is off)

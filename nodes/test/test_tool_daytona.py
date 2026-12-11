@@ -423,6 +423,26 @@ def test_run_code_returns_error_dict_on_daytona_error(monkeypatch):
     assert out['exit_code'] == -1
 
 
+def test_an_sdk_error_quoting_a_url_with_a_login_never_shows_the_login(monkeypatch):
+    """Failing first: an SDK error that quotes the API URL whole (a parse failure) carried its login to the result."""
+    said = 'Failed to parse: https://url-user-not-shown:url-password-not-shown@daytona.example/api'
+    sandbox = _FakeSandbox(raise_error=mod.DaytonaError(said))
+    inst = _instance(_begin(monkeypatch, _FakeClient(sandbox)), _FakeState())
+    out = inst.run_code({'code': 'print(1)'})
+    assert 'url-password-not-shown' not in out['error'] and 'url-user-not-shown' not in out['error'], out['error']
+    assert out['error'] == 'Failed to parse: https://daytona.example/api'
+
+
+def test_an_sdk_error_quoting_a_password_that_holds_an_at_shows_none_of_it(monkeypatch):
+    """Failing first: the login was cut at the first @, so a password holding one showed its tail."""
+    said = 'Failed to parse: https://url-user:pass@word-tail-not-shown@daytona.example/api'
+    sandbox = _FakeSandbox(raise_error=mod.DaytonaError(said))
+    inst = _instance(_begin(monkeypatch, _FakeClient(sandbox)), _FakeState())
+    out = inst.run_code({'code': 'print(1)'})
+    assert 'word-tail-not-shown' not in out['error'], out['error']
+    assert out['error'] == 'Failed to parse: https://daytona.example/api'
+
+
 def test_run_code_truncates_long_output(monkeypatch):
     sandbox = _FakeSandbox(response=_FakeResponse(result='y' * 5000, exit_code=0))
     inst = _instance(_begin(monkeypatch, _FakeClient(sandbox)), _FakeState(), max_output_chars=1000)
@@ -890,44 +910,6 @@ def test_a_blank_key_with_no_connection_is_refused_in_the_nodes_words(monkeypatc
     message = str(refused.value)
     assert "set the node's API key" in message and 'Settings > Agent Connections' in message
     assert 'DAYTONA_API_KEY' not in message and 'key-from-environment' not in message
-
-
-# The key goes over plain http:// only to a Daytona on this machine
-# ---------------------------------------------------------------------------
-
-#: A Daytona that is not this machine.
-_REMOTE_HOST = 'daytona.example.net'
-
-
-def test_a_key_over_http_to_another_machine_is_refused_before_the_sdk_is_given_it(monkeypatch):
-    """The refusal names the node's API URL in words, never the key or the address, and no client is built."""
-    handed = []
-    monkeypatch.setattr(glb_mod, 'DaytonaConfig', lambda **kwargs: handed.append(kwargs) or kwargs)
-    monkeypatch.setattr(glb_mod, 'Daytona', lambda config: handed.append(config) or _FakeClient())
-    glb = type('_Global', (glb_mod.IGlobal,), {'config': None})()
-    glb.config = SimpleNamespace(**{**_CFG, 'api_url': f'http://{_REMOTE_HOST}/api'})
-
-    with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
-
-    message = str(refused.value)
-    assert 'clear text' in message
-    assert 'API URL' in message, 'the sentence names the setting'
-    assert _CFG['apikey'] not in message, 'the sentence never carries the key'
-    assert _REMOTE_HOST not in message, 'the sentence never carries the address'
-    assert handed == [] and glb.client is None, 'the SDK was never handed the key'
-
-
-@pytest.mark.parametrize('api_url', ['http://localhost:3000/api', 'http://127.0.0.1:3000/api'])
-def test_a_key_over_http_to_this_machine_reaches_the_sdk(monkeypatch, api_url):
-    kwargs = _config_kwargs(monkeypatch, api_url=api_url)
-    assert (kwargs['api_url'], kwargs['api_key']) == (api_url, _CFG['apikey'])
-
-
-def test_a_key_over_https_to_another_machine_reaches_the_sdk(monkeypatch):
-    api_url = f'https://{_REMOTE_HOST}/api'
-    kwargs = _config_kwargs(monkeypatch, api_url=api_url)
-    assert (kwargs['api_url'], kwargs['api_key']) == (api_url, _CFG['apikey'])
 
 
 def _real_client(monkeypatch, **cfg):

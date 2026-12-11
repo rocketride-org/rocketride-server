@@ -148,6 +148,7 @@ class _Service:
 def _server(service: Optional[_Service] = None, config: Optional[Dict[str, Any]] = None) -> TaskServer:
     """A TaskServer shell with what a launch and the egress proxy consult; ``service`` as its running proxy."""
     ts = TaskServer.__new__(TaskServer)
+    ts._engines_stopping = set()
     ts._config = config or {}
     ts._engine_ids = itertools.count(1)
     ts._node_id = 1

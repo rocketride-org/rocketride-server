@@ -42,53 +42,6 @@ class MultipleSourcesError(ValueError):
     """Source inference requires an explicit choice between multiple source components."""
 
 
-#: Why no pipeline takes a ``${...}`` placeholder. Fixed: it names the component and the field, never a value.
-ENV_PLACEHOLDER_REFUSED = (
-    '{where} holds a ${{...}} placeholder, which would be read from the environment the run happens in; no pipeline '
-    "takes one. Choose a connection for the node for a secret, or write the value in the node's setting."
-)
-
-#: The same refusal for a registry version being started, which is published again once written.
-ENV_PLACEHOLDER_REFUSED_VERSION = (
-    '{where} holds a ${{...}} placeholder, which would be read from the environment the run happens in; no pipeline '
-    "takes one. Choose a connection for the node for a secret, or write the value in the node's setting, and "
-    'publish it again.'
-)
-
-
-def _holds_placeholder(text: str) -> bool:
-    """
-    Whether ``text`` holds a ``${...}`` placeholder: a ``${`` followed anywhere later by a ``}`` (``${}`` included).
-
-    Read in one pass: the first ``${`` opens a placeholder when a ``}`` follows it, and when none follows it, none
-    follows a later one either.
-    """
-    start = text.find('${')
-    return start >= 0 and text.find('}', start + 2) >= 0
-
-
-def validate_placeholders(pipeline: Dict[str, Any], version: bool = False) -> list:
-    """
-    Every place a pipeline holds a ``${...}`` placeholder: no pipeline takes one, whatever its name.
-
-    A placeholder would be filled from the environment the run happens in, so the same pipeline would do one
-    thing for one caller and another for the next, and a value kept outside the pipeline (a secret among them)
-    would ride into it. A secret belongs in the node's connection, and any other value is written in the
-    node's setting. A saved or published pipeline holding one is refused, never rewritten. Keys and values are
-    both read, at any depth, in the whole pipeline (components, their config, and the pipeline's own fields),
-    one entry per field (:func:`_field_errors`).
-
-    Args:
-        pipeline: The pipeline dict, as written.
-        version: The pipeline is a registry version being started, whose refusal says to publish it again.
-
-    Returns:
-        Error entries ``{id, message}``; empty when the pipeline holds none.
-    """
-    sentence = ENV_PLACEHOLDER_REFUSED_VERSION if version else ENV_PLACEHOLDER_REFUSED
-    return _field_errors(pipeline, _holds_placeholder, sentence)
-
-
 #: The engine's environment macro, lower-cased: a string the engine's macro expansion
 #: (engine-core apLib/util/Vars.hpp expandEnvInplace) finds starting with ``$ENV[NAME,...]``
 #: becomes the TASK PROCESS's value of each NAME. The engine expands every string of a task's
@@ -183,7 +136,7 @@ def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
     mapping), in its own entry and in the path of everything under it.
 
     Args:
-        pipeline: The pipeline dict, as written or with its placeholders resolved.
+        pipeline: The pipeline dict.
 
     Returns:
         Error entries ``{id, message}``; empty when no string holds the macro.

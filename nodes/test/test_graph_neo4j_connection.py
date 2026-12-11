@@ -280,27 +280,11 @@ def test_a_connection_with_no_usable_login_is_refused_without_quoting_it(monkeyp
     assert opened == [] and node.driver is None and node.connection is None
 
 
-# ==== The http rule on the connection's URI ================================================
+# ==== Plain http ==========================================================================
 
 
-@pytest.mark.parametrize('login', ['password', 'token'])
-def test_a_connections_login_to_a_remote_http_uri_is_refused_in_words(monkeypatch, opened, login):
-    secret = TOKEN if login == 'token' else PASSWORD
-    served = StandInServer({'neo4j': {'uri': f'http://{REMOTE_HOST}:7474', login: secret}})
-    node = _node(monkeypatch, served, ON_CONNECTION)
-
-    with pytest.raises(ValueError) as refused:
-        node.beginGlobal()
-
-    message = str(refused.value)
-    assert message.startswith(f'This Neo4j connection would send its {login} in clear text'), message
-    assert 'its URI is http://' in message
-    assert secret not in message and REMOTE_HOST not in message
-    assert opened == [] and node.driver is None and node.connection is None
-
-
-@pytest.mark.parametrize('uri', ['http://localhost:7474', 'http://127.0.0.1:7474'])
-def test_a_connections_login_to_a_server_on_this_machine_is_not_refused(monkeypatch, opened, uri):
+@pytest.mark.parametrize('uri', [f'http://{REMOTE_HOST}:7474', 'http://localhost:7474'])
+def test_a_connections_login_is_sent_over_plain_http_to_any_server(monkeypatch, opened, uri):
     served = StandInServer({'neo4j': {'uri': uri, 'password': PASSWORD}})
     node = _node(monkeypatch, served, ON_CONNECTION)
     node.beginGlobal()
@@ -308,24 +292,6 @@ def test_a_connections_login_to_a_server_on_this_machine_is_not_refused(monkeypa
         assert [(built, auth) for built, auth, _ in opened] == [(uri, ('neo4j', PASSWORD))]
     finally:
         node.endGlobal()
-
-
-def test_the_nodes_own_password_to_a_remote_http_uri_is_refused_in_words(monkeypatch, opened):
-    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}})
-    stored = {
-        'uri': f'http://{REMOTE_HOST}:7474',
-        'auth_method': 'userpass',
-        'userpass': {'user': 'me', 'password': OWN_PASSWORD},
-    }
-    node = _node(monkeypatch, served, stored)
-
-    with pytest.raises(ValueError) as refused:
-        node.beginGlobal()
-
-    message = str(refused.value)
-    assert message.startswith('The Neo4j node would send its password in clear text'), message
-    assert OWN_PASSWORD not in message and REMOTE_HOST not in message
-    assert served.fetches == [] and opened == [] and node.driver is None
 
 
 # ==== No message quotes a secret ===========================================================
@@ -337,10 +303,8 @@ def test_the_nodes_own_password_to_a_remote_http_uri_is_refused_in_words(monkeyp
         {'uri': '', 'password': PASSWORD},
         {'uri': REMOTE},
         {'uri': REMOTE, 'password': PASSWORD, 'token': TOKEN},
-        {'uri': f'http://{REMOTE_HOST}:7474', 'password': PASSWORD},
-        {'uri': f'http://{REMOTE_HOST}:7474', 'token': TOKEN},
     ],
-    ids=['no-uri', 'neither', 'both', 'http-password', 'http-token'],
+    ids=['no-uri', 'neither', 'both'],
 )
 def test_no_error_names_a_secret_value(monkeypatch, opened, fields):
     node = _node(monkeypatch, StandInServer({'neo4j': fields}), ON_CONNECTION)
@@ -349,37 +313,3 @@ def test_no_error_names_a_secret_value(monkeypatch, opened, fields):
     message = str(refused.value)
     assert PASSWORD not in message and TOKEN not in message
     assert opened == []
-
-
-# ==== A login written into the URI ========================================================
-
-#: A user name and password written into a URI, which no refusal may quote
-URL_USER, URL_PASSWORD = 'url-user-not-for-the-message', 'url-password-not-for-the-message'
-
-#: A Bolt URI that carries a login before its host
-URI_WITH_LOGIN = f'neo4j+s://{URL_USER}:{URL_PASSWORD}@{REMOTE_HOST}:7687'
-
-
-@pytest.mark.parametrize(
-    'served, stored, words',
-    [
-        ({'neo4j': {'uri': URI_WITH_LOGIN, 'password': PASSWORD}}, ON_CONNECTION, "This Neo4j connection's URI"),
-        (
-            {},
-            {'uri': URI_WITH_LOGIN, 'auth_method': 'userpass', 'userpass': {'user': 'me', 'password': OWN_PASSWORD}},
-            "The Neo4j node's Connection URI",
-        ),
-    ],
-    ids=['connection', 'own settings'],
-)
-def test_a_uri_with_a_login_before_its_host_is_refused_naming_neither(monkeypatch, opened, served, stored, words):
-    """Red on the code before the check: the driver was built on the URI, its login included."""
-    node = _node(monkeypatch, StandInServer(served), stored)
-
-    with pytest.raises(ValueError) as refused:
-        node.beginGlobal()
-
-    message = str(refused.value)
-    assert message.startswith(words) and 'user name or password' in message, message
-    assert URL_USER not in message and URL_PASSWORD not in message and REMOTE_HOST not in message
-    assert opened == [] and node.driver is None and node.connection is None

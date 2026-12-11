@@ -2832,3 +2832,47 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
 }
 
 }  // namespace
+
+//-----------------------------------------------------------------------------
+// The nodes tree init() serves (IServices::nodesRoot). A dev build serves the
+// server's own source tree's nodes: in a project that holds the server as its
+// rocketride-server submodule, the submodule's, as python/init.cpp takes the
+// submodule's Python paths. A packaged engine (no project directory) serves
+// the nodes beside the executable, as before. Each layout is a fixture
+// folder under the test path
+//-----------------------------------------------------------------------------
+TEST_CASE("store::Services::nodesRoot") {
+    const auto root = testPath() / "services-nodes-root";
+
+    SECTION("a project holding the server as a submodule serves its nodes") {
+        const auto project = root / "superproject";
+        const auto execDir = project / "dist" / "server";
+        const auto nodes = project / "rocketride-server/nodes/src/nodes";
+        REQUIRE_NO_ERROR(file::mkdir(nodes));
+
+        CHECK(IServices::nodesRoot(project, execDir) == nodes);
+    }
+
+    SECTION("the server's own project serves its nodes") {
+        const auto project = root / "server";
+        const auto execDir = project / "dist" / "server";
+        const auto nodes = project / "nodes/src/nodes";
+        REQUIRE_NO_ERROR(file::mkdir(nodes));
+
+        CHECK(IServices::nodesRoot(project, execDir) == nodes);
+    }
+
+    SECTION("a dev build with no source nodes serves the packaged nodes") {
+        const auto project = root / "empty";
+        const auto execDir = project / "dist" / "server";
+        REQUIRE_NO_ERROR(file::mkdir(project / "rocketride-server"));
+
+        CHECK(IServices::nodesRoot(project, execDir) == execDir / "nodes");
+    }
+
+    SECTION("a packaged engine serves the nodes beside its executable") {
+        const auto execDir = root / "packaged" / "bin";
+
+        CHECK(IServices::nodesRoot({}, execDir) == execDir / "nodes");
+    }
+}

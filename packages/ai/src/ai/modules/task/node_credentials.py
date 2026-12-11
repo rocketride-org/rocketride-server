@@ -440,6 +440,10 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # A control that keeps no such record is served the same
     if not own and isinstance(getattr(control, 'caller_rows', None), set):
         control.caller_rows.add(account.row_id)
+    # The engine keeps the row too, for the same reason and as early: its controls go when it stops, and one a
+    # stop left running still holds the secret (TaskServer.connection_changed signals its stop again on a
+    # revocation). A read that is then refused leaves a record whose revocation at most signals a stop again
+    task.handed_rows.add(account.row_id)
     read = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
     if read is None:
         raise _refused('unavailable', 'the connection is gone, inactive or of another type now')

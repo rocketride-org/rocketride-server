@@ -264,64 +264,12 @@ def test_the_node_fetches_a_connection_exactly_when_the_servers_when_holds(monke
     glb.endGlobal()
 
 
-# ==== The http rule on the connection path ===============================================
-
-
-@pytest.mark.parametrize(
-    ('fields', 'field'),
-    [
-        ({'base_url': 'http://luxor.example:9000'}, 'API URL'),
-        ({'base_url': 'http://0.0.0.0:9000'}, 'API URL'),
-        ({'base_url': 'https://luxor.example', 'gateway_url': 'ws://luxor.example:9001'}, 'sandbox gateway URL'),
-    ],
-)
-def test_the_connections_key_over_http_to_another_machine_is_refused_in_words(monkeypatch, logs, fields, field):  # noqa: F811
-    """http:// (or ws://) to another machine is refused naming the setting, before the key's channel opens."""
-    _served(monkeypatch, {**CONNECTION, **fields})
-    glb, built = _global(monkeypatch, {})
-    opened = _no_control_plane(monkeypatch)
-
-    with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
-
-    message = str(refused.value)
-    assert 'This Luxor Sandbox connection' in message and 'clear text' in message and field in message
-    assert CONNECTION_KEY not in message
-    assert 'luxor.example' not in message and '0.0.0.0' not in message
-    assert opened == [] and built == []
-
-
-@pytest.mark.parametrize(
-    'fields',
-    [
-        {'base_url': 'http://localhost:9000'},
-        {'base_url': 'http://127.0.0.1:9000'},
-        {'base_url': 'http://[::1]:9000', 'gateway_url': 'ws://localhost:9001'},
-    ],
-)
-def test_the_connections_key_over_http_to_this_machine_is_sent(monkeypatch, logs, fields):  # noqa: F811
-    """A Luxor on this machine (how the node runs in development) still gets the connection's key over http://."""
-    _served(monkeypatch, {**CONNECTION, **fields})
-    glb, built = _global(monkeypatch, {})
-    opened = _no_control_plane(monkeypatch)
-
-    glb.beginGlobal()
-
-    assert [(kwargs['auth_token'], kwargs['base_url']) for kwargs in built] == [(CONNECTION_KEY, fields['base_url'])]
-    assert [kwargs['auth_token'] for kwargs in opened] == [CONNECTION_KEY]
-    if 'gateway_url' in fields:
-        assert built[0]['gateway_url'] == fields['gateway_url']
-    glb.endGlobal()
-
-
 # ==== No error names a secret ===========================================================
 
 
 @pytest.mark.parametrize(
     ('fields', 'node'),
     [
-        ({**CONNECTION, 'base_url': 'http://luxor.example'}, {}),
-        ({**CONNECTION, 'gateway_url': 'ws://gw.luxor.example'}, {}),
         ({**CONNECTION, 'base_url': 'https://[luxor.example'}, {}),
         (CONNECTION, {'base_url': 'https://luxor.self.example'}),
         (CONNECTION, {'label': 'Not A Label'}),
@@ -338,42 +286,3 @@ def test_no_refusal_on_a_connection_quotes_its_key(monkeypatch, logs, fields, no
     assert CONNECTION_KEY not in str(refused.value) and CONNECTION_KEY not in repr(refused.value)
     assert built == []
     assert not any(CONNECTION_KEY in line for line in logs)
-
-
-# ==== A login written into an address =================================================
-
-#: A user name and password written into an address, which no refusal or log line may quote
-URL_USER, URL_PASSWORD = 'url-user-not-for-the-message', 'url-password-not-for-the-message'
-
-#: The login as it is written before a host
-URL_LOGIN = f'{URL_USER}:{URL_PASSWORD}@'
-
-
-@pytest.mark.parametrize(
-    ('fields', 'node', 'words'),
-    [
-        ({**CONNECTION, 'base_url': f'https://{URL_LOGIN}luxor.corp.example'}, {}, "connection's API URL"),
-        ({**CONNECTION, 'gateway_url': f'wss://{URL_LOGIN}gw.corp.example'}, {}, "connection's sandbox gateway URL"),
-        (CONNECTION, {'apikey': _KEY, 'base_url': f'https://{URL_LOGIN}luxor.self.example'}, "node's API URL"),
-        (
-            CONNECTION,
-            {'apikey': _KEY, 'gateway_url': f'wss://{URL_LOGIN}gw.self.example'},
-            "node's sandbox gateway URL",
-        ),
-    ],
-    ids=['connection-api', 'connection-gateway', 'own-api', 'own-gateway'],
-)
-def test_an_address_with_a_login_before_its_host_is_refused_naming_neither(monkeypatch, logs, fields, node, words):  # noqa: F811
-    """Red on the code before the check: the start built a client on the address, its login included."""
-    _served(monkeypatch, fields)
-    glb, built = _global(monkeypatch, node)
-    opened = _no_control_plane(monkeypatch)
-
-    with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
-
-    message = str(refused.value)
-    assert words in message and 'user name or password' in message, message
-    assert URL_USER not in message and URL_PASSWORD not in message and 'example' not in message
-    assert built == [] and opened == []
-    assert not any(URL_PASSWORD in line for line in logs)

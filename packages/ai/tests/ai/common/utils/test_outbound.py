@@ -628,9 +628,9 @@ def _der(pem):
 
 @pytest.fixture
 def operator_ca(tmp_path):
-    """A second self-signed certificate, the operator's here, and its PEM text."""
+    """A second self-signed certificate, the operator's here, and its PEM text; named for itself (``public_ca``)."""
     (tmp_path / 'operator').mkdir()
-    cert, _ = tls_test_server.make_cert(tmp_path / 'operator')
+    cert, _ = tls_test_server.make_cert(tmp_path / 'operator', 'Operator CA')
     return Path(cert).read_text(encoding='ascii')
 
 
@@ -703,11 +703,11 @@ def _system_text(monkeypatch, paths, own):
 
 
 def _roots(tmp_path, *names):
-    """A self-signed certificate's PEM text for each name."""
+    """A self-signed certificate's PEM text for each name, each certificate named for itself (``public_ca``)."""
     texts = []
     for name in names:
         (tmp_path / name).mkdir()
-        cert, _ = tls_test_server.make_cert(tmp_path / name)
+        cert, _ = tls_test_server.make_cert(tmp_path / name, f'Root {name}')
         texts.append(Path(cert).read_text(encoding='ascii'))
     return texts
 
@@ -927,16 +927,44 @@ def test_no_ca_given_is_never_the_pinned_refusal():
 
 @pytest.fixture
 def public_ca(tmp_path, monkeypatch):
-    """A certificate standing in for a public one: put in a copy of certifi's bundle, as a public root is there."""
+    """
+    A certificate standing in for a public one: put in a copy of certifi's bundle, as a public root is there.
+
+    Its own name, because the cases using it trust it beside the connection's CA from ``ca``, and a trust
+    store finds an issuer by name: two authorities of one name are one issuer to it, and which of them the
+    lookup returns is the order they went in, which nothing guarantees (``make_cert``).
+    """
     import certifi
 
     (tmp_path / 'public').mkdir()
-    cert, key = tls_test_server.make_cert(tmp_path / 'public')
+    cert, key = tls_test_server.make_cert(tmp_path / 'public', 'Public CA')
     bundle = tmp_path / 'certifi.pem'
     with open(certifi.where(), encoding='ascii') as f:
         bundle.write_text(f.read() + '\n' + Path(cert).read_text(encoding='ascii'), encoding='ascii')
     monkeypatch.setattr(certifi, 'where', lambda: str(bundle))
     return cert, key
+
+
+def test_the_authorities_one_case_trusts_at_once_are_named_for_themselves(ca, operator_ca, public_ca):
+    """
+    A trust store finds an issuer by its NAME, so two authorities of one name are one issuer to it and which
+    one a lookup returns is the order they were loaded in -- which nothing guarantees (``make_cert``).
+
+    Measured, with two self-signed authorities both named ``127.0.0.1`` in one store: loading the server's
+    own authority FIRST and the other second leaves OpenSSL reporting the server's certificate as
+    self-signed (verify code 18), while the other order accepts it. Giving each a name of its own accepts it
+    either way. So a case that trusts two at once must name them apart, and this is where that is kept.
+    """
+    _, _, own = ca
+    public_cert, _ = public_ca
+    pems = [own, operator_ca, Path(public_cert).read_text(encoding='ascii')]
+
+    store = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    for pem in pems:
+        store.load_verify_locations(cadata=pem)
+    subjects = {certificate['subject'] for certificate in store.get_ca_certs()}
+
+    assert len(subjects) == len(pems), f'two of these authorities are one issuer to a store: {sorted(subjects)}'
 
 
 @pytest.mark.parametrize(

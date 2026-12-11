@@ -119,10 +119,7 @@ from ai.constants import (
 )
 from ai.common.parameters import validate_parameters
 from ai.common.utils.outbound import Outbound, OutboundSettingError, launch_members, read_settings
-from .pipeline import (
-    format_marker_problem,
-    validate_placeholders,
-)
+from .pipeline import format_marker_problem
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
 from ai.web import WebServer
@@ -550,41 +547,6 @@ def _require_valid_parameters(pipeline: Dict[str, Any]) -> None:
             'parameters: ' + '; '.join(e['message'] for e in errors),
             field='parameters',
         )
-
-
-def _require_valid_placeholders(pipeline: Dict[str, Any], version: bool = False) -> None:
-    """
-    Refuse a pipeline holding a ``${...}`` placeholder anywhere, whatever its name (``validate_placeholders``).
-
-    Args:
-        pipeline: The pipeline about to start, as written.
-        version: The pipeline is a registry version (a deployed rung's start), whose refusal says to publish again.
-
-    Raises:
-        TaskError: TASK_INVALID_ARGUMENT on ``pipeline`` naming every field that holds one.
-    """
-    refusal = _placeholders_refusal(pipeline, version)
-    if refusal:
-        raise TaskError(TaskError.INVALID_ARGUMENT, refusal, field='pipeline')
-
-
-def _placeholders_refusal(pipeline: Dict[str, Any], version: bool) -> Optional[str]:
-    """
-    The start door's refusal of a pipeline holding a ``${...}`` placeholder, in its words, or None.
-
-    Asked of the pipeline AS WRITTEN: a placeholder the server fills would no longer show once filled. The start
-    door asks it, and so do the pre-launch checks of every control, a dormant one's included, whose pipeline may
-    have been admitted before placeholders were refused.
-
-    Args:
-        pipeline: The pipeline as written.
-        version: The pipeline is a registry version, whose refusal says to publish again.
-
-    Returns:
-        ``placeholders: `` and every field's sentence, or None.
-    """
-    errors = validate_placeholders(pipeline, version=version)
-    return 'placeholders: ' + '; '.join(e['message'] for e in errors) if errors else None
 
 
 #: The kinds of scope a deletion releases: a team's runs and an org's runs.
@@ -1089,6 +1051,10 @@ class TaskServer(DAPBase):
         # Initialize registries for connection and task management
         self._task_control = ControlRegistry()  # Control registry: control id, with the name index inside
         self._engines = EngineRegistry()  # Engine pool: content key -> engine, start lock inside
+        # Every engine whose stop began and has not ended: mid-stop (out of the pool already), or left running by a
+        # stop that gave up, its key kept or taken by a newer engine. Kept here until a stop ends it, so a revoked
+        # connection it was handed still reaches it (_stop_engine_now, connection_changed)
+        self._engines_stopping: Set[TaskEngine] = set()
         self._engine_unavailable: Dict[str, Tuple[str, str]] = {}  # Control key -> (engineKey, reason)
         # Which control each live request tree belongs to, by wire traceId (plan 7.5)
         self.trace_owners = TraceOwners()
@@ -1259,6 +1225,9 @@ class TaskServer(DAPBase):
                 for engine in list(self._engines.values()):
                     if not engine.holds and engine.is_task_complete():
                         self._engines.unregister(engine)
+
+                # An engine left running that has ended by itself since is let go of, not kept until a revocation
+                self._stopping_engines()
 
             except Exception as e:
                 # Log cleanup errors but continue operation to maintain system stability
@@ -3517,10 +3486,9 @@ class TaskServer(DAPBase):
         # Step 2: tell the engine, in the background, keeping the task until
         # it is done so it is never collected mid-send. The IGlobals' teardown
         # may print the control's credentials, which keep masking that
-        # engine's text until the engine marks the teardown's end in its
-        # output, or its output ends (TaskEngine._take_release_mark,
-        # _end_output): the answer comes on the data channel, ahead of
-        # teardown lines still unread on stdout, so it ends nothing
+        # engine's text until its output ends (TaskEngine._end_output): the
+        # answer comes on the data channel, ahead of teardown lines still
+        # unread on stdout, so it ends nothing
         task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
@@ -3860,7 +3828,9 @@ class TaskServer(DAPBase):
         a new start of its pipeline is refused (``_require_not_left_running``;
         such an engine's key names its control, R199), and
         ``stop_engine(key)`` reaches it to signal it again. A later stop that ends it takes it out. An engine
-        started under the key while the stop still signalled keeps the key.
+        started under the key while the stop still signalled keeps the key. From the start of its stop until a stop
+        ends it, the engine is in ``_engines_stopping``, pooled or not (mid-stop, or left running beside a newer
+        engine of its key), so a revoked connection it was handed still signals its stop (:meth:`connection_changed`).
         Every engine stop comes here: the take-back and the pool removal after
         the stop live only here.
 
@@ -3868,10 +3838,12 @@ class TaskServer(DAPBase):
             engine: The engine to stop.
             reason: Why ('user', 'ttl', 'ops', 'unpublished').
         """
+        self._engines_stopping.add(engine)
         self._drop_engine(engine)
         await engine.stop_task(reason)
         if not engine.left_running:
             self._engines.unregister(engine)
+            self._engines_stopping.discard(engine)
             return
         key = engine.engine_key
         current = self._engines.get(key)
@@ -4499,11 +4471,17 @@ class TaskServer(DAPBase):
         ended them, and its next start fetches the row again. It is not counted. The one exception is a self-driven
         source still starting: it may already have fetched the connection for its own work, and no release reaches
         an engine before it runs, so a revocation stops it (counted in ``stillHeld`` and ``ended``, not
-        ``released``).
+        ``released``). An engine whose stop began is the other: mid-stop, or left running by a stop that gave up
+        (``TaskEngine.left_running``), it takes no release, yet still holds what its nodes were handed
+        (``TaskEngine.handed_rows``), its controls gone or not. On a revocation of a row it was handed, a stop is
+        started for it again, whether it keeps its key or was left beside a newer engine of it; it is counted once in
+        ``stillHeld`` and ``ended``.
 
         A control is also reached by a row another caller's fetch chose (their own row, recorded on the control as
         ``caller_rows`` when it was served): its IGlobals are released the same way, but a revocation of such a row
-        stops nothing, since the control is not that caller's to end; their next fetch is refused.
+        stops no control, since the control is not that caller's to end; their next fetch is refused. An engine
+        whose stop began is another matter: its stop was asked for already, so a revocation of any row it was
+        handed, another caller's included, signals it again.
 
         On a revocation the release is awaited in the background, and an engine that could not be told (its data
         channel failed) has the control stopped instead: nothing else would retire the revoked secret's slots. An
@@ -4521,9 +4499,10 @@ class TaskServer(DAPBase):
 
         Returns:
             ``released`` (controls whose running engine was told to end their IGlobals), ``stillHeld`` (controls on
-            the row with work under way on the old secret), ``ended`` (those of the held ones a revocation started a
-            stop for) and ``controls``: the ids of the controls counted that the caller may see. Never a value, a
-            field or a secret.
+            the row with work under way on the old secret, and engines whose stop began that were handed the row),
+            ``ended`` (those of the held ones a revocation started a stop for, such engines included) and
+            ``controls``: the ids of the controls counted that the caller may see (an engine has none to name).
+            Never a value, a field or a secret.
         """
         released, still_held, ended = 0, 0, 0
         named: List[str] = []
@@ -4568,12 +4547,34 @@ class TaskServer(DAPBase):
                     named.append(control.id)
             except Exception as error:  # noqa: BLE001 - the release went; only this control's counts are short
                 self.debug_message(f'Connection row {row_id}: a control could not be counted ({type(error).__name__})')
-        if released:
+
+        # Step 4: an engine whose stop began (mid-stop, or left running by a stop that gave up) takes no release and
+        # still holds what it was handed; on a revocation of a row it was handed, a stop is started for it again,
+        # which waits for any stop under way and signals once more if that one gives up. Counted as held and ended,
+        # once per engine
+        engines_signalled = 0
+        if revoked:
+            for engine in self._stopping_engines():
+                if row_id in engine.handed_rows:
+                    engines_signalled += 1
+                    still_held += 1
+                    ended += 1
+                    self._in_background(
+                        self._stop_engine_now(engine, 'connection revoked'), f'stop of engine {engine.engine_key}'
+                    )
+        if released or engines_signalled:
             self.debug_message(
                 f'Connection row {row_id} changed: {released} control(s) released, {still_held} still held'
                 + (f', {ended} ended' if ended else '')
+                + (f', {engines_signalled} stopping engine(s) signalled again' if engines_signalled else '')
             )
         return {'released': released, 'stillHeld': still_held, 'ended': ended, 'controls': named}
+
+    def _stopping_engines(self) -> List[TaskEngine]:
+        """The engines whose stop began and has not ended (``_engines_stopping``); those that ended are dropped."""
+        for engine in [engine for engine in self._engines_stopping if engine.state is not EngineState.STOPPING]:
+            self._engines_stopping.discard(engine)
+        return list(self._engines_stopping)
 
     async def _release_or_stop(self, engine: TaskEngine, control: TaskControl) -> None:
         """
@@ -5087,20 +5088,22 @@ class TaskServer(DAPBase):
         Whether a keyring row is revoked as it is now: gone, or no longer active.
 
         Blocking (the keyring may be a database): run off the loop. With no keyring, or a read that fails, the
-        message's word is kept and the row is taken as revoked: a key someone revoked must stop being used.
+        message's word is kept and the row is taken as revoked: a key someone revoked must stop being used. A row of
+        the server's own internal type (``is_internal_type``) is never a connection, so it is read as gone too.
 
         Args:
             row_id: The keyring row.
 
         Returns:
-            True unless the keyring answers the row as active.
+            True unless the keyring answers the row as an active connection.
         """
         # Deferred: the keyring module loads its backend after this one
-        from ai.egress.keyring import keyring_backend
+        from ai.egress.keyring import is_internal_type, keyring_backend
 
         try:
             backend = keyring_backend()
-            return backend is None or backend.get(row_id) is None
+            row = None if backend is None else backend.get(row_id)
+            return row is None or is_internal_type(row.provider)
         except Exception as e:  # noqa: BLE001 - unreadable: the revocation stands
             warning(f'A revoked connection could not be read again here ({type(e).__name__}); it is taken as revoked')
             return True
@@ -5402,8 +5405,8 @@ class TaskServer(DAPBase):
         # project_id whatever its configuration (the running spec is kept)
         use_existing = bool(args.get('useExisting', False))
 
-        # An env an older client still sends fills nothing (no pipeline holds
-        # a ${...} placeholder) and refuses nothing: the reply names it
+        # An env an older client still sends fills nothing (the server fills
+        # no ${...} text) and refuses nothing: the reply names it
         if args.get('env'):
             ignored.append('env')
 
@@ -5516,7 +5519,7 @@ class TaskServer(DAPBase):
 
         # The checks every spec passes, a restart's included: the source
         # stamped, the project id required, the address grammar, the
-        # format marker, the parameters map and the placeholders; the address
+        # format marker and the parameters map; the address
         # and the source's provider come from the pipeline that passed
         self._admit_spec(control)
 
@@ -5774,8 +5777,8 @@ class TaskServer(DAPBase):
         stored copy and a started one compare equal; its ``project_id`` is
         required; the project id, the source and every component id are held
         to the address grammar; the pipeline must carry its format marker
-        (the root ``schema: 2``); the ``parameters`` map and the ``${...}``
-        placeholders are checked. The address and the source component's
+        (the root ``schema: 2``); the ``parameters`` map is checked. A
+        ``${...}`` in the pipeline is text, passed on as written. The address and the source component's
         provider are set from the pipeline that passed.
 
         Args:
@@ -5785,8 +5788,7 @@ class TaskServer(DAPBase):
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a missing ``project_id``
                 (``field='project_id'``), a broken address grammar, a
-                pipeline without its format marker, a malformed parameters map or
-                any ``${...}`` placeholder.
+                pipeline without its format marker or a malformed parameters map.
             ValueError: The source component is not in the pipeline.
         """
         # Step 1: the resolved source stamped, and a config for the source
@@ -5807,12 +5809,10 @@ class TaskServer(DAPBase):
         # Step 3: the address grammar (single dot-free segments), then the
         # format marker (a deployment run and a run of an app's own pipe run
         # a registry version, as validate of that pipe says), then the
-        # parameters map and the placeholders
+        # parameters map
         validate_component_ids(control.pipeline)
-        version = _runs_a_version(control)
-        _require_format(control.pipeline, version=version)
+        _require_format(control.pipeline, version=_runs_a_version(control))
         _require_valid_parameters(control.pipeline)
-        _require_valid_placeholders(control.pipeline, version=version)
 
         # Step 4: the address, and the provider of the source component
         control.address = build_address(control.developer_id, control.project_id, control.source)
@@ -5874,7 +5874,7 @@ class TaskServer(DAPBase):
                 TASK_AUTH_REQUIRED naming every node no keyring row can be
                 chosen for.
             OutOfCreditsError: A dev run whose org may not spend.
-            ValueError: A pre-launch refusal (a placeholder, a node's variable
+            ValueError: A pre-launch refusal (a node's variable
                 still set on the engine, the hosted policy, or on a hosted
                 engine a pipeline argument its launch would refuse) refuses the
                 spec, or a node's credential cannot be served (a type the
@@ -5952,9 +5952,8 @@ class TaskServer(DAPBase):
         # an engine, a warm one included (an engine's own start checked its first
         # control only): on every engine, a node whose engine environment still
         # sets a variable it once read (R427); on a hosted one, the hosted policy
-        # (nosaas nodes, the stdio MCP transport). First, on the spec as written, a placeholder
-        refusal = _placeholders_refusal(control.pipeline, _runs_a_version(control))
-        refusal = refusal or hosted_refusal(control.pipeline)
+        # (nosaas nodes, the stdio MCP transport)
+        refusal = hosted_refusal(control.pipeline)
         if refusal:
             raise ValueError(refusal)
 
@@ -6684,10 +6683,8 @@ class TaskServer(DAPBase):
         # about to start with. A shared engine's own start sees only its shape, so this is the check between a
         # dormant control and its new engine; the rules are read now (the engine's environment, the node
         # definitions, whether it is hosted), not when the control was first admitted. No await since the wait
-        # above, so the spec checked is the one captured below. A dormant control admitted before placeholders
-        # were refused may still hold one: asked first, on the spec as written
-        refusal = _placeholders_refusal(control.pipeline, _runs_a_version(control))
-        refusal = refusal or hosted_refusal(control.pipeline)
+        # above, so the spec checked is the one captured below
+        refusal = hosted_refusal(control.pipeline)
         if refusal:
             raise ValueError(refusal)
 
@@ -6926,12 +6923,12 @@ class TaskServer(DAPBase):
         There is ONE restart path, the IDE's Restart on an existing run.
         Everything a start checks is checked first on a copy of the
         control's identity (``identity_copy``): the format marker, the address
-        grammar, the parameters map, the placeholders, the source defaults,
+        grammar, the parameters map, the source defaults,
         the unchanged ``project_id`` and source, the engine shape, the stored
         config and its identity, the global key, the hosted policy and a dev
         run's start credit. A failure raises and leaves the control exactly
-        as it was. No restart applies the request's ``env``: no pipeline
-        holds a ``${...}`` placeholder for it to fill.
+        as it was. No restart applies the request's ``env``: the server
+        fills no ``${...}`` text.
         A run that belongs to a person is restarted with a changed pipeline
         by that person only: anyone else restarts it with the pipeline it
         runs (``_canonical_pipeline`` equal), checked before anything is

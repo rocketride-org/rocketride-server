@@ -1261,8 +1261,9 @@ Agent Connections; your app's pipe, run by reference, uses the app's
 connection choices. Every other setting (model, URL, collection, prompt) is
 written in the node's settings; a value that should vary per request is a
 pipeline parameter, passed per call with `submit`/`pipe`/`send` params, and
-only for a field the node marks as a parameter, never a secret. No pipe takes
-a `${ROCKETRIDE_...}` placeholder: validate and every start refuse one.
+only for a field the node marks as a parameter, never a secret. Nothing fills
+a `${ROCKETRIDE_...}` placeholder: it is text like any other in its setting
+(a setting that takes a number refuses it).
 
 ### Token management
 

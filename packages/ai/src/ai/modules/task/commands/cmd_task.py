@@ -568,8 +568,8 @@ class TaskCommands(DAPConn):
         """
         Handle DAP 'rrext_get_pipeline' command to retrieve the unresolved pipeline for a task.
 
-        Returns the original pipeline dict as stored on the task — placeholders such as
-        ${ROCKETRIDE_API_KEY} are NOT substituted, so no secrets are exposed.
+        Returns the original pipeline dict as stored on the task, as written: nothing
+        in it was filled from an environment.
 
         A control that serves through a publication runs its publisher's
         pipeline: its source goes only to the publisher's organization
@@ -606,8 +606,8 @@ class TaskCommands(DAPConn):
                     'only its publisher reads its source'
                 )
 
-            # Step 4: return the spec THIS control submitted, unresolved
-            # (${...} placeholders intact). The engine may hold a spec of
+            # Step 4: return the spec THIS control submitted, as written. The
+            # engine may hold a spec of
             # another control with the same content key.
             return self.build_response(request, body={'pipeline': control.pipeline})
 

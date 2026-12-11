@@ -66,9 +66,9 @@ Another tenant's database also refuses the tenant role's `CONNECT`.
 ## Running the test
 
 ```bash
-export RR_TEST_PG_DSN=postgresql://<tenant role>@<host>/<its database>
+export RR_TEST_PG_TENANT_DSN=postgresql://<tenant role>@<host>/<its database>
 export RR_AUDIT_PG_DSN_OTHER_ORG=postgresql://<another tenant role>@<host>/<its database>   # optional
 ./builder ai:test --pytest="tests/ai/egress/doors/audit/test_tenant_catalogs.py"
 ```
 
-`RR_TEST_PG_DSN` is the tenant role the checks run as; the test skips without it. `RR_AUDIT_PG_DSN_OTHER_ORG` names another tenant's database for the `CONNECT` check, which skips without it; the test never connects with it. Everything the test runs is read-only, in one transaction that is rolled back. A catalog that first appeared in a later PostgreSQL version than the server's is treated as absent only on that older server; on every other server each one must be refused with 42501.
+`RR_TEST_PG_TENANT_DSN` is the tenant role the checks run as, never a superuser; the test skips without it. It is its own variable because `RR_TEST_PG_DSN`, which the other live database tests read, may be a superuser (the CI container's is). On a test server, `packages/ai/tests/ai/egress/doors/audit/tenant_provision.sql` makes two tenants with this hardening applied (CI runs it), and `doors_audit_t1_rw` on `doors_audit_t1` is the tenant role. `RR_AUDIT_PG_DSN_OTHER_ORG` names another tenant's database for the `CONNECT` check, which skips without it; the test never connects with it. Everything the test runs is read-only, in one transaction that is rolled back. A catalog that first appeared in a later PostgreSQL version than the server's is treated as absent only on that older server; on every other server each one must be refused with 42501.

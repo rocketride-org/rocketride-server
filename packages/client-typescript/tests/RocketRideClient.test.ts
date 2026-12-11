@@ -53,8 +53,11 @@ const itIfLLM = hasLLMKey ? it : it.skip;
 const TEST_CONFIG = {
 	uri: process.env.ROCKETRIDE_URI || 'http://localhost:5565',
 	auth: process.env.ROCKETRIDE_APIKEY || 'MYAPIKEY',
-	timeout: 120000, // 120 second timeout for integration tests (CI runners can be slow)
+	// A hang guard, not a speed bound: on a shared CI runner a pipeline's engine has taken about 110 s to come up
+	timeout: 300000,
 };
+// Every case of this file, the ones that name no limit of their own included
+jest.setTimeout(TEST_CONFIG.timeout);
 
 async function ensureCleanPipeline(client: RocketRideClient, token: string): Promise<void> {
 	try {

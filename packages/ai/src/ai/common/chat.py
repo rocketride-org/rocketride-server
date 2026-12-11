@@ -35,7 +35,6 @@ from dataclasses import dataclass
 from typing import Dict, Any, Callable, Hashable, Iterator, Mapping, Optional, Tuple
 from rocketlib import debug, warning
 from ai.common.schema import Answer, Question
-from ai.common.config import check_credential_resolved
 from ai.common.egress_chat import sanitize_provider_message
 from ai.common.util import EmptyResponseError, ThinkTruncatedError, parseJson
 from ai.common.utils import no_cookies
@@ -258,10 +257,6 @@ class ChatBase:
         # endpoint, a model id); bounded, and shared by the control's bindings
         self._keyed: 'OrderedDict[Hashable, Any]' = OrderedDict()
         self._keyed_lock = threading.Lock()
-
-        # A key still written as ${ROCKETRIDE_...} would go to the provider as the key,
-        # and the user would see an "invalid API key" reply instead of the missing name.
-        check_credential_resolved(provider, 'apikey', config.get('apikey'))
 
         # A node that keeps its model leaves as config resolves its one call
         # shape here (reading a param-flagged leaf here would raise)

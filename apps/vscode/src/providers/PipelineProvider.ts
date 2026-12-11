@@ -52,9 +52,9 @@ import { savePipelineDocument } from '../shared/util/pipelineSave';
 import { openExternalLink } from './pipeline/externalLink';
 import type { BusHost } from './toolhost/busHost';
 import { renderWebviewHtml } from './toolhost/frameworkProvider';
-// Deep import on purpose — ext-host-safe .ts leaf (see busHost.ts).
-import { registerOpHandlers } from 'shell/src/ops/busOps';
-import type { OpImplTable } from 'shell/src/ops/busOps';
+// The shell's DOM-free entry (see busHost.ts).
+import { registerOpHandlers } from 'shell/core';
+import type { OpImplTable } from 'shell/core';
 import type { PipelineHostOpMap, PipelineLoadPayload } from 'shared/ops/pipelineOps';
 
 // =============================================================================
