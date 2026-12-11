@@ -37,11 +37,10 @@ node's `authMode`). In a pipeline you share, set `authMode` to `"connection"`,
 leave the node's own key empty and choose an n8n or Telegram connection for the
 node, never the key itself.
 
-No pipeline takes a `${ROCKETRIDE_...}` placeholder. Validate and every start
-refuse one, naming the node and the field, and a published version holding one
-is refused at its start until you change it and publish it again. Nothing is
-rewritten. Write every other value (model name, URL, collection, prompt) in the
-node's settings. A value that should vary per request is a pipeline parameter,
+Nothing fills a `${ROCKETRIDE_...}` placeholder. A `${...}` in a pipeline is
+ordinary text: nothing fills it, and its setting takes it as it takes any other
+text (a setting that must be a number refuses it). Write every other value (model name, URL, collection,
+prompt) in the node's settings. A value that should vary per request is a pipeline parameter,
 passed with each call, and only for a field the node marks as one; never a
 secret. The variables on your organization, team and user settings pages are
 still stored and shown there, but no pipeline reads them.

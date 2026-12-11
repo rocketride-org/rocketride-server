@@ -52,6 +52,7 @@ import re
 import shlex
 import threading
 import time
+from urllib.parse import urlsplit
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
@@ -117,33 +118,6 @@ def _headers(cfg, bearer: str) -> Optional[Dict[str, str]]:
                 else 'mcp_client: a header name holds a control character (a line break or similar); remove it'
             )
     return headers
-
-
-def _credential_header(headers: Optional[Dict[str, str]]) -> Optional[str]:
-    """
-    The name of the first header that carries a credential and has a value, or None.
-
-    A header carries one by its name (``ai.common.utils.is_credential_header``): Authorization (the bearer token
-    goes there), Proxy-Authorization, Cookie, and a name whose whole words say so (X-API-Key, X-Auth-Token). Its value
-    is never read beyond whether it is empty.
-    """
-    # deferred: an engine-path import (a test may stand in for ai while the node loads)
-    from ai.common.utils import is_credential_header
-
-    for name, value in (headers or {}).items():
-        if str(value).strip() and is_credential_header(name):
-            return str(name)
-    return None
-
-
-def _said_whole(error: Exception) -> bool:
-    """Whether a start error is the clear-text refusal, a sentence that names the setting and never a URL or key."""
-    # deferred: an engine-path import (a test may stand in for ai while the node loads)
-    try:
-        from ai.common.utils import CleartextCredentialError
-    except ImportError:
-        return False
-    return isinstance(error, CleartextCredentialError)
 
 
 def _has_control_character(text: str) -> bool:
@@ -283,16 +257,18 @@ class IGlobal(IGlobalBase):
                 connection = self._connection(cfg, bearer)
                 if connection is not None:
                     connection.origin.require(endpoint, 'The MCP endpoint')
+                    # A login in the endpoint would reach the server as a Basic header in place of the connection's
+                    # token (httpx makes one of it): which credential signs the requests would be unclear, so it is
+                    # refused, naming neither part. The origin check above refused any backslash, space or control
+                    # character, so urlsplit reads the authority as the client does
+                    if '@' in urlsplit(endpoint).netloc:
+                        raise Exception(
+                            'The MCP endpoint must not carry a user name or password when the node signs in with a '
+                            "connection: the connection's token signs every request. Remove them from the endpoint."
+                        )
                     bearer = connection.bearer
                     self.connection = connection
                 headers = _headers(cfg, bearer)
-                # The node's own settings: a credential header (the bearer token's Authorization, or a configured
-                # header whose name says it holds one) is readable in transit on plain http://, so it is refused
-                # before the client holding it is built, an MCP server on this machine excepted. A connection's
-                # origin is https:// already
-                credential = _credential_header(headers) if connection is None else None
-                if credential:
-                    self._refuse_key_in_clear(endpoint, bearer, credential)
                 key = 'sse_endpoint' if self.transport == 'sse' else 'endpoint'
                 self._client_args = {key: endpoint, 'headers': headers}
 
@@ -324,9 +300,8 @@ class IGlobal(IGlobalBase):
                 probe.stop()
         except Exception as e:
             # The node's own errors name no URL; a library's (an httpx error naming the host it could not parse,
-            # an h11 error quoting a header value) may, so the log holds the text as the shared sanitizer leaves it.
-            # The clear-text refusal goes whole: the sanitizer would take out the hosts it names as the remedy
-            said = str(e) if _said_whole(e) else sanitize_provider_message(str(e))
+            # an h11 error quoting a header value) may, so the log holds the text as the shared sanitizer leaves it
+            said = sanitize_provider_message(str(e))
             warning(said)
             self._close_http()
             # An error whose text the sanitizer leaves as it was goes up unchanged; any other goes up as the
@@ -340,31 +315,6 @@ class IGlobal(IGlobalBase):
         self._tools_by_original = {}
         self._close_http()
         self.__dict__.pop('connection', None)
-
-    def _refuse_key_in_clear(self, endpoint: str, bearer: str, header: str) -> None:
-        """
-        Refuse the node's own credential header on a plain http:// endpoint on a server that is not this machine.
-
-        Args:
-            endpoint: The endpoint the node sends to, stripped.
-            bearer: The node's own bearer token (the Butterbase API key), stripped; empty when the credential is a
-                configured header.
-            header: The name of the header that carries the credential (a configured name, never its value).
-
-        Raises:
-            CleartextCredentialError: The endpoint is http:// to another machine. The sentence names the setting,
-                never the endpoint or the token.
-        """
-        # deferred: an engine-path import (a test may stand in for ai while the node loads)
-        from ai.common.utils import refuse_key_in_clear
-
-        if getattr(getattr(self.config, 'node', None), 'provider', '') == BUTTERBASE_PROVIDER:
-            sender, secret, field = 'The Butterbase MCP Client node', 'its API key', 'endpoint'
-        else:
-            sender = 'The MCP Client node'
-            secret = 'its bearer token' if bearer else f'its {header} header'
-            field = 'SSE endpoint' if self.transport == 'sse' else 'endpoint'
-        refuse_key_in_clear(endpoint, sender=sender, secret=secret, field=field)
 
     def _connection(self, cfg, bearer: str) -> Optional[Connection]:
         """

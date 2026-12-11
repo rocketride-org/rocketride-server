@@ -194,7 +194,7 @@ Each entry is one of:
 - **`type: "upload"`** — a file upload; `"options": {"accept": "..."}`
   restricts the accepted file type.
 - **`env`** — never declared: no field names a variable its value would be
-  filled from (no pipeline takes a `${...}` placeholder), and the forms lint's
+  filled from (nothing fills a `${...}` placeholder), and the forms lint's
   `env-variable` rule refuses one. A secret belongs in the node's connection
   when its services file has a `credentials` block, and otherwise in a
   setting marked `"secret": true`; any other value is written in the setting.
@@ -387,7 +387,7 @@ keep working with none:
   empty because the resolver keeps a string as stored (only a credential
   type's secret is trimmed) and a node reads whitespace as no value. It may
   sit beside texts: `["x", null]` holds for `"x"` or for an empty key.
-- **A written value** is what the server decides on: no pipeline takes a
+- **A written value** is what the server decides on: nothing fills a
   `${...}` placeholder. A Slack pipe whose `webhookUrl` is written in its
   Incoming Webhook URL setting is in webhook mode, so `{"webhookUrl": [null]}`
   does not apply to it; one that leaves the setting empty runs as a bot on its

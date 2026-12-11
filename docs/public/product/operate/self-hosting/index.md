@@ -209,8 +209,8 @@ For a clustered deployment, see the Helm chart under `deploy/helm/rocketride/`.
 Pipelines that call external models or stores need those providers' API keys.
 A key is the node's connection, chosen in Settings > Agent Connections; the
 pipeline never holds it. A node with no connection takes its key in its own
-setting. No pipeline takes a `${...}` placeholder: validate and every start
-refuse one, and the engine fills nothing from its environment. See
+setting. Nothing fills a `${...}` placeholder in a pipeline: the server and
+the engine fill nothing from an environment. See
 [Nodes](/nodes) for each provider's required keys.
 
 ## Related

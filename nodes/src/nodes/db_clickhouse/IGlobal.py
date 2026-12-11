@@ -241,8 +241,8 @@ class IGlobal(DatabaseGlobalBase):
 
         The login goes only to the connection's server, over ClickHouse's native protocol, so its host is a host
         name or address, never a URL: one written as a URL (the HTTP interface's ``http://host:8123``) is refused
-        in words rather than read as a host. The plain-http rule judges http(s) addresses and this is none; TLS is
-        the connection's own switch.
+        in words rather than read as a host. Whether the login crosses the network encrypted is the connection's own
+        TLS switch.
 
         Returns:
             ``{'host', 'user', 'password', 'tls'}``: the host joined with the connection's port, an empty user

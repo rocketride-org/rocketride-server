@@ -9,8 +9,8 @@ neither needs no setup and is not listed.
 
 The catalog deals in no account variable. It reads none of the caller's
 variable names, proposes no ``${NAME}`` placeholder for a node's config (there
-is no ``wiring``), and no reply of it holds ``${``: a pipeline takes no
-variable placeholder for a node's secret. A property's ``env`` member, where a
+is no ``wiring``), and no reply of it holds ``${``: a node's secret is its
+connection, and nothing fills a ``${...}``. A property's ``env`` member, where a
 definition still has one, is not read.
 
 A node with a `credentials` block runs on a keyring connection: its

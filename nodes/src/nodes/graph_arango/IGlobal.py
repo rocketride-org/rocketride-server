@@ -47,7 +47,7 @@ from arango import ArangoClient
 from arango.exceptions import ArangoError, JWTExpiredError, JWTRefreshError
 from arango.http import DefaultHTTPClient
 
-from ai.common.utils import no_cookie_session, refuse_key_in_clear, refuse_url_userinfo
+from ai.common.utils import no_cookie_session
 from rocketlib import IGlobalBase, debug, error, warning
 
 from .IValidator import open_database
@@ -168,6 +168,19 @@ class _NoEnvironmentHTTPClient(DefaultHTTPClient):
         return session
 
 
+def _without_login(url: str) -> str:
+    """*url* with any user name and password before its host left out: the node's own credential signs each request.
+
+    requests turns a login in a URL into a Basic header, which would take the place of the token the node sends
+    itself. Split by hand, so an address urlsplit could not read is passed on as it is, never raised on here.
+    """
+    scheme, sep, rest = url.partition('://')
+    if not sep:
+        return url
+    end = min((i for i in (rest.find(c) for c in '/?#') if i >= 0), default=len(rest))
+    return f'{scheme}{sep}{rest[:end].rpartition("@")[2]}{rest[end:]}'
+
+
 class IGlobal(IGlobalBase):
     """ArangoDB-specific global connection state."""
 
@@ -214,8 +227,6 @@ class IGlobal(IGlobalBase):
         held on this instance; the node's Endpoint is not used.
 
         Raises:
-            CleartextCredentialError: The password or token would go over plain
-                http:// to a server that is not this machine; no client is built.
             ValueError: The server could not be reached, refused the login, or
                 has no such database (one sentence naming the setting to fix);
                 or, on the connection method, no connection could be had (the
@@ -241,39 +252,15 @@ class IGlobal(IGlobalBase):
             endpoint, login = config.endpoint.strip(), config
             endpoint_field = "the node's Endpoint"
 
-        # A login written into an endpoint (https://user:pass@host) would be sent and printed with it (the start's
-        # debug line names the endpoint): refused on every host of the list, whether or not a login is set
-        for host in endpoint.split(','):
-            refuse_url_userinfo(
-                host.strip(),
-                sender='This ArangoDB connection' if on_connection else 'The ArangoDB node',
-                field='endpoint' if on_connection else 'connection endpoint',
-            )
-
-        # Every request carries the password (Basic auth) or the token (a bearer header), readable in transit on
-        # plain http://: refused before a client holding it is built, an ArangoDB on this machine (the default
-        # endpoint) excepted. python-arango reads a comma-separated endpoint as several hosts, each sent the login
-        token_login = login.get('auth_method') == 'token'
-        secret = login.get('token' if token_login else 'password')
-        # Judged on the value as stored, not stripped, on either path: open_database sends it as it is, so a
-        # whitespace password (the connection's declares trim: false) is still a password on the wire; only an
-        # empty or absent one sends nothing
-        has_secret = secret not in (None, '')
-        if has_secret:
-            for host in endpoint.split(','):
-                refuse_key_in_clear(
-                    host.strip(),
-                    sender='This ArangoDB connection' if on_connection else 'The ArangoDB node',
-                    secret='its token' if token_login else 'its password',
-                    field='endpoint' if on_connection else 'connection endpoint',
-                )
-
-        # Held only once its endpoint may take it; endGlobal (and a failed start, below) lets it go
+        # Held from here; endGlobal (and a failed start, below) lets it go
         self.endpoint = endpoint
         self.connection = login if on_connection else None
 
         try:
-            self.client = ArangoClient(hosts=self.endpoint, http_client=_NoEnvironmentHTTPClient())
+            # A login written into a host is not the node's: requests would make it a Basic header in place of
+            # the token, so each host reaches the client without one
+            hosts = ','.join(_without_login(host.strip()) for host in self.endpoint.split(','))
+            self.client = ArangoClient(hosts=hosts, http_client=_NoEnvironmentHTTPClient())
             try:
                 # verify=True pings the server and authenticates, raising on failure.
                 self.db = open_database(self.client, login, verify=True)
@@ -294,7 +281,8 @@ class IGlobal(IGlobalBase):
             self.endGlobal()
             raise
 
-        debug(f'ArangoDB connected: {self.endpoint}, database={self.database}')
+        # The endpoint is not named: one may carry a login (https://user:pass@host)
+        debug(f'ArangoDB connected: database={self.database}')
 
     def _fetch_connection(self) -> Tuple[str, Dict[str, str]]:
         """

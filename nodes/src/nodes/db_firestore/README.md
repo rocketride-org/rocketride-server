@@ -51,7 +51,7 @@ The Firestore database this node connects to, defaulting to `(default)`, which i
 
 ### Account variables
 
-Neither field names an account variable any more. Before the node moved to a connection, the Database ID and the Project ID carried hints to `ROCKETRIDE_DB_FIRESTORE_DATABASE` and `ROCKETRIDE_DB_FIRESTORE_PROJECTID`: the node's settings showed each as its field's environment variable, and the integrations catalog an agent reads listed the node by the two variables, counted it ready when both were set, and offered a pipe `${...}` references to them. Both hints are gone: the catalog lists the node by its Firestore connection, and nothing suggests or wires the variables. The engine never read them unasked: a field took a variable's value only when the pipe held its `${...}` reference, and no pipeline takes one now: the Database ID is written in its field.
+Neither field names an account variable any more. Before the node moved to a connection, the Database ID and the Project ID carried hints to `ROCKETRIDE_DB_FIRESTORE_DATABASE` and `ROCKETRIDE_DB_FIRESTORE_PROJECTID`: the node's settings showed each as its field's environment variable, and the integrations catalog an agent reads listed the node by the two variables, counted it ready when both were set, and offered a pipe `${...}` references to them. Both hints are gone: the catalog lists the node by its Firestore connection, and nothing suggests or wires the variables. The engine never read them unasked: a field took a variable's value only when the pipe held its `${...}` reference, and nothing fills one now: the Database ID is written in its field.
 
 ## Authentication
 

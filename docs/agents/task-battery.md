@@ -255,7 +255,7 @@ fourth pass. Per-item scores in the tables below are the 10/21 measurement.
 | 10 | Authenticate a headless script with an API key instead of a browser login. |
 | 7 | Log in from a TypeScript app with OAuth/PKCE and log out cleanly. |
 | 10 | Reconnect automatically when the server drops, and surface connection state in my app. |
-| 10 | A `.pipe` holds a `${ROCKETRIDE_...}` placeholder and validate refuses it — where does each value go instead? |
+| 10 | A `.pipe` holds `${ROCKETRIDE_...}` placeholders, expecting them to be filled, but nothing fills them — where does each value go instead? |
 | 10 | What is the `.rocketride/` folder in my workspace, and which parts may I edit? |
 | 9 | Check what server version and features I'm connected to. |
 | 8 | Write a check script that proves my project's connection and pipeline are healthy. |

@@ -152,7 +152,7 @@ def test_the_line_is_one_compact_json_line_and_its_repr_holds_nothing():
 
 
 def test_the_line_carries_no_environment():
-    """No pipeline takes a ``${...}`` placeholder, so the line has no ``env`` member and the object no such field."""
+    """Nothing fills a ``${...}`` in a pipeline, so the line has no ``env`` member and the object no such field."""
     line = LaunchLine(egress=dict(EGRESS))
 
     assert 'env' not in json.loads(line.encode())

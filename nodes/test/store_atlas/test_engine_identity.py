@@ -136,8 +136,8 @@ REFUSED = [
         "the connection string's tlsCRLFile reads a file on the engine's disk",
         id='tls-crl-file-name-encoded',
     ),
-    # A TLS option that turns the check of the cluster's certificate or name off, in any spelling of true, or TLS
-    # turned off whole: anyone on the path could pose as the cluster and take the password
+    # A TLS option that turns the check of the cluster's certificate or name off, in any spelling of true: anyone on
+    # the path could pose as the cluster and take the password
     pytest.param(
         _signed_in('tlsInsecure=true'),
         "the connection string's tlsInsecure turns off the check of the cluster's certificate",
@@ -167,16 +167,6 @@ REFUSED = [
         _signed_in('tlsInsecure=false&tlsInsecure=true'),
         "the connection string's tlsInsecure turns off the check of the cluster's certificate",
         id='tls-insecure-repeated',
-    ),
-    pytest.param(
-        _signed_in('tls=false'),
-        "the connection string's tls option is false, so its password would cross the network unencrypted",
-        id='tls-off',
-    ),
-    pytest.param(
-        _signed_in('ssl=FALSE'),
-        "the connection string's tls option is false, so its password would cross the network unencrypted",
-        id='ssl-off',
     ),
     # A second '?' in the option part: a parser that splits elsewhere could read an option out of this check's view
     pytest.param(

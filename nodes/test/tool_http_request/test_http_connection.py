@@ -212,7 +212,7 @@ def test_a_basic_connections_password_is_sent_with_its_spaces(node_modules, monk
         ('https://api.example.com.evil.test/v2/users', "connection's server"),
         ('https://аpi.example.com/v2/users', "connection's server"),
         ('https://api.example.com:8443/v2/users', "connection's server"),
-        ('http://api.example.com/v2/users', 'https'),
+        ('http://api.example.com/v2/users', "connection's server"),
         ('https://api.example.com/v1/users', "connection's path"),
         ('https://api.example.com/v20/users', "connection's path"),
         ('https://api.example.com/admin', "connection's path"),
@@ -229,10 +229,56 @@ def test_a_url_off_the_connections_origin_is_refused_before_anything_is_sent(nod
     assert sent == {} and resolved == []
 
     # The red half: the same request without the origin, as the sender ran before the check, carries the
-    # connection's token to that URL
-    if url.startswith('https://'):
-        http_client.execute_request(url=url, method='GET', auth=control.config_auth)
-        assert sent and sent['headers']['Authorization'] == 'Bearer conn-token-1234'
+    # connection's token to that URL (plain http included: the key of an https connection would travel unencrypted)
+    http_client.execute_request(url=url, method='GET', auth=control.config_auth)
+    assert sent and sent['headers']['Authorization'] == 'Bearer conn-token-1234'
+
+
+def test_an_http_connections_token_goes_only_to_its_http_origin(node_modules, monkeypatch):
+    http_client, iglobal, iinstance = node_modules
+    sent = _capture_transport(monkeypatch, http_client)
+    control, _asked = _connected(monkeypatch, iglobal, {**CONNECTION, 'apiUrl': 'http://api.example.com:8080/v2'})
+    assert control.origin.url == 'http://api.example.com:8080/v2'
+    _call(iinstance, control, 'http://api.example.com:8080/v2/users')
+    assert sent['url'].startswith('http://api.example.com:8080/v2/users')
+    assert sent['headers']['Authorization'] == 'Bearer conn-token-1234'
+    # The same host and port over https, and http on its own port 80, are other origins: nothing is sent there
+    for url in ('https://api.example.com:8080/v2/users', 'http://api.example.com/v2/users'):
+        sent.clear()
+        with pytest.raises(ValueError, match="connection's server"):
+            _call(iinstance, control, url)
+        assert sent == {}
+
+
+def test_a_login_in_the_connections_url_is_accepted_and_never_shown(node_modules, monkeypatch):
+    http_client, iglobal, iinstance = node_modules
+    sent = _capture_transport(monkeypatch, http_client)
+    control, _asked = _connected(
+        monkeypatch, iglobal, {**CONNECTION, 'apiUrl': 'https://svc:hunter2-login@api.example.com/v2'}
+    )
+    # The login is no part of the origin: the origin's URL leaves it out, and a call on the server is sent
+    assert control.origin.url == 'https://api.example.com/v2'
+    _call(iinstance, control, 'https://api.example.com/v2/users')
+    assert sent['headers']['Authorization'] == 'Bearer conn-token-1234'
+    # A refusal names the origin, never the login
+    sent.clear()
+    with pytest.raises(ValueError, match="connection's server") as refused:
+        _call(iinstance, control, 'https://other.example.com/v2/users')
+    assert 'https://api.example.com/v2' in str(refused.value)
+    assert 'hunter2-login' not in str(refused.value) and 'svc:' not in str(refused.value)
+    assert sent == {}
+
+
+def test_a_call_url_with_a_login_is_still_refused_on_the_connection_without_quoting_it(node_modules, monkeypatch):
+    # The tool's own rule for every mode: a call's URL carries no user name or password (requests would turn one into
+    # an Authorization header in place of the connection's). The origin check accepts a login; this rule still holds
+    http_client, iglobal, iinstance = node_modules
+    sent = _capture_transport(monkeypatch, http_client)
+    control, _asked = _connected(monkeypatch, iglobal)
+    with pytest.raises(ValueError, match='userinfo') as refused:
+        _call(iinstance, control, 'https://eve:hunter2-call@api.example.com/v2/users')
+    assert 'hunter2-call' not in str(refused.value)
+    assert sent == {}
 
 
 def test_a_path_parameter_cannot_climb_out_of_the_connections_path(node_modules, monkeypatch):
@@ -280,8 +326,7 @@ def test_no_connection_is_refused_naming_what_to_do(node_modules, monkeypatch):
 @pytest.mark.parametrize(
     'fields, why',
     [
-        ({**CONNECTION, 'apiUrl': 'http://api.example.com'}, 'https'),
-        ({**CONNECTION, 'apiUrl': 'https://user:pw@api.example.com'}, 'user name or password'),
+        ({**CONNECTION, 'apiUrl': 'ftp://api.example.com'}, 'http or https'),
         ({**CONNECTION, 'apiUrl': ''}, 'not a URL'),
         ({**CONNECTION, 'apiToken': ''}, 'token is empty'),
         ({**CONNECTION, 'apiAuth': 'digest'}, 'credential type must be one of'),

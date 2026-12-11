@@ -260,7 +260,7 @@ Live only: an existing conversation slug (`c-..`); every record of every caller 
 
 ## Authentication
 
-Provide a Masky API key (`mky_...`) from <https://masky.ai/developer> in **API Key**. The node reads no environment variable for it: the key is written in the field (a secure setting), or kept in a Masky connection. Leave the field blank to use a Masky connection instead (below). The node never logs the key, and clears it when the pipeline ends.
+Provide a Masky API key (`mky_...`) from <https://masky.ai/developer> in **API Key**. The node reads no environment variable for it: the key is written in the field (a secure setting), or kept in a Masky connection. Leave the field blank to use a Masky connection instead (below). The node never logs the key, and clears it when the pipeline ends. The key is sent as written: a `${...}` in the field is text nothing fills, so Masky refuses it as an invalid key. A field holding `<REDACTED>` (a key taken out of a shared pipeline) fails the start, naming the setting. A base URL may be `http://` or `https://`; over `http://` the key travels unencrypted, so use `https://` for anything but a local test server.
 
 ### Agent Connections
 

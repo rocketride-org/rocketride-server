@@ -41,7 +41,7 @@
 		"tool_masky_connection.endpoint": {
 			"type": "string",
 			"title": "Custom endpoint (optional)",
-			"description": "A Masky API at another address, such as a staging environment: its https URL. Empty, Masky's own API (https://masky.ai/api). The node sends the key only to this endpoint.",
+			"description": "A Masky API at another address, such as a staging environment: its URL. Empty, Masky's own API (https://masky.ai/api). The node sends the key only to this endpoint.",
 			"format": "url"
 		},
 		"tool_masky.serverName": {
