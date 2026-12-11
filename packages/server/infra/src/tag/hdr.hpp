@@ -58,15 +58,12 @@ struct Hdr final {
     // read apis to validate the expected header
     auto __validate() const noexcept(false) {
         // Invalid sigs are always checked
-        if (signature != Version::V1)
-            APERR_THROW(Ec::TagInvalidSig, signature, "!=", Version::V1);
+        if (signature != Version::V1) APERR_THROW(Ec::TagInvalidSig, signature, "!=", Version::V1);
 
         // Generic classes don't validate the class or the type ids
         // this allows opaque reading of any tag
-        if (ClassId != Class::Generic && classId != ClassId)
-            APERR_THROW(Ec::TagInvalidClass, classId, "!=", ClassId);
-        if (TypeId != Type::Generic && typeId != TypeId)
-            APERR_THROW(Ec::TagInvalidType, typeId, "!=", TypeId);
+        if (ClassId != Class::Generic && classId != ClassId) APERR_THROW(Ec::TagInvalidClass, classId, "!=", ClassId);
+        if (TypeId != Type::Generic && typeId != TypeId) APERR_THROW(Ec::TagInvalidType, typeId, "!=", TypeId);
     }
 
     // Header cast attempts to cast headers from generic types
@@ -77,22 +74,16 @@ struct Hdr final {
     }
 
     // Allow casting to data views for binary i/o
-    operator InputData() const noexcept {
-        return {reinterpret_cast<const uint8_t *>(this), sizeof(*this)};
-    }
+    operator InputData() const noexcept { return {reinterpret_cast<const uint8_t *>(this), sizeof(*this)}; }
 
-    operator OutputData() noexcept {
-        return {reinterpret_cast<uint8_t *>(this), sizeof(*this)};
-    }
+    operator OutputData() noexcept { return {reinterpret_cast<uint8_t *>(this), sizeof(*this)}; }
 
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {
         return _tsb(buff, "TagHdr[", classId, "|", typeId, "]");
     }
 
-    static auto name() noexcept {
-        return _ts("TagHdr[", ClassId, "|", TypeId, "]");
-    }
+    static auto name() noexcept { return _ts("TagHdr[", ClassId, "|", TypeId, "]"); }
 };
 
 // Alias a concrete type meant for generic reading of headers

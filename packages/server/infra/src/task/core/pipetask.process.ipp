@@ -179,12 +179,10 @@ Error IPipeTask<LvlT>::processItems() noexcept {
 
         // Done processing bulk
         auto itemsAtEnd = items.size();
-        LOGT("Bulk processing: processed", itemsAtBegin, "items to", itemsAtEnd,
-             "items");
+        LOGT("Bulk processing: processed", itemsAtBegin, "items to", itemsAtEnd, "items");
 
         if (itemsAtBegin > 0 && itemsAtEnd == 0) {
-            LOGT("Bulk processing: permissions were reset for all",
-                 itemsAtBegin, "items");
+            LOGT("Bulk processing: permissions were reset for all", itemsAtBegin, "items");
             continue;
         }
 
@@ -196,24 +194,20 @@ Error IPipeTask<LvlT>::processItems() noexcept {
                 if (it->attempt < MAX_RETRIES) {
                     // Increment attempt count and keep for retry
                     ++it->attempt;
-                    LOGT("Item marked for retry, attempt", it->attempt,
-                         "; item:", *it);
+                    LOGT("Item marked for retry, attempt", it->attempt, "; item:", *it);
                     it->completionCode.reset();
                     ++it;  // Move to next item
                 } else {
                     MONITOR(addFailed, 1, it->size());
                     // Max retries exceeded, mark as failed
-                    it->completionCode(
-                        APERR(Ec::Failed, "Max retries exceeded"));
+                    it->completionCode(APERR(Ec::Failed, "Max retries exceeded"));
                     LOGT("Item failed after max retries", *it);
 
                     // write error
-                    if (auto ccode = writeError(*it, it->completionCode()))
-                        handleTerminalError(ccode);
+                    if (auto ccode = writeError(*it, it->completionCode())) handleTerminalError(ccode);
 
                     // Remove failed item from vector
-                    it = std::reverse_iterator(
-                        items.erase(std::next(it).base()));
+                    it = std::reverse_iterator(items.erase(std::next(it).base()));
                 }
             } else {
                 // Item completed successfully or failed permanently, remove
@@ -229,9 +223,7 @@ Error IPipeTask<LvlT>::processItems() noexcept {
 
         requestedSize = processingResult.value();
         if (requestedSize == 0) {
-            return APERR(
-                Ec::InvalidParam,
-                "Requested size for bulk processing is zero, aborting");
+            return APERR(Ec::InvalidParam, "Requested size for bulk processing is zero, aborting");
         }
     }
 
@@ -250,8 +242,7 @@ Error IPipeTask<LvlT>::processItems() noexcept {
 ///		ErrorOr<size_t> - Error or requested size for next batch
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-ErrorOr<size_t> IPipeTask<LvlT>::processItems(
-    std::vector<Entry> &items) noexcept {
+ErrorOr<size_t> IPipeTask<LvlT>::processItems(std::vector<Entry> &items) noexcept {
     // Default implementation doesn't support bulk processing
     return APERRT(Ec::NotSupported, "Bulk processing not implemented");
 }
@@ -265,8 +256,7 @@ ErrorOr<size_t> IPipeTask<LvlT>::processItems(
 ///		uint32_t - Thread count
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-uint32_t IPipeTask<LvlT>::getThreadCount(
-    uint32_t currentThreadCount) const noexcept {
+uint32_t IPipeTask<LvlT>::getThreadCount(uint32_t currentThreadCount) const noexcept {
     return currentThreadCount;
 }
 
@@ -280,8 +270,7 @@ template <log::Lvl LvlT>
 Error IPipeTask<LvlT>::startQueue() noexcept {
     // adjust thread count based on the job type
     auto threadCount = getThreadCount(m_threadCount);
-    LOGT("Initial thread count", m_threadCount, "; calculated thread",
-         threadCount);
+    LOGT("Initial thread count", m_threadCount, "; calculated thread", threadCount);
     m_threadCount = threadCount;
 
     return m_queue.start(_location, Parent::type(), m_threadCount, m_queueDepth,
@@ -352,8 +341,7 @@ Error IPipeTask<LvlT>::processInput(TextView line_, Url &parent) noexcept {
     LOG(Lines, "Processing request line", line);
 
     // Empty lines are unexpected
-    if (!line)
-        return APERRT(Ec::InvalidParam, "Blank line in pipe", m_outputUrl);
+    if (!line) return APERRT(Ec::InvalidParam, "Blank line in pipe", m_outputUrl);
 
     // Now, we have the line, see if it starts with <lin> or <win>. This
     // used mainly for testing cross platforms
@@ -393,8 +381,7 @@ Error IPipeTask<LvlT>::processInput(TextView line_, Url &parent) noexcept {
     // If we did not get an entry back
     if (!res) {
         // If there was an error, output it
-        if (res.ccode() != Ec::End)
-            return MONERR(error, res, "Invalid request line", line);
+        if (res.ccode() != Ec::End) return MONERR(error, res, "Invalid request line", line);
 
         // Otherwise, no error, just nothing to add
         return {};
@@ -422,9 +409,7 @@ Error IPipeTask<LvlT>::enumInput() noexcept {
 
     // Use the buffer api directly to avoid copies
     auto stream = boost::polymorphic_pointer_downcast<stream::BufferedStream>(*_stream);
-    if (!stream)
-        return APERRT(Ec::InvalidParam, "Buffering required for job",
-                      Parent::type());
+    if (!stream) return APERRT(Ec::InvalidParam, "Buffering required for job", Parent::type());
 
     auto processedHeader = false;
     Url parent;
@@ -463,9 +448,7 @@ Error IPipeTask<LvlT>::enumInput() noexcept {
             if (!std::exchange(processedHeader, true)) {
                 // Parse the header
                 auto hdr = json::parse<PipeTaskHeader>(line);
-                if (!hdr)
-                    return APERRT(Ec::InvalidFormat,
-                                  "Failed to parse header line", line);
+                if (!hdr) return APERRT(Ec::InvalidFormat, "Failed to parse header line", line);
 
                 // Process the header - check if it is good to go
                 if (auto ccode = processHeader(*hdr)) return ccode;
@@ -492,9 +475,7 @@ Error IPipeTask<LvlT>::enumInput() noexcept {
     }
 
     // Should have no stragglers
-    if (trailing)
-        return APERRT(Ec::InvalidFormat, "Trailing entry in request stream",
-                      trailing);
+    if (trailing) return APERRT(Ec::InvalidFormat, "Trailing entry in request stream", trailing);
 
     // And done
     return {};
@@ -550,17 +531,14 @@ Error IPipeTask<LvlT>::processHeader(const PipeTaskHeader &hdr) noexcept {
 ///		The current parent
 //-----------------------------------------------------------------
 template <log::Lvl LvlT>
-ErrorOr<Entry> IPipeTask<LvlT>::processLine(TextView opType, TextView line,
-                                            const Url &currentParent) noexcept {
+ErrorOr<Entry> IPipeTask<LvlT>::processLine(TextView opType, TextView line, const Url &currentParent) noexcept {
     // Check to make sure we have a parent path
-    if (!currentParent)
-        return APERRT(Ec::InvalidState, "No current directory set");
+    if (!currentParent) return APERRT(Ec::InvalidState, "No current directory set");
 
     // Tokenize the line - json format
     // {action}*{entry json}
     auto [op, entryStr] = string::view::tokenizeArray<2>(line, '*');
-    if (opType.size() && op.size() && op != opType)
-        return APERRT(Ec::InvalidParam);
+    if (opType.size() && op.size() && op != opType) return APERRT(Ec::InvalidParam);
 
     // Now parse the json
     auto errorOrJson = json::parse(entryStr);
@@ -588,8 +566,7 @@ ErrorOr<Entry> IPipeTask<LvlT>::processLine(TextView opType, TextView line,
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-ErrorOr<Entry> IPipeTask<LvlT>::processLine(TextView line,
-                                            const Url &currentParent) noexcept {
+ErrorOr<Entry> IPipeTask<LvlT>::processLine(TextView line, const Url &currentParent) noexcept {
     // Default to json, no verification of type - this should be overridden
     // to with the type passed
     return processLine(""_tv, line, currentParent);
@@ -609,23 +586,20 @@ ErrorOr<Entry> IPipeTask<LvlT>::processLine(TextView line,
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IPipeTask<LvlT>::processItem(Entry &entry,
-                                   ServicePipe &sourcePipe) noexcept {
+Error IPipeTask<LvlT>::processItem(Entry &entry, ServicePipe &sourcePipe) noexcept {
     Error ccode;
 
     // Start/stop the counters
-    util::Guard entryScope{[&] { MONITOR(beginObject, entry); },
-                           [&] { MONITOR(endObject, entry); }};
+    util::Guard entryScope{[&] { MONITOR(beginObject, entry); }, [&] { MONITOR(endObject, entry); }};
 
     // Define the lambda to catch any errors
     const auto process = [&]() -> Error {
         // Allocate/release the target pipe
         ErrorOr<ServicePipe> targetPipe;
-        util::Guard targetPipeGuard{
-            [&] { targetPipe = m_targetEndpoint->getPipe(); },
-            [&] {
-                if (targetPipe) m_targetEndpoint->putPipe(*targetPipe);
-            }};
+        util::Guard targetPipeGuard{[&] { targetPipe = m_targetEndpoint->getPipe(); },
+                                    [&] {
+                                        if (targetPipe) m_targetEndpoint->putPipe(*targetPipe);
+                                    }};
 
         // Check to make sure we got it
         if (!targetPipe) return targetPipe.ccode();
@@ -640,8 +614,7 @@ Error IPipeTask<LvlT>::processItem(Entry &entry,
         if (ccode = targetPipe->open(entry)) return ccode;
 
         // If we suceeded open, then render to the target
-        if (!entry.completionCode)
-            ccode = sourcePipe->renderObject(*targetPipe, entry);
+        if (!entry.completionCode) ccode = sourcePipe->renderObject(*targetPipe, entry);
 
         // Close the target pipe - make sure it's closed. This won't
         // be passed on if it is already closed
@@ -673,10 +646,8 @@ Error IPipeTask<LvlT>::processItem(Entry &entry,
 
             // If it's too many, signal a fatal error
             if (m_consecutiveFailures >= m_maxConsecutiveFailures &&
-                !(sourcePipe->endpoint->capabilities &
-                  url::UrlConfig::PROTOCOL_CAPS::NOMONITOR)) {
-                return APERRT(Ec::Cancelled, "Too many consecutive failures:",
-                              m_consecutiveFailures);
+                !(sourcePipe->endpoint->capabilities & url::UrlConfig::PROTOCOL_CAPS::NOMONITOR)) {
+                return APERRT(Ec::Cancelled, "Too many consecutive failures:", m_consecutiveFailures);
             }
         } else {
             // We got one through, reset the count
@@ -704,11 +675,10 @@ template <log::Lvl LvlT>
 Error IPipeTask<LvlT>::processItem(Entry &entry) noexcept {
     // Allocate/release the source pipe
     ErrorOr<ServicePipe> sourcePipe;
-    util::Guard sourcePipeGuard{
-        [&] { sourcePipe = m_sourceEndpoint->getPipe(); },
-        [&] {
-            if (sourcePipe) m_sourceEndpoint->putPipe(*sourcePipe);
-        }};
+    util::Guard sourcePipeGuard{[&] { sourcePipe = m_sourceEndpoint->getPipe(); },
+                                [&] {
+                                    if (sourcePipe) m_sourceEndpoint->putPipe(*sourcePipe);
+                                }};
 
     // Check to make sure we got it
     if (!sourcePipe) return sourcePipe.ccode();
@@ -728,12 +698,10 @@ template <log::Lvl LvlT>
 Error IPipeTask<LvlT>::beginTask() noexcept {
     // Setup the common configuration
     if (auto ccode = jobConfig().lookupAssign("taskId", m_taskId) ||
-                     taskConfig().lookupAssign("maxConsecutiveFailures",
-                                               m_maxConsecutiveFailures) ||
+                     taskConfig().lookupAssign("maxConsecutiveFailures", m_maxConsecutiveFailures) ||
                      taskConfig().lookupAssign("threadCount", m_threadCount) ||
                      taskConfig().lookupAssign("queueDepth", m_queueDepth) ||
-                     taskConfig().lookupAssign("output", m_outputUrl) ||
-                     taskConfig().lookupAssign("input", m_inputUrl))
+                     taskConfig().lookupAssign("output", m_outputUrl) || taskConfig().lookupAssign("input", m_inputUrl))
         return ccode;
 
     // Allow the target to directly write to our output file
@@ -792,21 +760,18 @@ Error IPipeTask<LvlT>::endTask() noexcept {
 
     // Close out the source endpoint if we have one
     if (m_sourceEndpoint) {
-        if (auto endCode = m_sourceEndpoint->endEndpoint())
-            ccode = APERRT(endCode, "Failed to end source endpoint");
+        if (auto endCode = m_sourceEndpoint->endEndpoint()) ccode = APERRT(endCode, "Failed to end source endpoint");
         m_sourceEndpoint.reset();
     }
 
     // Close out the source endpoint if we have one
     if (m_targetEndpoint) {
-        if (auto endCode = m_targetEndpoint->endEndpoint())
-            ccode = APERRT(endCode, "Failed to end target endpoint");
+        if (auto endCode = m_targetEndpoint->endEndpoint()) ccode = APERRT(endCode, "Failed to end target endpoint");
         m_targetEndpoint.reset();
     }
 
     // And close the output
-    if (auto endCode = closeOutput())
-        ccode = APERRT(ccode, "Failed to close output stream");
+    if (auto endCode = closeOutput()) ccode = APERRT(ccode, "Failed to close output stream");
     return ccode;
 }
 

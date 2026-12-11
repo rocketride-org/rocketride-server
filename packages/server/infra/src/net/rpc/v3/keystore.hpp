@@ -34,17 +34,13 @@ struct GetParam {
         Text partition;
         Text key;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(partition, "partition", key, "key");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(partition, "partition", key, "key"); }
     };
 
     struct Reply {
         Text value;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(value, "value");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(value, "value"); }
     };
 };
 
@@ -62,15 +58,12 @@ struct SetParam {
         Text value;
 
         auto __jsonSchema() const noexcept {
-            return json::makeSchema(partition, "partition", key, "key", value,
-                                    "value");
+            return json::makeSchema(partition, "partition", key, "key", value, "value");
         }
     };
 
     struct Reply {
-        auto __toJson(json::Value &val) const noexcept {
-            val = json::ValueType::objectValue;
-        }
+        auto __toJson(json::Value &val) const noexcept { val = json::ValueType::objectValue; }
         static auto __fromJson(Reply &repl, const json::Value &val) noexcept {}
     };
 };
@@ -87,15 +80,11 @@ struct DeleteParam {
         Text partition;
         Text key;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(partition, "partition", key, "key");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(partition, "partition", key, "key"); }
     };
 
     struct Reply {
-        auto __toJson(json::Value &val) const noexcept {
-            val = json::ValueType::objectValue;
-        }
+        auto __toJson(json::Value &val) const noexcept { val = json::ValueType::objectValue; }
         static auto __fromJson(Reply &repl, const json::Value &val) noexcept {}
     };
 };
@@ -111,15 +100,11 @@ struct DeleteAllParam {
     struct Request {
         Text partition;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(partition, "partition");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(partition, "partition"); }
     };
 
     struct Reply {
-        auto __toJson(json::Value &val) const noexcept {
-            val = json::ValueType::objectValue;
-        }
+        auto __toJson(json::Value &val) const noexcept { val = json::ValueType::objectValue; }
         static auto __fromJson(Reply &repl, const json::Value &val) noexcept {}
     };
 };
@@ -135,18 +120,14 @@ struct GetAllParam {
     struct Request {
         Text partition;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(partition, "partition");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(partition, "partition"); }
     };
 
     struct Reply {
         using Values = std::map<Text, Text>;
         Values values;
 
-        auto __toJson(json::Value &val) const noexcept {
-            val = json::ValueType::objectValue;
-        }
+        auto __toJson(json::Value &val) const noexcept { val = json::ValueType::objectValue; }
 
         static auto __fromJson(Reply &repl, const json::Value &val) noexcept {
             Values values;
@@ -172,15 +153,12 @@ struct CopyAllParam {
         Text destPartition;
 
         auto __jsonSchema() const noexcept {
-            return json::makeSchema(srcPartition, "srcPartition", destPartition,
-                                    "destPartition");
+            return json::makeSchema(srcPartition, "srcPartition", destPartition, "destPartition");
         }
     };
 
     struct Reply {
-        auto __toJson(json::Value &val) const noexcept {
-            val = json::ValueType::objectValue;
-        }
+        auto __toJson(json::Value &val) const noexcept { val = json::ValueType::objectValue; }
         static auto __fromJson(Reply &repl, const json::Value &val) noexcept {}
     };
 };
@@ -200,16 +178,13 @@ struct MoveAllParam {
         bool skipEmptySource;
 
         auto __jsonSchema() const noexcept {
-            return json::makeSchema(srcPartition, "srcPartition", destPartition,
-                                    "destPartition", deleteDest, "deleteDest",
-                                    skipEmptySource, "skipEmptySource");
+            return json::makeSchema(srcPartition, "srcPartition", destPartition, "destPartition", deleteDest,
+                                    "deleteDest", skipEmptySource, "skipEmptySource");
         }
     };
 
     struct Reply {
-        auto __toJson(json::Value &val) const noexcept {
-            val = json::ValueType::objectValue;
-        }
+        auto __toJson(json::Value &val) const noexcept { val = json::ValueType::objectValue; }
         static auto __fromJson(Reply &repl, const json::Value &val) noexcept {}
     };
 };

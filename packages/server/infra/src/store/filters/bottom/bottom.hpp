@@ -85,49 +85,30 @@ public:
     ///		Not the alternate forms of sendTag*. These should have
     ///		picked up by upper layers and converted over to sendTag
     //-----------------------------------------------------------------
-    virtual uint32_t getThreadCount(
-        uint32_t currentThreadCount) const noexcept override {
+    virtual uint32_t getThreadCount(uint32_t currentThreadCount) const noexcept override {
         return currentThreadCount;  // by default, use the current thread count
     }
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override {
-        return {};
-    }
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override { return {}; }
     virtual Error checkChanged(Entry &object) noexcept override { return {}; }
     virtual Error getPermissions(Entry &entry) noexcept override { return {}; }
-    virtual ErrorOr<size_t> getPermissions(
-        std::vector<Entry> &entries) noexcept override {
+    virtual ErrorOr<size_t> getPermissions(std::vector<Entry> &entries) noexcept override {
         return APERR(Ec::NotSupported,
                      "not implemented");  // by default, bulk permissions are
                                           // not supported
     }
     virtual Error prepareObject(Entry &entry) noexcept override { return {}; }
-    virtual Error checkPermissions(Entry &object) noexcept override {
-        return {};
-    }
-    virtual ErrorOr<size_t> checkPermissions(
-        std::vector<Entry> &objects) noexcept override {
+    virtual Error checkPermissions(Entry &object) noexcept override { return {}; }
+    virtual ErrorOr<size_t> checkPermissions(std::vector<Entry> &objects) noexcept override {
         return APERR(Ec::NotSupported,
                      "not implemented");  // by default, bulk permissions are
                                           // not supported
     }
-    virtual ErrorOr<bool> stat(Entry &entry) noexcept override {
-        return filterError("stat"_tv);
-    }
-    virtual ErrorOr<std::list<Text>> outputPermissions() noexcept override {
-        return {};
-    }
+    virtual ErrorOr<bool> stat(Entry &entry) noexcept override { return filterError("stat"_tv); }
+    virtual ErrorOr<std::list<Text>> outputPermissions() noexcept override { return {}; }
 
-    virtual Error sendOpen(ServicePipe &target,
-                           Entry &object) noexcept override {
-        return target->open(object);
-    }
-    virtual Error sendTag(ServicePipe &target,
-                          const TAG *pTag) noexcept override {
-        return target->writeTag(pTag);
-    }
-    virtual Error sendTagMetadata(ServicePipe &target,
-                                  json::Value &metadata) noexcept override {
+    virtual Error sendOpen(ServicePipe &target, Entry &object) noexcept override { return target->open(object); }
+    virtual Error sendTag(ServicePipe &target, const TAG *pTag) noexcept override { return target->writeTag(pTag); }
+    virtual Error sendTagMetadata(ServicePipe &target, json::Value &metadata) noexcept override {
         return filterError("sendTagMetadata"_tv);
     }
     virtual Error sendTagBeginObject(ServicePipe &target) noexcept override {
@@ -136,74 +117,52 @@ public:
     virtual Error sendTagBeginStream(ServicePipe &target) noexcept override {
         return filterError("sendTagBeginStream"_tv);
     }
-    virtual Error sendTagData(ServicePipe &target, size_t size,
-                              const void *pData) noexcept override {
+    virtual Error sendTagData(ServicePipe &target, size_t size, const void *pData) noexcept override {
         return filterError("sendTagData"_tv);
     }
-    virtual Error sendTagEndStream(ServicePipe &target) noexcept override {
-        return filterError("sendTagEndStream"_tv);
-    }
-    virtual Error sendTagEndObject(ServicePipe &target,
-                                   Error completionCode) noexcept override {
+    virtual Error sendTagEndStream(ServicePipe &target) noexcept override { return filterError("sendTagEndStream"_tv); }
+    virtual Error sendTagEndObject(ServicePipe &target, Error completionCode) noexcept override {
         return filterError("sendTagEndObject"_tv);
     }
-    virtual Error sendText(ServicePipe &target,
-                           const Utf16View &text) noexcept override {
+    virtual Error sendText(ServicePipe &target, const Utf16View &text) noexcept override {
         return target->writeText(text);
     }
-    virtual Error sendTable(ServicePipe &target,
-                            const Utf16View &text) noexcept override {
+    virtual Error sendTable(ServicePipe &target, const Utf16View &text) noexcept override {
         return target->writeTable(text);
     }
-    virtual Error sendJson(ServicePipe &target,
-                           const json::Value &jsonData) noexcept override {
+    virtual Error sendJson(ServicePipe &target, const json::Value &jsonData) noexcept override {
         return target->writeJson(jsonData);
     }
-    virtual Error sendAudio(
-        ServicePipe &target, const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept override {
+    virtual Error sendAudio(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
+                            const pybind11::bytes &streamData) noexcept override {
         return target->writeAudio(action, mimeType, streamData);
     }
-    virtual Error sendVideo(
-        ServicePipe &target, const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept override {
+    virtual Error sendVideo(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
+                            const pybind11::bytes &streamData) noexcept override {
         return target->writeVideo(action, mimeType, streamData);
     }
-    virtual Error sendImage(
-        ServicePipe &target, const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept override {
+    virtual Error sendImage(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
+                            const pybind11::bytes &streamData) noexcept override {
         return target->writeImage(action, mimeType, streamData);
     }
-    virtual Error sendQuestions(
-        ServicePipe &target,
-        const pybind11::object &question) noexcept override {
+    virtual Error sendQuestions(ServicePipe &target, const pybind11::object &question) noexcept override {
         return target->writeQuestions(question);
     }
-    virtual Error sendAnswers(
-        ServicePipe &target,
-        const pybind11::object &answers) noexcept override {
+    virtual Error sendAnswers(ServicePipe &target, const pybind11::object &answers) noexcept override {
         return target->writeAnswers(answers);
     }
-    virtual Error sendClassifications(
-        ServicePipe &target, const json::Value &classifications,
-        const json::Value &classificationPolicy,
-        const json::Value &classificationRules) noexcept override {
-        return target->writeClassifications(
-            classifications, classificationPolicy, classificationRules);
+    virtual Error sendClassifications(ServicePipe &target, const json::Value &classifications,
+                                      const json::Value &classificationPolicy,
+                                      const json::Value &classificationRules) noexcept override {
+        return target->writeClassifications(classifications, classificationPolicy, classificationRules);
     }
-    virtual Error sendClassificationContext(
-        ServicePipe &target,
-        const json::Value &classifications) noexcept override {
+    virtual Error sendClassificationContext(ServicePipe &target, const json::Value &classifications) noexcept override {
         return target->writeClassificationContext(classifications);
     }
-    virtual Error sendDocuments(
-        ServicePipe &target,
-        const pybind11::object &documents) noexcept override {
+    virtual Error sendDocuments(ServicePipe &target, const pybind11::object &documents) noexcept override {
         return target->writeDocuments(documents);
     }
-    virtual Error sendClose(ServicePipe &target) noexcept override {
-        return target->close();
-    }
+    virtual Error sendClose(ServicePipe &target) noexcept override { return target->close(); }
 
     //-----------------------------------------------------------------
     // Target interface
@@ -211,68 +170,40 @@ public:
     virtual Error control(py::object &control) noexcept override { return {}; }
     virtual Error open(Entry &entry) noexcept override { return {}; }
     virtual Error writeTag(const TAG *pTag) noexcept override { return {}; }
-    virtual Error writeText(const Utf16View &text) noexcept override {
+    virtual Error writeText(const Utf16View &text) noexcept override { return {}; }
+    virtual Error writeTable(const Utf16View &text) noexcept override { return {}; }
+    virtual Error writeWords(const WordVector &textWords) noexcept override { return {}; }
+    virtual Error writeJson(const json::Value &jsonData) noexcept override { return {}; }
+    virtual Error writeAudio(const AVI_ACTION action, Text &mimeType,
+                             const pybind11::bytes &streamData) noexcept override {
         return {};
     }
-    virtual Error writeTable(const Utf16View &text) noexcept override {
+    virtual Error writeVideo(const AVI_ACTION action, Text &mimeType,
+                             const pybind11::bytes &streamData) noexcept override {
         return {};
     }
-    virtual Error writeWords(const WordVector &textWords) noexcept override {
+    virtual Error writeImage(const AVI_ACTION action, Text &mimeType,
+                             const pybind11::bytes &streamData) noexcept override {
         return {};
     }
-    virtual Error writeJson(const json::Value &jsonData) noexcept override {
+    virtual Error writeQuestions(const pybind11::object &question) noexcept override { return {}; }
+    virtual Error writeAnswers(const pybind11::object &answers) noexcept override { return {}; }
+    virtual Error writeDocuments(const pybind11::object &documents) noexcept override { return {}; }
+    virtual Error writeClassifications(const json::Value &classifications, const json::Value &classificationPolicy,
+                                       const json::Value &classificationRules) noexcept override {
         return {};
     }
-    virtual Error writeAudio(
-        const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept override {
-        return {};
-    }
-    virtual Error writeVideo(
-        const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept override {
-        return {};
-    }
-    virtual Error writeImage(
-        const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept override {
-        return {};
-    }
-    virtual Error writeQuestions(
-        const pybind11::object &question) noexcept override {
-        return {};
-    }
-    virtual Error writeAnswers(
-        const pybind11::object &answers) noexcept override {
-        return {};
-    }
-    virtual Error writeDocuments(
-        const pybind11::object &documents) noexcept override {
-        return {};
-    }
-    virtual Error writeClassifications(
-        const json::Value &classifications,
-        const json::Value &classificationPolicy,
-        const json::Value &classificationRules) noexcept override {
-        return {};
-    }
-    virtual Error writeClassificationContext(
-        const json::Value &classifications) noexcept override {
-        return {};
-    }
+    virtual Error writeClassificationContext(const json::Value &classifications) noexcept override { return {}; }
     virtual Error closing() noexcept override { return {}; }
     virtual Error close() noexcept override { return {}; }
-    virtual Error removeObject(Entry &object) noexcept override {
-        return filterError("removing objects"_tv);
-    }
+    virtual Error removeObject(Entry &object) noexcept override { return filterError("removing objects"_tv); }
 
     //-----------------------------------------------------------------
     // Target lanes
     //-----------------------------------------------------------------
 private:
     virtual Error filterError(TextView message) noexcept {
-        return APERRT(Ec::InvalidCommand, "The", endpoint->config.protocol,
-                      "service does not support", message);
+        return APERRT(Ec::InvalidCommand, "The", endpoint->config.protocol, "service does not support", message);
     }
 };
 

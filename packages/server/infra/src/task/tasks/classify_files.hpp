@@ -65,9 +65,7 @@ protected:
     ///	@param[in] value
     ///		The results from the classification
     //-----------------------------------------------------------------
-    void addResult(json::Value &value) noexcept {
-        m_results.emplace_back(std::move(value));
-    }
+    void addResult(json::Value &value) noexcept { m_results.emplace_back(std::move(value)); }
 
     //-----------------------------------------------------------------
     ///	@details
@@ -104,9 +102,7 @@ protected:
 
         // Get the url
         Url url;
-        if (auto ccode = Url::toUrl(
-                store::filter::filesys::filesys::Type, path, url))
-            return ccode;
+        if (auto ccode = Url::toUrl(store::filter::filesys::filesys::Type, path, url)) return ccode;
 
         // Make an entry from the url
         Entry entry = Entry(url);
@@ -121,22 +117,20 @@ protected:
         const auto process = [&]() -> Error {
             // Allocate/release the source pipe
             ErrorOr<ServicePipe> sourcePipe;
-            util::Guard sourcePipeGuard{
-                [&] { sourcePipe = m_sourceEndpoint->getPipe(); },
-                [&] {
-                    if (sourcePipe) m_sourceEndpoint->putPipe(*sourcePipe);
-                }};
+            util::Guard sourcePipeGuard{[&] { sourcePipe = m_sourceEndpoint->getPipe(); },
+                                        [&] {
+                                            if (sourcePipe) m_sourceEndpoint->putPipe(*sourcePipe);
+                                        }};
 
             // Check to make sure we got it
             if (!sourcePipe) return sourcePipe.ccode();
 
             // Allocate/release the target pipe
             ErrorOr<ServicePipe> targetPipe;
-            util::Guard targetPipeGuard{
-                [&] { targetPipe = m_targetEndpoint->getPipe(); },
-                [&] {
-                    if (targetPipe) m_targetEndpoint->putPipe(*targetPipe);
-                }};
+            util::Guard targetPipeGuard{[&] { targetPipe = m_targetEndpoint->getPipe(); },
+                                        [&] {
+                                            if (targetPipe) m_targetEndpoint->putPipe(*targetPipe);
+                                        }};
 
             // Check to make sure we got it
             if (!targetPipe) return targetPipe.ccode();
@@ -145,8 +139,7 @@ protected:
             if (ccode = targetPipe->open(entry)) return ccode;
 
             // Render the object to the target
-            if (ccode = sourcePipe->renderObject(*targetPipe, entry))
-                return ccode;
+            if (ccode = sourcePipe->renderObject(*targetPipe, entry)) return ccode;
 
             // Render the object to the target
             ccode = sourcePipe->renderObject(*targetPipe, entry);
@@ -195,18 +188,15 @@ protected:
             )"_json;
 
         // Get a filesys source endpoint
-        if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint(
-                  {.jobConfig = jobConfig(),
-                   .taskConfig = taskConfig(),
-                   .serviceConfig = filesysSource,
-                   .openMode = OPEN_MODE::SOURCE})))
+        if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
+                                                                      .taskConfig = taskConfig(),
+                                                                      .serviceConfig = filesysSource,
+                                                                      .openMode = OPEN_MODE::SOURCE})))
             return m_sourceEndpoint.ccode();
 
         // Get a null target endpoint
         if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint(
-                  {.jobConfig = jobConfig(),
-                   .taskConfig = taskConfig(),
-                   .openMode = OPEN_MODE::CLASSIFY_FILE})))
+                  {.jobConfig = jobConfig(), .taskConfig = taskConfig(), .openMode = OPEN_MODE::CLASSIFY_FILE})))
             return m_targetEndpoint.ccode();
 
         return {};
@@ -220,8 +210,7 @@ protected:
         TextVector files;
 
         // Get the files to classify
-        if (auto ccode = taskConfig().lookupAssign("files", files))
-            return ccode;
+        if (auto ccode = taskConfig().lookupAssign("files", files)) return ccode;
 
         // Walk through the files
         for (auto &file : files) {
@@ -254,8 +243,7 @@ protected:
         // Close out the target endpoint if we have one
         if (m_targetEndpoint) {
             if (auto endCode = m_targetEndpoint->endEndpoint())
-                ccode =
-                    (ccode || APERRT(endCode, "Failed to end target endpoint"));
+                ccode = (ccode || APERRT(endCode, "Failed to end target endpoint"));
             m_targetEndpoint.reset();
         }
 

@@ -118,8 +118,7 @@ public:
         if (ccode)
             return outputWarningOrError(ExitTag, std::move(ccode));
         else
-            return outputWarningOrError(
-                ExitTag, APERR(TaskEc::COMPLETED, ccode.location()));
+            return outputWarningOrError(ExitTag, APERR(TaskEc::COMPLETED, ccode.location()));
     }
 
     //-----------------------------------------------------------------
@@ -130,8 +129,7 @@ public:
     ///	@param[in]	path
     ///		Path to the crash dump file
     //-----------------------------------------------------------------
-    virtual void onCrashDumpCreated(Location location,
-                                    const file::Path &path) noexcept override {
+    virtual void onCrashDumpCreated(Location location, const file::Path &path) noexcept override {
         Monitor::onCrashDumpCreated(location, path);
 
         // Only report the dump name-- the directory is configured by the app
@@ -220,8 +218,7 @@ public:
     ///   JSON object describing the current status
     //-----------------------------------------------------------------
     virtual void dependencyDownload(const json::Value &data) noexcept override {
-        Monitor::status(
-            data.stringify(false));  // optional, saves for internal access
+        Monitor::status(data.stringify(false));  // optional, saves for internal access
         outputTag(DependencyDownloadTag,
                   data.stringify(false));  // emits >DL*{...}
     }
@@ -256,11 +253,9 @@ public:
             StackText msg;
 
             // Format it
-            _tsbo(msg, {Format::HEX, {}, '*'}, total().size, total().count,
-                  completed().size, completed().count, failed().size,
-                  failed().count, words().size, words().count,
-                  static_cast<uint64_t>(rate().rateSize * 100),
-                  static_cast<uint32_t>(rate().rateCount * 100));
+            _tsbo(msg, {Format::HEX, {}, '*'}, total().size, total().count, completed().size, completed().count,
+                  failed().size, failed().count, words().size, words().count,
+                  static_cast<uint64_t>(rate().rateSize * 100), static_cast<uint32_t>(rate().rateCount * 100));
 
             // Output it
             outputTag(CountsTag, msg);
@@ -292,8 +287,7 @@ private:
     ///		The data message to output
     //-----------------------------------------------------------------
     void outputTag(TextView tag, TextView message) noexcept {
-        log::write(FormatOptions{Format::HEX, {}, '*'}, _location, tag,
-                   stripVerticalWhitespace(message));
+        log::write(FormatOptions{Format::HEX, {}, '*'}, _location, tag, stripVerticalWhitespace(message));
     }
 
     //-----------------------------------------------------------------
@@ -315,22 +309,19 @@ private:
             _tsbo(msg, {Format::HEX, {}, '*'}, 0, "");
         } else if (root != ccode) {
             // If the error raiser code differs from the actual problem
-            _tsbo(msg, {Format::HEX, {}, '*'}, root.code().message(),
-                  ccode.message() + " Caused by: " + root.message(),
+            _tsbo(msg, {Format::HEX, {}, '*'}, root.code().message(), ccode.message() + " Caused by: " + root.message(),
                   root.location());
         } else if (ccode.message()) {
             // If the error raiser has its own message, use it
-            _tsbo(msg, {Format::HEX, {}, '*'}, ccode.code().message(),
-                  ccode.message(), ccode.location());
+            _tsbo(msg, {Format::HEX, {}, '*'}, ccode.code().message(), ccode.message(), ccode.location());
         } else {
             // Use the root cause; an empty text still keeps its field
-            _tsbo(msg, {Format::HEX | Format::DOUBLE_DELIMOK, {}, '*'},
-                  root.code().message(), root.message(), root.location());
+            _tsbo(msg, {Format::HEX | Format::DOUBLE_DELIMOK, {}, '*'}, root.code().message(), root.message(),
+                  root.location());
         }
 
         // Format the output to >ERR or >WRN specs
-        if (auto trace = ccode.trace(); trace)
-            _tsbo(msg, Format::APPEND, '*', string::replace(trace, "\n", "*"));
+        if (auto trace = ccode.trace(); trace) _tsbo(msg, Format::APPEND, '*', string::replace(trace, "\n", "*"));
 
         // Output the tag
         outputTag(tag, msg);
@@ -345,9 +336,7 @@ private:
     //-----------------------------------------------------------------
     Text stripVerticalWhitespace(TextView string) noexcept {
         Text stripped{string};
-        std::replace_if(
-            stripped.begin(), stripped.end(),
-            [](auto ch) { return string::isVerticalSpace(ch); }, ' ');
+        std::replace_if(stripped.begin(), stripped.end(), [](auto ch) { return string::isVerticalSpace(ch); }, ' ');
         return stripped;
     }
 };

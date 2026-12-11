@@ -64,11 +64,9 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
         std::unique_lock lock{endpoint.getPathLock()};
         auto &foldersInfo = endpoint.getFolderMap();
         auto &folderMap = foldersInfo.m_folders;
-        if (foldersInfo.m_userName.empty() ||
-            foldersInfo.m_userName != userName) {
+        if (foldersInfo.m_userName.empty() || foldersInfo.m_userName != userName) {
             folderMap.clear();
-            if (auto ccode =
-                    m_msEmailNode->getValidPaths(userName, folderMap)) {
+            if (auto ccode = m_msEmailNode->getValidPaths(userName, folderMap)) {
                 return true;
             }
             // set username

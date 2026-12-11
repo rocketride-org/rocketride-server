@@ -26,16 +26,14 @@
 namespace rocketride::error {
 // Translates an exception into a re-thrown Error exception
 template <typename Call, typename... Args>
-inline typename std::invoke_result_t<Call, Args...> translate(
-    Location location, Call &&call, Args &&...args) noexcept(false) {
+inline typename std::invoke_result_t<Call, Args...> translate(Location location, Call &&call,
+                                                              Args &&...args) noexcept(false) {
     try {
-        if constexpr (std::is_void_v<
-                          typename std::invoke_result_t<Call, Args...>>) {
+        if constexpr (std::is_void_v<typename std::invoke_result_t<Call, Args...>>) {
             std::invoke(std::forward<Call>(call), std::forward<Args>(args)...);
             return;
         } else
-            return std::invoke(std::forward<Call>(call),
-                               std::forward<Args>(args)...);
+            return std::invoke(std::forward<Call>(call), std::forward<Args>(args)...);
     } catch (const Error &e) {
         throw e;
     } catch (const std::exception &e) {

@@ -39,8 +39,7 @@ public:
     // Thread log level
     static constexpr auto LogLevel = Lvl::Thread;
 
-    ThreadCtx(Location location, std::variant<Name, TextView, Text> name,
-              bool markReady = false) noexcept
+    ThreadCtx(Location location, std::variant<Name, TextView, Text> name, bool markReady = false) noexcept
         : RunCtx(location, std::move(name)), m_readyFlag(markReady) {}
 
     ~ThreadCtx() noexcept { m_readyFlag = false; }

@@ -31,14 +31,11 @@ struct CompApi<Type::UINT32> {
     using IntType = uint32_t;
     static constexpr auto IntSize = sizeof(IntType);
 
-    static size_t deflateBound(size_t len) noexcept {
-        return len * (IntSize + 1);
-    }
+    static size_t deflateBound(size_t len) noexcept { return len * (IntSize + 1); }
 
     template <typename Allocator = std::allocator<uint8_t>>
-    static ErrorOr<size_t> deflate(
-        memory::DataView<const uint32_t> in,
-        memory::Data<uint8_t, Allocator> &out) noexcept {
+    static ErrorOr<size_t> deflate(memory::DataView<const uint32_t> in,
+                                   memory::Data<uint8_t, Allocator> &out) noexcept {
         out.resize(deflateBound(in.size()));
 
         auto iter = out.begin();
@@ -102,12 +99,10 @@ struct CompApi<Type::UINT32> {
     }
 
     template <typename Allocator = std::allocator<uint32_t>>
-    static Error inflate(InputData in,
-                         memory::Data<uint32_t, Allocator> &out) noexcept {
+    static Error inflate(InputData in, memory::Data<uint32_t, Allocator> &out) noexcept {
         if (in.empty()) return {};
 
-        if (out.empty())
-            return APERR(Ec::InvalidParam, "Output buffer is empty");
+        if (out.empty()) return APERR(Ec::InvalidParam, "Output buffer is empty");
 
         auto iter = out.begin();
 
@@ -119,9 +114,7 @@ struct CompApi<Type::UINT32> {
             // If this is the ending byte, save the accum which is the
             // word id
             if (chr < 0x80) {
-                if (iter == out.end())
-                    return APERR(Ec::Overflow,
-                                 "Ran out of room decompressing uint32");
+                if (iter == out.end()) return APERR(Ec::Overflow, "Ran out of room decompressing uint32");
                 *iter++ = std::exchange(accum, 0);
             }
         }

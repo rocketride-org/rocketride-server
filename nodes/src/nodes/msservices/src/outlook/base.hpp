@@ -46,8 +46,7 @@ inline constexpr auto Level = Lvl::ServiceOutlook;
 /// @details
 ///		Define the Outlook path processing type
 //-------------------------------------------------------------------------
-APUTIL_DEFINE_ENUM(PATH_PROCESSING_TYPE, 0, 3, NONE = _begin, CONTAINER_ONLY,
-                   ACCOUNT_AND_CONTAINER);
+APUTIL_DEFINE_ENUM(PATH_PROCESSING_TYPE, 0, 3, NONE = _begin, CONTAINER_ONLY, ACCOUNT_AND_CONTAINER);
 
 class IFilterInstance;
 
@@ -95,10 +94,8 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    static constexpr auto FactoryEnterprise =
-        Factory::makeFactory<IFilterEndpoint, Parent>(TypeEnterprise);
-    static constexpr auto FactoryPersonal =
-        Factory::makeFactory<IFilterEndpoint, Parent>(TypePersonal);
+    static constexpr auto FactoryEnterprise = Factory::makeFactory<IFilterEndpoint, Parent>(TypeEnterprise);
+    static constexpr auto FactoryPersonal = Factory::makeFactory<IFilterEndpoint, Parent>(TypePersonal);
 
     //-----------------------------------------------------------------
     // Public API
@@ -106,11 +103,9 @@ public:
     virtual Error beginEndpoint(OPEN_MODE openMode) noexcept override;
     virtual Error validateConfig(bool syntaxOnly) noexcept override;
     virtual Error getConfigSubKey(Text &key) noexcept override;
-    virtual Error setConfig(const json::Value &jobConfig,
-                            const json::Value &taskConfig,
+    virtual Error setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                             const json::Value &serviceConfig) noexcept override;
-    virtual Error scanObjects(Path &path,
-                              const ScanAddObject &callback) noexcept override;
+    virtual Error scanObjects(Path &path, const ScanAddObject &callback) noexcept override;
 
     bool isSyncEndpoint() noexcept;
     virtual Error endEndpoint() noexcept override;
@@ -121,8 +116,7 @@ private:
     //-----------------------------------------------------------------
     /// Update client and return path info
     //-----------------------------------------------------------------
-    ErrorOr<Path> processPath(PATH_PROCESSING_TYPE type,
-                              const Path &path) noexcept {
+    ErrorOr<Path> processPath(PATH_PROCESSING_TYPE type, const Path &path) noexcept {
         return path.subpth(static_cast<uint32_t>(type));
     }
 
@@ -130,8 +124,7 @@ private:
     /// Process specific entry object
     //-----------------------------------------------------------------
     template <class T>
-    Error processEntry(const T &blob, Entry &object,
-                       const ScanAddObject &addObject) noexcept;
+    Error processEntry(const T &blob, Entry &object, const ScanAddObject &addObject) noexcept;
 
     //-----------------------------------------------------------------
     /// check permissions for outlook
@@ -149,8 +142,7 @@ private:
     //-----------------------------------------------------------------
     std::shared_ptr<MsEmailNode> m_msEmailNode;
 
-    ErrorOr<std::shared_ptr<MsEmailNode>> createClient(
-        IFilterEndpoint *parent) noexcept;
+    ErrorOr<std::shared_ptr<MsEmailNode>> createClient(IFilterEndpoint *parent) noexcept;
     // folderMap
     FoldersMap m_folders;
 
@@ -189,10 +181,8 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    static constexpr auto FactoryEnterprise =
-        Factory::makeFactory<IFilterGlobal, Parent>(TypeEnterprise);
-    static constexpr auto FactoryPersonal =
-        Factory::makeFactory<IFilterGlobal, Parent>(TypePersonal);
+    static constexpr auto FactoryEnterprise = Factory::makeFactory<IFilterGlobal, Parent>(TypeEnterprise);
+    static constexpr auto FactoryPersonal = Factory::makeFactory<IFilterGlobal, Parent>(TypePersonal);
 };
 
 //-------------------------------------------------------------------------
@@ -223,17 +213,14 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    static constexpr auto FactoryEnterprise =
-        Factory::makeFactory<IFilterInstance, Parent>(TypeEnterprise);
-    static constexpr auto FactoryPersonal =
-        Factory::makeFactory<IFilterInstance, Parent>(TypePersonal);
+    static constexpr auto FactoryEnterprise = Factory::makeFactory<IFilterInstance, Parent>(TypeEnterprise);
+    static constexpr auto FactoryPersonal = Factory::makeFactory<IFilterInstance, Parent>(TypePersonal);
 
     //-----------------------------------------------------------------
     // Public API
     //-----------------------------------------------------------------
     virtual Error beginFilterInstance() noexcept override;
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override;
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override;
     virtual Error checkChanged(Entry &object) noexcept override;
     virtual ErrorOr<bool> stat(Entry &object) noexcept override;
     virtual Error prepareObject(Entry &entry) noexcept override;
@@ -248,8 +235,7 @@ public:
     Error getData(Entry &entry) noexcept;
     // No deletion supported for emails
     virtual Error removeObject(Entry &object) noexcept override {
-        auto ccode =
-            MONERR(warning, Ec::Warning, "Deletion not supported on emails");
+        auto ccode = MONERR(warning, Ec::Warning, "Deletion not supported on emails");
         // mark object as failed
         object.completionCode.set(ccode);
         // task did not fail
@@ -268,8 +254,7 @@ protected:
     //      Implementation function used to render the object
     //-----------------------------------------------------------------
     Error renderStandardFile(ServicePipe &target, Entry &object) noexcept;
-    Error sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer,
-                             Entry &object) noexcept;
+    Error sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer, Entry &object) noexcept;
     Error sendTagMetadata(ServicePipe &target, Entry &object) noexcept;
     Error sendTagEndStream(ServicePipe &target) noexcept override;
 
@@ -280,8 +265,7 @@ protected:
     ErrorOr<Path> processPath(const Entry &object) noexcept {
         Path path;
         if (auto ccode = Url::toPath(object.url(), path)) return ccode;
-        return endpoint.processPath(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER,
-                                    path);
+        return endpoint.processPath(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER, path);
     }
 
 private:

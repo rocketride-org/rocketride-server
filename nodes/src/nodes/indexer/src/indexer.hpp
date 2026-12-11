@@ -384,17 +384,14 @@ public:
     // Constructor/destructor
     //-----------------------------------------------------------------
     IFilterInstance(const FactoryArgs &args) noexcept
-        : Parent(args),
-          global((static_cast<IFilterGlobal &>(*args.global))),
-          m_tokenizer(*this) {};
+        : Parent(args), global((static_cast<IFilterGlobal &>(*args.global))), m_tokenizer(*this) {};
     virtual ~IFilterInstance() {};
 
     //-----------------------------------------------------------------
     // Public API
     //-----------------------------------------------------------------
     virtual Error beginFilterInstance() noexcept override;
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override;
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override;
     virtual Error open(Entry &object) noexcept override;
     virtual Error writeText(const Utf16View &text) noexcept override;
     virtual Error closing() noexcept override;
@@ -443,10 +440,8 @@ private:
         // whitespace, replace the last word ID with the new word This covers
         // the case of " \n", i.e. HWS followed by VWS, which will be tokenized
         // as two words
-        if (isSpace && !m_wordIds.empty() &&
-            index::db::isSpace(m_wordIds.back())) {
-            LOG(Words, "Replacing consecutive whitespace at word",
-                m_wordIds.size());
+        if (isSpace && !m_wordIds.empty() && index::db::isSpace(m_wordIds.back())) {
+            LOG(Words, "Replacing consecutive whitespace at word", m_wordIds.size());
             // Replace the final word with this one
             m_wordIds.pop_back();
         }

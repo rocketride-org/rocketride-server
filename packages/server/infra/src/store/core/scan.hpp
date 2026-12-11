@@ -142,8 +142,7 @@ protected:
     //-----------------------------------------------------------------
     // Protected API
     //-----------------------------------------------------------------
-    virtual Error addScanObject(ScanContext &context, Entry &object,
-                                const Path &path) noexcept = 0;
+    virtual Error addScanObject(ScanContext &context, Entry &object, const Path &path) noexcept = 0;
     virtual Error flushContext(ScanContext &context) noexcept { return {}; };
     virtual Error flushTask() noexcept { return {}; }
 

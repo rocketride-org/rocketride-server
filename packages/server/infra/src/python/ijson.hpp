@@ -54,8 +54,7 @@ public:
     ///     Constructs the iterator given the beginning, ending and
     ///     the underlying value
     //-------------------------------------------------------------
-    IJsonIterator(json::Value::iterator begin, json::Value::iterator end,
-                  json::Value &value)
+    IJsonIterator(json::Value::iterator begin, json::Value::iterator end, json::Value &value)
         : current(begin), end(end), m_value(value) {}
 
     //-------------------------------------------------------------
@@ -64,8 +63,7 @@ public:
     //-------------------------------------------------------------
     py::object next() {
         // If we hit the end, then done
-        if (current == end)
-            throw py::stop_iteration();  // Signal end of iteration
+        if (current == end) throw py::stop_iteration();  // Signal end of iteration
 
         // If the item is an array, get the item at that index
         if (m_value.isArray()) {
@@ -208,8 +206,7 @@ public:
     //-------------------------------------------------------------
     std::string getKey(const py::object &obj) {
         // If it is a string or a number
-        if (py::isinstance<py::str>(obj) || py::isinstance<py::int_>(obj) ||
-            py::isinstance<py::float_>(obj))
+        if (py::isinstance<py::str>(obj) || py::isinstance<py::int_>(obj) || py::isinstance<py::float_>(obj))
             return py::str(obj);
 
         // Something else
@@ -249,12 +246,10 @@ public:
         if (m_pjson->isNull()) return keys;
 
         // If it's not an object, invalid
-        if (!m_pjson->isObject())
-            throw std::invalid_argument("Value must be an object to get keys");
+        if (!m_pjson->isObject()) throw std::invalid_argument("Value must be an object to get keys");
 
         // Obtain the key names and copy them over
-        for (const auto &member : m_pjson->getMemberNames())
-            keys.push_back(member);
+        for (const auto &member : m_pjson->getMemberNames()) keys.push_back(member);
 
         // Return the ketys
         return keys;
@@ -275,9 +270,7 @@ public:
         if (m_pjson->isNull()) return values;
 
         // If it's not an object, invalid
-        if (!m_pjson->isObject())
-            throw std::invalid_argument(
-                "Value must be an object to get values");
+        if (!m_pjson->isObject()) throw std::invalid_argument("Value must be an object to get values");
 
         // Get the keys of the JSON object
         auto keys = m_pjson->getMemberNames();
@@ -307,9 +300,7 @@ public:
         if (m_pjson->isNull()) return keyValuePairs;
 
         // If it's not an object, invalid
-        if (!m_pjson->isObject())
-            throw std::invalid_argument(
-                "Value must be an object to iterate over");
+        if (!m_pjson->isObject()) throw std::invalid_argument("Value must be an object to iterate over");
 
         // Get the keys of the JSON object
         auto keys = m_pjson->getMemberNames();
@@ -349,8 +340,7 @@ public:
         if (m_pjson->isNull()) return def;
 
         // Otherwise, it must be an object
-        if (!m_pjson->isObject())
-            throw std::invalid_argument("Value must be an object to use get");
+        if (!m_pjson->isObject()) throw std::invalid_argument("Value must be an object to use get");
 
         // If we don't have this member, return the default
         // which defaults to None
@@ -391,9 +381,7 @@ public:
                     if (!py::isinstance<py::int_>(item)) continue;
 
                     // If this is not it, skip it
-                    if (arrayItem.asInt() ==
-                        static_cast<int>(py::cast<py::int_>(item)))
-                        return true;
+                    if (arrayItem.asInt() == static_cast<int>(py::cast<py::int_>(item))) return true;
                 }
 
                 // If this is a string type
@@ -424,8 +412,7 @@ public:
     //-------------------------------------------------------------
     IJsonIterator iter() {
         // If is not an object or array, return an empty iterator
-        if (!m_pjson->isObject() && !m_pjson->isArray())
-            return IJsonIterator(m_pjson->end(), m_pjson->end(), *m_pjson);
+        if (!m_pjson->isObject() && !m_pjson->isArray()) return IJsonIterator(m_pjson->end(), m_pjson->end(), *m_pjson);
 
         // Return an iterator
         return IJsonIterator(m_pjson->begin(), m_pjson->end(), *m_pjson);
@@ -445,8 +432,7 @@ public:
             const auto key = getKey(item);
 
             // Attempt to remove the key from the JSON object
-            if (!m_pjson->isMember((Text)key))
-                throw std::invalid_argument("Key not found");
+            if (!m_pjson->isMember((Text)key)) throw std::invalid_argument("Key not found");
 
             // Remove the member
             m_pjson->removeMember((Text)key);
@@ -458,8 +444,7 @@ public:
             const auto index = getIndex(item);
 
             // Check the index
-            if (index >= m_pjson->size())
-                throw std::invalid_argument("list index out of range");
+            if (index >= m_pjson->size()) throw std::invalid_argument("list index out of range");
 
             // Remove it
             m_pjson->removeIndex(index);
@@ -479,17 +464,13 @@ public:
         // If the key is a string or a number
         if (py::isinstance<py::str>(key)) {
             // If the value is null, initialize it as an object
-            if (m_pjson->isNull())
-                m_pjson->operator=(json::Value(json::objectValue));
-        } else if (py::isinstance<py::int_>(key) ||
-                   py::isinstance<py::float_>(key)) {
+            if (m_pjson->isNull()) m_pjson->operator=(json::Value(json::objectValue));
+        } else if (py::isinstance<py::int_>(key) || py::isinstance<py::float_>(key)) {
             // If the value is null, initialize it as an object
-            if (m_pjson->isNull())
-                m_pjson->operator=(json::Value(json::arrayValue));
+            if (m_pjson->isNull()) m_pjson->operator=(json::Value(json::arrayValue));
         } else {
             // Must be a number or a string
-            throw std::invalid_argument(
-                "Key must be either a number or a string");
+            throw std::invalid_argument("Key must be either a number or a string");
         }
 
         // Ensure the target is an object
@@ -544,8 +525,7 @@ public:
             auto itemKey = getKey(key);
 
             // If we don't have this member, return none
-            if (!m_pjson->isMember((Text)itemKey))
-                throw std::invalid_argument("Invalid key");
+            if (!m_pjson->isMember((Text)itemKey)) throw std::invalid_argument("Invalid key");
 
             // Get the value
             auto &val = (*m_pjson)[itemKey];
@@ -560,8 +540,7 @@ public:
             auto itemIndex = getIndex(key);
 
             // Check in range
-            if (itemIndex >= m_pjson->size())
-                throw std::invalid_argument("list index out of range");
+            if (itemIndex >= m_pjson->size()) throw std::invalid_argument("list index out of range");
 
             // Get the value
             auto &val = (*m_pjson)[itemIndex];
@@ -585,8 +564,7 @@ public:
         if (m_pjson->isArray() || m_pjson->isObject()) return m_pjson->size();
 
         // A scalar does not have a length
-        throw std::invalid_argument(
-            "Value must be an object or an array to get the length");
+        throw std::invalid_argument("Value must be an object or an array to get the length");
     }
 
     //-------------------------------------------------------------
@@ -605,12 +583,10 @@ public:
     //-------------------------------------------------------------
     void append(py::object value) {
         // If the value is null or an object, initialize it as an array
-        if (m_pjson->isNull() || m_pjson->isObject())
-            m_pjson->operator=(json::Value(json::arrayValue));
+        if (m_pjson->isNull() || m_pjson->isObject()) m_pjson->operator=(json::Value(json::arrayValue));
 
         // If this is an object or an array, it has a size
-        if (!m_pjson->isArray())
-            throw std::invalid_argument("Value must be an an array to append");
+        if (!m_pjson->isArray()) throw std::invalid_argument("Value must be an an array to append");
 
         // Create a value
         auto item = json::Value(json::objectValue);
@@ -628,12 +604,10 @@ public:
     //-------------------------------------------------------------
     void insert(py::int_ index, py::object value) {
         // If the value is null, initialize it as an array
-        if (m_pjson->isNull())
-            m_pjson->operator=(json::Value(json::arrayValue));
+        if (m_pjson->isNull()) m_pjson->operator=(json::Value(json::arrayValue));
 
         // If this is an object or an array, it has a size
-        if (!m_pjson->isArray())
-            throw std::invalid_argument("Value must be an an array to insert");
+        if (!m_pjson->isArray()) throw std::invalid_argument("Value must be an an array to insert");
 
         // Get the index
         unsigned insertIndex = index;
@@ -648,15 +622,13 @@ public:
         json::Value newArray(json::arrayValue);
 
         // Move items up to the insertion index
-        for (unsigned i = 0; i < insertIndex; ++i)
-            newArray.append(std::move((*m_pjson)[i]));
+        for (unsigned i = 0; i < insertIndex; ++i) newArray.append(std::move((*m_pjson)[i]));
 
         // Add the new item
         newArray.append(std::move(item));
 
         // Copy the remaining items
-        for (unsigned i = insertIndex; i < m_pjson->size(); ++i)
-            newArray.append(std::move((*m_pjson)[i]));
+        for (unsigned i = insertIndex; i < m_pjson->size(); ++i) newArray.append(std::move((*m_pjson)[i]));
 
         // Replace the old array
         m_pjson->operator=(std::move(newArray));
@@ -701,15 +673,13 @@ public:
 
         // If this is an object
         if (m_pjson->isObject()) {
-            for (const auto &member : m_pjson->getMemberNames())
-                keys.push_back('\'' + member + '\'');
+            for (const auto &member : m_pjson->getMemberNames()) keys.push_back('\'' + member + '\'');
             return keys;
         }
 
         // If this is an array
         if (m_pjson->isArray()) {
-            for (unsigned index = 0; index < m_pjson->size(); index++)
-                keys.push_back(std::to_string(index));
+            for (unsigned index = 0; index < m_pjson->size(); index++) keys.push_back(std::to_string(index));
             return keys;
         }
 
@@ -752,9 +722,7 @@ public:
                 auto tKey = key.substr(start, end - start);
 
                 // Make sure it is an object
-                if (!m_pjson->isObject())
-                    throw std::invalid_argument(
-                        "Value must be an object to get by key");
+                if (!m_pjson->isObject()) throw std::invalid_argument("Value must be an object to get by key");
 
                 // If quoted, check if the key exists in the JSON object
                 if (!m_pjson->isMember((Text)tKey)) return py::none();

@@ -75,9 +75,7 @@ public:
         auto value = config::vars().expand("%resolved%");
         if (value != "1") {
             LOGT("user.json is not loaded or \"resolved\" variable is missing");
-            return APERR(
-                Ec::InvalidJson,
-                "user.json not loaded - probably missing or has a JSON error");
+            return APERR(Ec::InvalidJson, "user.json not loaded - probably missing or has a JSON error");
         }
 
         // Update a service key from user.json - this could be under the
@@ -103,8 +101,7 @@ public:
             // Find the services collection in the user.json
             if (!config::user()->isMember("services")) {
                 LOGT("    Type not found in user.json:", type);
-                return APERR(Ec::InvalidJson,
-                             "user.json does not contain services definition");
+                return APERR(Ec::InvalidJson, "user.json does not contain services definition");
             }
 
             // Get the services
@@ -113,10 +110,7 @@ public:
             // Find it
             if (!services.isMember(type)) {
                 LOGT("    Section not found in user.json", type);
-                return APERR(
-                    Ec::InvalidJson,
-                    "user.json does not contain the service definition for",
-                    key);
+                return APERR(Ec::InvalidJson, "user.json does not contain the service definition for", key);
             }
 
             // Update it
@@ -156,12 +150,9 @@ public:
         json::Value exec = jobConfig()["exec"];
 
         // Get the transform parameters
-        if (auto ccode = exec.lookupAssign("saveTasks", saveTasks) ||
-                         exec.lookupAssign("pipeline", pipeline) ||
-                         exec.lookupAssign("inputSet", inputSet) ||
-                         exec.lookupAssign("outputSet", outputSet) ||
-                         exec.lookupAssign("batchId", batchId) ||
-                         exec.lookupAssign("type", type) ||
+        if (auto ccode = exec.lookupAssign("saveTasks", saveTasks) || exec.lookupAssign("pipeline", pipeline) ||
+                         exec.lookupAssign("inputSet", inputSet) || exec.lookupAssign("outputSet", outputSet) ||
+                         exec.lookupAssign("batchId", batchId) || exec.lookupAssign("type", type) ||
                          exec.lookupAssign("action", action))
             return ccode;
 
@@ -211,15 +202,11 @@ public:
         if (pipeline) {
             // Get the service info
             auto contents = file::fetch<TextChr>(pipeline);
-            if (!contents)
-                return APERR(Ec::NotFound, "Pipeline file", pipeline,
-                             "was not found");
+            if (!contents) return APERR(Ec::NotFound, "Pipeline file", pipeline, "was not found");
 
             // Parse it into json
             auto pipelineJson = json::parse(*contents);
-            if (!pipelineJson)
-                return APERR(Ec::InvalidJson, pipelineJson.ccode().message(),
-                             " in", pipeline);
+            if (!pipelineJson) return APERR(Ec::InvalidJson, pipelineJson.ccode().message(), " in", pipeline);
 
             // Save it in the task
             taskConfig()["pipeline"] = (*pipelineJson)["pipeline"];
@@ -239,8 +226,7 @@ public:
             // Build the input url
             if (inputSet) {
                 ErrorOr<Url> input = stream::datafile::DataFile::toUrl(
-                    "control",
-                    util::Vars::expand(inputSet, "BatchId", batchIdString));
+                    "control", util::Vars::expand(inputSet, "BatchId", batchIdString));
                 if (!input) {
                     LOGT("Invalid input set:", inputSet);
                     return input.ccode();
@@ -258,32 +244,28 @@ public:
 
                     // If we did not find the first file, error out
                     LOGT("Input pipe file is not a file or is not found");
-                    return APERR(Ec::NotFound, "Input pipe", *osPath,
-                                 "not found");
+                    return APERR(Ec::NotFound, "Input pipe", *osPath, "not found");
                 }
 
                 // Save it in the configuration
                 taskConfig()["input"] = (TextView)*input;
 
                 // Override the message
-                message =
-                    _ts("Executing task on input pipe ", (TextView)*input);
+                message = _ts("Executing task on input pipe ", (TextView)*input);
             }
 
             // Build the input url
             if (outputSet) {
                 // Build the output url
                 ErrorOr<Url> output = stream::datafile::DataFile::toUrl(
-                    "control",
-                    util::Vars::expand(outputSet, "BatchId", batchIdString));
+                    "control", util::Vars::expand(outputSet, "BatchId", batchIdString));
                 if (!output) return output.ccode();
 
                 // Save it
                 taskConfig()["output"] = (TextView)*output;
 
                 // Override the message
-                message =
-                    _ts("Executing task to output pipe ", (TextView)*output);
+                message = _ts("Executing task to output pipe ", (TextView)*output);
             }
 
             // Output the status message
@@ -296,12 +278,10 @@ public:
             if (action) taskConfig()["action"] = action;
 
             // Update the batch id in the job config
-            if (taskConfig().isMember("batchId"))
-                taskConfig()["batchId"] = batchId;
+            if (taskConfig().isMember("batchId")) taskConfig()["batchId"] = batchId;
 
             // If this has an index setting, set it
-            if (taskConfig().isMember("index"))
-                taskConfig()["index"]["batchId"] = batchId;
+            if (taskConfig().isMember("index")) taskConfig()["index"]["batchId"] = batchId;
 
             // Update the possible service keys from user.json
             updateService("service");
@@ -329,15 +309,13 @@ public:
             batchId++;
 
             // If we are supposed to save the tasks and we have a path
-            if (saveTasks && savePath)
-                file::put(savePath, jobConfig().stringify(true));
+            if (saveTasks && savePath) file::put(savePath, jobConfig().stringify(true));
 
             // Log it
             LOGT("Execute config", jobConfig());
 
             // Execute the task
-            if (auto ccode = task::executeTask(taskPath, jobConfig()))
-                return ccode;
+            if (auto ccode = task::executeTask(taskPath, jobConfig())) return ccode;
 
             // If we don't have an input set, there is only one
             if (!inputSet) break;

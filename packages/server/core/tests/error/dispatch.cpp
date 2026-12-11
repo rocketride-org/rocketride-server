@@ -33,8 +33,7 @@ TEST_CASE("ErrorOr and Dispatch") {
             return Text{"Hooray!"};
     };
 
-    auto verifyCcode = [&](Error ccode, std::error_code expectedCode = Ec::End,
-                           const Text &expectedMsg = "Woops!") {
+    auto verifyCcode = [&](Error ccode, std::error_code expectedCode = Ec::End, const Text &expectedMsg = "Woops!") {
         REQUIRE(ccode);
         REQUIRE(ccode.code() == expectedCode);
         REQUIRE(ccode.message() == expectedMsg);
@@ -42,9 +41,7 @@ TEST_CASE("ErrorOr and Dispatch") {
 
     auto verifyNotCalled = [&] { REQUIRE(!"Should not have been called!"); };
 
-    auto verifyResult = [&](const Text &result) {
-        REQUIRE(result == "Hooray!");
-    };
+    auto verifyResult = [&](const Text &result) { REQUIRE(result == "Hooray!"); };
 
     SECTION("Ccode returned - failure") {
         auto ccode = dispatch(
@@ -58,8 +55,7 @@ TEST_CASE("ErrorOr and Dispatch") {
     }
 
     SECTION("Ccode not returned - failure") {
-        auto ccode = dispatch([&](auto &&ccode) { verifyCcode(ccode); },
-                              [&](auto &&result) { verifyNotCalled(); },
+        auto ccode = dispatch([&](auto &&ccode) { verifyCcode(ccode); }, [&](auto &&result) { verifyNotCalled(); },
                               myErrorOrMethod(true));
 
         verifyCcode(ccode);
@@ -69,8 +65,7 @@ TEST_CASE("ErrorOr and Dispatch") {
         auto ccode = dispatch([&](auto &&ccode) { verifyNotCalled(); },
                               [&](auto &&result) {
                                   verifyResult(result);
-                                  return Error{Ec::AccessDenied, _location,
-                                               "A New Error!"};
+                                  return Error{Ec::AccessDenied, _location, "A New Error!"};
                               },
                               myErrorOrMethod(false));
 

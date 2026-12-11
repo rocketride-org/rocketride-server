@@ -41,14 +41,11 @@ public:
 
     static_assert(!traits::IsPackAdapterV<BackingT>, "Layering not allowed");
 
-    static constexpr auto IsDataView =
-        traits::IsSameTypeV<BackingT, memory::DataView<ElemType>>;
-    static constexpr auto IsStringValue = traits::IsSameTypeV<ElemType, char> ||
-                                traits::IsSameTypeV<ElemType, Utf16Chr>;
-    static constexpr auto IsStringView =
-        std::is_base_of_v<std::basic_string_view<ElemType>, BackingT>;
-    static constexpr auto IsStringClass =
-        std::is_base_of_v<std::basic_string<ElemType>, BackingT>;
+    static constexpr auto IsDataView = traits::IsSameTypeV<BackingT, memory::DataView<ElemType>>;
+    static constexpr auto IsStringValue =
+        traits::IsSameTypeV<ElemType, char> || traits::IsSameTypeV<ElemType, Utf16Chr>;
+    static constexpr auto IsStringView = std::is_base_of_v<std::basic_string_view<ElemType>, BackingT>;
+    static constexpr auto IsStringClass = std::is_base_of_v<std::basic_string<ElemType>, BackingT>;
     static constexpr auto IsIntegralValue = std::is_integral_v<ElemType>;
     static constexpr auto IsConst = std::is_const<BackingT>::value;
     static constexpr auto IsConstElement = std::is_const<ElemType>::value;
@@ -68,8 +65,8 @@ public:
     using EnableIfWriteable = std::enable_if_t<D::IsWriteable>;
 
     template <typename Iterator, typename D>
-    using EnableIfCompatibleIter = std::enable_if<std::is_same_v<
-        traits::IdentifyIteratorValueType<Iterator>, typename D::ElemType>>;
+    using EnableIfCompatibleIter =
+        std::enable_if<std::is_same_v<traits::IdentifyIteratorValueType<Iterator>, typename D::ElemType>>;
 
     PackAdapter(const PackAdapter &data) = default;
     PackAdapter(PackAdapter &&data) = default;
@@ -77,8 +74,7 @@ public:
     PackAdapter &operator=(const PackAdapter &data) = default;
     PackAdapter &operator=(PackAdapter &&data) = default;
 
-    PackAdapter(BackingT &container, size_t startPosition,
-                size_t expectedLength = 0) noexcept
+    PackAdapter(BackingT &container, size_t startPosition, size_t expectedLength = 0) noexcept
         : m_backingRef(container), m_backing(&container) {
         m_position = checkAvail(startPosition, expectedLength);
     }
@@ -141,31 +137,26 @@ public:
         return *std::next(begin(), checkAvail(pos, expectedLength));
     }
 
-    template <typename T = ElemType, typename D = PackAdapter,
-              typename = EnableIfIntegralValue<D>>
-    decltype(auto) cast(size_t pos = 0,
-                        size_t expectedLength = 1) const noexcept {
+    template <typename T = ElemType, typename D = PackAdapter, typename = EnableIfIntegralValue<D>>
+    decltype(auto) cast(size_t pos = 0, size_t expectedLength = 1) const noexcept {
         return reinterpret_cast<const T *>(&at(pos, expectedLength));
     }
 
-    template <typename T = ElemType, typename D = PackAdapter,
-              typename = EnableIfWriteable<D>,
+    template <typename T = ElemType, typename D = PackAdapter, typename = EnableIfWriteable<D>,
               typename = EnableIfIntegralValue<D>>
     decltype(auto) cast(size_t pos = 0, size_t expectedLength = 1) noexcept {
         return reinterpret_cast<T *>(&at(pos, expectedLength));
     }
 
     template <typename D = PackAdapter, typename = EnableIfStringValue<D>>
-    string::StrView<char_type> toView(size_t pos = 0,
-                                      std::optional<size_t> length = {}) const noexcept {
+    string::StrView<char_type> toView(size_t pos = 0, std::optional<size_t> length = {}) const noexcept {
         if (empty()) return {};
 
         return {&at(pos, sizeAt(pos)), length.value_or(sizeAt(pos))};
     }
 
     template <typename D = PackAdapter, typename = EnableIfStringValue<D>>
-    string::Str<char_type> toString(size_t pos = 0,
-                                    std::optional<size_t> length = {}) const noexcept {
+    string::Str<char_type> toString(size_t pos = 0, std::optional<size_t> length = {}) const noexcept {
         if (empty()) return {};
 
         return {&at(pos, sizeAt(pos)), length.value_or(sizeAt(pos))};
@@ -177,9 +168,7 @@ public:
         return memory::DataView<const ElemType>{&at(offset, avail), avail};
     }
 
-    auto slice(std::optional<size_t> sliceSize = {}) const noexcept {
-        return sliceAt(0, sliceSize);
-    }
+    auto slice(std::optional<size_t> sliceSize = {}) const noexcept { return sliceAt(0, sliceSize); }
 
     template <typename D = PackAdapter, typename = EnableIfWriteable<D>>
     size_t write(memory::DataView<const ElemType> data) noexcept {
@@ -195,8 +184,7 @@ public:
         return currentPos();
     }
 
-    template <typename Iterator, typename D = PackAdapter,
-              typename = EnableIfCompatibleIter<Iterator, D>>
+    template <typename Iterator, typename D = PackAdapter, typename = EnableIfCompatibleIter<Iterator, D>>
     size_t write(Iterator iter, size_t count) noexcept {
         if (!count) return currentPos();
 
@@ -217,8 +205,7 @@ public:
         return currentPos();
     }
 
-    template <typename Iterator, typename D = PackAdapter,
-              typename = EnableIfCompatibleIter<Iterator, D>>
+    template <typename Iterator, typename D = PackAdapter, typename = EnableIfCompatibleIter<Iterator, D>>
     size_t read(Iterator iter, size_t count) const noexcept {
         if (!count) return currentPos();
 
@@ -232,8 +219,7 @@ public:
         return currentPos();
     }
 
-    template <typename Input, typename D = PackAdapter,
-              typename = EnableIfWriteable<D>>
+    template <typename Input, typename D = PackAdapter, typename = EnableIfWriteable<D>>
     PackAdapter &operator<<(Input &&input) noexcept;
 
     size_t currentPos() const noexcept { return m_position; }
@@ -299,11 +285,9 @@ private:
         return setPosition(pos + count);
     }
 
-    size_t checkAvail(size_t pos = 0,
-                      size_t expectedLength = 1) const noexcept {
+    size_t checkAvail(size_t pos = 0, size_t expectedLength = 1) const noexcept {
         pos = normalizePos(pos);
-        ASSERTD_MSG(sizeAt(pos) >= expectedLength,
-                    "Attempt to access adapter data at invalid pos:", pos,
+        ASSERTD_MSG(sizeAt(pos) >= expectedLength, "Attempt to access adapter data at invalid pos:", pos,
                     "Buffer size:", size());
         return pos;
     }

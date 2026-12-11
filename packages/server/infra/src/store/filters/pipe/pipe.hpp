@@ -88,8 +88,7 @@ private:
     //-----------------------------------------------------------------
     // Private API
     //-----------------------------------------------------------------
-    Error callMetrics(const Text &hookName, size_t pipeId = 0,
-                      Entry *entry = nullptr) noexcept;
+    Error callMetrics(const Text &hookName, size_t pipeId = 0, Entry *entry = nullptr) noexcept;
 
     //-----------------------------------------------------------------
     ///	@details

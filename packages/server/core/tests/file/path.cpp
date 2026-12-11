@@ -27,12 +27,9 @@ namespace rocketride::file {
 
 TEST_CASE("file::Path") {
     SECTION("setFileExt") {
-        REQUIRE(_ts(Path{"file/john/log.txt"}.setFileExt(".....log")) ==
-                "file/john/log.log");
-        REQUIRE(_ts(Path{"file/john/log.txt"}.setFileExt("log")) ==
-                "file/john/log.log");
-        REQUIRE(_ts(Path{"file/john/log.txt"}.setFileExt(".log")) ==
-                "file/john/log.log");
+        REQUIRE(_ts(Path{"file/john/log.txt"}.setFileExt(".....log")) == "file/john/log.log");
+        REQUIRE(_ts(Path{"file/john/log.txt"}.setFileExt("log")) == "file/john/log.log");
+        REQUIRE(_ts(Path{"file/john/log.txt"}.setFileExt(".log")) == "file/john/log.log");
     }
 
     SECTION("Relative leaf paths") {

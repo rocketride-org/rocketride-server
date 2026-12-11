@@ -35,9 +35,7 @@ public:
         switch (opCode) {
             case OpCode::In: {
                 // Verify word count
-                if (words.empty())
-                    APERRT_THROW(Ec::InvalidParam,
-                                 "Search operator missing required word(s)");
+                if (words.empty()) APERRT_THROW(Ec::InvalidParam, "Search operator missing required word(s)");
 
                 // Build a set of unique words so we don't end up searching
                 // multiple times on e.g. "cat CAT"
@@ -46,29 +44,23 @@ public:
 
                 // Build a list of lists of case variations; a word from each
                 // list must exist in each document
-                if (auto variations = lookupWordVariations(db, uniqueWords))
-                    wordVariations = std::move(*variations);
+                if (auto variations = lookupWordVariations(db, uniqueWords)) wordVariations = std::move(*variations);
                 break;
             }
 
             case OpCode::Near:
             case OpCode::Phrase:
                 // Verify word count
-                if (words.empty())
-                    APERRT_THROW(Ec::InvalidParam,
-                                 "Search operator missing required word(s)");
+                if (words.empty()) APERRT_THROW(Ec::InvalidParam, "Search operator missing required word(s)");
 
                 // Build a list of lists of case variations; a word from each
                 // list must exist in each document
-                if (auto variations = lookupWordVariations(db, words))
-                    wordVariations = std::move(*variations);
+                if (auto variations = lookupWordVariations(db, words)) wordVariations = std::move(*variations);
                 break;
 
             case OpCode::Any:
                 // Verify word count
-                if (words.empty())
-                    APERRT_THROW(Ec::InvalidParam,
-                                 "Search operator missing required word(s)");
+                if (words.empty()) APERRT_THROW(Ec::InvalidParam, "Search operator missing required word(s)");
 
                 wordIds = lookupWordIds(db, words);
                 break;
@@ -78,10 +70,7 @@ public:
             case OpCode::Regexp: {
                 // Multiple words aren't supported for these
                 if (words.size() != 1)
-                    APERRT_THROW(
-                        Ec::InvalidParam,
-                        "Search operator has unexpected number of words",
-                        words);
+                    APERRT_THROW(Ec::InvalidParam, "Search operator has unexpected number of words", words);
 
                 // Compile the pattern
                 auto &pattern = words[0];
@@ -109,16 +98,13 @@ public:
             case OpCode::Done:
                 // Anything else shouldn't have words at all, but we can ignore
                 // them
-                if (!words.empty())
-                    LOGT("Search operator has unexpected words", words);
+                if (!words.empty()) LOGT("Search operator has unexpected words", words);
                 break;
 
             default:
                 // Do not use APERRT_THROW here-- if the op code is invalid,
                 // formatting of this object will itself fail
-                APERRL_THROW(Search, Ec::InvalidParam,
-                             "Unhandled search operator type",
-                             static_cast<int>(opCode));
+                APERRL_THROW(Search, Ec::InvalidParam, "Unhandled search operator type", static_cast<int>(opCode));
                 break;
         }
     }
@@ -150,8 +136,7 @@ using CompiledOps = std::vector<CompiledOp>;
 
 // Visit an operator and its children and apply callback
 template <typename Callback>
-inline void visit(CompiledOps &ops, size_t currentOpIndex,
-                  Callback &&callback) noexcept {
+inline void visit(CompiledOps &ops, size_t currentOpIndex, Callback &&callback) noexcept {
     ASSERT(currentOpIndex < ops.size());
     auto &op = ops[currentOpIndex];
 
@@ -161,8 +146,7 @@ inline void visit(CompiledOps &ops, size_t currentOpIndex,
     // Visit children, if any
     const size_t childCount = getOperandCount(op.opCode);
     ASSERT(currentOpIndex >= childCount);
-    for (size_t i = 0, childIndex = currentOpIndex - 1; i < childCount;
-         ++i, --childIndex) {
+    for (size_t i = 0, childIndex = currentOpIndex - 1; i < childCount; ++i, --childIndex) {
         visit(ops, childIndex, std::forward<Callback>(callback));
     }
 }
@@ -179,8 +163,7 @@ inline CompiledOps compileOps(const WordDbRead &db, Ops &&ops) noexcept(false) {
         // Verify all terms are NFKC-normalized
         for (auto &word : op.words) {
             if (!string::icu::isNormalized(word))
-                APERRL_THROW(Search, Ec::InvalidParam,
-                             "Search term is not normalized", word, op);
+                APERRL_THROW(Search, Ec::InvalidParam, "Search term is not normalized", word, op);
         }
 
         // Compile the op
@@ -190,9 +173,7 @@ inline CompiledOps compileOps(const WordDbRead &db, Ops &&ops) noexcept(false) {
         // logical operation
         const size_t operandCount = getOperandCount(compiledOp.opCode);
         if (resultStackDepth < operandCount)
-            APERRL_THROW(Search, Ec::InvalidParam,
-                         "Operator has too few operands on stack", compiledOp,
-                         ops);
+            APERRL_THROW(Search, Ec::InvalidParam, "Operator has too few operands on stack", compiledOp, ops);
 
         // "Pop" the indicated number of results
         resultStackDepth -= operandCount;
@@ -206,19 +187,16 @@ inline CompiledOps compileOps(const WordDbRead &db, Ops &&ops) noexcept(false) {
         // If the op is a Not operator, mark all of its children as not able to
         // have context
         if (compiledOps.back().opCode == OpCode::Not) {
-            visit(compiledOps, compiledOps.size() - 1,
-                  [](CompiledOp &op) noexcept {
-                      // Invert contextDisabled to cover the case of double Not
-                      op.contextDisabled = !op.contextDisabled;
-                  });
+            visit(compiledOps, compiledOps.size() - 1, [](CompiledOp &op) noexcept {
+                // Invert contextDisabled to cover the case of double Not
+                op.contextDisabled = !op.contextDisabled;
+            });
         }
     }
 
     // If the simulated result stack does not have a depth of 1, the search is
     // malformed
-    if (resultStackDepth != 1)
-        APERRL_THROW(Search, Ec::InvalidParam, "Search is malformed",
-                     resultStackDepth, ops);
+    if (resultStackDepth != 1) APERRL_THROW(Search, Ec::InvalidParam, "Search is malformed", resultStackDepth, ops);
 
     return compiledOps;
 }

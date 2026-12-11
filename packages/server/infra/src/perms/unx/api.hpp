@@ -29,37 +29,27 @@ enum { cUidNobody = 65534, cGidNoGroup = 65534 };
 
 inline Text renderUid(uid_t uid) noexcept { return _fmt("U:{}", uid); }
 
-inline Text renderUid(const struct passwd &user) noexcept {
-    return renderUid(user.pw_uid);
-}
+inline Text renderUid(const struct passwd &user) noexcept { return renderUid(user.pw_uid); }
 
 inline bool isValidUid(TextView string) noexcept {
-    return string.length() >= 3 && string.startsWith("U:") &&
-           string::isNumeric(string.substr(2));
+    return string.length() >= 3 && string.startsWith("U:") && string::isNumeric(string.substr(2));
 }
 
 inline ErrorOr<uid_t> parseUid(TextView string) noexcept {
-    if (!isValidUid(string))
-        return APERRL(Permissions, Ec::InvalidParam, "Invalid UID string",
-                      string);
+    if (!isValidUid(string)) return APERRL(Permissions, Ec::InvalidParam, "Invalid UID string", string);
     return _fs<uid_t>(string.substr(2));
 }
 
 inline Text renderGid(gid_t gid) noexcept { return _fmt("G:{}", gid); }
 
-inline Text renderGid(const struct group &group) noexcept {
-    return renderGid(group.gr_gid);
-}
+inline Text renderGid(const struct group &group) noexcept { return renderGid(group.gr_gid); }
 
 inline bool isValidGid(TextView string) noexcept {
-    return string.length() >= 3 && string.startsWith("G:") &&
-           string::isNumeric(string.substr(2));
+    return string.length() >= 3 && string.startsWith("G:") && string::isNumeric(string.substr(2));
 }
 
 inline ErrorOr<gid_t> parseGid(TextView string) noexcept {
-    if (!isValidGid(string))
-        return APERRL(Permissions, Ec::InvalidParam, "Invalid GID string",
-                      string);
+    if (!isValidGid(string)) return APERRL(Permissions, Ec::InvalidParam, "Invalid GID string", string);
     return _fs<gid_t>(string.substr(2));
 }
 
@@ -90,10 +80,8 @@ inline ErrorOr<Text> getUsername(uid_t uid) noexcept {
     struct passwd *ignore;
     auto lock = lockPasswordDatabase();
     if (auto error = getpwuid_r(uid, &user, buffer, sizeof(buffer), &ignore))
-        return APERRL(Permissions, Ec::NotFound, "Unable to resolve user", uid,
-                      error);
-    if (!ignore)
-        return APERRL(Permissions, Ec::NotFound, "Unable to resolve user", uid);
+        return APERRL(Permissions, Ec::NotFound, "Unable to resolve user", uid, error);
+    if (!ignore) return APERRL(Permissions, Ec::NotFound, "Unable to resolve user", uid);
     return user.pw_name;
 }
 
@@ -106,33 +94,26 @@ ErrorOr<Text> expandGroup(gid_t gid, Callback &&callback) noexcept {
     groupBuffer.resize(groupBufferLength);
     struct group *ignore;
     auto lock = lockPasswordDatabase();
-    while (auto error = getgrgid_r(gid, &group, groupBuffer, groupBufferLength,
-                                   &ignore)) {
+    while (auto error = getgrgid_r(gid, &group, groupBuffer, groupBufferLength, &ignore)) {
         if (error == ERANGE) {
             groupBufferLength *= 2;
             groupBuffer.resize(groupBufferLength);
         } else
-            return APERRL(Permissions, Ec::NotFound, "Unable to resolve group",
-                          gid, error);
+            return APERRL(Permissions, Ec::NotFound, "Unable to resolve group", gid, error);
     }
-    if (!ignore)
-        return APERRL(Permissions, Ec::NotFound, "Unable to resolve group",
-                      gid);
+    if (!ignore) return APERRL(Permissions, Ec::NotFound, "Unable to resolve group", gid);
 
     ASSERT(group.gr_mem);
     char memberBuffer[1_kb];
     for (size_t i = {}; group.gr_mem[i]; ++i) {
         struct passwd member;
         struct passwd *ignore;
-        if (auto error = getpwnam_r(group.gr_mem[i], &member, memberBuffer,
-                                    sizeof(memberBuffer), &ignore)) {
-            LOG(Permissions, "Group member not found", group.gr_name,
-                group.gr_mem[i], error);
+        if (auto error = getpwnam_r(group.gr_mem[i], &member, memberBuffer, sizeof(memberBuffer), &ignore)) {
+            LOG(Permissions, "Group member not found", group.gr_name, group.gr_mem[i], error);
             continue;
         }
 
-        if (auto ccode = callback(member); ccode && ccode != Ec::NotFound)
-            return ccode;
+        if (auto ccode = callback(member); ccode && ccode != Ec::NotFound) return ccode;
     }
     return group.gr_name;
 }

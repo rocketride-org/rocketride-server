@@ -36,8 +36,7 @@ ROCKETRIDE_CORE_SHARED Ptr<monitor::Monitor> &monitor() noexcept;
 ROCKETRIDE_CORE_SHARED const ErrorOr<json::Value> &user() noexcept;
 
 inline bool isPath(iTextView name) noexcept {
-    return name == "data" || name == "cache" || name == "control" ||
-           name == "log";
+    return name == "data" || name == "cache" || name == "control" || name == "log";
 }
 
 inline Text expand(TextView str) noexcept { return vars().expand(str); }

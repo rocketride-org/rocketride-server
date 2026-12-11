@@ -25,8 +25,7 @@
 
 namespace rocketride::app {
 
-bool CmdLine::matches(TextView pattern, TextView subject,
-                      bool caseAware) const noexcept {
+bool CmdLine::matches(TextView pattern, TextView subject, bool caseAware) const noexcept {
     if (pattern.contains("*")) {
         if (caseAware)
             return glob::glob<string::Case, 0>(pattern, subject);

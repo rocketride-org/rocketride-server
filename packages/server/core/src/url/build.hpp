@@ -48,34 +48,22 @@ inline decltype(auto) parameter(Text key, T val) noexcept {
 
 // Make an parameter value with a definition
 template <typename T, typename V>
-inline decltype(auto) parameter(const ParameterDefinition<T> &def,
-                                const V &val) noexcept {
+inline decltype(auto) parameter(const ParameterDefinition<T> &def, const V &val) noexcept {
     if constexpr (traits::IsOptionalV<V>)
-        return ParameterValue<Text>{.key = def.key,
-                                    .val = _ts(val.value_or(def.def))};
+        return ParameterValue<Text>{.key = def.key, .val = _ts(val.value_or(def.def))};
     else
         return ParameterValue<Text>{.key = def.key, .val = _ts(val)};
 }
 
-inline decltype(auto) authority(Text auth) noexcept {
-    return Authority{std::move(auth)};
-}
+inline decltype(auto) authority(Text auth) noexcept { return Authority{std::move(auth)}; }
 
-inline decltype(auto) authority(TextView ip, uint16_t port) noexcept {
-    return authority(_ts(ip, ":", port));
-}
+inline decltype(auto) authority(TextView ip, uint16_t port) noexcept { return authority(_ts(ip, ":", port)); }
 
-inline decltype(auto) protocol(Text name) noexcept {
-    return Protocol{std::move(name)};
-}
+inline decltype(auto) protocol(Text name) noexcept { return Protocol{std::move(name)}; }
 
-inline decltype(auto) component(Text component) noexcept {
-    return Component{std::move(component)};
-}
+inline decltype(auto) component(Text component) noexcept { return Component{std::move(component)}; }
 
-inline decltype(auto) protocolWithoutAuthority(Text name) noexcept {
-    return ProtocolWithoutAuthority{std::move(name)};
-}
+inline decltype(auto) protocolWithoutAuthority(Text name) noexcept { return ProtocolWithoutAuthority{std::move(name)}; }
 
 template <typename T = file::Path>
 inline decltype(auto) path(T &&p) noexcept {

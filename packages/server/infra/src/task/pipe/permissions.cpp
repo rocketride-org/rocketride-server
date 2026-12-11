@@ -31,18 +31,15 @@ namespace rocketride::task::permissions {
 //-----------------------------------------------------------------
 Error Task::beginTask() noexcept {
     // Get an endpoint
-    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .serviceConfig = taskConfig()["service"],
-               .openMode = OPEN_MODE::SOURCE})))
+    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
+                                                                  .taskConfig = taskConfig(),
+                                                                  .serviceConfig = taskConfig()["service"],
+                                                                  .openMode = OPEN_MODE::SOURCE})))
         return m_sourceEndpoint.ccode();
 
     // Get an endpoint
     if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .openMode = OPEN_MODE::TARGET})))
+              {.jobConfig = jobConfig(), .taskConfig = taskConfig(), .openMode = OPEN_MODE::TARGET})))
         return m_targetEndpoint.ccode();
 
     // And do the parent setup
@@ -62,8 +59,7 @@ uint32_t Task::getThreadCount(uint32_t currentThreadCount) const noexcept {
     ErrorOr<ServicePipe> sourcePipe;
     util::Guard pipes{[&] { sourcePipe = m_sourceEndpoint->getPipe(); },
                       [&] {
-                          if (sourcePipe)
-                              m_sourceEndpoint->putPipe(*sourcePipe);
+                          if (sourcePipe) m_sourceEndpoint->putPipe(*sourcePipe);
                       }};
 
     // Get a source pipe
@@ -97,8 +93,7 @@ Error Task::processItem(Entry &entry) noexcept {
     ErrorOr<ServicePipe> sourcePipe;
     util::Guard pipes{[&] { sourcePipe = m_sourceEndpoint->getPipe(); },
                       [&] {
-                          if (sourcePipe)
-                              m_sourceEndpoint->putPipe(*sourcePipe);
+                          if (sourcePipe) m_sourceEndpoint->putPipe(*sourcePipe);
                       }};
 
     // Get a source pipe
@@ -145,8 +140,7 @@ Error Task::processItem(Entry &entry) noexcept {
         } else {
             MONITOR(addFailed, 1, entry.size());
             // Write the error
-            if (auto ccode = Parent::writeError(entry, entry.completionCode()))
-                return ccode;
+            if (auto ccode = Parent::writeError(entry, entry.completionCode())) return ccode;
         }
     } else {
         // Add it to the completed
@@ -174,8 +168,7 @@ ErrorOr<size_t> Task::processItems(std::vector<Entry> &entries) noexcept {
     ErrorOr<ServicePipe> sourcePipe;
     util::Guard pipes{[&] { sourcePipe = m_sourceEndpoint->getPipe(); },
                       [&] {
-                          if (sourcePipe)
-                              m_sourceEndpoint->putPipe(*sourcePipe);
+                          if (sourcePipe) m_sourceEndpoint->putPipe(*sourcePipe);
                       }};
 
     // Get a source pipe
@@ -228,8 +221,7 @@ ErrorOr<size_t> Task::processItems(std::vector<Entry> &entries) noexcept {
         // to the parent class If we failed or not...
         if (entry.objectFailed()) {
             // reset completion code if file exists (not an error)
-            if (entry.completionCode() == Ec::Retry)
-                continue;  // do nothing on retry, handled upper level
+            if (entry.completionCode() == Ec::Retry) continue;  // do nothing on retry, handled upper level
 
             if (entry.completionCode() == Ec::Skipped) {
                 // Add it to the completed
@@ -241,9 +233,7 @@ ErrorOr<size_t> Task::processItems(std::vector<Entry> &entries) noexcept {
                 // Add it to the failed
                 MONITOR(addFailed, 1, entry.size());
                 // Write the error
-                if (auto ccode =
-                        Parent::writeError(entry, entry.completionCode()))
-                    return ccode;
+                if (auto ccode = Parent::writeError(entry, entry.completionCode())) return ccode;
             }
         } else {
             // Add it to the completed
@@ -270,8 +260,7 @@ Error Task::endTask() noexcept {
             ErrorOr<ServicePipe> sourcePipe;
             util::Guard pipes{[&] { sourcePipe = m_sourceEndpoint->getPipe(); },
                               [&] {
-                                  if (sourcePipe)
-                                      m_sourceEndpoint->putPipe(*sourcePipe);
+                                  if (sourcePipe) m_sourceEndpoint->putPipe(*sourcePipe);
                               }};
 
             auto ccode = sourcePipe->outputPermissions();

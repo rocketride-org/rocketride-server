@@ -209,8 +209,7 @@ TEST_CASE("file::Selections") {
         json::Value includePaths;
         includePaths["include"][0]["path"] = "C:\\Parent\\Child\\*";
         includePaths["include"][1]["path"] = "C:\\Parent\\Child\\Child2\\*";
-        includePaths["include"][2]["path"] =
-            "C:\\Parent\\Child\\Child2\\Child3\\*";
+        includePaths["include"][2]["path"] = "C:\\Parent\\Child\\Child2\\Child3\\*";
         includePaths["include"][3]["path"] = "C:\\Parent\\*";
         includePaths["include"][4]["path"] = "D:\\Parent\\*";
         matcher.addIncludes(includePaths);
@@ -224,8 +223,7 @@ TEST_CASE("file::Selections") {
         json::Value includePaths;
         includePaths["include"][0]["path"] = "C:\\Parent\\Child\\";
         includePaths["include"][1]["path"] = "C:\\Parent\\Child\\Child2\\";
-        includePaths["include"][2]["path"] =
-            "C:\\Parent\\Child\\Child2\\Child3\\";
+        includePaths["include"][2]["path"] = "C:\\Parent\\Child\\Child2\\Child3\\";
         includePaths["include"][3]["path"] = "C:\\Parent\\";
         includePaths["include"][4]["path"] = "D:\\Parent\\";
         matcher.addIncludes(includePaths);

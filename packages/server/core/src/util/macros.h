@@ -48,16 +48,16 @@
 //		};
 //	APUTIL_DEFINE_ENUM_ITER(MyEnum)
 //
-#define APUTIL_DEFINE_ENUM_ITER_COMMON(Declaration, T)                        \
-                                                                              \
+#define APUTIL_DEFINE_ENUM_ITER_COMMON(Declaration, T)                                \
+                                                                                      \
     Declaration T operator++(T &e) noexcept { return e = ::rocketride::EnumNext(e); } \
-    Declaration T operator++(T &e, int) noexcept {                            \
-        auto r = e;                                                           \
+    Declaration T operator++(T &e, int) noexcept {                                    \
+        auto r = e;                                                                   \
         e = ::rocketride::EnumNext(e);                                                \
-        return r;                                                             \
-    }                                                                         \
-    Declaration T operator*(T e) noexcept { return e; }                       \
-    Declaration T begin(T e) noexcept { return T::_begin; }                   \
+        return r;                                                                     \
+    }                                                                                 \
+    Declaration T operator*(T e) noexcept { return e; }                               \
+    Declaration T begin(T e) noexcept { return T::_begin; }                           \
     Declaration T end(T e) noexcept { return T::_end; }
 
 #define APUTIL_DEFINE_ENUM_ITER(T) APUTIL_DEFINE_ENUM_ITER_COMMON(inline, T)
@@ -93,35 +93,29 @@
 // (APUTIL_DEFINE_ENUM_C) vs declaring it in a namespace scope
 // (APUTIL_DEFINE_ENUM)
 //
-#define APUTIL_DEFINE_ENUM_COMMON(Declaration, EnumType, Name, Begin, End,   \
-                                  ...)                                       \
-                                                                             \
-    EnumType Name : uint32_t{_begin = Begin, __VA_ARGS__, _end = End};       \
-                                                                             \
-    static constexpr size_t Max##Name##s = End;                                        \
-                                                                             \
-    static constexpr auto Name##Names = ::rocketride::string::view::tokenizeEnum<Begin, End>(  \
-        ::rocketride::string::StrView<char, ::rocketride::string::NoCase<char>>{             \
-            APUTIL_MAKE_STR(__VA_ARGS__)});                                  \
-                                                                             \
-    Declaration decltype(auto) operator<<(std::ostream &stream,              \
-                                          const Name &arg) noexcept {        \
-        return stream << Name##Names[EnumIndex(arg)];                        \
-    }                                                                        \
-                                                                             \
-    Declaration decltype(auto) operator>>(std::istream &stream,              \
-                                          Name &arg) noexcept(false) {       \
-        std::string name;                                                    \
-        stream >> name;                                                      \
-        ::rocketride::string::StrView<char, ::rocketride::string::NoCase<char>> iname{name}; \
-        if (auto pos =                                                       \
-                std::find(Name##Names.begin(), Name##Names.end(), iname);    \
-            pos != Name##Names.end()) {                                      \
-            arg = EnumFrom<Name>(std::distance(Name##Names.begin(), pos));   \
-            return stream;                                                   \
-        }                                                                    \
-        throw std::invalid_argument("Failed to map enum");                   \
-    }                                                                        \
+#define APUTIL_DEFINE_ENUM_COMMON(Declaration, EnumType, Name, Begin, End, ...)                                 \
+                                                                                                                \
+    EnumType Name : uint32_t{_begin = Begin, __VA_ARGS__, _end = End};                                          \
+                                                                                                                \
+    static constexpr size_t Max##Name##s = End;                                                                 \
+                                                                                                                \
+    static constexpr auto Name##Names = ::rocketride::string::view::tokenizeEnum<Begin, End>(                   \
+        ::rocketride::string::StrView<char, ::rocketride::string::NoCase<char>>{APUTIL_MAKE_STR(__VA_ARGS__)}); \
+                                                                                                                \
+    Declaration decltype(auto) operator<<(std::ostream &stream, const Name &arg) noexcept {                     \
+        return stream << Name##Names[EnumIndex(arg)];                                                           \
+    }                                                                                                           \
+                                                                                                                \
+    Declaration decltype(auto) operator>>(std::istream &stream, Name &arg) noexcept(false) {                    \
+        std::string name;                                                                                       \
+        stream >> name;                                                                                         \
+        ::rocketride::string::StrView<char, ::rocketride::string::NoCase<char>> iname{name};                    \
+        if (auto pos = std::find(Name##Names.begin(), Name##Names.end(), iname); pos != Name##Names.end()) {    \
+            arg = EnumFrom<Name>(std::distance(Name##Names.begin(), pos));                                      \
+            return stream;                                                                                      \
+        }                                                                                                       \
+        throw std::invalid_argument("Failed to map enum");                                                      \
+    }                                                                                                           \
     APUTIL_DEFINE_ENUM_ITER_COMMON(Declaration, Name)
 
 #define APUTIL_DEFINE_ENUM_C(Name, Begin, End, ...) \
@@ -132,36 +126,30 @@
 
 // This macro defines a bitmask enumeration, and enables bit operations
 // on the values
-#define APUTIL_DEFINE_ENUM_BITMASK_COMMON(Declaration, Name, Begin, End, ...) \
-    APUTIL_DEFINE_ENUM_COMMON(Declaration, enum, Name, Begin, End,            \
-                              __VA_ARGS__)                                    \
-    /** Enable bitwise operators for this enum type */                        \
-    inline Name operator|(Name lhs, Name rhs) noexcept {                      \
-        using Underlying = std::underlying_type_t<Name>;                      \
-        return static_cast<Name>(static_cast<Underlying>(lhs) |               \
-                                 static_cast<Underlying>(rhs));               \
-    }                                                                         \
-    inline Name operator&(Name lhs, Name rhs) noexcept {                      \
-        using Underlying = std::underlying_type_t<Name>;                      \
-        return static_cast<Name>(static_cast<Underlying>(lhs) &               \
-                                 static_cast<Underlying>(rhs));               \
-    }                                                                         \
-    inline Name operator^(Name lhs, Name rhs) noexcept {                      \
-        using Underlying = std::underlying_type_t<Name>;                      \
-        return static_cast<Name>(static_cast<Underlying>(lhs) ^               \
-                                 static_cast<Underlying>(rhs));               \
-    }                                                                         \
-    inline Name operator~(Name rhs) noexcept {                                \
-        using Underlying = std::underlying_type_t<Name>;                      \
-        return static_cast<Name>(~static_cast<Underlying>(rhs));              \
-    }                                                                         \
-    inline bool operator!(Name rhs) noexcept {                                \
-        return static_cast<std::underlying_type_t<Name>>(rhs) == 0;           \
-    }                                                                         \
-    DEFINE_BITMASK_OPERATORS()                                                \
-    template <>                                                               \
-    struct enable_bitmask_operators<Name> {                                   \
-        static const bool enable = true;                                      \
+#define APUTIL_DEFINE_ENUM_BITMASK_COMMON(Declaration, Name, Begin, End, ...)                                \
+    APUTIL_DEFINE_ENUM_COMMON(Declaration, enum, Name, Begin, End, __VA_ARGS__)                              \
+    /** Enable bitwise operators for this enum type */                                                       \
+    inline Name operator|(Name lhs, Name rhs) noexcept {                                                     \
+        using Underlying = std::underlying_type_t<Name>;                                                     \
+        return static_cast<Name>(static_cast<Underlying>(lhs) | static_cast<Underlying>(rhs));               \
+    }                                                                                                        \
+    inline Name operator&(Name lhs, Name rhs) noexcept {                                                     \
+        using Underlying = std::underlying_type_t<Name>;                                                     \
+        return static_cast<Name>(static_cast<Underlying>(lhs) & static_cast<Underlying>(rhs));               \
+    }                                                                                                        \
+    inline Name operator^(Name lhs, Name rhs) noexcept {                                                     \
+        using Underlying = std::underlying_type_t<Name>;                                                     \
+        return static_cast<Name>(static_cast<Underlying>(lhs) ^ static_cast<Underlying>(rhs));               \
+    }                                                                                                        \
+    inline Name operator~(Name rhs) noexcept {                                                               \
+        using Underlying = std::underlying_type_t<Name>;                                                     \
+        return static_cast<Name>(~static_cast<Underlying>(rhs));                                             \
+    }                                                                                                        \
+    inline bool operator!(Name rhs) noexcept { return static_cast<std::underlying_type_t<Name>>(rhs) == 0; } \
+    DEFINE_BITMASK_OPERATORS()                                                                               \
+    template <>                                                                                              \
+    struct enable_bitmask_operators<Name> {                                                                  \
+        static const bool enable = true;                                                                     \
     };
 
 #define APUTIL_DEFINE_ENUM_BITMASK(Name, Begin, End, ...) \

@@ -42,21 +42,18 @@ Error IFilterInstance::open(Entry &entry) noexcept {
     if (auto ccode = Parent::open(entry)) return ccode;
 
     // Something went wrong if any upload info
-    if (!m_targetObjectDataBuffer.empty())
-        return APERRT(Ec::Unexpected, "Azure multipart upload not completed");
+    if (!m_targetObjectDataBuffer.empty()) return APERRT(Ec::Unexpected, "Azure multipart upload not completed");
 
     // Create the target path
-    if (auto ccode = endpoint.mapPath(entry.url(), m_targetObjectUrl))
-        return ccode;
+    if (auto ccode = endpoint.mapPath(entry.url(), m_targetObjectUrl)) return ccode;
 
     // Add account name to the target path
     if (auto ccode = Url::toPath(m_targetObjectUrl, m_TargetObjectPath)) {
         return ccode;
     }
 
-    auto errorOr = endpoint.processPath(PATH_PROCESSING_TYPE::CONTAINER_ONLY,
-                                        m_TargetObjectPath,
-                                        m_client.m_blobContainerClient);
+    auto errorOr =
+        endpoint.processPath(PATH_PROCESSING_TYPE::CONTAINER_ONLY, m_TargetObjectPath, m_client.m_blobContainerClient);
     if (errorOr.hasCcode()) return errorOr.ccode();
 
     Text pathName = errorOr.value().gen();
@@ -64,8 +61,8 @@ Error IFilterInstance::open(Entry &entry) noexcept {
     LOGT("Exporting object: {}", pathName);
 
     // get new blob client
-    m_client.m_blobBlockClient.reset(new Azure::Storage::Blobs::BlockBlobClient(
-        m_client.m_blobContainerClient->GetBlockBlobClient(pathName)));
+    m_client.m_blobBlockClient.reset(
+        new Azure::Storage::Blobs::BlockBlobClient(m_client.m_blobContainerClient->GetBlockBlobClient(pathName)));
 
     // clean the block ids
     m_blockIds.clear();
@@ -76,8 +73,7 @@ Error IFilterInstance::open(Entry &entry) noexcept {
 
         // Calculate size of buffer for multipart upload
         m_azurePartSize =
-            std::max(static_cast<size_t>(std::floor(static_cast<double>(entry.size()) /
-                                              m_azureMaxPartNumber)),
+            std::max(static_cast<size_t>(std::floor(static_cast<double>(entry.size()) / m_azureMaxPartNumber)),
                      static_cast<size_t>(m_azureDefaultPartSize));
     }
     // Single part upload
@@ -139,32 +135,27 @@ Error IFilterInstance::close() noexcept {
 
             auto copySize = m_targetObjectDataBuffer.size() - m_offset;
 
-            Concurrency::streams::container_buffer<memory::Data<Byte>> sbuf(
-                m_targetObjectDataBuffer, std::ios_base::in);
+            Concurrency::streams::container_buffer<memory::Data<Byte>> sbuf(m_targetObjectDataBuffer,
+                                                                            std::ios_base::in);
 
             // create Unique blockId
             Azure::Core::Uuid blockUuid = Azure::Core::Uuid::CreateUuid();
-            std::string blockId =
-                crypto::base64Encode(blockUuid.ToString());
+            std::string blockId = crypto::base64Encode(blockUuid.ToString());
 
             // Upload the block.
-            Azure::Core::IO::MemoryBodyStream m_Stream(m_targetObjectDataBuffer,
-                                                       copySize);
+            Azure::Core::IO::MemoryBodyStream m_Stream(m_targetObjectDataBuffer, copySize);
             try {
                 m_client.m_blobBlockClient->StageBlock(blockId, m_Stream);
             } catch (std::exception &e) {
-                return MONERR(warning, Ec::Warning, "Could not upload",
-                              e.what());
+                return MONERR(warning, Ec::Warning, "Could not upload", e.what());
             }
             blockIds.push_back(blockId);
         }
 
         m_targetObjectDataBuffer.clear();
         // commit uploaded blocks
-        if (auto ccode = callAndCatch(
-                _location, "Checking for changes Azure object", [&]() {
-                    m_client.m_blobBlockClient->CommitBlockList(m_blockIds);
-                })) {
+        if (auto ccode = callAndCatch(_location, "Checking for changes Azure object",
+                                      [&]() { m_client.m_blobBlockClient->CommitBlockList(m_blockIds); })) {
             return ccode;
         }
 
@@ -187,8 +178,7 @@ Error IFilterInstance::close() noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::processObjectStreamData(
-    const TAG_OBJECT_STREAM_DATA *pTag) noexcept {
+Error IFilterInstance::processObjectStreamData(const TAG_OBJECT_STREAM_DATA *pTag) noexcept {
     // Skip if object failed
     if (currentEntry->objectFailed()) return {};
 
@@ -202,19 +192,16 @@ Error IFilterInstance::processObjectStreamData(
         data += copySize;
         dataSize -= static_cast<Dword>(copySize);
 
-        Concurrency::streams::container_buffer<memory::Data<Byte>> sbuf(
-            m_targetObjectDataBuffer, std::ios_base::in);
+        Concurrency::streams::container_buffer<memory::Data<Byte>> sbuf(m_targetObjectDataBuffer, std::ios_base::in);
 
         // create Unique blockId
         Azure::Core::Uuid blockUuid = Azure::Core::Uuid::CreateUuid();
         std::string blockId = crypto::base64Encode(blockUuid.ToString());
 
         // Upload the block.
-        Azure::Core::IO::MemoryBodyStream m_Stream(m_targetObjectDataBuffer,
-                                                   copySize);
-        if (auto ccode = callAndCatch(_location, "Upload the block", [&]() {
-                m_client.m_blobBlockClient->StageBlock(blockId, m_Stream);
-            })) {
+        Azure::Core::IO::MemoryBodyStream m_Stream(m_targetObjectDataBuffer, copySize);
+        if (auto ccode = callAndCatch(_location, "Upload the block",
+                                      [&]() { m_client.m_blobBlockClient->StageBlock(blockId, m_Stream); })) {
             return ccode;
         }
 
@@ -237,8 +224,7 @@ Error IFilterInstance::processObjectStreamData(
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::processMetadata(
-    const TAG_OBJECT_METADATA *pTag) noexcept {
+Error IFilterInstance::processMetadata(const TAG_OBJECT_METADATA *pTag) noexcept {
     Error ccode;
 
     m_setMetadata = true;
@@ -272,9 +258,8 @@ Error IFilterInstance::setMetadata() noexcept {
     timeStringStream << currentEntry->modifyTime();
     std::string timeString = timeStringStream.str();
     metadataUpload[metadataKey] = timeString;
-    if (auto ccode = callAndCatch(_location, "Set MetaData", [&]() {
-            m_client.m_blobBlockClient->SetMetadata(metadataUpload);
-        })) {
+    if (auto ccode = callAndCatch(_location, "Set MetaData",
+                                  [&]() { m_client.m_blobBlockClient->SetMetadata(metadataUpload); })) {
         return ccode;
     }
 
@@ -294,86 +279,70 @@ Error IFilterInstance::setMetadata() noexcept {
 ///		Error
 //--------------------------------------------------------------------------------------------
 Error IFilterInstance::isObjectUpdateNeeded() noexcept {
-    if (endpoint.config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::UNKNOWN)
-        return {};
+    if (endpoint.config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::UNKNOWN) return {};
 
     // get the filename
-    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-        blobContainerClient;
-    auto errorOr =
-        endpoint.processPath(PATH_PROCESSING_TYPE::CONTAINER_ONLY,
-                             m_TargetObjectPath, blobContainerClient);
+    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> blobContainerClient;
+    auto errorOr = endpoint.processPath(PATH_PROCESSING_TYPE::CONTAINER_ONLY, m_TargetObjectPath, blobContainerClient);
     if (errorOr.hasCcode()) return {};
     Text pathName = errorOr.value().gen();
 
-    if (auto ccode = callAndCatch(
-            _location, "Checking for changes Azure object", [&]() -> Error {
-                auto blob = blobContainerClient->GetBlobClient(pathName);
+    if (auto ccode = callAndCatch(_location, "Checking for changes Azure object", [&]() -> Error {
+            auto blob = blobContainerClient->GetBlobClient(pathName);
 
-                Azure::Storage::Blobs::Models::BlobProperties blobValues;
-                if (auto ccode = callAndCatch(
-                        _location, "Checking for changes Azure object",
-                        [&]() -> Error {
-                            Azure::Response<
-                                Azure::Storage::Blobs::Models::BlobProperties>
-                                blobProperties = blob.GetProperties();
-                            blobValues = blobProperties.Value;
-                            return {};
-                        })) {
-                    LOGT("Blob does not exists", pathName);
+            Azure::Storage::Blobs::Models::BlobProperties blobValues;
+            if (auto ccode = callAndCatch(_location, "Checking for changes Azure object", [&]() -> Error {
+                    Azure::Response<Azure::Storage::Blobs::Models::BlobProperties> blobProperties =
+                        blob.GetProperties();
+                    blobValues = blobProperties.Value;
                     return {};
-                }
-
-                // blob exist
-                if (endpoint.config.exportUpdateBehavior ==
-                    EXPORT_UPDATE_BEHAVIOR::SKIP) {
-                    LOGT("Skipping existent blob", m_TargetObjectPath);
-                    currentEntry->completionCode(
-                        APERR(Ec::Skipped, "Skipping existent file"));
-                    return {};
-                }
-
-                if (endpoint.config.exportUpdateBehavior ==
-                    EXPORT_UPDATE_BEHAVIOR::UPDATE) {
-                    const auto &metadata = blobValues.Metadata;
-                    auto citer = metadata.find(metadataKey);
-
-                    if (citer == metadata.cend()) {
-                        LOGT("Metadata for Azure blob {} doesn't exist",
-                             m_TargetObjectPath);
-                        return {};
-                    }
-
-                    Text value = _ts(citer->second.c_str());
-                    ErrorOr<json::Value> errorOrJson = _fd<json::Value>(value);
-                    if (errorOrJson.hasCcode()) {
-                        LOGT("Metadata for Azure blob", m_TargetObjectPath,
-                             "isn't a valid JSON");
-                        return {};
-                    }
-
-                    json::Value jsonMetadata = *errorOrJson;
-                    if (jsonMetadata.isMember("mtime")) {
-                        auto jsonMTime = jsonMetadata["mtime"];
-                        if (jsonMTime.isIntegral() &&
-                            jsonMTime.asInt64() == currentEntry->modifyTime()) {
-                            LOGT("Azure blob", m_targetObjectDataBuffer,
-                                 "has unchanged last modified time");
-                            currentEntry->completionCode(
-                                APERR(Ec::Skipped, "Timestamp the same:",
-                                      currentEntry->modifyTime()));
-                            return {};
-                        }
-                    }
-
-                    LOGT("Azure blob", m_targetObjectDataBuffer,
-                         "has either different last modified time, or is not "
-                         "set");
-                    return {};
-                }
-
+                })) {
+                LOGT("Blob does not exists", pathName);
                 return {};
-            })) {
+            }
+
+            // blob exist
+            if (endpoint.config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::SKIP) {
+                LOGT("Skipping existent blob", m_TargetObjectPath);
+                currentEntry->completionCode(APERR(Ec::Skipped, "Skipping existent file"));
+                return {};
+            }
+
+            if (endpoint.config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::UPDATE) {
+                const auto &metadata = blobValues.Metadata;
+                auto citer = metadata.find(metadataKey);
+
+                if (citer == metadata.cend()) {
+                    LOGT("Metadata for Azure blob {} doesn't exist", m_TargetObjectPath);
+                    return {};
+                }
+
+                Text value = _ts(citer->second.c_str());
+                ErrorOr<json::Value> errorOrJson = _fd<json::Value>(value);
+                if (errorOrJson.hasCcode()) {
+                    LOGT("Metadata for Azure blob", m_TargetObjectPath, "isn't a valid JSON");
+                    return {};
+                }
+
+                json::Value jsonMetadata = *errorOrJson;
+                if (jsonMetadata.isMember("mtime")) {
+                    auto jsonMTime = jsonMetadata["mtime"];
+                    if (jsonMTime.isIntegral() && jsonMTime.asInt64() == currentEntry->modifyTime()) {
+                        LOGT("Azure blob", m_targetObjectDataBuffer, "has unchanged last modified time");
+                        currentEntry->completionCode(
+                            APERR(Ec::Skipped, "Timestamp the same:", currentEntry->modifyTime()));
+                        return {};
+                    }
+                }
+
+                LOGT("Azure blob", m_targetObjectDataBuffer,
+                     "has either different last modified time, or is not "
+                     "set");
+                return {};
+            }
+
+            return {};
+        })) {
         return ccode;
     }
     return {};

@@ -34,8 +34,7 @@ struct BufferOptions {
     // and max io size, max io size should be less then the buffer
     // size, and it should be a factor of the buffer size
     static bool validate(size_t bufferSize, size_t maxIoSize) noexcept {
-        return bufferSize && bufferSize <= 1_gb && maxIoSize &&
-               maxIoSize <= 1_gb && bufferSize > maxIoSize &&
+        return bufferSize && bufferSize <= 1_gb && maxIoSize && maxIoSize <= 1_gb && bufferSize > maxIoSize &&
                (bufferSize % maxIoSize) == 0;
     }
 
@@ -49,13 +48,10 @@ struct BufferOptions {
     }
 
     bool operator==(const BufferOptions &compare) const noexcept {
-        return bufferSize == compare.bufferSize &&
-               maxIoSize == compare.maxIoSize;
+        return bufferSize == compare.bufferSize && maxIoSize == compare.maxIoSize;
     }
 
-    bool operator!=(const BufferOptions &compare) const noexcept {
-        return !this->operator==(compare);
-    }
+    bool operator!=(const BufferOptions &compare) const noexcept { return !this->operator==(compare); }
 };
 
 namespace {
@@ -63,8 +59,7 @@ struct NullCtx {};
 }  // namespace
 
 // Buffers implements a free/used pattern for managing buffering implementations
-template <typename DataT, typename AllocT = std::allocator<DataT>,
-          typename CtxT = NullCtx>
+template <typename DataT, typename AllocT = std::allocator<DataT>, typename CtxT = NullCtx>
 class Buffers {
 public:
     static constexpr auto LogLevel = Lvl::Buffer;
@@ -96,26 +91,19 @@ public:
         // cursor the final capped size of the cursor is established with an
         // optional position to be parked at (used during encryption to hide the
         // iv)
-        auto resetCursor(std::optional<size_t> size = {},
-                         std::optional<size_t> offset = {}) noexcept {
+        auto resetCursor(std::optional<size_t> size = {}, std::optional<size_t> offset = {}) noexcept {
             // Take a slice of the actual data at teh given offset, capped with
             // the given size
-            cursor =
-                data.sliceAt(offset.value_or(0),
-                             size.value_or(data.size() - offset.value_or(0)));
+            cursor = data.sliceAt(offset.value_or(0), size.value_or(data.size() - offset.value_or(0)));
         }
 
         explicit operator bool() const noexcept { return static_cast<bool>(cursor); }
 
         auto readerSizeAvail() const noexcept { return cursor.size(); }
 
-        auto writerSizeUsed() const noexcept {
-            return data.size() - cursor.size();
-        }
+        auto writerSizeUsed() const noexcept { return data.size() - cursor.size(); }
 
-        auto writerSizeRemaining() const noexcept {
-            return data.size() - writerSizeUsed();
-        }
+        auto writerSizeRemaining() const noexcept { return data.size() - writerSizeUsed(); }
 
         auto size() const noexcept { return data.size(); }
 
@@ -169,9 +157,8 @@ public:
         // Wait for all the buffers to be put back to free this handles
         // the duration of time between the consumer processing a
         // popped used buff
-        auto res = m_free.condPush().wait(guard, [&]() noexcept {
-            return m_free.size() == m_opts.bufferCount() || cancelled();
-        });
+        auto res = m_free.condPush().wait(
+            guard, [&]() noexcept { return m_free.size() == m_opts.bufferCount() || cancelled(); });
         if (!res) return cancelled();
         return APERRT(res, "Failed to flush buffers");
     }
@@ -197,8 +184,7 @@ public:
     }
 
     // Writer push/pop, both use m_writerCurrent to cache
-    Error writerPush(Buffer &&buff, bool force = false,
-                     std::optional<size_t> offset = {}) noexcept {
+    Error writerPush(Buffer &&buff, bool force = false, std::optional<size_t> offset = {}) noexcept {
         auto guard = lock();
 
         ASSERTD(!m_writerCurrent);
@@ -208,10 +194,7 @@ public:
         // or another pop used comes in
         if (buff && !force) {
             // An offset can only be honored if force = true
-            if (offset && *offset)
-                return APERRT(
-                    Ec::Bug,
-                    "writerPush called with an offset and force = false");
+            if (offset && *offset) return APERRT(Ec::Bug, "writerPush called with an offset and force = false");
 
             m_writerCurrent = std::move(buff);
             return {};
@@ -243,25 +226,19 @@ public:
         return ccode;
     }
 
-    auto cancel(Location location) noexcept {
-        return cancel({Ec::Cancelled, location});
-    }
+    auto cancel(Location location) noexcept { return cancel({Ec::Cancelled, location}); }
 
-    Error cancelled() const noexcept {
-        return m_free.cancelled() || m_used.cancelled();
-    }
+    Error cancelled() const noexcept { return m_free.cancelled() || m_used.cancelled(); }
 
     Error completed() const noexcept {
-        if (m_free.completed() || m_used.completed())
-            return APERR(Ec::Completed, "Buffers completed");
+        if (m_free.completed() || m_used.completed()) return APERR(Ec::Completed, "Buffers completed");
         return {};
     }
 
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {
         // Show the buffer usage in bytes/total
-        return _tsb(buff, "[", m_opts.maxIoSize * m_used.size(), "/",
-                    m_opts.bufferSize, "]");
+        return _tsb(buff, "[", m_opts.maxIoSize * m_used.size(), "/", m_opts.bufferSize, "]");
     }
 
 private:

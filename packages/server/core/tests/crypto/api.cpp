@@ -46,21 +46,18 @@ TEST_CASE("crypto::embedAndEncrypt") {
 
     const auto masterKeyHexId = "fc94c0b1bda04a789a81a33deb2df843"_tv;
     const auto masterKeyId = hexDecode(masterKeyHexId);
-    const auto masterHexKey =
-        "1b2e6696a1504a14aba0c5f3141525912af80669092a4b7cbf4c53418cb2f554"_tv;
+    const auto masterHexKey = "1b2e6696a1504a14aba0c5f3141525912af80669092a4b7cbf4c53418cb2f554"_tv;  // gitleaks:allow
     const Cipher masterCipher("aes-256-cbc");
     const Key masterKey(masterCipher, masterHexKey);
 
-    LOG(Test, "MasterKeyId: {}\n MasterCypher: {}\n MasterKey: {}\n",
-        masterKeyHexId, masterCipher, masterKey);
+    LOG(Test, "MasterKeyId: {}\n MasterCypher: {}\n MasterKey: {}\n", masterKeyHexId, masterCipher, masterKey);
 
     auto keyId1{"fc94c0b1bda04a789a81a33deb2df843"_tv};
     auto encrypt1{
         "/JTAsb2gSniagaM96y34Q2ly6EdkoUNYt9Sj6gY2skfhcZ5k99udmSFPR3hCZbAlmTbce9moO7Z+tVRpN/gk7XVXH/QCmT2tt08s7yY+TGw="_tv};
     auto decrypt1{"{\"user\":\"John Doe\",\"password\":\"sky IS * blue!\"}"_tv};
 
-    LOG(Test, "keyId1: {}\n encrypt1: {}\n decrypt1: {}\n", keyId1, encrypt1,
-        decrypt1);
+    LOG(Test, "keyId1: {}\n encrypt1: {}\n decrypt1: {}\n", keyId1, encrypt1, decrypt1);
 
     auto keyId2{"fc94c0b1bda04a789a81a33deb2df843"_tv};
     auto encrypt2{
@@ -68,11 +65,9 @@ TEST_CASE("crypto::embedAndEncrypt") {
     auto decrypt2{
         "\"Two things are infinite: the universe and human stupidity; and I'm not sure about the universe.\""_tv};
 
-    LOG(Test, "keyId2: {}\n encrypt2: {}\n decrypt2: {}\n", keyId2, encrypt2,
-        decrypt2);
+    LOG(Test, "keyId2: {}\n encrypt2: {}\n decrypt2: {}\n", keyId2, encrypt2, decrypt2);
 
-    auto decryptCheck{[&](TextView keyId, TextView encrypted,
-                          TextView decrypted) noexcept(false) {
+    auto decryptCheck{[&](TextView keyId, TextView encrypted, TextView decrypted) noexcept(false) {
         static_assert(sizeof(Uuid::UnderlyingType) == 16);
         REQUIRE(keyId.length() == sizeof(Uuid::UnderlyingType) * 2);
 
@@ -91,8 +86,7 @@ TEST_CASE("crypto::embedAndEncrypt") {
         REQUIRE(decryptedData == decrypted);
     }};
 
-    auto encryptThenDecrypt{[&](TextView keyId,
-                                TextView decrypted) noexcept(false) {
+    auto encryptThenDecrypt{[&](TextView keyId, TextView decrypted) noexcept(false) {
         auto newEncryption{*embedAndEncrypt(decrypted, masterKey, masterKeyId)};
         auto finalAsBase64{base64Encode(newEncryption)};
 

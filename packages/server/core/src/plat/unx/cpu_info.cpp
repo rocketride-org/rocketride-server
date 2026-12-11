@@ -22,8 +22,7 @@
 // =============================================================================
 
 #include <core.h>
-#if !(defined(ROCKETRIDE_PLAT_MAC) && \
-      (defined(__arm64__) || defined(__aarch64__)))
+#if !(defined(ROCKETRIDE_PLAT_MAC) && (defined(__arm64__) || defined(__aarch64__)))
 #include <cpuid.h>
 
 namespace rocketride::plat {

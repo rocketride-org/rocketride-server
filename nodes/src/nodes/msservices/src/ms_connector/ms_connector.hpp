@@ -52,8 +52,7 @@ static const unsigned short int MS_MAX_TOKEN_RETRIES = 4;
 static const Text GRAPH_API_ENDPOINT = "https://graph.microsoft.com/v1.0/";
 
 // Graph Api oAuth endpoint
-static const Text GRAPH_API_OAUTH_ENDPOINT =
-    "https://login.microsoftonline.com/";
+static const Text GRAPH_API_OAUTH_ENDPOINT = "https://login.microsoftonline.com/";
 
 // 5 mins in seconds
 static const int64_t EARLY_REQUEST = 300;
@@ -67,49 +66,37 @@ static const int8_t DEFAULT_THROTTLE_WAIT = 60;
 // delta key
 static const Text DELTA_KEY = "deltatoken=";
 
-inline static web::json::value &getValue(web::json::value &value,
-                                         Text key) noexcept {
-    return value[U_STRING_T(key)];
-}
+inline static web::json::value &getValue(web::json::value &value, Text key) noexcept { return value[U_STRING_T(key)]; }
 
 inline static bool hasField(const web::json::value &value, Text key) noexcept {
     return value.has_field(U_STRING_T(key));
 }
 
-inline static bool hasField(const web::json::object &object,
-                            Text key) noexcept {
+inline static bool hasField(const web::json::object &object, Text key) noexcept {
     return object.find(U_STRING_T(key)) != object.end();
 }
 
-inline static void waitBeforeNextRequest() noexcept {
-    async::sleep(time::seconds(DEFAULT_WAIT));
-}
+inline static void waitBeforeNextRequest() noexcept { async::sleep(time::seconds(DEFAULT_WAIT)); }
 
 // predefined status codes
-static const std::vector<web::http::status_code> CODE_FOR_OK = {
-    web::http::status_codes::OK};
+static const std::vector<web::http::status_code> CODE_FOR_OK = {web::http::status_codes::OK};
 
-static const std::vector<web::http::status_code> CODE_FOR_OK_WITH_DELTA = {
-    web::http::status_codes::OK, web::http::status_codes::Gone};
+static const std::vector<web::http::status_code> CODE_FOR_OK_WITH_DELTA = {web::http::status_codes::OK,
+                                                                           web::http::status_codes::Gone};
 
-static const std::vector<web::http::status_code>
-    CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA = {web::http::status_codes::OK,
-                                           web::http::status_codes::NotFound,
-                                           web::http::status_codes::Gone};
+static const std::vector<web::http::status_code> CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA = {
+    web::http::status_codes::OK, web::http::status_codes::NotFound, web::http::status_codes::Gone};
 
 static const std::vector<web::http::status_code> CODES_FOR_FILE_CREATED = {
-    web::http::status_codes::OK, web::http::status_codes::Accepted,
-    web::http::status_codes::Created};
+    web::http::status_codes::OK, web::http::status_codes::Accepted, web::http::status_codes::Created};
 
-static const std::vector<web::http::status_code> CODE_FOR_DELETED = {
-    web::http::status_codes::NoContent};
+static const std::vector<web::http::status_code> CODE_FOR_DELETED = {web::http::status_codes::NoContent};
 
-static const std::vector<web::http::status_code> CODE_FOR_OK_OR_NOT_FOUND = {
-    web::http::status_codes::OK, web::http::status_codes::NotFound};
+static const std::vector<web::http::status_code> CODE_FOR_OK_OR_NOT_FOUND = {web::http::status_codes::OK,
+                                                                             web::http::status_codes::NotFound};
 
-inline static bool hasStatusCode(
-    const std::vector<web::http::status_code> &codes,
-    web::http::status_code code) noexcept {
+inline static bool hasStatusCode(const std::vector<web::http::status_code> &codes,
+                                 web::http::status_code code) noexcept {
     auto result = std::find(codes.begin(), codes.end(), code);
     return result != codes.end();
 }
@@ -129,8 +116,7 @@ struct MsConfig {
     //-------------------------------------------------------------------------
     http_client_config m_http_config;
 
-    MsConfig()
-        : m_isEnterprise(true), m_expires_at(std::time(0)), m_http_config() {}
+    MsConfig() : m_isEnterprise(true), m_expires_at(std::time(0)), m_http_config() {}
 
     MsConfig(const MsConfig &) = delete;
     MsConfig(MsConfig &&) = delete;
@@ -209,16 +195,13 @@ public:
     ///	@returns
     ///		time_t
     //-------------------------------------------------------------------------
-    static time_t convertFromGraphAPIDateTime(
-        const utility::datetime &dt) noexcept {
+    static time_t convertFromGraphAPIDateTime(const utility::datetime &dt) noexcept {
         // best description of the constant:
         // https://stackoverflow.com/questions/6161776/convert-windows-filetime-to-second-in-unix-linux
         constexpr long long _seconds_to_unix_epoch = 11644473600LL;
 
-        static const utility::datetime::interval_type _msTicks =
-            static_cast<utility::datetime::interval_type>(10000);
-        static const utility::datetime::interval_type _secondTicks =
-            1000 * _msTicks;
+        static const utility::datetime::interval_type _msTicks = static_cast<utility::datetime::interval_type>(10000);
+        static const utility::datetime::interval_type _secondTicks = 1000 * _msTicks;
 
         const auto seconds = dt.to_interval() / _secondTicks;
         if (seconds >= _seconds_to_unix_epoch) {
@@ -248,24 +231,19 @@ public:
     ErrorOr<Text> getUserMailAddress(const Text &userId) noexcept;
     ErrorOr<const std::list<Text>> getAllUsers() noexcept;
 
-    ErrorOr<const http_response> request(
-        const method &, Text url,
-        const http_headers &header = http_headers()) noexcept;
+    ErrorOr<const http_response> request(const method &, Text url,
+                                         const http_headers &header = http_headers()) noexcept;
     template <class T>
-    ErrorOr<const http_response> request(const method &, Text url, T &body,
+    ErrorOr<const http_response> request(const method &, Text url, T &body, const http_headers &header) noexcept;
+    template <class T>
+    ErrorOr<const http_response> request(http_client &client, const method &, T &body,
                                          const http_headers &header) noexcept;
-    template <class T>
     ErrorOr<const http_response> request(http_client &client, const method &,
-                                         T &body,
-                                         const http_headers &header) noexcept;
-    ErrorOr<const http_response> request(
-        http_client &client, const method &,
-        const http_headers &header = http_headers()) noexcept;
+                                         const http_headers &header = http_headers()) noexcept;
 
-    ErrorOr<const http_response> requestWithCallBack(
-        RequestCallBack callback,
-        const std::vector<web::http::status_code> &codes,
-        const unsigned short int max_retries) noexcept;
+    ErrorOr<const http_response> requestWithCallBack(RequestCallBack callback,
+                                                     const std::vector<web::http::status_code> &codes,
+                                                     const unsigned short int max_retries) noexcept;
 
 protected:
     http_client_config getHttpConfig() { return m_msConfig->m_http_config; }
@@ -299,16 +277,12 @@ protected:
     //-------------------------------------------------------------------------
     std::shared_ptr<MsConfig> m_msConfig;
 
-    ErrorOr<MsContainer> requestValues(
-        const method &, Text url, const http_headers &header = http_headers(),
-        const Text deltaKey = DELTA_KEY) noexcept;
-    ErrorOr<MsContainer> requestValuesWithCallBack(
-        const method &, Text url, const ScanCallBack &callback,
-        bool isDelta = false, const http_headers &header = http_headers(),
-        const Text deltaKey = DELTA_KEY) noexcept;
-    ErrorOr<MsContainer> requestValue(
-        const method &, Text url,
-        const http_headers &header = http_headers()) noexcept;
+    ErrorOr<MsContainer> requestValues(const method &, Text url, const http_headers &header = http_headers(),
+                                       const Text deltaKey = DELTA_KEY) noexcept;
+    ErrorOr<MsContainer> requestValuesWithCallBack(const method &, Text url, const ScanCallBack &callback,
+                                                   bool isDelta = false, const http_headers &header = http_headers(),
+                                                   const Text deltaKey = DELTA_KEY) noexcept;
+    ErrorOr<MsContainer> requestValue(const method &, Text url, const http_headers &header = http_headers()) noexcept;
 
 private:
     //-------------------------------------------------------------------------
@@ -325,8 +299,7 @@ private:
 
     ErrorOr<const http_response> request(const http_request &request) noexcept;
     inline void setupSslOptions() noexcept(false);
-    ErrorOr<const http_response> requestAndCheck(http_client &client,
-                                                 const http_request &request,
+    ErrorOr<const http_response> requestAndCheck(http_client &client, const http_request &request,
                                                  int &retries) noexcept;
     Error checkAndWait(http_response &response, int &retries) noexcept;
     void waitBeforeNextRequestThrottled(http_response &response) noexcept;

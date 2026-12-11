@@ -29,31 +29,30 @@ namespace rocketride {
 // so a failed init still tears down whatever came up before it
 inline auto init() noexcept {
     // Let the standard call us back if there's a problem with memory
-    auto prevHandler = std::set_new_handler(
-        [] { dev::fatality(_location, "Memory allocation attempt failed"); });
+    auto prevHandler = std::set_new_handler([] { dev::fatality(_location, "Memory allocation attempt failed"); });
 
     Error ccode;
     auto scope = util::Guard{[&ccode] {
-                           LOG(Init, "Init begin");
-                           async::init();
-                           ccode = app::init();
-                           log::init();
-                           async::work::init();
-                           crypto::init();
-                           plat::init();
-                           LOG(Init, "Init end");
-                       },
-                       [prevHandler] {
-                           LOG(Init, "Deinit begin");
-                           async::work::deinit();
-                           plat::deinit();
-                           crypto::deinit();
-                           app::deinit();
-                           log::deinit();
-                           async::deinit();
-                           std::set_new_handler(prevHandler);
-                           LOG(Init, "Deinit end");
-                       }};
+                                 LOG(Init, "Init begin");
+                                 async::init();
+                                 ccode = app::init();
+                                 log::init();
+                                 async::work::init();
+                                 crypto::init();
+                                 plat::init();
+                                 LOG(Init, "Init end");
+                             },
+                             [prevHandler] {
+                                 LOG(Init, "Deinit begin");
+                                 async::work::deinit();
+                                 plat::deinit();
+                                 crypto::deinit();
+                                 app::deinit();
+                                 log::deinit();
+                                 async::deinit();
+                                 std::set_new_handler(prevHandler);
+                                 LOG(Init, "Deinit end");
+                             }};
 
     using Scope = decltype(scope);
     if (ccode) return ErrorOr<Scope>{ccode};

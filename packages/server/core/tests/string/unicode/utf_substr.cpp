@@ -92,136 +92,99 @@ TEST_CASE("string::unicode::utfSubstr") {
     UtfChars substrLengths;
 
     // Validate substring against expected
-    auto validateSubstr = [&](TextView string, UtfCharsEx &offsets,
-                              UtfChars &lengths) {
+    auto validateSubstr = [&](TextView string, UtfCharsEx &offsets, UtfChars &lengths) {
         REQUIRE(string == expectedSubstr);
         REQUIRE(offsets == expectedSubstrOffsets);
         REQUIRE(lengths == expectedSubstrLengths);
     };
-    validateSubstr(
-        *utfSubstr<SubstrMode::Utf16>(text, expectedSubstrOffsets.utf16Chars,
-                                      expectedSubstrLengths.utf16Chars,
-                                      substrOffsets, substrLengths),
-        substrOffsets, substrLengths);
-    validateSubstr(*utf16Substr(text, expectedSubstrOffsets.utf16Chars,
-                                expectedSubstrLengths.utf16Chars, substrOffsets,
+    validateSubstr(*utfSubstr<SubstrMode::Utf16>(text, expectedSubstrOffsets.utf16Chars,
+                                                 expectedSubstrLengths.utf16Chars, substrOffsets, substrLengths),
+                   substrOffsets, substrLengths);
+    validateSubstr(*utf16Substr(text, expectedSubstrOffsets.utf16Chars, expectedSubstrLengths.utf16Chars, substrOffsets,
                                 substrLengths),
                    substrOffsets, substrLengths);
-    validateSubstr(*utfSubstr<Utf16Chr>(text, expectedSubstrOffsets.utf16Chars,
-                                        expectedSubstrLengths.utf16Chars,
+    validateSubstr(*utfSubstr<Utf16Chr>(text, expectedSubstrOffsets.utf16Chars, expectedSubstrLengths.utf16Chars,
                                         substrOffsets, substrLengths),
                    substrOffsets, substrLengths);
 
-    validateSubstr(
-        *utfSubstr<SubstrMode::Utf32>(text, expectedSubstrOffsets.utf32Chars,
-                                      expectedSubstrLengths.utf32Chars,
-                                      substrOffsets, substrLengths),
-        substrOffsets, substrLengths);
-    validateSubstr(*utf32Substr(text, expectedSubstrOffsets.utf32Chars,
-                                expectedSubstrLengths.utf32Chars, substrOffsets,
+    validateSubstr(*utfSubstr<SubstrMode::Utf32>(text, expectedSubstrOffsets.utf32Chars,
+                                                 expectedSubstrLengths.utf32Chars, substrOffsets, substrLengths),
+                   substrOffsets, substrLengths);
+    validateSubstr(*utf32Substr(text, expectedSubstrOffsets.utf32Chars, expectedSubstrLengths.utf32Chars, substrOffsets,
                                 substrLengths),
                    substrOffsets, substrLengths);
-    validateSubstr(*utfSubstr<Utf32Chr>(text, expectedSubstrOffsets.utf32Chars,
-                                        expectedSubstrLengths.utf32Chars,
+    validateSubstr(*utfSubstr<Utf32Chr>(text, expectedSubstrOffsets.utf32Chars, expectedSubstrLengths.utf32Chars,
                                         substrOffsets, substrLengths),
                    substrOffsets, substrLengths);
 
     // Validate range of whole string
-    auto validateText = [&](TextView string, UtfCharsEx &offsets,
-                            UtfChars &lengths) {
+    auto validateText = [&](TextView string, UtfCharsEx &offsets, UtfChars &lengths) {
         REQUIRE(string == text);
         REQUIRE(offsets == UtfCharsEx());
         REQUIRE(lengths == expectedTextLengths);
     };
-    validateText(
-        *utfSubstr<SubstrMode::Utf16>(text, 0, expectedTextLengths.utf16Chars,
-                                      substrOffsets, substrLengths),
-        substrOffsets, substrLengths);
-    validateText(
-        *utfSubstr<SubstrMode::Utf32>(text, 0, expectedTextLengths.utf32Chars,
-                                      substrOffsets, substrLengths),
-        substrOffsets, substrLengths);
+    validateText(*utfSubstr<SubstrMode::Utf16>(text, 0, expectedTextLengths.utf16Chars, substrOffsets, substrLengths),
+                 substrOffsets, substrLengths);
+    validateText(*utfSubstr<SubstrMode::Utf32>(text, 0, expectedTextLengths.utf32Chars, substrOffsets, substrLengths),
+                 substrOffsets, substrLengths);
 
     // Validate ranges from start to past end of string
-    validateText(*utfSubstr<SubstrMode::Utf16>(
-                     text, 0, expectedTextLengths.utf16Chars + 100,
-                     substrOffsets, substrLengths),
-                 substrOffsets, substrLengths);
-    validateText(*utfSubstr<SubstrMode::Utf32>(
-                     text, 0, expectedTextLengths.utf32Chars + 100,
-                     substrOffsets, substrLengths),
-                 substrOffsets, substrLengths);
+    validateText(
+        *utfSubstr<SubstrMode::Utf16>(text, 0, expectedTextLengths.utf16Chars + 100, substrOffsets, substrLengths),
+        substrOffsets, substrLengths);
+    validateText(
+        *utfSubstr<SubstrMode::Utf32>(text, 0, expectedTextLengths.utf32Chars + 100, substrOffsets, substrLengths),
+        substrOffsets, substrLengths);
 
     // Validate left
-    const auto expectedLeft =
-        _tr<Text>(utf16Text.substr(0, expectedSubstrOffsets.utf16Chars));
-    auto validateLeft = [&](TextView string, UtfCharsEx &offsets,
-                            UtfChars &lengths) {
+    const auto expectedLeft = _tr<Text>(utf16Text.substr(0, expectedSubstrOffsets.utf16Chars));
+    auto validateLeft = [&](TextView string, UtfCharsEx &offsets, UtfChars &lengths) {
         REQUIRE(string == expectedLeft);
         REQUIRE(offsets == UtfCharsEx());
         REQUIRE(lengths == expectedSubstrOffsets);
     };
-    validateLeft(
-        *utfSubstr<SubstrMode::Utf16>(text, 0, expectedSubstrOffsets.utf16Chars,
-                                      substrOffsets, substrLengths),
-        substrOffsets, substrLengths);
-    validateLeft(
-        *utfSubstr<SubstrMode::Utf32>(text, 0, expectedSubstrOffsets.utf32Chars,
-                                      substrOffsets, substrLengths),
-        substrOffsets, substrLengths);
+    validateLeft(*utfSubstr<SubstrMode::Utf16>(text, 0, expectedSubstrOffsets.utf16Chars, substrOffsets, substrLengths),
+                 substrOffsets, substrLengths);
+    validateLeft(*utfSubstr<SubstrMode::Utf32>(text, 0, expectedSubstrOffsets.utf32Chars, substrOffsets, substrLengths),
+                 substrOffsets, substrLengths);
 
     // Validate right
-    const UtfCharsEx expectedRightOffsets(
-        expectedSubstrOffsets + expectedSubstrLengths,
-        expectedSubstrOffsets.utf8Chars + expectedSubstr.length());
+    const UtfCharsEx expectedRightOffsets(expectedSubstrOffsets + expectedSubstrLengths,
+                                          expectedSubstrOffsets.utf8Chars + expectedSubstr.length());
     auto expectedRightLengths = expectedTextLengths - expectedRightOffsets;
     const auto expectedRight = _tr<Text>(utf16Text.substr(
-        expectedRightOffsets.utf16Chars + expectedRightLengths.utf16Chars -
-        expectedRightLengths.utf16Chars));
-    auto valdateRight = [&](TextView string, UtfCharsEx &offsets,
-                            UtfChars &lengths) {
+        expectedRightOffsets.utf16Chars + expectedRightLengths.utf16Chars - expectedRightLengths.utf16Chars));
+    auto valdateRight = [&](TextView string, UtfCharsEx &offsets, UtfChars &lengths) {
         REQUIRE(string == expectedRight);
         REQUIRE(offsets == expectedRightOffsets);
         REQUIRE(lengths == expectedRightLengths);
     };
-    valdateRight(
-        *utfSubstr<SubstrMode::Utf16>(text, expectedRightOffsets.utf16Chars,
-                                      expectedRightLengths.utf16Chars,
-                                      substrOffsets, substrLengths),
-        substrOffsets, substrLengths);
-    valdateRight(
-        *utfSubstr<SubstrMode::Utf32>(text, expectedRightOffsets.utf32Chars,
-                                      expectedRightLengths.utf32Chars,
-                                      substrOffsets, substrLengths),
-        substrOffsets, substrLengths);
+    valdateRight(*utfSubstr<SubstrMode::Utf16>(text, expectedRightOffsets.utf16Chars, expectedRightLengths.utf16Chars,
+                                               substrOffsets, substrLengths),
+                 substrOffsets, substrLengths);
+    valdateRight(*utfSubstr<SubstrMode::Utf32>(text, expectedRightOffsets.utf32Chars, expectedRightLengths.utf32Chars,
+                                               substrOffsets, substrLengths),
+                 substrOffsets, substrLengths);
 
     // Validate ranges from right to past end of string
-    valdateRight(
-        *utfSubstr<SubstrMode::Utf16>(text, expectedRightOffsets.utf16Chars,
-                                      expectedTextLengths.utf16Chars,
-                                      substrOffsets, substrLengths),
-        substrOffsets, substrLengths);
-    valdateRight(
-        *utfSubstr<SubstrMode::Utf32>(text, expectedRightOffsets.utf32Chars,
-                                      expectedTextLengths.utf32Chars,
-                                      substrOffsets, substrLengths),
-        substrOffsets, substrLengths);
+    valdateRight(*utfSubstr<SubstrMode::Utf16>(text, expectedRightOffsets.utf16Chars, expectedTextLengths.utf16Chars,
+                                               substrOffsets, substrLengths),
+                 substrOffsets, substrLengths);
+    valdateRight(*utfSubstr<SubstrMode::Utf32>(text, expectedRightOffsets.utf32Chars, expectedTextLengths.utf32Chars,
+                                               substrOffsets, substrLengths),
+                 substrOffsets, substrLengths);
 
     // Validate unreachable ranges
-    REQUIRE(*utfSubstr<SubstrMode::Utf16>(text, expectedTextLengths.utf16Chars,
-                                          1000, substrOffsets,
-                                          substrLengths) == "");
-    REQUIRE(*utfSubstr<SubstrMode::Utf32>(text, expectedTextLengths.utf32Chars,
-                                          1000, substrOffsets,
-                                          substrLengths) == "");
+    REQUIRE(*utfSubstr<SubstrMode::Utf16>(text, expectedTextLengths.utf16Chars, 1000, substrOffsets, substrLengths) ==
+            "");
+    REQUIRE(*utfSubstr<SubstrMode::Utf32>(text, expectedTextLengths.utf32Chars, 1000, substrOffsets, substrLengths) ==
+            "");
 
     // Validate invalid UTF-16 ranges, i.e. split surrogate pairs (UTF-32 ranges
     // can't be invalid)
-    REQUIRE_THROWS(*utfSubstr<SubstrMode::Utf16>(text, 0, 1, substrOffsets,
-                                                 substrLengths));
+    REQUIRE_THROWS(*utfSubstr<SubstrMode::Utf16>(text, 0, 1, substrOffsets, substrLengths));
     REQUIRE_THROWS(
-        *utfSubstr<SubstrMode::Utf16>(text, expectedRightOffsets.utf16Chars, 1,
-                                      substrOffsets, substrLengths));
+        *utfSubstr<SubstrMode::Utf16>(text, expectedRightOffsets.utf16Chars, 1, substrOffsets, substrLengths));
 }
 
 }  // namespace rocketride::string

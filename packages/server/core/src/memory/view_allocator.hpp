@@ -33,9 +33,7 @@ public:
     }
 
     ViewAllocatorArena(InputData data) noexcept
-        : m_data(const_cast<uint8_t *>(data.data()), data.size()),
-          m_rehydrate(true),
-          m_readOnly(true) {
+        : m_data(const_cast<uint8_t *>(data.data()), data.size()), m_rehydrate(true), m_readOnly(true) {
         reset();
     }
 
@@ -46,8 +44,7 @@ public:
     uint8_t *allocate(size_t len) noexcept(false) {
         auto res = m_cursor.consumeSlice(len);
         if (res.size() != len)
-            APERR_THROW(Ec::OutOfMemory, "View allocator of size", size(),
-                        "ran out of memory for request", len);
+            APERR_THROW(Ec::OutOfMemory, "View allocator of size", size(), "ran out of memory for request", len);
         return res;
     }
 
@@ -63,17 +60,13 @@ public:
 
     auto rehydrate() const noexcept { return m_rehydrate || m_readOnly; }
 
-    InputData data(std::optional<size_t> size = {}) const noexcept {
-        return m_data.slice(size.value_or(used()));
-    }
+    InputData data(std::optional<size_t> size = {}) const noexcept { return m_data.slice(size.value_or(used())); }
 
-    friend bool operator==(const ViewAllocatorArena &a,
-                           const ViewAllocatorArena &other) noexcept;
+    friend bool operator==(const ViewAllocatorArena &a, const ViewAllocatorArena &other) noexcept;
 
 private:
     uint8_t *validate(uint8_t *p) noexcept {
-        ASSERTD_MSG(&m_data.front() <= p && &m_data.back() >= p,
-                    "Invalid address");
+        ASSERTD_MSG(&m_data.front() <= p && &m_data.back() >= p, "Invalid address");
         return p;
     }
 
@@ -81,15 +74,12 @@ private:
     OutputData m_data, m_cursor;
 };
 
-inline bool operator==(const ViewAllocatorArena &a,
-                       const ViewAllocatorArena &b) noexcept {
-    return a.m_data.size() == b.m_data.size() &&
-           &a.m_data.front() == &b.m_data.front();
+inline bool operator==(const ViewAllocatorArena &a, const ViewAllocatorArena &b) noexcept {
+    return a.m_data.size() == b.m_data.size() && &a.m_data.front() == &b.m_data.front();
 }
 
 template <typename T, typename RType = T>
-class ViewAllocator : public ChildOf<ViewAllocatorArena>,
-                      public std::allocator<T> {
+class ViewAllocator : public ChildOf<ViewAllocatorArena>, public std::allocator<T> {
 public:
     using Parent = ChildOf<ViewAllocatorArena>;
     using ParentAllocator = std::allocator<T>;
@@ -106,8 +96,7 @@ public:
     ViewAllocator(ArenaType &arena) noexcept : Parent(arena) {}
 
     template <class U, typename R = RType>
-    ViewAllocator(const ViewAllocator<U, R> &allocator) noexcept
-        : Parent(allocator.parent()) {}
+    ViewAllocator(const ViewAllocator<U, R> &allocator) noexcept : Parent(allocator.parent()) {}
 
     // When we rebind as another type, we pass along the RType, this is the
     // one type we will skip hydration for
@@ -133,8 +122,7 @@ public:
     template <typename U, typename... Args>
     void construct(U *p, Args &&...args) {
         if constexpr (traits::IsSameTypeV<U, RType>) {
-            if (!parent().rehydrate())
-                ::new ((void *)p) U(std::forward<Args>(args)...);
+            if (!parent().rehydrate()) ::new ((void *)p) U(std::forward<Args>(args)...);
         } else
             ::new ((void *)p) U(std::forward<Args>(args)...);
     }
@@ -142,22 +130,19 @@ public:
     size_t max_size() const noexcept { return parent().size() / sizeof(T); }
 
     template <class T1, typename R1, class U, typename R2>
-    friend bool operator==(const ViewAllocator<T1, R1> &x,
-                           const ViewAllocator<U, R2> &y) noexcept;
+    friend bool operator==(const ViewAllocator<T1, R1> &x, const ViewAllocator<U, R2> &y) noexcept;
 
     template <class U, typename R>
     friend class ViewAllocator;
 };
 
 template <class T1, typename R1, class U, typename R2>
-inline bool operator==(const ViewAllocator<T1, R1> &x,
-                       const ViewAllocator<U, R2> &y) noexcept {
+inline bool operator==(const ViewAllocator<T1, R1> &x, const ViewAllocator<U, R2> &y) noexcept {
     return x.parent() == y.parent();
 }
 
 template <class T1, typename R1, class U, typename R2>
-inline bool operator!=(const ViewAllocator<T1, R1> &x,
-                       const ViewAllocator<U, R2> &y) noexcept {
+inline bool operator!=(const ViewAllocator<T1, R1> &x, const ViewAllocator<U, R2> &y) noexcept {
     return !(x == y);
 }
 

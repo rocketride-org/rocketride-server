@@ -26,11 +26,9 @@
 namespace rocketride::string::detail {
 
 template <typename ArgType, typename BufferType>
-Error packSelector(const ArgType &arg, FormatOptions opts,
-                   PackAdapter<BufferType> &buff) noexcept;
+Error packSelector(const ArgType &arg, FormatOptions opts, PackAdapter<BufferType> &buff) noexcept;
 
 template <typename ArgType, typename BufferType>
-Error unpackSelector(ArgType &arg, FormatOptions opts,
-                     const PackAdapter<BufferType> &buff) noexcept;
+Error unpackSelector(ArgType &arg, FormatOptions opts, const PackAdapter<BufferType> &buff) noexcept;
 
 }  // namespace rocketride::string::detail

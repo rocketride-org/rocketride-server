@@ -54,7 +54,6 @@ public:
     /// @param[in] parent
     ///		The current parent
     //-----------------------------------------------------------------
-    ErrorOr<Entry> processLine(TextView line,
-                               const Url &parent) noexcept override;
+    ErrorOr<Entry> processLine(TextView line, const Url &parent) noexcept override;
 };
 }  // namespace rocketride::task::action::base_copy

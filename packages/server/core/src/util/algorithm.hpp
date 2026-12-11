@@ -55,22 +55,16 @@ inline decltype(auto) callbackExpand(Callback &&pred, const Entry &entry) {
 // Transforms an iteratable type into another, assumes the value
 // types match and returns the entry in the second container into
 // the first one
-template <typename ResultType, typename Container,
-          typename = std::enable_if<!std::is_pointer_v<Container>>>
-inline decltype(auto) transform(ResultType &result,
-                                const Container &container) noexcept(false) {
+template <typename ResultType, typename Container, typename = std::enable_if<!std::is_pointer_v<Container>>>
+inline decltype(auto) transform(ResultType &result, const Container &container) noexcept(false) {
     if constexpr (traits::IsSequenceContainerV<ResultType>) {
-        if constexpr (traits::IsDetectedExact<void, traits::DetectReserveMethod,
-                                              ResultType>{})
-            result.reserve(result.size() + std::distance(std::begin(container),
-                                                         std::end(container)));
+        if constexpr (traits::IsDetectedExact<void, traits::DetectReserveMethod, ResultType>{})
+            result.reserve(result.size() + std::distance(std::begin(container), std::end(container)));
 
-        std::transform(std::begin(container), std::end(container),
-                       std::back_inserter(result),
+        std::transform(std::begin(container), std::end(container), std::back_inserter(result),
                        [](const auto &entry) { return entry; });
     } else {
-        std::transform(std::begin(container), std::end(container),
-                       std::inserter(result, result.begin()),
+        std::transform(std::begin(container), std::end(container), std::inserter(result, result.begin()),
                        [](const auto &entry) { return entry; });
     }
     return result;
@@ -79,55 +73,42 @@ inline decltype(auto) transform(ResultType &result,
 // Transforms an iteratable type into another, assumes the value
 // types match and returns the entry in the second container into
 // the first one
-template <typename ResultType, typename Container,
-          typename = std::enable_if<!std::is_pointer_v<Container>>>
+template <typename ResultType, typename Container, typename = std::enable_if<!std::is_pointer_v<Container>>>
 inline auto transform(const Container &container) noexcept(false) {
     ResultType result;
     if constexpr (traits::IsSequenceContainerV<ResultType>) {
-        std::transform(std::begin(container), std::end(container),
-                       std::back_inserter(result),
+        std::transform(std::begin(container), std::end(container), std::back_inserter(result),
                        [](const auto &entry) { return entry; });
     } else {
-        std::transform(std::begin(container), std::end(container),
-                       std::inserter(result, result.begin()),
+        std::transform(std::begin(container), std::end(container), std::inserter(result, result.begin()),
                        [](const auto &entry) { return entry; });
     }
     return result;
 }
 
 // Transforms an iteratable type into another, using a callback to convert.
-template <typename ResultType, typename InBeg, typename InEnd,
-          typename Callback>
-inline decltype(auto) transform(ResultType &result, InBeg &&beg, InEnd &&end,
-                                Callback &&callback) noexcept(false) {
+template <typename ResultType, typename InBeg, typename InEnd, typename Callback>
+inline decltype(auto) transform(ResultType &result, InBeg &&beg, InEnd &&end, Callback &&callback) noexcept(false) {
     if constexpr (traits::IsSequenceContainerV<ResultType>) {
-        std::transform(
-            beg, end, std::back_inserter(result), [&](const auto &entry) {
-                return callbackExpand(std::forward<Callback>(callback), entry);
-            });
+        std::transform(beg, end, std::back_inserter(result),
+                       [&](const auto &entry) { return callbackExpand(std::forward<Callback>(callback), entry); });
     } else {
         std::transform(beg, end, std::inserter(result, result.begin()),
-                       [&](const auto &entry) {
-                           return callbackExpand(
-                               std::forward<Callback>(callback), entry);
-                       });
+                       [&](const auto &entry) { return callbackExpand(std::forward<Callback>(callback), entry); });
     }
     return result;
 }
 
 template <typename ResultType, typename Container, typename Callback,
           typename = std::enable_if<!std::is_pointer_v<Container>>>
-inline decltype(auto) transform(ResultType &result, const Container &container,
-                                Callback &&callback) noexcept(false) {
-    return transform(result, std::begin(container), std::end(container),
-                     std::forward<Callback>(callback));
+inline decltype(auto) transform(ResultType &result, const Container &container, Callback &&callback) noexcept(false) {
+    return transform(result, std::begin(container), std::end(container), std::forward<Callback>(callback));
 }
 
 // Transforms an iteratable type into another, using a callback to convert.
 template <typename ResultType, typename Container, typename Callback,
           typename = std::enable_if<!std::is_pointer_v<Container>>>
-inline ResultType transform(const Container &container,
-                            Callback &&callback) noexcept(false) {
+inline ResultType transform(const Container &container, Callback &&callback) noexcept(false) {
     ResultType result;
     transform(result, container, std::forward<Callback>(callback));
     return result;
@@ -137,18 +118,14 @@ inline ResultType transform(const Container &container,
 // @notes
 // Both containers must be sorted with <
 template <typename Container, typename Collection>
-inline bool includes(const Container &haystack,
-                     const Collection &needles) noexcept {
-    return std::includes(std::begin(haystack), std::end(haystack),
-                         std::begin(needles), std::end(needles));
+inline bool includes(const Container &haystack, const Collection &needles) noexcept {
+    return std::includes(std::begin(haystack), std::end(haystack), std::begin(needles), std::end(needles));
 }
 
 template <typename To, typename From>
-inline auto copyTo(To &to, const From &from,
-                   std::optional<size_t> size = {}) noexcept(false) {
+inline auto copyTo(To &to, const From &from, std::optional<size_t> size = {}) noexcept(false) {
     auto count = size.value_or(std::size(from));
-    ASSERT_MSG(std::size(to) >= count,
-               "Target smaller then requested copy count");
+    ASSERT_MSG(std::size(to) >= count, "Target smaller then requested copy count");
     ASSERT_MSG(std::size(from) >= count, "Source smaller then requested count");
 
     auto out = std::begin(to);
@@ -158,22 +135,18 @@ inline auto copyTo(To &to, const From &from,
     return out;
 }
 
-template <
-    typename To, typename FromBeg, typename FromEnd,
-    typename = std::enable_if_t<traits::IsIteratorV<traits::StripT<FromEnd>>>>
-inline auto addTo(To &to, FromBeg &&fromBeg,
-                  FromEnd &&fromEnd) noexcept(false) {
+template <typename To, typename FromBeg, typename FromEnd,
+          typename = std::enable_if_t<traits::IsIteratorV<traits::StripT<FromEnd>>>>
+inline auto addTo(To &to, FromBeg &&fromBeg, FromEnd &&fromEnd) noexcept(false) {
     if constexpr (traits::IsSequenceContainerV<To>) {
         // Pmr vectors do not do the doubling growth pattern that std vector
         // does for various reasons so, for these types its important to deal
         // with capacity explicitly in our case we prefer the doubling model of
         // std:vector generally
-        if constexpr (traits::IsSameTypeV<
-                          typename To::allocator_type,
-                          memory::PolyAllocator<typename To::value_type>>) {
+        if constexpr (traits::IsSameTypeV<typename To::allocator_type,
+                                          memory::PolyAllocator<typename To::value_type>>) {
             auto count = std::distance(fromBeg, fromEnd);
-            if (to.capacity() < (to.size() + count))
-                to.reserve(std::max(to.capacity() * 2, to.capacity() + count));
+            if (to.capacity() < (to.size() + count)) to.reserve(std::max(to.capacity() * 2, to.capacity() + count));
         }
         return std::copy(fromBeg, fromEnd, std::back_inserter(to));
     } else if constexpr (traits::IsAssociativeContainerV<To>) {
@@ -223,8 +196,7 @@ reversion_wrapper<T> reverse(T &&iterable) {
 
 // Copies items between two iterators, capped by a max size
 template <typename IteratorOut, typename Entry>
-inline auto fillTo(IteratorOut output, const Entry &entry,
-                   size_t size) noexcept {
+inline auto fillTo(IteratorOut output, const Entry &entry, size_t size) noexcept {
     ASSERT_MSG(size >= 0, "Invalid argument for fillTo, negaive copy size");
     if (size <= 0) return output;
     while (size--) *output++ = entry;
@@ -235,12 +207,9 @@ inline auto fillTo(IteratorOut output, const Entry &entry,
 // allows for a total size counter to simplify the limitation
 // logic when doing character stuff
 template <typename IteratorOut, typename Entry>
-inline auto fillTo(IteratorOut output, const Entry &entry, size_t sizeToFill,
-                   size_t &sizeRemaining) noexcept {
-    ASSERT_MSG(sizeToFill >= 0,
-               "Invalid argument for fillTo, negaive copy size");
-    ASSERT_MSG(sizeRemaining >= 0,
-               "Invalid argument for fillTo, negaive remaining size");
+inline auto fillTo(IteratorOut output, const Entry &entry, size_t sizeToFill, size_t &sizeRemaining) noexcept {
+    ASSERT_MSG(sizeToFill >= 0, "Invalid argument for fillTo, negaive copy size");
+    ASSERT_MSG(sizeRemaining >= 0, "Invalid argument for fillTo, negaive remaining size");
 
     if (sizeRemaining <= 0 || sizeToFill <= 0) return output;
 
@@ -256,8 +225,7 @@ inline auto fillTo(IteratorOut output, const Entry &entry, size_t sizeToFill,
 // Assigns an iterator to a value, and returns the iterator without
 // and optionally advances it post assignment
 template <typename IteratorOut, typename Entry>
-inline auto assignTo(IteratorOut output, Entry &&value,
-                     bool advance = false) noexcept {
+inline auto assignTo(IteratorOut output, Entry &&value, bool advance = false) noexcept {
     *output = std::forward<Entry>(value);
     if (advance) output++;
     return output;
@@ -272,9 +240,7 @@ inline bool allOf(const Container &c, PredicateOrValue &&pred) noexcept(false) {
     for (auto it{std::begin(c)}, end{std::end(c)}; it != end; it++) {
         bool res = {};
 
-        if constexpr (traits::HasGlobalEqualityOperatorV<
-                          traits::IdentifyValueType<Container>,
-                          PredicateOrValue>)
+        if constexpr (traits::HasGlobalEqualityOperatorV<traits::IdentifyValueType<Container>, PredicateOrValue>)
             res = *it == pred;
         else
             res = callbackExpand(std::forward<PredicateOrValue>(pred), *it);
@@ -287,16 +253,13 @@ inline bool allOf(const Container &c, PredicateOrValue &&pred) noexcept(false) {
 // Looks for an entry in a container by calling a predicate on
 // each one, or by comparing a value on each one
 template <typename Container, typename PredicateOrValue>
-inline bool noneOf(const Container &c,
-                   PredicateOrValue &&pred) noexcept(false) {
+inline bool noneOf(const Container &c, PredicateOrValue &&pred) noexcept(false) {
     if (std::size(c) == 0) return true;
 
     for (auto it{std::begin(c)}, end{std::end(c)}; it != end; it++) {
         bool res = {};
 
-        if constexpr (traits::HasGlobalEqualityOperatorV<
-                          traits::IdentifyValueType<Container>,
-                          PredicateOrValue>)
+        if constexpr (traits::HasGlobalEqualityOperatorV<traits::IdentifyValueType<Container>, PredicateOrValue>)
             res = *it == pred;
         else
             res = callbackExpand(std::forward<PredicateOrValue>(pred), *it);
@@ -320,14 +283,11 @@ inline void forEach(const Container &c, Predicate &&pred) noexcept(false) {
 // Looks for an entry in a container by calling a predicate on
 // each one, or by comparing a value on each one
 template <typename Container, typename PredicateOrValue>
-constexpr bool anyOf(const Container &c,
-                     PredicateOrValue &&pred) noexcept(false) {
+constexpr bool anyOf(const Container &c, PredicateOrValue &&pred) noexcept(false) {
     for (auto it{std::begin(c)}, end{std::end(c)}; it != end; it++) {
         bool res = {};
 
-        if constexpr (traits::HasGlobalEqualityOperatorV<
-                          traits::IdentifyValueType<Container>,
-                          PredicateOrValue>)
+        if constexpr (traits::HasGlobalEqualityOperatorV<traits::IdentifyValueType<Container>, PredicateOrValue>)
             res = *it == pred;
         else
             res = callbackExpand(std::forward<PredicateOrValue>(pred), *it);
@@ -340,23 +300,19 @@ constexpr bool anyOf(const Container &c,
 // Looks for an entry in a container by calling a predicate or
 // comparing a value on each element in the container
 template <typename Iterator, typename PredicateOrValue>
-inline auto findIf(const Iterator &begin, const Iterator &end,
-                   PredicateOrValue &&pred) noexcept(false) {
+inline auto findIf(const Iterator &begin, const Iterator &end, PredicateOrValue &&pred) noexcept(false) {
     static_assert(!std::is_pointer_v<PredicateOrValue>);
 
     for (auto it{begin}; it != end; it++) {
         bool res = {};
 
         if constexpr (std::is_pointer_v<Iterator>) {
-            if constexpr (traits::HasGlobalEqualityOperatorV<decltype(*it),
-                                                             PredicateOrValue>)
+            if constexpr (traits::HasGlobalEqualityOperatorV<decltype(*it), PredicateOrValue>)
                 res = *it == pred;
             else
                 res = callbackExpand(std::forward<PredicateOrValue>(pred), *it);
         } else {
-            if constexpr (traits::HasGlobalEqualityOperatorV<
-                              traits::IdentifyValueType<Iterator>,
-                              PredicateOrValue>)
+            if constexpr (traits::HasGlobalEqualityOperatorV<traits::IdentifyValueType<Iterator>, PredicateOrValue>)
                 res = *it == pred;
             else
                 res = callbackExpand(std::forward<PredicateOrValue>(pred), *it);
@@ -369,10 +325,8 @@ inline auto findIf(const Iterator &begin, const Iterator &end,
 }
 
 template <typename Container, typename PredicateOrValue>
-inline auto findIf(const Container &c,
-                   PredicateOrValue &&pred) noexcept(false) {
-    return findIf(std::begin(c), std::end(c),
-                  std::forward<PredicateOrValue>(pred));
+inline auto findIf(const Container &c, PredicateOrValue &&pred) noexcept(false) {
+    return findIf(std::begin(c), std::end(c), std::forward<PredicateOrValue>(pred));
 }
 
 namespace {
@@ -429,14 +383,10 @@ inline size_t removeCallback(Container &c, Predicate &&pred) noexcept(false) {
 template <typename Container, typename PredicateOrValue>
 inline size_t removeIf(Container &c, PredicateOrValue &&pred) noexcept(false) {
     return removeCallback(c, [&](auto &entry) noexcept {
-        if constexpr (traits::HasGlobalEqualityOperatorV<
-                          traits::IdentifyValueType<Container>,
-                          PredicateOrValue>)
+        if constexpr (traits::HasGlobalEqualityOperatorV<traits::IdentifyValueType<Container>, PredicateOrValue>)
             return entry == pred ? Cb::Yes : Cb::No;
         else
-            return callbackExpand(std::forward<PredicateOrValue>(pred), entry)
-                       ? Cb::Yes
-                       : Cb::No;
+            return callbackExpand(std::forward<PredicateOrValue>(pred), entry) ? Cb::Yes : Cb::No;
     });
 }
 
@@ -462,28 +412,22 @@ inline auto removeEach(Container &c, Callback &&cb) noexcept(false) {
 // Like forEach, except this is a sorting callback
 template <typename Container, typename Predicate>
 inline auto sortEach(Container &&c, Predicate &&pred) noexcept(false) {
-    std::sort(std::begin(c), std::end(c),
-              [&](const auto &lhs, const auto &rhs) { return pred(lhs, rhs); });
+    std::sort(std::begin(c), std::end(c), [&](const auto &lhs, const auto &rhs) { return pred(lhs, rhs); });
 }
 
 // Add the result of each callback
 template <typename Container, typename Init, typename Predicate>
-inline auto addEach(Container &&c, Init start,
-                    Predicate &&pred) noexcept(false) {
-    return std::accumulate(std::begin(c), std::end(c), start,
-                           std::forward<Predicate>(pred));
+inline auto addEach(Container &&c, Init start, Predicate &&pred) noexcept(false) {
+    return std::accumulate(std::begin(c), std::end(c), start, std::forward<Predicate>(pred));
 }
 
 // Are two iterable things equal to each other
 template <typename To, typename From>
-inline auto equalTo(const To &to, const From &from,
-                    std::optional<size_t> size = {}) noexcept(false) {
+inline auto equalTo(const To &to, const From &from, std::optional<size_t> size = {}) noexcept(false) {
     auto count = size.value_or(from.size());
 
-    ASSERT_MSG(count <= std::size(from), "Count", count,
-               "exceeds size of source container", std::size(from));
-    ASSERT_MSG(count <= std::size(to), "Count", count,
-               "exceeds size of target container", std::size(to));
+    ASSERT_MSG(count <= std::size(from), "Count", count, "exceeds size of source container", std::size(from));
+    ASSERT_MSG(count <= std::size(to), "Count", count, "exceeds size of target container", std::size(to));
 
     return std::equal(
         // Compare the from starting at the beg, ending at the limit requested
@@ -497,14 +441,11 @@ inline auto equalTo(const To &to, const From &from,
 // Looks for needle in haystack, returns the position in haystack where needle
 // was found, or haystack::end if it could not be found
 template <typename Haystack, typename Needle>
-inline auto searchIn(const Haystack &haystack, const Needle &needle,
-                     std::optional<size_t> size = {}) noexcept(false) {
+inline auto searchIn(const Haystack &haystack, const Needle &needle, std::optional<size_t> size = {}) noexcept(false) {
     auto count = size.value_or(needle.size());
 
-    ASSERT_MSG(count <= std::size(needle), "Count", count,
-               "exceeds size of source container", std::size(needle));
-    ASSERT_MSG(count <= std::size(haystack), "Count", count,
-               "exceeds size of target container", std::size(haystack));
+    ASSERT_MSG(count <= std::size(needle), "Count", count, "exceeds size of source container", std::size(needle));
+    ASSERT_MSG(count <= std::size(haystack), "Count", count, "exceeds size of target container", std::size(haystack));
 
     return std::search(
         // Compare the needle starting at the beg, ending at the limit requested

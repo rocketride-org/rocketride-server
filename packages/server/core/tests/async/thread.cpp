@@ -60,8 +60,7 @@ TEST_CASE("async::Thread") {
             REQUIRE_NOTHROW(*thread.join());
 
             // Callback returns Error
-            thread.start(
-                []() noexcept -> Error { return APERR(Ec::Unexpected); });
+            thread.start([]() noexcept -> Error { return APERR(Ec::Unexpected); });
             REQUIRE(thread.join() == Ec::Unexpected);
 
             // Callback throws

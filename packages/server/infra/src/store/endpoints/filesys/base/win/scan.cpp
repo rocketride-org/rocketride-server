@@ -50,9 +50,8 @@ ErrorOr<std::wstring> getFinalPath(const Path &objectPath) noexcept;
 ///		Error
 //---------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysEndpoint<LvlT>::processEntry(
-    Path &parentPath, WIN32_FIND_DATAW &findInfo, Path &objectPath,
-    Entry &object, const ScanAddObject &addObject) noexcept {
+Error IBaseSysEndpoint<LvlT>::processEntry(Path &parentPath, WIN32_FIND_DATAW &findInfo, Path &objectPath,
+                                           Entry &object, const ScanAddObject &addObject) noexcept {
     // Set the standard stuff
     object.size(((Qword)findInfo.nFileSizeHigh) << 32 | findInfo.nFileSizeLow);
     object.attrib(findInfo.dwFileAttributes);
@@ -79,10 +78,8 @@ Error IBaseSysEndpoint<LvlT>::processEntry(
         // If this is a junction or symbolic link
         bool isSymlink =
             (findInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-            (findInfo.dwReserved0 == IO_REPARSE_TAG_APPEXECLINK ||
-             findInfo.dwReserved0 == IO_REPARSE_TAG_WCI ||
-             findInfo.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT ||
-             findInfo.dwReserved0 == IO_REPARSE_TAG_SYMLINK);
+            (findInfo.dwReserved0 == IO_REPARSE_TAG_APPEXECLINK || findInfo.dwReserved0 == IO_REPARSE_TAG_WCI ||
+             findInfo.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT || findInfo.dwReserved0 == IO_REPARSE_TAG_SYMLINK);
 
         // If we are not to process symlinks
         if (m_excludeSymlinks) {
@@ -96,15 +93,13 @@ Error IBaseSysEndpoint<LvlT>::processEntry(
 
             if (finalPath.hasCcode()) {
                 // Skip it
-                MONERR(warning, finalPath.ccode(), "Skipping",
-                       isSymlink ? "symlink" : "directory", "due to error",
+                MONERR(warning, finalPath.ccode(), "Skipping", isSymlink ? "symlink" : "directory", "due to error",
                        objectPath);
                 return {};
             }
 
-            uint32_t pathHash = crypto::crc32(
-                {reinterpret_cast<const uint8_t *>(finalPath->data()),
-                 finalPath->size() * sizeof(finalPath->data()[0])});
+            uint32_t pathHash = crypto::crc32({reinterpret_cast<const uint8_t *>(finalPath->data()),
+                                               finalPath->size() * sizeof(finalPath->data()[0])});
 
             // If this directory or the target directory of the this link is
             // already scanned
@@ -129,8 +124,7 @@ Error IBaseSysEndpoint<LvlT>::processEntry(
                 object.isContainer(false);
 
                 // Add some context just for the case
-                if (!object.objectTags())
-                    object.objectTags(json::Value(json::objectValue));
+                if (!object.objectTags()) object.objectTags(json::Value(json::objectValue));
                 object.objectTags()["symlink"] = isSymlink;
                 object.objectTags()["target"] = Text(*finalPath);
             }
@@ -142,8 +136,7 @@ Error IBaseSysEndpoint<LvlT>::processEntry(
         // If it is offline, skip it
         if (object.attrib() & FILE_ATTRIBUTE_OFFLINE) {
             // Skip it
-            MONERR(warning, Ec::Excluded, "Skipping file which is OFFLINE",
-                   objectPath);
+            MONERR(warning, Ec::Excluded, "Skipping file which is OFFLINE", objectPath);
             return {};
         }
 
@@ -151,8 +144,7 @@ Error IBaseSysEndpoint<LvlT>::processEntry(
         object.storeSize(object.size());
 
         // Get the size on disk
-        if (auto sizeOnDisk = getSizeOnDisk(objectPath.plat(), object.size(),
-                                            object.attrib())) {
+        if (auto sizeOnDisk = getSizeOnDisk(objectPath.plat(), object.size(), object.attrib())) {
             if (sizeOnDisk) object.storeSize(*sizeOnDisk);
         }
     }
@@ -171,8 +163,7 @@ Error IBaseSysEndpoint<LvlT>::processEntry(
 ///		an not add removable drives
 //---------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysEndpoint<LvlT>::loadRoots(
-    Path &objectPath, Entry &object, const ScanAddObject &addObject) noexcept {
+Error IBaseSysEndpoint<LvlT>::loadRoots(Path &objectPath, Entry &object, const ScanAddObject &addObject) noexcept {
     // Get the root drives
     auto roots = file::loadRoots();
     if (!roots) return roots.ccode();
@@ -211,8 +202,7 @@ Error IBaseSysEndpoint<LvlT>::loadRoots(
 ///		Error
 //---------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysEndpoint<LvlT>::scanObjects(
-    Path &path, const ScanAddObject &addObject) noexcept {
+Error IBaseSysEndpoint<LvlT>::scanObjects(Path &path, const ScanAddObject &addObject) noexcept {
     Entry object;
     Path objectPath;
     uint64_t count = 0;
@@ -237,9 +227,7 @@ Error IBaseSysEndpoint<LvlT>::scanObjects(
     osPath += "*";
 
     // Find the first file
-    hFind =
-        FindFirstFileExW(osPath, FindExInfoBasic, &info, FindExSearchNameMatch,
-                         nullptr, FIND_FIRST_EX_LARGE_FETCH);
+    hFind = FindFirstFileExW(osPath, FindExInfoBasic, &info, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
 
     // Find all the files/dir
     while (hFind != INVALID_HANDLE_VALUE) {
@@ -263,8 +251,7 @@ Error IBaseSysEndpoint<LvlT>::scanObjects(
     // Close it
     if (hFind != INVALID_HANDLE_VALUE) FindClose(hFind);
 
-    LOGT("Scan elapsed {}, completed {} objects", time::now() - start, path,
-         count);
+    LOGT("Scan elapsed {}, completed {} objects", time::now() - start, path, count);
 
     // And return any error
     return ccode;
@@ -275,13 +262,10 @@ Error IBaseSysEndpoint<LvlT>::scanObjects(
 ///		Retrieves the final path for the specified file.
 //---------------------------------------------------------------------
 ErrorOr<std::wstring> getFinalPath(const Path &objectPath) noexcept {
-    HANDLE hFile =
-        CreateFileW(objectPath.plat(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    HANDLE hFile = CreateFileW(objectPath.plat(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS, nullptr);
 
-    if (hFile == INVALID_HANDLE_VALUE)
-        return APERR(::GetLastError(), "Failed to open object",
-                     objectPath.plat());
+    if (hFile == INVALID_HANDLE_VALUE) return APERR(::GetLastError(), "Failed to open object", objectPath.plat());
 
     util::Guard guard([hFile] { CloseHandle(hFile); });
 
@@ -289,13 +273,10 @@ ErrorOr<std::wstring> getFinalPath(const Path &objectPath) noexcept {
     while (true) {
         finalPath.resize(finalPath.size() + MAX_PATH);
 
-        DWORD dwRet = GetFinalPathNameByHandleW(hFile, finalPath.data(),
-                                                static_cast<DWORD>(finalPath.size()),
+        DWORD dwRet = GetFinalPathNameByHandleW(hFile, finalPath.data(), static_cast<DWORD>(finalPath.size()),
                                                 FILE_NAME_NORMALIZED);
 
-        if (dwRet == 0)
-            return APERR(::GetLastError(), "Failed to get final path",
-                         objectPath);
+        if (dwRet == 0) return APERR(::GetLastError(), "Failed to get final path", objectPath);
 
         if (dwRet > finalPath.size()) continue;
 

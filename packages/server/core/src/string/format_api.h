@@ -26,10 +26,8 @@
 namespace rocketride::string {
 
 // Type safe prinft style formater api
-template <size_t MaxFields = Format::DefMaxFields, typename BufferType,
-          typename... Args>
-Error formatEx(BufferType &result, FormatOptions options,
-               const FormatStr<MaxFields> &fmt, Args &&...args) noexcept;
+template <size_t MaxFields = Format::DefMaxFields, typename BufferType, typename... Args>
+Error formatEx(BufferType &result, FormatOptions options, const FormatStr<MaxFields> &fmt, Args &&...args) noexcept;
 
 template <size_t MaxFields, typename... Args>
 inline auto formatEx(const FormatStr<MaxFields> &fmt, Args &&...args) noexcept {
@@ -38,30 +36,22 @@ inline auto formatEx(const FormatStr<MaxFields> &fmt, Args &&...args) noexcept {
     return result;
 }
 
-template <size_t MaxFields = Format::DefMaxFields, typename BufferType,
-          typename... Args>
-inline auto formatBufferEx(BufferType &&result,
-                           const FormatStr<MaxFields> &fmtStr,
-                           Args &&...args) noexcept {
-    return formatEx(std::forward<BufferType>(result), {}, fmtStr,
-                    std::forward<Args>(args)...);
+template <size_t MaxFields = Format::DefMaxFields, typename BufferType, typename... Args>
+inline auto formatBufferEx(BufferType &&result, const FormatStr<MaxFields> &fmtStr, Args &&...args) noexcept {
+    return formatEx(std::forward<BufferType>(result), {}, fmtStr, std::forward<Args>(args)...);
 }
 
 template <typename BufferType, typename... Args>
-inline auto formatBuffer(BufferType &&result, TextView fmt,
-                         Args &&...args) noexcept {
+inline auto formatBuffer(BufferType &&result, TextView fmt, Args &&...args) noexcept {
     FormatStr<> fmtStr = fmt;
-    return formatEx(std::forward<BufferType>(result), {}, fmtStr,
-                    std::forward<Args>(args)...);
+    return formatEx(std::forward<BufferType>(result), {}, fmtStr, std::forward<Args>(args)...);
 }
 
 template <typename... Args>
-inline auto format(FormatOptions options, TextView fmt,
-                   Args &&...args) noexcept {
+inline auto format(FormatOptions options, TextView fmt, Args &&...args) noexcept {
     Text result;
     FormatStr<> fmtStr = fmt;
-    formatEx<Format::DefMaxFields, Text>(result, options + Format::NOFAIL,
-                                         fmtStr, std::forward<Args>(args)...);
+    formatEx<Format::DefMaxFields, Text>(result, options + Format::NOFAIL, fmtStr, std::forward<Args>(args)...);
     return result;
 }
 

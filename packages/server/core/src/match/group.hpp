@@ -39,11 +39,9 @@ public:
     // Add a matcher to this group, will prevent duplicates
     // from being added
     Error add(MatchT &&matcher) noexcept {
-        if (!matcher.valid())
-            return {Ec::InvalidParam, _location, "Invalid matcher", matcher};
+        if (!matcher.valid()) return {Ec::InvalidParam, _location, "Invalid matcher", matcher};
 
-        if (!util::anyOf(m_matchers, matcher))
-            m_matchers.emplace_back(std::move(matcher));
+        if (!util::anyOf(m_matchers, matcher)) m_matchers.emplace_back(std::move(matcher));
 
         return {};
     }
@@ -51,9 +49,7 @@ public:
     // Checks if the subject matches any of our matchers
     bool matches(TextView subject, uint32_t &flags) const noexcept {
         // See if any of our matchers were matched
-        return util::anyOf(m_matchers, [&](const auto &matcher) noexcept {
-            return matcher.matches(subject, flags);
-        });
+        return util::anyOf(m_matchers, [&](const auto &matcher) noexcept { return matcher.matches(subject, flags); });
     }
 
     // Checks if the subject matches any of our matchers
@@ -74,8 +70,7 @@ public:
 
     // Get a matcher at an index
     const auto &operator[](size_t index) const {
-        ASSERTD_MSG(index < size(),
-                    "Out of bounds request for matcher at index", index);
+        ASSERTD_MSG(index < size(), "Out of bounds request for matcher at index", index);
         return m_matchers[index];
     }
 
@@ -95,15 +90,11 @@ public:
 
         if (val.isNull()) return {};
 
-        if (!val.isArray())
-            return {Ec::InvalidJson, _location,
-                    "Expected array for match group", val.type()};
+        if (!val.isArray()) return {Ec::InvalidJson, _location, "Expected array for match group", val.type()};
 
         for (json::ArrayIndex i = 0; i < val.size(); i++) {
             auto &entry = val[i];
-            if (!entry.isString())
-                return {Ec::InvalidParam, _location,
-                        "Expected string for match entry index", i};
+            if (!entry.isString()) return {Ec::InvalidParam, _location, "Expected string for match entry index", i};
             auto &matcher = group.m_matchers.emplace_back(entry.asString());
             if (matcher.failed()) return matcher.ccode();
         }

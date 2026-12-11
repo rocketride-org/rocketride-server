@@ -46,8 +46,7 @@ struct PackHdr final {
 
     Error __validate() const noexcept {
         if (sig != PackSig)
-            return APERR(Ec::PackInvalidSig, "Invalid pack signature",
-                         idName(sig), "expected", idName(PackSig));
+            return APERR(Ec::PackInvalidSig, "Invalid pack signature", idName(sig), "expected", idName(PackSig));
         return {};
     }
 };

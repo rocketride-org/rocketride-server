@@ -68,6 +68,5 @@ Error deinit() noexcept;
 Error executePythonArguments(py::object &argv);
 std::vector<Text> filterEngineOptions(const std::vector<Text> &args);
 
-ErrorOr<py::object> loadModule(const Text &module,
-                               bool configureModule = false) noexcept;
+ErrorOr<py::object> loadModule(const Text &module, bool configureModule = false) noexcept;
 }  // namespace rocketride::python

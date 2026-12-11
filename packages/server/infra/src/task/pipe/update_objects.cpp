@@ -34,11 +34,10 @@ Error Task::beginTask() noexcept {
     auto serviceConfig = taskConfig()["service"];
 
     // Get an endpoint
-    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .serviceConfig = serviceConfig,
-               .openMode = OPEN_MODE::SOURCE})))
+    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
+                                                                  .taskConfig = taskConfig(),
+                                                                  .serviceConfig = serviceConfig,
+                                                                  .openMode = OPEN_MODE::SOURCE})))
         return m_sourceEndpoint.ccode();
 
     // Init our selection info
@@ -98,14 +97,10 @@ Error Task::processItem(Entry &entry) noexcept {
     // permissions) or if we are supposed to vectorize this but it has no
     // vectorBatchId (means was not vectorized) or if flags are changed then we
     // need to put this object into the pipe
-    bool putIntoPipe =
-        ((entry.flags() & Entry::FLAGS::CLASSIFY) &&
-         !entry.classificationId()) ||
-        ((entry.flags() & Entry::FLAGS::INDEX) && !entry.wordBatchId()) ||
-        ((entry.flags() & Entry::FLAGS::PERMISSIONS) &&
-         !entry.permissionId()) ||
-        ((entry.flags() & Entry::FLAGS::VECTORIZE) && !entry.vectorBatchId()) ||
-        flags != entry.flags();
+    bool putIntoPipe = ((entry.flags() & Entry::FLAGS::CLASSIFY) && !entry.classificationId()) ||
+                       ((entry.flags() & Entry::FLAGS::INDEX) && !entry.wordBatchId()) ||
+                       ((entry.flags() & Entry::FLAGS::PERMISSIONS) && !entry.permissionId()) ||
+                       ((entry.flags() & Entry::FLAGS::VECTORIZE) && !entry.vectorBatchId()) || flags != entry.flags();
 
     if (!putIntoPipe) {
         // Add it to the completed
@@ -124,8 +119,7 @@ Error Task::processItem(Entry &entry) noexcept {
         MONITOR(addFailed, 1, entry.size());
 
         // Write the error
-        if (auto ccode = Parent::writeError(entry, entry.completionCode()))
-            return ccode;
+        if (auto ccode = Parent::writeError(entry, entry.completionCode())) return ccode;
     } else {
         // Add it to the completed
         MONITOR(addCompleted, 1, entry.size());

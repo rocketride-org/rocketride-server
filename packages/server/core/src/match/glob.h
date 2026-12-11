@@ -74,12 +74,11 @@ public:
     // Mode::GLOB
     // A glob with one or more rules in it we'll have to parse this
     // one when we do a isMatched
-    APUTIL_DEFINE_ENUM_C(Mode, 0, 8, INIT = _begin, INVALID, STARTS_WITH,
-                         ENDS_WITH, CONTAINS, ALWAYS_MATCHED, GLOB, GLOB_EXACT);
+    APUTIL_DEFINE_ENUM_C(Mode, 0, 8, INIT = _begin, INVALID, STARTS_WITH, ENDS_WITH, CONTAINS, ALWAYS_MATCHED, GLOB,
+                         GLOB_EXACT);
 
     // Public api
-    ROCKETRIDE_CORE_API Glob(Text expression, uint32_t flags,
-         bool caseAware = plat::PathCaseMode) noexcept;
+    ROCKETRIDE_CORE_API Glob(Text expression, uint32_t flags, bool caseAware = plat::PathCaseMode) noexcept;
 
     ROCKETRIDE_CORE_API Mode mode() const noexcept;
     Error ccode() const noexcept;
@@ -111,24 +110,19 @@ public:
                 return true;
 
             case Mode::CONTAINS:
-                return subject.contains(m_rules[m_modeIndex].value,
-                                        m_caseAware);
+                return subject.contains(m_rules[m_modeIndex].value, m_caseAware);
 
             case Mode::STARTS_WITH:
-                return subject.startsWith(m_rules[m_modeIndex].value,
-                                          m_caseAware);
+                return subject.startsWith(m_rules[m_modeIndex].value, m_caseAware);
 
             case Mode::ENDS_WITH:
-                return subject.endsWith(m_rules[m_modeIndex].value,
-                                        m_caseAware);
+                return subject.endsWith(m_rules[m_modeIndex].value, m_caseAware);
 
             default:
                 if (m_caseAware)
-                    return glob<string::Case, GlobFlags::LEADING_DIR>(m_pattern,
-                                                                      subject);
+                    return glob<string::Case, GlobFlags::LEADING_DIR>(m_pattern, subject);
                 else
-                    return glob<string::NoCase, GlobFlags::LEADING_DIR>(
-                        m_pattern, subject);
+                    return glob<string::NoCase, GlobFlags::LEADING_DIR>(m_pattern, subject);
         }
     }
 
@@ -177,13 +171,10 @@ public:
         // Type::ANY_ONE
         // This is the question mark, it means only match on character
         // of any value
-        APUTIL_DEFINE_ENUM_C(Type, 0, 8, INVALID = _begin, EXACT, RANGE,
-                             RANGE_NEGATE, ANY_MANY, ANY_ONE);
+        APUTIL_DEFINE_ENUM_C(Type, 0, 8, INVALID = _begin, EXACT, RANGE, RANGE_NEGATE, ANY_MANY, ANY_ONE);
 
         // Boolean cast equates to a valid check
-        explicit operator bool() const noexcept {
-            return type != Type::INVALID;
-        }
+        explicit operator bool() const noexcept { return type != Type::INVALID; }
 
         // Connect to the pack system to render this as a string
         template <typename Buffer>
@@ -222,8 +213,7 @@ private:
         // last chr, and then the current chr is set if the iterator
         // is not exhausted of characters
         decltype(auto) advance(size_t distance = 1) {
-            ASSERT_MSG(m_iter, _location,
-                       "Attempt to advance a glob iterator beyond end");
+            ASSERT_MSG(m_iter, _location, "Attempt to advance a glob iterator beyond end");
 
             m_lastChr = *m_iter;
             std::advance(m_iter, distance);
@@ -292,8 +282,7 @@ private:
     Rule loadRange(Cursor &cursor) const noexcept;
 
     Error init() noexcept;
-    size_t countEscaped(TextView str,
-                        std::optional<TextChr> additional = {}) const noexcept;
+    size_t countEscaped(TextView str, std::optional<TextChr> additional = {}) const noexcept;
 
     // The mode of the glob accelerates matching as it guides us on whether
     // we have to parse the entire string or not

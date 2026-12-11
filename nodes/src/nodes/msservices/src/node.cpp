@@ -30,15 +30,11 @@ extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
 
     if (auto ccode = rocketride::Factory::registerFactory(
             // Outlook - enterprise and personal variants
-            outlook::IFilterInstance::FactoryEnterprise,
-            outlook::IFilterInstance::FactoryPersonal,
-            outlook::IFilterGlobal::FactoryEnterprise,
-            outlook::IFilterGlobal::FactoryPersonal,
-            outlook::IFilterEndpoint::FactoryEnterprise,
-            outlook::IFilterEndpoint::FactoryPersonal,
+            outlook::IFilterInstance::FactoryEnterprise, outlook::IFilterInstance::FactoryPersonal,
+            outlook::IFilterGlobal::FactoryEnterprise, outlook::IFilterGlobal::FactoryPersonal,
+            outlook::IFilterEndpoint::FactoryEnterprise, outlook::IFilterEndpoint::FactoryPersonal,
 
-            sharepoint::IFilterInstance::Factory,
-            sharepoint::IFilterGlobal::Factory,
+            sharepoint::IFilterInstance::Factory, sharepoint::IFilterGlobal::Factory,
             sharepoint::IFilterEndpoint::Factory)) {
         LOG(Services, "Failed to register the msServices factories:", ccode);
         return false;
@@ -52,14 +48,9 @@ extern "C" ROCKETRIDE_NODE_API void deinitializeNode() noexcept {
 
     rocketride::Factory::deregisterFactory(
         // Outlook - enterprise and personal variants
-        outlook::IFilterInstance::FactoryEnterprise,
-        outlook::IFilterInstance::FactoryPersonal,
-        outlook::IFilterGlobal::FactoryEnterprise,
-        outlook::IFilterGlobal::FactoryPersonal,
-        outlook::IFilterEndpoint::FactoryEnterprise,
-        outlook::IFilterEndpoint::FactoryPersonal,
+        outlook::IFilterInstance::FactoryEnterprise, outlook::IFilterInstance::FactoryPersonal,
+        outlook::IFilterGlobal::FactoryEnterprise, outlook::IFilterGlobal::FactoryPersonal,
+        outlook::IFilterEndpoint::FactoryEnterprise, outlook::IFilterEndpoint::FactoryPersonal,
 
-        sharepoint::IFilterInstance::Factory,
-        sharepoint::IFilterGlobal::Factory,
-        sharepoint::IFilterEndpoint::Factory);
+        sharepoint::IFilterInstance::Factory, sharepoint::IFilterGlobal::Factory, sharepoint::IFilterEndpoint::Factory);
 }

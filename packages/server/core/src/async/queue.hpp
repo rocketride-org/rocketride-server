@@ -31,8 +31,7 @@ template <typename T>
 class Queue {
 public:
     // Construct the queue, set a max to block push calls
-    Queue(size_t maxDepth = std::numeric_limits<size_t>::max()) noexcept
-        : m_max(std::max<size_t>(1, maxDepth)) {}
+    Queue(size_t maxDepth = std::numeric_limits<size_t>::max()) noexcept : m_max(std::max<size_t>(1, maxDepth)) {}
 
     // Construct the queue, set a max to block push calls, share a lock
     Queue(MutexLock &lock, size_t maxDepth = std::numeric_limits<size_t>::max()) noexcept
@@ -45,9 +44,7 @@ public:
 
     ~Queue() noexcept {}
 
-    void setDepth(size_t maxDepth = std::numeric_limits<size_t>::max()) {
-        m_max = std::max<size_t>(1, maxDepth);
-    }
+    void setDepth(size_t maxDepth = std::numeric_limits<size_t>::max()) { m_max = std::max<size_t>(1, maxDepth); }
 
     // Locks this queue
     auto lock() const noexcept { return m_lock.acquire(); }
@@ -55,9 +52,7 @@ public:
     // Waits for all items to be popped off the queue
     Error flush(bool setCompleted = true) noexcept {
         auto guard = lock();
-        if (auto ec = m_condPop.wait(guard, [this]() noexcept {
-                return m_items.empty() || m_cancelled;
-            })) {
+        if (auto ec = m_condPop.wait(guard, [this]() noexcept { return m_items.empty() || m_cancelled; })) {
             cancel(APERR(ec));
             return *m_cancelled;
         }
@@ -71,10 +66,7 @@ public:
     // Waits for all items to be popped off the queue
     Error flush(time::Duration maxWait, bool setCompleted = true) noexcept {
         auto guard = lock();
-        if (auto ec = m_condPop.wait(
-                guard,
-                [this]() noexcept { return m_items.empty() || cancelled(); },
-                maxWait))
+        if (auto ec = m_condPop.wait(guard, [this]() noexcept { return m_items.empty() || cancelled(); }, maxWait))
             return cancel(APERR(ec));
 
         if (setCompleted) complete();
@@ -112,8 +104,7 @@ public:
             if (reason)
                 m_cancelled.emplace(std::move(*reason));
             else
-                m_cancelled.emplace(Ec::Cancelled, _location,
-                                    "Queue cancelled");
+                m_cancelled.emplace(Ec::Cancelled, _location, "Queue cancelled");
         }
 
         // Always notify
@@ -127,17 +118,13 @@ public:
     Error push(T &&item) noexcept {
         auto guard = lock();
 
-        util::Guard countScope{[&] { m_pushWaitCount++; },
-                               [&] { m_pushWaitCount--; }};
+        util::Guard countScope{[&] { m_pushWaitCount++; }, [&] { m_pushWaitCount--; }};
 
-        if (auto ccode = completed())
-            return APERR(Ec::Completed, "Queue completed");
+        if (auto ccode = completed()) return APERR(Ec::Completed, "Queue completed");
 
         if (async::cancelled()) return async::cancelled(_location);
 
-        if (auto ec = m_condPop.wait(guard, [this]() noexcept {
-                return m_items.size() < m_max || cancelled();
-            }))
+        if (auto ec = m_condPop.wait(guard, [this]() noexcept { return m_items.size() < m_max || cancelled(); }))
             return APERR(ec, "Failed to wait on queue condition");
 
         m_items.emplace_back(std::move(item));
@@ -167,15 +154,10 @@ public:
     ErrorOr<T> pop(std::optional<time::Duration> maxWait = {}) noexcept {
         auto guard = lock();
 
-        util::Guard countScope{[this] { m_popWaitCount++; },
-                               [this] { m_popWaitCount--; }};
+        util::Guard countScope{[this] { m_popWaitCount++; }, [this] { m_popWaitCount--; }};
 
         if (auto ec = m_condPush.wait(
-                guard,
-                [this]() noexcept {
-                    return !m_items.empty() || m_cancelled || m_completed;
-                },
-                maxWait))
+                guard, [this]() noexcept { return !m_items.empty() || m_cancelled || m_completed; }, maxWait))
             return APERR(ec, "Condition wait");
 
         if (cancelled()) return *m_cancelled;

@@ -46,21 +46,11 @@ public:
     static inline constexpr ValueType kTerabyte = 1024ull * 1024 * 1024 * 1024;
 
     // These static methods are useful for constructing sizes inline
-    static constexpr Size bytes(long double number) noexcept {
-        return (ValueType)number;
-    }
-    static constexpr Size kilobytes(long double number) noexcept {
-        return (ValueType)(kKilobyte * number);
-    }
-    static constexpr Size megabytes(long double number) noexcept {
-        return (ValueType)(kMegabyte * number);
-    }
-    static constexpr Size gigabytes(long double number) noexcept {
-        return (ValueType)(kGigabyte * number);
-    }
-    static constexpr Size terabytes(long double number) noexcept {
-        return (ValueType)(kTerabyte * number);
-    }
+    static constexpr Size bytes(long double number) noexcept { return (ValueType)number; }
+    static constexpr Size kilobytes(long double number) noexcept { return (ValueType)(kKilobyte * number); }
+    static constexpr Size megabytes(long double number) noexcept { return (ValueType)(kMegabyte * number); }
+    static constexpr Size gigabytes(long double number) noexcept { return (ValueType)(kGigabyte * number); }
+    static constexpr Size terabytes(long double number) noexcept { return (ValueType)(kTerabyte * number); }
 
     constexpr Size(Size &&size) : m_byteValue(size.m_byteValue) {}
     constexpr Size(const Size &size) : m_byteValue(size.m_byteValue) {}
@@ -141,19 +131,13 @@ public:
     }
 
     // Multiplication by another size
-    constexpr Size operator*(Size amount) const noexcept {
-        return {m_byteValue * amount.m_byteValue};
-    }
+    constexpr Size operator*(Size amount) const noexcept { return {m_byteValue * amount.m_byteValue}; }
 
     // Multiplication by byte size
-    constexpr Size operator*(size_t amount) const noexcept {
-        return {m_byteValue * amount};
-    }
+    constexpr Size operator*(size_t amount) const noexcept { return {m_byteValue * amount}; }
 
     // Multiplication by byte size
-    constexpr Size operator*(uint32_t amount) const noexcept {
-        return {m_byteValue * amount};
-    }
+    constexpr Size operator*(uint32_t amount) const noexcept { return {m_byteValue * amount}; }
 
     ValueType operator/(size_t size) const noexcept {
         if (size != 0) return m_byteValue / size;
@@ -162,15 +146,12 @@ public:
 
     // Division by a duration to get per/second rates
     long double operator/(const time::seconds duration) const noexcept {
-        if (duration.count() != 0)
-            return m_byteValue / static_cast<long double>(duration.count());
+        if (duration.count() != 0) return m_byteValue / static_cast<long double>(duration.count());
         return 0;
     }
 
     // Operator bool resolves to true if the value is non zero
-    explicit constexpr operator bool() const noexcept {
-        return m_byteValue != 0;
-    }
+    explicit constexpr operator bool() const noexcept { return m_byteValue != 0; }
 
     // Logical state methods decribing the inner value
     constexpr bool isZero() const noexcept { return m_byteValue == 0; }
@@ -185,31 +166,29 @@ public:
 
     // Friend for outputting to standard streams, the human readable form
     // of this size
-    friend std::ostream &operator<<(std::ostream &stream,
-                                    const Size &size) noexcept {
+    friend std::ostream &operator<<(std::ostream &stream, const Size &size) noexcept {
         return stream << size.toString();
     }
 
     // Returns a reference to the static map of postfixes to size constructors
     // for handling from human string conversions.
     static const auto &postfixMap() noexcept {
-        static const std::map<iTextView, std::function<Size(long double)>>
-            parsers = {{""_tv, Size::bytes},
-                       {"B"_tv, Size::bytes},
-                       {"BYTES"_tv, Size::bytes},
-                       {"BYTE"_tv, Size::bytes},
-                       {"KB"_tv, Size::kilobytes},
-                       {"KILOBYTES"_tv, Size::kilobytes},
-                       {"KILOBYTE"_tv, Size::kilobytes},
-                       {"MB"_tv, Size::megabytes},
-                       {"MEGABYTES"_tv, Size::megabytes},
-                       {"MEGABYTE"_tv, Size::megabytes},
-                       {"GB"_tv, Size::gigabytes},
-                       {"GIGABYTES"_tv, Size::gigabytes},
-                       {"GIGABYTE"_tv, Size::gigabytes},
-                       {"TB"_tv, Size::terabytes},
-                       {"TERABYTES"_tv, Size::terabytes},
-                       {"TERABYTE"_tv, Size::terabytes}};
+        static const std::map<iTextView, std::function<Size(long double)>> parsers = {{""_tv, Size::bytes},
+                                                                                      {"B"_tv, Size::bytes},
+                                                                                      {"BYTES"_tv, Size::bytes},
+                                                                                      {"BYTE"_tv, Size::bytes},
+                                                                                      {"KB"_tv, Size::kilobytes},
+                                                                                      {"KILOBYTES"_tv, Size::kilobytes},
+                                                                                      {"KILOBYTE"_tv, Size::kilobytes},
+                                                                                      {"MB"_tv, Size::megabytes},
+                                                                                      {"MEGABYTES"_tv, Size::megabytes},
+                                                                                      {"MEGABYTE"_tv, Size::megabytes},
+                                                                                      {"GB"_tv, Size::gigabytes},
+                                                                                      {"GIGABYTES"_tv, Size::gigabytes},
+                                                                                      {"GIGABYTE"_tv, Size::gigabytes},
+                                                                                      {"TB"_tv, Size::terabytes},
+                                                                                      {"TERABYTES"_tv, Size::terabytes},
+                                                                                      {"TERABYTE"_tv, Size::terabytes}};
 
         return parsers;
     }
@@ -230,8 +209,7 @@ public:
 
     // Accepts stream input to create a Size from a string
     template <typename Buffer>
-    static Error __fromString(Size &result, const Buffer &buf,
-                              const FormatOptions &opts) noexcept {
+    static Error __fromString(Size &result, const Buffer &buf, const FormatOptions &opts) noexcept {
         // Copy the numeric portion up to the first non numeric/punctutation
         auto value = buf.toString();
         if (value.equals("{max}", false)) {
@@ -245,9 +223,7 @@ public:
             if (!std::isdigit(value[i]) && !std::ispunct(value[i])) {
                 if (value[i] == 'x' && i != 0 && value[i - 1] == '0') continue;
                 if (opts.hex()) {
-                    if (_anyOf(std::array{'a', 'b', 'c', 'd', 'e', 'f'},
-                               std::tolower(value[i])))
-                        continue;
+                    if (_anyOf(std::array{'a', 'b', 'c', 'd', 'e', 'f'}, std::tolower(value[i]))) continue;
                 }
                 break;
             }
@@ -265,8 +241,7 @@ public:
             // Locate the lower bound using the first character, then proceed
             // forward in the prefix list to locate the right one
             static auto &map = postfixMap();
-            if (auto iter = map.lower_bound(postfixPortion.substr(0, 1));
-                iter != map.end()) {
+            if (auto iter = map.lower_bound(postfixPortion.substr(0, 1)); iter != map.end()) {
                 do {
                     if (postfixPortion.startsWith(iter->first, false)) {
                         auto res = _fsc<long double>(value, opts);

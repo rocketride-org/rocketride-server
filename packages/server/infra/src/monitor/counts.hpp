@@ -82,25 +82,19 @@ public:
     /// @details
     ///		Add to the failed counts
     //-------------------------------------------------------------
-    Counts &addFailed(Count count, Size size = 0) noexcept {
-        return addFailed({count, size});
-    }
+    Counts &addFailed(Count count, Size size = 0) noexcept { return addFailed({count, size}); }
 
     //-------------------------------------------------------------
     /// @details
     ///		Add to the completed counts
     //-------------------------------------------------------------
-    Counts &addCompleted(Count count, Size size = 0) noexcept {
-        return addCompleted({count, size});
-    }
+    Counts &addCompleted(Count count, Size size = 0) noexcept { return addCompleted({count, size}); }
 
     //-------------------------------------------------------------
     /// @details
     ///		Add to the completed counts
     //-------------------------------------------------------------
-    Counts &addWords(Count count, Size size = 0) noexcept {
-        return addWords({count, size});
-    }
+    Counts &addWords(Count count, Size size = 0) noexcept { return addWords({count, size}); }
 
     //-------------------------------------------------------------
     /// @details

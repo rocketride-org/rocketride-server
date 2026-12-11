@@ -28,12 +28,10 @@ namespace rocketride::store::pipeline {
 ErrorOr<json::Value> validatePipeline(json::Value root) noexcept;
 ErrorOr<json::Value> validateComponent(json::Value root) noexcept;
 
-#define MONITOR_COLLECT_ERRORS(id)                       \
-    do {                                                 \
-        for (auto &error : MONITOR(errors))              \
-            PipelineConfig::addError(root, error, id);   \
-        for (auto &warning : MONITOR(warnings))          \
-            PipelineConfig::addError(root, warning, id); \
+#define MONITOR_COLLECT_ERRORS(id)                                                           \
+    do {                                                                                     \
+        for (auto &error : MONITOR(errors)) PipelineConfig::addError(root, error, id);       \
+        for (auto &warning : MONITOR(warnings)) PipelineConfig::addError(root, warning, id); \
     } while (false)
 
 namespace {
@@ -52,8 +50,7 @@ std::vector<Text> wiringNames(const json::Value &list) noexcept {
 
 /// Whether a list of lanes holds the lane; a "*" in it matches any lane
 bool wiringMatches(const std::vector<Text> &lanes, const Text &lane) noexcept {
-    return _anyOf(
-        lanes, [&](const Text &name) { return name == "*" || name == lane; });
+    return _anyOf(lanes, [&](const Text &name) { return name == "*" || name == lane; });
 }
 
 /// A list of names for a message, or the given words when it is empty
@@ -63,8 +60,7 @@ Text wiringList(const std::vector<Text> &names, const char *none) noexcept {
 
 /// A service's "lanes" map: each lane it takes, with the lanes it produces
 /// from it. Read through a const reference, so a missing map adds nothing
-const json::Value &wiringLanes(
-    const IServices::ServiceDefinition &def) noexcept {
+const json::Value &wiringLanes(const IServices::ServiceDefinition &def) noexcept {
     return def.serviceDefinition["lanes"];
 }
 
@@ -104,12 +100,10 @@ WiringNodes checkProviders(PipelineConfig &pipeline) noexcept {
         Text provider = component["provider"].asString();
         auto def = IServices::getServiceDefinition(provider);
         if (!def)
-            pipeline.addError(
-                APERR(Ec::InvalidParam,
-                      _ts("Component ", id, " names provider ", provider,
-                          ", which is not a service on this engine; use a "
-                          "provider from the service catalog")),
-                id);
+            pipeline.addError(APERR(Ec::InvalidParam, _ts("Component ", id, " names provider ", provider,
+                                                          ", which is not a service on this engine; use a "
+                                                          "provider from the service catalog")),
+                              id);
         nodes[id] = {provider, def ? *def : nullptr};
     }
     return nodes;
@@ -130,10 +124,8 @@ void checkControls(PipelineConfig &pipeline, WiringNodes &nodes) noexcept {
             if (_anyOf(classes, classType)) continue;
             pipeline.addError(
                 APERR(Ec::InvalidParam,
-                      _ts("Component ", id, " control from ",
-                          control["from"].asString(), " has classType ",
-                          classType, ", which is not a class of ",
-                          node.provider, " (", wiringList(classes, "none"),
+                      _ts("Component ", id, " control from ", control["from"].asString(), " has classType ", classType,
+                          ", which is not a class of ", node.provider, " (", wiringList(classes, "none"),
                           "); a control entry goes on the node being called, "
                           "with from naming the node that calls it")),
                 id);
@@ -161,25 +153,19 @@ void checkInputs(PipelineConfig &pipeline, WiringNodes &nodes) noexcept {
                 auto produced = wiringProduced(wiringLanes(*source.def));
                 if (!wiringMatches(produced, lane))
                     pipeline.addError(
-                        APERR(Ec::InvalidParam,
-                              _ts("Component ", id, " input from ", from,
-                                  " is on lane ", lane, ", which ",
-                                  source.provider,
-                                  " does not produce; it produces ",
-                                  wiringList(produced, "no lanes"))),
+                        APERR(Ec::InvalidParam, _ts("Component ", id, " input from ", from, " is on lane ", lane,
+                                                    ", which ", source.provider, " does not produce; it produces ",
+                                                    wiringList(produced, "no lanes"))),
                         id);
             }
 
             if (!node.def || wiringLanes(*node.def).empty()) continue;
             auto taken = wiringTaken(wiringLanes(*node.def));
             if (!wiringMatches(taken, lane))
-                pipeline.addError(
-                    APERR(Ec::InvalidParam,
-                          _ts("Component ", id, " input from ", from,
-                              " is on lane ", lane, ", which ", node.provider,
-                              " does not take; it takes ",
-                              wiringList(taken, "no lanes"))),
-                    id);
+                pipeline.addError(APERR(Ec::InvalidParam,
+                                        _ts("Component ", id, " input from ", from, " is on lane ", lane, ", which ",
+                                            node.provider, " does not take; it takes ", wiringList(taken, "no lanes"))),
+                                  id);
         }
     }
 }
@@ -260,8 +246,7 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
  * @return ErrorOr<json::Value>
  */
 ErrorOr<json::Value> validatePipelineOrComponent(json::Value root) noexcept {
-    return root.isMember("component") ? validateComponent(std::move(root))
-                                      : validatePipeline(std::move(root));
+    return root.isMember("component") ? validateComponent(std::move(root)) : validatePipeline(std::move(root));
 }
 
 /**
@@ -301,20 +286,16 @@ ErrorOr<json::Value> validatePipeline(json::Value root) noexcept {
 ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
     // Get the component from the root JSON
     auto &component = root["component"];
-    if (!component.isObject())
-        return APERR(Ec::InvalidParam, "Component must be an object");
+    if (!component.isObject()) return APERR(Ec::InvalidParam, "Component must be an object");
 
     // Validate and decrypt the component configuration, collect the errors
-    if (auto ccode = PipelineConfig::validateComponent(component))
-        PipelineConfig::addError(root, ccode);
-    if (auto ccode = PipelineConfig::decryptComponent(component))
-        PipelineConfig::addError(root, ccode);
+    if (auto ccode = PipelineConfig::validateComponent(component)) PipelineConfig::addError(root, ccode);
+    if (auto ccode = PipelineConfig::decryptComponent(component)) PipelineConfig::addError(root, ccode);
 
     // If there are errors, we cannot continue
     if (root.isMember("errors")) {
         // Encrypt everything possible and return the configuration
-        if (auto ccode = PipelineConfig::encryptComponent(component))
-            PipelineConfig::addError(root, ccode);
+        if (auto ccode = PipelineConfig::encryptComponent(component)) PipelineConfig::addError(root, ccode);
         return root;
     }
 
@@ -330,8 +311,7 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
     // A caller's own node has no factory on this engine: as in the pipeline
     // form, only the schema checks and the encryption apply
     if (IServices::isCustomService(provider)) {
-        if (auto ccode = PipelineConfig::encryptComponent(component))
-            PipelineConfig::addError(root, ccode, id);
+        if (auto ccode = PipelineConfig::encryptComponent(component)) PipelineConfig::addError(root, ccode, id);
         return root;
     }
 
@@ -359,23 +339,20 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
         if (!config.isMember("type")) config["type"] = provider;
 
         // Create and open in the config mode the source endpoint
-        auto endpoint = IServiceEndpoint::getSourceEndpoint(
-            {.jobConfig = jobConfig,
-             .taskConfig = jobConfig["config"],
-             .serviceConfig = config,
-             .openMode = OPEN_MODE::CONFIG,
-             .stackOnly = true});
+        auto endpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig,
+                                                             .taskConfig = jobConfig["config"],
+                                                             .serviceConfig = config,
+                                                             .openMode = OPEN_MODE::CONFIG,
+                                                             .stackOnly = true});
         // If it fails, we cannot continue
         if (!endpoint) return endpoint.ccode();
 
         // Validate the source endpoint configuration and collect the error
-        if (auto ccode = endpoint->validateConfig(false))
-            PipelineConfig::addError(root, ccode, id);
+        if (auto ccode = endpoint->validateConfig(false)) PipelineConfig::addError(root, ccode, id);
 
     } else {
         // Gather all the context info to the factory arguments
-        auto pipeType =
-            IPipeType{id, def.capabilities, provider, provider, config};
+        auto pipeType = IPipeType{id, def.capabilities, provider, provider, config};
 
         auto nullConfig = R"({
             "key": "null://Null",
@@ -386,31 +363,27 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
         })"_json;
 
         // Create and open in the config mode the target endpoint
-        auto endpoint = IServiceEndpoint::getTargetEndpoint(
-            {.jobConfig = jobConfig,
-             .taskConfig = jobConfig["config"],
-             .serviceConfig = nullConfig,
-             .openMode = OPEN_MODE::CONFIG,
-             .stackOnly = true});
+        auto endpoint = IServiceEndpoint::getTargetEndpoint({.jobConfig = jobConfig,
+                                                             .taskConfig = jobConfig["config"],
+                                                             .serviceConfig = nullConfig,
+                                                             .openMode = OPEN_MODE::CONFIG,
+                                                             .stackOnly = true});
         // If it fails, we cannot continue
         if (!endpoint) return endpoint.ccode();
 
         // Create a global filter for the component
-        auto global =
-            Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
+        auto global = Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
         if (!global) return global.ccode();
 
         // Validate the component configuration and collect the error
-        if (auto ccode = (*global)->validateConfig())
-            PipelineConfig::addError(root, ccode, id);
+        if (auto ccode = (*global)->validateConfig()) PipelineConfig::addError(root, ccode, id);
     }
 
     // Collect errors and warnings sent to the monitor during the validation
     MONITOR_COLLECT_ERRORS(id);
 
     // Finally, encrypt the component configuration
-    if (auto ccode = PipelineConfig::encryptComponent(component))
-        PipelineConfig::addError(root, ccode, id);
+    if (auto ccode = PipelineConfig::encryptComponent(component)) PipelineConfig::addError(root, ccode, id);
 
     return root;
 }

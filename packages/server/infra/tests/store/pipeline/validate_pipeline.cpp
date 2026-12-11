@@ -84,19 +84,16 @@ TEST_CASE("store::validatePipeline") {
         llm["provider"] = "llm_opnai";
 
         runAccepts();
-        REQUIRE(reported(root) ==
-                std::vector<Text>{
-                    "llm_openai_1: Component llm_openai_1 names provider "
-                    "llm_opnai, which is not a service on this engine; use a "
-                    "provider from the service catalog"});
+        REQUIRE(reported(root) == std::vector<Text>{"llm_openai_1: Component llm_openai_1 names provider "
+                                                    "llm_opnai, which is not a service on this engine; use a "
+                                                    "provider from the service catalog"});
     }
 
     // An unknown provider reports once; its wires are not checked against it
     SECTION("provider:unknown, wired") {
         llm["provider"] = "llm_opnai";
         llm["input"] = R"([{"lane": "text", "from": "parse_1"}])"_json;
-        components[5]["input"].append(
-            R"({"lane": "answers", "from": "llm_openai_1"})"_json);
+        components[5]["input"].append(R"({"lane": "answers", "from": "llm_openai_1"})"_json);
 
         runAccepts();
         auto errors = reported(root);
@@ -108,16 +105,13 @@ TEST_CASE("store::validatePipeline") {
     // the run fails with "No control listeners registered for llm"
     SECTION("control:backwards") {
         llm.removeMember("control");
-        extract["control"] =
-            R"([{"classType": "llm", "from": "llm_openai_1"}])"_json;
+        extract["control"] = R"([{"classType": "llm", "from": "llm_openai_1"}])"_json;
 
         runAccepts();
-        REQUIRE(reported(root) ==
-                std::vector<Text>{
-                    "extract_data_1: Component extract_data_1 control from "
-                    "llm_openai_1 has classType llm, which is not a class of "
-                    "extract_data (text); a control entry goes on the node "
-                    "being called, with from naming the node that calls it"});
+        REQUIRE(reported(root) == std::vector<Text>{"extract_data_1: Component extract_data_1 control from "
+                                                    "llm_openai_1 has classType llm, which is not a class of "
+                                                    "extract_data (text); a control entry goes on the node "
+                                                    "being called, with from naming the node that calls it"});
     }
 
     // The chunker fed documents by a node that never writes them
@@ -125,11 +119,9 @@ TEST_CASE("store::validatePipeline") {
         chunker["input"][0]["from"] = "parse_1";
 
         runAccepts();
-        REQUIRE(reported(root) ==
-                std::vector<Text>{
-                    "chunker_1: Component chunker_1 input from parse_1 is on "
-                    "lane documents, which parse does not produce; it "
-                    "produces text, table, image, video, audio"});
+        REQUIRE(reported(root) == std::vector<Text>{"chunker_1: Component chunker_1 input from parse_1 is on "
+                                                    "lane documents, which parse does not produce; it "
+                                                    "produces text, table, image, video, audio"});
     }
 
     // A lane the node never reads
@@ -137,11 +129,9 @@ TEST_CASE("store::validatePipeline") {
         llm["input"] = R"([{"lane": "text", "from": "parse_1"}])"_json;
 
         runAccepts();
-        REQUIRE(reported(root) ==
-                std::vector<Text>{
-                    "llm_openai_1: Component llm_openai_1 input from parse_1 "
-                    "is on lane text, which llm_openai does not take; it "
-                    "takes questions"});
+        REQUIRE(reported(root) == std::vector<Text>{"llm_openai_1: Component llm_openai_1 input from parse_1 "
+                                                    "is on lane text, which llm_openai does not take; it "
+                                                    "takes questions"});
     }
 
     // All the faults come back together, not one per call
@@ -149,8 +139,7 @@ TEST_CASE("store::validatePipeline") {
         llm["provider"] = "llm_opnai";
         chunker["input"][0]["from"] = "parse_1";
         llm.removeMember("control");
-        extract["control"] =
-            R"([{"classType": "llm", "from": "llm_openai_1"}])"_json;
+        extract["control"] = R"([{"classType": "llm", "from": "llm_openai_1"}])"_json;
 
         runAccepts();
         auto errors = reported(root);
@@ -182,8 +171,7 @@ TEST_CASE("store::validatePipeline") {
         }());
         REQUIRE_NO_ERROR(scope);
 
-        const auto add = [&](const char *id, const char *provider,
-                             const char *lane, const char *from) {
+        const auto add = [&](const char *id, const char *provider, const char *lane, const char *from) {
             json::Value component;
             component["id"] = id;
             component["provider"] = provider;
@@ -211,11 +199,9 @@ TEST_CASE("store::validatePipeline") {
             add("text_1", "fx_text", "text", "tool_1");
 
             runAccepts();
-            REQUIRE(reported(root) ==
-                    std::vector<Text>{
-                        "text_1: Component text_1 input from tool_1 is on "
-                        "lane text, which fx_tool does not produce; it "
-                        "produces no lanes"});
+            REQUIRE(reported(root) == std::vector<Text>{"text_1: Component text_1 input from tool_1 is on "
+                                                        "lane text, which fx_tool does not produce; it "
+                                                        "produces no lanes"});
         }
     }
 }
@@ -230,8 +216,7 @@ std::vector<Text> reported(json::Value root) {
     const json::Value &validated = *result;
     if (!validated.isMember("errors")) return errors;
     for (const auto &error : validated["errors"])
-        errors.push_back(
-            _ts(error["id"].asString(), ": ", error["message"].asString()));
+        errors.push_back(_ts(error["id"].asString(), ": ", error["message"].asString()));
     return errors;
 }
 

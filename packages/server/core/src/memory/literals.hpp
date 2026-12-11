@@ -25,9 +25,6 @@
 
 namespace rocketride {
 
-inline memory::DataView<const char> operator""_dv(const char *str,
-                                                   std::size_t count) noexcept {
-    return {str, count};
-}
+inline memory::DataView<const char> operator""_dv(const char *str, std::size_t count) noexcept { return {str, count}; }
 
 }  // namespace rocketride

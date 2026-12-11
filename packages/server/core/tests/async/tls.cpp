@@ -64,8 +64,7 @@ TEST_CASE("async::Tls") {
     SECTION("Com") {
         LOG(Test, "Spawning com initialized thread");
 
-        Thread thr(_location, "Com+test",
-                          [&] { return plat::ComInit::init(); });
+        Thread thr(_location, "Com+test", [&] { return plat::ComInit::init(); });
 
         thr.start();
     }

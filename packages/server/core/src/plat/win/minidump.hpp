@@ -25,23 +25,18 @@
 
 namespace rocketride::plat {
 
-inline Error createMinidump(::PEXCEPTION_POINTERS pExceptionInfo,
-                            const file::Path &path) noexcept {
-    wil::unique_hfile hFile(::CreateFileW(path.plat(), GENERIC_WRITE, 0,
-                                          nullptr, CREATE_ALWAYS,
-                                          FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (!hFile)
-        return APERR(::GetLastError(), "Unable to create minidump file", path);
+inline Error createMinidump(::PEXCEPTION_POINTERS pExceptionInfo, const file::Path &path) noexcept {
+    wil::unique_hfile hFile(
+        ::CreateFileW(path.plat(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!hFile) return APERR(::GetLastError(), "Unable to create minidump file", path);
 
     uint32_t minidumpType = MiniDumpNormal;
     // When the heap log channel is enabled, or we are a debug build, create
     // full dumps
     if (log::isLevelExplicitlyEnabled(Lvl::Heap) || plat::IsDebug) {
         // These are the flags used when creating a dump from Task Manager
-        minidumpType = MiniDumpWithFullMemory | MiniDumpWithHandleData |
-                       MiniDumpWithUnloadedModules |
-                       MiniDumpWithFullMemoryInfo | MiniDumpWithThreadInfo |
-                       MiniDumpIgnoreInaccessibleMemory;
+        minidumpType = MiniDumpWithFullMemory | MiniDumpWithHandleData | MiniDumpWithUnloadedModules |
+                       MiniDumpWithFullMemoryInfo | MiniDumpWithThreadInfo | MiniDumpIgnoreInaccessibleMemory;
         // MiniDumpWithIptTrace;	// Not completely sure what this flag does,
         // and it doesn't seem critical-- elide it
     }
@@ -49,9 +44,8 @@ inline Error createMinidump(::PEXCEPTION_POINTERS pExceptionInfo,
     ::MINIDUMP_EXCEPTION_INFORMATION info = {};
     info.ThreadId = ::GetCurrentThreadId();
     info.ExceptionPointers = pExceptionInfo;
-    if (!::MiniDumpWriteDump(::GetCurrentProcess(), ::GetCurrentProcessId(),
-                             hFile.get(), static_cast<MINIDUMP_TYPE>(minidumpType),
-                             &info, nullptr, nullptr))
+    if (!::MiniDumpWriteDump(::GetCurrentProcess(), ::GetCurrentProcessId(), hFile.get(),
+                             static_cast<MINIDUMP_TYPE>(minidumpType), &info, nullptr, nullptr))
         return APERR(::GetLastError(), "Unable to create minidump", path);
 
     // Always log the minidump path
@@ -68,8 +62,7 @@ inline Error createMinidump(::PEXCEPTION_POINTERS pExceptionInfo) noexcept {
     return createMinidump(pExceptionInfo, dev::createCrashDumpPath("mdmp"_tv));
 }
 
-inline DWORD exceptionFilter(::PEXCEPTION_POINTERS pExceptionInfo,
-                             Error &error) {
+inline DWORD exceptionFilter(::PEXCEPTION_POINTERS pExceptionInfo, Error &error) {
     error = createMinidump(pExceptionInfo);
     return static_cast<DWORD>(EXCEPTION_CONTINUE_EXECUTION);
 }

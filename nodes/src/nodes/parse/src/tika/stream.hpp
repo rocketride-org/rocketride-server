@@ -41,10 +41,8 @@ private:
             m_constructorMethodId = jni.getConstructorMethodId(m_class, "(J)V");
         }
 
-        jobject createNativeInputStream(const java::Jni &jni,
-                                        void *userData) noexcept(false) {
-            return jni.createObject(m_class, m_constructorMethodId,
-                                    reinterpret_cast<jlong>(userData));
+        jobject createNativeInputStream(const java::Jni &jni, void *userData) noexcept(false) {
+            return jni.createObject(m_class, m_constructorMethodId, reinterpret_cast<jlong>(userData));
         }
 
         jclass m_class;
@@ -68,8 +66,7 @@ public:
     //-----------------------------------------------------------------
     // Constructor
     //-----------------------------------------------------------------
-    TikaStream(IBuffer &buffer, const java::Jni &jni) noexcept(false)
-        : m_buffer(buffer), m_jni(jni) {
+    TikaStream(IBuffer &buffer, const java::Jni &jni) noexcept(false) : m_buffer(buffer), m_jni(jni) {
         m_tikaStream = methods().createNativeInputStream(m_jni, this);
     }
 
@@ -94,9 +91,7 @@ public:
     /// @param[out] data
     ///		Dataview which receives the data
     //-----------------------------------------------------------------
-    ErrorOr<size_t> read(uint64_t offset, OutputData &data) {
-        return m_buffer.readData(offset, data);
-    }
+    ErrorOr<size_t> read(uint64_t offset, OutputData &data) { return m_buffer.readData(offset, data); }
 
 private:
     //-----------------------------------------------------------------

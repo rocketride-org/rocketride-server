@@ -42,8 +42,7 @@ TEST_CASE("plat::env") {
 
 TEST_CASE("plat::accountFromUsername") {
     REQUIRE(plat::accountFromUsername("domain\\user") == "user"_tv);
-    REQUIRE(plat::accountFromUsername("user@domain.local") ==
-            "user@domain.local"_tv);
+    REQUIRE(plat::accountFromUsername("user@domain.local") == "user@domain.local"_tv);
 }
 
 TEST_CASE("plat::domainFromUsername") {

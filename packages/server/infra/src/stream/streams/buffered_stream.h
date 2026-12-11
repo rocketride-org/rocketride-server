@@ -48,8 +48,7 @@ public:
     }
 
     void setOffset(uint64_t offset) noexcept(false) override {
-        if (!readMode())
-            APERRT_THROW(Ec::Bug, "Set offset only supported on read", path());
+        if (!readMode()) APERRT_THROW(Ec::Bug, "Set offset only supported on read", path());
 
         auto guard = lockClient();
 
@@ -83,17 +82,13 @@ public:
         return ccode;
     }
 
-    Size maxIoSize() const noexcept override {
-        return m_buffs.options().maxIoSize;
-    }
+    Size maxIoSize() const noexcept override { return m_buffs.options().maxIoSize; }
 
 private:
     void ioReader() const noexcept;
     void ioWriter() noexcept;
 
-    async::MutexLock::Guard lockClient() const noexcept {
-        return m_clientLock.acquire();
-    }
+    async::MutexLock::Guard lockClient() const noexcept { return m_clientLock.acquire(); }
 
     void stopIo(Location location) const noexcept {
         m_buffs.cancel(location);
@@ -109,11 +104,9 @@ private:
         if (readMode())
             *m_ioThread.start(std::bind(&BufferedStream::ioReader, this));
         else if (writeMode())
-            *m_ioThread.start(std::bind(&BufferedStream::ioWriter,
-                                    const_cast<BufferedStream *>(this)));
+            *m_ioThread.start(std::bind(&BufferedStream::ioWriter, const_cast<BufferedStream *>(this)));
         else
-            APERRT_THROW(Ec::InvalidParam, "Not opened for i/o", path(),
-                         mode());
+            APERRT_THROW(Ec::InvalidParam, "Not opened for i/o", path(), mode());
     }
 
     // Our buffers

@@ -66,46 +66,35 @@ struct AWSConfig {
     ///		Recieves the info
     ///	@returns
     //---------------------------------------------------------------------
-    static Error __fromJson(IServiceConfig &serviceConfig,
-                            AWSConfig &awsConfig) noexcept {
-        if (auto ccode =
-                serviceConfig.parameters.lookupAssign("accessKey",
-                                                      awsConfig.accessKey) ||
-                serviceConfig.parameters.lookupAssign("secretKey",
-                                                      awsConfig.secretKey) ||
-                serviceConfig.parameters.lookupAssign("region",
-                                                      awsConfig.region) ||
-                serviceConfig.parameters.lookupAssign("url", awsConfig.url) ||
-                serviceConfig.parameters.lookupAssign<bool>("useSSL",
-                                                            awsConfig.useSSL))
+    static Error __fromJson(IServiceConfig &serviceConfig, AWSConfig &awsConfig) noexcept {
+        if (auto ccode = serviceConfig.parameters.lookupAssign("accessKey", awsConfig.accessKey) ||
+                         serviceConfig.parameters.lookupAssign("secretKey", awsConfig.secretKey) ||
+                         serviceConfig.parameters.lookupAssign("region", awsConfig.region) ||
+                         serviceConfig.parameters.lookupAssign("url", awsConfig.url) ||
+                         serviceConfig.parameters.lookupAssign<bool>("useSSL", awsConfig.useSSL))
             return ccode;
 
-        if (!awsConfig.accessKey)
-            return APERR(Ec::InvalidParam, "Missing required access key");
-        if (!awsConfig.secretKey)
-            return APERR(Ec::InvalidParam, "Missing required secret key");
+        if (!awsConfig.accessKey) return APERR(Ec::InvalidParam, "Missing required access key");
+        if (!awsConfig.secretKey) return APERR(Ec::InvalidParam, "Missing required secret key");
 
         if (serviceConfig.serviceMode == SERVICE_MODE::SOURCE) {
             for (const auto &include : serviceConfig.serviceConfig["include"]) {
                 Text path;
                 // Get the include path
-                if (auto ccode = include.lookupAssign("path", path))
-                    return ccode;
+                if (auto ccode = include.lookupAssign("path", path)) return ccode;
                 Path includePath{path};
                 Path bucket{includePath[0]};
                 awsConfig.buckets.push_back(bucket.gen());
             }
         } else {
-            if (serviceConfig.storePath.empty())
-                return APERR(Ec::InvalidParam, "Missing required store path");
+            if (serviceConfig.storePath.empty()) return APERR(Ec::InvalidParam, "Missing required store path");
 
             // path[0] is a bucket's name
             Path bucket{serviceConfig.storePath[0]};
             awsConfig.buckets.push_back(bucket.gen());
         }
 
-        auto res =
-            serviceConfig.serviceConfig.lookupCheck<bool>("deleted", false);
+        auto res = serviceConfig.serviceConfig.lookupCheck<bool>("deleted", false);
         if (res.hasCcode()) return res.ccode();
         awsConfig.deleted = res.value();
 
@@ -121,10 +110,8 @@ struct AWSConfig {
 // Handles converting AWS errors to our errors
 //-------------------------------------------------------------------------
 template <typename Type>
-inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
-                              Location loc,
-                              const Aws::Client::AWSError<Type> &e,
-                              const Text bucketName = Text()) noexcept {
+inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client, Location loc,
+                              const Aws::Client::AWSError<Type> &e, const Text bucketName = Text()) noexcept {
     // On error clear the client so we create a new one next time
     client.reset();
 
@@ -159,8 +146,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
 }
 
 template <typename Type>
-inline Error monitorS3Warning(std::shared_ptr<Aws::S3::S3Client> &client,
-                              Location loc,
+inline Error monitorS3Warning(std::shared_ptr<Aws::S3::S3Client> &client, Location loc,
                               const Aws::Client::AWSError<Type> &e) noexcept {
     Error ccode = errorFromS3Error(client, loc, e);
 
@@ -182,10 +168,9 @@ inline Aws::SDKOptions &AwsOptions() noexcept {
 inline auto init() noexcept {
     Aws::InitAPI(AwsOptions());
     if (log::isLevelEnabled(Lvl::ServiceObjectStoreDetails)) {
-        Aws::Utils::Logging::InitializeAWSLogging(
-            Aws::MakeShared<Aws::Utils::Logging::DefaultLogSystem>(
-                "ObjectStoreLogging", Aws::Utils::Logging::LogLevel::Trace,
-                Aws::String((config::paths().log.parent() / "aws_").str())));
+        Aws::Utils::Logging::InitializeAWSLogging(Aws::MakeShared<Aws::Utils::Logging::DefaultLogSystem>(
+            "ObjectStoreLogging", Aws::Utils::Logging::LogLevel::Trace,
+            Aws::String((config::paths().log.parent() / "aws_").str())));
     }
 }
 
@@ -193,8 +178,7 @@ inline auto init() noexcept {
 // Global AWS deinit - done in store::deinit
 //-------------------------------------------------------------------------
 inline auto deinit() noexcept {
-    if (log::isLevelEnabled(Lvl::ServiceObjectStoreDetails))
-        Aws::Utils::Logging::ShutdownAWSLogging();
+    if (log::isLevelEnabled(Lvl::ServiceObjectStoreDetails)) Aws::Utils::Logging::ShutdownAWSLogging();
     Aws::ShutdownAPI(AwsOptions());
 }
 
@@ -226,8 +210,7 @@ public:
     //-----------------------------------------------------------------
     // Constructor/destructor
     //-----------------------------------------------------------------
-    IBaseEndpoint(const FactoryArgs &args, const TextView type) noexcept
-        : Parent(args), m_type(type) {};
+    IBaseEndpoint(const FactoryArgs &args, const TextView type) noexcept : Parent(args), m_type(type) {};
     virtual ~IBaseEndpoint() {};
 
     //-----------------------------------------------------------------
@@ -236,18 +219,14 @@ public:
     virtual Error beginEndpoint(OPEN_MODE openMode) noexcept override;
     virtual Error getConfigSubKey(Text &key) noexcept override;
     virtual Error validateConfig(bool syntaxOnly) noexcept override;
-    virtual Error setConfig(const json::Value &jobConfig,
-                            const json::Value &taskConfig,
+    virtual Error setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                             const json::Value &serviceConfig) noexcept override;
-    virtual Error scanObjects(Path &path,
-                              const ScanAddObject &callback) noexcept override;
-    virtual Error processEntry(const S3Object &s3Object, Entry &object,
-                               const ScanAddObject &addObject) noexcept;
+    virtual Error scanObjects(Path &path, const ScanAddObject &callback) noexcept override;
+    virtual Error processEntry(const S3Object &s3Object, Entry &object, const ScanAddObject &addObject) noexcept;
     virtual Error processBuckets(const std::shared_ptr<Aws::S3::S3Client> &client,
                                  const ScanAddObject &callback) noexcept;
 
-    void extractBucketAndKeyFromPath(TextView path, Text &bucket,
-                                     Text &prefixOrKey) noexcept;
+    void extractBucketAndKeyFromPath(TextView path, Text &bucket, Text &prefixOrKey) noexcept;
     template <class S3Request>
     S3Request makeRequest(TextView path) noexcept;
     template <class S3Request>
@@ -357,14 +336,12 @@ public:
     //-----------------------------------------------------------------
     virtual Error beginFilterInstance() noexcept override;
     virtual Error removeObject(Entry &entry) noexcept override;
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override;
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override;
     virtual Error checkChanged(Entry &object) noexcept override;
     virtual Error getPermissions(Entry &entry) noexcept override;
     virtual ErrorOr<std::list<Text>> outputPermissions() noexcept override;
 
-    ErrorOr<perms::Rights> getRights(
-        const Aws::S3::Model::Permission &permission) noexcept;
+    ErrorOr<perms::Rights> getRights(const Aws::S3::Model::Permission &permission) noexcept;
     Error mapId(TextView idStr, std::unordered_set<Text> &mappedIds) noexcept;
 
     Error ensureClient() noexcept;
@@ -382,17 +359,15 @@ public:
     ///  @details
     ///    Allocate and get a new AWS client
     //-----------------------------------------------------------------
-    static ErrorOr<std::shared_ptr<Aws::S3::S3Client>> newClient(
-        const Aws::Client::ClientConfiguration &conf,
-        const Aws::Auth::AWSCredentials &creds);
+    static ErrorOr<std::shared_ptr<Aws::S3::S3Client>> newClient(const Aws::Client::ClientConfiguration &conf,
+                                                                 const Aws::Auth::AWSCredentials &creds);
     static ErrorOr<std::shared_ptr<Aws::S3::S3Client>> getClient(AWSConfig &config);
 
     //-----------------------------------------------------------------
     ///  @details
     ///    Get bucket names from an AWS client
     //-----------------------------------------------------------------
-    static ErrorOr<std::vector<Text>> getBuckets(
-        const std::shared_ptr<Aws::S3::S3Client> &client) noexcept;
+    static ErrorOr<std::vector<Text>> getBuckets(const std::shared_ptr<Aws::S3::S3Client> &client) noexcept;
 
 protected:
     //-----------------------------------------------------------------
@@ -406,12 +381,9 @@ protected:
     ///  @details
     ///    Private functions used to render the object
     //-----------------------------------------------------------------
-    Error sendTagMetadata(ServicePipe &target,
-                          TAG_OBJECT_METADATA::FLAGS metadataFlags,
-                          Entry &object) noexcept;
+    Error sendTagMetadata(ServicePipe &target, TAG_OBJECT_METADATA::FLAGS metadataFlags, Entry &object) noexcept;
     Error renderStandardFile(ServicePipe &target, Entry &object) noexcept;
-    Error sendTagBeginStream(Aws::IOStream &fileStream, ServicePipe &target,
-                             TAG *pTagBuffer, Entry &object) noexcept;
+    Error sendTagBeginStream(Aws::IOStream &fileStream, ServicePipe &target, TAG *pTagBuffer, Entry &object) noexcept;
     Error sendTagEndStream(ServicePipe &target) noexcept override;
     Error sendTagMetadata(ServicePipe &target, Entry &object) noexcept;
 
@@ -464,8 +436,7 @@ private:
     /// @details
     ///     Collection of uploaded parts to complete upload.
     //-----------------------------------------------------------------
-    Aws::S3::Model::CompletedMultipartUpload
-        m_targetObjectCompletedMultipartUpload;
+    Aws::S3::Model::CompletedMultipartUpload m_targetObjectCompletedMultipartUpload;
 
     //-----------------------------------------------------------------
     /// @details

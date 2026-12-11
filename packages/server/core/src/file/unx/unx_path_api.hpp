@@ -48,17 +48,14 @@ struct UnxPathApi {
     //		first - the prefix to match in the path
     //		second - the path type it must be if the prefix in 0 exists
     static constexpr std::array<std::pair<ViewType, PathType>, 4> PrefixList{
-        std::make_pair(HomePrefix, PathType::ABSOLUTE),
-        std::make_pair(CwdPrefix, PathType::RELATIVE),
-        std::make_pair(SharePrefix, PathType::SHARE),
-        std::make_pair(RootPrefix, PathType::ABSOLUTE)};
+        std::make_pair(HomePrefix, PathType::ABSOLUTE), std::make_pair(CwdPrefix, PathType::RELATIVE),
+        std::make_pair(SharePrefix, PathType::SHARE), std::make_pair(RootPrefix, PathType::ABSOLUTE)};
 
     // Removes a child from the comp list, unix uses the
     // prefix to retain the root dir so we do not need
     // to limit the number of components on a parent
     template <typename CompListT>
-    static std::pair<size_t, CompListT> parent(size_t length,
-                                          CompListT comps) noexcept {
+    static std::pair<size_t, CompListT> parent(size_t length, CompListT comps) noexcept {
         if (!comps.empty()) {
             length -= comps.back().size();
             comps.pop_back();
@@ -92,15 +89,13 @@ struct UnxPathApi {
     }
 
     // Convert this path to a generic path form
-    static StrType gen(PathType, ViewType prefix, ViewType path,
-                       const AllocatorType &alloc = {}) noexcept {
+    static StrType gen(PathType, ViewType prefix, ViewType path, const AllocatorType &alloc = {}) noexcept {
         // Already in gen format
         return StrType{prefix, alloc}.append(path);
     }
 
     // Convert this path to a platform specific form
-    static StrType plat(PathType type, ViewType prefix, ViewType path, bool,
-                        bool trailingSep,
+    static StrType plat(PathType type, ViewType prefix, ViewType path, bool, bool trailingSep,
                         const AllocatorType &alloc = {}) noexcept {
         auto res = gen(type, prefix, path, alloc);
         if (trailingSep && !res.endsWith(UnxSep)) res.append(UnxSep);

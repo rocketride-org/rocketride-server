@@ -43,9 +43,7 @@ void Metadata::clear() noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 bool Metadata::isEncrypted() const noexcept {
-    if (auto encrypted =
-            _fsc<bool>(get(metadata::intrinsics::XRocketRideIsEncrypted));
-        encrypted.hasValue())
+    if (auto encrypted = _fsc<bool>(get(metadata::intrinsics::XRocketRideIsEncrypted)); encrypted.hasValue())
         return encrypted.value();
     return false;
 }
@@ -99,9 +97,7 @@ TextView Metadata::get(TextView name) const noexcept {
 ///	@param[in] name
 ///		The name of the item
 //-------------------------------------------------------------------------
-TextView Metadata::operator[](TextView name) const noexcept {
-    return get(name);
-}
+TextView Metadata::operator[](TextView name) const noexcept { return get(name); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -162,9 +158,7 @@ auto Metadata::end() const noexcept { return m_properties.end(); }
 ///	@param[in] cmp
 ///		The property to compare to
 //-------------------------------------------------------------------------
-bool Metadata::operator==(const Metadata &cmp) const noexcept {
-    return m_properties == cmp.m_properties;
-}
+bool Metadata::operator==(const Metadata &cmp) const noexcept { return m_properties == cmp.m_properties; }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -172,9 +166,7 @@ bool Metadata::operator==(const Metadata &cmp) const noexcept {
 ///	@param[in] cmp
 ///		The property to compare to
 //-------------------------------------------------------------------------
-bool Metadata::operator!=(const Metadata &cmp) const noexcept {
-    return m_properties != cmp.m_properties;
-}
+bool Metadata::operator!=(const Metadata &cmp) const noexcept { return m_properties != cmp.m_properties; }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -184,9 +176,7 @@ bool Metadata::operator!=(const Metadata &cmp) const noexcept {
 ///	@param[in] value
 ///		The value
 //-------------------------------------------------------------------------
-Text Metadata::renderProperty(TextView name, TextView value) noexcept {
-    return _ts(name, "=", value);
-}
+Text Metadata::renderProperty(TextView name, TextView value) noexcept { return _ts(name, "=", value); }
 
 //-------------------------------------------------------------------------
 /// @details

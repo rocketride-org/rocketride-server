@@ -42,17 +42,12 @@ namespace rocketride::store::filter::filesys::base {
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseInstance<LvlT>::renderObject(ServicePipe &target,
-                                        Entry &object) noexcept {
-    if (!m_endpoint.m_excludeSymlinks && object.objectTags &&
-        object.objectTags().isMember("symlink")) {
+Error IBaseInstance<LvlT>::renderObject(ServicePipe &target, Entry &object) noexcept {
+    if (!m_endpoint.m_excludeSymlinks && object.objectTags && object.objectTags().isMember("symlink")) {
         bool isSymlink = false;
-        if (auto ccode = object.objectTags().lookupAssign("symlink", isSymlink))
-            return ccode;
+        if (auto ccode = object.objectTags().lookupAssign("symlink", isSymlink)) return ccode;
 
-        object.completionCode(APERR(Ec::Skipped, "Skipping",
-                                    isSymlink ? "symlink" : "directory",
-                                    object.url()));
+        object.completionCode(APERR(Ec::Skipped, "Skipping", isSymlink ? "symlink" : "directory", object.url()));
         return {};
     }
 

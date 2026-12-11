@@ -304,8 +304,7 @@ Error IServices::declareDefaultUrlMappers() noexcept {
         url::UrlConfig::Mapper defaultMapper = {
             .capabilities = def.capabilities,
             .protocol = def.logicalType,
-            .toUrl = [](const iTextView fromProtocol,
-                        const file::Path &fromPath, Url &toUrl) -> Error {
+            .toUrl = [](const iTextView fromProtocol, const file::Path &fromPath, Url &toUrl) -> Error {
                 using namespace rocketride::url;
 
                 // Get our service definition based on the protocol (logical
@@ -314,8 +313,7 @@ Error IServices::declareDefaultUrlMappers() noexcept {
                 if (!res) return res.ccode();
 
                 // Build it
-                toUrl = builder() << protocol(fromProtocol)
-                                  << component((*res)->prefix) << fromPath;
+                toUrl = builder() << protocol(fromProtocol) << component((*res)->prefix) << fromPath;
                 return {};
             },
             .toPath = [](const Url &fromUrl, file::Path &toPath) -> Error {
@@ -338,12 +336,10 @@ Error IServices::declareDefaultUrlMappers() noexcept {
             (*urlMapper)->capabilities = def.capabilities;
 
             // If this didn't define a toPath, set it
-            if (!(*urlMapper)->toPath)
-                (*urlMapper)->toPath = std::move(defaultMapper.toPath);
+            if (!(*urlMapper)->toPath) (*urlMapper)->toPath = std::move(defaultMapper.toPath);
 
             // If this didn't define a toUrl, set it
-            if (!(*urlMapper)->toUrl)
-                (*urlMapper)->toUrl = std::move(defaultMapper.toUrl);
+            if (!(*urlMapper)->toUrl) (*urlMapper)->toUrl = std::move(defaultMapper.toUrl);
         } else {
             // We will use the entire set we just built
             url::UrlConfig::registerMapper(defaultMapper);
@@ -415,8 +411,7 @@ Text IServices::getFieldName(TextView fieldName) noexcept {
 ///	@param[in] fieldName
 ///		The field name
 //-------------------------------------------------------------------------
-ErrorOr<json::Value> IServices::lookupField(ServiceContext &context,
-                                            TextView fieldId) {
+ErrorOr<json::Value> IServices::lookupField(ServiceContext &context, TextView fieldId) {
     // Find the private field
     auto privateField = context.privateFields.find(fieldId);
 
@@ -442,8 +437,7 @@ ErrorOr<json::Value> IServices::lookupField(ServiceContext &context,
     }
 
     // Neither the private nor the global field found
-    return APERR(Ec::InvalidName, "Field name", fieldId, "was not found in",
-                 context.def.definitionPath);
+    return APERR(Ec::InvalidName, "Field name", fieldId, "was not found in", context.def.definitionPath);
 }
 
 //-------------------------------------------------------------------------
@@ -454,19 +448,14 @@ ErrorOr<json::Value> IServices::lookupField(ServiceContext &context,
 ///	@param[in] value
 ///		Has either a string, or an object
 //-------------------------------------------------------------------------
-ErrorOr<IServices::ServiceSchema> IServices::getField(
-    ServiceContext &context, TextView fieldName, json::Value &field) {
+ErrorOr<IServices::ServiceSchema> IServices::getField(ServiceContext &context, TextView fieldName, json::Value &field) {
     // Determines if this field is actually a reference to
     // a field in the private/global field list
-    const auto isReference = localfcn(json::Value & fieldInfo)->bool {
-        return fieldInfo.isString();
-    };
+    const auto isReference = localfcn(json::Value & fieldInfo)->bool { return fieldInfo.isString(); };
 
     // Determines if this is a combo field. This is when the
     // object contains the "combo" member
-    const auto isCombo = localfcn(json::Value & fieldInfo)->bool {
-        return fieldInfo.isMember("combo");
-    };
+    const auto isCombo = localfcn(json::Value & fieldInfo)->bool { return fieldInfo.isMember("combo"); };
 
     // Determines if this is a subsection field. This is when the
     // object contains the "section" member
@@ -482,8 +471,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
     };
 
     // Get the flag setting
-    const auto getFlag =
-        localfcn(json::Value & fieldInfo, TextView name, bool &flag) {
+    const auto getFlag = localfcn(json::Value & fieldInfo, TextView name, bool &flag) {
         // If the flag setting is present
         if (fieldInfo.isMember(name)) {
             // If it is, set it
@@ -519,8 +507,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
     };
 
     // Reads all the ui specifiers and puts them into the info.ui
-    const auto processUI =
-        localfcn(IServices::ServiceSchema & info, json::Value & fieldInfo) {
+    const auto processUI = localfcn(IServices::ServiceSchema & info, json::Value & fieldInfo) {
         json::Value ui = json::objectValue;
         bool nonNestedDisplay = false;
         bool hidden = false;
@@ -554,16 +541,14 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
             //	}
             if (member == "ui") {
                 // Walk each member of ui
-                for (const auto &uiMember :
-                     fieldInfo[member].getMemberNames()) {
+                for (const auto &uiMember : fieldInfo[member].getMemberNames()) {
                     // Get the value
                     auto value = fieldInfo[member][uiMember];
 
                     // If this an object, enumerate the keys
                     if (value.isObject()) {
                         // Create it if we need to
-                        if (!ui.isMember(uiMember))
-                            ui[uiMember] = json::Value(json::objectValue);
+                        if (!ui.isMember(uiMember)) ui[uiMember] = json::Value(json::objectValue);
 
                         // Add all the values
                         for (auto &valueMember : value.getMemberNames()) {
@@ -587,8 +572,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
                 auto key = member.substr(11);
 
                 // Make sure it exists
-                if (!ui.isMember("ui:options"))
-                    ui["ui:options"] = json::Value(json::objectValue);
+                if (!ui.isMember("ui:options")) ui["ui:options"] = json::Value(json::objectValue);
 
                 // Put it in the ui:options
                 ui["ui:options"][key] = fieldInfo[member];
@@ -609,8 +593,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
         // If not title, say no label
         if (!fieldInfo.isMember("title")) {
             // Make sure it exists
-            if (!ui.isMember("ui:options"))
-                ui["ui:options"] = json::Value(json::objectValue);
+            if (!ui.isMember("ui:options")) ui["ui:options"] = json::Value(json::objectValue);
 
             // Save it
             ui["ui:options"]["label"] = false;
@@ -618,8 +601,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
 
         // If auto non nested display (using type=object)
         if (nonNestedDisplay) {
-            if (!ui.isMember("ui:options"))
-                ui["ui:options"] = json::Value(json::objectValue);
+            if (!ui.isMember("ui:options")) ui["ui:options"] = json::Value(json::objectValue);
             ui["ui:options"]["nonNestedDisplay"] = true;
         }
 
@@ -635,20 +617,17 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
     const auto expand = localfcn(size_t count)->Error {
         context.expanded += count;
         if (context.expanded > MaxExpanded)
-            return APERR(Ec::InvalidParam, "The fields of",
-                         context.def.logicalType, "expand to more than",
-                         MaxExpanded, "JSON values");
+            return APERR(Ec::InvalidParam, "The fields of", context.def.logicalType, "expand to more than", MaxExpanded,
+                         "JSON values");
         if (!context.total) return {};
         *context.total += count;
         if (*context.total <= MaxExpandedPerCall) return {};
-        return APERR(Ec::InvalidParam,
-                     "The custom services expand to more than",
-                     MaxExpandedPerCall, "JSON values together");
+        return APERR(Ec::InvalidParam, "The custom services expand to more than", MaxExpandedPerCall,
+                     "JSON values together");
     };
 
     // Process a reference
-    const auto processReference =
-        localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
+    const auto processReference = localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
         // Get the fieldId
         auto fieldId = fieldInfo.asString();
 
@@ -658,10 +637,8 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
 
         // A field that reaches itself again would recurse without end
         const iText id{fieldId};
-        if (std::find(context.chain.begin(), context.chain.end(), id) !=
-            context.chain.end())
-            return APERR(Ec::InvalidParam, "Field", fieldId,
-                         "refers to itself");
+        if (std::find(context.chain.begin(), context.chain.end(), id) != context.chain.end())
+            return APERR(Ec::InvalidParam, "Field", fieldId, "refers to itself");
 
         // Get the field def from the global/private field list
         auto refField = lookupField(context, fieldId);
@@ -682,10 +659,8 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
     };
 
     // Process a subsection
-    const auto processSubsection =
-        localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
-        auto fieldName = fieldInfo.lookup<Text>(
-            fieldInfo.isMember("section") ? "section" : "object");
+    const auto processSubsection = localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
+        auto fieldName = fieldInfo.lookup<Text>(fieldInfo.isMember("section") ? "section" : "object");
 
         IServices::ServiceSchema info{fieldName};
 
@@ -729,8 +704,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
         // "llm.cloud.modelSource").
         if (fieldInfo.isMember("object")) {
             auto &svcDef = context.def.serviceDefinition;
-            if (svcDef.isMember("preconfig") &&
-                svcDef["preconfig"].isMember("profiles")) {
+            if (svcDef.isMember("preconfig") && svcDef["preconfig"].isMember("profiles")) {
                 const auto &profiles = svcDef["preconfig"]["profiles"];
                 if (profiles.isMember(fieldName)) {
                     const auto &profile = profiles[fieldName];
@@ -738,14 +712,10 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
                         // Only inject defaults for readonly string fields
                         // (e.g. "modelSource") from the preconfig profile.
                         // Skip user-configurable fields like "apikey".
-                        const bool isReadonly =
-                            child.ui.isMember("ui:readonly") &&
-                            child.ui["ui:readonly"].asBool();
-                        if (isReadonly && profile.isMember(child.name) &&
-                            !child.field.isMember("default") &&
+                        const bool isReadonly = child.ui.isMember("ui:readonly") && child.ui["ui:readonly"].asBool();
+                        if (isReadonly && profile.isMember(child.name) && !child.field.isMember("default") &&
                             profile[child.name].isString()) {
-                            child.field["default"] =
-                                profile[child.name].asString();
+                            child.field["default"] = profile[child.name].asString();
                         }
                     }
                 }
@@ -761,8 +731,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
     };
 
     // Process an normal field
-    const auto processField =
-        localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
+    const auto processField = localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
         IServices::ServiceSchema info{fieldName};
 
         // Determine if a field has a conditional with the given value
@@ -836,12 +805,10 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
 
             // Grab our input arrays
             const auto &inputValues = fieldInfo["enum"];
-            const auto &inputNames =
-                hasEnumNames ? fieldInfo["enumNames"] : json::nullValue;
+            const auto &inputNames = hasEnumNames ? fieldInfo["enumNames"] : json::nullValue;
 
             // For each item
-            for (json::Value::ArrayIndex index = 0; index < inputValues.size();
-                 index++) {
+            for (json::Value::ArrayIndex index = 0; index < inputValues.size(); index++) {
                 // Get our item
                 const auto &item = inputValues.get(index, json::nullValue);
 
@@ -878,13 +845,11 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
 
                 // Create the reference path from either the while string
                 // or if there is a .*., then everything up to that
-                auto path = itemText.substrView(
-                    2, hasTitle ? titlePos - 2 : std::string::npos);
+                auto path = itemText.substrView(2, hasTitle ? titlePos - 2 : std::string::npos);
 
                 // Get the key within the object if it has the form or .*. or
                 // a blank
-                auto title =
-                    hasTitle ? itemText.substrView(titlePos + 3) : ""_tv;
+                auto title = hasTitle ? itemText.substrView(titlePos + 3) : ""_tv;
 
                 // Find the path to it
                 const auto &obj = context.def.serviceDefinition.lookup(path);
@@ -905,8 +870,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
                 // Find all of our empty conditionals
                 json::Value emptyConditionals = json::Value(json::arrayValue);
                 for (const auto &enumValue : enumValues) {
-                    if (!hasConditional(enumValue))
-                        emptyConditionals.append(enumValue);
+                    if (!hasConditional(enumValue)) emptyConditionals.append(enumValue);
                 }
 
                 // If we have some conditionals that were not specified...
@@ -943,8 +907,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
     };
 
     // Process an array field
-    const auto processArray =
-        localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
+    const auto processArray = localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
         IServices::ServiceSchema info{fieldName};
 
         // Remove the ui customization field if present
@@ -1020,12 +983,9 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
     //  includes drivers with the capability flag of "hidden" so it won't return
     //  duplicates
     //
-    const auto processCombo =
-        localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
+    const auto processCombo = localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
         IServices::ServiceSchema info{
-            fieldInfo.isMember("section")
-                ? static_cast<TextView>(fieldInfo.lookup<Text>("section"))
-                : fieldName};
+            fieldInfo.isMember("section") ? static_cast<TextView>(fieldInfo.lookup<Text>("section")) : fieldName};
 
         // Setup the subsection name
         info.isCombo = true;
@@ -1042,10 +1002,8 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
         field["title"] = fieldInfo["title"];
         field["type"] = "object";
         field["properties"]["provider"]["type"] = "string";
-        field["properties"]["provider"]["title"] =
-            fieldInfo.lookup<Text>("providerTitle", "Provider");
-        field["dependencies"]["provider"]["oneOf"] =
-            json::Value(json::arrayValue);
+        field["properties"]["provider"]["title"] = fieldInfo.lookup<Text>("providerTitle", "Provider");
+        field["dependencies"]["provider"]["oneOf"] = json::Value(json::arrayValue);
         field["required"] = json::Value(json::arrayValue);
         field["required"].append("provider");
 
@@ -1065,19 +1023,16 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
         // Recorded so a call that brings nodes of this class type
         // resolves this definition again
         auto &listed = context.def.comboClassTypes;
-        if (std::find(listed.begin(), listed.end(), classType) == listed.end())
-            listed.push_back(classType);
+        if (std::find(listed.begin(), listed.end(), classType) == listed.end()) listed.push_back(classType);
 
         // The registered services, then the ones a call resolves with this
         // one (its own nodes, and the registered ones it resolves again)
         const bool inCall = context.scope && context.scope != &m_services;
         std::vector<const ServiceDefinition *> providers;
         for (auto &service : m_services)
-            if (!inCall || !context.scope->count(service.first))
-                providers.push_back(&service.second);
+            if (!inCall || !context.scope->count(service.first)) providers.push_back(&service.second);
         if (inCall)
-            for (auto &service : *context.scope)
-                providers.push_back(&service.second);
+            for (auto &service : *context.scope) providers.push_back(&service.second);
 
         // Go through all the services looking for services matching
         // the class type and section given
@@ -1113,8 +1068,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
             // See if this has a section for this type that we
             // are working on.. (Pipe, Transform, Source, etc)
             if (!serviceSchema.isMember(section)) continue;
-            if (auto ccode = expand(weigh(serviceSchema[section])))
-                return ccode;
+            if (auto ccode = expand(weigh(serviceSchema[section]))) return ccode;
 
             // Get a copy of this schema and ui
             auto subformSchema = serviceSchema[section]["schema"];
@@ -1130,8 +1084,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
             enumValues.append(logicalType);
 
             // Add the title to the enum names
-            enumNames.append(
-                subformSchema.lookup<Text>("title", (Text)def.title));
+            enumNames.append(subformSchema.lookup<Text>("title", (Text)def.title));
 
             // Supress the title on the subform
             subformSchema["title"] = "";
@@ -1217,8 +1170,7 @@ std::list<Text> IServices::getFieldNames(const ServiceSchema &schema) noexcept {
 // This will walk through the given schema recursively and produce the
 // child conditional UI elements.
 //
-json::Value IServices::getChildConditionalUIElements(
-    const ServiceSchema &schema) noexcept {
+json::Value IServices::getChildConditionalUIElements(const ServiceSchema &schema) noexcept {
     json::Value uiElements;
     for (auto &cond : schema.conditionals) {
         // For each of the conditional fields
@@ -1243,8 +1195,7 @@ json::Value IServices::getChildConditionalUIElements(
 //-------------------------------------------------------------------------
 Error IServices::updateDefinitions(ServiceDefinitions &services) {
     // forward declaration
-    std::function<json::Value(ServiceSchema &, ServiceDefinition &)>
-        traverseSchema;
+    std::function<json::Value(ServiceSchema &, ServiceDefinition &)> traverseSchema;
 
     //
     // Produce the json schema dependencies recursively
@@ -1254,9 +1205,8 @@ Error IServices::updateDefinitions(ServiceDefinitions &services) {
     // field validators for the service and can be passed to
     // react-jsonschema-form to present the UI
     //
-    std::function<json::Value(ServiceSchema &, ServiceDefinition &)>
-        getDependencies =
-            localfcn(ServiceSchema & field, ServiceDefinition & def) {
+    std::function<json::Value(ServiceSchema &, ServiceDefinition &)> getDependencies =
+        localfcn(ServiceSchema & field, ServiceDefinition & def) {
         json::Value oneOf;
         json::Value dependencies;
         Text condName = field.name;
@@ -1394,9 +1344,8 @@ Error IServices::updateDefinitions(ServiceDefinitions &services) {
     // by react-jsonschema-form to perform all the nicities of a UI, for
     // example, ordering, formatting, etc
     //
-    std::function<json::Value(const ServiceSchema &, const ServiceDefinition &)>
-        traverseUI = localfcn(const ServiceSchema &schema,
-                              const ServiceDefinition &serviceDefinition) {
+    std::function<json::Value(const ServiceSchema &, const ServiceDefinition &)> traverseUI =
+        localfcn(const ServiceSchema &schema, const ServiceDefinition &serviceDefinition) {
         // Setup the default
         json::Value value = schema.ui;
 
@@ -1409,16 +1358,13 @@ Error IServices::updateDefinitions(ServiceDefinitions &services) {
                 // Check if it is an action
                 // if actions, add the UI fields
                 if (field.name == "actions") {
-                    if (!(serviceDefinition.supportedActions &
-                          SUPPORTED_ACTIONS::DELETION)) {
+                    if (!(serviceDefinition.supportedActions & SUPPORTED_ACTIONS::DELETION)) {
                         value[field.name]["ui:delete:disable"] = true;
                     }
-                    if (!(serviceDefinition.supportedActions &
-                          SUPPORTED_ACTIONS::EXPORT)) {
+                    if (!(serviceDefinition.supportedActions & SUPPORTED_ACTIONS::EXPORT)) {
                         value[field.name]["ui:export:disable"] = true;
                     }
-                    if (!(serviceDefinition.supportedActions &
-                          SUPPORTED_ACTIONS::DOWNLOAD)) {
+                    if (!(serviceDefinition.supportedActions & SUPPORTED_ACTIONS::DOWNLOAD)) {
                         value[field.name]["ui:download:disable"] = true;
                     }
                 }
@@ -1440,21 +1386,18 @@ Error IServices::updateDefinitions(ServiceDefinitions &services) {
 
                     // Remove the field if it is already appended to "ui:order"
                     // for avoiding field duplication
-                    for (json::Value::ArrayIndex i = 0;
-                         i != value["ui:order"].size(); i++)
+                    for (json::Value::ArrayIndex i = 0; i != value["ui:order"].size(); i++)
                         if (condField.name == value["ui:order"][i].asString()) {
                             value["ui:order"].removeIndex(i);
                             break;
                         }
 
-                    if (condField.name)
-                        value["ui:order"].append(condField.name);
+                    if (condField.name) value["ui:order"].append(condField.name);
 
                     for (auto fieldName : fieldNames) {
                         // Remove the field if it is already appended to
                         // "ui:order" for avoiding field duplication
-                        for (json::Value::ArrayIndex j = 0;
-                             j != value["ui:order"].size(); ++j) {
+                        for (json::Value::ArrayIndex j = 0; j != value["ui:order"].size(); ++j) {
                             if (fieldName == value["ui:order"][j].asString()) {
                                 value["ui:order"].removeIndex(j);
                                 break;
@@ -1509,9 +1452,7 @@ Error IServices::updateDefinitions(ServiceDefinitions &services) {
         Url url = Url{protocol};
 
         // Make sure we recognized it
-        if (!url.protocol())
-            return APERR(Ec::InvalidJson, "Protocol missing or invalid in",
-                         def.definitionPath);
+        if (!url.protocol()) return APERR(Ec::InvalidJson, "Protocol missing or invalid in", def.definitionPath);
 
         // Build up the "type" field so it can be referenced. We put
         // it in the local fields in case someone actually defined
@@ -1607,8 +1548,7 @@ Error IServices::updateDefinitions(ServiceDefinitions &services) {
         if (def.isResolved) continue;
 
         // Output it
-        LOG(Services, "Could not resolve", def.logicalType,
-            " -- circular reference");
+        LOG(Services, "Could not resolve", def.logicalType, " -- circular reference");
     }
 
     // And done
@@ -1726,8 +1666,7 @@ Error IServices::declareNode(const ServiceDefinition &def) noexcept {
 //-------------------------------------------------------------------------
 static Error checkShape(const json::Value &info, const iText &protocol) {
     const auto refuse = [&](const char *key, const char *what) -> Error {
-        return APERR(Ec::InvalidParam, "The", key, "of", protocol, "must be",
-                     what);
+        return APERR(Ec::InvalidParam, "The", key, "of", protocol, "must be", what);
     };
     const auto isStrings = [](const json::Value &list) {
         if (!list.isArray()) return false;
@@ -1736,21 +1675,17 @@ static Error checkShape(const json::Value &info, const iText &protocol) {
         return true;
     };
     const auto isLane = [](const json::Value &entry) {
-        return entry.isObject() &&
-               (!entry.isMember("lane") || entry["lane"].isString());
+        return entry.isObject() && (!entry.isMember("lane") || entry["lane"].isString());
     };
 
     for (const char *key : {"title", "prefix", "icon"})
-        if (info.isMember(key) && !info[key].isString())
-            return refuse(key, "a string");
+        if (info.isMember(key) && !info[key].isString()) return refuse(key, "a string");
 
     if (info.isMember("lanes")) {
         const auto &lanes = info["lanes"];
-        if (!lanes.isObject())
-            return refuse("lanes", "an object of lane lists");
+        if (!lanes.isObject()) return refuse("lanes", "an object of lane lists");
         for (const auto &lane : lanes)
-            if (!isStrings(lane))
-                return refuse("lanes", "an object of lane lists");
+            if (!isStrings(lane)) return refuse("lanes", "an object of lane lists");
     }
 
     if (info.isMember("input")) {
@@ -1759,16 +1694,13 @@ static Error checkShape(const json::Value &info, const iText &protocol) {
         for (const auto &input : inputs) {
             if (!isLane(input)) return refuse("input", "a list of lanes");
             if (!input.isMember("output")) continue;
-            if (!input["output"].isArray())
-                return refuse("input", "a list of lanes");
+            if (!input["output"].isArray()) return refuse("input", "a list of lanes");
             for (const auto &output : input["output"])
-                if (!isLane(output))
-                    return refuse("input", "a list of lanes");
+                if (!isLane(output)) return refuse("input", "a list of lanes");
         }
     }
 
-    if (info.isMember("tile") && !isStrings(info["tile"]))
-        return refuse("tile", "a list of strings");
+    if (info.isMember("tile") && !isStrings(info["tile"])) return refuse("tile", "a list of strings");
     return {};
 }
 
@@ -1784,9 +1716,7 @@ static Error checkShape(const json::Value &info, const iText &protocol) {
 ///	@param[in]	definitionPath
 ///		The services file it came from, for the message
 //-------------------------------------------------------------------------
-static Error parseCapabilities(const json::Value &info,
-                               IServices::ServiceDefinition &def,
-                               bool &debugMode,
+static Error parseCapabilities(const json::Value &info, IServices::ServiceDefinition &def, bool &debugMode,
                                const file::Path &definitionPath) {
     // Get the capabilities flags
     iTextVector caps = info.lookup<iTextVector>("capabilities");
@@ -1800,11 +1730,9 @@ static Error parseCapabilities(const json::Value &info,
         if (cap == "security")
             def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::SECURITY;
         else if (cap == "filesystem")
-            def.capabilities |=
-                url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM;
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM;
         else if (cap == "substream")
-            def.capabilities |=
-                url::UrlConfig::PROTOCOL_CAPS::SUBSTREAM;
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::SUBSTREAM;
         else if (cap == "network")
             def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::NETWORK;
         else if (cap == "datanet")
@@ -1816,11 +1744,9 @@ static Error parseCapabilities(const json::Value &info,
         else if (cap == "catalog")
             def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::CATALOG;
         else if (cap == "nomonitor")
-            def.capabilities |=
-                url::UrlConfig::PROTOCOL_CAPS::NOMONITOR;
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::NOMONITOR;
         else if (cap == "noinclude")
-            def.capabilities |=
-                url::UrlConfig::PROTOCOL_CAPS::NOINCLUDE;
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::NOINCLUDE;
         else if (cap == "invoke")
             def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::INVOKE;
         else if (cap == "gpu")
@@ -1832,15 +1758,13 @@ static Error parseCapabilities(const json::Value &info,
         else if (cap == "debug")
             debugMode = true;
         else if (cap == "noremote")
-            def.capabilities &=
-                ~url::UrlConfig::PROTOCOL_CAPS::REMOTING;
+            def.capabilities &= ~url::UrlConfig::PROTOCOL_CAPS::REMOTING;
         else if (cap == "deprecated")
             def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::DEPRECATED;
         else if (cap == "experimental")
             def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL;
         else
-            return APERR(Ec::InvalidParam, "Invalid cap setting", cap,
-                         "in", definitionPath);
+            return APERR(Ec::InvalidParam, "Invalid cap setting", cap, "in", definitionPath);
     }
     return {};
 }
@@ -1855,8 +1779,7 @@ static Error parseCapabilities(const json::Value &info,
 ///	@param[in]	definitionPath
 ///		The services file it came from, for the message
 //-------------------------------------------------------------------------
-static Error parseActions(const json::Value &info,
-                          IServices::ServiceDefinition &def,
+static Error parseActions(const json::Value &info, IServices::ServiceDefinition &def,
                           const file::Path &definitionPath) {
     using SUPPORTED_ACTIONS = IServices::SUPPORTED_ACTIONS;
 
@@ -1875,8 +1798,7 @@ static Error parseActions(const json::Value &info,
             LOG(Services, "    Action        : Download");
             def.supportedActions |= SUPPORTED_ACTIONS::DOWNLOAD;
         } else
-            return APERR(Ec::InvalidParam, "Invalid action setting",
-                         action, "in", definitionPath);
+            return APERR(Ec::InvalidParam, "Invalid action setting", action, "in", definitionPath);
     }
     return {};
 }
@@ -1890,8 +1812,7 @@ static Error parseActions(const json::Value &info,
 ///	@param[in]	info
 ///		Its services.json content
 //-------------------------------------------------------------------------
-static void logDefinition(const IServices::ServiceDefinition &def,
-                          const json::Value &info) {
+static void logDefinition(const IServices::ServiceDefinition &def, const json::Value &info) {
     LOG(Services, "    Title         :", def.title);
     LOG(Services, "    Logical type  :", def.logicalType);
     LOG(Services, "    Pyhsical type :", def.physicalType);
@@ -1902,8 +1823,7 @@ static void logDefinition(const IServices::ServiceDefinition &def,
 
         LOG(Services, "    Description   :", msg);
     } else {
-        LOG(Services,
-            "    Description   : **** MISSING description ****");
+        LOG(Services, "    Description   : **** MISSING description ****");
     }
 
     if (def.nodePath) {
@@ -1939,8 +1859,7 @@ static void logDefinition(const IServices::ServiceDefinition &def,
             auto inputLaneId = input.lookup<Text>("lane");
 
             // If no description, flag it
-            if (!input.isMember("description"))
-                inputLaneId += " (no description)";
+            if (!input.isMember("description")) inputLaneId += " (no description)";
 
             // Get the lane's source
             std::string fmt = "";
@@ -1948,8 +1867,7 @@ static void logDefinition(const IServices::ServiceDefinition &def,
                 auto outputLaneIds = output.lookup<Text>("lane");
 
                 // If no description, flag it
-                if (!output.isMember("description"))
-                    outputLaneIds += " (no description)";
+                if (!output.isMember("description")) outputLaneIds += " (no description)";
 
                 if (!fmt.empty()) fmt += ", ";
 
@@ -1959,8 +1877,7 @@ static void logDefinition(const IServices::ServiceDefinition &def,
             fmt = "[" + fmt + "]";
 
             // Output the lane and its targets
-            LOG(Services, "    Input         :", inputLaneId, " -> ",
-                fmt);
+            LOG(Services, "    Input         :", inputLaneId, " -> ", fmt);
         }
     } else {
         LOG(Services, "    Input param   : **** MISSING input ****");
@@ -1968,8 +1885,7 @@ static void logDefinition(const IServices::ServiceDefinition &def,
 
     // Output the tile info
     if (info.isMember("tile")) {
-        for (const auto &param : info["tile"])
-            LOG(Services, "    Tile param    :", param.asString());
+        for (const auto &param : info["tile"]) LOG(Services, "    Tile param    :", param.asString());
     } else {
         LOG(Services, "    Tile param    : **** MISSING tile  ****");
     }
@@ -1998,13 +1914,11 @@ static void logDefinition(const IServices::ServiceDefinition &def,
 ///		The definition, or nothing when it is a debug-only service in a
 ///		release build
 //-------------------------------------------------------------------------
-ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
-    json::Value serviceInfo, const file::Path &definitionPath) {
+ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(json::Value serviceInfo,
+                                                                                const file::Path &definitionPath) {
     // Get the type
     iText protocol = serviceInfo.lookup<iText>("protocol");
-    if (!protocol)
-        return APERR(Ec::InvalidParam, "A service definition needs a protocol",
-                     definitionPath);
+    if (!protocol) return APERR(Ec::InvalidParam, "A service definition needs a protocol", definitionPath);
 
     // Refuse the members read later as a type they are not
     if (auto ccode = checkShape(serviceInfo, protocol)) return ccode;
@@ -2021,13 +1935,10 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
     if (auto iconName = serviceInfo.lookup<Text>("icon")) {
         if (!definitionPath) {
             if (!iconName.startsWith("data:"))
-                return APERR(Ec::InvalidParam, "The icon of", protocol,
-                             "must be inline (a data: URL)");
+                return APERR(Ec::InvalidParam, "The icon of", protocol, "must be inline (a data: URL)");
         } else {
             const auto iconPath = (definitionPath.parent() / iconName).resolve();
-            if (!file::exists(iconPath))
-                LOG(Services, "    Icon          : **** MISSING",
-                    iconPath, "****");
+            if (!file::exists(iconPath)) LOG(Services, "    Icon          : **** MISSING", iconPath, "****");
             serviceInfo["icon"] = static_cast<const Utf8Chr *>(iconPath);
         }
     }
@@ -2037,9 +1948,7 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
 
     // Parse off the ://
     iTextVector parsed = protocol.split(':');
-    if (parsed.empty())
-        return APERR(Ec::InvalidParam, "No logical type in protocol",
-                     protocol);
+    if (parsed.empty()) return APERR(Ec::InvalidParam, "No logical type in protocol", protocol);
 
     // Save the bare logical type (filesys, ms-onedrive, etc)
     def.logicalType = std::move(parsed[0]);
@@ -2053,8 +1962,7 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
     // A C++ node names no factory - it registers its own under the
     // logical type, so that is the physical type too
     const bool isCppNode = def.physicalType == "cpp";
-    if (!def.physicalType || isCppNode)
-        def.physicalType = def.logicalType;
+    if (!def.physicalType || isCppNode) def.physicalType = def.logicalType;
 
     def.classType = serviceInfo.lookup("classType");
     if (!def.classType) def.classType = json::arrayValue;
@@ -2081,9 +1989,7 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
 
     // Get the capabilities flags
     bool debugMode = false;
-    if (auto ccode =
-            parseCapabilities(serviceInfo, def, debugMode, definitionPath))
-        return ccode;
+    if (auto ccode = parseCapabilities(serviceInfo, def, debugMode, definitionPath)) return ccode;
 
     if (debugMode) {
 #ifdef NDEBUG
@@ -2092,12 +1998,9 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
     }
 
     // Get the actions flags
-    if (auto ccode = parseActions(serviceInfo, def, definitionPath))
-        return ccode;
+    if (auto ccode = parseActions(serviceInfo, def, definitionPath)) return ccode;
 
-    if (serviceInfo.isMember("config"))
-        return APERR(Ec::InvalidParam, "Unexpected config section in",
-                     definitionPath);
+    if (serviceInfo.isMember("config")) return APERR(Ec::InvalidParam, "Unexpected config section in", definitionPath);
 
     logDefinition(def, serviceInfo);
 
@@ -2106,9 +2009,7 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
 
     // A C++ node is loaded from its library: without one there is nothing to load
     if (isCppNode && !def.nodePath)
-        return APERR(Ec::InvalidParam,
-                     "A cpp node requires a path to its shared library in",
-                     definitionPath);
+        return APERR(Ec::InvalidParam, "A cpp node requires a path to its shared library in", definitionPath);
 
     return std::optional<ServiceDefinition>{std::move(def)};
 }
@@ -2121,34 +2022,33 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
 ///		The registered definition
 //-------------------------------------------------------------------------
 Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
-    if (def.serviceDefinition.lookup<iText>("node") == "cpp")
-        return declareNode(def);
+    if (def.serviceDefinition.lookup<iText>("node") == "cpp") return declareNode(def);
 
     const auto registerType = def.serviceDefinition.lookup<iText>("register");
     if (registerType == "filter") {
         LOG(Services, "    Register      : Filter");
-        auto factoryGlobal = Factory::makeFactory<
-            store::filter::python::IFilterGlobal,
-            store::python_base::IPythonGlobalBase>(def.logicalType);
+        auto factoryGlobal =
+            Factory::makeFactory<store::filter::python::IFilterGlobal, store::python_base::IPythonGlobalBase>(
+                def.logicalType);
         Factory::registerFactory(factoryGlobal);
-        auto factoryInstance = Factory::makeFactory<
-            store::filter::python::IFilterInstance,
-            store::python_base::IPythonInstanceBase>(def.logicalType);
+        auto factoryInstance =
+            Factory::makeFactory<store::filter::python::IFilterInstance, store::python_base::IPythonInstanceBase>(
+                def.logicalType);
         Factory::registerFactory(factoryInstance);
     }
     if (registerType == "endpoint") {
         LOG(Services, "    Register      : Endpoint");
-        auto factoryEndpoint = Factory::makeFactory<
-            store::filter::python::IFilterEndpoint,
-            store::python_base::IPythonEndpointBase>(def.logicalType);
+        auto factoryEndpoint =
+            Factory::makeFactory<store::filter::python::IFilterEndpoint, store::python_base::IPythonEndpointBase>(
+                def.logicalType);
         Factory::registerFactory(factoryEndpoint);
-        auto factoryGlobal = Factory::makeFactory<
-            store::filter::python::IFilterGlobal,
-            store::python_base::IPythonGlobalBase>(def.logicalType);
+        auto factoryGlobal =
+            Factory::makeFactory<store::filter::python::IFilterGlobal, store::python_base::IPythonGlobalBase>(
+                def.logicalType);
         Factory::registerFactory(factoryGlobal);
-        auto factoryInstance = Factory::makeFactory<
-            store::filter::python::IFilterInstance,
-            store::python_base::IPythonInstanceBase>(def.logicalType);
+        auto factoryInstance =
+            Factory::makeFactory<store::filter::python::IFilterInstance, store::python_base::IPythonInstanceBase>(
+                def.logicalType);
         Factory::registerFactory(factoryInstance);
     }
     return {};
@@ -2177,8 +2077,7 @@ Error IServices::init() noexcept {
             // If this is a directory, walk into it
             if (entry->second.isDir) {
                 auto newPath = path / entry->first;
-                if (auto ccode = loadServices(newPath, (Text) "services.*json"))
-                    return ccode;
+                if (auto ccode = loadServices(newPath, (Text) "services.*json")) return ccode;
                 continue;
             }
 
@@ -2199,9 +2098,7 @@ Error IServices::init() noexcept {
 
             // Parse it into json
             auto serviceJson = json::parse(*contents);
-            if (!serviceJson)
-                return APERR(Ec::InvalidJson, serviceJson.ccode().message(),
-                             " in", definitionPath);
+            if (!serviceJson) return APERR(Ec::InvalidJson, serviceJson.ccode().message(), " in", definitionPath);
 
             // A file with no protocol only defines global fields
             if (!serviceJson->lookup<iText>("protocol")) {
@@ -2217,8 +2114,7 @@ Error IServices::init() noexcept {
 
             const auto logicalType = (*def)->logicalType;
             m_services[logicalType] = std::move(**def);
-            if (auto ccode = registerFactories(m_services[logicalType]))
-                return ccode;
+            if (auto ccode = registerFactories(m_services[logicalType])) return ccode;
         }
 
         return {};
@@ -2251,19 +2147,15 @@ Error IServices::init() noexcept {
 ///		scope that puts them in front of every lookup this thread makes
 ///		until the scope is destroyed
 //-------------------------------------------------------------------------
-ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
-    const json::Value &custom) noexcept {
+ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(const json::Value &custom) noexcept {
     if (!custom || custom.empty()) return CustomServicesScope{};
-    if (!custom.isArray())
-        return APERR(Ec::InvalidParam, "Custom services must be an array");
+    if (!custom.isArray()) return APERR(Ec::InvalidParam, "Custom services must be an array");
 
     // jsoncpp throws on a member of the wrong type; that refuses the call
     auto resolved = _call([&]() -> ErrorOr<ServiceDefinitions> {
         ServiceDefinitions services;
         for (const auto &serviceInfo : custom) {
-            if (!serviceInfo.isObject())
-                return APERR(Ec::InvalidParam,
-                             "A custom service must be a JSON object");
+            if (!serviceInfo.isObject()) return APERR(Ec::InvalidParam, "A custom service must be a JSON object");
 
             auto def = parseDefinition(serviceInfo, {});
             if (!def) return def.ccode();
@@ -2274,11 +2166,9 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
             // registered one
             const auto logicalType = (*def)->logicalType;
             if (m_services.find(logicalType) != m_services.end())
-                return APERR(Ec::InvalidParam, "The custom service",
-                             logicalType, "is already registered");
+                return APERR(Ec::InvalidParam, "The custom service", logicalType, "is already registered");
             if (services.find(logicalType) != services.end())
-                return APERR(Ec::InvalidParam, "The custom service",
-                             logicalType, "is listed twice");
+                return APERR(Ec::InvalidParam, "The custom service", logicalType, "is listed twice");
             services[logicalType] = std::move(**def);
         }
 
@@ -2290,11 +2180,9 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
                 if (type.isString()) brought.push_back(type.asString());
         for (const auto &item : m_services) {
             const auto &listed = item.second.comboClassTypes;
-            const bool lists = std::any_of(
-                listed.begin(), listed.end(), [&](const Text &type) {
-                    return std::find(brought.begin(), brought.end(), type) !=
-                           brought.end();
-                });
+            const bool lists = std::any_of(listed.begin(), listed.end(), [&](const Text &type) {
+                return std::find(brought.begin(), brought.end(), type) != brought.end();
+            });
             if (!lists) continue;
             auto again = item.second;
             again.isResolved = false;
@@ -2310,8 +2198,7 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
                 continue;
             }
             if (!m_services.count(it->first))
-                return APERR(Ec::InvalidParam, "The custom service",
-                             it->second.logicalType, "could not be resolved");
+                return APERR(Ec::InvalidParam, "The custom service", it->second.logicalType, "could not be resolved");
             it = services.erase(it);
         }
         return services;
@@ -2339,8 +2226,7 @@ Error IServices::deinit() noexcept {
 /// @param[in] logicalType
 ///		The protocol type to find
 //-------------------------------------------------------------------------
-ErrorOr<IServices::ServiceDefinitionPtr> IServices::getServiceDefinition(
-    const Text &logicalType) noexcept {
+ErrorOr<IServices::ServiceDefinitionPtr> IServices::getServiceDefinition(const Text &logicalType) noexcept {
     // The services of the call running on this thread first: its own
     // nodes, and the registered ones it resolved again
     if (t_custom) {
@@ -2352,8 +2238,7 @@ ErrorOr<IServices::ServiceDefinitionPtr> IServices::getServiceDefinition(
     auto def = m_services.find((iTextView)logicalType);
     if (def != m_services.end()) return &def->second;
 
-    return APERR(Ec::InvalidSchema, "The service", logicalType,
-                 "was not found");
+    return APERR(Ec::InvalidSchema, "The service", logicalType, "was not found");
 }
 
 //-------------------------------------------------------------------------
@@ -2364,8 +2249,7 @@ ErrorOr<IServices::ServiceDefinitionPtr> IServices::getServiceDefinition(
 ///		The logical type to look for
 //-------------------------------------------------------------------------
 bool IServices::isCustomService(const Text &logicalType) noexcept {
-    return t_custom && t_custom->count((iTextView)logicalType) &&
-           !m_services.count((iTextView)logicalType);
+    return t_custom && t_custom->count((iTextView)logicalType) && !m_services.count((iTextView)logicalType);
 }
 
 //-------------------------------------------------------------------------
@@ -2374,8 +2258,7 @@ bool IServices::isCustomService(const Text &logicalType) noexcept {
 /// @param[in] logicalType
 ///		The protocol type to find
 //-------------------------------------------------------------------------
-ErrorOr<IServices::ServiceDefinitionPtr>
-IServices::getServiceDefinitionFromService(
+ErrorOr<IServices::ServiceDefinitionPtr> IServices::getServiceDefinitionFromService(
     const json::Value &service) noexcept {
     // Look up the logical type of the service
     ErrorOr<Text> type = IServiceEndpoint::getLogicalType(service);
@@ -2412,8 +2295,7 @@ ErrorOr<json::Value> IServices::getServiceSchemas() noexcept {
             if (ServiceName && ServiceName.val() != logicalType) continue;
 
             // If this is marked as internal, skip it
-            if (def.capabilities & url::UrlConfig::PROTOCOL_CAPS::INTERNAL)
-                continue;
+            if (def.capabilities & url::UrlConfig::PROTOCOL_CAPS::INTERNAL) continue;
 
             // Does the caller wants the whole thing
             if (ServiceCat) {
@@ -2427,12 +2309,9 @@ ErrorOr<json::Value> IServices::getServiceSchemas() noexcept {
             }
 
             // Save some additional info
-            schemas[logicalType]["title"] =
-                def.serviceDefinition["title"].asString();
-            schemas[logicalType]["protocol"] =
-                def.serviceDefinition["protocol"].asString();
-            schemas[logicalType]["prefix"] =
-                def.serviceDefinition["prefix"].asString();
+            schemas[logicalType]["title"] = def.serviceDefinition["title"].asString();
+            schemas[logicalType]["protocol"] = def.serviceDefinition["protocol"].asString();
+            schemas[logicalType]["prefix"] = def.serviceDefinition["prefix"].asString();
             schemas[logicalType]["plans"] = def.plans;
             schemas[logicalType]["capabilities"] = def.capabilities;
             schemas[logicalType]["classType"] = def.classType;
@@ -2440,33 +2319,27 @@ ErrorOr<json::Value> IServices::getServiceSchemas() noexcept {
 
             // Copy over the lane info
             if (def.serviceDefinition.isMember("description"))
-                schemas[logicalType]["description"] =
-                    def.serviceDefinition["description"];
+                schemas[logicalType]["description"] = def.serviceDefinition["description"];
 
             // Copy over the lane info
-            if (def.serviceDefinition.isMember("lanes"))
-                schemas[logicalType]["lanes"] = def.serviceDefinition["lanes"];
+            if (def.serviceDefinition.isMember("lanes")) schemas[logicalType]["lanes"] = def.serviceDefinition["lanes"];
 
             // Copy over the input info (replaces lanes)
-            if (def.serviceDefinition.isMember("input"))
-                schemas[logicalType]["input"] = def.serviceDefinition["input"];
+            if (def.serviceDefinition.isMember("input")) schemas[logicalType]["input"] = def.serviceDefinition["input"];
 
             // Copy over the invoke info
             if (def.serviceDefinition.isMember("invoke"))
                 schemas[logicalType]["invoke"] = def.serviceDefinition["invoke"];
 
             // Copy over the render info
-            if (def.serviceDefinition.isMember("tile"))
-                schemas[logicalType]["tile"] = def.serviceDefinition["tile"];
+            if (def.serviceDefinition.isMember("tile")) schemas[logicalType]["tile"] = def.serviceDefinition["tile"];
 
             // Copy over the render info
-            if (def.serviceDefinition.isMember("icon"))
-                schemas[logicalType]["icon"] = def.serviceDefinition["icon"];
+            if (def.serviceDefinition.isMember("icon")) schemas[logicalType]["icon"] = def.serviceDefinition["icon"];
 
             // Copy over the render info
             if (def.serviceDefinition.isMember("documentation"))
-                schemas[logicalType]["documentation"] =
-                    def.serviceDefinition["documentation"];
+                schemas[logicalType]["documentation"] = def.serviceDefinition["documentation"];
         }
     }
 

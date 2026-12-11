@@ -173,9 +173,8 @@ public:
     /// @details
     ///		Build the tag
     //-----------------------------------------------------------------
-    static auto build(void *pBuffer,
-                      STREAM_TYPE streamType = STREAM_TYPE::STREAM_DATA,
-                      Dword streamAttributes = 0, Text *pStreamName = nullptr) {
+    static auto build(void *pBuffer, STREAM_TYPE streamType = STREAM_TYPE::STREAM_DATA, Dword streamAttributes = 0,
+                      Text *pStreamName = nullptr) {
         static Text empty;
 
         // Given a generic memory block, cast over to the appropriate type

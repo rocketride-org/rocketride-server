@@ -34,8 +34,7 @@ TEST_CASE("string::urlEncode") {
 
     SECTION("String with space") {
         REQUIRE(string::urlEncode("test string") == "test%20string");
-        REQUIRE(string::urlEncode("This Is A Test") ==
-                "This%20Is%20A%20Test");
+        REQUIRE(string::urlEncode("This Is A Test") == "This%20Is%20A%20Test");
     }
 
     SECTION("String with slash to bypass") {
@@ -45,17 +44,15 @@ TEST_CASE("string::urlEncode") {
 
     SECTION("String with slash to encode") {
         REQUIRE(string::urlEncode("test/string", true) == "test%2Fstring");
-        REQUIRE(string::urlEncode("This/Is/A/Test", true) ==
-                "This%2FIs%2FA%2FTest");
+        REQUIRE(string::urlEncode("This/Is/A/Test", true) == "This%2FIs%2FA%2FTest");
     }
 
     SECTION("Filename") {
-        REQUIRE(string::urlEncode(
-                    "1096-9888(200006)35:6<659::aid-jms5>3.0.co;2-v.pdf") ==
+        REQUIRE(string::urlEncode("1096-9888(200006)35:6<659::aid-jms5>3.0.co;2-v.pdf") ==
                 "1096-9888%28200006%2935%3A6%3C659%3A%3Aaid-jms5%3E3.0.co%3B2-"
                 "v.pdf");
         REQUIRE(string::urlEncode("1096-9888%28200006%2935%3A6%3C659%3A%"
-                                      "3Aaid-jms5%3E3.0.co%3B2-v.pdf") ==
+                                  "3Aaid-jms5%3E3.0.co%3B2-v.pdf") ==
                 "1096-9888%2528200006%252935%253A6%253C659%253A%253Aaid-jms5%"
                 "253E3.0.co%253B2-v.pdf");
     }

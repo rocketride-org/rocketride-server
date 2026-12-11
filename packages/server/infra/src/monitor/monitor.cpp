@@ -59,8 +59,7 @@ void Monitor::startMonitor() noexcept {
     ASSERT(!m_started);
 
     // Create the thread
-    m_updateThread = async::Thread{_location, "Status",
-                                   std::bind(&Monitor::updateProcess, this)};
+    m_updateThread = async::Thread{_location, "Status", std::bind(&Monitor::updateProcess, this)};
 
     // And start it
     m_updateThread->start();
@@ -119,10 +118,7 @@ Error Monitor::exit(Error &&ccode) noexcept { return ccode; }
 ///	@param[in]	path
 ///		Path to the crash dump file
 //-----------------------------------------------------------------
-void Monitor::onCrashDumpCreated(Location location,
-                                 const file::Path &path) noexcept {
-    return;
-}
+void Monitor::onCrashDumpCreated(Location location, const file::Path &path) noexcept { return; }
 
 //-----------------------------------------------------------------
 ///	@details

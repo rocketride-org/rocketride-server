@@ -26,9 +26,7 @@
 namespace rocketride::time {
 
 // Formats a date time according to a format specifier
-Text formatDateTime(SystemStamp time, const Text &fmt) noexcept {
-    return date::format(fmt, floor<seconds>(time));
-}
+Text formatDateTime(SystemStamp time, const Text &fmt) noexcept { return date::format(fmt, floor<seconds>(time)); }
 
 // Parses a date time string
 ErrorOr<SystemStamp> parseDateTime(const Text &date, const Text &fmt) noexcept {
@@ -50,17 +48,13 @@ ErrorOr<SystemStamp> parseDateTime(const Text &date, const Text &fmt) noexcept {
     // calling date::from_stream with nullptr for the unneeded parameters
     // creates a lot of ambiguity that would require casts to fix
     date::parse_manip ctx{fmt, tp};
-    date::from_stream(in, ctx.format_.c_str(), ctx.tp_, ctx.abbrev_,
-                      ctx.offset_);
+    date::from_stream(in, ctx.format_.c_str(), ctx.tp_, ctx.abbrev_, ctx.offset_);
 #if 0
 	// Old code
 	in >> date::parse(fmt, tp);
 #endif
 
-    if (in.fail())
-        return Error{
-            Ec::StringParse, _location, "Failed to parse date time:", date,
-            "with format:",  fmt};
+    if (in.fail()) return Error{Ec::StringParse, _location, "Failed to parse date time:", date, "with format:", fmt};
     return SystemStamp{tp};
 }
 

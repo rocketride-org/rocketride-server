@@ -30,19 +30,16 @@ class DecryptCtx : public CipherCtx {
 public:
     using Parent = CipherCtx;
 
-    DecryptCtx(const Key &key, InputData iv) noexcept(false)
-        : Parent(key, iv, false) {}
+    DecryptCtx(const Key &key, InputData iv) noexcept(false) : Parent(key, iv, false) {}
 
     Error reset() noexcept override;
     using Parent::update;
-    Error update(size_t inlen, const uint8_t *in, size_t *outlen,
-                 uint8_t *out) noexcept override;
+    Error update(size_t inlen, const uint8_t *in, size_t *outlen, uint8_t *out) noexcept override;
     using Parent::finalize;
     Error finalize(size_t *outlen, uint8_t *out) noexcept override;
 
     // Fully decrypt a single buffer; will reset, update, then finalize
-    Error decrypt(size_t ulen, const uint8_t *u, size_t *rlen,
-                  uint8_t *r) noexcept;
+    Error decrypt(size_t ulen, const uint8_t *u, size_t *rlen, uint8_t *r) noexcept;
     ErrorOr<OutputData> decrypt(InputData in, OutputData out) noexcept;
     ErrorOr<Buffer> decrypt(InputData in, size_t outLength) noexcept;
 };

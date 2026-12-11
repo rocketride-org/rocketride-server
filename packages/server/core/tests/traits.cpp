@@ -71,8 +71,7 @@ TEST_CASE("traits") {
 
         static_assert(!IsContiguousPodContainer<std::list<int>>());
         static_assert(!IsContiguousPodContainer<std::map<int, int>>());
-        static_assert(
-            !IsContiguousPodContainer<std::unordered_map<int, int>>());
+        static_assert(!IsContiguousPodContainer<std::unordered_map<int, int>>());
         static_assert(!IsContiguousPodContainer<std::set<int>>());
     }
 

@@ -28,7 +28,6 @@
 
 namespace rocketride::string {
 
-ROCKETRIDE_CORE_API Text urlEncode(TextView input,
-                                   bool encodeSlash = false) noexcept;
+ROCKETRIDE_CORE_API Text urlEncode(TextView input, bool encodeSlash = false) noexcept;
 
 }  // namespace rocketride::string

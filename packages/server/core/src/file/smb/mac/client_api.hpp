@@ -62,10 +62,7 @@ enum lsa_SidType {
     SID_NAME_COMPUTER = (int)(9),
     SID_NAME_LABEL = (int)(10)
 };
-enum security_acl_revision {
-    SECURITY_ACL_REVISION_NT4 = (int)(2),
-    SECURITY_ACL_REVISION_ADS = (int)(4)
-};
+enum security_acl_revision { SECURITY_ACL_REVISION_NT4 = (int)(2), SECURITY_ACL_REVISION_ADS = (int)(4) };
 struct smbXcli_tcon {
     bool is_smb1;
     uint32_t fs_attributes;
@@ -95,21 +92,17 @@ union security_ace_object_type {
 } /* [nodiscriminant] */;
 
 union security_ace_object_inherited_type {
-    struct sambc_GUID
-        inherited_type; /* [case(SEC_ACE_INHERITED_OBJECT_TYPE_PRESENT)] */
+    struct sambc_GUID inherited_type; /* [case(SEC_ACE_INHERITED_OBJECT_TYPE_PRESENT)] */
 } /*[nodiscriminant,public] */;
 struct security_ace_object {
     uint32_t flags;
-    union security_ace_object_type
-        type; /* [switch_is(flags&SEC_ACE_OBJECT_TYPE_PRESENT)] */
+    union security_ace_object_type type;  // [switch_is(flags&SEC_ACE_OBJECT_TYPE_PRESENT)]
     union security_ace_object_inherited_type
-        inherited_type; /* [switch_is(flags&SEC_ACE_INHERITED_OBJECT_TYPE_PRESENT)]
-                         */
+        inherited_type;  // [switch_is(flags&SEC_ACE_INHERITED_OBJECT_TYPE_PRESENT)]
 };
 
 union security_ace_object_ctr {
-    struct security_ace_object
-        object; /* [case(SEC_ACE_TYPE_ACCESS_ALLOWED_OBJECT)] */
+    struct security_ace_object object; /* [case(SEC_ACE_TYPE_ACCESS_ALLOWED_OBJECT)] */
 } /* [nodiscriminant,public] */;
 
 enum security_ace_type {
@@ -129,14 +122,14 @@ struct security_ace {
     uint8_t flags;
     uint16_t size; /* [value(ndr_size_security_ace(r,ndr->flags))] */
     uint32_t access_mask;
-    union security_ace_object_ctr object; /* [switch_is(type)] */
+    union security_ace_object_ctr object;  // [switch_is(type)]
     struct dom_sid trustee;
 } /* [gensize,nopull,nosize,public] */;
 
 struct security_id {
-    uint8_t revision;                 // SID revision level
-    uint8_t sub_authority_count;      // Number of sub-authorities
-    uint8_t identifier_authority[6];  // Identifier authority
+    uint8_t revision;                                 // SID revision level
+    uint8_t sub_authority_count;                      // Number of sub-authorities
+    uint8_t identifier_authority[6];                  // Identifier authority
     uint32_t sub_authority[SID_MAX_SUB_AUTHORITIES];  // Sub-authorities
 };
 
@@ -178,11 +171,7 @@ struct policy_handle {
 } /* [public] */;
 
 /// ndr
-enum ndr_compression_alg {
-    NDR_COMPRESSION_MSZIP_CAB = 1,
-    NDR_COMPRESSION_MSZIP = 2,
-    NDR_COMPRESSION_XPRESS = 3
-};
+enum ndr_compression_alg { NDR_COMPRESSION_MSZIP_CAB = 1, NDR_COMPRESSION_MSZIP = 2, NDR_COMPRESSION_XPRESS = 3 };
 
 struct ndr_compression_state {
     enum ndr_compression_alg type;
@@ -277,13 +266,10 @@ struct ndr_push {
     /* this is used to ensure we generate unique reference IDs */
     uint32_t ptr_count;
 };
-typedef enum ndr_err_code (*ndr_push_flags_fn_t)(struct ndr_push *,
-                                                 int ndr_flags, const void *);
-typedef enum ndr_err_code (*ndr_pull_flags_fn_t)(struct ndr_pull *,
-                                                 int ndr_flags, void *);
+typedef enum ndr_err_code (*ndr_push_flags_fn_t)(struct ndr_push *, int ndr_flags, const void *);
+typedef enum ndr_err_code (*ndr_pull_flags_fn_t)(struct ndr_pull *, int ndr_flags, void *);
 typedef void (*ndr_print_fn_t)(struct ndr_print *, const char *, const void *);
-typedef void (*ndr_print_function_t)(struct ndr_print *, const char *, int,
-                                     const void *);
+typedef void (*ndr_print_function_t)(struct ndr_print *, const char *, int, const void *);
 struct ndr_interface_call_pipe {
     const char *name;
     const char *chunk_struct_name;
@@ -340,28 +326,25 @@ namespace rocketride::file::smb {
 // #define PERFORMANCE_TEST_SMB
 
 #if defined(PERFORMANCE_TEST_SMB)
-#define PERFORMANCE_TEST_SMB_GET_FULL_VARIABLE_NAME(VariableName) \
-    VariableName##Impl
-#define PERFORMANCE_TEST_SMB_DECLARE(VariableType, VariableName,            \
-                                     FunctionSignature, FunctionParameters) \
-    decltype(VariableType) VariableName##Impl = {};                         \
-    mutable time::Duration VariableName##Duration = {};                     \
-    mutable long long VariableName##Count = {};                             \
-    auto VariableName FunctionSignature const noexcept {                    \
-        auto start = time::now();                                           \
-        auto returnValue = VariableName##Impl FunctionParameters;           \
-        auto end = time::now();                                             \
-        VariableName##Duration += end - start;                              \
-        ++VariableName##Count;                                              \
-        return returnValue;                                                 \
+#define PERFORMANCE_TEST_SMB_GET_FULL_VARIABLE_NAME(VariableName) VariableName##Impl
+#define PERFORMANCE_TEST_SMB_DECLARE(VariableType, VariableName, FunctionSignature, FunctionParameters) \
+    decltype(VariableType) VariableName##Impl = {};                                                     \
+    mutable time::Duration VariableName##Duration = {};                                                 \
+    mutable long long VariableName##Count = {};                                                         \
+    auto VariableName FunctionSignature const noexcept {                                                \
+        auto start = time::now();                                                                       \
+        auto returnValue = VariableName##Impl FunctionParameters;                                       \
+        auto end = time::now();                                                                         \
+        VariableName##Duration += end - start;                                                          \
+        ++VariableName##Count;                                                                          \
+        return returnValue;                                                                             \
     }
-#define PERFORMANCE_TEST_SMB_PRINT_STATISTICS(VariableName)        \
-    LOG(Always, "Calls to {}: total number {}, total duration {}", \
-        #VariableName, VariableName##Count, _ts(VariableName##Duration));
+#define PERFORMANCE_TEST_SMB_PRINT_STATISTICS(VariableName)                                            \
+    LOG(Always, "Calls to {}: total number {}, total duration {}", #VariableName, VariableName##Count, \
+        _ts(VariableName##Duration));
 #else
 #define PERFORMANCE_TEST_SMB_GET_FULL_VARIABLE_NAME(VariableName) VariableName
-#define PERFORMANCE_TEST_SMB_DECLARE(VariableType, VariableName,            \
-                                     FunctionSignature, FunctionParameters) \
+#define PERFORMANCE_TEST_SMB_DECLARE(VariableType, VariableName, FunctionSignature, FunctionParameters) \
     decltype(VariableType) VariableName = {};
 #define PERFORMANCE_TEST_SMB_PRINT_STATISTICS(VariableName)
 #endif
@@ -369,32 +352,26 @@ namespace rocketride::file::smb {
 #define PERFORMANCE_TEST_SMB_INIT(VariableType, VariableName, FunctionName) \
     PERFORMANCE_TEST_SMB_GET_FULL_VARIABLE_NAME(VariableName) =             \
         *plat::dynamicBind<decltype(VariableType)>(libPath, FunctionName)
-#define PERFORMANCE_TEST_SMB_INIT_OPTIONAL(VariableType, VariableName,        \
-                                           FunctionName)                      \
-    {                                                                         \
-        auto function =                                                       \
-            plat::dynamicBind<decltype(VariableType)>(libPath, FunctionName); \
-        if (function.hasValue()) {                                            \
-            PERFORMANCE_TEST_SMB_GET_FULL_VARIABLE_NAME(VariableName) =       \
-                *function;                                                    \
-            LOG(Smb, "Method {} detected", FunctionName);                     \
-        } else {                                                              \
-            LOG(Smb, "Method {} NOT detected", FunctionName);                 \
-        }                                                                     \
+#define PERFORMANCE_TEST_SMB_INIT_OPTIONAL(VariableType, VariableName, FunctionName)      \
+    {                                                                                     \
+        auto function = plat::dynamicBind<decltype(VariableType)>(libPath, FunctionName); \
+        if (function.hasValue()) {                                                        \
+            PERFORMANCE_TEST_SMB_GET_FULL_VARIABLE_NAME(VariableName) = *function;        \
+            LOG(Smb, "Method {} detected", FunctionName);                                 \
+        } else {                                                                          \
+            LOG(Smb, "Method {} NOT detected", FunctionName);                             \
+        }                                                                                 \
     }
 
 using Context = void;
 
 // Declarations of SMB client library that have no native Unix correlate
 namespace lib {
-void authCallback(const char *server, const char *share, char *workgroup,
-                  int workgroupLen, char *username, int usernameLen,
-                  char *password, int passwordLen);
+void authCallback(const char *server, const char *share, char *workgroup, int workgroupLen, char *username,
+                  int usernameLen, char *password, int passwordLen);
 
-void authCallbackWithContext(Context *ctx, const char *server,
-                             const char *share, char *workgroup,
-                             int workgroupLen, char *username, int usernameLen,
-                             char *password, int passwordLen);
+void authCallbackWithContext(Context *ctx, const char *server, const char *share, char *workgroup, int workgroupLen,
+                             char *username, int usernameLen, char *password, int passwordLen);
 
 void logCallback(void *userData, int level, const char *msg);
 
@@ -459,33 +436,24 @@ int init(decltype(&authCallback) callback, int debugLevel) noexcept;
 const char *version() noexcept;
 
 Context *new_context() noexcept;
-int getxattr(const char *fname, const char *name, const void *value,
-             size_t size);
+int getxattr(const char *fname, const char *name, const void *value, size_t size);
 int listxattr(const char *url, char *list, size_t size);
 void gfree_all(void);
 
-uint32_t cli_full_connection_creds(TALLOC_CTX *mem_ctx,
-                                   struct cli_state **output_cli,
-                                   const char *my_name, const char *dest_host,
-                                   const struct sockaddr_storage *dest_ss,
-                                   int port, const char *service,
-                                   const char *service_type,
-                                   struct cli_credentials *creds, int flags);
+uint32_t cli_full_connection_creds(TALLOC_CTX *mem_ctx, struct cli_state **output_cli, const char *my_name,
+                                   const char *dest_host, const struct sockaddr_storage *dest_ss, int port,
+                                   const char *service, const char *service_type, struct cli_credentials *creds,
+                                   int flags);
 
-struct cli_credentials *cli_session_creds_init(
-    TALLOC_CTX *mem_ctx, const char *username, const char *domain,
-    const char *realm, const char *password, bool use_kerberos,
-    bool fallback_after_kerberos, bool use_ccache, bool password_is_nt_hash);
+struct cli_credentials *cli_session_creds_init(TALLOC_CTX *mem_ctx, const char *username, const char *domain,
+                                               const char *realm, const char *password, bool use_kerberos,
+                                               bool fallback_after_kerberos, bool use_ccache, bool password_is_nt_hash);
 
-uint32_t cli_ntcreate(struct cli_state *cli, const char *fname,
-                      uint32_t CreatFlags, uint32_t DesiredAccess,
-                      uint32_t FileAttributes, uint32_t ShareAccess,
-                      uint32_t CreateDisposition, uint32_t CreateOptions,
-                      uint8_t SecurityFlags, uint16_t *pfid,
-                      struct smb_create_returns *cr);
+uint32_t cli_ntcreate(struct cli_state *cli, const char *fname, uint32_t CreatFlags, uint32_t DesiredAccess,
+                      uint32_t FileAttributes, uint32_t ShareAccess, uint32_t CreateDisposition, uint32_t CreateOptions,
+                      uint8_t SecurityFlags, uint16_t *pfid, struct smb_create_returns *cr);
 
-uint32_t cli_query_security_descriptor(struct cli_state *cli, uint16_t fnum,
-                                       uint32_t sec_info, TALLOC_CTX *mem_ctx,
+uint32_t cli_query_security_descriptor(struct cli_state *cli, uint16_t fnum, uint32_t sec_info, TALLOC_CTX *mem_ctx,
                                        struct security_descriptor **sd);
 
 TALLOC_CTX *_talloc_tos();
@@ -495,28 +463,20 @@ char *sid_to_fstring(char sidstr_out[256], const struct dom_sid *sid);
 const char *lp_netbios_name();
 const char *lp_workgroup();
 uint32_t cli_close(struct cli_state *cli, uint16_t fnum);
-uint32_t cli_tree_connect(struct cli_state *cli, const char *share,
-                          const char *dev, const char *pass);
-uint32_t cli_rpc_pipe_open_noauth(struct cli_state *cli,
-                                  const struct ndr_interface_table *table,
+uint32_t cli_tree_connect(struct cli_state *cli, const char *share, const char *dev, const char *pass);
+uint32_t cli_rpc_pipe_open_noauth(struct cli_state *cli, const struct ndr_interface_table *table,
                                   struct rpc_pipe_client **presult);
-uint32_t rpccli_lsa_open_policy(struct rpc_pipe_client *cli,
-                                TALLOC_CTX *mem_ctx, bool sec_qos,
-                                uint32_t des_access, struct policy_handle *pol);
+uint32_t rpccli_lsa_open_policy(struct rpc_pipe_client *cli, TALLOC_CTX *mem_ctx, bool sec_qos, uint32_t des_access,
+                                struct policy_handle *pol);
 
-uint32_t rpccli_lsa_lookup_sids(struct rpc_pipe_client *cli,
-                                TALLOC_CTX *mem_ctx, struct policy_handle *pol,
-                                int num_sids, const struct dom_sid *sids,
-                                char ***pdomains, char ***pnames,
+uint32_t rpccli_lsa_lookup_sids(struct rpc_pipe_client *cli, TALLOC_CTX *mem_ctx, struct policy_handle *pol,
+                                int num_sids, const struct dom_sid *sids, char ***pdomains, char ***pnames,
                                 enum lsa_SidType **ptypes);
 
 TALLOC_CTX *_talloc_stackframe(const char *location);
 bool cli_state_has_tcon(struct cli_state *cli);
-void cli_state_save_tcon_share(struct cli_state *cli,
-                               struct smbXcli_tcon **_tcon_ret,
-                               char **_sharename_ret);
-void cli_state_restore_tcon_share(struct cli_state *cli,
-                                  struct smbXcli_tcon *tcon, char *share);
+void cli_state_save_tcon_share(struct cli_state *cli, struct smbXcli_tcon **_tcon_ret, char **_sharename_ret);
+void cli_state_restore_tcon_share(struct cli_state *cli, struct smbXcli_tcon *tcon, char *share);
 typedef struct ndr_interface_table ndr_interface_table_def;
 typedef struct ndr_interface_call ndr_interface_call_def;
 typedef struct ndr_interface_public_struct ndr_interface_public_struct_def;
@@ -527,12 +487,9 @@ Context *set_context(Context *ctx) noexcept;
 int free_context(Context *ctx, int shutdown_ctx) noexcept;
 
 void setDebug(Context *ctx, int debug) noexcept;
-void setLogCallback(Context *ctx, void *userData,
-                    decltype(&logCallback) callback) noexcept;
-void setFunctionAuthData(Context *ctx,
-                         decltype(&authCallback) callback) noexcept;
-void setFunctionAuthDataWithContext(
-    Context *ctx, decltype(&authCallbackWithContext) callback) noexcept;
+void setLogCallback(Context *ctx, void *userData, decltype(&logCallback) callback) noexcept;
+void setFunctionAuthData(Context *ctx, decltype(&authCallback) callback) noexcept;
+void setFunctionAuthDataWithContext(Context *ctx, decltype(&authCallbackWithContext) callback) noexcept;
 void setOptionUseKerberos(Context *ctx, int b) noexcept;
 void setOptionFallbackAfterKerberos(Context *ctx, int b) noexcept;
 
@@ -546,45 +503,33 @@ struct ClientApi {
     ClientApi(const file::Path &libPath) noexcept(false) {
         // General
         init = *plat::dynamicBind<decltype(lib::init)>(libPath, "smbc_init");
-        version =
-            *plat::dynamicBind<decltype(lib::version)>(libPath, "smbc_version");
+        version = *plat::dynamicBind<decltype(lib::version)>(libPath, "smbc_version");
 
         // Context management
-        new_context = *plat::dynamicBind<decltype(lib::new_context)>(
-            libPath, "smbc_new_context");
-        init_context = *plat::dynamicBind<decltype(lib::init_context)>(
-            libPath, "smbc_init_context");
-        set_context = *plat::dynamicBind<decltype(lib::set_context)>(
-            libPath, "smbc_set_context");
-        free_context = *plat::dynamicBind<decltype(lib::free_context)>(
-            libPath, "smbc_free_context");
+        new_context = *plat::dynamicBind<decltype(lib::new_context)>(libPath, "smbc_new_context");
+        init_context = *plat::dynamicBind<decltype(lib::init_context)>(libPath, "smbc_init_context");
+        set_context = *plat::dynamicBind<decltype(lib::set_context)>(libPath, "smbc_set_context");
+        free_context = *plat::dynamicBind<decltype(lib::free_context)>(libPath, "smbc_free_context");
 
         // Context configuration
-        setDebug = *plat::dynamicBind<decltype(lib::setDebug)>(libPath,
-                                                               "smbc_setDebug");
+        setDebug = *plat::dynamicBind<decltype(lib::setDebug)>(libPath, "smbc_setDebug");
         setFunctionAuthData =
-            *plat::dynamicBind<decltype(lib::setFunctionAuthData)>(
-                libPath, "smbc_setFunctionAuthData");
-        setFunctionAuthDataWithContext =
-            *plat::dynamicBind<decltype(lib::setFunctionAuthDataWithContext)>(
-                libPath, "smbc_setFunctionAuthDataWithContext");
+            *plat::dynamicBind<decltype(lib::setFunctionAuthData)>(libPath, "smbc_setFunctionAuthData");
+        setFunctionAuthDataWithContext = *plat::dynamicBind<decltype(lib::setFunctionAuthDataWithContext)>(
+            libPath, "smbc_setFunctionAuthDataWithContext");
         setOptionUseKerberos =
-            *plat::dynamicBind<decltype(lib::setOptionUseKerberos)>(
-                libPath, "smbc_setOptionUseKerberos");
-        setOptionFallbackAfterKerberos =
-            *plat::dynamicBind<decltype(lib::setOptionFallbackAfterKerberos)>(
-                libPath, "smbc_setOptionFallbackAfterKerberos");
+            *plat::dynamicBind<decltype(lib::setOptionUseKerberos)>(libPath, "smbc_setOptionUseKerberos");
+        setOptionFallbackAfterKerberos = *plat::dynamicBind<decltype(lib::setOptionFallbackAfterKerberos)>(
+            libPath, "smbc_setOptionFallbackAfterKerberos");
         // smbc_setLogCallback is not supported by version 4.3.8, which is the
         // default for Ubuntu 16
-        setLogCallback = plat::dynamicBind<decltype(lib::setLogCallback)>(
-            libPath, "smbc_setLogCallback");
+        setLogCallback = plat::dynamicBind<decltype(lib::setLogCallback)>(libPath, "smbc_setLogCallback");
 
         // Directory
         PERFORMANCE_TEST_SMB_INIT(lib::opendir, opendir, "smbc_opendir");
         PERFORMANCE_TEST_SMB_INIT(lib::closedir, closedir, "smbc_closedir");
         PERFORMANCE_TEST_SMB_INIT(lib::readdir, readdir, "smbc_readdir");
-        PERFORMANCE_TEST_SMB_INIT_OPTIONAL(lib::readdirplus2, readdirplus2,
-                                           "smbc_readdirplus2");
+        PERFORMANCE_TEST_SMB_INIT_OPTIONAL(lib::readdirplus2, readdirplus2, "smbc_readdirplus2");
 
         mkdir = *plat::dynamicBind<decltype(::mkdir)>(libPath, "smbc_mkdir");
         rmdir = *plat::dynamicBind<decltype(::rmdir)>(libPath, "smbc_rmdir");
@@ -597,72 +542,45 @@ struct ClientApi {
         read = *plat::dynamicBind<decltype(::read)>(libPath, "smbc_read");
         write = *plat::dynamicBind<decltype(::write)>(libPath, "smbc_write");
         lseek = *plat::dynamicBind<decltype(::lseek)>(libPath, "smbc_lseek");
-        ftruncate = *plat::dynamicBind<decltype(::ftruncate)>(libPath,
-                                                              "smbc_ftruncate");
-        getxattr = *plat::dynamicBind<decltype(lib::getxattr)>(libPath,
-                                                               "smbc_getxattr");
-        listxattr = *plat::dynamicBind<decltype(lib::listxattr)>(
-            libPath, "smbc_listxattr");
+        ftruncate = *plat::dynamicBind<decltype(::ftruncate)>(libPath, "smbc_ftruncate");
+        getxattr = *plat::dynamicBind<decltype(lib::getxattr)>(libPath, "smbc_getxattr");
+        listxattr = *plat::dynamicBind<decltype(lib::listxattr)>(libPath, "smbc_listxattr");
         // Either files or directories
         PERFORMANCE_TEST_SMB_INIT(::stat, stat, "smbc_stat");
         rename = *plat::dynamicBind<decltype(::rename)>(libPath, "smbc_rename");
         unlink = *plat::dynamicBind<decltype(::unlink)>(libPath, "smbc_unlink");
         chmod = *plat::dynamicBind<decltype(::chmod)>(libPath, "smbc_chmod");
         cli_full_connection_creds =
-            *plat::dynamicBind<decltype(lib::cli_full_connection_creds)>(
-                libPath, "cli_full_connection_creds");
-        gfree_all =
-            *plat::dynamicBind<decltype(lib::gfree_all)>(libPath, "gfree_all");
-        cli_ntcreate = *plat::dynamicBind<decltype(lib::cli_ntcreate)>(
-            libPath, "cli_ntcreate");
+            *plat::dynamicBind<decltype(lib::cli_full_connection_creds)>(libPath, "cli_full_connection_creds");
+        gfree_all = *plat::dynamicBind<decltype(lib::gfree_all)>(libPath, "gfree_all");
+        cli_ntcreate = *plat::dynamicBind<decltype(lib::cli_ntcreate)>(libPath, "cli_ntcreate");
         cli_query_security_descriptor =
-            *plat::dynamicBind<decltype(lib::cli_query_security_descriptor)>(
-                libPath, "cli_query_security_descriptor");
-        cli_close =
-            *plat::dynamicBind<decltype(lib::cli_close)>(libPath, "cli_close");
-        talloc_tos = *plat::dynamicBind<decltype(lib::_talloc_tos)>(
-            libPath, "_talloc_tos");
-        talloc_move = *plat::dynamicBind<decltype(lib::_talloc_move)>(
-            libPath, "_talloc_move");
-        talloc_free = *plat::dynamicBind<decltype(lib::_talloc_free)>(
-            libPath, "_talloc_free");
-        cli_tree_connect = *plat::dynamicBind<decltype(lib::cli_tree_connect)>(
-            libPath, "cli_tree_connect");
+            *plat::dynamicBind<decltype(lib::cli_query_security_descriptor)>(libPath, "cli_query_security_descriptor");
+        cli_close = *plat::dynamicBind<decltype(lib::cli_close)>(libPath, "cli_close");
+        talloc_tos = *plat::dynamicBind<decltype(lib::_talloc_tos)>(libPath, "_talloc_tos");
+        talloc_move = *plat::dynamicBind<decltype(lib::_talloc_move)>(libPath, "_talloc_move");
+        talloc_free = *plat::dynamicBind<decltype(lib::_talloc_free)>(libPath, "_talloc_free");
+        cli_tree_connect = *plat::dynamicBind<decltype(lib::cli_tree_connect)>(libPath, "cli_tree_connect");
         cli_rpc_pipe_open_noauth =
-            *plat::dynamicBind<decltype(lib::cli_rpc_pipe_open_noauth)>(
-                libPath, "cli_rpc_pipe_open_noauth");
+            *plat::dynamicBind<decltype(lib::cli_rpc_pipe_open_noauth)>(libPath, "cli_rpc_pipe_open_noauth");
         rpccli_lsa_open_policy =
-            *plat::dynamicBind<decltype(lib::rpccli_lsa_open_policy)>(
-                libPath, "rpccli_lsa_open_policy");
+            *plat::dynamicBind<decltype(lib::rpccli_lsa_open_policy)>(libPath, "rpccli_lsa_open_policy");
         rpccli_lsa_lookup_sids =
-            *plat::dynamicBind<decltype(lib::rpccli_lsa_lookup_sids)>(
-                libPath, "rpccli_lsa_lookup_sids");
-        talloc_stackframe =
-            *plat::dynamicBind<decltype(lib::_talloc_stackframe)>(
-                libPath, "_talloc_stackframe");
-        cli_state_has_tcon =
-            *plat::dynamicBind<decltype(lib::cli_state_has_tcon)>(
-                libPath, "cli_state_has_tcon");
+            *plat::dynamicBind<decltype(lib::rpccli_lsa_lookup_sids)>(libPath, "rpccli_lsa_lookup_sids");
+        talloc_stackframe = *plat::dynamicBind<decltype(lib::_talloc_stackframe)>(libPath, "_talloc_stackframe");
+        cli_state_has_tcon = *plat::dynamicBind<decltype(lib::cli_state_has_tcon)>(libPath, "cli_state_has_tcon");
         cli_state_save_tcon_share =
-            *plat::dynamicBind<decltype(lib::cli_state_save_tcon_share)>(
-                libPath, "cli_state_save_tcon_share");
+            *plat::dynamicBind<decltype(lib::cli_state_save_tcon_share)>(libPath, "cli_state_save_tcon_share");
         cli_state_restore_tcon_share =
-            *plat::dynamicBind<decltype(lib::cli_state_restore_tcon_share)>(
-                libPath, "cli_state_restore_tcon_share");
-        ndr_table_lsarpc = plat::dynamicBind<lib::ndr_interface_table_def>(
-            libPath, "ndr_table_lsarpc");
-        string_to_sid = *plat::dynamicBind<decltype(lib::string_to_sid)>(
-            libPath, "string_to_sid");
+            *plat::dynamicBind<decltype(lib::cli_state_restore_tcon_share)>(libPath, "cli_state_restore_tcon_share");
+        ndr_table_lsarpc = plat::dynamicBind<lib::ndr_interface_table_def>(libPath, "ndr_table_lsarpc");
+        string_to_sid = *plat::dynamicBind<decltype(lib::string_to_sid)>(libPath, "string_to_sid");
 
-        sid_to_fstring = *plat::dynamicBind<decltype(lib::sid_to_fstring)>(
-            libPath, "sid_to_fstring");
-        lp_netbios_name = *plat::dynamicBind<decltype(lib::lp_netbios_name)>(
-            libPath, "lp_netbios_name");
-        lp_workgroup = *plat::dynamicBind<decltype(lib::lp_workgroup)>(
-            libPath, "lp_netbios_name");
+        sid_to_fstring = *plat::dynamicBind<decltype(lib::sid_to_fstring)>(libPath, "sid_to_fstring");
+        lp_netbios_name = *plat::dynamicBind<decltype(lib::lp_netbios_name)>(libPath, "lp_netbios_name");
+        lp_workgroup = *plat::dynamicBind<decltype(lib::lp_workgroup)>(libPath, "lp_netbios_name");
         cli_session_creds_init =
-            *plat::dynamicBind<decltype(lib::cli_session_creds_init)>(
-                libPath, "cli_session_creds_init");
+            *plat::dynamicBind<decltype(lib::cli_session_creds_init)>(libPath, "cli_session_creds_init");
     }
     ~ClientApi() noexcept {}
 
@@ -677,8 +595,7 @@ struct ClientApi {
     }
 
     bool hasReaddirplus2() const noexcept {
-        return PERFORMANCE_TEST_SMB_GET_FULL_VARIABLE_NAME(readdirplus2) !=
-               nullptr;
+        return PERFORMANCE_TEST_SMB_GET_FULL_VARIABLE_NAME(readdirplus2) != nullptr;
     }
 
     // General
@@ -694,19 +611,16 @@ struct ClientApi {
     // Context configuration
     decltype(&lib::setDebug) setDebug = {};
     decltype(&lib::setFunctionAuthData) setFunctionAuthData = {};
-    decltype(&lib::setFunctionAuthDataWithContext)
-        setFunctionAuthDataWithContext = {};
+    decltype(&lib::setFunctionAuthDataWithContext) setFunctionAuthDataWithContext = {};
     decltype(&lib::setOptionUseKerberos) setOptionUseKerberos = {};
     decltype(&lib::setOptionUseKerberos) setOptionFallbackAfterKerberos = {};
     ErrorOr<decltype(&lib::setLogCallback)> setLogCallback;
 
     // Directory
-    PERFORMANCE_TEST_SMB_DECLARE(&lib::opendir, opendir, (const char *url),
-                                 (url));
+    PERFORMANCE_TEST_SMB_DECLARE(&lib::opendir, opendir, (const char *url), (url));
     PERFORMANCE_TEST_SMB_DECLARE(&lib::closedir, closedir, (int hDir), (hDir));
     PERFORMANCE_TEST_SMB_DECLARE(&lib::readdir, readdir, (int hDir), (hDir));
-    PERFORMANCE_TEST_SMB_DECLARE(&lib::readdirplus2, readdirplus2,
-                                 (int hDir, struct ::stat *st), (hDir, st));
+    PERFORMANCE_TEST_SMB_DECLARE(&lib::readdirplus2, readdirplus2, (int hDir, struct ::stat *st), (hDir, st));
 
     decltype(&::mkdir) mkdir = {};
     decltype(&::rmdir) rmdir = {};
@@ -724,8 +638,7 @@ struct ClientApi {
     decltype(&lib::listxattr) listxattr = {};
     decltype(&lib::cli_full_connection_creds) cli_full_connection_creds = {};
     decltype(&lib::cli_ntcreate) cli_ntcreate = {};
-    decltype(&lib::cli_query_security_descriptor)
-        cli_query_security_descriptor = {};
+    decltype(&lib::cli_query_security_descriptor) cli_query_security_descriptor = {};
     decltype(&lib::cli_close) cli_close = {};
     decltype(&lib::_talloc_tos) talloc_tos = {};
     decltype(&lib::_talloc_move) talloc_move = {};
@@ -740,12 +653,10 @@ struct ClientApi {
     decltype(&lib::_talloc_stackframe) talloc_stackframe = {};
     decltype(&lib::cli_state_has_tcon) cli_state_has_tcon = {};
     decltype(&lib::cli_state_save_tcon_share) cli_state_save_tcon_share = {};
-    decltype(&lib::cli_state_restore_tcon_share) cli_state_restore_tcon_share =
-        {};
+    decltype(&lib::cli_state_restore_tcon_share) cli_state_restore_tcon_share = {};
     lib::ndr_interface_table_def *ndr_table_lsarpc = {};
     decltype(&lib::string_to_sid) string_to_sid = {};
-    PERFORMANCE_TEST_SMB_DECLARE(&::stat, stat,
-                                 (const char *url, struct stat *st), (url, st));
+    PERFORMANCE_TEST_SMB_DECLARE(&::stat, stat, (const char *url, struct stat *st), (url, st));
     decltype(&::rename) rename = {};
     decltype(&::unlink) unlink = {};
     decltype(&::chmod) chmod = {};

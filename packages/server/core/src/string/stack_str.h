@@ -31,14 +31,12 @@ inline constexpr auto StrStackAlign = alignof(std::max_align_t);
 
 // Define the generic base
 template <typename ChrT>
-using StackStrAllocator =
-    memory::ShortAllocator<ChrT, StrStackSize, StrStackAlign>;
+using StackStrAllocator = memory::ShortAllocator<ChrT, StrStackSize, StrStackAlign>;
 
 template <typename ChrT>
 using StackStrArena = typename StackStrAllocator<ChrT>::arena_type;
 
-template <typename ChrT,
-          template <typename ChrTT> typename TraitT = string::Case>
+template <typename ChrT, template <typename ChrTT> typename TraitT = string::Case>
 using StackStr = string::Str<ChrT, TraitT<ChrT>, StackStrAllocator<ChrT>>;
 
 // Define text specializations
@@ -46,15 +44,13 @@ using StackTextAllocator = StackStrAllocator<TextChr>;
 using StackTextArena = typename StackStrAllocator<TextChr>::arena_type;
 using StackText = StackStr<TextChr, string::Case>;
 using iStackText = StackStr<TextChr, string::NoCase>;
-using StackTextVector = string::StrVector<TextChr, string::Case<TextChr>,
-                                          StackStrAllocator<TextChr>>;
+using StackTextVector = string::StrVector<TextChr, string::Case<TextChr>, StackStrAllocator<TextChr>>;
 
 // Define utf16 specializations
 using StackUtf16Allocator = StackStrAllocator<Utf16Chr>;
 using StackUtf16Arena = typename StackStrAllocator<Utf16Chr>::arena_type;
 using StackUtf16 = StackStr<Utf16Chr, string::Case>;
 using iStackUtf16 = StackStr<Utf16Chr, string::NoCase>;
-using StackUtf16Vector = string::StrVector<Utf16Chr, string::Case<Utf16Chr>,
-                                           StackStrAllocator<Utf16Chr>>;
+using StackUtf16Vector = string::StrVector<Utf16Chr, string::Case<Utf16Chr>, StackStrAllocator<Utf16Chr>>;
 
 }  // namespace rocketride

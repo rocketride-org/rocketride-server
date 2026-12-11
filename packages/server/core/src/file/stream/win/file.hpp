@@ -44,8 +44,7 @@ public:
     File() = default;
 
     template <typename ChrT, typename TraitsT, typename AllocT>
-    File(const string::Str<ChrT, TraitsT, AllocT> &path,
-         Mode mode) noexcept(false) {
+    File(const string::Str<ChrT, TraitsT, AllocT> &path, Mode mode) noexcept(false) {
         *open(path, mode);
     }
 
@@ -69,21 +68,18 @@ public:
         // Extract the file handle from the smart pointer so we can check for
         // errors while closing
         if (m_hFile && !::CloseHandle(m_hFile.release()))
-            return APERRT(::GetLastError(),
-                          "Received error while closing file");
+            return APERRT(::GetLastError(), "Received error while closing file");
 
         return {};
     }
 
     Error flush() noexcept {
-        if (!FlushFileBuffers(m_hFile.get()))
-            return APERRT(::GetLastError(), "Failed to flush data");
+        if (!FlushFileBuffers(m_hFile.get())) return APERRT(::GetLastError(), "Failed to flush data");
         return {};
     }
 
     template <typename ChrT, typename TraitsT, typename AllocT>
-    Error open(const string::Str<ChrT, TraitsT, AllocT> &path,
-               Mode mode) noexcept {
+    Error open(const string::Str<ChrT, TraitsT, AllocT> &path, Mode mode) noexcept {
         close();
 
         DWORD access = {}, share = {}, create = {}, flags = {};
@@ -115,8 +111,7 @@ public:
                 return APERRT(Ec::InvalidParam, _location, "Invalid open mode");
         }
 
-        m_hFile.reset(::CreateFileW(path, access, share, nullptr, create, flags,
-                                    nullptr));
+        m_hFile.reset(::CreateFileW(path, access, share, nullptr, create, flags, nullptr));
         if (!m_hFile) return APERRT(::GetLastError(), "Failed to open", path);
         return {};
     }
@@ -124,10 +119,8 @@ public:
     Error setOffset(uint64_t offset) noexcept {
         auto [low, high] = util::split64<DWORD, LONG>(offset);
 
-        if (::SetFilePointer(m_hFile.get(), low, &high, SEEK_SET) ==
-            INVALID_SET_FILE_POINTER)
-            return APERRT(::GetLastError(), "Unable to set file pointer to",
-                          offset);
+        if (::SetFilePointer(m_hFile.get(), low, &high, SEEK_SET) == INVALID_SET_FILE_POINTER)
+            return APERRT(::GetLastError(), "Unable to set file pointer to", offset);
         return {};
     }
 
@@ -135,8 +128,7 @@ public:
         ASSERT(data.size() <= MaxIOSize);
 
         DWORD sizeRead;
-        if (!::ReadFile(m_hFile.get(), data, data.sizeAs<DWORD>(), &sizeRead,
-                        nullptr))
+        if (!::ReadFile(m_hFile.get(), data, data.sizeAs<DWORD>(), &sizeRead, nullptr))
             return APERRT(::GetLastError(), "ReadFile");
 
         return sizeRead;
@@ -147,8 +139,7 @@ public:
 
         // Cheating, but there are no const reads of files in Win32-- reading
         // always changes the file pointer
-        if (auto ccode = const_cast<File *>(this)->setOffset(offset))
-            return ccode;
+        if (auto ccode = const_cast<File *>(this)->setOffset(offset)) return ccode;
 
         return read(data);
     }
@@ -157,12 +148,10 @@ public:
         ASSERT(data.size() <= MaxIOSize);
 
         DWORD sizeWrite;
-        if (!::WriteFile(m_hFile.get(), data, data.sizeAs<DWORD>(), &sizeWrite,
-                         nullptr))
+        if (!::WriteFile(m_hFile.get(), data, data.sizeAs<DWORD>(), &sizeWrite, nullptr))
             return APERRT(::GetLastError(), "WriteFile");
 
-        if (sizeWrite != data.size())
-            return APERRT(Ec::Write, _location, "Partial write", data.size());
+        if (sizeWrite != data.size()) return APERRT(Ec::Write, _location, "Partial write", data.size());
 
         return {};
     }
@@ -178,8 +167,7 @@ public:
     ErrorOr<uint64_t> size() const noexcept {
         DWORD high;
         auto low = ::GetFileSize(m_hFile.get(), &high);
-        if (low == INVALID_FILE_SIZE)
-            return APERRT(::GetLastError(), "Failed to get length");
+        if (low == INVALID_FILE_SIZE) return APERRT(::GetLastError(), "Failed to get length");
         return (static_cast<uint64_t>(high) << 32) + low;
     }
 
@@ -201,22 +189,18 @@ public:
     Error truncate(uint64_t offset) noexcept {
         if (auto ccode = setOffset(offset)) return ccode;
 
-        if (!::SetEndOfFile(m_hFile.get()))
-            return APERRT(::GetLastError(), "Unable to set eof to", offset);
+        if (!::SetEndOfFile(m_hFile.get())) return APERRT(::GetLastError(), "Unable to set eof to", offset);
 
         return {};
     }
 
     Error mapInit(Mode mode, uint64_t requestedSize,
                   std::optional<std::reference_wrapper<uint64_t>> adjustedMapSize = {}) noexcept {
-        if (m_hMap)
-            return APERRT(Ec::InvalidParam, "Mapping already initialized",
-                          m_mappedSize);
+        if (m_hMap) return APERRT(Ec::InvalidParam, "Mapping already initialized", m_mappedSize);
 
         // Turn on sparse mode to allow for compact ranges of data
         if (isCreateMode(mode)) {
-            if (!::DeviceIoControl(m_hFile.get(), FSCTL_SET_SPARSE, nullptr, 0,
-                                   nullptr, 0, nullptr, nullptr))
+            if (!::DeviceIoControl(m_hFile.get(), FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, nullptr, nullptr))
                 return APERRT(::GetLastError(), "Failed to enable sparse mode");
         }
 
@@ -240,23 +224,17 @@ public:
 
         LOGT("Creating mapping of size {,s} {,c}", mapSize, mapSize);
 
-        m_hMap.reset(::CreateFileMapping(
-            m_hFile.get(), nullptr,
-            isWriteMode(mode) ? PAGE_READWRITE : PAGE_READONLY, sizeHigh,
-            sizeLow, nullptr));
-        if (!m_hMap)
-            return APERRT(::GetLastError(), "Failed to create file map of size",
-                          mapSize);
+        m_hMap.reset(::CreateFileMapping(m_hFile.get(), nullptr, isWriteMode(mode) ? PAGE_READWRITE : PAGE_READONLY,
+                                         sizeHigh, sizeLow, nullptr));
+        if (!m_hMap) return APERRT(::GetLastError(), "Failed to create file map of size", mapSize);
 
-        LOGT("Initialized mapping of size {,s} ({,c}) {}", mapSize, mapSize,
-             mode);
+        LOGT("Initialized mapping of size {,s} ({,c}) {}", mapSize, mapSize, mode);
 
         m_mappedSize = mapSize;
         return {};
     }
 
-    ErrorOr<MappedCtx> map(Mode mode, uint64_t requestedOffset,
-                           uint64_t requestedSize) noexcept {
+    ErrorOr<MappedCtx> map(Mode mode, uint64_t requestedOffset, uint64_t requestedSize) noexcept {
         auto offset = memory::alignUp(requestedOffset, plat::pageSize());
 
         // Just return an empty context if the size requested is zero we
@@ -278,8 +256,7 @@ public:
         // Read mode, verify we're not beyond the file length
         else {
             if (mapOffset + mapSize > *currentSize)
-                return APERR(Ec::InvalidParam, "Map size", mapSize,
-                             "Map offset", mapOffset, "Exceeds file size",
+                return APERR(Ec::InvalidParam, "Map size", mapSize, "Map offset", mapOffset, "Exceeds file size",
                              currentSize);
         }
 
@@ -290,19 +267,13 @@ public:
         // Ok create the file view
         auto [offsetLow, offsetHigh] = util::split64(mapOffset);
 
-        LOGT("Mapping view from offset {,s} {,c} of size {,s} {,c}", mapOffset,
-             mapOffset, mapSize, mapSize);
+        LOGT("Mapping view from offset {,s} {,c} of size {,s} {,c}", mapOffset, mapOffset, mapSize, mapSize);
 
-        auto data = ::MapViewOfFile(
-            m_hMap.get(),
-            isWriteMode(mode) ? FILE_MAP_ALL_ACCESS : FILE_MAP_READ, offsetHigh,
-            offsetLow, _nc<SIZE_T>(mapSize));
-        if (!data)
-            return APERRT(::GetLastError(), "Failed to map offset", mapOffset,
-                          "size", mapSize);
+        auto data = ::MapViewOfFile(m_hMap.get(), isWriteMode(mode) ? FILE_MAP_ALL_ACCESS : FILE_MAP_READ, offsetHigh,
+                                    offsetLow, _nc<SIZE_T>(mapSize));
+        if (!data) return APERRT(::GetLastError(), "Failed to map offset", mapOffset, "size", mapSize);
 
-        LOGT("Mapped offset {,c} ({,s}) => {,c} ({,s}) {}", mapOffset,
-             mapOffset, mapSize, mapSize, mode);
+        LOGT("Mapped offset {,c} ({,s}) => {,c} ({,s}) {}", mapOffset, mapOffset, mapSize, mapSize, mode);
 
         // Alright we created a mapping return it
         return MappedCtx{mode, data, mapOffset, mapSize};
@@ -312,8 +283,7 @@ public:
         if (ctx) {
             // If these fail our assumptions are wrong or there is data
             // corruption
-            ASSERTD_MSG(!ctx->get().data || ::UnmapViewOfFile(ctx->get().data),
-                        ::GetLastError(), "UnmapViewOfFile");
+            ASSERTD_MSG(!ctx->get().data || ::UnmapViewOfFile(ctx->get().data), ::GetLastError(), "UnmapViewOfFile");
         } else
             m_hMap.reset();
     }

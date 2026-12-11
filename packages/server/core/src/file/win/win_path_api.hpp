@@ -31,15 +31,12 @@ template <typename ViewType, typename Enable = void>
 struct PathPrefixList;
 
 template <typename ViewType>
-struct PathPrefixList<
-    ViewType, typename std::enable_if_t<sizeof(typename ViewType::value_type) ==
-                                        sizeof(Utf8Chr)>> {
+struct PathPrefixList<ViewType, typename std::enable_if_t<sizeof(typename ViewType::value_type) == sizeof(Utf8Chr)>> {
     static constexpr ViewType LongGen = R"(//?/)";
     static constexpr ViewType UncGen = R"(//UNC/)";
     static constexpr ViewType LongUncGen = R"(//?/UNC/)";
     static constexpr ViewType DeviceGen = R"(//./)";
-    static constexpr ViewType LongSnapGen =
-        R"(//?/GlobalRoot/Device/HarddiskVolumeShadowCopy)";
+    static constexpr ViewType LongSnapGen = R"(//?/GlobalRoot/Device/HarddiskVolumeShadowCopy)";
     static constexpr ViewType SnapGen = R"(GlobalRoot/Device/HarddiskVolumeShadowCopy)";
     static constexpr ViewType ShareGen = R"(//)";
     static constexpr ViewType SepGen = R"(/)";
@@ -48,8 +45,7 @@ struct PathPrefixList<
     static constexpr ViewType UncPlat = R"(\\UNC\)";
     static constexpr ViewType LongUncPlat = R"(\\?\UNC\)";
     static constexpr ViewType DevicePlat = R"(\\.\)";
-    static constexpr ViewType LongSnapPlat =
-        R"(\\?\GlobalRoot\Device\HarddiskVolumeShadowCopy)";
+    static constexpr ViewType LongSnapPlat = R"(\\?\GlobalRoot\Device\HarddiskVolumeShadowCopy)";
     static constexpr ViewType SnapPlat = R"(GlobalRoot\Device\HarddiskVolumeShadowCopy)";
     static constexpr ViewType SharePlat = R"(\)";
     static constexpr ViewType SepPlat = R"(\)";
@@ -58,15 +54,12 @@ struct PathPrefixList<
 };
 
 template <typename ViewType>
-struct PathPrefixList<
-    ViewType, typename std::enable_if_t<sizeof(typename ViewType::value_type) ==
-                                        sizeof(Utf16Chr)>> {
+struct PathPrefixList<ViewType, typename std::enable_if_t<sizeof(typename ViewType::value_type) == sizeof(Utf16Chr)>> {
     static constexpr ViewType LongGen = LR"(//?/)";
     static constexpr ViewType UncGen = LR"(//UNC/)";
     static constexpr ViewType LongUncGen = LR"(//?/UNC/)";
     static constexpr ViewType DeviceGen = LR"(//./)";
-    static constexpr ViewType LongSnapGen =
-        LR"(//?/GlobalRoot/Device/HarddiskVolumeShadowCopy)";
+    static constexpr ViewType LongSnapGen = LR"(//?/GlobalRoot/Device/HarddiskVolumeShadowCopy)";
     static constexpr ViewType SnapGen = LR"(GlobalRoot/Device/HarddiskVolumeShadowCopy)";
     static constexpr ViewType ShareGen = LR"(//)";
     static constexpr ViewType SepGen = LR"(/)";
@@ -75,8 +68,7 @@ struct PathPrefixList<
     static constexpr ViewType UncPlat = LR"(\\UNC\)";
     static constexpr ViewType LongUncPlat = LR"(\\?\UNC\)";
     static constexpr ViewType DevicePlat = LR"(\\.\)";
-    static constexpr ViewType LongSnapPlat =
-        LR"(\\?\GlobalRoot\Device\HarddiskVolumeShadowCopy)";
+    static constexpr ViewType LongSnapPlat = LR"(\\?\GlobalRoot\Device\HarddiskVolumeShadowCopy)";
     static constexpr ViewType SnapPlat = LR"(GlobalRoot\Device\HarddiskVolumeShadowCopy)";
     static constexpr ViewType SharePlat = LR"(\\)";
     static constexpr ViewType SepPlat = LR"(\)";
@@ -111,13 +103,12 @@ struct WinPathApi {
     //		1 - the path type it must be if the prefix in 0 exists
     //		2 - the prefix to return to the FilePath if not empty
     //			(otherwise the detected prefix is returned)
-    static constexpr std::array PrefixList{
-        std::make_tuple(LongUncPrefix, PathType::UNC, ViewType{}),
-        std::make_tuple(LongSnapPrefix, PathType::SNAP, LongPrefix),
-        std::make_tuple(LongPrefix, PathType::INVALID, ViewType{}),
-        std::make_tuple(UncPrefix, PathType::UNC, ViewType{}),
-        std::make_tuple(DevicePrefix, PathType::DEVICE, ViewType{}),
-        std::make_tuple(SharePrefix, PathType::SHARE, ViewType{})};
+    static constexpr std::array PrefixList{std::make_tuple(LongUncPrefix, PathType::UNC, ViewType{}),
+                                           std::make_tuple(LongSnapPrefix, PathType::SNAP, LongPrefix),
+                                           std::make_tuple(LongPrefix, PathType::INVALID, ViewType{}),
+                                           std::make_tuple(UncPrefix, PathType::UNC, ViewType{}),
+                                           std::make_tuple(DevicePrefix, PathType::DEVICE, ViewType{}),
+                                           std::make_tuple(SharePrefix, PathType::SHARE, ViewType{})};
 
     // Called when a FilePath is constructed, for windows we use this
     // time to upper case any drive letters in the path
@@ -125,24 +116,16 @@ struct WinPathApi {
         auto pos = path.find_first_of(':');
         if (pos == string::npos || pos == 0) return;
         pos--;
-        if (!string::inRangeInclusive<string::NoCase, ChrT>('A', path[pos],
-                                                            'Z'))
-            return;
-        if (pos && string::inRangeInclusive<string::NoCase, ChrT>(
-                       'A', path[pos - 1], 'Z'))
-            return;
-        if (pos + 1 < path.size() &&
-            string::inRangeInclusive<string::NoCase, ChrT>('A', path[pos + 1],
-                                                           'Z'))
-            return;
+        if (!string::inRangeInclusive<string::NoCase, ChrT>('A', path[pos], 'Z')) return;
+        if (pos && string::inRangeInclusive<string::NoCase, ChrT>('A', path[pos - 1], 'Z')) return;
+        if (pos + 1 < path.size() && string::inRangeInclusive<string::NoCase, ChrT>('A', path[pos + 1], 'Z')) return;
         path[pos] = string::toUpper(path[pos]);
     }
 
     // Removes a child from the comp list, windows always
     // leaves one component
     template <typename CompListT>
-    static std::pair<size_t, CompListT> parent(size_t length,
-                                          CompListT comps) noexcept {
+    static std::pair<size_t, CompListT> parent(size_t length, CompListT comps) noexcept {
         if (!comps.empty()) {
             length -= comps.back().size();
             comps.pop_back();
@@ -179,8 +162,7 @@ struct WinPathApi {
 
         // See if its a drive letter
         if (path[1] == ':') {
-            if (string::inRangeInclusive<string::NoCase, ChrT>('A', path[0],
-                                                               'Z')) {
+            if (string::inRangeInclusive<string::NoCase, ChrT>('A', path[0], 'Z')) {
                 // C:file 	= RELATIVE
                 // C: 		= ABSOLUTE (it really isn't but we need to say it
                 // is) C:/file	= ABSOLUTE
@@ -211,8 +193,7 @@ struct WinPathApi {
     }
 
     // Convert this path to a generic path form
-    static StrType gen(PathType type, ViewType, ViewType path,
-                       const AllocatorType &alloc = {}) noexcept {
+    static StrType gen(PathType type, ViewType, ViewType path, const AllocatorType &alloc = {}) noexcept {
         // UNC paths, or share paths, always require at least the share
         // prefix if they are going to make any sense
         StrType res(alloc);
@@ -231,8 +212,7 @@ struct WinPathApi {
     // Convert this path to a platform specific form, in our windows
     // case the long prefix is slightly different depending on the path
     // type
-    static StrType plat(PathType type, ViewType prefix, ViewType path,
-                        bool longForm, bool trailingSep,
+    static StrType plat(PathType type, ViewType prefix, ViewType path, bool longForm, bool trailingSep,
                         const AllocatorType &alloc = {}) noexcept {
         StrType res(alloc);
         res = path;

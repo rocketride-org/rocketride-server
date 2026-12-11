@@ -113,8 +113,7 @@ void debugRegisterCallbacks() noexcept(false) {
 
     // Register native callbacks
     JNINativeMethod nativeMethodTable[] = {
-        {const_cast<char *>("processArguments"),
-         const_cast<char *>("([Ljava/lang/String;)V"),
+        {const_cast<char *>("processArguments"), const_cast<char *>("([Ljava/lang/String;)V"),
          reinterpret_cast<void *>(processArguments)}
 
     };
@@ -126,9 +125,7 @@ void debugRegisterCallbacks() noexcept(false) {
     if (!main) return;
 
     // Register the callback
-    java::registerNativeCallbacks("com/rocketride/dbgconn",
-                                          nativeMethodTable,
-                                          std::size(nativeMethodTable));
+    java::registerNativeCallbacks("com/rocketride/dbgconn", nativeMethodTable, std::size(nativeMethodTable));
 }
 
 //-------------------------------------------------------------------------
@@ -138,8 +135,7 @@ void debugRegisterCallbacks() noexcept(false) {
 ///------------------------------------------------------------------------
 Error getJars() {
     // Add all the files we find to the jarPaths list
-    const std::function<Error(file::Path &)> scanFiles =
-        localfcn(file::Path & parentPath)->Error {
+    const std::function<Error(file::Path &)> scanFiles = localfcn(file::Path & parentPath)->Error {
         // Get the search mask
         file::Path scanPath = parentPath / "*";
 
@@ -147,9 +143,7 @@ Error getJars() {
         file::FileScanner scanner(scanPath);
 
         if (auto ccode = scanner.open(); ccode)
-            return APERRL(Job, Ec::InvalidParam,
-                          "Invalid argument, could not find", parentPath,
-                          ccode);
+            return APERRL(Job, Ec::InvalidParam, "Invalid argument, could not find", parentPath, ccode);
 
         while (true) {
             // Get the next file
@@ -164,8 +158,7 @@ Error getJars() {
             }
 
             // If his is a jar, save it
-            if (entry->first.endsWith(".jar"))
-                g_javaJars.push_back(parentPath / entry->first);
+            if (entry->first.endsWith(".jar")) g_javaJars.push_back(parentPath / entry->first);
         }
 
         return {};
@@ -200,25 +193,19 @@ void initJvm() noexcept(false) {
     auto tempDir = config::paths().cache;
 
     // The JVM can only be created once per process
-    if (g_jvm)
-        APERR_THROW(
-            Ec::Java,
-            "Creation of multiple JVM's in a single process is not supported");
+    if (g_jvm) APERR_THROW(Ec::Java, "Creation of multiple JVM's in a single process is not supported");
 
 #if ROCKETRIDE_PLAT_WIN
     // Assume that the JRE is installed in a subdirectory beneath the
     // application directory
     auto jvmDirectory = jreDirectory();
-    if (!file::exists(jvmDirectory / "jvm.dll"))
-        return APERR_THROW(Ec::Java, "jvm.dll not found in ", jvmDirectory);
+    if (!file::exists(jvmDirectory / "jvm.dll")) return APERR_THROW(Ec::Java, "jvm.dll not found in ", jvmDirectory);
 
     // Add directory containing jvm.dll to DLL search path (the DLL must reside
     // in a particular path relative to the Java installation; do not move the
     // DLL to a new path [e.g. the application directory])
     if (!::SetDllDirectoryW(jvmDirectory.plat(false)))
-        return APERR_THROW(GetLastError(),
-                           "Failed to add JVM directory to DLL path",
-                           jvmDirectory);
+        return APERR_THROW(GetLastError(), "Failed to add JVM directory to DLL path", jvmDirectory);
 #endif
 
     // Get all the standard jar files
@@ -227,9 +214,7 @@ void initJvm() noexcept(false) {
 
     // If the JavaDetails log level is enabled but not Java, enable the Java log
     // level as well
-    if (log::isLevelEnabled(Lvl::JavaDetails) &&
-        !log::isLevelEnabled(Lvl::Java))
-        log::enableLevel(Lvl::Java);
+    if (log::isLevelEnabled(Lvl::JavaDetails) && !log::isLevelEnabled(Lvl::Java)) log::enableLevel(Lvl::Java);
 
     // Construct JVM options
     std::vector<Text> optionStrings;
@@ -237,8 +222,7 @@ void initJvm() noexcept(false) {
     // Paths to .jars to load
     if (!g_javaJars.empty())
         optionStrings.emplace_back(
-            _fmt("-Djava.class.path={}",
-                 string::concat(g_javaJars, plat::IsWindows ? ";" : ":")));
+            _fmt("-Djava.class.path={}", string::concat(g_javaJars, plat::IsWindows ? ";" : ":")));
 
     // Set heap size at 5GB (defaults to 256MB)
     optionStrings.emplace_back("-Xmx5000m");
@@ -249,8 +233,7 @@ void initJvm() noexcept(false) {
     // Log fatal errors to configured log directory (falls back to system temp)
     file::Path errorUri;
     if (dev::crashDumpPrefix())
-        errorUri = dev::crashDumpLocation() /
-                   (dev::crashDumpPrefix() + ".java_error.log");
+        errorUri = dev::crashDumpLocation() / (dev::crashDumpPrefix() + ".java_error.log");
     else
         errorUri = dev::crashDumpLocation() / "java_error%p.log";
     optionStrings.emplace_back("-XX:ErrorFile=" + errorUri.plat(false));
@@ -299,29 +282,25 @@ void initJvm() noexcept(false) {
     // Clang won't allow the lambdas to be converted to e.g. decltype(&exit)
     // because of exit's [[noreturn]] attribute, so typedef the C functions
     using jvmVfprintf = int (*)(FILE *, const char *, va_list);
-    addOption("vfprintf",
-              reinterpret_cast<void *>(static_cast<jvmVfprintf>(
-                  [](FILE *fp, const char *format, va_list args) noexcept {
-                      char buffer[1_kb] = {'\0'};
-                      auto retval =
-                          vsnprintf(buffer, sizeof(buffer), format, args);
-                      LOG(Java, "JNI: ", buffer);
-                      return retval;
-                  })));
+    addOption("vfprintf", reinterpret_cast<void *>(
+                              static_cast<jvmVfprintf>([](FILE *fp, const char *format, va_list args) noexcept {
+                                  char buffer[1_kb] = {'\0'};
+                                  auto retval = vsnprintf(buffer, sizeof(buffer), format, args);
+                                  LOG(Java, "JNI: ", buffer);
+                                  return retval;
+                              })));
 
     using jvmAbort = void (*)(void);
     addOption("abort", reinterpret_cast<void *>(static_cast<jvmAbort>([]() noexcept {
-                  const auto reason = string::format(
-                      "JVM called abort on thread {}", async::threadId());
+                  const auto reason = string::format("JVM called abort on thread {}", async::threadId());
                   java::onJvmCrash(reason);
                   dev::fatality(_location, APERR(Ec::Crash, reason));
               })));
 
     using jvmExit = void (*)(int);
     addOption("exit", reinterpret_cast<void *>(static_cast<jvmExit>([](int status) noexcept {
-                  const auto reason = string::format(
-                      "JVM called exit with status {} on thread {}", status,
-                      async::threadId());
+                  const auto reason =
+                      string::format("JVM called exit with status {} on thread {}", status, async::threadId());
                   java::onJvmCrash(reason);
                   dev::fatality(_location, APERR(Ec::Crash, reason));
               })));
@@ -347,12 +326,9 @@ void initJvm() noexcept(false) {
     // Under Visual Studio, this stops the debugger when running, but under VS
     // Code, it continues on without stopping.
 
-    if (auto result =
-            ::JNI_CreateJavaVM(&g_jvm, reinterpret_cast<void **>(&g_env), &vg_args);
-        result != JNI_OK) {
+    if (auto result = ::JNI_CreateJavaVM(&g_jvm, reinterpret_cast<void **>(&g_env), &vg_args); result != JNI_OK) {
         g_jvm = nullptr;
-        APERR_THROW(Ec::Java, "Failed to initialize JVM",
-                    renderJniError(result));
+        APERR_THROW(Ec::Java, "Failed to initialize JVM", renderJniError(result));
     }
 
     // Get the VM and our JNI interface
@@ -395,8 +371,7 @@ void deinitJvm() noexcept {
                 GET_JAVA_JNI_THROW(jni);
                 callback(jni);
             } catch (const Error &e) {
-                LOG(Always,
-                    "Caught exception while invoking JVM deinit callback", e);
+                LOG(Always, "Caught exception while invoking JVM deinit callback", e);
             }
         }
 
@@ -432,17 +407,12 @@ JNIEnv *initThread(bool detachable = false) noexcept(false) {
     // Depending on how the caller is using this context, attach as a daemon
     // thread or normal thread
     if (detachable) {
-        if (auto result =
-                g_jvm->AttachCurrentThread(reinterpret_cast<void **>(&env), nullptr);
-            result != JNI_OK)
-            APERR_THROW(Ec::Java, "Failed to attach thread to JVM",
-                        renderJniError(result));
+        if (auto result = g_jvm->AttachCurrentThread(reinterpret_cast<void **>(&env), nullptr); result != JNI_OK)
+            APERR_THROW(Ec::Java, "Failed to attach thread to JVM", renderJniError(result));
     } else {
-        if (auto result = g_jvm->AttachCurrentThreadAsDaemon(
-                reinterpret_cast<void **>(&env), nullptr);
+        if (auto result = g_jvm->AttachCurrentThreadAsDaemon(reinterpret_cast<void **>(&env), nullptr);
             result != JNI_OK)
-            APERR_THROW(Ec::Java, "Failed to attach thread to JVM",
-                        renderJniError(result));
+            APERR_THROW(Ec::Java, "Failed to attach thread to JVM", renderJniError(result));
     }
 
     LOG(Java, "Initialized thread, detachable:", detachable);
@@ -457,8 +427,7 @@ void deinitThread() noexcept {
     if (async::threadId() != g_owningThreadId) {
         LOG(Java, "Deinitializing thread");
 
-        ASSERTD_MSG(g_jvm->DetachCurrentThread() == JNI_OK,
-                    "Failed to detach JNI thread");
+        ASSERTD_MSG(g_jvm->DetachCurrentThread() == JNI_OK, "Failed to detach JNI thread");
     } else {
         LOG(Java, "deinitThread called from JVM thread; not detaching");
     }
@@ -512,9 +481,7 @@ ErrorOr<JNIEnv *> getEnv(bool detachable) noexcept {
 ///	@param[in]	callback
 ///		The callback to call
 ///------------------------------------------------------------------------
-void addDeinitCallback(DeinitCallback callback) noexcept {
-    g_deinitCallbacks.emplace_back(std::move(callback));
-}
+void addDeinitCallback(DeinitCallback callback) noexcept { g_deinitCallbacks.emplace_back(std::move(callback)); }
 
 //---------------------------------------------------------------------
 /// @details
@@ -637,8 +604,7 @@ Error execJava() noexcept {
         // Check to make sure we have an exec class
         if (!execClass) {
             LOG(Java, "did not find an executable class");
-            return APERR(Ec::InvalidCommand,
-                         "Did not find an executable class");
+            return APERR(Ec::InvalidCommand, "Did not find an executable class");
         }
 
         // Init the engine
@@ -654,8 +620,7 @@ Error execJava() noexcept {
         auto main = jni.getClass(execClass);
 
         // Get the method id for main
-        auto methodId =
-            jni.getStaticMethodId(main, "main", "([Ljava/lang/String;)V");
+        auto methodId = jni.getStaticMethodId(main, "main", "([Ljava/lang/String;)V");
 
         // Build the string array to pass
         auto execArgs = jni.createStringArray(otherArgs);

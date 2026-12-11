@@ -37,9 +37,7 @@ using namespace utility;
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::beginFilterInstance() noexcept {
-    return Parent::beginFilterInstance();
-}
+Error IFilterInstance::beginFilterInstance() noexcept { return Parent::beginFilterInstance(); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -87,8 +85,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 Error IFilterEndpoint::getConfigSubKey(Text &key) noexcept {
     if (config.serviceMode == SERVICE_MODE::SOURCE) {
         key = _ts(m_msConfig->m_tenantId);
-        if (!m_msConfig->m_isEnterprise)
-            key += _ts("_"_tv + m_msConfig->m_refreshTokenHash);
+        if (!m_msConfig->m_isEnterprise) key += _ts("_"_tv + m_msConfig->m_refreshTokenHash);
     } else {
         key = _ts(m_msConfig->m_tenantId, "/", config.storePath);
     }
@@ -109,17 +106,13 @@ Error IFilterEndpoint::getConfigSubKey(Text &key) noexcept {
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-Error IFilterEndpoint::setConfig(const json::Value &jobConfig,
-                                 const json::Value &taskConfig,
+Error IFilterEndpoint::setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                                  const json::Value &serviceConfig) noexcept {
     // Let the parent decode everything first
-    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig))
-        return ccode;
+    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig)) return ccode;
 
     // Then parse the configuration with type-specific logic
-    if (auto ccode = OutlookConfig::__fromJson(
-            config, m_msConfig, config.logicalType == TypeEnterprise))
-        return ccode;
+    if (auto ccode = OutlookConfig::__fromJson(config, m_msConfig, config.logicalType == TypeEnterprise)) return ccode;
 
     return {};
 }
@@ -134,25 +127,22 @@ Error IFilterEndpoint::setConfig(const json::Value &jobConfig,
 ///    @param[in]    callback
 ///        Pass a Entry with all the information filled
 //-----------------------------------------------------------------
-Error IFilterEndpoint::scanObjects(Path &path,
-                                   const ScanAddObject &callback) noexcept {
+Error IFilterEndpoint::scanObjects(Path &path, const ScanAddObject &callback) noexcept {
     // Create getSyncToken callback
-    const msservices::GetSyncTokenCallBack getSyncTokenFn =
-        [this](TextView key) -> ErrorOr<Text> { return getSyncToken(key); };
+    const msservices::GetSyncTokenCallBack getSyncTokenFn = [this](TextView key) -> ErrorOr<Text> {
+        return getSyncToken(key);
+    };
     // Create setSyncToken callback
-    const msservices::SetSyncTokenCallBack setSyncTokenFn =
-        [this](TextView key, TextView value) -> Error {
+    const msservices::SetSyncTokenCallBack setSyncTokenFn = [this](TextView key, TextView value) -> Error {
         return setSyncToken(key, value);
     };
 
     if (path.count()) {
-        if (auto ccode = m_msEmailNode->getEmailsAndFolders(
-                path, callback, setSyncTokenFn, getSyncTokenFn)) {
+        if (auto ccode = m_msEmailNode->getEmailsAndFolders(path, callback, setSyncTokenFn, getSyncTokenFn)) {
             LOGT("Failed to scan path '{}': {}", path, ccode);
             return {};
         }
-    } else if (auto ccode = m_msEmailNode->getAllUsersEmailsAndFolders(
-                   callback, setSyncTokenFn, getSyncTokenFn)) {
+    } else if (auto ccode = m_msEmailNode->getAllUsersEmailsAndFolders(callback, setSyncTokenFn, getSyncTokenFn)) {
         LOGT("Failed to scan all users: {}", ccode);
         return {};
     }
@@ -186,8 +176,7 @@ Error IFilterEndpoint::endEndpoint() noexcept {
 /// @details
 ///		end the endpoint operation
 //-------------------------------------------------------------------------
-ErrorOr<std::shared_ptr<MsEmailNode>> IFilterEndpoint::createClient(
-    IFilterEndpoint *parent) noexcept {
+ErrorOr<std::shared_ptr<MsEmailNode>> IFilterEndpoint::createClient(IFilterEndpoint *parent) noexcept {
     // Start the endpoint
     auto msEmailNode = std::make_shared<MsEmailNode>(m_msConfig, parent);
 

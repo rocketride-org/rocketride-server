@@ -38,8 +38,7 @@ namespace rocketride::async {
 ///------------------------------------------------------------
 class Event {
 public:
-    explicit Event(bool manualReset = false) noexcept
-        : m_manualReset(manualReset) {
+    explicit Event(bool manualReset = false) noexcept : m_manualReset(manualReset) {
         ::pthread_mutex_init(&m_mutex, nullptr);
         ::pthread_cond_init(&m_cond, nullptr);
     }
@@ -52,8 +51,7 @@ public:
     Error set() noexcept {
         return lockedCall([this]() noexcept -> Error {
             if (m_set) return {};
-            if (0 != ::pthread_cond_signal(&m_cond))
-                return APERR(errno, "failed to signal event");
+            if (0 != ::pthread_cond_signal(&m_cond)) return APERR(errno, "failed to signal event");
             m_set = true;
             return {};
         });
@@ -72,8 +70,7 @@ public:
                 if (!m_manualReset) m_set = false;
                 return {};
             }
-            if (0 != ::pthread_cond_wait(&m_cond, &m_mutex))
-                return APERR(errno, "failed to wait for signal");
+            if (0 != ::pthread_cond_wait(&m_cond, &m_mutex)) return APERR(errno, "failed to wait for signal");
             if (!m_manualReset) m_set = false;
             return {};
         });
@@ -96,8 +93,7 @@ public:
             wait_time.tv_sec += nsec / NSEC_IN_SEC;
             wait_time.tv_nsec = nsec % NSEC_IN_SEC;
 
-            int wait_res =
-                ::pthread_cond_timedwait(&m_cond, &m_mutex, &wait_time);
+            int wait_res = ::pthread_cond_timedwait(&m_cond, &m_mutex, &wait_time);
 
             if (0 == wait_res) {
                 if (!m_manualReset) m_set = false;
@@ -110,10 +106,8 @@ public:
         });
     }
 
-    static ErrorOr<size_t> waitAny(
-        std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
-        if (!events.size())
-            return APERR(Ec::InvalidParam, "require at least 1 event");
+    static ErrorOr<size_t> waitAny(std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
+        if (!events.size()) return APERR(Ec::InvalidParam, "require at least 1 event");
 
         for (;;) {
             size_t i = 0;
@@ -134,8 +128,7 @@ public:
         return {};
     }
 
-    static ErrorOr<size_t> waitAll(
-        std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
+    static ErrorOr<size_t> waitAll(std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
         return APERR(Ec::NotSupported, "not implemented");
     }
 
@@ -144,20 +137,16 @@ private:
     void operator=(const Event &) = delete;
 
     Error lockedCall(std::function<Error()> &&call) noexcept {
-        if (0 != ::pthread_mutex_lock(&m_mutex))
-            return APERR(errno, "failed to lock mutex");
-        util::Guard lockGuard{
-            [this]() noexcept { ::pthread_mutex_unlock(&m_mutex); }};
+        if (0 != ::pthread_mutex_lock(&m_mutex)) return APERR(errno, "failed to lock mutex");
+        util::Guard lockGuard{[this]() noexcept { ::pthread_mutex_unlock(&m_mutex); }};
 
         return call();
     }
 
     template <class T>
     ErrorOr<T> lockedCall(std::function<ErrorOr<T>()> &&call) noexcept {
-        if (0 != ::pthread_mutex_lock(&m_mutex))
-            return APERR(errno, "failed to lock mutex");
-        util::Guard lockGuard{
-            [this]() noexcept { ::pthread_mutex_unlock(&m_mutex); }};
+        if (0 != ::pthread_mutex_lock(&m_mutex)) return APERR(errno, "failed to lock mutex");
+        util::Guard lockGuard{[this]() noexcept { ::pthread_mutex_unlock(&m_mutex); }};
 
         return call();
     }

@@ -28,8 +28,7 @@ namespace py = pybind11;
 
 // Static member definitions
 std::mutex Debugger::s_registryMutex;
-std::unordered_map<std::string, ServiceEndpointWeak>
-    Debugger::s_debuggerRegistry;
+std::unordered_map<std::string, ServiceEndpointWeak> Debugger::s_debuggerRegistry;
 
 /**
  * @class Debugger
@@ -47,15 +46,13 @@ std::unordered_map<std::string, ServiceEndpointWeak>
  *
  * @param pInstance Pointer to the service instance being entered.
  */
-void Debugger::debugEnter(IServiceFilterInstance *pInstance,
-                          const json::Value &trace) noexcept {
+void Debugger::debugEnter(IServiceFilterInstance *pInstance, const json::Value &trace) noexcept {
     m_recurseLevel++;  // Track depth of recursive calls
 
     if (config::monitor()->isAppMonitor()) {
         // Format it
         StackText msg;
-        _tsbo(msg, {Format::HEX, {}, '*'}, "ENTER", pInstance->pipeId,
-              pInstance->endpoint->getPipeCount(),
+        _tsbo(msg, {Format::HEX, {}, '*'}, "ENTER", pInstance->pipeId, pInstance->endpoint->getPipeCount(),
               pInstance->pipeType.id, trace.stringify());
 
         config::monitor()->other("DBG", msg);
@@ -69,15 +66,13 @@ void Debugger::debugEnter(IServiceFilterInstance *pInstance,
  *
  * @param pInstance Pointer to the service instance being exited.
  */
-void Debugger::debugLeave(IServiceFilterInstance *pInstance,
-                          const json::Value &trace) noexcept {
+void Debugger::debugLeave(IServiceFilterInstance *pInstance, const json::Value &trace) noexcept {
     m_recurseLevel--;
 
     if (config::monitor()->isAppMonitor()) {
         // Format it
         StackText msg;
-        _tsbo(msg, {Format::HEX, {}, '*'}, "LEAVE", pInstance->pipeId,
-              pInstance->endpoint->getPipeCount(),
+        _tsbo(msg, {Format::HEX, {}, '*'}, "LEAVE", pInstance->pipeId, pInstance->endpoint->getPipeCount(),
               pInstance->pipeType.id, trace.stringify());
 
         config::monitor()->other("DBG", msg);
@@ -91,8 +86,7 @@ void Debugger::debugLeave(IServiceFilterInstance *pInstance,
  * @param pTo Pointer to the destination service instance.
  * @param methodName Name of the method or action being executed.
  */
-void Debugger::debugBreak(IServiceFilterInstance *pFrom,
-                          IServiceFilterInstance *pTo,
+void Debugger::debugBreak(IServiceFilterInstance *pFrom, IServiceFilterInstance *pTo,
                           const std::string &methodName) noexcept {
     // If paused...
     if (taskIsPaused()) {
@@ -112,9 +106,7 @@ void Debugger::debugBreak(IServiceFilterInstance *pFrom,
  * @param methodName Name of the method where the error occurred.
  * @param ccode Error object describing the failure.
  */
-void Debugger::debugError(IServiceFilterInstance *pFrom,
-                          IServiceFilterInstance *pTo,
-                          const std::string &methodName,
+void Debugger::debugError(IServiceFilterInstance *pFrom, IServiceFilterInstance *pTo, const std::string &methodName,
                           Error &ccode) noexcept {
     LOG(DebugOut, ">DBG*ERROR*....");
     // Could log ccode and methodName for more detail if needed.
@@ -157,9 +149,7 @@ void Debugger::taskResume() noexcept {
 }
 
 /// Return T/F if paused or not
-bool Debugger::taskIsPaused() const noexcept {
-    return m_paused.load(std::memory_order_acquire);
-}
+bool Debugger::taskIsPaused() const noexcept { return m_paused.load(std::memory_order_acquire); }
 
 /// Step into the next instruction.
 void Debugger::taskStep() noexcept { LOG(DebugOut, "taskStep called"); }
@@ -178,10 +168,8 @@ void Debugger::taskStepIn() noexcept { LOG(DebugOut, "taskStepIn called"); }
  * @param msg The message to log.
  * @param bp The breakpoint to output.
  */
-void Debugger::_outputBreakpoint(const std::string &msg,
-                                 const Breakpoint &bp) noexcept {
-    LOG(DebugOut, msg, "(enabled=", bp.enabled, ", from=", bp.from_id,
-        ", to=", bp.to_id, ", lane=", bp.lane + ")");
+void Debugger::_outputBreakpoint(const std::string &msg, const Breakpoint &bp) noexcept {
+    LOG(DebugOut, msg, "(enabled=", bp.enabled, ", from=", bp.from_id, ", to=", bp.to_id, ", lane=", bp.lane + ")");
 }
 
 /**
@@ -192,8 +180,7 @@ void Debugger::_outputBreakpoint(const std::string &msg,
  *
  * @param breakpoints Vector of Breakpoint objects to set.
  */
-void Debugger::taskBreakpointSet(
-    const std::vector<Breakpoint> &breakpoints) noexcept {
+void Debugger::taskBreakpointSet(const std::vector<Breakpoint> &breakpoints) noexcept {
     std::lock_guard<std::mutex> lock(m_breakpoint_lock);
 
     m_breakpoints.clear();
@@ -215,8 +202,7 @@ void Debugger::taskBreakpointSet(
  * @param to_id Destination instance identifier.
  * @param lane Communication lane name.
  */
-void Debugger::taskBreakpointAdd(const std::string &from_id, std::string to_id,
-                                 std::string lane) noexcept {
+void Debugger::taskBreakpointAdd(const std::string &from_id, std::string to_id, std::string lane) noexcept {
     std::lock_guard<std::mutex> lock(m_breakpoint_lock);
 
     Breakpoint new_bp(true, from_id, std::move(to_id), std::move(lane));
@@ -243,15 +229,13 @@ void Debugger::taskBreakpointAdd(const std::string &from_id, std::string to_id,
  * @param to_id Destination instance identifier.
  * @param lane Communication lane name.
  */
-void Debugger::taskBreakpointRemove(const std::string &from_id,
-                                    std::string to_id,
-                                    std::string lane) noexcept {
+void Debugger::taskBreakpointRemove(const std::string &from_id, std::string to_id, std::string lane) noexcept {
     std::lock_guard<std::mutex> lock(m_breakpoint_lock);
 
     Breakpoint id(true, from_id, std::move(to_id), std::move(lane));
 
-    auto it = std::remove_if(m_breakpoints.begin(), m_breakpoints.end(),
-                             [&](const Breakpoint &bp) { return bp == id; });
+    auto it =
+        std::remove_if(m_breakpoints.begin(), m_breakpoints.end(), [&](const Breakpoint &bp) { return bp == id; });
 
     if (it != m_breakpoints.end()) {
         m_breakpoints.erase(it, m_breakpoints.end());
@@ -271,9 +255,7 @@ void Debugger::taskBreakpointRemove(const std::string &from_id,
  * @param to_id Destination instance identifier.
  * @param lane Communication lane name.
  */
-void Debugger::taskBreakpointEnable(const std::string &from_id,
-                                    std::string to_id,
-                                    std::string lane) noexcept {
+void Debugger::taskBreakpointEnable(const std::string &from_id, std::string to_id, std::string lane) noexcept {
     std::lock_guard<std::mutex> lock(m_breakpoint_lock);
 
     Breakpoint id(true, from_id, std::move(to_id), std::move(lane));
@@ -299,9 +281,7 @@ void Debugger::taskBreakpointEnable(const std::string &from_id,
  * @param to_id Destination instance identifier.
  * @param lane Communication lane name.
  */
-void Debugger::taskBreakpointDisable(const std::string &from_id,
-                                     std::string to_id,
-                                     std::string lane) noexcept {
+void Debugger::taskBreakpointDisable(const std::string &from_id, std::string to_id, std::string lane) noexcept {
     std::lock_guard<std::mutex> lock(m_breakpoint_lock);
 
     Breakpoint id(true, from_id, std::move(to_id), std::move(lane));
@@ -341,8 +321,7 @@ void Debugger::registerDebugger(ServiceEndpointWeak endpoint) {
 
     std::lock_guard<std::mutex> lock(s_registryMutex);
 
-    pEndpoint->debugger.m_endpoint =
-        endpoint;  // Store the weak reference to the endpoint
+    pEndpoint->debugger.m_endpoint = endpoint;  // Store the weak reference to the endpoint
     s_debuggerRegistry[pEndpoint->taskId] = endpoint;
 }
 
@@ -364,13 +343,11 @@ Debugger *Debugger::getDebugger(const std::string &taskId) {
             auto &pair = *s_debuggerRegistry.begin();
             auto endpoint = pair.second.lock();
             if (!endpoint) {
-                throw std::runtime_error(
-                    "Registered debugger endpoint has expired");
+                throw std::runtime_error("Registered debugger endpoint has expired");
             }
             return &endpoint->debugger;
         } else {
-            throw std::invalid_argument(
-                "Multiple debuggers registered; taskId must be specified");
+            throw std::invalid_argument("Multiple debuggers registered; taskId must be specified");
         }
     }
 
@@ -379,8 +356,7 @@ Debugger *Debugger::getDebugger(const std::string &taskId) {
     if (it != s_debuggerRegistry.end()) {
         auto endpoint = it->second.lock();
         if (!endpoint) {
-            throw std::runtime_error(
-                "Registered debugger endpoint has expired");
+            throw std::runtime_error("Registered debugger endpoint has expired");
         }
         return &endpoint->debugger;
     }

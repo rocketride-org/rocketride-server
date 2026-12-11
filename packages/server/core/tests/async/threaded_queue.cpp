@@ -54,8 +54,7 @@ TEST_CASE("async::ThreadedQueue") {
             return;
         };
 
-        REQUIRE(queue.start(_location, "ThreadedQueue", 4, 32, queueProcess) ==
-                Error{});
+        REQUIRE(queue.start(_location, "ThreadedQueue", 4, 32, queueProcess) == Error{});
         for (int x = 0; x < 10; x++) {
             queue.push((int)x);
         }

@@ -45,8 +45,7 @@ IFilterTest::~IFilterTest() noexcept {
 ///		Given a filter name, this function will instantiate the filter,
 ///		and prepare it accept commands.
 //-------------------------------------------------------------------------
-Error IFilterTest::connect(
-    OPEN_MODE openMode /* = OPEN_MODE::TARGET */) noexcept {
+Error IFilterTest::connect(OPEN_MODE openMode /* = OPEN_MODE::TARGET */) noexcept {
     // Generic json config file which we will add the specific
     // filter to in the pipeline section
     auto task = R"(
@@ -82,11 +81,10 @@ Error IFilterTest::connect(
 
     // Get an endpoint
     if (isTargetMode) {
-        auto endpoint = IServiceEndpoint::getTargetEndpoint(
-            {.jobConfig = task,
-             .taskConfig = task["config"],
-             .serviceConfig = task["config"]["service"],
-             .openMode = OPEN_MODE::TARGET});
+        auto endpoint = IServiceEndpoint::getTargetEndpoint({.jobConfig = task,
+                                                             .taskConfig = task["config"],
+                                                             .serviceConfig = task["config"]["service"],
+                                                             .openMode = OPEN_MODE::TARGET});
 
         // Check for error
         if (!endpoint) return endpoint.ccode();
@@ -101,11 +99,10 @@ Error IFilterTest::connect(
         return {};
     }
 
-    auto endpoint = IServiceEndpoint::getSourceEndpoint(
-        {.jobConfig = task,
-         .taskConfig = task["config"],
-         .serviceConfig = task["config"]["service"],
-         .openMode = OPEN_MODE::SOURCE});
+    auto endpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = task,
+                                                         .taskConfig = task["config"],
+                                                         .serviceConfig = task["config"]["service"],
+                                                         .openMode = OPEN_MODE::SOURCE});
 
     // Check for error
     if (!endpoint) return endpoint.ccode();
@@ -137,8 +134,7 @@ ErrorOr<ServicePipe> IFilterTest::getPipe() noexcept {
 ///	@param[in] name
 ///		Name of the entry (could be a text path as well)
 //-------------------------------------------------------------------------
-ErrorOr<ServicePipe> IFilterTest::openObjectSimple(TextView name,
-                                                   uint32_t flags) noexcept {
+ErrorOr<ServicePipe> IFilterTest::openObjectSimple(TextView name, uint32_t flags) noexcept {
     // Get a dummy entry
     auto entry = getDummyEntry(name);
     entry.flags(flags);
@@ -165,8 +161,7 @@ ErrorOr<ServicePipe> IFilterTest::openObjectSimple(TextView name,
 ///	@param[in] name
 ///		Name of the entry (could be a text path as well)
 //-------------------------------------------------------------------------
-ErrorOr<ServicePipe> IFilterTest::openObject(TextView name,
-                                             uint32_t flags) noexcept {
+ErrorOr<ServicePipe> IFilterTest::openObject(TextView name, uint32_t flags) noexcept {
     //
     auto pipe = openObjectSimple(name, flags);
     if (!pipe) return pipe;
@@ -187,8 +182,7 @@ ErrorOr<ServicePipe> IFilterTest::openObject(TextView name,
 Entry IFilterTest::getDummyEntry(TextView name) {
     // Build the url
     Url url;
-    if (auto ccode = Url::toUrl(m_endpoint->config.logicalType, name, url))
-        throw ccode;
+    if (auto ccode = Url::toUrl(m_endpoint->config.logicalType, name, url)) throw ccode;
 
     // Build the entry
     Entry entry(url);
@@ -230,8 +224,7 @@ Entry IFilterTest::getDummyEntry(TextView name) {
 ///	@param[in] entry
 ///		The enty information to send
 //-------------------------------------------------------------------------
-Error IFilterTest::writeTagBeginObject(ServicePipe pipe,
-                                       Entry &entry) noexcept {
+Error IFilterTest::writeTagBeginObject(ServicePipe pipe, Entry &entry) noexcept {
     // Write the object begin tag
     const auto objectBegin = localfcn()->Error {
         // Write an object begin
@@ -253,8 +246,7 @@ Error IFilterTest::writeTagBeginObject(ServicePipe pipe,
 
         // Build the tag
         const auto pMetadata =
-            TAG_OBJECT_METADATA::build(m_pBuffer, &metadataString)
-                ->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
+            TAG_OBJECT_METADATA::build(m_pBuffer, &metadataString)->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
 
         // Write it out
         return pipe->writeTag(pMetadata);
@@ -277,16 +269,14 @@ Error IFilterTest::writeTagBeginObject(ServicePipe pipe,
 ///	@param[in] pipe
 ///		The target pipe to send it to
 //-------------------------------------------------------------------------
-Error IFilterTest::writeTagBeginStream(
-    ServicePipe pipe, TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE streamType,
-    Dword streamAttributes, Dword streamSize, Qword streamOffset,
-    Text streamName) noexcept {
+Error IFilterTest::writeTagBeginStream(ServicePipe pipe, TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE streamType,
+                                       Dword streamAttributes, Dword streamSize, Qword streamOffset,
+                                       Text streamName) noexcept {
     if (m_filterFlags & FILTER_TEST_FLAGS::SKIP_BEGINSTREAM) return {};
 
     // Grab the suff we need out of the header
     // Setup the default stream begin tag
-    const auto pStreamBeginTag = TAG_OBJECT_STREAM_BEGIN::build(
-        m_pBuffer, streamType, streamAttributes, &streamName);
+    const auto pStreamBeginTag = TAG_OBJECT_STREAM_BEGIN::build(m_pBuffer, streamType, streamAttributes, &streamName);
 
     // Save the size and offset
     pStreamBeginTag->data.streamSize = streamSize;
@@ -302,8 +292,7 @@ Error IFilterTest::writeTagBeginStream(
 ///	@param[in] pipe
 ///		The target pipe to send it to
 //-------------------------------------------------------------------------
-Error IFilterTest::writeTagData(ServicePipe pipe, size_t size,
-                                const void *pData) noexcept {
+Error IFilterTest::writeTagData(ServicePipe pipe, size_t size, const void *pData) noexcept {
     size_t offset = 0;
     while (size) {
         // Determine how much we can send
@@ -424,8 +413,7 @@ Error IFilterTest::putPipe(ServicePipe pipe) noexcept {
 Error IFilterTest::endFilters(ServicePipe pipe) noexcept {
     // Collect the filters first: an end releases the filter's link down
     std::vector<ServiceInstance> filters;
-    for (auto filter = pipe->pDown; filter; filter = filter->pDown)
-        filters.push_back(filter);
+    for (auto filter = pipe->pDown; filter; filter = filter->pDown) filters.push_back(filter);
 
     Error ccode;
     while (!filters.empty()) {
@@ -471,8 +459,7 @@ Error IFilterTest::disconnect() noexcept {
 ///	@param[in]	flags
 ///		Object flags to control processing
 //-------------------------------------------------------------------------
-Error IFilterTest::writeTagData(TextView file, size_t size, const void *pData,
-                                uint32_t flags) noexcept {
+Error IFilterTest::writeTagData(TextView file, size_t size, const void *pData, uint32_t flags) noexcept {
     // Connect the filters
     if (auto ccode = connect()) return ccode;
 
@@ -505,8 +492,7 @@ Error IFilterTest::writeTagData(TextView file, size_t size, const void *pData,
 ///	@param[in]	flags
 ///		Object flags to control processing
 //-------------------------------------------------------------------------
-Error IFilterTest::writeTagData(TextView file, OutputData data,
-                                uint32_t flags) noexcept {
+Error IFilterTest::writeTagData(TextView file, OutputData data, uint32_t flags) noexcept {
     return writeTagData(file, data.size(), data.data(), flags);
 }
 
@@ -520,8 +506,7 @@ Error IFilterTest::writeTagData(TextView file, OutputData data,
 ///	@param[in]	flags
 ///		Object flags to control processing
 //-------------------------------------------------------------------------
-Error IFilterTest::writeTagData(TextView file, TextView text,
-                                uint32_t flags) noexcept {
+Error IFilterTest::writeTagData(TextView file, TextView text, uint32_t flags) noexcept {
     return writeTagData(file, text.size(), text.data(), flags);
 }
 
@@ -535,9 +520,7 @@ Error IFilterTest::writeTagData(TextView file, TextView text,
 ///	@param[in]	flags
 ///		Object flags to control processing
 //-------------------------------------------------------------------------
-Error IFilterTest::writeTagData(TextView file,
-                                std::initializer_list<TextView> text,
-                                uint32_t flags) noexcept {
+Error IFilterTest::writeTagData(TextView file, std::initializer_list<TextView> text, uint32_t flags) noexcept {
     // Connect the filters
     if (auto ccode = connect()) return ccode;
 
@@ -549,8 +532,7 @@ Error IFilterTest::writeTagData(TextView file,
     if (auto ccode = writeTagBeginStream(*pipe)) return ccode;
     // Send the data
     for (const auto &textPart : text) {
-        if (auto ccode = writeTagData(*pipe, textPart.size(), textPart.data()))
-            return ccode;
+        if (auto ccode = writeTagData(*pipe, textPart.size(), textPart.data())) return ccode;
     }
     // Send the end stream marker
     if (auto ccode = writeTagEndStream(*pipe)) return ccode;
@@ -573,8 +555,7 @@ Error IFilterTest::writeTagData(TextView file,
 ///	@param[in]	flags
 ///		Object flags to control processing
 //-------------------------------------------------------------------------
-Error IFilterTest::writeTagData(TextView file, Utf16View text,
-                                uint32_t flags) noexcept {
+Error IFilterTest::writeTagData(TextView file, Utf16View text, uint32_t flags) noexcept {
     return writeTagData(file, text.size(), text.data(), flags);
 }
 
@@ -588,8 +569,7 @@ Error IFilterTest::writeTagData(TextView file, Utf16View text,
 ///	@param[in]	flags
 ///		Object flags to control processing
 //-------------------------------------------------------------------------
-Error IFilterTest::writeTagData(TextView file, const char8_t *pText,
-                                uint32_t flags) noexcept {
+Error IFilterTest::writeTagData(TextView file, const char8_t *pText, uint32_t flags) noexcept {
     return writeTagData(file, Utf8len(pText), pText, flags);
 }
 
@@ -611,8 +591,7 @@ Error IFilterTest::sendFile(TextView file, uint32_t flags) noexcept {
     if (!content) return content.ccode();
 
     // Send the data
-    return writeTagData(file, content->size(), (const void *)content->data(),
-                        flags);
+    return writeTagData(file, content->size(), (const void *)content->data(), flags);
 }
 
 //-------------------------------------------------------------------------
@@ -627,8 +606,7 @@ Error IFilterTest::sendFile(TextView file, uint32_t flags) noexcept {
 ///	@param[in]	flags
 ///		Object flags to control processing
 //-------------------------------------------------------------------------
-Error IFilterTest::sendText(TextView file, Utf16View text,
-                            uint32_t flags) noexcept {
+Error IFilterTest::sendText(TextView file, Utf16View text, uint32_t flags) noexcept {
     // Connect the filters
     if (auto ccode = connect()) return ccode;
 
@@ -657,8 +635,7 @@ Error IFilterTest::getTagBuffer(TAG **ppTag) noexcept {
     // If it is not there, allocate it
     if (!m_pTagBuffer) {
         // Allocate it now
-        if (auto ccode = Memory::alloc(store::MAX_TAGSIZE, &m_pTagBuffer))
-            return ccode;
+        if (auto ccode = Memory::alloc(store::MAX_TAGSIZE, &m_pTagBuffer)) return ccode;
     }
 
     // Return it

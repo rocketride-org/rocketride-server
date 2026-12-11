@@ -35,17 +35,14 @@ public:
     DirectoryObject(const perms::Sid &sid) noexcept(false) : m_sid{sid} {
         const auto ldapPath = string::format("LDAP://<SID={}>", sid);
         if (HRESULT hr =
-                ADsGetObject(ldapPath.ptr<WCHAR>(), IID_IDirectoryObject,
-                             reinterpret_cast<void **>(&m_object));
+                ADsGetObject(ldapPath.ptr<WCHAR>(), IID_IDirectoryObject, reinterpret_cast<void **>(&m_object));
             FAILED(hr))
             APERRT_THROW(hr);
     }
 
     DirectoryObject(const Utf16 &dn) noexcept(false) : m_dn{dn} { open(dn); }
 
-    DirectoryObject(const Utf16View &dn) noexcept(false) : m_dn{dn} {
-        open(dn);
-    }
+    DirectoryObject(const Utf16View &dn) noexcept(false) : m_dn{dn} { open(dn); }
 
     ~DirectoryObject() = default;
     DirectoryObject(const DirectoryObject &) = delete;
@@ -61,17 +58,11 @@ public:
         return m_dn;
     }
 
-    adsi::SidHistory sidHistory() const noexcept(false) {
-        return adsi::SidHistory{*m_object};
-    }
+    adsi::SidHistory sidHistory() const noexcept(false) { return adsi::SidHistory{*m_object}; }
 
-    adsi::DnStringArray groupDns() const noexcept(false) {
-        return adsi::DnStringArray{*m_object, L"memberOf"};
-    }
+    adsi::DnStringArray groupDns() const noexcept(false) { return adsi::DnStringArray{*m_object, L"memberOf"}; }
 
-    adsi::DnStringArray memberDns() const noexcept(false) {
-        return adsi::DnStringArray{*m_object, L"member"};
-    }
+    adsi::DnStringArray memberDns() const noexcept(false) { return adsi::DnStringArray{*m_object, L"member"}; }
 
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {
@@ -81,9 +72,7 @@ public:
 protected:
     void open(const Utf16View &dn) noexcept(false) {
         const Utf16 ldapPath = L"LDAP://" + dn;
-        if (HRESULT hr = ADsGetObject(ldapPath, IID_IDirectoryObject,
-                                      reinterpret_cast<void **>(&m_object));
-            FAILED(hr))
+        if (HRESULT hr = ADsGetObject(ldapPath, IID_IDirectoryObject, reinterpret_cast<void **>(&m_object)); FAILED(hr))
             APERRT_THROW(hr);
     }
 
