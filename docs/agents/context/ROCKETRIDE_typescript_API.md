@@ -83,15 +83,17 @@ const client3 = new RocketRideClient({
 });
 ```
 
-### No Placeholders in Pipelines
+The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from this map only for its own connection; nothing from it is sent with a run. `setEnv()` replaces the map at runtime.
 
-No pipeline takes a `${...}` placeholder. Validate and every start refuse a pipeline holding one, and the server fills nothing from an environment: an `env` passed to `use()` fills nothing. A secret is the node's connection; any other value is written in the node's setting.
+### Pipeline Settings and Secrets
 
-**A provider key is a connection, not a placeholder.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections (all but `llm_bedrock`, whose AWS `accessKey` and `secretKey` are still fields of its own config); their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare. A node with no connection (no `credentials` block, such as `store_pinecone` or `llm_bedrock`) takes its key written in its own setting.
+No pipeline takes a `${...}` placeholder: validate and every start refuse one. A value reaches a node one of three ways:
 
-**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list. The service's server and key are the connection's, chosen in Settings > Agent Connections.
+- **A secret is the node's connection.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare.
+- **Any other value is written in the node's setting.** That includes a node that still declares its own key field (`llm_bedrock`'s AWS `accessKey` and `secretKey`, `tool_masky`), and a field a credential scope reads, such as Azure Blob Storage's `containers`. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list.
+- **A per-request value is a pipeline parameter**, passed in `params` on `submit()` or `send()`.
 
-**Example pipeline configuration (real providers):**
+**Example pipeline configuration (real providers):** the Qdrant node's collection is written in; the service's server and key are the connection's, chosen in Settings > Agent Connections.
 
 ```typescript
 const pipeline = {
@@ -111,7 +113,7 @@ const pipeline = {
 	],
 };
 
-// The pipeline runs as written: every value is in the configuration.
+// The pipeline is sent as written; no environment values go with it
 const result = await client.use({ pipeline });
 ```
 
@@ -204,7 +206,7 @@ that drive deploy/publish decisions:
 
 - `userId` / `displayName` / `email` — who authenticated
 - `devTeam` — the HOME team: the first of `teamOrder`; dev-mode runs bill
-  to it and its environment layer applies
+  to it
 - `teamOrder` — the team ids `@team` resolution walks, first to last
   (`account.setTeamOrder()` reorders it)
 - `organization` — `null` without an org membership, else the ACTIVE
@@ -254,7 +256,7 @@ await client.detach();              // close transport
 - `getOrgId(): string | undefined` — the user's organization ID (shortcut for `getAccountInfo()?.organization?.id`)
 - `getConnectionInfo(): { connected: boolean; transport: string; uri: string }` — connection snapshot
 - `getApiKey(): string | undefined` — the current credential. After authentication this holds the server-issued `rr_` session token, which persist-mode reconnects replay
-- `setEnv(env: Record<string, string>): void` — replace the client's environment map (seeded from `config.env` or `process.env`). `use()` reads it to build the `ROCKETRIDE_*` substitution environment; `login()` consults its `ROCKETRIDE_APIKEY` when no explicit credential is supplied. The map is copied — later caller-side mutations have no effect
+- `setEnv(env: Record<string, string>): void` — replace the client's environment map (seeded from `config.env` or `process.env`), read only for the client's own connection: `login()` consults its `ROCKETRIDE_APIKEY` when no explicit credential is supplied. Nothing from it is sent to a run. The map is copied — later caller-side mutations have no effect
 - `ping(token?: string): Promise<void>` — lightweight connectivity test; pass a task token to ping through a task context
 
 With `persist: true`, a dropped connection reconnects automatically and replays all active monitor subscriptions; `onConnected`/`onDisconnected`/`onConnectError` report the lifecycle. Call `disconnect()` to stop reconnection.
@@ -309,7 +311,7 @@ const result = await client.use({ pipeline });
 
 Start a RocketRide pipeline. Returns the server response body; `token` is the CONTROL ID — an opaque transient handle, valid for the life of the control, that every subsequent per-task call (`send`, `pipe`, `terminate`, `getTaskStatus`, the monitor verbs) takes. Never persist it: it dies with the control; a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`.
 
-A spec call addresses your own `@spec` rung: the server reuses your live control with the same `project_id` and the same resolved configuration (the same `token` comes back) or creates one. A spec whose configuration differs under the same `project_id` is a NEW control on the same engine; the earlier one lives until it is stopped or its idle ttl ends. There is no change policy to pass: Play in the IDEs is this same spec call, so a changed configuration starts a new control beside the earlier one; putting a new configuration on a running control is the IDEs' Restart action, `restart()`. The same spec resolving other `ROCKETRIDE_*` values than your live control runs with (a different `env`, or a changed saved setting) is never served with the old ones in silence: `use()` rejects with `TASK_ENV_CHANGED`, naming the variables that differ (never their values) in its message and, as a list, in the exception's `names` (`['ROCKETRIDE_TONE']`); `restart()` the task to apply them, or pass `useExisting: true` to attach as it runs (the result's `ignored` then lists `env`, and `pipeline` when the running spec differs). `submit()` applies them in place on the same control.
+A spec call addresses your own `@spec` rung: the server reuses your live control with the same `project_id` and the same resolved configuration (the same `token` comes back) or creates one. A spec whose configuration differs under the same `project_id` is a NEW control on the same engine; the earlier one lives until it is stopped or its idle ttl ends. There is no change policy to pass: Play in the IDEs is this same spec call, so a changed configuration starts a new control beside the earlier one; putting a new configuration on a running control is the IDEs' Restart action, `restart()`. With `useExisting: true` the result's `ignored` lists `pipeline` when the running spec differs. No environment values go with a start: no pipeline takes a `${...}` placeholder (validate and every start refuse one), and a start that still carries a non-empty `env` (this client sends none) gets `env` listed in `ignored`.
 
 **Options (all optional, but one of `pipeline`/`filepath` is required):**
 
@@ -327,7 +329,7 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
   - `'full'` adds payloads such as model requests, tool input and output, and answers.
   - A `use()` that reuses a running control (`reused` is true, as with `useExisting: true`) keeps that control's trace level and ignores this one; terminate the run and start it again to change the level
 - `name?: string` — display name for the task (shown in dashboards); derived from the filename when `filepath` is used
-- `env?: Record<string, string>` — per-call substitution values merged over the client's filtered `ROCKETRIDE_*` environment (per-call values are not filtered)
+- `env?: Record<string, string>` — accepted, so code written for earlier releases still compiles, and not sent: the client ignores it and sends none of its values
 - `appId?: string` — the app this pipeline is run for: its registry name `developerId.slug` (see "Running a pipeline for an app" below; in an app on the shell, the app's client adds it). Omit it outside an app
 - `app?: AppPipeRef` — an app's OWN pipe, by reference, in place of `pipeline`/`filepath`: `{ appId, pipe, version }` (see "Running an app's own pipe by reference" below). No `token` or `appId` with it
 
@@ -356,7 +358,7 @@ await client.use({ app: { appId: 'acme.brandy', pipe: 'pipelines/summarize.pipe'
 - `version` must be a version the server serves you right now (the same check that decides whether the app's bundle loads for you; a subscription app's version needs the subscription). Anything else is refused with one message for a version that is not served to you and one that does not exist.
 - The server runs the pipe only when it is one the version recorded at deploy and its bytes are unchanged; otherwise the call is refused (`TASK_INVALID_ARGUMENT`, `field: 'app'`, for a pipe the version did not ship). A version deployed before apps recorded their pipes is refused by reference until it is redeployed; a run that sends its pipeline (`use({ pipeline, appId })`) keeps working.
 - The run is a spec run for the app (`address` in the app's namespace, `appId` in the result), with its own control: `useExisting` attaches only to a by-reference control of that app, never to a body-sent one. `restart()` refuses it (its pipeline is the app's version's): terminate it and `use({ app })` again.
-- `source`, `useExisting`, `ttl`, `threads`, `args`, `env` and `pipelineTraceLevel` apply as on any spec call; `token` and `appId` are refused beside `app`.
+- `source`, `useExisting`, `ttl`, `threads`, `args` and `pipelineTraceLevel` apply as on any spec call; `token` and `appId` are refused beside `app`.
 - On an OSS server every deployed, built version of the app is servable to every caller (open serving on a single-organization server), so the version check there passes for any built version.
 
 #### Running a pipeline for an app (`appId`)
@@ -431,16 +433,16 @@ const { token } = await client.use({ pipeline, args: ['--trace=debugOut'] });
 - Use them for engine runtime flags such as `'--trace=debugOut'`.
 - They are **not** a data channel into the pipeline: components never
   receive them as input. Send data with `send()`/`chat()`, configure
-  components in the pipeline config itself, and pass substitution values
-  through `env` (`${ROCKETRIDE_*}` placeholders).
+  components in the pipeline config itself, and pass per-request values
+  as pipeline parameters (`params`).
 - They apply at task start only — attaching to an already-running task
   (`useExisting: true`) leaves the running process's arguments unchanged.
 
 ### `restart(options): Promise<void>`
 
-Restart a running pipeline with a new configuration: the server puts it on the control `token` names IN PLACE, in one round trip. **A restart keeps the control and its id**: keep sending to the id you hold and keep your monitors. Nothing is started by the restart: when the new configuration needs another engine, the control's next request starts it, or joins it when another holder already runs it (until then the control reads stopped), and requests already open finish on what they opened on. A control the restart moves off its engine says so twice: its status reads stopped with `awaitingRequestAfterRestart: true` (see `getTaskStatus()`), and listeners of the `task` event class get an `apaevt_task` `end` with `reason: 'restart'`; its next request sends `begin`: the engine's own when it starts the engine, and one the server sends for the control, once, when it joins an engine already running (that one carries no `beginSeq`). A restart that is refused leaves the control as it was. The IDEs' Restart action is this call (Play is `use()`). Options: `token` (the existing control id; optional in the type, as it was in SDK 1.x, and required to run: a call without one throws before anything is sent, so resolve it with `getTaskToken()` first when you hold only project/source), `projectId`, `source`, `pipeline` (required); `teamId?` (address the team's DEPLOY run; omit for your own dev run); `env?` (`ROCKETRIDE_*` overrides, as `use()` takes them). A foreign `token` rejects with `permission_denied`.
+Restart a running pipeline with a new configuration: the server puts it on the control `token` names IN PLACE, in one round trip. **A restart keeps the control and its id**: keep sending to the id you hold and keep your monitors. Nothing is started by the restart: when the new configuration needs another engine, the control's next request starts it, or joins it when another holder already runs it (until then the control reads stopped), and requests already open finish on what they opened on. A control the restart moves off its engine says so twice: its status reads stopped with `awaitingRequestAfterRestart: true` (see `getTaskStatus()`), and listeners of the `task` event class get an `apaevt_task` `end` with `reason: 'restart'`; its next request sends `begin`: the engine's own when it starts the engine, and one the server sends for the control, once, when it joins an engine already running (that one carries no `beginSeq`). A restart that is refused leaves the control as it was. The IDEs' Restart action is this call (Play is `use()`). Options: `token` (the existing control id; optional in the type, as it was in SDK 1.x, and required to run: a call without one throws before anything is sent, so resolve it with `getTaskToken()` first when you hold only project/source), `projectId`, `source`, `pipeline` (required); `teamId?` (address the team's DEPLOY run; omit for your own dev run). A foreign `token` rejects with `permission_denied`.
 
-Your own dev run restarts with the environment `use()` sends: the client's `ROCKETRIDE_*` values with `env` laid over them, the top layer of its environment chain. Only this call's `env` is laid over them: a one-off value passed to an earlier `use()` or `submit()` is not kept, so pass it in the restart's `env` again (where it keeps its precedence over the client's values); otherwise the restarted run takes that variable from the rest of its chain (the client's own value, else the account's layers), or has none. A team's deployed run takes no caller environment: the client's values are not sent for it, and an `env` passed is forwarded as given and not applied. Resolves to nothing: the control keeps its id.
+No environment values go with a restart, as none go with `use()`. Resolves to nothing: the control keeps its id.
 
 ```typescript
 const token = await client.getTaskToken({ projectId: 'proj-123', source: 'webhook_1' });
@@ -452,10 +454,10 @@ if (token) {
 
 ### `submit(options): Promise<SUBMIT_RESULT>`
 
-One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Options: exactly one of `name`, `pipeline`, `filepath` (Node only) or `app` (an app's own pipe by reference, as on `use()`), plus `source?`, `params?`, `data?`, `objinfo?`, `mimetype?`, `onSSE?`, `threads?`, `args?`, `ttl?`, `env?`, `pipelineTraceLevel?`, `appId?` (the app a spec is run for, as on `use()`; spec calls only).
+One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Options: exactly one of `name`, `pipeline`, `filepath` (Node only) or `app` (an app's own pipe by reference, as on `use()`), plus `source?`, `params?`, `data?`, `objinfo?`, `mimetype?`, `onSSE?`, `threads?`, `args?`, `ttl?`, `pipelineTraceLevel?`, `appId?` (the app a spec is run for, as on `use()`; spec calls only).
 
-- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a pinned run is a control of its own. The per-call `team` option is retired: write the root instead. A published rung starts from its artifact when nothing is live. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
-- **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone. When the reused control runs with other `ROCKETRIDE_*` values than this call resolves (its `env`, or a changed saved setting), they are put on it in place, as a restart would, and the request runs with them under the same `token`.
+- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a pinned run is a control of its own. The per-call `team` option is retired: write the root instead. A published rung starts from its artifact when nothing is live. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`ttl` are ignored on a name call and listed in `ignored`.
+- **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone.
 - Data up to `SUBMIT_INLINE_MAX` (1 MiB) travels inline in the one request; larger data, and every call with `onSSE`, streams through a pipe on the control the server answered with. Same result either way.
 - No timeout of its own, on either side: the request runs until the pipeline answers or fails (a request timeout configured on the client still applies, as your own bound). To stop a request, stream it through your own `pipe()` and call `cancel()` on it. The pipeline stays up afterwards and expires on its idle ttl.
 - **Paid pipes (SaaS).** On the hosted deployment, a published pipe whose store listing is `subscription` or `paywall` serves another org only while that org holds an active (or trialing) subscription to it; an OSS server has no store billing and serves every publication to every org. Without one, `submit` and a pipe's `open()` (from `send` or `pipe`) reject with a `PipeException` whose `code` is `SUBSCRIPTION_REQUIRED`, and a standalone `tool` call reject with an error whose message names the subscription, before anything runs; the HTTP door (`/webhook`, `/task/data`) answers per object instead, with the code at `data.objects.<name>.error.code`; the message names the plan and the catalog URL to subscribe at. The publisher's own org and your own `@spec`/`@me` rungs are never asked; a `free` pipe never is. A key scoped to endpoints is refused on every pipe that is not free (`permission_denied`, the message names the account key it needs): call a paid pipe with your own account key.
@@ -502,7 +504,7 @@ const token = await client.getTaskToken({ projectId: 'proj-123', source: 'webhoo
 
 ### `getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined>`
 
-Return the **unresolved** pipeline configuration for a running task — `${ROCKETRIDE_*}` placeholders are not substituted, so no secrets are included. **Throws** when there is no such task, and when there is one you may not see, for the reason above. `undefined` means something else: the control carries no pipeline, which is a control's state rather than a lookup failure. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (a `PermissionError` from the server), and the `rrext_get_tasks` row of that run carries `pipeline: null`.
+Return the pipeline configuration for a running task, exactly as stored. **Throws** when there is no such task, and when there is one you may not see, for the reason above. `undefined` means something else: the control carries no pipeline, which is a control's state rather than a lookup failure. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (a `PermissionError` from the server), and the `rrext_get_tasks` row of that run carries `pipeline: null`.
 
 ### `interfaces(address: string): Promise<PipeInterfaces>`
 
@@ -1114,7 +1116,7 @@ if (latest.buildStatus !== 'ok') {
 
 Typed wrapper for profile, organization, API keys, members, teams, and environment secrets.
 
-**Profile:** `getProfile(): Promise<ConnectResult>` (includes `memberships` and `defaultOrgId`, which the auth handshake omits) · `updateProfile(fields)` · `setTeamOrder(order)` (the team order `@team` resolution walks; the first team is the HOME team dev-mode runs bill to and whose environment layer applies, and must carry `task.control`) · `setDevTeam(teamId)` (makes a team the home team: moves it to the front of the order) · `setDefaultOrg(orgId)` (switches the active org; the server resets the default team and refreshes all your connections) · `deleteAccount()`
+**Profile:** `getProfile(): Promise<ConnectResult>` (includes `memberships` and `defaultOrgId`, which the auth handshake omits) · `updateProfile(fields)` · `setTeamOrder(order)` (the team order `@team` resolution walks; the first team is the HOME team dev-mode runs bill to, and must carry `task.control`) · `setDevTeam(teamId)` (makes a team the home team: moves it to the front of the order) · `setDefaultOrg(orgId)` (switches the active org; the server resets the default team and refreshes all your connections) · `deleteAccount()`
 
 **Organization:** `getOrg(orgId?): Promise<OrgDetail>` (id, name, plan, memberCount, teamCount) · `updateOrgName(orgId, name)` · `leaveOrg(orgId)` (removes the caller from that organization; refused for its last admin; leaving the active org switches you to another membership and refreshes all your connections)
 
@@ -1124,7 +1126,7 @@ Typed wrapper for profile, organization, API keys, members, teams, and environme
 
 **Teams:** `listTeams(orgId): Promise<TeamRecord[]>` · `getTeamDetail(orgId, teamId): Promise<TeamDetail>` (includes members) · `createTeam(orgId, name)` (a new team's name is at most 32 characters, counted after trimming and Unicode NFC normalization, and may not match another team's name in the organization ignoring case or how a character is encoded; the server stores the NFC form; teams made before this rule keep their names, however long) · `deleteTeam(orgId, teamId)` · `addTeamMember(orgId, { teamId, userId, permissions })` · `updateTeamMemberPerms(orgId, { teamId, userId, permissions })` · `removeTeamMember(orgId, { teamId, userId })`
 
-**Environment secrets** (the layered `ROCKETRIDE_*` store, merged server-side at auth):
+**Environment secrets** (the layered `ROCKETRIDE_*` store, merged server-side at auth; the server fills nothing in a pipeline from it):
 
 - `getEnvironmentKeys(): Promise<string[]>` — available key NAMES from the merged environment (no values; for dropdowns)
 - `getEnv(scope: 'org' | 'team' | 'user', scopeId?): Promise<Record<string, string>>` — the names stored at one scope, each mapped to the mask `CONST_ENV_MASK` (exported by `rocketride`); values are never returned (org: pass orgId; team: pass teamId; user: omit)
@@ -1509,9 +1511,8 @@ LoginAttemptCancelledError        // extends Error directly — control flow, no
 
 Every `DAPException` also exposes the packet's structured fields, so a caller classifies a failure without matching the message (written for people, and reworded at will):
 
-- `code?: string` — the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, `STORE_VERSION_MISMATCH` for a conditional store write or delete whose file moved on, ...).
+- `code?: string` — the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_AUTH_REQUIRED`, `NODE_NOT_ENTITLED`, `STORE_VERSION_MISMATCH` for a conditional store write or delete whose file moved on, ...).
 - `hint?: string` — troubleshooting text the SDK attached for a developer.
-- `names?: readonly string[]` — the names the error carries; the constructor always sets it, to an empty array when the packet has none (optional in the type only so the frozen contract floors stay assignable). `TASK_ENV_CHANGED` carries the `ROCKETRIDE_*` variables whose values differ (never a value), so a UI can list them.
 - `missing?: readonly MissingCredential[]` — the nodes a `TASK_AUTH_REQUIRED` refusal names (read it as `err.missing ?? []`), beside `pipelineKey?` (the agent) and `authUrl?`. Each has `node`, `type`, `reason`, `scopes?`, and, for a chosen connection that does not allow what the node needs, `credentialId?` (that connection's id), with `scopes` then what it is missing. `credentialId` is absent when the connection chosen for the node is not one the person can view (their credentials `list` does not show it, or the run is another person's); `scopes` is then everything the node needs, read from the pipeline. `text?` is the node's sentence, as the refusal's message words it (absent from an older server). A per-call node's `scopes` can hold `/per-call`: a marker for any target its connection lists, never a name to allow (the credentials `allow` command refuses it). For a connection the person can view that lists no target, it is the whole of `scopes`: the connection must list a target, or another be chosen. `authUrl` is absent on a server with no public web address (`RR_APP_URL` unset), where a client opens its own connection settings instead; `pipelineKey` is absent when the refusal names no agent, and `authUrl` then opens the Agents page.
 
 ```typescript
@@ -1520,8 +1521,9 @@ import { CommandException } from 'rocketride';
 try {
 	await client.use({ pipeline });
 } catch (err) {
-	if (err instanceof CommandException && err.code === 'TASK_ENV_CHANGED') {
-		console.log('Changed:', err.names?.length ? err.names.join(', ') : err.message); // an older server sends no names
+	if (err instanceof CommandException && err.code === 'TASK_AUTH_REQUIRED') {
+		for (const node of err.missing ?? []) console.log(node.text ?? node.node); // an older server sends no text
+		console.log('Choose connections at:', err.authUrl ?? 'Settings > Agent Connections');
 	} else throw err;
 }
 ```

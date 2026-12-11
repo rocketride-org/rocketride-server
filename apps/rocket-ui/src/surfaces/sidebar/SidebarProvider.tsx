@@ -51,9 +51,6 @@ import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
 import { play } from 'shared/tools/pipelines/playClient';
 import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
 import { getSourceComponents } from 'shared/tools/pipelines/utils/parse';
-import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
-import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
-import { RestartOfferMessage } from 'shared/tools/pipelines/components/RestartOfferMessage';
 import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
 import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
 import { defaultStoreBlock, PIPELINE_FORMAT_SCHEMA } from 'rocketride';
@@ -397,52 +394,23 @@ const SidebarProvider: React.FC = () => {
 	const { settings: workspaceSettings } = useWorkspace();
 
 	/**
-	 * Shows the restart offer of a Play the server refused because the live
-	 * control runs with other environment values, and restarts the source
-	 * with the saved pipeline when the user chooses it.
-	 *
-	 * @param offer - The offer (restartOfferOf).
-	 * @param projectId - The pipeline's project id.
-	 * @param sourceId - The source the Play was for.
-	 * @param pipeline - The pipeline as saved.
-	 */
-	const offerRestart = useCallback(
-		async (offer: IRestartOffer, projectId: string, sourceId: string, pipeline: Record<string, unknown>): Promise<void> => {
-			// Step 1: the shell's confirm, the changed variables listed beneath the
-			// message (an older server's own words instead), as the editor's offer shows them
-			const confirmed = await showConfirm(offer.title, <RestartOfferMessage offer={offer} />, offer.confirmLabel);
-			if (!confirmed || !client) return;
-
-			// Step 2: restart; a control that stopped meanwhile has nothing to
-			// restart (Play is the way on), and a refusal is the error dialog
-			try {
-				if (!(await restartSource(client, projectId, sourceId, pipeline))) setActionError(NOTHING_TO_RESTART);
-			} catch (err) {
-				setActionError(err instanceof Error ? err.message : String(err));
-			}
-		},
-		[client, showConfirm]
-	);
-
-	/**
 	 * Handles run/stop actions on source components.
 	 */
 	const handleSourceAction = useCallback(
 		async (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string, run?: TaskRunRef) => {
 			if (!client || !isConnected) return;
 			if (action === 'run' && filePath) {
-				// The pipeline and its name, kept for the restart offer a refused Play makes:
+				// The pipeline's name, kept for the offer a refused Play makes:
 				// its own `name` once read, the file name only while it has none
 				let name =
 					filePath
 						.split('/')
 						.pop()
 						?.replace(/\.pipe$/, '') ?? filePath;
-				let pipeline: Record<string, unknown> | undefined;
 				try {
 					// D1: a run executes what is SAVED to the workspace (staged
 					// included) — the view, not necessarily the server copy.
-					pipeline = JSON.parse(String(await projectVfs.read(filePath))) as Record<string, unknown>;
+					const pipeline = JSON.parse(String(await projectVfs.read(filePath))) as Record<string, unknown>;
 					if (typeof pipeline.name === 'string' && pipeline.name.trim()) name = pipeline.name.trim();
 					const rawTrace = workspaceSettings['rocketride.pipeBuilder.pipelineTraceLevel'];
 					const traceLevel = rawTrace === 'none' || rawTrace === 'metadata' || rawTrace === 'summary' || rawTrace === 'full' ? rawTrace : 'full';
@@ -461,13 +429,6 @@ const SidebarProvider: React.FC = () => {
 						start: (runner) => runner.use({ pipeline: runPipeline, source: sourceId, name, pipelineTraceLevel: traceLevel }),
 					});
 				} catch (err) {
-					// A Play refused because the live control runs with other
-					// environment values offers the restart that applies them
-					const offer = restartOfferOf(err, name);
-					if (offer && pipeline) {
-						await offerRestart(offer, typeof pipeline.project_id === 'string' ? pipeline.project_id : '', sourceId, pipeline);
-						return;
-					}
 					// Nodes with no connection to use offer Settings where the
 					// connections are chosen (the one action), the nodes listed
 					const auth = authOfferOf(err, name);
@@ -489,7 +450,7 @@ const SidebarProvider: React.FC = () => {
 				}
 			}
 		},
-		[client, isConnected, projectVfs, workspaceSettings, offerRestart, showConfirm]
+		[client, isConnected, projectVfs, workspaceSettings, showConfirm]
 	);
 
 	/**

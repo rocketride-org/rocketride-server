@@ -314,7 +314,8 @@ class Rig:
             rung: ``spec`` runs the pipeline inline; the others call the deployment.
             ops: The probe's operations.
             pipe: Which of the run's pipes, or a pipeline dict for an inline @spec call.
-            **options: ``params``, ``on_sse``, ``env`` as ``submit`` takes them.
+            **options: ``params``, ``on_sse`` as ``submit`` takes them, or ``env``, which goes on the wire
+                as an older client sent it (``submit`` takes none).
 
         Returns:
             The submit result.
@@ -327,10 +328,17 @@ class Rig:
         # Step 2: one request, inline on @spec, by rooted address elsewhere
         arguments = {'data': json.dumps({'ops': ops}), 'mimetype': 'text/plain', **options}
         if rung == 'spec':
-            pipeline = pipe if isinstance(pipe, dict) else self.pipes[pipe]
-            result = await self.client.submit(pipeline=pipeline, **arguments)
+            arguments['pipeline'] = pipe if isinstance(pipe, dict) else self.pipes[pipe]
         else:
-            result = await self.client.submit(name=self.target(rung, pipe), **arguments)
+            arguments['name'] = self.target(rung, pipe)
+        if 'env' in options:
+            # As submit() does: the payload goes on the wire as bytes
+            arguments['data'] = arguments['data'].encode('utf-8')
+            response = await self.client.request(self.client.build_request(command='rrext_submit', arguments=arguments))
+            assert not self.client.did_fail(response), response.get('message')
+            result = response.get('body') or {}
+        else:
+            result = await self.client.submit(**arguments)
 
         # Step 3: every control the run reaches is ended at teardown
         if result.get('token'):

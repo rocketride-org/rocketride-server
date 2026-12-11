@@ -75,11 +75,10 @@ async def task_Execute(
         # Get the port we are serving
         port = server.get_port()
 
-        # Only a loopback-bound (local) engine forwards this process's SDK env.
-        # Without env the SDK sends every ROCKETRIDE_* var from os.environ and
-        # ./.env on use(), and the engine applies that caller env over the
-        # org/team/user secrets -- so on a deployed engine the server's own
-        # vars would override a user's same-named secrets. Same rule as MCP.
+        # Only a loopback-bound (local) engine keeps the SDK's default env: on a
+        # deployed engine the client gets env={}, so this process's
+        # ROCKETRIDE_URI and key never stand in for the caller's connection.
+        # The SDK sends no env with a run either way. Same rule as MCP.
         # Deferred import: keeps the MCP package off the /task module load.
         from ai.modules.mcp.auth import is_loopback_bind
 

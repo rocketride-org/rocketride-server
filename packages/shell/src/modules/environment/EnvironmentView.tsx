@@ -81,6 +81,17 @@ export interface EnvironmentViewProps {
 }
 
 // =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/**
+ * What the page's variables are for: they are stored, but no pipeline reads
+ * them. A pipeline takes no `${...}` placeholder; a secret is a node's
+ * connection and any other value is written in the node's setting.
+ */
+const PAGE_SUBTITLE = 'Key–value variables stored on the server. No pipeline reads them: a pipeline takes no ${...} placeholder. A node takes a secret from its connection (Settings › Agent Connections), and any other value is written in the node\'s setting.';
+
+// =============================================================================
 // STYLES
 // =============================================================================
 
@@ -270,7 +281,7 @@ const EnvironmentView: React.FC<EnvironmentViewProps> = ({ slots, envs, onLoadEn
 	if (slots.length === 0) {
 		return (
 			<div style={styles.container}>
-				<ContentHeader title="Environment Variables" subtitle="Key–value variables injected into your pipelines at run time. Scopes cascade: a user variable overrides the same key on the team, which overrides the workspace." />
+				<ContentHeader title="Environment Variables" subtitle={PAGE_SUBTITLE} />
 				{error && <div style={styles.errorBanner}>{error}</div>}
 				<div style={{ padding: '16px 24px', color: 'var(--rr-text-secondary)', fontFamily: 'var(--rr-font-family)' }}>No connection slots available.</div>
 			</div>
@@ -285,7 +296,7 @@ const EnvironmentView: React.FC<EnvironmentViewProps> = ({ slots, envs, onLoadEn
 			{viewMenu && <TabControl menu={viewMenu} activeId={activeTab} onSelect={setActiveTab} />}
 
 			{/* Page heading — what this page is and how the scopes interact. */}
-			<ContentHeader title="Environment Variables" subtitle="Key–value variables injected into your pipelines at run time. Scopes cascade: a user variable overrides the same key on the team, which overrides the workspace." />
+			<ContentHeader title="Environment Variables" subtitle={PAGE_SUBTITLE} />
 
 			{/* Page-level error banner */}
 			{error && <div style={styles.errorBanner}>{error}</div>}

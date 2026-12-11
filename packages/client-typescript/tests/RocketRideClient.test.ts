@@ -3045,11 +3045,10 @@ describe('RocketRideClient lifecycle operations', () => {
 		expect(JSON.stringify(traceMessages)).not.toContain('nested-do-not-log-this-key');
 		expect(JSON.stringify(traceMessages)).not.toContain('task-do-not-log-this-token');
 		expect(JSON.stringify(traceMessages)).not.toContain('logging-task');
-		expect(traceMessages).toContainEqual(expect.objectContaining({
-			arguments: expect.objectContaining({
-				env: expect.objectContaining({ ROCKETRIDE_APIKEY: '<redacted>' }),
-			}),
-		}));
+		// The client's environment is for its own connection: the execute carries none of it
+		const execute = traceMessages.find((message) => message.command === 'execute' && message.type === 'request');
+		expect(execute).toBeDefined();
+		expect(execute?.arguments).not.toHaveProperty('env');
 	});
 
 	it('traces fsRead binary data by byte count while returning the original response data', async () => {

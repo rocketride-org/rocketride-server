@@ -275,12 +275,12 @@ def test_task_execute_on_deployed_engine_sends_no_server_env(monkeypatch, tmp_pa
     assert 'env' not in calls['execute']
 
 
-def test_task_execute_on_loopback_engine_keeps_sdk_env(monkeypatch, tmp_path):
-    """A loopback bind keeps the SDK default env, so local ROCKETRIDE_* vars still apply."""
+def test_task_execute_on_loopback_engine_sends_no_env(monkeypatch, tmp_path):
+    """A loopback bind keeps the SDK's default environment for its connection; the SDK sends no env with a run."""
     calls = _execute_on_bind(monkeypatch, tmp_path, '127.0.0.1')
 
     assert calls['ctor'].get('env') is None
-    assert calls['execute']['env']['ROCKETRIDE_TEST_KEY'] == 'server-value'
+    assert 'env' not in calls['execute']
 
 
 # ---------------------------------------------------------------------------

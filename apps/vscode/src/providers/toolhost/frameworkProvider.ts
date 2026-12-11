@@ -124,8 +124,8 @@ export interface IFrameworkProviderOptions {
 	/** The panel tab title. */
 	title: string;
 	/** Optional hook fired on every command invocation (open AND reveal)
-	 *  with the command's arguments — e.g. the Environment page's
-	 *  missing-keys prefill. */
+	 *  with the command's arguments — e.g. the Settings page's focus
+	 *  section and auth-error banner. */
 	onOpen?: (args: unknown[]) => void;
 	/** Optional hook fired when the panel goes away. `userClosed` is true
 	 *  for a user exit (tab X, host.closePage) and false when the host is

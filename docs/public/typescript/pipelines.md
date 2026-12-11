@@ -36,14 +36,20 @@ it names (a control id you do not own is `permission_denied`).
 
 Beyond `filepath`/`pipeline`, the options accept `source`, `threads`,
 `useExisting`, `args`, `ttl`, `pipelineTraceLevel` (trace verbosity for the
-[run log](/clients/typescript/logs)), `name` (a display name for the task), and
-`env` (per-run variable overrides), `appId` (the app the pipeline is run for,
+[run log](/clients/typescript/logs)), `name` (a display name for the task),
+`appId` (the app the pipeline is run for,
 below), and `token`, which overrides the pipeline-id
 segment of the address (the pipeline's `project_id`). Pass the pipeline config
 **as-is** — do not wrap it in `{ pipeline: ... }`; the client sends it to the
-server, which runs it as written; a `${...}` placeholder in it is refused. The config's `project_id` is
-**required**: a spec without one is refused with `invalid_argument` naming the
-field.
+server with no environment values. No pipeline takes a `${...}` placeholder:
+validate and every start refuse one. A secret is the node's connection (Settings >
+Agent Connections), any other value is written in the node's setting, and a
+per-request value is a pipeline parameter (`params` on `submit()` and `send()`). A
+node that still declares its own key field (`llm_bedrock`'s `accessKey` and
+`secretKey`) takes the key in that setting, so the `.pipe` file holds it. The
+client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` only for its own connection.
+The config's `project_id` is **required**: a spec without one is refused with
+`invalid_argument` naming the field.
 
 `use()` resolves once the run has started. A source that runs by itself (a
 scan, such as a folder or object-store reader, or a listener) counts as started
@@ -107,17 +113,8 @@ control's next request starts it (or joins it, when it already runs for another
 holder), and requests already open finish on what they
 opened on. Until then the control reads stopped and says why: its status carries
 `awaitingRequestAfterRestart: true`, and `task` listeners get an `apaevt_task`
-`end` with `reason: 'restart'` (see [Watch progress](#watch-progress)). It runs
-with the environment `use()` sends: your client's
-`ROCKETRIDE_*` values, with the call's `env` laid over them. Only the
-restart's own `env` is laid over them: a one-off value you passed to an
-earlier `use()` or `submit()` is not kept, so pass it to
-`restart({ env })` again, or the restarted run reads that variable from your
-client's values and your account's, if either has it. A `use()` whose
-values differ from the ones your live control runs with rejects with
-`TASK_ENV_CHANGED`, naming the variables in its message and listing them in the
-exception's `names`: restart the task to apply them, or
-pass `useExisting: true` to use it as it runs (`ignored` then lists `env`).
+`end` with `reason: 'restart'` (see [Watch progress](#watch-progress)). No
+environment values go with a restart, as none go with `use()`.
 
 **Why a control id:** the server runs each control on an engine shared by every
 pipeline of the same shape. The control id targets `send()`, `sendFiles()`,

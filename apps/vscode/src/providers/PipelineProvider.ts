@@ -44,11 +44,9 @@ import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
 import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import { isSubscribed } from '../shared/util/subscriptionGate';
 import { isDeployRunBody } from 'shared/tools/pipelines/runKind';
-import { handleMissingEnvVars } from '../shared/util/envVarCheck';
-import { offerRestartOnEnvChanged } from '../shared/util/envChangedRestart';
 import { offerConnectionsOnAuthRequired } from '../shared/util/authRequiredOffer';
-import { NOTHING_TO_RESTART, restartSource } from 'shared/tools/pipelines/envChanged';
-import type { IRestartClient } from 'shared/tools/pipelines/envChanged';
+import { NOTHING_TO_RESTART, restartSource } from 'shared/tools/pipelines/restartSource';
+import type { IRestartClient } from 'shared/tools/pipelines/restartSource';
 import { isCloudConnectionConfigured as hasCloudConnectionConfigured } from '../shared/util/connectionModeAuth';
 import { savePipelineDocument } from '../shared/util/pipelineSave';
 import { openExternalLink } from './pipeline/externalLink';
@@ -245,11 +243,6 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 		// Subscription state is NOT pushed: every realm mirrors shell:account
 		// and derives it with isAppSubscribed. The host only GATES run.
 
-		const onEnvKeysChanged = (): void => {
-			void this.broadcastEnvKeys();
-		};
-		this.connectionManager.on('shell:envKeysChanged', onEnvKeysChanged);
-
 		// Connection + services state ride the framework's retained topics
 		// ('shell:status' / 'shell:services' — busHost.startMirrors) and the
 		// realm-local shell events; no typed pushes. The reconnect hook below
@@ -278,7 +271,6 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 
 		this.disposables.push(
 			{ dispose: () => this.connectionManager.off('shell:event', onShellEvent) },
-			{ dispose: () => this.connectionManager.off('shell:envKeysChanged', onEnvKeysChanged) },
 			{ dispose: () => this.connectionManager.off('shell:statusChange', onStatusChange) },
 			configChangeListener
 		);
@@ -323,22 +315,6 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	private publishCloudSetup(): void {
 		this.busHost.retained.publish('pipeline:cloudSetup', { cloudConnectionConfigured: this.isCloudConnectionConfigured() });
 	}
-
-	/**
-	 * Re-fetches env key names from the server and broadcasts them to all
-	 * open editor webviews so the autocomplete list stays in sync after
-	 * variables are added or removed on the Environment page.
-	 */
-	private async broadcastEnvKeys(): Promise<void> {
-		const client = this.connectionManager.getClient();
-		if (!client) return;
-		try {
-			this.busHost.retained.publish('pipeline:env', { envKeys: await client.account.getEnvironmentKeys() });
-		} catch {
-			/* transient — the next envKeysChanged republishes */
-		}
-	}
-
 
 	// =========================================================================
 	// MONITORING
@@ -524,9 +500,6 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				if (editorState.document.isUntitled) return;
 				editorState.webviewPanel.reveal(undefined, false);
 				await vscode.commands.executeCommand('workbench.action.files.revert');
-			},
-			'host.pipeline.missingEnv': async (p) => {
-				if (p.keys?.length) await handleMissingEnvVars(p.keys);
 			},
 			'host.pipeline.openLink': (p) => {
 				if (p.url) openExternalLink(p.url);
@@ -799,12 +772,6 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 		await this.busHost.prefs.ensurePartition(PIPELINE_PARTITION);
 		const layout = (this.busHost.prefs.appStateFor(PIPELINE_PARTITION)[doc] as Record<string, unknown> | undefined) ?? {};
 		const client = this.connectionManager.getClient();
-		let envKeys: string[] | undefined;
-		try {
-			envKeys = await client?.account?.getEnvironmentKeys();
-		} catch {
-			envKeys = undefined;
-		}
 
 		// Seed the doc's dirty topic alongside the load so late subscribers
 		// replay a current value.
@@ -829,7 +796,6 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			// link. The bounce host is the effective cloud target (a setting,
 			// never a bake) — a custom server hosts its own bounce endpoint.
 			oauthReturnUrl: `${ConfigManager.getInstance().getEffectiveCloudUrl()}/auth/vscode/google?scheme=${vscode.env.uriScheme}`,
-			...(envKeys ? { envKeys } : {}),
 		};
 	}
 
@@ -1175,17 +1141,11 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			});
 			return true;
 		} catch (error: unknown) {
-			// Step 4: a Play refused because the live control runs with other
-			// environment values offers the restart that applies them; it
-			// starts nothing, so the run still did not start
-			const target = { projectId: project.project_id ?? '', source: project.source ?? '', pipeline: project as unknown as Record<string, unknown>, name: name ?? '' };
-			if (await offerRestartOnEnvChanged(client, error, target)) return false;
-
-			// Step 5: nodes with no connection to use offer Settings where the
+			// Step 4: nodes with no connection to use offer Settings where the
 			// connections are chosen; the run did not start
-			if (offerConnectionsOnAuthRequired(error, target.name)) return false;
+			if (offerConnectionsOnAuthRequired(error, name ?? '')) return false;
 
-			// Step 6: any other refusal is reported as it always was
+			// Step 5: any other refusal is reported as it always was
 			const message = error instanceof Error ? error.message : String(error);
 			vscode.window.showErrorMessage(`Failed to run pipeline: ${message}`);
 			return false;
