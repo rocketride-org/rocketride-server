@@ -82,9 +82,10 @@ it starts, with or without `--dumps`. So the kernel makes no core dump of it:
 not to a `core` file, and not through a piped `core_pattern` (systemd-coredump,
 apport, WSL's `wsl-capture-crash`). A piped pattern takes a dump whatever
 `RLIMIT_CORE` says, so `ulimit -c 0` does not stop it. A core holds the
-engine's whole memory. Every engine fatality ends in `abort()`, and before
-this the kernel held the dying process until all of its memory had streamed
-to the host's handler. That took seconds, longer than the server waits from
+engine's whole memory. A crash, and an engine fatality once a fatality
+handler is up (below), end in `abort()`, and before this the kernel held the
+dying process until all of its memory had streamed to the host's handler.
+That took seconds, longer than the server waits from
 an engine's crash line to its exit, so the server refused the crash line and
 reported `SIGABRT` instead. With `--dumps`, Crashpad still writes its minidump:
 it sets the flag for the dump and clears it again.
@@ -127,9 +128,13 @@ fast fail's `0xc0000602`: these skip the engine's handlers. Its console then
 shows `Unexpected termination: <name> (code <N>)`, for example
 `Unexpected termination: SIGKILL (code 9)`. Any other exit code, such as
 `exit(-1)` or Ctrl+C, reads `Stopped`. A start that fails with a fatal error
-before the monitor is up, such as a log file that cannot be opened, exits with
-code 1 on every platform, writes no dump and reads `Stopped`; a crash before the
-monitor is up still ends as a crash.
+before any fatality handler is up, such as a log file that cannot be opened,
+exits with code 1 on every platform, writes no dump and reads `Stopped`; a
+crash then still ends as a crash. The monitor registers a fatality handler as
+it starts. On Linux with `--dumps`, Crashpad registers one earlier, as it
+starts in `plat::init()`: a fatal error after Crashpad starts and before the
+monitor is up, such as a failed allocation, is still dumped and ends in
+`abort()`.
 
 A task in a container or a pod (`--runtime=docker`, `--runtime=k8s`) is a Linux
 process whatever the engine's platform, so it reads as on Linux above. Its
@@ -139,7 +144,9 @@ kill adds what the runtime saw. [Tasks in
 Containers](../../public/product/operate/self-hosting/task-containers.md#when-a-task-ends-without-reporting-it)
 has the details. A crash the engine reports itself reads the same in every
 runtime. With `--dumps` the task writes its dump inside the container, which is
-removed when the task ends.
+removed when the task ends. A start that fails with a fatal error before any
+fatality handler is up reads `Stopped` in a pod, but `Failed to start` in a
+container: the engine ends before the server reads the container's address.
 
 A CLI process carries such a task's input and output. When that connection
 ends first, the task's input closes and `--autoterm` ends the task with exit

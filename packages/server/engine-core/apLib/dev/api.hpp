@@ -52,7 +52,8 @@ template <typename... DebugInfo>
 [[noreturn]] inline void fatality(Location location,
                                   DebugInfo &&...info) noexcept {
     // Whether this ends in abort() on Linux and macOS: not for a start-up
-    // error before any monitor; a crash or a second fatality keeps it
+    // error before any handler (the monitor's, or on Linux with --dumps
+    // Crashpad's); a crash or a second fatality keeps it
     [[maybe_unused]] bool keepAbort = true;
     if (!_exch(fatalityExecuting(), true)) {
         log::write(location, Color::Red,
@@ -84,9 +85,10 @@ template <typename... DebugInfo>
 #endif
 
 #if ROCKETRIDE_PLAT_UNX
-    // abort()'s SIGABRT is what makes Crashpad write a minidump: wanted for
-    // real fatalities, suppressed when we're already cancelling or for a
-    // start-up error before any monitor (exit without a signal via the
+    // abort()'s SIGABRT is what makes Crashpad write a minidump on macOS
+    // (on Linux its fatality handler already wrote it): wanted for real
+    // fatalities, suppressed when we're already cancelling or for a
+    // start-up error before any handler (exit without a signal via the
     // existing platform-safe quickExit).
     if (async::cancelled(location, true) || !keepAbort)
         application::quickExit(1);
