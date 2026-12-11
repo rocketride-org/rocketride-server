@@ -159,7 +159,7 @@ from .engine_key import (
 )
 from .interfaces import source_kind
 from .pipeline import (
-    PLACEHOLDER,
+    _first_placeholder,
     _holds_engine_env_macro,
     engine_env_macro_errors,
     validate_placeholders,
@@ -1295,10 +1295,10 @@ def _arg_macro_refusal(arg: str) -> Optional[str]:
             f'{named} holds $ENV[...], which the engine would read from its own environment; no engine takes one. '
             'Remove it from the arguments.'
         )
-    placeholder = PLACEHOLDER.search(arg)
-    if placeholder:
+    placeholder = _first_placeholder(arg)
+    if placeholder is not None:
         return (
-            f'{named} holds ${{{placeholder.group(1)}}}, which would be read from the environment the run happens '
+            f'{named} holds ${{{placeholder}}}, which would be read from the environment the run happens '
             'in; no pipeline takes one. Remove it from the arguments.'
         )
     return None
