@@ -39,7 +39,6 @@ import { DevToolStore } from './DevToolStore';
 import type { BusHost } from './toolhost/busHost';
 // The shell's DOM-free entry (see busHost.ts).
 import { appPartition, registerOpHandlers } from 'shell/core';
-// The shell's DOM-free entry (see busHost.ts).
 import type { PipelineHostOpMap } from 'shared/ops/pipelineOps';
 import type { HostFsOpMap } from 'shared/ops/fsOps';
 import { WorkspaceFsService } from './toolhost/workspaceFsService';

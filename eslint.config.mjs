@@ -212,7 +212,11 @@ export default tseslint.config(
 	//   Form 2 - 'shell/core':      the shell's DOM-free entry - types and pure
 	//                               helpers, for a realm that cannot take the
 	//                               React barrel (the extension host) and for
-	//                               any code compiled into one
+	//                               any code compiled into one. ALLOWED ONLY in
+	//                               the two blocks below that name it: in a
+	//                               Module Federation remote the barrel is the
+	//                               shared singleton, and this entry would
+	//                               bundle a SECOND static copy beside it
 	//   Form 3 - 'shared/<group>':  statically bundled library (deep specs only)
 	// The bare 'shared' root barrel and the old 'shell-ui' name do not exist.
 	// 'shell/src/<leaf>' is not a form at all any more: the package exports no
@@ -228,7 +232,7 @@ export default tseslint.config(
 				patterns: [
 					// The SDK surface lives in the 'rocketride' package now; the
 					// shell exposes no subpaths besides the theme stylesheet.
-					{ group: ['shell/*', '!shell/core'], message: "The shell has two doors: 'shell' for the app-facing surface, 'shell/core' for types and pure helpers (no DOM, no React). Nothing else of it is importable; SDK values/types come from 'rocketride'." },
+					{ group: ['shell/*'], message: "The shell surface is barrel-only: import the name from 'shell' (SDK values/types come from 'rocketride'). The DOM-free entry 'shell/core' is allowed only where a realm cannot take the barrel - the extension host and the shared library compiled into it - because in a Module Federation remote it bundles a second static copy beside the shared singleton." },
 					{ group: ['shell-ui/*'], message: "Renamed: import from 'shell'." },
 				],
 			}],
@@ -339,6 +343,30 @@ export default tseslint.config(
 				],
 				patterns: [
 					{ group: ['shell/*', '!shell/core'], message: "Two forms only: 'shell' for the app-facing surface, 'shell/core' for types and pure helpers (no DOM, no React). If a name is missing from the DOM-free entry, export it from packages/shell/src/core.ts." },
+				],
+			}],
+		},
+	},
+
+	// REACT REALMS take the barrel, never 'shell/core'. A webview realm and a
+	// remote both receive the shell as the Module Federation singleton, so the
+	// DOM-free entry would bundle a SECOND static copy of those modules beside
+	// it. These files can take the barrel, which makes it the only right form -
+	// the entry exists for the realms that cannot. Last of the import blocks,
+	// so it narrows the two above for these files.
+	{
+		files: ['apps/vscode/src/providers/views/**/*.{ts,tsx,mts}', 'apps/shared/**/*.tsx'],
+		rules: {
+			'no-restricted-imports': ['error', {
+				paths: [
+					{ name: 'shared', message: "The shared root barrel is retired: use deep 'shared/<group>' specs." },
+					{ name: 'shell-ui', message: "Renamed: import from 'shell'." },
+				],
+				patterns: [
+					// gitignore semantics, as in the blocks above: un-ignore the
+					// themes DIR, re-ban its contents, then re-include the one
+					// exported stylesheet (seven webview entries import it).
+					{ group: ['shell/*', '!shell/themes', 'shell/themes/*', '!shell/themes/rocketride-default.css'], message: "A React realm takes the barrel: import the name from 'shell' (the theme stylesheet is the one subpath). 'shell/core' is for a realm that cannot resolve the barrel; here it would bundle a second static copy beside the Module Federation singleton." },
 				],
 			}],
 		},

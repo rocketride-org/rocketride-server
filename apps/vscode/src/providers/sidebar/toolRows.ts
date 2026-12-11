@@ -19,8 +19,10 @@
 import type * as vscode from 'vscode';
 import type { ConnectionManager } from '../../connection/connection';
 import type { DevToolStore } from '../DevToolStore';
-// The shell's DOM-free entry (see busHost.ts).
+// A deep shared spec on purpose: the tools/core barrel carries React-bearing
+// types the extension host's no-DOM compile must not see.
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
+// The shell's DOM-free entry (see busHost.ts).
 import { DEFAULT_STORE_TOOL_PINS } from 'shell/core';
 import { getLogger } from '../../shared/util/output';
 

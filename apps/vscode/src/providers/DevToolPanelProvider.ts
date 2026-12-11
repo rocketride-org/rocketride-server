@@ -41,7 +41,8 @@
 
 import * as vscode from 'vscode';
 import { getLogger } from '../shared/util/output';
-// The shell's DOM-free entry (see busHost.ts).
+// A deep shared spec on purpose: the tools/core barrel carries React-bearing
+// types the extension host's no-DOM compile must not see.
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import { ConnectionManager } from '../connection/connection';
 import type { BusHost } from './toolhost/busHost';
