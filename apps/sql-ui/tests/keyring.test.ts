@@ -356,10 +356,10 @@ describe('moving saved passwords into connections', () => {
 		assert.ok(retry.length <= 64 && retry.endsWith('-abcdef01-9'));
 	});
 
-	it('starts the editor\'s new connection from an old record, but never from an environment reference', () => {
+	it('starts the editor\'s new connection from an old record, a password shaped like ${NAME} included, as written', () => {
 		assert.deepEqual(loginDraftOf(RECORD_A), { host: 'db.example.com', port: '5433', user: 'shop', password: PASSWORD_A, sslmode: '' });
-		const envRef: DirectConnection = { ...RECORD_A, config: { host: 'h', user: 'u', password: '${ROCKETRIDE_PG_PASSWORD}', database: 'd' } };
-		assert.equal(loginDraftOf(envRef).password, '');
+		const placeholderShaped: DirectConnection = { ...RECORD_A, config: { host: 'h', user: 'u', password: '${ROCKETRIDE_PG_PASSWORD}', database: 'd' } };
+		assert.equal(loginDraftOf(placeholderShaped).password, '${ROCKETRIDE_PG_PASSWORD}');
 		assert.deepEqual(loginFromDraft({ host: ' h ', port: '', user: 'u', password: 'p', sslmode: '' }, 'postgres', 'd'), { host: 'h', port: 5432, user: 'u', password: 'p', database: 'd' });
 		assert.throws(() => loginFromDraft({ host: 'h', port: '99999', user: 'u', password: 'p', sslmode: '' }, 'postgres', 'd'), /port/);
 	});
@@ -624,12 +624,12 @@ describe('needs a connection', () => {
 		assert.equal(connectionNeed(NAMED, null), 'ready');
 	});
 
-	it('marks a direct record naming no connection, and offers a move for one holding a password', () => {
+	it('marks a direct record naming no connection, and offers a move for one holding a password, one shaped like ${NAME} included', () => {
 		const unnamed: DirectConnection = { id: NAMED.id, name: NAMED.name, mode: 'direct', provider: NAMED.provider, config: NAMED.config };
 		assert.equal(connectionNeed(unnamed, null), 'needs-connection');
 		assert.equal(connectionNeed(RECORD_A, new Set()), 'move');
-		const envRef: DirectConnection = { ...unnamed, config: { host: 'h', password: '${ROCKETRIDE_PG_PASSWORD}' } };
-		assert.equal(connectionNeed(envRef, null), 'needs-connection');
+		const placeholderShaped: DirectConnection = { ...unnamed, config: { host: 'h', password: '${ROCKETRIDE_PG_PASSWORD}' } };
+		assert.equal(connectionNeed(placeholderShaped, null), 'move');
 	});
 
 	it('never marks a pipeline-bound record', () => {

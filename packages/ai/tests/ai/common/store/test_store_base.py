@@ -421,6 +421,16 @@ def test_a_written_key_opens_the_store_as_written(apikey):
     assert g.opened and g.opened_with[1]['apikey'] == apikey
 
 
+def test_a_branch_without_a_key_opens_the_store():
+    """The local branch has no key, and the store opens without one."""
+    g = _keyed({'profile': 'local'})
+
+    g.beginGlobal()
+    g.store_for(_call(g))
+
+    assert g.opened
+
+
 # ---------------------------------------------------------------------------
 # 5. One client per caller: fetched and built in beginGlobal, closed in endGlobal
 # ---------------------------------------------------------------------------

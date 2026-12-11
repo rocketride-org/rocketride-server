@@ -229,8 +229,8 @@ def _map_key(value: Any) -> str:
     The key a scope map lists one value of its field under.
 
     A boolean is its JSON text (``"true"``, ``"false"``), so the key matches
-    both a literal ``true`` in the config and the text a whole
-    ``${ROCKETRIDE_*}`` placeholder expands to; any other value is its text.
+    both a literal ``true`` in the config and the text ``"true"``; any other
+    value is its text.
     """
     if isinstance(value, bool):
         return 'true' if value else 'false'

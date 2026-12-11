@@ -279,20 +279,8 @@ export function withoutLogin(config: Record<string, unknown>): Record<string, un
 }
 
 /**
- * Whether a value is an environment reference (`${ROCKETRIDE_PG_PASSWORD}`),
- * as an older record may hold: a name, not a password stored in the record
- * (nothing fills one now, so it is never carried into the keyring).
- *
- * @param value - A config value.
- * @returns True for a reference.
- */
-function isEnvReference(value: string): boolean {
-	return /^\$\{[^}]+\}$/.test(value.trim());
-}
-
-/**
- * The literal password a record's config holds, if any. An environment
- * reference is not one: the record never held the secret itself.
+ * The password a record's config holds, if any, as written: a value shaped
+ * like `${NAME}` is a password like any other, since nothing fills one.
  *
  * @param conn - A saved connection.
  * @returns The password, or undefined.
@@ -300,7 +288,7 @@ function isEnvReference(value: string): boolean {
 function passwordOf(conn: SavedSqlConnection): string | undefined {
 	if (conn.mode !== 'direct') return undefined;
 	const value = readConfigField(conn.config, 'password');
-	return typeof value === 'string' && value.length > 0 && !isEnvReference(value) ? value : undefined;
+	return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 // =============================================================================

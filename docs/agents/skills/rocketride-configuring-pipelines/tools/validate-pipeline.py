@@ -262,9 +262,10 @@ def static_validate(path):
                     errors.append(f'lane {lane!r}: {frm!r} does not output it (edge {frm}->{cid})')
                 if lane not in in_lanes(entry) and in_lanes(entry):
                     errors.append(f'lane {lane!r}: {cid!r} does not accept it (edge {frm}->{cid})')
-        # 9. secrets belong in the node's connection; flag hardcoded literals only (a ${VAR} is text nothing fills)
+        # 9. secrets belong in the node's connection; any value written in a secret field is hardcoded
+        # (a ${VAR} too: it is text nothing fills)
         for k, v in flatten(c.get('config') or {}):
-            if is_secret_key(k) and isinstance(v, str) and v and not v.startswith('${'):
+            if is_secret_key(k) and isinstance(v, str) and v:
                 errors.append(
                     f'{cid!r} config {k}: hardcoded secret — choose a connection for the node (Settings > Agent Connections)'
                 )

@@ -493,7 +493,7 @@ class FileDeploymentBackend:
             # Every start refuses the engine's $ENV[...] macro, so publish refuses it too, in validate's words
             macros = engine_env_macro_errors(pipeline)
             if macros:
-                raise ValueError('placeholders: ' + '; '.join(e['message'] for e in macros))
+                raise ValueError('; '.join(e['message'] for e in macros))
             # What its first start would refuse in a component refuses the publish, in validate's words:
             # no provider, one no node serves, a config its node's schema refuses
             refused = component_problems(pipeline.get('components'), structural=True)

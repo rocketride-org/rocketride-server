@@ -568,8 +568,8 @@ class TaskCommands(DAPConn):
         """
         Handle DAP 'rrext_get_pipeline' command to retrieve the unresolved pipeline for a task.
 
-        Returns the original pipeline dict as stored on the task — placeholders such as
-        ${ROCKETRIDE_API_KEY} are NOT substituted, so no secrets are exposed.
+        Returns the original pipeline dict as stored on the task, as written: nothing
+        in it was filled from an environment.
 
         A control that serves through a publication runs its publisher's
         pipeline: its source goes only to the publisher's organization
