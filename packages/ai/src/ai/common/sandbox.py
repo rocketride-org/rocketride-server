@@ -301,8 +301,9 @@ _WITHHELD: Dict[str, tuple] = {
     'string.Formatter': ('a custom string formatter', 'use an f-string or the format() builtin instead'),
     'typing.get_type_hints': (
         'type-hint evaluation',
-        "use typing.get_origin and typing.get_args on the type itself instead; an origin is Python's class, so "
-        'compare it with issubclass(origin, list), not == or is',
+        "use typing.get_origin and typing.get_args on the type itself instead; an origin such as list is Python's "
+        'own class, so test it with issubclass(origin, list) (true for a subclass too; a plain class has no origin), '
+        'not == or is',
     ),
     'typing.ForwardRef': ('a forward reference by name', 'refer to the type itself instead'),
     'typing.clear_overloads': _SHARED_STATE,
@@ -1034,6 +1035,16 @@ def _named(function: Callable, name: str) -> Callable:
     return function
 
 
+class _Reversing:
+    """Hands ``reversed()`` an iterator already made: Python's ``reversed`` returns what ``__reversed__`` returns."""
+
+    def __init__(self, iterator: Any) -> None:
+        self.iterator = iterator
+
+    def __reversed__(self) -> Any:
+        return self.iterator
+
+
 def _calling(real: Callable, arguments: Callable) -> Callable:
     """The run's *real* function: it hands its arguments to *real* once *arguments* has read them."""
 
@@ -1080,10 +1091,11 @@ def _run_builtins(granted: FrozenSet[str], foreign: Dict[int, Any], admitted: Di
         return first(args, kwargs)
 
     def sequence(args: tuple, kwargs: dict) -> tuple:
-        # reversed() needs a sequence: one from outside is copied through the guard once Python takes it as one
+        # reversed() of a value from outside: Python's own reverse iterator over it, each item checked as it comes
         if args and outside(args[0]):
-            reversed(args[0])
-            args = (tuple(through(args[0])),) + args[1:]
+            if args[0] is _BUILTINS_DICT:
+                raise SandboxRefusal('The builtins are not available in the sandbox')
+            args = (_Reversing(_remembering(reversed(args[0]), granted, foreign, admitted)),) + args[1:]
         return args, kwargs
 
     def mapping(args: tuple, kwargs: dict) -> tuple:
@@ -1320,8 +1332,9 @@ def execute_sandboxed(
         admitted[id(module)] = module
         if not fromlist:
             return module
-        # ``from X import a, b`` binds what this returns: a module object holding only the checked names, each read
-        # once, so the value bound is the value checked. A name it lacks raises ImportError where Python binds it
+        # ``from X import a, b`` binds what this returns: a module object holding only the checked names. This block
+        # reads each name once, so the value bound is the value checked (for a package, Python's own import may have
+        # read it before, and that read is not used). A name it lacks raises ImportError where Python binds it
         names = ModuleType(module.__name__)
         names.__file__ = getattr(module, '__file__', None)
         for item in fromlist:
@@ -1386,11 +1399,6 @@ def execute_sandboxed(
         timed_out = True
         stderr = f'[Execution timed out after {effective_timeout}s]'
         exit_code = -1
-    else:
-        # The run is over: its record goes now, not with its classes (typing's caches can keep those); a run that
-        # timed out keeps it, as its thread still runs
-        foreign.clear()
-        admitted.clear()
 
     # ── 6. Collect output ──────────────────────────────────────────────
     # RestrictedPython stores the PrintCollector instance as '_print';

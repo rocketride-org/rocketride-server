@@ -53,4 +53,4 @@ def test_description_says_type_takes_one_argument(monkeypatch):
 
 def test_description_says_how_to_compare_a_library_type(monkeypatch):
     text = _description(monkeypatch)
-    assert 'with issubclass(origin, list), not == or is' in text
+    assert 'test it with issubclass(origin, list), which is true for a subclass too, not with == or is' in text

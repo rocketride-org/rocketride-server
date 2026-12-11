@@ -22,7 +22,6 @@ import importlib
 import keyword
 import os
 import sys
-import threading
 import types
 import typing
 
@@ -336,7 +335,7 @@ _WITHHELD_NAMES = {
     'dataclasses.dataclass': 'collections.namedtuple',
     'dataclasses.make_dataclass': 'collections.namedtuple',
     'string.Formatter': 'f-string',
-    'typing.get_type_hints': 'compare it with issubclass(origin, list), not == or is',
+    'typing.get_type_hints': 'test it with issubclass(origin, list) (true for a subclass too',
     'typing.ForwardRef': 'the type itself',
     'typing.clear_overloads': _SHARED,
     'copy.dispatch_table': _SHARED,
@@ -536,7 +535,7 @@ def test_mro_is_refused_with_what_to_use_instead(code):
         # an f-string or format() in place of string.Formatter
         ('x = 5\nresult = f"v={x:03d}"', 'v=005'),
         ('result = format(3.14159, ".2f")', '3.14'),
-        # typing.get_origin / get_args in place of typing.get_type_hints; the origin is Python's list, compared with
+        # typing.get_origin / get_args in place of typing.get_type_hints; the origin is Python's list, tested with
         # issubclass
         (
             'import typing\nresult = [issubclass(typing.get_origin(typing.List[int]), list), '
@@ -687,8 +686,9 @@ def test_call_with_a_star_passes_the_items():
         ),
         (
             'result = [type(zip()) is zip, type(map(abs, [])) is map, type(filter(None, [])) is filter, '
-            'type(enumerate([])) is enumerate, type(reversed("ab")) is reversed]',
-            [True] * 5,
+            'type(enumerate([])) is enumerate, type(reversed("ab")) is reversed, type(reversed([1])) is reversed]',
+            # a list has its own reverse iterator class in Python too
+            [True] * 5 + [False],
         ),
         ('result = [type(b"") is bytes, type(bytearray()) is bytearray, type(list) is type]', [True] * 3),
         (
@@ -1060,6 +1060,23 @@ def stand_in(monkeypatch):
     module.READ = functools.partial(int)  # a callable the module holds
     module.BUILTINS_OF = lambda: vars(builtins)  # a call that hands out Python's builtins dict
 
+    class Backwards(list):
+        """A list whose reverse order is its own."""
+
+        def __reversed__(self):
+            return iter([backwards_item])
+
+    class Once(list):
+        """A list whose reverse iterator gives one item, then fails."""
+
+        def __reversed__(self):
+            yield backwards_item
+            raise LookupError('read past the first item')
+
+    backwards_item = [9]
+    module.BACKWARDS = Backwards([[1], [2]])
+    module.ONCE = Once([[1]])
+
     class Holder:
         shared = [0]
 
@@ -1072,7 +1089,7 @@ def stand_in(monkeypatch):
     assert module.MODS == [os] and module.PAIR == ('os', os)
     assert module.LISTS == [[0]] and module.NESTED_TABLE == {'a': [0]} and module.NESTED_PAIRS == [('a', [0])]
     assert held == [0] and module.ULIST == [[0]] and module.ENUMS == (enum.Enum,)
-    assert module.DICTS == [{'k': 0}] and module.MODKEYS == {os: 1}
+    assert module.DICTS == [{'k': 0}] and module.MODKEYS == {os: 1} and backwards_item == [9]
 
 
 @pytest.mark.parametrize(
@@ -1147,6 +1164,7 @@ def test_item_write_into_an_object_the_script_did_not_create_is_refused(stand_in
         'x = list(enumerate(h.NESTED))[0][1]',
         'x = list(enumerate(iterable=h.NESTED))[0][1]',
         'x = list(reversed(h.LISTS))[0]',
+        'x = next(reversed(h.BACKWARDS))',
         'x = dict(h.NESTED_TABLE)["a"]',
         'x = dict(h.NESTED_PAIRS)["a"]',
         'x = dict([h.NESTED_PAIRS[0]])["a"]',
@@ -1399,7 +1417,7 @@ def test_builtins_take_a_value_from_outside_as_python_does_where_they_do_not_ite
     assert out['result'] == expected
 
 
-@pytest.mark.parametrize('body', ['list(b)', 'dict(b)', 'sorted(b)'])
+@pytest.mark.parametrize('body', ['list(b)', 'dict(b)', 'sorted(b)', 'reversed(b)'])
 def test_builtins_dict_a_call_hands_out_is_refused_by_the_builtins_that_walk_it(stand_in, body):
     """As a for loop over it is: Python's builtins dict stays out of the script's reach."""
     out = execute_sandboxed(
@@ -1409,56 +1427,34 @@ def test_builtins_dict_a_call_hands_out_is_refused_by_the_builtins_that_walk_it(
     assert 'The builtins are not available in the sandbox' in out['stderr']
 
 
+def test_script_code_the_caller_runs_after_the_run_still_meets_the_guards(stand_in):
+    """The result can hold the script's objects; their methods, run by the caller later, refuse the same writes."""
+    code = (
+        f'import {_STAND_IN} as h\nclass V:\n    held = h.LISTS\n    def __lt__(self, other):\n'
+        '        self.held[0][0] = 1\n        return False\nresult = [V(), V()]'
+    )
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    with pytest.raises(TypeError, match='copy.deepcopy'):
+        sorted(out['result'])
+
+
+def test_reversed_of_a_value_from_outside_uses_its_own_reverse_order_lazily(stand_in):
+    """reversed() takes the value's own __reversed__, and checks each item only as it comes."""
+    out = execute_sandboxed(
+        f'import {_STAND_IN} as h\n'
+        'result = [list(reversed(h.BACKWARDS)), list(reversed(h.ITEMS)), next(reversed(h.ONCE))]',
+        allowed_modules={_STAND_IN},
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [[[9]], [0], [9]]
+
+
 def test_mro_of_type_held_by_a_module_is_refused(stand_in):
     """Python type's own mro, which takes any class, is refused wherever the script reaches it."""
     out = execute_sandboxed(f'import {_STAND_IN} as h\nresult = repr(h.TYPE_MRO)', allowed_modules={_STAND_IN})
     assert _refused(out)
     assert "'mro' is not available in the sandbox" in out['stderr']
-
-
-def _run_records(monkeypatch):
-    """The records (values from outside, admitted modules) of each run that starts, as the run holds them."""
-    import ai.common.sandbox as sandbox
-
-    records = []
-    real = sandbox._run_builtins
-
-    def spy(granted, foreign, admitted):
-        records.append((foreign, admitted))
-        return real(granted, foreign, admitted)
-
-    monkeypatch.setattr(sandbox, '_run_builtins', spy)
-    return records
-
-
-def test_a_finished_run_drops_its_record(stand_in, monkeypatch):
-    """The run's classes can outlive it in typing's caches; the values it reached from outside do not."""
-    records = _run_records(monkeypatch)
-    code = f'import typing\nimport {_STAND_IN} as h\nA = typing.Optional[list]\nx = list(h.LISTS)\nresult = 1'
-    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
-    assert out['exit_code'] == 0, out['stderr']
-    assert records == [({}, {})]
-
-
-def test_a_run_that_timed_out_keeps_its_record_while_its_thread_runs(stand_in, monkeypatch):
-    """Its thread still runs the script, so writes to what the script reached stay refused."""
-    records = _run_records(monkeypatch)
-    release = threading.Event()
-
-    def waiting():
-        release.wait()
-        yield 0
-
-    stand_in.WAIT = waiting()
-    try:
-        out = execute_sandboxed(
-            f'import {_STAND_IN} as h\nx = h.LISTS\nfor _ in h.WAIT:\n    pass', allowed_modules={_STAND_IN}, timeout=1
-        )
-        assert out['timed_out'] is True
-        foreign, admitted = records[0]
-        assert any(value is stand_in.LISTS for value in foreign.values()) and admitted
-    finally:
-        release.set()
 
 
 def test_class_that_creates_classes_read_from_an_extra_module_is_refused(monkeypatch):

@@ -75,8 +75,9 @@ class IInstance(IInstanceBase):
             f'sandbox has an alternative, the error also says what to use instead. '
             f'type() takes one argument in the sandbox; to define a class use a class statement, '
             f'collections.namedtuple or typing.NamedTuple. '
-            f'Compare a type a library call hands out (such as typing.get_origin(typing.List[int])) with '
-            f'issubclass(origin, list), not == or is. '
+            f'For list, tuple, dict, set and frozenset, a type a library call hands out (such as '
+            f"typing.get_origin(typing.List[int])) is Python's own class, not the sandbox's: test it with "
+            f'issubclass(origin, list), which is true for a subclass too, not with == or is. '
             f'A value read from a module cannot be changed by assignment, del or an in-place operator. For a data '
             f'structure (a list, dict or set, nested ones included) copy it first with copy.deepcopy(x) (import copy) '
             f'and change the copy, which leaves the module value as it was. A module, or a class the script did not '
