@@ -51,7 +51,7 @@ IGlobal before R7, moved here unchanged in what they send:
   before it returns. A row cap or a size cap is checked before the commit,
   so a write whose result is over either saves nothing.
 * One deadline per call (:class:`Operation`): its ``timeout``
-  from its start, across every statement, FETCH and the COMMIT, each sent
+  from its start, across every statement and the COMMIT, each sent
   after ``SET LOCAL statement_timeout`` of the time left; the decoding of
   its rows is held to it too. ``cancel`` (``Backend.cancel``) stops it from
   another thread: the gate's CancelRequest, then the socket shut and the
@@ -82,8 +82,10 @@ IGlobal before R7, moved here unchanged in what they send:
   (:func:`byte_guard`): the select is wrapped so the server sends at most
   :data:`~ai.egress.doors.backend.MAX_RESULT_BYTES` of values; the row that
   passes the cap, and every row after it, comes as NULLs and a flag, and
-  the reader refuses the first such row and closes the cursor. No batch of
-  a cursor can hold more values than that, whatever the rows' sizes.
+  the reader refuses the first such row. The rows come on a plain cursor,
+  whose whole result libpq holds, bounded by this guard and the plan's
+  ``LIMIT``: AGE refuses ``cypher()`` under ``DECLARE CURSOR``, so a plan
+  has no server-side cursor.
 
 A target without Postgres (OSS with no broker, a SQLite file) is refused at
 the handle's opening with the C26 sentence.
@@ -205,7 +207,7 @@ _UNREFLECTED = '_unreflected'
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_TIMEOUT_MS = int(DEFAULT_TIMEOUT * 1000)
 
-#: The bound sent before every statement an operation sends, every FETCH and its COMMIT (Backend.cancel's
+#: The bound sent before every statement an operation sends and its COMMIT (Backend.cancel's
 #: interface): the operation's time left in milliseconds, bound as an integer. A statement that set
 #: statement_timeout itself (a plan's own SET LOCAL) bounds nothing after it: the next statement is bounded again.
 SET_TIME_LEFT = 'SET LOCAL statement_timeout = %s'
@@ -213,8 +215,7 @@ SET_TIME_LEFT = 'SET LOCAL statement_timeout = %s'
 #: The same bound in a statement's own simple-query string, ``SET LOCAL statement_timeout = <ms>; <statement>``:
 #: one round trip, as before the bound. psycopg2 binds the values client-side into the string and the cursor holds
 #: the last statement's result; the prefix is digits and words only, so the statement's own ``%`` read as before.
-#: :data:`SET_TIME_LEFT` goes alone only where the statement cannot carry it: a server-side cursor's DECLARE and
-#: FETCH (psycopg2 writes those itself) and the COMMIT (``connection.commit``).
+#: :data:`SET_TIME_LEFT` goes alone only where the statement cannot carry it: the COMMIT (``connection.commit``).
 BOUND_PREFIX = 'SET LOCAL statement_timeout = {ms:d}; '
 
 #: The bound of a statement that frees what a failed plan leaves (its prepared statement, which survives ROLLBACK):
@@ -267,19 +268,14 @@ CONNECT_FAILED = 'cannot connect to the graph database'
 #: and on the first query of a handle, so the node can warn as it did.
 AGE_VERSION_WARNING = 'no Cypher rules for Apache AGE {version}; using the strict AGE {default} rules'
 
-#: Rows a server-side cursor fetches in one round trip at most.
+#: Rows one ``fetchmany`` takes at most from the result libpq holds.
 FETCH_BATCH = 500
 
 #: A row larger than this, as encoded JSON, ends batching: from it on every fetch takes one row.
 #: Below it a batch is as many rows as fit the room left under :data:`MAX_RESULT_BYTES` at this size each. The
-#: bytes a result sends are bounded on the server (:func:`byte_guard`), so this rule shapes round trips only:
-#: no batch can hold more than the server sends, at most :data:`MAX_RESULT_BYTES` of values.
+#: bytes a result sends are bounded on the server (:func:`byte_guard`), so this rule shapes how many rows the
+#: reader holds at once only: no batch can hold more than the server sends, at most :data:`MAX_RESULT_BYTES` of values.
 FETCH_ROW_THRESHOLD = MAX_RESULT_BYTES // FETCH_BATCH
-
-#: The server-side (named) cursor a plan's rows are read through: ``DECLARE`` takes a query only,
-#: so a plan with ``$params`` (its rows come from ``EXECUTE``) reads through the plain cursor instead. Both
-#: selects are byte-guarded on the server (:func:`_size_guarded`).
-_ROWS_CURSOR = 'rr_graph_rows'
 
 #: How the translation layer's select begins (``SELECT * FROM cypher('<graph>', ...) AS (c0 agtype, ...)``).
 _SELECT_HEAD = 'SELECT * FROM cypher('
@@ -294,10 +290,13 @@ _SELECT_HEAD = 'SELECT * FROM cypher('
 #: row's value reaches the door as: the size counted is the size sent.
 AGTYPE_TEXT = 'pg_catalog.textin(ag_catalog.agtype_out({}))'
 
-#: What may follow the AS list of a plan's select: nothing, or the outer limit the caller asked for.
-_LIMIT_TAIL = re.compile(r'( LIMIT \d+)?')
+#: What must follow the AS list of a plan's select: the outer limit the caller asked for. Its rows come on a plain
+#: cursor, whose whole result libpq holds, so that limit is the only bound on their count: a select without it is
+#: refused, never sent.
+_LIMIT_TAIL = re.compile(r' LIMIT \d+')
 
-#: The refusal of a plan the byte guard does not recognise (fail closed: unguarded, its bytes are unbounded).
+#: The refusal of a plan the byte guard does not recognise, or without its outer limit (fail closed: unguarded, its
+#: bytes are unbounded; unlimited, its rows).
 GUARD_SHAPE = 'the graph plan is not of the shape the door can bound in size; nothing was run'
 
 #: The overflow of a result past :data:`MAX_RESULT_BYTES`.
@@ -1185,7 +1184,7 @@ def _over_bytes() -> DoorQueryFailure:
 
 def _batch_size(read: int, large: bool, size: int) -> int:
     """
-    Rows the next fetch may take: round trips, not the bound on bytes.
+    Rows the next fetch may take: how many the reader holds at once, not the bound on bytes.
 
     One until a row was read, and one for good once a row passed
     :data:`FETCH_ROW_THRESHOLD`; otherwise as many rows of that size as the
@@ -1208,7 +1207,6 @@ def _collect_rows(
     plan: TranslatedQuery,
     max_rows: int,
     *,
-    before_fetch: Optional[Callable[[], None]] = None,
     check: Optional[Callable[[], None]] = None,
     kept: Optional[Callable[[int], None]] = None,
     shaping: Optional[Callable[[int, int, int], None]] = None,
@@ -1223,13 +1221,12 @@ def _collect_rows(
     ends in the server's flag that the result's running size passed
     :data:`MAX_RESULT_BYTES` at or before it (its values then arrive NULL,
     as every later row's do), which is stripped by position; the first
-    flagged row is refused as it arrives, and nothing more is fetched: the
-    caller closes the cursor as the refusal passes it (:meth:`GraphBackend._run_plan`,
-    ``finally``). Each row is also decoded, encoded
-    and sized as JSON as it arrives, so a result over the cap by the door's
-    own measure fails at the row that passes it, and the fetching stops
-    there. A batch (:func:`_batch_size`) is one row to begin
-    with, and one at a time once any row passed :data:`FETCH_ROW_THRESHOLD`.
+    flagged row is refused as it arrives, and nothing more is read. Each
+    row is also decoded, encoded and sized as JSON as it arrives, so a
+    result over the cap by the door's own measure fails at the row that
+    passes it, and the reading stops there. A batch (:func:`_batch_size`)
+    is one row to begin with, and one at a time once any row passed
+    :data:`FETCH_ROW_THRESHOLD`.
 
     The decoding (a pure-Python parser) is held to the operation's time:
     ``check`` runs before each row is decoded, so a result that takes longer
@@ -1241,9 +1238,6 @@ def _collect_rows(
         fetch: ``fetchmany`` of the cursor holding the plan's result.
         plan: The plan, for its column names.
         max_rows: Rows the result may hold; one more is read to tell a cut result.
-        before_fetch: Called before each fetch: a server-side cursor's FETCH
-            is a statement, bounded by the operation's time left. None for a
-            plain cursor, whose rows libpq already holds.
         check: Called before each row is decoded, and inside each value's parse; raises when the operation's time
             is over.
         kept: Called after each batch with what the rows kept so far cost the pool until their reply's frame is
@@ -1279,8 +1273,6 @@ def _collect_rows(
     try:
         while True:
             batch = min(max_rows + 1 - len(rows), _batch_size(read, large, size))
-            if before_fetch is not None:
-                before_fetch()
             received = list(fetch(batch))
             count = len(received)
             for index in range(count):
@@ -1444,8 +1436,12 @@ def byte_guard(
     every row is sent with each value NULL and the last column true: the
     wire carries at most ``cap`` bytes of values, and the data of the
     crossing row (an over-cap row of any size) and of every row after it
-    never. The reader refuses the first flagged row and closes its cursor
-    at once, so the server reads no further than that fetch.
+    never. The reader refuses the first flagged row. On a server-side
+    cursor (the vector door's) it closes the cursor at once, so the server
+    reads no further than that fetch; on the plain cursor (the graph
+    door's: AGE refuses ``cypher()`` under ``DECLARE CURSOR``) the server
+    sends the whole result, its rows bounded by the plan's ``LIMIT`` (a
+    query's ``maxRows`` + 1) and by the operation's time left.
 
     No row is filtered out by the cap: a ``WHERE``
     on the running total passed no row after the crossing one, so a
@@ -1520,18 +1516,20 @@ def _size_guarded(plan: TranslatedQuery, suffix: str) -> str:
     translation layer wrote (``SELECT * FROM cypher(...) AS (c0 agtype, ...)``
     and the caller's ``LIMIT``), unchanged:
 
-    - without ``$params`` the select itself, read through the server-side
-      cursor (``DECLARE`` takes the wrapped query as it took the select);
-    - with ``$params`` the select of its ``PREPARE``: the rows come from
-      ``EXECUTE``, which ``DECLARE`` cannot wrap, so they come on a plain
-      cursor, whose whole result libpq holds before the first row is read
-      (psycopg2 has no single-row mode). The ``LIMIT`` bounds its rows, the
-      guard its bytes; ``$1`` stays where the layer put it.
+    - without ``$params`` the select itself;
+    - with ``$params`` the select of its ``PREPARE``, whose rows come from
+      ``EXECUTE``; ``$1`` stays where the layer put it.
+
+    Either result comes on a plain cursor, whose whole result libpq holds
+    before the first row is read (psycopg2 has no single-row mode): AGE
+    refuses ``cypher()`` under ``DECLARE CURSOR``, so there is no
+    server-side cursor. The ``LIMIT`` bounds its rows, the guard its bytes.
 
     The columns are the layer's AS list: ``c0..cN`` for a RETURN, one ``v``
     without. The shape is checked first, failing closed: a select the guard
-    does not recognise would be sent with its bytes unbounded, so it is
-    never sent.
+    does not recognise would be sent with its bytes unbounded, and one
+    without the outer ``LIMIT`` with its rows unbounded, so neither is
+    ever sent.
 
     Args:
         plan: The translated plan.
@@ -1541,7 +1539,8 @@ def _size_guarded(plan: TranslatedQuery, suffix: str) -> str:
         The statement to send at ``result_index`` (no ``$params``) or before it (its ``PREPARE``).
 
     Raises:
-        DoorQueryFailure: The select is not the shape the translation layer writes (``query``).
+        DoorQueryFailure: The select is not the shape the translation layer writes, or has no outer ``LIMIT``
+            (``query``).
     """
     if plan.prepared_name:
         head = f'PREPARE {plan.prepared_name}(agtype) AS '
@@ -1625,7 +1624,7 @@ class GraphBackend:
         Run one graph operation (``graphs``, ``ensure``, ``query``, ``explain``, ``schema``, ``info``).
 
         The operation has one deadline, its ``timeout`` (or
-        :data:`DEFAULT_TIMEOUT`) from now, across every statement, FETCH and
+        :data:`DEFAULT_TIMEOUT`) from now, across every statement and
         COMMIT it sends: each is bounded by the time left
         (:data:`SET_TIME_LEFT`), and none is sent once it is over.
 
@@ -1736,8 +1735,8 @@ class GraphBackend:
         """
         Every statement of the running operation is held to the cap, its pool waits to the operation's deadline.
 
-        The operation is the door's call: its pool waits, every statement and
-        FETCH of it, on every gate it uses (one opened during it too), share
+        The operation is the door's call: its pool waits, every statement
+        of it, on every gate it uses (one opened during it too), share
         one budget of ``RR_DOORS_POOL_WAIT`` seconds, the call's own
         :class:`~.memory.WaitBudget` (``Gate.begin_operation``, ``memory`` rule 3).
         """
@@ -1952,28 +1951,20 @@ class GraphBackend:
         """
         gate_check(self._gate, _over_bytes, door='graph', moved=self._kept > 0)
 
-    def _fetch(self, fetchmany: Callable[[int], List[Tuple[Any, ...]]], count: int) -> List[Tuple[Any, ...]]:
-        """A server-side cursor's FETCH, its gate's flag checked before a row of it is read."""
-        rows = fetchmany(count)
-        self._check_gate()
-        return rows
-
     # ---- Statements bounded by the operation's time left ----------------------
 
-    def _bound(self, cur: Any, *, commit: bool = False) -> None:
+    def _bound(self, cur: Any) -> None:
         """
-        Bound the next statement on ``cur``'s connection by the operation's time left.
+        Bound the operation's COMMIT on ``cur``'s connection by the operation's time left.
 
         When it opens the transaction (:func:`opens_transaction`) the same
         message resets the session's settings before the bound
         (:func:`opening_reset`) and clears its objects after it
-        (:data:`SESSION_CLEAR`); with ``commit``, the clear follows the
-        bound before the COMMIT (:func:`commits_cleared`). Never before a
-        FETCH: the clear would close the cursor being read.
+        (:data:`SESSION_CLEAR`); inside a transaction that has not failed, the
+        clear follows the bound (:func:`commits_cleared`).
 
         Args:
             cur: A plain cursor of the operation's connection.
-            commit: The next statement is the operation's COMMIT.
 
         Raises:
             DoorQueryFailure: The operation's time is over or it was cancelled (``timeout``); nothing is sent.
@@ -1981,7 +1972,7 @@ class GraphBackend:
         conn = getattr(cur, 'connection', None)
         if opens_transaction(conn):
             text = f'{opening_reset(conn)}; {SET_TIME_LEFT}; {SESSION_CLEAR}'
-        elif commit and commits_cleared(conn):
+        elif commits_cleared(conn):
             text = f'{SET_TIME_LEFT}; {SESSION_CLEAR}'
         else:
             text = SET_TIME_LEFT
@@ -2100,7 +2091,7 @@ class GraphBackend:
             with conn.cursor() as cur:
                 self._send(cur, f"SELECT extversion FROM pg_catalog.pg_extension WHERE extname {_op('=')} 'age'")
                 row = cur.fetchone()
-                self._bound(cur, commit=True)
+                self._bound(cur)
             conn.commit()
         except Exception as e:
             self._let_go(conn)
@@ -2171,7 +2162,7 @@ class GraphBackend:
                 self._read_only(cur)
                 self._send(cur, statement, binds or None)
                 rows = cur.fetchall()
-                self._bound(cur, commit=True)
+                self._bound(cur)
             conn.commit()
         except BaseException as e:
             self._roll_back(conn)
@@ -2191,22 +2182,18 @@ class GraphBackend:
         select is bounded in bytes on the server on both paths
         (:func:`_size_guarded`): the server sends at most
         :data:`MAX_RESULT_BYTES` of values, then rows of NULLs flagged over;
-        the first flagged row is refused, and the named cursor is
-        closed at once (its ``finally``), before the rollback, so the server
-        reads no further than the fetch that held it. Without ``$params`` it runs through a
-        server-side (named) cursor, so its rows come as they are fetched, and
-        the fetching stops at ``max_rows`` + 1 rows or at the row that passes
-        the byte cap: a write is never read further than its cap tells. A
-        plan with ``$params`` gets its rows from ``EXECUTE``, which
-        ``DECLARE`` cannot take: it reads through the plain cursor, whose
-        whole result libpq holds before the first row is read; its rows are
-        bounded by the ``LIMIT`` the caller translated it with, and its bytes
-        by the guard on its PREPARE. Both caps are checked before the commit,
-        so a write over either is rolled back, not half-reported: a write read
-        only to its cap + 1 rows is stopped part way only when it is over the
-        cap, and then nothing of it is kept.
+        the first flagged row is refused. Both paths read on the plain
+        cursor, whose whole result libpq holds before the first row is read:
+        the select itself without ``$params``, the ``EXECUTE`` of its
+        ``PREPARE`` with them. AGE refuses ``cypher()`` under ``DECLARE
+        CURSOR``, so no server-side cursor reads it. The rows are bounded by
+        the ``LIMIT`` the caller translated the plan with, their bytes by the
+        guard. Both caps are checked before the commit, so a write over
+        either is rolled back, not half-reported: a write cut by its
+        ``LIMIT`` of its cap + 1 rows is stopped part way only when it is
+        over the cap, and then nothing of it is kept.
 
-        Every statement, each FETCH and the COMMIT are bounded by the
+        Every statement and the COMMIT are bounded by the
         operation's time left (:meth:`_bound`), so the plan's own ``SET LOCAL
         statement_timeout`` bounds nothing after it; nothing is sent once the
         time is over, but the frees of a prepared statement
@@ -2237,9 +2224,9 @@ class GraphBackend:
         rows: List[Dict[str, Any]] = []
         more = False
         deallocate = f'DEALLOCATE {plan.prepared_name}' if plan.prepared_name else None
-        # What the rows kept cost: reserved as they are kept, and settled down to after each FETCH's batch,
-        # or, for a plain cursor (libpq holds its whole result while its rows are decoded), only once that result is
-        # let go; both before the commit, so a reply the pool cannot hold is refused with nothing committed
+        # What the rows kept cost: reserved as they are kept, and settled down to only once the plain cursor's result
+        # is let go (libpq holds it whole while its rows are decoded); before the commit, so a reply the pool cannot
+        # hold is refused with nothing committed
         base = self._kept
         held = [0]
 
@@ -2258,8 +2245,12 @@ class GraphBackend:
                             self._cleanup(cur, stmt)
                         else:
                             self._send(cur, stmt, binds or None)
-                    elif plan.prepared_name:
-                        self._execute_prepared(cur, plan.prepared_name, stmt, binds)
+                    else:
+                        if plan.prepared_name:
+                            self._execute_prepared(cur, plan.prepared_name, stmt, binds)
+                        else:
+                            # On the plain cursor, as the EXECUTE above: AGE refuses cypher() under DECLARE CURSOR
+                            self._send(cur, stmt, binds or None)
                         if cur.description is not None:
                             try:
                                 # libpq holds the whole result already: no FETCH to bound, the decoding timed
@@ -2275,36 +2266,17 @@ class GraphBackend:
                                     on_received=self._note_received,
                                 )
                             except Exception:
-                                # A cap, the time or a row that would not decode
-                                # refused the rows before the plan's own DEALLOCATE: free it here, as a failed
-                                # EXECUTE does, since a prepared statement survives the ROLLBACK
-                                self._cleanup(cur, deallocate)
+                                if deallocate:
+                                    # A cap, the time or a row that would not decode refused the rows before the plan's
+                                    # own DEALLOCATE: free it here, as a failed EXECUTE does, since a prepared statement
+                                    # survives the ROLLBACK
+                                    self._cleanup(cur, deallocate)
                                 raise
-                    else:
-                        named = conn.cursor(name=_ROWS_CURSOR)
-                        try:
-                            self._bound(cur)
-                            named.execute(stmt, binds or None)
-                            rows, more = _collect_rows(
-                                lambda count: self._fetch(named.fetchmany, count),
-                                plan,
-                                max_rows,
-                                before_fetch=lambda: self._bound(cur),
-                                check=self._op.check,
-                                kept=lambda cost: self._settle_gate(base + cost),
-                                shaping=self._shape_row,
-                                shaping_now=self._shape_row_now,
-                                raw=raw,
-                                on_received=self._note_received,
-                            )
-                        finally:
-                            # Its CLOSE before the commit; a failed transaction's own error is the one raised
-                            _close_quietly(named)
                 if overflow and more:
                     raise DoorQueryFailure(
                         KIND_OVERFLOW, f'the query returned more than {max_rows} rows; nothing was committed'
                     )
-                self._bound(cur, commit=True)
+                self._bound(cur)
             # The plain cursor is closed, its result let go: the reservation down to the rows kept
             self._settle_gate(base + held[0])
             conn.commit()
@@ -2367,7 +2339,7 @@ class GraphBackend:
                 if cur.fetchone() is None:
                     self._send(cur, 'SELECT ag_catalog.create_graph(%s)', (graph,))
                     created = True
-                self._bound(cur, commit=True)
+                self._bound(cur)
             conn.commit()
         except BaseException as e:
             self._roll_back(conn)
@@ -2390,12 +2362,11 @@ class GraphBackend:
         past ``maxRows`` was there, so the node asks for its cap
         and reads the flag instead of asking for one row more. A write runs
         in the raw mode and fails over ``maxRows`` before its commit, as the
-        node's write path did (``more`` is then always false). A write is
-        read through the server-side cursor to ``maxRows`` + 1 rows at most;
-        one with ``$params`` (no cursor) gets the outer limit ``maxRows`` + 1
-        instead, which cuts only a write that fails anyway. Either path's
-        bytes are bounded on the server (:func:`_size_guarded`), and either is
-        one transaction.
+        node's write path did (``more`` is then always false). A write gets
+        the outer limit ``maxRows`` + 1 too, which cuts only a write that
+        fails anyway: its rows come on a plain cursor (:meth:`_run_plan`), so
+        the limit is what bounds them. Either path's bytes are bounded on the
+        server (:func:`_size_guarded`), and either is one transaction.
 
         The first query of the handle carries ``warnings: [text]`` when the
         database's AGE version has no Cypher rules of its own.
@@ -2415,7 +2386,7 @@ class GraphBackend:
             timeout_ms=timeout_ms,
             mode=TranslateMode.SAFE if read_only else TranslateMode.RAW,
             params=params,
-            limit=max_rows + 1 if read_only or params else None,
+            limit=max_rows + 1,
         )
         rows, more = self._run_plan(plan, max_rows, overflow=not read_only)
 

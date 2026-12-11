@@ -175,16 +175,42 @@ def test_the_vector_cursor_reads_the_gates_flag_after_each_statement():
     cursor.bound()
 
 
-def test_the_graph_doors_fetch_reads_the_flag_before_a_row_is_used():
+def test_the_graph_doors_statement_reads_the_flag_before_a_row_is_used():
+    # Every plan's rows come on the plain cursor (AGE refuses cypher() under DECLARE CURSOR), whose whole result
+    # libpq holds once the statement returns: the flag is read then, before any row is taken
     backend = GraphBackend(
         Target(key='o1', kind='org', owner_id='o1', org_id='o1', dialect='postgresql', url='postgresql://u@h/d')
     )
     backend._gate = StubGate(FLAG_OVER_CAP)
+    cursor = StubCursor()
     with pytest.raises(DoorQueryFailure) as info:
-        backend._fetch(lambda count: [('row',)] * count, 3)
+        backend._send(cursor, 'SELECT 1')
     assert info.value.kind == KIND_OVERFLOW and str(info.value) == str(graph._over_bytes())
+    # The mutation pair: unflagged, the statement stands
     backend._gate.flag = None
-    assert backend._fetch(lambda count: [('row',)] * count, 2) == [('row',), ('row',)]
+    backend._send(cursor, 'SELECT 1')
+    assert cursor.sent[-1].endswith('; SELECT 1')
+
+
+def test_a_graph_read_without_params_answers_its_gates_flag_before_a_row_is_taken(monkeypatch):
+    # The same flag end to end, through GraphBackend.call: the gate flags the select's rows over the cap as they pass
+    # it, so the flag is up when the statement returns; the call answers overflow in the door's words, rolled back,
+    # and the reader takes no row
+    from .test_graph import _pooled
+
+    backend = GraphBackend(
+        Target(key='o1', kind='org', owner_id='o1', org_id='o1', dialect='postgresql', url='postgresql://u@h/d')
+    )
+
+    def flagged(conn):
+        backend._gate.flag = FLAG_OVER_CAP
+        return [('"Ann"',), ('"Bob"',)]
+
+    made = _pooled(monkeypatch, DoorMemory(10 * 1024 * 1024, 1.0), ('cypher(', flagged))
+    with pytest.raises(DoorQueryFailure) as info:
+        backend.call('query', {'cypher': 'MATCH (n:Person) RETURN n.name AS name'}, None)
+    assert info.value.kind == KIND_OVERFLOW and str(info.value) == str(graph._over_bytes())
+    assert made[0].taken == 0 and made[0].log[-1] == 'ROLLBACK'
 
 
 def test_a_cancelled_operation_answers_its_own_timeout_never_a_memory_word():
