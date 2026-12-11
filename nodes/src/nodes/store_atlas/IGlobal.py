@@ -104,18 +104,66 @@ def _client(client_class: Any, uri: str, **options: Any) -> Any:
         raise ValueError(URI_UNREADABLE) from None
 
 
-def cleartext_refusal(uri: str) -> Optional[str]:
+#: The options pymongo reads as turning TLS on when they hold any non-empty value (pymongo client_options,
+#: ``_parse_ssl_options``: "Any non-null value of these options implies tls=True"); lower-cased
+TLS_ON_WHEN_SET = ('tlscertificatekeyfile', 'tlscertificatekeyfilepassword', 'tlscafile', 'tlscrlfile')
+
+#: The options pymongo reads as turning TLS on when they are false (the same function: "A value of False for these
+#: options implies tls=True"; tlsInsecure sets the other three); lower-cased. A true value turns no TLS on here
+TLS_ON_WHEN_FALSE = (
+    'tlsinsecure',
+    'tlsallowinvalidcertificates',
+    'tlsallowinvalidhostnames',
+    'tlsdisableocspendpointcheck',
+)
+
+
+def _tls_on(uri: str, ca_certificate: bool) -> bool:
+    """
+    Whether pymongo would connect with TLS on for a ``mongodb://`` string, read as pymongo reads its options.
+
+    TLS is on when ``tls`` (or ``ssl``) is true, or, with neither set, when an option that implies it is given:
+    one of :data:`TLS_ON_WHEN_SET` with a value, one of :data:`TLS_ON_WHEN_FALSE` set to false, or the node's CA
+    certificate, which reaches pymongo as ``tlsCAFile``. A ``tls`` or ``ssl`` of false keeps it off whatever else
+    is given (pymongo then refuses the string; ``auth_refusal`` refuses it first).
+
+    Args:
+        uri: The connection string.
+        ca_certificate: True when the node's CA certificate setting names a CA, passed to pymongo as ``tlsCAFile``.
+
+    Returns:
+        True when the client would use TLS.
+    """
+    explicit = False
+    implied = ca_certificate
+    for name, value in _uri_options(uri):
+        decoded = unquote_plus(value).strip()
+        if name in ('tls', 'ssl'):
+            if decoded.lower() == 'false':
+                return False
+            explicit = explicit or decoded.lower() == 'true'
+        elif name in TLS_ON_WHEN_SET and decoded:
+            implied = True
+        elif name in TLS_ON_WHEN_FALSE and decoded.lower() == 'false':
+            implied = True
+    return explicit or implied
+
+
+def cleartext_refusal(uri: str, ca_certificate: bool = False) -> Optional[str]:
     """
     The refusal for a connection's string whose password would cross a network unencrypted, or None.
 
     The MongoDB form of the rule every node keeps for http:// (``ai.common.utils.refuse_key_in_clear``, which judges
     http and ws addresses only): a ``mongodb+srv://`` string has TLS on, and ``tls=false`` is refused by
-    ``auth_refusal``; a ``mongodb://`` string has it off unless ``tls`` or ``ssl`` is true, and is then allowed only
+    ``auth_refusal``; a ``mongodb://`` string has it off unless ``tls`` or ``ssl`` is true or an option pymongo
+    reads as implying it is given (:func:`_tls_on`, the node's CA certificate included), and is then allowed only
     to this machine (``localhost``, a loopback address, a Unix socket). Read from the text alone: nothing is looked
     up.
 
     Args:
         uri: The connection's connection string, stripped, already passed by ``auth_refusal``.
+        ca_certificate: True when the node's CA certificate setting names a CA, which pymongo is given as
+            ``tlsCAFile`` and which turns TLS on.
 
     Returns:
         A fixed sentence that names nothing of the string, or None when the string may be used.
@@ -125,9 +173,7 @@ def cleartext_refusal(uri: str) -> Optional[str]:
 
     if not uri.lower().startswith('mongodb://'):
         return None
-    tls = any(
-        name in ('tls', 'ssl') and unquote_plus(value).strip().lower() == 'true' for name, value in _uri_options(uri)
-    )
+    tls = _tls_on(uri, ca_certificate)
     # The decision is the shared one every node's rule takes (which hosts may take a login in the clear)
     return CONNECTION_IN_CLEAR_REFUSED if login_in_clear(encrypted=tls, hosts=_hosts(uri)) else None
 
@@ -169,6 +215,8 @@ class IGlobal(StoreGlobalBase):
         on_connection = not uri
         if on_connection:
             uri = self._fetch_connection()
+        # Read before the plain-text rule: the node's CA reaches pymongo as tlsCAFile, which turns TLS on
+        ca = str(self.config.get('caCertificate') or '').strip()
         # Refused before pymongo reads the string: pymongo would fetch what the engine holds and send it to the
         # server the string names. The connection's string takes the same checks as the node's own. A string the
         # checks cannot parse is refused in fixed words, never the parser's (they could quote the password)
@@ -178,7 +226,7 @@ class IGlobal(StoreGlobalBase):
                 refusal += CONNECTION_STRING_NOTE
             if not refusal and on_connection:
                 # The plain-text rule, on the connection's string; a string of the node's own runs as it always did
-                refusal = cleartext_refusal(uri)
+                refusal = cleartext_refusal(uri, ca_certificate=bool(ca))
         except ValueError:
             raise ValueError(URI_UNREADABLE) from None
         if refusal:
@@ -186,7 +234,6 @@ class IGlobal(StoreGlobalBase):
 
         from .atlas import MongoClient
 
-        ca = str(self.config.get('caCertificate') or '').strip()
         if not ca:
             return _client(MongoClient, uri)
 
