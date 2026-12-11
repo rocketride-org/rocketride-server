@@ -863,7 +863,7 @@ def env_declarations(parsed: dict) -> list[Finding]:
     """
     out: list[Finding] = []
 
-    def walk(node, where: str, name: str, branches: bool = False) -> None:
+    def walk(node, where: str, name: str, names: bool = False) -> None:
         """
         Report every ``"env"`` in one node of a service file, then walk its members.
 
@@ -871,7 +871,8 @@ def env_declarations(parsed: dict) -> list[Finding]:
             node: The node to search: a dict, a list, or a scalar (ignored).
             where: The node's dotted path in the file, for the finding.
             name: The service file's name, for the finding.
-            branches: True when ``node`` is a selector's ``enum`` map, whose keys are branch names.
+            names: True when ``node`` is a map whose keys are names, not field metadata: a selector's ``enum``
+                map (branch names) or ``propertyDefinitions`` (definition names).
         """
         if isinstance(node, dict):
             value = node.get('env')
@@ -881,16 +882,18 @@ def env_declarations(parsed: dict) -> list[Finding]:
                         'env-variable',
                         name,
                         f'{where or "the file"} declares "env": "{value}": no pipeline takes a variable; a secret '
-                        "is the node's connection's, any other value is written in the node's setting",
+                        "is the node's connection's, or, for a node with no credentials block, a setting marked "
+                        '"secret": true; any other value is written in the node\'s setting',
                     )
                 )
             for key, child in node.items():
                 # A field's default is a value the node receives, not field metadata: an "env" in it is the
                 # application's own (an MCP server's environment map may hold {"env": "production"}). A key
-                # of a selector's enum map is a branch name, so a branch called "default" is still walked
-                if key == 'default' and not branches:
+                # of a selector's enum map is a branch name, and one of propertyDefinitions a definition's name,
+                # so a branch or a definition called "default" is still walked
+                if key == 'default' and not names:
                     continue
-                walk(child, f'{where}.{key}' if where else str(key), name, key == 'enum')
+                walk(child, f'{where}.{key}' if where else str(key), name, key in ('enum', 'propertyDefinitions'))
         elif isinstance(node, list):
             for index, child in enumerate(node):
                 walk(child, f'{where}[{index}]', name)
