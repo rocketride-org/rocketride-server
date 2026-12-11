@@ -574,9 +574,9 @@ limiting entirely.
 
 To call an API with a secret, set `authType` to `connection` and choose an HTTP API
 connection (`http`) for the node in Settings > Agent Connections. The connection holds the
-API's https URL (its server, and optionally the path every request stays under) and the
-credential (a bearer token, a user name and password, or an API key header); the node sends
-it only to that server and port, under that path, and it is not in the browser or the
+API's URL, `http://` or `https://` (its server, and optionally the path every request stays
+under), and the credential (a bearer token, a user name and password, or an API key header);
+the node sends it only to that server, over that scheme and port, under that path, and it is not in the browser or the
 pipeline JSON. The node does not give it to the agent, but a response that repeats it is
 returned to the agent as it is. The whitelist is optional there and only narrows it.
 

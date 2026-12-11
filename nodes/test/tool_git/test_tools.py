@@ -1783,6 +1783,32 @@ def test_clone_names_its_folder_after_the_repository() -> None:
     inst.endInstance()
 
 
+@pytest.mark.usefixtures('areas_in_tmp_path')
+@pytest.mark.parametrize(
+    'url, shown, folder',
+    [
+        (
+            'https://alice:hunter2-pw@github.com/acme/tools.git',
+            'https://github.com/acme/tools.git',
+            'tools',
+        ),
+        # No path: the folder was named after the URL's last part, the password and host before
+        ('http://alice:hunter2-pw@git.example.com', 'http://git.example.com', 'git.example.com'),
+    ],
+)
+def test_a_clone_result_never_shows_a_login_written_in_the_url(url: str, shown: str, folder: str) -> None:
+    """A user name and password written in the clone URL appear neither in the result's URL nor in its folder."""
+    clones: list = []
+    inst = _request(_git_global())
+    with patch.object(_pygit2_stub, 'clone_repository', side_effect=_cloned(clones)):
+        result = _ok(_invoke(inst, 'git.clone', {'url': url}))
+    # libgit2 is given the URL as written; the result names it without the login
+    assert clones[0][0] == url
+    assert result['url'] == shown and os.path.basename(result['path']) == folder
+    assert 'hunter2-pw' not in str(result) and 'alice' not in result['url']
+    inst.endInstance()
+
+
 def test_a_configured_local_path_is_opened_in_place_and_never_deleted(tmp_path: Path) -> None:
     """A local repoPath is not a working area: each request opens it, and no request's end deletes it."""
     (tmp_path / '.git').mkdir()

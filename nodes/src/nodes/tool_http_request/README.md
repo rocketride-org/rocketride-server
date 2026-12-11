@@ -165,8 +165,8 @@ With Authentication set to **HTTP API connection**, the node holds no credential
 one an **Agent Connections** connection of the HTTP API type holds (Settings → Agent Connections → Add connection →
 HTTP API, then choose it for the node, for yourself, your team or the workspace). The connection names:
 
-- **API URL**: the API's `https://` URL, its server and optionally the path every request stays under, such as
-  `https://api.example.com/v2`;
+- **API URL**: the API's URL, `http://` or `https://`, its server and optionally the path every request stays under,
+  such as `https://api.example.com/v2`;
 - **Credential type**: a bearer token, a user name and password (Basic), or an API key in a header of the API's
   choosing (any header but `Host`, a connection-level header such as `Connection` or `Transfer-Encoding`, or
   `Content-Length` / `Content-Type`);
@@ -174,10 +174,13 @@ HTTP API, then choose it for the node, for yourself, your team or the workspace)
 
 The node fetches the connection when the pipeline starts and keeps it, for that caller only, until the pipeline
 ends. Before every call it holds the call's final URL, every path and query parameter applied, to the connection:
-`https` only, the same host (compared as a DNS name, so a look-alike in another script or a subdomain is another
-host), the same port, and under the API URL's path segment by segment (`/v2` admits `/v2/users`, never `/v20` or
-`/v1`). A URL that fails any of these is refused before anything is resolved or sent, and the credential is never
-attached to it. The node's network boundary still applies: a connection whose host resolves to a private or
+the API URL's own scheme (a credential saved for an `https` API is never sent over `http`, and one saved for an
+`http` API goes over `http` only), the same host (compared as a DNS name, so a look-alike in another script or a
+subdomain is another host), the same port (443 for `https` and 80 for `http` when the URL writes none), and under the
+API URL's path segment by segment (`/v2` admits `/v2/users`, never `/v20` or `/v1`). A URL that fails any of these is
+refused before anything is resolved or sent, and the credential is never attached to it. A user name and password
+written before the host in the API URL are no part of the comparison and are never shown; a call's own URL may not
+carry one, in any mode. The node's network boundary still applies: a connection whose host resolves to a private or
 link-local address is refused, as every call of this tool is. A redirect is never followed.
 
 A connection may also give its API's own CA certificate (a private CA or a self-signed certificate): the node then

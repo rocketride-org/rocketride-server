@@ -89,7 +89,7 @@
 		"mcp_client.connectionUrl": {
 			"type": "string",
 			"title": "Server URL",
-			"description": "The MCP server's https URL: its host, and optionally the path every endpoint stays under (https://mcp.example.com, or https://mcp.example.com/v1). The node sends the connection's token only to this server and port, under this path; the node's endpoint must be there.",
+			"description": "The MCP server's URL, http or https: its host, and optionally the path every endpoint stays under (https://mcp.example.com, or https://mcp.example.com/v1). The node sends the connection's token only to this server and port, over the same scheme, under this path; the node's endpoint must be there.",
 			"format": "url",
 			"required": true
 		},
@@ -161,15 +161,16 @@
 	// Optional:
 	//		The connection mode (an HTTP transport, and authMode "connection"): an MCP
 	//		server connection the server holds. The node fetches it when it starts and
-	//		sends its token itself, only to the connection's https server and port and
-	//		under its path (ai.common.utils.ConnectionOrigin), on every request,
-	//		redirects and the legacy transport's message URL included. Every other
-	//		mode, the default included, asks for no connection and runs as before.
+	//		sends its token itself, only to the connection's server and port, over its
+	//		scheme (http or https), and under its path (ai.common.utils.ConnectionOrigin),
+	//		on every request, redirects and the legacy transport's message URL
+	//		included. Every other mode, the default included, asks for no connection
+	//		and runs as before.
 	//
 	"credentials": {
 		"type": "mcp",
 		"label": "MCP server",
-		"description": "An MCP server reached over HTTP (Streamable HTTP or the legacy HTTP+SSE transport): its https URL (the host, and optionally the path every endpoint stays under) and the bearer token it issued. The MCP Client sends the token only to that server and port, under that path.",
+		"description": "An MCP server reached over HTTP (Streamable HTTP or the legacy HTTP+SSE transport): its URL, http or https (the host, and optionally the path every endpoint stays under), and the bearer token it issued. The MCP Client sends the token only to that server and port, over the same scheme, under that path.",
 		"properties": ["mcp_client.connectionUrl", "mcp_client.connectionBearer", "mcp_client.caCertificate"],
 		"when": { "transport": ["streamable-http", "sse"], "authMode": ["connection"] }
 	}

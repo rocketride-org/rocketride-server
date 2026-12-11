@@ -47,7 +47,7 @@ Public surface:
   allow-list regexes that must pin the scheme and host;
   ``canonicalize_url``, ``url_has_dot_segments`` — the URL form to match
   them against (and send).
-- ``ConnectionOrigin``, ``ConnectionOriginError`` — the https host, port and
+- ``ConnectionOrigin``, ``ConnectionOriginError`` — the scheme, host, port and
   path a connection names, and the check that holds every URL its key
   travels to them (``connection_origin``).
 
