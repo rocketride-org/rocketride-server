@@ -1303,11 +1303,16 @@ async def test_a_mount_whose_directory_is_missing_stops_the_task(tmp_path):
     assert 'create' not in cli.commands()
 
 
-@pytest.mark.parametrize('name', ['HOME', 'PATH', 'DOCKER_CONFIG', 'USERPROFILE', 'EASYOCR_MODULE_PATH'])
+@pytest.mark.parametrize('name', ['HOME', 'PATH', 'DOCKER_CONFIG', 'USERPROFILE', 'EASYOCR_MODULE_PATH', 'hf_home'])
 async def test_a_mount_cannot_name_a_variable_of_the_engine_host(name):
     """The docker CLI keeps its own value of these, which the task would get instead of the mount.
 
     EASYOCR_MODULE_PATH is no CLI name: it is refused as host-only, a path the image does not have.
+
+    Every one of them is refused from the NAME as configured, before the variable is looked up: four of
+    the six are not in this spec's environment at all (DOCKER_CONFIG, USERPROFILE, EASYOCR_MODULE_PATH
+    and hf_home), and an unset one is refused just the same. That ordering is why the lower-case
+    spelling is refused on every platform, Windows included, where it used to be skipped in silence.
     """
     cli = FakeCli()
     with pytest.raises(DockerError, match=f'{name} cannot be mounted'):
