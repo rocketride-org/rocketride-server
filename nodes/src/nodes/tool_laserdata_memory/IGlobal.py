@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import os
+import re
 import threading
 import time
 from typing import Any, Coroutine
@@ -39,6 +40,10 @@ CONNECTION_PROFILE = 'connection'
 MAX_RECALL_LIMIT = 200
 # endGlobal must not hang a pipe teardown on a wedged connection close.
 _CLOSE_TIMEOUT = 5
+
+#: A connection string written as a URL: an RFC 3986 scheme followed by ``://``. The native DSN
+#: (``user:password@host:port``) has no ``//`` after its first colon, whatever its user is named
+_URL_PREFIX = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*://')
 
 
 class IGlobal(IGlobalBase):
@@ -99,13 +104,16 @@ class IGlobal(IGlobalBase):
 
         # The string carries the login: over plain http:// it may go only to this
         # machine, refused before the instance holds it (the SDK's own TCP and
-        # TLS transports are not judged here)
-        refuse_key_in_clear(
-            connection_string,
-            sender='This LaserData connection' if on_connection else 'The LaserData memory node',
-            secret='its password',
-            field='connection string',
-        )
+        # TLS transports are not judged here). Only a scheme-prefixed URL is
+        # judged: the native user:password@host:port is no URL, and a user named
+        # http or ws would read as a scheme with no host, refused even on loopback
+        if _URL_PREFIX.match(connection_string):
+            refuse_key_in_clear(
+                connection_string,
+                sender='This LaserData connection' if on_connection else 'The LaserData memory node',
+                secret='its password',
+                field='connection string',
+            )
         # Held on the instance only once its address may take it; endGlobal lets it go
         self.connection_string = connection_string
 

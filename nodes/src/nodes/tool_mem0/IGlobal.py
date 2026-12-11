@@ -102,24 +102,17 @@ class IGlobal(IGlobalBase):
         # secret written in the node's API Key setting, or its Mem0
         # connection's (no process-env fallback)
         cfg = self.config
-        raw_key = str(cfg.api_key or '')
+        api_key = str(cfg.api_key or '').strip()
         base_url = str(cfg.base_url or '')
-        # Decided on the key as stored, as the services.json "when" decides it: absent or empty is the connection
-        # mode; a whitespace-only key is no connection's case and fails below, as it always did
-        on_connection = not raw_key
+        # Decided on the stripped key, as the services.json "when" decides it (the server reads a whitespace-only
+        # setting as empty): absent, empty or whitespace is the connection mode, so the node fetches exactly when
+        # the server holds a connection for it
+        on_connection = not api_key
         if on_connection:
-            # No key of the node's own: the key and base URL of its Mem0 connection, held by this instance until
-            # endGlobal
-            raw_key, base_url = self._fetch_connection(base_url)
-
-        # A whitespace-only value passes the form and would only fail later on the first remember/recall call:
-        # refuse it here.
-        self.api_key = raw_key.strip()
-        if not self.api_key:
-            raise ValueError(
-                "tool_mem0: api_key is required - write the key in the node's API Key setting, or leave it empty and "
-                'choose a Mem0 connection for this node (Settings > Agent Connections)'
-            )
+            # No key of the node's own: the key and base URL of its Mem0 connection (never empty: the fetch refuses
+            # an empty one), held by this instance until endGlobal
+            api_key, base_url = self._fetch_connection(base_url)
+        self.api_key = api_key
         # Optional override for self-hosted / enterprise deployments; the
         # default is the hosted endpoint (https://api.mem0.ai). On a connection it is the connection's.
         self.base_url = base_url.strip().rstrip('/')

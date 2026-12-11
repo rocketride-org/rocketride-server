@@ -207,6 +207,21 @@ def test_the_connections_string_to_this_machine_or_not_over_plain_http_is_allowe
     assert glb.connection_string == address
 
 
+@pytest.mark.parametrize('user', ['http', 'ws', 'HTTP'])
+@pytest.mark.parametrize('on_connection', [True, False], ids=['connection', 'own-string'])
+def test_a_native_string_whose_user_reads_like_a_scheme_is_not_judged_as_a_url(node, connects, user, on_connection):
+    """Red on the code that judged every string as a URL: ``http:pw@localhost`` read as scheme http with no host."""
+    address = f'{user}:{SECRET}@localhost:8090'
+    served = StandInServer({'laserdata': {'connection_string': address}})
+    stored = {'profile': 'connection'} if on_connection else {'profile': 'local', 'connection_string': address}
+    glb = node(stored, served)
+    try:
+        glb.beginGlobal()
+    except ValueError as refused:
+        pytest.fail(f'a native connection string to this machine was refused: {refused}')
+    assert glb.connection_string == address
+
+
 def test_the_nodes_own_string_over_plain_http_to_another_machine_is_refused_too(node):
     served = StandInServer()
     glb = node({'profile': 'local', 'connection_string': f'http://iggy:{SECRET}@memory.example.com:3000'}, served)

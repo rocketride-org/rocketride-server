@@ -501,21 +501,19 @@ class IGlobal(IGlobalBase):
         # schema cannot express (the allowlist grammar, the secret wiring, the label, the sizing floors) is checked
         # below.
         cfg = self.config
-        raw_key = str(cfg.apikey or '')
-        apikey = raw_key.strip()
+        apikey = str(cfg.apikey or '').strip()
         base_url = str(cfg.base_url or '').strip()
         gateway_url = str(cfg.gateway_url or '').strip()
-        # Decided on the key as stored, as the services.json "when" decides it: absent or empty is the connection
-        # mode; a whitespace-only key is no connection's case and fails below, as it always did
-        on_connection = not raw_key
+        # Decided on the stripped key, as the services.json "when" decides it (the server reads a whitespace-only
+        # setting as empty): absent, empty or whitespace is the connection mode, so the node fetches exactly when the
+        # server holds a connection for it
+        on_connection = not apikey
         if on_connection:
             # No key of the node's own: the key, API URL and gateway of its Luxor Sandbox connection; the client built
-            # on them below is held on this instance and closed in endGlobal
+            # on them below is held on this instance and closed in endGlobal. The fetch refuses an empty key, so the
+            # key is never empty past here: given one the SDK would fall back to LUXORAI_API_KEY, TENKI_API_KEY and
+            # the like, letting the engine host's environment decide which workspace is billed
             apikey, base_url, gateway_url = self._fetch_connection(base_url, gateway_url)
-        # Given an empty key the SDK falls back to LUXORAI_API_KEY, TENKI_API_KEY and the like, letting the engine host's
-        # environment decide which workspace is billed.
-        if not apikey:
-            raise Exception('tool_tenki: apikey is required')
         if not apikey.startswith(('lx_', 'tk_')):
             warning('tool_tenki: apikey must be a Luxor workspace API key, which starts with lx_')
 

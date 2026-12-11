@@ -192,8 +192,10 @@ SIGNED_IN = [
     pytest.param(_signed_in('authMechanism=SCRAM-SHA-256&authSource=admin'), id='scram-sha-256'),
     pytest.param(_signed_in('authMechanism=SCRAM-SHA-1'), id='scram-sha-1'),
     pytest.param(_signed_in('authMechanism=MONGODB-AWS&authMechanismProperties=AWS_SESSION_TOKEN:t'), id='aws-key'),
-    # The checks kept on, said out loud: false keeps them, and tls=true is TLS as the SRV form has it
-    pytest.param(_signed_in('tlsInsecure=false&tlsAllowInvalidHostnames=false'), id='tls-checks-kept'),
+    # The checks kept on, said out loud: false keeps them, and tls=true is TLS as the SRV form has it. One option
+    # per string: pymongo refuses tlsInsecure beside tlsAllowInvalidHostnames (InvalidURI), even both false
+    pytest.param(_signed_in('tlsInsecure=false'), id='tls-insecure-false'),
+    pytest.param(_signed_in('tlsAllowInvalidHostnames=false'), id='tls-allow-invalid-hostnames-false'),
     pytest.param(_signed_in('tls=true'), id='tls-on'),
 ]
 

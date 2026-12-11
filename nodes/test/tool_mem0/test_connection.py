@@ -204,14 +204,27 @@ def test_a_node_with_its_own_key_asks_for_no_connection_and_uses_its_own_setting
     glb.endGlobal()
 
 
-def test_a_whitespace_only_key_asks_for_no_connection_and_fails_as_it_always_did(monkeypatch, sessions):  # noqa: F811
-    """The "when" holds for an absent or empty key only: a blank one is no connection's case."""
+@pytest.mark.parametrize('stored_key', ['', '   ', '\t', OWN_KEY], ids=['empty', 'spaces', 'tab', 'own-key'])
+def test_the_node_fetches_a_connection_exactly_when_the_servers_when_holds(monkeypatch, sessions, stored_key):  # noqa: F811
+    """
+    The node asks for a connection exactly when the server's "when" holds for its key, a whitespace-only one too.
+
+    Red on the code that decided on the key as stored: a whitespace-only key, which the server reads as empty (and so
+    holds a connection for), skipped the fetch and failed the start.
+    """
+    from ai.modules.task.task_credentials import _empty
+
     served = _served(monkeypatch)
 
-    with pytest.raises(ValueError, match='api_key is required'):
-        _begin(api_key='   ')
+    try:
+        glb = _begin(api_key=stored_key)
+    except ValueError as refused:
+        pytest.fail(f'the start failed: {refused}')
 
-    assert served.fetches == [] and sessions == []
+    on_connection = served.fetches == [('mem0', ())]
+    assert on_connection is _empty(stored_key)
+    assert IInstanceMod._headers(glb)['Authorization'] == f'Token {CONNECTION_KEY if on_connection else OWN_KEY}'
+    glb.endGlobal()
 
 
 # ==== The http rule on the connection path ===============================================

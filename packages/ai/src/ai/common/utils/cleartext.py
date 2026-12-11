@@ -98,8 +98,9 @@ def key_in_clear(url: str) -> bool:
         url: The address the credential would be sent to.
 
     Returns:
-        True for an ``http://`` or ``ws://`` URL whose host is not this machine (or that has no host); False for any
-        other scheme and for a loopback host.
+        True for an ``http://`` or ``ws://`` URL whose host is not this machine (or that has no host), and for one
+        whose authority holds a backslash, whatever host it seems to name; False for any other scheme and for a
+        loopback host.
     """
     try:
         parts = urlsplit(str(url or '').strip())
@@ -107,6 +108,11 @@ def key_in_clear(url: str) -> bool:
     except ValueError:
         # Not a URL the client could send to either; the client's own check refuses it
         return False
+    # urlsplit and the clients disagree on a backslash: in http://example.com\@localhost/ urlsplit reads the host
+    # as localhost, while urllib3 (and a browser's URL rules) end the authority at the backslash and send to
+    # example.com. The host cannot be read the way every client reads it, so it is never taken for this machine
+    if parts.scheme.lower() in CLEAR_SCHEMES and '\\' in parts.netloc:
+        return True
     return login_in_clear(encrypted=parts.scheme.lower() not in CLEAR_SCHEMES, hosts=[host])
 
 
@@ -168,10 +174,14 @@ def refuse_key_in_clear(url: str, *, sender: str, secret: str = 'its key', field
 
     Raises:
         CleartextCredentialError: The URL is http:// (or ws://) to another machine. The sentence names the
-            setting and never the URL or the credential.
+            setting and its scheme (ws:// and wss:// for a WebSocket URL, http:// and https:// otherwise), never
+            the URL or the credential.
     """
     if key_in_clear(url):
+        # key_in_clear answers True only for a clear scheme, which urlsplit has already read without raising
+        websocket = urlsplit(str(url or '').strip()).scheme.lower() == 'ws'
+        plain, secure = ('ws://', 'wss://') if websocket else ('http://', 'https://')
         raise CleartextCredentialError(
-            f'{sender} would send {secret} in clear text: its {field} is http://, not https://, to a server that is '
-            'not this machine. Use https://, or a server on this machine (localhost, 127.0.0.1 or ::1).'
+            f'{sender} would send {secret} in clear text: its {field} is {plain}, not {secure}, to a server that is '
+            f'not this machine. Use {secure}, or a server on this machine (localhost, 127.0.0.1 or ::1).'
         )

@@ -180,6 +180,21 @@ def test_a_bare_ipv6_host_is_bracketed_beside_its_port(IGlobal, engines):
     assert engines == ['clickhouse+native://u:@[::1]:9000/default']
 
 
+@pytest.mark.parametrize(
+    ('tls', 'expected'),
+    [
+        (False, 'clickhouse+native://u:@[::1]/default'),
+        (True, 'clickhouse+native://u:@[::1]:9440/default?secure=true'),
+    ],
+)
+def test_a_bare_ipv6_host_with_no_port_is_bracketed_too(IGlobal, engines, tls, expected):
+    """Red on the code that bracketed only beside a port: the DSN read ``@::1/``, which SQLAlchemy cannot parse."""
+    served = StandInServer({'clickhouse': {'host': '::1', 'port': None, 'user': 'u', 'password': '', 'tls': tls}})
+    _node(IGlobal, {'authMode': 'connection'}, served, engines).beginGlobal()
+
+    assert engines == [expected]
+
+
 # ==== The node's own settings ================================================================
 
 
@@ -257,6 +272,31 @@ def test_a_connection_host_written_as_a_url_is_refused_in_words(IGlobal, engines
         node.beginGlobal()
 
     assert SECRET not in str(raised.value)
+    assert engines == []
+    assert node.connection is None
+
+
+@pytest.mark.parametrize(
+    'host',
+    [
+        'safe.example?alt_hosts=evil.example:9000&x=',
+        'safe.example?secure=false',
+        'safe.example#frag',
+        'safe.example\\evil.example',
+        'safe.example evil.example',
+        'safe.example\tx',
+    ],
+)
+def test_a_connection_host_holding_dsn_delimiters_is_refused_before_any_engine(IGlobal, engines, host):
+    """Red on the code that refused only '/' and '@': the host's query became the driver's options in the DSN."""
+    served = StandInServer({'clickhouse': {**CLOUD, 'host': host, 'port': None}})
+    node = _node(IGlobal, ON_CONNECTION, served, engines)
+
+    with pytest.raises(ValueError, match='must be a host name or address') as raised:
+        node.beginGlobal()
+
+    assert SECRET not in str(raised.value)
+    assert 'evil.example' not in str(raised.value)
     assert engines == []
     assert node.connection is None
 

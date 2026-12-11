@@ -78,6 +78,14 @@ def test_a_token_to_a_remote_http_endpoint_is_refused_before_anything_is_sent(no
     assert wire.sent == []
 
 
+def test_a_whitespace_password_to_a_remote_http_endpoint_is_refused(node, wire):  # noqa: F811
+    """A password of spaces is sent as it is (Basic auth): it is a password, and plain http:// elsewhere refuses it."""
+    glb = _unstarted(node, f'http://{REMOTE_HOST}:8529', password='   ')
+    message = _refused(glb, PASSWORD, REMOTE_HOST)
+    assert message.startswith('The ArangoDB node would send its password in clear text')
+    assert wire.sent == []
+
+
 def test_one_remote_http_host_in_a_comma_separated_endpoint_is_refused(node, wire):  # noqa: F811
     """python-arango sends the login to every host of a comma-separated endpoint: one remote http:// host refuses."""
     glb = _unstarted(node, f'http://localhost:8529,http://{REMOTE_HOST}:8529', password=PASSWORD)
@@ -97,6 +105,19 @@ def test_a_password_to_a_server_on_this_machine_is_sent_over_http(node, wire, en
         expected = 'Basic ' + base64.b64encode(f'root:{PASSWORD}'.encode('utf-8')).decode('ascii')
         for sent in wire.sent:
             assert sent.request.url.startswith(endpoint), sent.request.url
+            assert sent.request.headers.get('Authorization') == expected, sent.request.path_url
+    finally:
+        glb.endGlobal()
+
+
+def test_a_whitespace_password_to_a_server_on_this_machine_is_sent_unchanged(node, wire):  # noqa: F811
+    """The refusal reads the password as stored and never rewrites it: its spaces reach the local server."""
+    glb = _unstarted(node, 'http://localhost:8529', password='  ')
+    glb.beginGlobal()
+    try:
+        assert wire.sent, 'beginGlobal sent nothing'
+        expected = 'Basic ' + base64.b64encode(b'root:  ').decode('ascii')
+        for sent in wire.sent:
             assert sent.request.headers.get('Authorization') == expected, sent.request.path_url
     finally:
         glb.endGlobal()

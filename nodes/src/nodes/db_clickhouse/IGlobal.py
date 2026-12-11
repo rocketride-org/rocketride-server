@@ -140,20 +140,21 @@ def _host_with_port(host: str, port: Optional[int]) -> str:
         port: The connection's port, or None for the driver's default (9000, or 9440 with TLS).
 
     Returns:
-        ``host`` alone without a port, else ``host:port``.
+        ``host`` alone without a port, else ``host:port``; a bare IPv6 literal bracketed in both.
 
     Raises:
         ValueError: The host carries a port of its own beside the connection's port.
     """
+    if not host.startswith('[') and host.count(':') > 1:
+        # A bare IPv6 literal: brackets keep its colons apart from a port's, with or without one, and SQLAlchemy
+        # parses no DSN whose host is an unbracketed ``::1``
+        host = f'[{host}]'
     if port is None:
         return host
     if host.startswith('['):
         has_port = ']' in host and ':' in host.split(']', 1)[1]
     else:
-        has_port = host.count(':') == 1
-        if host.count(':') > 1:
-            # A bare IPv6 literal: brackets keep its colons apart from the port's
-            host = f'[{host}]'
+        has_port = ':' in host
     if has_port:
         raise ValueError(
             "ClickHouse: the ClickHouse connection's host carries a port and its Port is set too; give the port in "
@@ -249,7 +250,8 @@ class IGlobal(DatabaseGlobalBase):
 
         Raises:
             ValueError: No connection could be had (the server's words, and what to do), or its host is empty,
-                a URL, or carries a port beside the connection's Port. Never quotes a password.
+                a URL, holds a character that would change the DSN (``/ @ ? # \\`` or whitespace), or carries a
+                port beside the connection's Port. Never quotes a password or the host.
         """
         try:
             fields = self.server.credentials(CONNECTION_TYPE).fields
@@ -261,9 +263,11 @@ class IGlobal(DatabaseGlobalBase):
         host = str(fields.get('host') or '').strip()
         if not host:
             raise ValueError("ClickHouse: the ClickHouse connection's host is empty")
-        if '/' in host or '@' in host:
-            # A scheme, a path or a login in the host would break the DSN, and a DSN that does not parse is
-            # quoted whole, password included, by SQLAlchemy's error: refused here, naming no value
+        if any(char in '/@?#\\' or char.isspace() for char in host):
+            # A scheme, a path, a login, a query or a fragment in the host would change the DSN it is put into: a
+            # '?' starts the driver's options (alt_hosts, secure), so a host could add a host or turn TLS off. A DSN
+            # that does not parse is quoted whole, password included, by SQLAlchemy's error: refused here, naming
+            # no value
             raise ValueError(
                 "ClickHouse: the ClickHouse connection's host must be a host name or address, not a URL: the node "
                 "speaks ClickHouse's native protocol (port 9000, or 9440 with TLS), not HTTP"
