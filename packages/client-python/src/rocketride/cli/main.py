@@ -121,7 +121,7 @@ def _registry_version(text: str) -> int:
 
     ``int()`` would accept ``'0'`` and the TypeScript CLI's ``parseInt`` once
     read ``'3.5'`` as 3: a typo must never address a neighbouring version.
-    Mirrors ``executeDeployDelete`` in the TypeScript CLI (``3`` and ``v3``).
+    Mirrors ``versionArgument`` in the TypeScript CLI (``3`` and ``v3``).
 
     Args:
         text: The argument as typed.
@@ -607,7 +607,7 @@ def setup_parser() -> argparse.ArgumentParser:
     )
     _add_deploy_connection_args(d_publish)
     d_publish.add_argument('project', help='Project id')
-    d_publish.add_argument('version', type=int, help='Registry version number')
+    d_publish.add_argument('version', type=_registry_version, help='Registry version number')
     d_publish.add_argument('--team', default='', help='Team to bind')
 
     d_run = deploy_subparsers.add_parser('run', help="Trigger a deployment's source to run now")
@@ -619,7 +619,7 @@ def setup_parser() -> argparse.ArgumentParser:
     d_artifact = deploy_subparsers.add_parser('artifact', help="Fetch one registry version's artifact JSON")
     _add_deploy_connection_args(d_artifact)
     d_artifact.add_argument('project', help='Project id')
-    d_artifact.add_argument('version', type=int, help='Registry version number')
+    d_artifact.add_argument('version', type=_registry_version, help='Registry version number')
 
     d_interfaces = deploy_subparsers.add_parser(
         'interfaces',
@@ -653,7 +653,7 @@ def setup_parser() -> argparse.ArgumentParser:
     d_log = deploy_subparsers.add_parser('log', help="Read an app version's build log")
     _add_deploy_connection_args(d_log)
     d_log.add_argument('app_id', help='App id')
-    d_log.add_argument('version', type=int, help='Registry version number')
+    d_log.add_argument('version', type=_registry_version, help='Registry version number')
 
     d_schedule = deploy_subparsers.add_parser('schedule', help='Per-source schedule operations')
     schedule_subparsers = d_schedule.add_subparsers(
