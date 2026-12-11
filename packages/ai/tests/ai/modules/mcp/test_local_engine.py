@@ -7,10 +7,10 @@ engine: its host is our server, not the caller's machine.
 
 - ``send_files`` reads caller-supplied paths off the engine host, so a
   deployed engine neither lists nor runs it.
-- The SDK forwards its process env (``ROCKETRIDE_*`` from ``os.environ`` and
-  ``./.env``) on ``use()``. The engine host's environment is not the caller's
-  to send, so a deployed engine sends none (the server fills nothing from a
-  request's env either: it lists ``env`` in the reply's ``ignored``).
+- The SDK sends no env with a run on any bind; its process environment
+  (``os.environ`` and ``./.env``) is read only for its own connection. A
+  deployed engine's client is given an empty environment, so the engine host's
+  ``ROCKETRIDE_URI`` and key never become the caller's connection.
 """
 
 import json
@@ -232,10 +232,9 @@ def test_deployed_engine_clients_keep_explicit_uri_and_auth(monkeypatch, fake_we
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('host', ['127.0.0.1', 'localhost', '::1'])
-async def test_local_engine_clients_keep_sdk_default_env(monkeypatch, fake_web_server, _server_env, host):
+async def test_local_engine_clients_send_no_env(monkeypatch, fake_web_server, _server_env, host):
     captured = _init(monkeypatch, fake_web_server, host)
 
     for engine_client in _shared_and_per_caller(captured['factory']):
         arguments = await _execute_arguments(engine_client)
-        assert arguments['env']['ROCKETRIDE_FOO'] == 'server-secret'
-        assert arguments['env']['ROCKETRIDE_DOTENV'] == 'server-dotenv'
+        assert 'env' not in arguments
