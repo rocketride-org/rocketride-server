@@ -353,9 +353,12 @@ export default tseslint.config(
 	// DOM-free entry would bundle a SECOND static copy of those modules beside
 	// it. These files can take the barrel, which makes it the only right form -
 	// the entry exists for the realms that cannot. Last of the import blocks,
-	// so it narrows the two above for these files.
+	// so it narrows the two above for these files. The file list must stay in
+	// step with the webview-realm selector above (views/** plus the mount
+	// helper they share): a webview file this list misses keeps the extension
+	// host's allowance and the ban does not reach it.
 	{
-		files: ['apps/vscode/src/providers/views/**/*.{ts,tsx,mts}', 'apps/shared/**/*.tsx'],
+		files: ['apps/vscode/src/providers/views/**/*.{ts,tsx,mts}', 'apps/vscode/src/shared/util/mount.ts', 'apps/shared/**/*.tsx'],
 		rules: {
 			'no-restricted-imports': ['error', {
 				paths: [
