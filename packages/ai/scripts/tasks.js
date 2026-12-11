@@ -167,15 +167,18 @@ function makeRunPytestAction(options = {}) {
 			if (mainFailure || slowFailure) {
 				const parts = [];
 				if (mainFailure) parts.push(`the main pass failed: ${firstLine(mainFailure)}`);
-				if (slowFailure) parts.push(slowFailure.message);
+				if (slowFailure) parts.push(`the slow phase failed: ${slowFailure.message}`);
 				throw new Error(parts.join('\n'));
 			}
 		},
 	};
 }
 
-/** An execCommand failure that is pytest's exit 5: no tests collected. */
-const NO_TESTS_COLLECTED = /\bexit 5\b/;
+/**
+ * An execCommand failure that is pytest's exit 5, no tests collected. The engine exits 1 for any Python error and
+ * says which in its output ("Message: Python error 5"), which the failure's message carries.
+ */
+const NO_TESTS_COLLECTED = /\bexit 5\b|\bPython error 5\b/;
 
 /** The first line of an error's message. */
 function firstLine(error) {
@@ -285,8 +288,8 @@ async function runSlowTests(options, execOpts) {
 		if (NO_TESTS_COLLECTED.test(String(error && error.message))) return;
 		throw error;
 	}
-	// One node id a line, relative to the directory pytest runs in (the same one below); a warnings summary may
-	// name one again, so each is taken once
+	// One node id a line, relative to the rootdir (packages/ai); a warnings summary may name one again, so each is
+	// taken once
 	const lines = listed.split(/\r?\n/).map((line) => line.trim());
 	const ids = new Set(lines.filter((line) => /^\S+\.py::\S/.test(line)));
 	// pytest's own count ("N tests collected" or "N/M tests collected (K deselected)"): the ids must be all of them,
@@ -301,10 +304,15 @@ async function runSlowTests(options, execOpts) {
 	const failed = [];
 	for (const id of ids) {
 		execOpts.task.output = `slow test, in a process of its own: ${id}`;
+		// The process runs in dist/server, as the main pass does, so the id's file is given from the package
+		const split = id.indexOf('::');
+		const target = path.join(PACKAGE_DIR, id.slice(0, split)) + id.slice(split);
 		try {
-			await execCommand(ENGINE, [...base, '-v', ...own, id], execOpts);
+			await execCommand(ENGINE, [...base, '-v', ...own, target], execOpts);
 		} catch (error) {
-			const how = NO_TESTS_COLLECTED.test(String(error && error.message)) ? ' (not collected)' : '';
+			// pytest's 4 (no such file) and 5 (nothing collected) mean the id was not found, not that it failed
+			const missing = /\bPython error [45]\b|\bexit [45]\b/.test(String(error && error.message));
+			const how = missing ? ' (not collected)' : '';
 			failed.push(`${id}${how}`);
 		}
 	}
