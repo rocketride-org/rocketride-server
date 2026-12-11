@@ -4506,24 +4506,8 @@ async def test_scopes_loaded_alone_or_malformed_is_refused_and_nothing_changes(k
 
 
 # =============================================================================
-# THE EGRESS PROXY HEARS OF A DELETED OR CHANGED ROW (R312)
+# A SERVER WITH NOTHING TO REACH
 # =============================================================================
-
-
-class _EgressServer:
-    """A server stand-in recording each row the egress proxy is told to forget, and what the keyring held by then."""
-
-    def __init__(self, ring: _AdminKeyring, *, fail: bool = False) -> None:
-        self.ring = ring
-        self.fail = fail
-        self.forgotten: List[str] = []
-        self.written_by_then: List[Tuple[int, int]] = []
-
-    def egress_forget_row(self, row_id: str) -> None:
-        self.forgotten.append(row_id)
-        self.written_by_then.append((len(self.ring.deleted), len(self.ring.updated)))
-        if self.fail:
-            raise TimeoutError(f'the proxy loop is busy holding {APIKEY}')
 
 
 def _egress_conn(server: Any) -> CredentialsCommands:
@@ -4558,6 +4542,11 @@ class _LiveServer:
         self.ring = ring
         self.fail = fail
         self.changes: List[Dict[str, Any]] = []
+        #: Each change sent to the other server processes, as (row, revoked, local reaches run by then)
+        self.published: List[Tuple[str, bool, int]] = []
+
+    def publish_connection_changed(self, row_id, *, revoked):
+        self.published.append((row_id, revoked, len(self.changes)))
 
     def connection_changed(self, row_id, *_, revoked, may_see):
         # Any positional after the row is taken and not read, so these cases run on a server of either call shape
@@ -4694,6 +4683,23 @@ async def test_a_server_that_cannot_reach_its_controls_never_fails_the_write(key
     assert 'own' not in keyring.rows
     assert said == ['The connection change could not reach its live controls (RuntimeError)'] * 3
     _no_secret(said)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fail', [False, True], ids=['reached', 'reach-failed'])
+async def test_every_write_tells_the_other_server_processes_after_reaching_this_ones_controls(keyring, fail):
+    """Failing first: only this process's controls were reached; the others kept the old secret's IGlobals."""
+    server = _LiveServer(keyring, fail=fail)
+    conn = _egress_conn(server)
+
+    await _call(conn, 'update', credentialId='own', name='renamed')
+    await _call(conn, 'allow', credentialId='own', scopes=['docs'])
+    await _call(conn, 'update', credentialId='own', status='disabled')
+    await _call(conn, 'delete', credentialId='own')
+
+    # Each after this process's own reach (its count by then), whether that reach worked or not; a disable and a
+    # delete as revocations
+    assert server.published == [('own', False, 1), ('own', False, 2), ('own', True, 3), ('own', True, 4)]
 
 
 # =============================================================================
