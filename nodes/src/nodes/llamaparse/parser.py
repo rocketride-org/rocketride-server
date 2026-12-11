@@ -89,6 +89,24 @@ def api_base(fields: Mapping[str, Any]) -> str:
     return REGIONS[region]
 
 
+def api_ca(fields: Mapping[str, Any]) -> str:
+    """
+    The connection's CA certificate for its custom endpoint, trusted beside the usual roots.
+
+    Only a custom endpoint (a private or self-hosted deployment) may sit behind a private CA; with none the
+    connection reaches LlamaParse's own region, whose certificate the usual roots verify, and the CA is not used.
+
+    Args:
+        fields: The connection's fields (``customEndpoint``, ``caCertificate``).
+
+    Returns:
+        The CA's PEM text; '' when the connection names no custom endpoint or no CA.
+    """
+    if not str(fields.get('customEndpoint') or '').strip():
+        return ''
+    return str(fields.get('caCertificate') or '').strip()
+
+
 class LlamaParseRefused(RuntimeError):
     """
     A parse LlamaParse refused: the message names why and where to fix it.
@@ -467,9 +485,10 @@ class Parser:
     # Instance variables
     _llama_parse: Any
     _process: Any
+    _ca_pem: str
     _abandoned: List[Any]
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], llama_parse: Any, process: Any):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], llama_parse: Any, process: Any, ca_pem: str = ''):
         """
         Initialize the LlamaParse parser with the given provider, connection configuration, and client.
 
@@ -478,9 +497,14 @@ class Parser:
             connConfig (Dict[str, Any]): The settings of the calls this parser serves (its client's configuration).
             llama_parse (Any): The ``LlamaParse`` client the IGlobal built for that configuration (key and base URL).
             process (Any): The IGlobal's ``self.process``, which starts the isolated parse thread and its event loop.
+            ca_pem (str): The connection's CA for its custom endpoint (:func:`api_ca`), which each request's client
+                trusts beside the usual roots and the server's outbound CA; '' for none.
         """
         # The control's client, owned and dropped by the IGlobal
         self._llama_parse = llama_parse
+
+        # The connection's own CA, for the client each request is sent through
+        self._ca_pem = ca_pem
 
         # The IGlobal's process API: each parse's thread and event loop are charged to its request
         self._process = process
@@ -857,7 +881,7 @@ class Parser:
             """
             # deferred: an engine-path import; a client one caller shares keeps no cookies
             from ai.common.utils import no_cookies
-            from ai.common.utils.outbound import httpx_kwargs
+            from ai.common.utils.outbound import connection_httpx_kwargs
 
             try:
                 debug('Running LlamaParse in isolated thread')
@@ -871,9 +895,10 @@ class Parser:
                 # This request's httpx client on the connection, watching for a refusal and
                 # sending nothing once the node has stopped waiting
                 watch = RefusalWatch()
-                # No environment; the operator's outbound proxy and CA when the install names them
+                # No environment; the operator's outbound proxy and CA when the install names them, and the
+                # connection's own CA beside certifi's roots, which httpx verified with before
                 http = httpx.AsyncClient(
-                    **httpx_kwargs(),
+                    **connection_httpx_kwargs(self._ca_pem, base='certifi'),
                     cookies=no_cookies(),
                     timeout=REQUEST_TIMEOUT,
                     event_hooks={'request': [stop.on_request], 'response': [watch.on_response]},

@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 8fd71ed9ebb782dc8fc887f3b7e56eea8efba927
+// Source commit: 8ae45fb2b01b6b9712b56a1a8c6878a053633da7
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -2608,7 +2608,7 @@ export interface SchedulePreview {
  * SOFTWARE.
  */
 /**
- * Types of the doors' on-demand Test (`rrext_doors_probe`, R7 B17).
+ * Types of the doors' on-demand Test (`rrext_doors_probe`).
  */
 /** The door a probe tests: the database, vector or graph door of the RocketRide cloud database nodes. */
 export type DoorKind = "database" | "vector" | "graph";
@@ -4659,7 +4659,7 @@ export interface TASK_STATUS {
     /** Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00) */
     tokens: TASK_TOKENS;
     /**
-     * Counts measured for this caller and not charged, by counter name (R520): the LLM tokens its requests'
+     * Counts measured for this caller and not charged, by counter name: the LLM tokens its requests'
      * model calls reported, `llm.<kind>:<provider>:<model>` (kind: `input`, `output`, `cache_read`,
      * `cache_write`; provider: the node that made the call). A caller who does not own the pipe (a shared
      * agent) gets `llm.<kind>:<provider>`, the model folded away. A request adds its counts when it ends;
@@ -4757,6 +4757,15 @@ export interface TASK_METRICS {
     cpu_memory_mb: number;
     /** Current GPU memory (VRAM) usage in megabytes (per-process) */
     gpu_memory_mb: number;
+    /**
+     * Current GPU utilization percentage (0-100), or absent.
+     *
+     * It is the utilization of the GPU the task was found running on, which is what NVML
+     * reports: a percentage belongs to the device, not to one process. Absent (or null) when
+     * the host has no GPU, when nothing of this task is on a GPU, or when the driver reports
+     * no utilization -- never 0, which would read as an idle GPU.
+     */
+    gpu_percent?: number | null;
     /** Peak CPU utilization percentage during task execution */
     peak_cpu_percent: number;
     /** Peak CPU memory usage in megabytes during task execution */

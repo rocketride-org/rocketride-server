@@ -50,3 +50,68 @@ def test_one_client_serves_every_store_and_closes_at_the_end(monkeypatch):
     assert not any('host' in vars(store) for store in (one, two))
     client.close.assert_called_once_with()
     assert glb.client is None
+
+
+def test_the_nodes_ca_is_trusted_beside_the_machines_roots_and_its_file_removed_at_the_end(monkeypatch):
+    """A CA setting reaches pymongo as tlsCAFile beside the machine's roots; with none the client is built as before."""
+    import ssl
+    from pathlib import Path
+
+    from .._operator_ca import common_names, no_operator_ca, private_ca
+
+    pymongo = pytest.importorskip('pymongo')
+    no_operator_ca(monkeypatch)
+    monkeypatch.setitem(sys.modules, 'depends', SimpleNamespace(depends=lambda *_args: None))
+    driver = importlib.import_module('nodes.store_atlas.atlas')
+    mongo_client = MagicMock(name='MongoClient', return_value=MagicMock(spec=pymongo.MongoClient))
+    monkeypatch.setattr(driver, 'MongoClient', mongo_client)
+    uri = 'mongodb+srv://u:p@cluster0.abc12.mongodb.net/?retryWrites=true'
+    glb = IGlobal.__new__(IGlobal)
+
+    # The resolved config as the node reads it: the reader alone, with no schema in the way
+    glb._config_restricted = {'host': uri, 'caCertificate': private_ca('MongoDB Atlas node test CA')}
+    glb.client = glb._build_client(None)
+    path = mongo_client.call_args.kwargs['tlsCAFile']
+    assert mongo_client.call_args.args == (uri,)
+    # pymongo trusts the file in place of the machine's roots, so the file holds them with the CA
+    assert 'MongoDB Atlas node test CA' in common_names(ssl.create_default_context(cafile=path))
+    glb.endGlobal()
+    assert not Path(path).exists(), 'the CA file outlived the node'
+
+    glb._config_restricted = {'host': uri}
+    glb.client = glb._build_client(None)
+    glb.endGlobal()
+    mongo_client.assert_called_with(uri)
+
+
+def test_the_servers_outbound_ca_is_trusted_without_a_ca_of_the_nodes_own(monkeypatch):
+    """Failing first: with no CA on the node the client was built on pymongo's roots alone, the operator's CA left out."""
+    import ssl
+    from pathlib import Path
+
+    from .._operator_ca import common_names, operator_ca
+
+    pymongo = pytest.importorskip('pymongo')
+    operator_ca(monkeypatch, 'Atlas test operator CA')
+    monkeypatch.setitem(sys.modules, 'depends', SimpleNamespace(depends=lambda *_args: None))
+    driver = importlib.import_module('nodes.store_atlas.atlas')
+    mongo_client = MagicMock(name='MongoClient', return_value=MagicMock(spec=pymongo.MongoClient))
+    monkeypatch.setattr(driver, 'MongoClient', mongo_client)
+    uri = 'mongodb+srv://u:p@cluster0.abc12.mongodb.net/?retryWrites=true'
+    glb = IGlobal.__new__(IGlobal)
+
+    glb._config_restricted = {'host': uri}
+    glb.client = glb._build_client(None)
+    path = mongo_client.call_args.kwargs.get('tlsCAFile')
+    assert path, 'the client was built without the outbound CA'
+    assert 'Atlas test operator CA' in common_names(ssl.create_default_context(cafile=path))
+    glb.endGlobal()
+    assert not Path(path).exists(), 'the CA file outlived the node'
+
+    # The outbound CA never turns TLS on: a string that turns it off is connected as it says (pymongo refuses a
+    # tlsCAFile beside tls=false), the last of a repeated option deciding as in pymongo, its value percent-decoded
+    for plain in (uri + '&tls=false', uri + '&TLS=true&ssl=False', uri + '&tls=%66alse'):
+        glb._config_restricted = {'host': plain}
+        glb.client = glb._build_client(None)
+        glb.endGlobal()
+        mongo_client.assert_called_with(plain)

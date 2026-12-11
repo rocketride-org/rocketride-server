@@ -50,6 +50,8 @@ Provide the Atlas connection URI, database, collection, and retrieval score. The
 
 The host must be a non-empty MongoDB SRV URI in the form `mongodb+srv://user:password@cluster.example.mongodb.net`, optionally followed by a path and query options such as `/?retryWrites=true`. The URI carries the credentials; the node has no separate API key. The runtime client is constructed from the URI, including its credentials. Use this node only with an Atlas endpoint that supports the indexes it creates; a connection string for some other MongoDB deployment is not an equivalent replacement.
 
+**CA certificate** (optional) is the PEM certificate of the CA behind the server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the machine's usual roots and the server's outbound CA, never instead of them, and giving one turns TLS on for a URI that does not already. A URI that turns TLS off (`tls=false` or `ssl=false`) cannot take one: remove that option, or set `tls=true`, before adding the CA. The server's outbound CA never turns TLS on for such a URI. It takes the place of a `tlsCAFile` in the URI, which the node refuses.
+
 Database names cannot contain `/`, `\\`, spaces, quotes, `$`, `*`, `<`, `>`, `:`, `|`, or `?`, and are at most 64 characters. Collection names cannot start with `system.`, cannot contain `$`, and are at most 120 characters. Correct invalid names before saving: the validation is intended to catch a doomed deployment rather than let the first ingest fail later.
 
 ### Vector indexes and similarity
@@ -84,7 +86,7 @@ The name defaults to `atlas` and labels this store in tool-response messages. Pi
 
 Supply the MongoDB SRV URI, including its credentials, as the host value; it is the only credential the node takes, and the runtime client is constructed from it. The node has no separate local or unauthenticated profile.
 
-The node signs in only with what the URI itself holds: a user name and password (SCRAM, the default, or PLAIN), or for `authMechanism=MONGODB-AWS` an AWS key and secret as the user name and password. A URI whose `authMechanism` would sign in with what the engine holds (`MONGODB-OIDC`, `GSSAPI`, `MONGODB-X509`, or `MONGODB-AWS` without a key and secret in the URI), or whose `authMechanismProperties` names `ENVIRONMENT` or a token file, is named in a warning when it is saved and refused when the node starts. The same holds for a TLS option pymongo reads from the engine's disk (`tlsCertificateKeyFile`, `tlsCAFile`, `tlsCRLFile`) and for an option part holding a second `?`. The warning and the refusal name the option and never the URI.
+The node signs in only with what the URI itself holds: a user name and password (SCRAM, the default, or PLAIN), or for `authMechanism=MONGODB-AWS` an AWS key and secret as the user name and password. A URI whose `authMechanism` would sign in with what the engine holds (`MONGODB-OIDC`, `GSSAPI`, `MONGODB-X509`, or `MONGODB-AWS` without a key and secret in the URI), or whose `authMechanismProperties` names `ENVIRONMENT` or a token file, is named in a warning when it is saved and refused when the node starts. The same holds for a TLS option pymongo reads from the engine's disk (`tlsCertificateKeyFile`, `tlsCAFile`, `tlsCRLFile`; the refusal of `tlsCAFile` names the **CA certificate** setting in its place) and for an option part holding a second `?`. The warning and the refusal name the option and never the URI.
 
 ## Notes
 

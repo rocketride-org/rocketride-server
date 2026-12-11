@@ -418,4 +418,4 @@ def test_every_ca_field_the_engine_resolves_is_marked_and_nothing_else_is():
             if prop.get('name') in ('caCertificate', 'sslrootcert'):
                 named.add((name, prop['name']))
         assert ca_field_paths(schema) == [path for kind, path in sorted(marked) if kind == name]
-    assert marked == named and len(marked) == 16
+    assert marked == named and len(marked) == 23

@@ -254,7 +254,7 @@ export interface IService {
 }
 
 /**
- * A node's on-demand door Test (`"probe"` in its services.json, R7 B17): the
+ * A node's on-demand door Test (`"probe"` in its services.json): the
  * door it reaches and the config keys that hold its scope word and, on the
  * graph door, its graph name. The configuration panel offers a Test for a
  * node that declares one; it never runs at save or validate.

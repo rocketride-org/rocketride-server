@@ -1399,7 +1399,8 @@ class TaskMetrics:
 
     def _sample_gpu(self) -> None:
         """
-        Sample current GPU memory usage (per-process tree, across all GPUs).
+        Sample current GPU memory usage (per-process tree, across all GPUs), and the utilization
+        of the GPUs it runs on.
 
         Queries all available NVIDIA GPUs using pynvml and sums memory for the main process
         and all its children (recursive). A pipeline may spawn child processes that use GPUs,
@@ -1407,11 +1408,17 @@ class TaskMetrics:
         process tree is found.
 
         If pynvml is not available or fails, GPU memory is set to 0 (no GPU billing).
+
+        Utilization is a PERCENTAGE OF A DEVICE, which is all NVML reports -- there is no
+        per-process percent -- so it is read only for a GPU this process tree was found on, and
+        the highest of those is the one figure the status carries. Where there is nothing to
+        report it is left ABSENT (None) rather than 0, because 0 is a real reading: an idle GPU.
         """
         if not self._pynvml_available or self._process is None:
             # No pynvml - GPU billing disabled (warning already logged at init).
             # No local PID (a container) - nothing to match against NVML's processes.
             self._status.metrics.gpu_memory_mb = 0.0
+            self._status.metrics.gpu_percent = None
             return
 
         try:
@@ -1431,6 +1438,7 @@ class TaskMetrics:
 
             # Query all GPUs and sum memory for our process tree
             total_gpu_memory_mb = 0.0
+            gpu_percent: Optional[float] = None
 
             for gpu_index in range(self._gpu_count):
                 try:
@@ -1475,11 +1483,24 @@ class TaskMetrics:
 
                     total_gpu_memory_mb += gpu_memory_this_gpu
 
+                    if found_our_process:
+                        # This GPU is running something of ours, so its utilization is the
+                        # figure that stands for the task; the highest wins when the tree is on
+                        # more than one. A driver that does not answer leaves it absent.
+                        try:
+                            rate = pynvml.nvmlDeviceGetUtilizationRates(handle).gpu
+                        except Exception:
+                            rate = None
+                        if rate is not None:
+                            rate = float(rate)
+                            gpu_percent = rate if gpu_percent is None else max(gpu_percent, rate)
+
                 except Exception:
                     # This GPU failed, continue to next one
                     continue
 
             self._status.metrics.gpu_memory_mb = total_gpu_memory_mb
+            self._status.metrics.gpu_percent = gpu_percent
 
         except Exception as e:
             # NVML sampling failed - log error once but don't crash
@@ -1487,6 +1508,7 @@ class TaskMetrics:
                 debug(f'[TaskMetrics] WARNING: GPU sampling failed: {e}')
                 self._logged_sampling_error = True
             self._status.metrics.gpu_memory_mb = 0.0
+            self._status.metrics.gpu_percent = None
 
     def _track_peaks(self) -> None:
         """Keep the current CPU, memory and GPU figures in the peaks: user-facing, whatever the billing gate."""

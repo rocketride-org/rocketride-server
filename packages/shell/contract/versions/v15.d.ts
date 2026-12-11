@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-10T11:39:06.250Z
-// Source commit: 8fd71ed9ebb782dc8fc887f3b7e56eea8efba927
+// Generated:     2026-12-11T01:01:41.906Z
+// Source commit: 8ae45fb2b01b6b9712b56a1a8c6878a053633da7
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -2637,7 +2637,7 @@ export interface SchedulePreview {
  * SOFTWARE.
  */
 /**
- * Types of the doors' on-demand Test (`rrext_doors_probe`, R7 B17).
+ * Types of the doors' on-demand Test (`rrext_doors_probe`).
  */
 /** The door a probe tests: the database, vector or graph door of the RocketRide cloud database nodes. */
 export type DoorKind = "database" | "vector" | "graph";
@@ -4720,7 +4720,7 @@ export interface TASK_STATUS {
     /** Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00) */
     tokens: TASK_TOKENS;
     /**
-     * Counts measured for this caller and not charged, by counter name (R520): the LLM tokens its requests'
+     * Counts measured for this caller and not charged, by counter name: the LLM tokens its requests'
      * model calls reported, `llm.<kind>:<provider>:<model>` (kind: `input`, `output`, `cache_read`,
      * `cache_write`; provider: the node that made the call). A caller who does not own the pipe (a shared
      * agent) gets `llm.<kind>:<provider>`, the model folded away. A request adds its counts when it ends;
@@ -4818,6 +4818,15 @@ export interface TASK_METRICS {
     cpu_memory_mb: number;
     /** Current GPU memory (VRAM) usage in megabytes (per-process) */
     gpu_memory_mb: number;
+    /**
+     * Current GPU utilization percentage (0-100), or absent.
+     *
+     * It is the utilization of the GPU the task was found running on, which is what NVML
+     * reports: a percentage belongs to the device, not to one process. Absent (or null) when
+     * the host has no GPU, when nothing of this task is on a GPU, or when the driver reports
+     * no utilization -- never 0, which would read as an idle GPU.
+     */
+    gpu_percent?: number | null;
     /** Peak CPU utilization percentage during task execution */
     peak_cpu_percent: number;
     /** Peak CPU memory usage in megabytes during task execution */
@@ -12517,8 +12526,8 @@ export declare class ConnectionManager implements IConnectionManager {
      * webview, setRetainedPort) knows it only once a `shell:status` delivery
      * has carried a settled root state: not before the first delivery, and
      * not while the root is still starting its engine or connecting, when
-     * isConnected() answers false for a root that is about to be connected
-     * (R486). Once known it stays known: a later reconnect does not hide the
+     * isConnected() answers false for a root that is about to be connected.
+     * Once known it stays known: a later reconnect does not hide the
      * product again. A `shell:statusChange` follows the delivery that makes
      * this true.
      *
@@ -18359,7 +18368,7 @@ export interface IService {
     probe?: IServiceProbe;
 }
 /**
- * A node's on-demand door Test (`"probe"` in its services.json, R7 B17): the
+ * A node's on-demand door Test (`"probe"` in its services.json): the
  * door it reaches and the config keys that hold its scope word and, on the
  * graph door, its graph name. The configuration panel offers a Test for a
  * node that declares one; it never runs at save or validate.

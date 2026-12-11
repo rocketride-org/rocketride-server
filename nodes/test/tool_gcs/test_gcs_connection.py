@@ -251,8 +251,8 @@ def _watched_sessions(gcs, monkeypatch):
     built = []
     real = gcs.IGlobal.own_session
 
-    def own_session(credentials):
-        session = real(credentials)
+    def own_session(credentials, *args):
+        session = real(credentials, *args)
         watched = (_Recorder(), _Recorder())
         session.mount('https://', watched[0])
         session._auth_request.session.mount('https://', watched[1])
@@ -298,6 +298,41 @@ def test_without_an_operator_setting_both_sessions_go_direct_and_verify_with_the
         [client] = _Client.built
         for session in (client._http, client._http._auth_request.session):
             assert not session.proxies and session.verify is True
+    finally:
+        iglobal.endGlobal()
+
+
+def test_a_custom_endpoints_ca_is_trusted_by_both_sessions_beside_the_usual_roots_and_its_file_removed_at_the_end(
+    gcs, monkeypatch
+):
+    """With a Custom endpoint both sessions verify with certifi's roots and the connection's CA; without, as before."""
+    import ssl
+
+    from test._operator_ca import common_names, private_ca
+
+    _with_credentials(monkeypatch, _Credentials())
+    ca = private_ca('Cloud Storage connection test CA')
+    fields = {'serviceAccountKey': json.dumps(KEY), 'scopes': list(BUCKETS), 'caCertificate': ca}
+
+    iglobal = _iglobal(
+        gcs, monkeypatch, StandInServer({'google_storage': {**fields, 'customEndpoint': 'https://gcs.corp.example'}})
+    )
+    iglobal.beginGlobal()
+    [client] = _Client.built
+    data, refresh = client._http, client._http._auth_request.session
+    path = data.verify
+    assert refresh.verify == path and Path(path).is_file()
+    trusted = common_names(ssl.create_default_context(cafile=path))
+    assert 'Cloud Storage connection test CA' in trusted and len(trusted) > 1
+    iglobal.endGlobal()
+    assert not Path(path).exists(), 'the CA file outlived the node'
+
+    # Cloud Storage's own API: the CA is not used, and both sessions keep requests' own verification
+    iglobal = _iglobal(gcs, monkeypatch, StandInServer({'google_storage': fields}))
+    iglobal.beginGlobal()
+    try:
+        session = _Client.built[-1]._http
+        assert session.verify is True and session._auth_request.session.verify is True
     finally:
         iglobal.endGlobal()
 
