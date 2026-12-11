@@ -109,8 +109,8 @@ def test_the_servers_outbound_ca_is_trusted_without_a_ca_of_the_nodes_own(monkey
     assert not Path(path).exists(), 'the CA file outlived the node'
 
     # The outbound CA never turns TLS on: a string that turns it off is connected as it says (pymongo refuses a
-    # tlsCAFile beside tls=false), the last of a repeated option deciding as in pymongo
-    for plain in (uri + '&tls=false', uri + '&TLS=true&ssl=False'):
+    # tlsCAFile beside tls=false), the last of a repeated option deciding as in pymongo, its value percent-decoded
+    for plain in (uri + '&tls=false', uri + '&TLS=true&ssl=False', uri + '&tls=%66alse'):
         glb._config_restricted = {'host': plain}
         glb.client = glb._build_client(None)
         glb.endGlobal()
