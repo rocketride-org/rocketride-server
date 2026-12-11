@@ -157,7 +157,7 @@ function makeRunPytestAction(options = {}) {
 				await runPytest({ engine: ENGINE, testsDir: TESTS_DIR, extraArgs, execOpts });
 			} catch (error) {
 				// pytest's exit 5, "no tests collected": every case the selection names may be slow, and runs below
-				if (NO_TESTS_COLLECTED.test(String(error && error.message))) mainEmpty = true;
+				if (pytestRanNothing(error && error.message)) mainEmpty = true;
 				else mainFailure = error;
 			}
 			let slowFailure = null;
@@ -182,10 +182,29 @@ function makeRunPytestAction(options = {}) {
 }
 
 /**
- * An execCommand failure that is pytest's exit 5, no tests collected. The engine exits 1 for any Python error and
- * says which in its output ("Message: Python error 5"), which the failure's message carries.
+ * Whether pytest's output says it ran no test (its exit 5; the engine exits 1 for any Python error, so the code
+ * itself is not the witness): decided by its own final summary line alone (the last
+ * "[=== ]... in N.NNs[ (...)][ ===]" line), never by text a test may print. It ran nothing when that line is
+ * "no tests ran", "no tests collected ...", or only counts of deselected cases and warnings. Any count of passed,
+ * failed, errors, skipped, xfailed or xpassed, or no summary line at all (a crash before it), is a run.
+ *
+ * @param {string} output  The command's output, as its failure carries it.
+ * @returns {boolean}
  */
-const NO_TESTS_COLLECTED = /\bexit 5\b|\bPython error 5\b/;
+function pytestRanNothing(output) {
+	// eslint-disable-next-line no-control-regex -- colour codes, as a terminal run prints them
+	const lines = String(output || '').replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/);
+	const summary = /^(?:[>›]\s*)?=*\s*(.+?) in \d+(?:\.\d+)?s(?: \([^)]*\))?\s*=*$/;
+	let body = null;
+	for (const line of lines) {
+		const match = summary.exec(line.trim());
+		if (match) body = match[1].trim();
+	}
+	if (body === null) return false;
+	if (/\b\d+ (passed|failed|errors?|skipped|xfailed|xpassed)\b/.test(body)) return false;
+	if (/^no tests (ran|collected)\b/.test(body)) return true;
+	return body.split(/,\s*/).every((part) => /^\d+ (deselected|warnings?)$/.test(part));
+}
 
 /** The first line of an error's message. */
 function firstLine(error) {
@@ -299,7 +318,7 @@ async function runSlowTests(options, execOpts) {
 		listed = await execCommand(ENGINE, listing, { ...slowOpts, collect: true });
 	} catch (error) {
 		// pytest's exit 5 is "no tests collected": nothing slow in this selection
-		if (NO_TESTS_COLLECTED.test(String(error && error.message))) return 0;
+		if (pytestRanNothing(error && error.message)) return 0;
 		throw error;
 	}
 	// One node id a line, relative to the rootdir (packages/ai); a warnings summary may name one again, so each is
@@ -325,7 +344,7 @@ async function runSlowTests(options, execOpts) {
 			await execCommand(ENGINE, [...base, '-v', ...own, target], slowOpts);
 		} catch (error) {
 			// pytest's 4 (no such file) and 5 (nothing collected) mean the id was not found, not that it failed
-			const missing = /\bPython error [45]\b|\bexit [45]\b/.test(String(error && error.message));
+			const missing = pytestRanNothing(error && error.message);
 			const how = missing ? ' (not collected)' : '';
 			failed.push(`${id}${how}`);
 		}
