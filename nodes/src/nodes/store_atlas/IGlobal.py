@@ -242,7 +242,7 @@ class IGlobal(StoreGlobalBase):
         # Neither the node's CA nor the server's outbound CA, or only the outbound CA on a string that turns TLS off
         # (pymongo refuses a tlsCAFile beside tls=false, and keeps the last of a repeated option): pymongo's own
         # roots stand
-        tls = [value.strip().lower() for name, value in _uri_options(uri) if name in ('tls', 'ssl')]
+        tls = [unquote_plus(value).strip().lower() for name, value in _uri_options(uri) if name in ('tls', 'ssl')]
         if not ca and (tls[-1:] == ['false'] or not roots_pem(public=False).strip()):
             return _client(MongoClient, uri)
 
