@@ -384,3 +384,66 @@ async def test_a_disable_stops_a_control_whose_engine_could_not_be_told(catalog,
 
     assert body['status'] == 'disabled'
     assert stopped == [(control.key, 'connection revoked')]
+
+
+# =============================================================================
+# ANOTHER CALLER'S OWN CONNECTION
+# =============================================================================
+
+
+async def _control_another_caller_fetched_for(ts, conn, ring):
+    """A live control on one connection, and another caller's own connection its fetch was served (recorded).
+
+    Returns:
+        The control and the other caller's row id.
+    """
+    mine = await _call(conn, 'create', **_create_args())
+    theirs = await _call(conn, 'create', **_create_args(name='their-vectors'))
+    control = await _live_control_on(ts, ring, mine['id'])
+    # What a fetch served to another caller on their own row leaves on the control (node_credentials)
+    control.caller_rows = {theirs['id']}
+    return control, theirs['id']
+
+
+@pytest.mark.asyncio
+async def test_a_rotation_of_another_callers_own_connection_releases_the_control_they_called(
+    catalog, engines, file_keyring, released
+):
+    """A caller ran someone else's control on their own connection: rotating it ends the IGlobal built on it.
+
+    The control's credentials name only its own row, so the caller's row is found through what their fetch recorded.
+    """
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    control, theirs = await _control_another_caller_fetched_for(ts, conn, file_keyring)
+
+    destination = {'url': _create_args()['fields']['url']}
+    body = await _call(conn, 'update', credentialId=theirs, secretFields={'apikey': ROTATED}, destination=destination)
+    await _drain(ts)
+
+    assert released == [(control.task, control.key)] and released.keys == [None]
+    assert body['released'] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_disable_of_another_callers_own_connection_releases_the_control_and_stops_nothing(
+    catalog, engines, file_keyring, released, monkeypatch
+):
+    """Their connection is revoked, not the control's: the IGlobal built on it goes, and the control keeps running.
+
+    The control holds work (a request under way), which a revocation of its own row would stop.
+    """
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    control, theirs = await _control_another_caller_fetched_for(ts, conn, file_keyring)
+    control.inflight = 1
+    stopped = _recorded_stops(ts, monkeypatch)
+
+    body = await _call(conn, 'update', credentialId=theirs, status='disabled')
+    await _drain(ts)
+
+    assert released == [(control.task, control.key)] and released.keys == [None]
+    assert stopped == []
+    assert body['released'] == 1 and body['ended'] == 0

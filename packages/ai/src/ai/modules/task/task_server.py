@@ -4425,6 +4425,10 @@ class TaskServer(DAPBase):
         an engine before it runs, so a revocation stops it (counted in ``stillHeld`` and ``ended``, not
         ``released``).
 
+        A control is also reached by a row another caller's fetch chose (their own row, recorded on the control as
+        ``caller_rows`` when it was served): its IGlobals are released the same way, but a revocation of such a row
+        stops nothing, since the control is not that caller's to end; their next fetch is refused.
+
         On a revocation the release is awaited in the background, and an engine that could not be told (its data
         channel failed) has the control stopped instead: nothing else would retire the revoked secret's slots. An
         edit's failed release is logged, and the slots go at the engine's idle sweep or the control's end.
@@ -4447,8 +4451,12 @@ class TaskServer(DAPBase):
         released, still_held, ended = 0, 0, 0
         named: List[str] = []
         for control in list(self._task_control.values()):
-            if not any(cred.account.row_id == row_id for cred in (control.credentials or {}).values()):
+            own_row = any(cred.account.row_id == row_id for cred in (control.credentials or {}).values())
+            if not own_row and row_id not in control.caller_rows:
                 continue
+            # A row another caller's fetch chose (their own) is released with the rest, never a stop: the control
+            # is not theirs to end
+            stops = revoked and own_row
             # Step 1: only a running engine holds IGlobals; a control whose spec moved runs on no engine of it yet.
             # A self-driven source still starting may already hold what it fetched for its own work: a revocation
             # reaches it too
@@ -4457,13 +4465,13 @@ class TaskServer(DAPBase):
                 continue
             running = engine.state is EngineState.RUNNING
             starting_source = engine.state is EngineState.STARTING and bool(getattr(engine, 'self_driven', False))
-            if not running and not (revoked and starting_source):
+            if not running and not (stops and starting_source):
                 continue
 
             # Step 2: every slot of the control on a running engine, every caller's: nothing to compare. A
             # revocation's release that cannot be sent stops the control instead
             if running:
-                if revoked:
+                if stops:
                     self._in_background(self._release_or_stop(engine, control), f'release of {control.key}')
                 else:
                     self._release_control_globals(engine, control)
@@ -4474,7 +4482,7 @@ class TaskServer(DAPBase):
             try:
                 if starting_source or self._holds_old_global(control):
                     still_held += 1
-                    if revoked:
+                    if stops:
                         ended += 1
                         self._in_background(
                             self.stop_task(control.key, reason='connection revoked'), f'stop of {control.key}'
