@@ -180,6 +180,21 @@ def test_a_bare_ipv6_host_is_bracketed_beside_its_port(IGlobal, engines):
     assert engines == ['clickhouse+native://u:@[::1]:9000/default']
 
 
+@pytest.mark.parametrize(
+    ('tls', 'expected'),
+    [
+        (False, 'clickhouse+native://u:@[::1]/default'),
+        (True, 'clickhouse+native://u:@[::1]:9440/default?secure=true'),
+    ],
+)
+def test_a_bare_ipv6_host_with_no_port_is_bracketed_too(IGlobal, engines, tls, expected):
+    """Red on the code that bracketed only beside a port: the DSN read ``@::1/``, which SQLAlchemy cannot parse."""
+    served = StandInServer({'clickhouse': {'host': '::1', 'port': None, 'user': 'u', 'password': '', 'tls': tls}})
+    _node(IGlobal, {'authMode': 'connection'}, served, engines).beginGlobal()
+
+    assert engines == [expected]
+
+
 # ==== The node's own settings ================================================================
 
 

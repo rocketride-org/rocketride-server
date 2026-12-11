@@ -140,20 +140,21 @@ def _host_with_port(host: str, port: Optional[int]) -> str:
         port: The connection's port, or None for the driver's default (9000, or 9440 with TLS).
 
     Returns:
-        ``host`` alone without a port, else ``host:port``.
+        ``host`` alone without a port, else ``host:port``; a bare IPv6 literal bracketed in both.
 
     Raises:
         ValueError: The host carries a port of its own beside the connection's port.
     """
+    if not host.startswith('[') and host.count(':') > 1:
+        # A bare IPv6 literal: brackets keep its colons apart from a port's, with or without one, and SQLAlchemy
+        # parses no DSN whose host is an unbracketed ``::1``
+        host = f'[{host}]'
     if port is None:
         return host
     if host.startswith('['):
         has_port = ']' in host and ':' in host.split(']', 1)[1]
     else:
-        has_port = host.count(':') == 1
-        if host.count(':') > 1:
-            # A bare IPv6 literal: brackets keep its colons apart from the port's
-            host = f'[{host}]'
+        has_port = ':' in host
     if has_port:
         raise ValueError(
             "ClickHouse: the ClickHouse connection's host carries a port and its Port is set too; give the port in "
