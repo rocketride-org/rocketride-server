@@ -240,7 +240,7 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         // another configuration
         m_pyInstance.attr("IGlobal") = m_slot->global;
 
-        // Our functions, for this binding only (R325): the slot's filter
+        // Our functions, for this binding only: the slot's filter
         // instance serves every binding the slot takes, so the IInstance
         // holds it through a handle that refuses a use once this binding's
         // pipe is put back or serves another binding

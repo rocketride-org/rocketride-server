@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Firestore's first use names the problem in one fixed sentence (R418).
+"""Firestore's first use names the problem in one fixed sentence.
 
 Saving no longer contacts Google, so the start and the first tool call say what
 the old save-time check said: a key Google refuses, Google out of reach, a

@@ -24,9 +24,9 @@
 
 
 """
-No node reads the process environment (R427).
+No node reads the process environment.
 
-Rod's rule: a node reads its connection and its config, never an environment
+The rule: a node reads its connection and its config, never an environment
 variable. A credential or an endpoint comes from the node's connection or
 config; an operator setting (the OAuth broker, the ffmpeg path) reaches a task
 as a flag on its command line, read through rocketlib's ``hosting`` module; a

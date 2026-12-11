@@ -33,7 +33,7 @@ comes from ``docker wait``, not from the
 CLI, which can die before the container does; the CLI's code stands only when
 the daemon cannot say (see ``_wait_for_exit``). The launch line, when the
 launch has one, goes to the attached stdin once the container has started, as
-a child's goes to its own (R293, R294).
+a child's goes to its own.
 """
 
 from __future__ import annotations
@@ -335,13 +335,31 @@ def is_host_only(name: str) -> bool:
     """
     Whether a variable describes the engine's host and stays out of the container.
 
+    The name is judged UPPER-CASED, against the names and the prefixes alike, as
+    the task's own environment filter judges it (``task_engine``) and as the
+    environment a node gives a program does (``ai.common.child_environment``).
+    A launcher is handed the spelling the variable was written in, which for a
+    name that came from a ``.env`` file is often lower case, and a variable
+    describes the host however it is spelled: a container handed
+    ``hf_home=/home/eas/.cache/huggingface`` is told a path of the operator's
+    that is not in the image, and their home folder and user name with it.
+
+    What the other spelling does NOT do is take the image's own ``HF_HOME``: a
+    library reads that name exactly, and nothing turns the lower-case spelling
+    back into it inside a container, where ``task_home.model_cache_env`` does
+    not run (``task_engine`` applies it only for a launcher that is not
+    ``isolated``). The name stays out because the boundary is the point - and
+    because ``k8s.mounts`` asks this same question before it copies a host
+    directory into every task pod.
+
     Args:
-        name: The variable name.
+        name: The variable name, as spelled.
 
     Returns:
         True to keep it out.
     """
-    return name in HOST_ONLY_ENV_NAMES or name.startswith(HOST_ONLY_ENV_PREFIXES)
+    key = name.upper()
+    return key in HOST_ONLY_ENV_NAMES or key.startswith(HOST_ONLY_ENV_PREFIXES)
 
 
 def rootless_daemon(info: Mapping[str, Any]) -> bool:

@@ -26,7 +26,7 @@ Tests of ai.egress.service: the engine-token service the server runs.
 
 It mints each engine launch's token, writes the task file's ``egress``
 section that carries it, and refuses a revoked token. Given the server's
-engines it opens the doors listener (R7), and none without them; opening
+engines it opens the doors listener, and none without them; opening
 it raises the soft open-file limit to the hard one first, where there is one.
 """
 

@@ -25,7 +25,7 @@
 The account's cloud-database answer, ``DbDecision``, after R7.
 
 The engine-start authorization (``AccountBase.authorize_db_target``) is gone:
-a database is authorized per handle at its open (R7 §7.5), through the hook
+a database is authorized per handle at its open, through the hook
 the doors call. The answer keeps its shape, and its truthiness.
 """
 

@@ -2725,7 +2725,7 @@ test("a ':' is refused in every path the agent passes, so '.env::$DATA' never re
 	assert.deepEqual(ws.log, [], 'nothing was written, moved or deleted');
 
 	// step: rocketride_client's filepath goes through the same check, before any read or call; '.env::$DATA'
-	// is a .env file by name there (R464: a stream suffix is read off), so it is refused as one first
+	// is a .env file by name there (a stream suffix is read off), so it is refused as one first
 	const { client, calls: sent } = scriptedClient({ use: { token: controlId('e0e00003'), reused: false }, validate: { errors: [], warnings: [] } });
 	const tool = toolOf(new RocketRideClientToolkit(() => client, ws), 'rocketride_client');
 	for (const method of ['use', 'validate']) {

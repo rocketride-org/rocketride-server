@@ -80,7 +80,7 @@ Error IPythonInstanceBase::checkChanged(Entry &object) noexcept {
     LOGPIPE();
 
     // The engine drives this node's pipe from here, outside callMethods: the
-    // thread is inside its chain while the node runs (R392)
+    // thread is inside its chain while the node runs
     InChain inChain{pipe, InChain::Kind::Driver};
 
     // An entry that came in after a put claimed the binding runs no node
@@ -118,7 +118,7 @@ Error IPythonInstanceBase::checkChanged(Entry &object) noexcept {
 Error IPythonInstanceBase::removeObject(Entry &object) noexcept {
     LOGPIPE();
 
-    // Inside the pipe's chain while the node runs (R392), as checkChanged
+    // Inside the pipe's chain while the node runs, as checkChanged
     InChain inChain{pipe, InChain::Kind::Driver};
 
     // An entry that came in after a put claimed the binding runs no node
@@ -157,7 +157,7 @@ ErrorOr<bool> IPythonInstanceBase::stat(Entry &object) noexcept {
 
     LOGPIPE();
 
-    // Inside the pipe's chain while the node runs (R392), as checkChanged
+    // Inside the pipe's chain while the node runs, as checkChanged
     InChain inChain{pipe, InChain::Kind::Driver};
 
     // An entry that came in after a put claimed the binding runs no node
@@ -205,7 +205,7 @@ Error IPythonInstanceBase::renderObject(ServicePipe &target,
 
     LOGPIPE();
 
-    // Inside the pipe's chain while the node renders (R392), as checkChanged
+    // Inside the pipe's chain while the node renders, as checkChanged
     InChain inChain{pipe, InChain::Kind::Driver};
 
     // An entry that came in after a put claimed the binding runs no node

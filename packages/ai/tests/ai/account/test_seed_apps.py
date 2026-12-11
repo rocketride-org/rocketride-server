@@ -25,7 +25,7 @@
 A seeded version records the digest of the bundle it was copied from;
 ``bundle_changed`` compares the pod's bundle with the newest seed row's, so an
 orchestrator can re-seed only the apps whose build moved. A seeded version
-also records its pipes from the source folder beside the bundle (R303), so
+also records its pipes from the source folder beside the bundle, so
 the app runs them by reference. The local static tree is a temp directory,
 the registry and the file store are fakes.
 """

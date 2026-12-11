@@ -26,7 +26,7 @@
 """Integration tests for rocketride_graph on the graph door, against a real Postgres + Apache AGE.
 
 Runs the node end to end on PG16 + Apache AGE (1.5.0 or 1.6.0, the versions
-with their own Cypher rules) through the graph door (plan R7 §7.6): the
+with their own Cypher rules) through the graph door: the
 node's instance hands its hooks a door, and the door's operations run in the
 gateway's AGE backend (``ai.egress.doors.graph.GraphBackend``) on a target
 whose URL is the test database. The door here is an in-process adapter that
@@ -95,7 +95,7 @@ if _DB_TESTS_REQUIRED:
 else:
     psycopg2 = pytest.importorskip('psycopg2')
     pytest.importorskip('antlr4')
-    # The gateway's AGE backend (R7), imported before the node's stubs go in
+    # The gateway's AGE backend, imported before the node's stubs go in
     _graph_backend = pytest.importorskip('ai.egress.doors.graph')
     GraphBackend = _graph_backend.GraphBackend
     from ai.egress.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target

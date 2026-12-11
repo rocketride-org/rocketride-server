@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Bedrock's first call names what AWS refused in one fixed sentence, and a model id is never prefixed twice (R418).
+"""Bedrock's first call names what AWS refused in one fixed sentence, and a model id is never prefixed twice.
 
 Save time no longer calls Bedrock, so the first call is where a refused key, a
 region that is no region, a model the region lacks, throttling, a timeout or an
