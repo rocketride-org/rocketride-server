@@ -41,8 +41,8 @@ class IGlobal(StoreGlobalBase):
         """
         Build the caller's one MongoClient from the node's connection string; the base closes it at the end.
 
-        The node's CA certificate, when it names one, is trusted beside the machine's roots and the server's
-        outbound CA, never instead of them.
+        The server's outbound CA (``RR_OUTBOUND_CA_FILE``) and the node's CA certificate, when either is set, are
+        trusted beside the machine's roots, never instead of them.
 
         Raises:
             ValueError: The string names a sign-in that would use the engine's own identity or files
@@ -57,16 +57,17 @@ class IGlobal(StoreGlobalBase):
 
         from .atlas import MongoClient
 
-        ca = str(self.config.get('caCertificate') or '').strip()
-        if not ca:
-            return MongoClient(uri)
-
         # deferred: engine-path imports
         from ai.common.database.tls import pem_file
-        from ai.common.utils.outbound import connection_roots_pem
+        from ai.common.utils.outbound import connection_roots_pem, roots_pem
+
+        # Neither the node's CA nor the server's outbound CA: pymongo's own roots stand
+        ca = str(self.config.get('caCertificate') or '').strip()
+        if not ca and not roots_pem(public=False).strip():
+            return MongoClient(uri)
 
         # pymongo trusts what tlsCAFile holds INSTEAD of the machine's roots, which it verifies with otherwise: the
-        # file holds those roots, the server's outbound CA and the node's CA, so the CA is trusted beside them.
+        # file holds those roots, the server's outbound CA and the node's CA, so each is trusted beside them.
         # endGlobal removes it
         self._ca_file = pem_file(connection_roots_pem(ca, base='system'), prefix='rr-atlas-ca-')
         try:
