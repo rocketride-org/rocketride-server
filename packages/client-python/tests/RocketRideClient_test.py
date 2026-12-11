@@ -2557,7 +2557,7 @@ async def test_send_files_honors_max_concurrent(tmp_path, kwargs, expected) -> N
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('max_concurrent', [0, 2.5])
+@pytest.mark.parametrize('max_concurrent', [0, 2.5, True])
 async def test_send_files_rejects_invalid_max_concurrent(tmp_path, max_concurrent) -> None:
     """A max_concurrent that is not a positive integer raises instead of waiting forever."""
     (tmp_path / 'file.txt').write_text('x')

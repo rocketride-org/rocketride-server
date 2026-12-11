@@ -793,7 +793,7 @@ class DataMixin(DAPClient):
         if not token or not isinstance(token, str):
             raise ValueError('Token must be a non-empty string')
 
-        if not isinstance(max_concurrent, int) or max_concurrent < 1:
+        if isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int) or max_concurrent < 1:
             raise ValueError('max_concurrent must be a positive integer')
 
         if not self._apikey:
