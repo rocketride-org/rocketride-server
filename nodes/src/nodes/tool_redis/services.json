@@ -63,7 +63,7 @@
 			"type": "string",
 			"title": "Password",
 			"default": "",
-			"description": "The Redis password, written in this setting. Stored as a secure credential field. Leave it empty for a server with no password, and when signing in with a Redis connection.",
+			"description": "The Redis password, written in this setting. Leave it empty for a server with no password, and when signing in with a Redis connection.",
 			"secret": true,
 			"required": false
 		},
