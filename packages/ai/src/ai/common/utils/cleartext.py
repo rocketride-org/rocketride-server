@@ -217,8 +217,12 @@ def refuse_key_in_clear(url: str, *, sender: str, secret: str = 'its key', field
         )
 
 
-#: A URL's authority: what follows its scheme's ``//`` (or a bare leading ``//``), up to the first ``/ ? #``
-_AUTHORITY = re.compile(r'^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//([^/?#]*)')
+#: What a URL parser drops anywhere in an address before it reads it (the WHATWG URL rules, and urlsplit): a tab
+#: or a line break
+_DROPPED_FROM_URL = str.maketrans('', '', '\t\r\n')
+
+#: A URL's scheme and its colon
+_SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
 
 
 def refuse_url_userinfo(url: str, *, sender: str, field: str = 'URL') -> None:
@@ -231,8 +235,10 @@ def refuse_url_userinfo(url: str, *, sender: str, field: str = 'URL') -> None:
     will use, whether a connection or the node's own settings gave it, before the address is printed or sent to.
 
     Args:
-        url: The address as configured. One written without a scheme (``user:pass@host:7687``) is read from its
-            start up to the first ``/ ? #``.
+        url: The address as configured, read as a URL parser reads it: a tab or a line break anywhere is
+            dropped, and after the scheme any run of slashes or backslashes (``https:/``, ``https:``,
+            ``https:\\``, as a parser takes for ``https://``) leads to the authority, which ends at the first
+            ``/ ? #``. One written without a scheme (``user:pass@host:7687``) is read the same way from its start.
         sender: Whose setting it is, as the sentence starts: ``'This n8n connection'``, ``'The n8n node'``.
         field: The setting that holds the address, as the person sees it: ``'URL'``, ``'base URL'``.
 
@@ -240,10 +246,12 @@ def refuse_url_userinfo(url: str, *, sender: str, field: str = 'URL') -> None:
         ValueError: The URL's authority holds an ``@``. The sentence names the setting and the node, never the URL,
             the user name or the password.
     """
-    text = str(url or '').strip()
-    match = _AUTHORITY.match(text)
-    # No //: the whole address up to its path is the authority, so a login written without a scheme is caught too
-    authority = match.group(1) if match else re.split(r'[/?#]', text, maxsplit=1)[0]
+    text = str(url or '').translate(_DROPPED_FROM_URL).strip()
+    scheme = _SCHEME.match(text)
+    rest = text[scheme.end() :] if scheme else text
+    # The slashes (or backslashes) after the scheme, however many, lead to the authority; a backslash inside it is
+    # read as part of it, since clients disagree on where it ends there, so an @ before the first / ? # refuses
+    authority = re.split(r'[/?#]', rest.lstrip('/\\'), maxsplit=1)[0]
     if '@' in authority:
         raise ValueError(
             f"{sender}'s {field} holds a user name or password before its host; put the credential in its own field, "
