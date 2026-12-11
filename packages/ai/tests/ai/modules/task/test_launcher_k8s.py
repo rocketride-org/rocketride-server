@@ -49,7 +49,7 @@ import tarfile
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -79,8 +79,7 @@ from ai.modules.task.launcher.k8s import (
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
 
-from . import test_task_engine as engine_tests
-from .test_launch_line import EGRESS, ENV, _secrets_in
+from .test_launch_line import EGRESS, _secrets_in
 from .test_launcher_docker import _LAUNCH_HOME_NAMES, _running_engine
 
 TOKEN_SHA = 'a' * 64
@@ -1984,7 +1983,7 @@ async def test_the_launch_line_follows_the_start_stream_on_the_attach_stdin_once
     Before: k8s said nothing of the line, so every launch with one (any env value) was refused.
     """
     cli = FakeKubectl()
-    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    line = LaunchLine(egress=dict(EGRESS)).encode()
     launch = await _launcher(cli).start(_spec(launch_line=line))
     try:
         assert cli.log == ['delete', 'watch', 'create', 'attach', 'write', 'drain', 'port-forward']
@@ -2004,7 +2003,7 @@ async def test_a_launch_line_over_its_cap_is_refused_before_any_kubectl_command(
     """The runtime's own check, as spawn's: no Job, no watch and no port, so nothing to give back."""
     cli = FakeKubectl()
     server = _server()
-    over = LaunchLine(env={'ROCKETRIDE_PROMPT': 'q' * (CONST_LAUNCH_LINE_MAX_BYTES + 1)}).encode()
+    over = LaunchLine(egress={**EGRESS, 'token': 'q' * (CONST_LAUNCH_LINE_MAX_BYTES + 1)}).encode()
 
     with pytest.raises(RuntimeError, match=f'over its cap of {CONST_LAUNCH_LINE_MAX_BYTES}$'):
         await _launcher(cli, server=server).start(_spec(launch_line=over))
@@ -2019,7 +2018,7 @@ async def test_the_launch_line_reaches_the_attach_stdin_and_nothing_else(monkeyp
     monkeypatch.setattr(k8, 'debug', said.append)
     monkeypatch.setattr(spawn, 'debug', said.append)
     cli = FakeKubectl()
-    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    line = LaunchLine(egress=dict(EGRESS)).encode()
     launch = await _launcher(cli).start(_spec(launch_line=line))
     try:
         await asyncio.wait_for(launch._delivery, timeout=5)
@@ -2046,7 +2045,7 @@ async def test_cleanup_stops_a_launch_line_write_the_engine_never_took():
     cli = FakeKubectl()
     gate = asyncio.Event()
     _line_drain(cli, gate.wait)
-    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(env=dict(ENV)).encode()))
+    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS)).encode()))
     delivery = launch._delivery
     try:
         await asyncio.sleep(0)
@@ -2068,35 +2067,12 @@ async def test_an_engine_that_ends_before_reading_the_launch_line_is_logged_by_t
         raise BrokenPipeError(32, 'Broken pipe')
 
     _line_drain(cli, broken)
-    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()))
+    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS)).encode()))
     try:
         await asyncio.wait_for(launch._delivery, timeout=5)
         assert said == ['The launch line was not delivered to the engine: BrokenPipeError']
     finally:
         await launch.cleanup()
-
-
-async def test_start_task_under_k8s_takes_a_private_engines_line_and_its_values_stay_out_of_the_cluster(monkeypatch):
-    """The engine's own check lets the launch through; the Job and the start stream hold no value.
-
-    Before: start_task refused every k8s launch of a private engine whose pipeline references an env value.
-    """
-    t, _ = engine_tests._startable_task(monkeypatch)
-    del t._task_file_bytes  # the real writer
-    t._default_env = AsyncMock(return_value=dict(ENV))
-    # Stopped at the forward's port, the first thing taken after the start stream was sent
-    t._server.assign_port = MagicMock(side_effect=engine_tests._LaunchStop())
-    cli = FakeKubectl()
-    t._launcher = _launcher(cli, server=t._server)
-
-    with pytest.raises(engine_tests._LaunchStop):
-        await TaskEngine.start_task(t)
-
-    task_file = cli.payload().extractfile('task.json').read()
-    assert json.loads(task_file)['launchLine'] == 1
-    assert CONST_LAUNCH_LINE_FLAG in cli.container()['args']
-    assert _secrets_in(cli.attach_process.stdin.written) == []
-    assert _secrets_in(cli.call('create').stdin) == []
 
 
 # ---------------------------------------------------------------------------

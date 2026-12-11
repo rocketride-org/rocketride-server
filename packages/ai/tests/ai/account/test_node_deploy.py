@@ -647,7 +647,6 @@ async def test_validate_sees_the_node_published_to_its_caller(engine, monkeypatc
     await _add(_conn(), _package(), deployTo='@me')
     seen = []
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: seen.append(custom) or {})
-    monkeypatch.setattr(account, 'get_merged_env', AsyncMock(return_value={}))
     pipeline = {'schema': 2, 'components': [{'id': 'e', 'provider': 'acme.echo'}], 'source': 'e'}
 
     await MiscCommands.on_rrext_validate(_misc(_caller('u1', [])), {'arguments': {'pipeline': pipeline}})
