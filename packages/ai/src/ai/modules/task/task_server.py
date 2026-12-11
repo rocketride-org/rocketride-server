@@ -608,10 +608,12 @@ CONST_KEPT_HOLD = (
 #: How long a control another process runs on a written connection keeps what it built from the old row when
 #: that process never hears of the write (a lost or unsent bus message). A new IGlobal always fetches the row as it
 #: is (refused once it is disabled or deleted); an idle one ends at the engine's idle sweep
-#: (CONST_IGLOBAL_IDLE_SECONDS, 900 s with no open binding); one whose work keeps running (a busy caller, a
+#: (every CONST_IGLOBAL_SWEEP_SECONDS, 60 s, it ends a slot idle CONST_IGLOBAL_IDLE_SECONDS, 900 s, with no
+#: open binding); one whose work keeps running (a busy caller, a
 #: self-driven source's default slot) only when its control ends.
 CONST_KEPT_CONNECTION = (
-    'a new slot reads the row as it is now; an idle slot ends within 900 s; a busy slot, and a self-driven '
+    "a new slot reads the row as it is now; an idle slot ends at the engine's first sweep (one a minute) after "
+    'it has been idle 900 s; a busy slot, and a self-driven '
     'source, keep the old secret until the control ends (a stop, its ttl or a restart)'
 )
 
@@ -5056,17 +5058,52 @@ class TaskServer(DAPBase):
         is released, and on a disable or a delete a control whose work still holds the old secret is stopped.
         No caller is shown anything here (the reply went from the writing process), so no control is named.
 
+        A revocation is checked against the row as it is now (:meth:`_row_revoked_now`), off the loop: the bus
+        keeps no order and may deliver late or twice, so a disable heard after the row was enabled again must
+        not stop a control started on it since. Such a row's controls are released, as for an edit.
+
         Args:
             row_id: The keyring row that was written.
-            revoked: True for a disable or a delete.
+            revoked: True for a disable or a delete, as the message says.
         """
+
+        async def apply() -> None:
+            """Read a revoked row as it is now, then reach the controls on it; a failure is a warning."""
+            stops = revoked and await asyncio.to_thread(self._row_revoked_now, row_id)
+            try:
+                self.connection_changed(row_id, revoked=stops, may_see=lambda control: False)
+            except Exception as e:  # noqa: BLE001 - a bus message never raises into the loop
+                # The type only: what failed could quote what the row holds
+                warning(
+                    'A connection change from another server process could not reach the controls here: '
+                    f'{type(e).__name__}'
+                )
+
+        self._in_background(apply(), 'Reaching the controls on a connection another server process wrote')
+
+    @staticmethod
+    def _row_revoked_now(row_id: str) -> bool:
+        """
+        Whether a keyring row is revoked as it is now: gone, or no longer active.
+
+        Blocking (the keyring may be a database): run off the loop. With no keyring, or a read that fails, the
+        message's word is kept and the row is taken as revoked: a key someone revoked must stop being used.
+
+        Args:
+            row_id: The keyring row.
+
+        Returns:
+            True unless the keyring answers the row as active.
+        """
+        # Deferred: the keyring module loads its backend after this one
+        from ai.egress.keyring import keyring_backend
+
         try:
-            self.connection_changed(row_id, revoked=revoked, may_see=lambda control: False)
-        except Exception as e:  # noqa: BLE001 - a bus message never raises into the loop
-            # The type only: what failed could quote what the row holds
-            warning(
-                f'A connection change from another server process could not reach the controls here: {type(e).__name__}'
-            )
+            backend = keyring_backend()
+            return backend is None or backend.get(row_id) is None
+        except Exception as e:  # noqa: BLE001 - unreadable: the revocation stands
+            warning(f'A revoked connection could not be read again here ({type(e).__name__}); it is taken as revoked')
+            return True
 
     def _on_bus_connection_gap(self, topic: str) -> None:
         """
