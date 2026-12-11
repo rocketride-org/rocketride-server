@@ -165,6 +165,7 @@ def _build_import_stubs() -> dict:
     # The start checks the endpoint before it sends the login: the REAL check, so a test's endpoint is
     # judged as the engine judges it
     ai_utils.refuse_key_in_clear = real_utils('cleartext').refuse_key_in_clear
+    ai_utils.refuse_url_userinfo = real_utils('cleartext').refuse_url_userinfo
 
     return {
         'rocketlib': rocketlib,

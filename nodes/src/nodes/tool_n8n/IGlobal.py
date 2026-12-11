@@ -41,7 +41,7 @@ from typing import Any, Dict, Optional
 
 from rocketlib import ConfigError, IGlobalBase
 
-from ai.common.utils import refuse_key_in_clear
+from ai.common.utils import refuse_key_in_clear, refuse_url_userinfo
 
 from . import n8n_client
 
@@ -119,6 +119,14 @@ class IGlobal(IGlobalBase):
                 raise ValueError('tool_n8n: baseUrl must not be blank')
             self.api_key = str(cfg.apiKey or '').strip()
             self.webhook_auth = self._build_webhook_auth(cfg)
+
+        # A login written into the URL (https://user:pass@host) would be sent as Basic auth and printed wherever the
+        # URL is (an unreachable or 404 message, an execution's link): refused before either, on either path
+        refuse_url_userinfo(
+            self.base_url,
+            sender='This n8n connection' if on_connection else 'The n8n node',
+            field='URL' if on_connection else 'base URL',
+        )
 
         # TLS verification is the node's setting, not a param: a call cannot turn it off. Fail safe:
         # only an explicit false turns it off; an absent or None value (a config the schema's default

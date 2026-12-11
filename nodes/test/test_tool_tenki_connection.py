@@ -338,3 +338,42 @@ def test_no_refusal_on_a_connection_quotes_its_key(monkeypatch, logs, fields, no
     assert CONNECTION_KEY not in str(refused.value) and CONNECTION_KEY not in repr(refused.value)
     assert built == []
     assert not any(CONNECTION_KEY in line for line in logs)
+
+
+# ==== A login written into an address =================================================
+
+#: A user name and password written into an address, which no refusal or log line may quote
+URL_USER, URL_PASSWORD = 'url-user-not-for-the-message', 'url-password-not-for-the-message'
+
+#: The login as it is written before a host
+URL_LOGIN = f'{URL_USER}:{URL_PASSWORD}@'
+
+
+@pytest.mark.parametrize(
+    ('fields', 'node', 'words'),
+    [
+        ({**CONNECTION, 'base_url': f'https://{URL_LOGIN}luxor.corp.example'}, {}, "connection's API URL"),
+        ({**CONNECTION, 'gateway_url': f'wss://{URL_LOGIN}gw.corp.example'}, {}, "connection's sandbox gateway URL"),
+        (CONNECTION, {'apikey': _KEY, 'base_url': f'https://{URL_LOGIN}luxor.self.example'}, "node's API URL"),
+        (
+            CONNECTION,
+            {'apikey': _KEY, 'gateway_url': f'wss://{URL_LOGIN}gw.self.example'},
+            "node's sandbox gateway URL",
+        ),
+    ],
+    ids=['connection-api', 'connection-gateway', 'own-api', 'own-gateway'],
+)
+def test_an_address_with_a_login_before_its_host_is_refused_naming_neither(monkeypatch, logs, fields, node, words):  # noqa: F811
+    """Red on the code before the check: the start built a client on the address, its login included."""
+    _served(monkeypatch, fields)
+    glb, built = _global(monkeypatch, node)
+    opened = _no_control_plane(monkeypatch)
+
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+
+    message = str(refused.value)
+    assert words in message and 'user name or password' in message, message
+    assert URL_USER not in message and URL_PASSWORD not in message and 'example' not in message
+    assert built == [] and opened == []
+    assert not any(URL_PASSWORD in line for line in logs)

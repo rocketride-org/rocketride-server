@@ -53,7 +53,7 @@ from rocketlib import error, warning
 from ai.common.egress_chat import sanitize_provider_message
 
 from ai.common.graph import GraphGlobalBase, is_cypher_safe, max_execute_rows, strip_cypher_literals
-from ai.common.utils import refuse_key_in_clear
+from ai.common.utils import refuse_key_in_clear, refuse_url_userinfo
 from ai.common.utils.outbound import connection_context, roots_pem
 
 DEFAULT_URI = 'neo4j://localhost:7687'
@@ -224,7 +224,15 @@ class IGlobal(GraphGlobalBase):
         login = self.connection or config
         self.uri = str(login.get('uri') or DEFAULT_URI).strip() or DEFAULT_URI
         self.database = str(config.get('database') or DEFAULT_DATABASE).strip() or DEFAULT_DATABASE
-        _refuse_login_in_clear(self.uri, login, on_connection=self.connection is not None)
+        on_connection = self.connection is not None
+        # A login written into the URI (neo4j+s://user:pass@host) would be handed to the driver and printed wherever
+        # the URI is: refused before either, on either path, whether or not a login is set
+        refuse_url_userinfo(
+            self.uri,
+            sender='This Neo4j connection' if on_connection else 'The Neo4j node',
+            field='URI' if on_connection else 'Connection URI',
+        )
+        _refuse_login_in_clear(self.uri, login, on_connection=on_connection)
 
         try:
             uri, trust = _with_operator_ca(self.uri)
@@ -259,6 +267,8 @@ class IGlobal(GraphGlobalBase):
 
         tmp_driver = None
         try:
+            # Warned below in the same fixed words a start refuses with, and no driver is handed the login
+            refuse_url_userinfo(uri, sender='The Neo4j node', field='Connection URI')
             _refuse_login_in_clear(uri, config, on_connection=False)
             uri, trust = _with_operator_ca(uri)
             tmp_driver = neo4j.GraphDatabase.driver(uri, auth=self._build_auth(config), connection_timeout=5, **trust)

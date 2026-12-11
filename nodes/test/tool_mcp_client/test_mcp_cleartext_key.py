@@ -9,7 +9,8 @@ The MCP Client's own credential (bearer token, credential header, Butterbase API
 On the node's own settings, a Streamable HTTP endpoint or a legacy SSE endpoint on http:// to another machine is
 refused when the control starts, before the HTTP client holding the credential is built, whenever the request would
 carry one: the bearer token, or a configured header whose name says it holds a credential (Authorization,
-Proxy-Authorization, Cookie, or a name holding key, token, secret, auth or password). An MCP server on this machine,
+Proxy-Authorization, Cookie, or a name whose whole words say so: X-API-Key, X-Auth-Token, never Idempotency-Key or
+X-Author). An MCP server on this machine,
 https://, and a node that sends no credential start as before. The connection mode (already https:// only) and the
 stdio transport (nothing over a network) are not judged here.
 
@@ -131,7 +132,15 @@ def test_an_authorization_header_on_an_http_endpoint_on_this_machine_starts(monk
 
 @pytest.mark.parametrize(
     'headers',
-    [None, {}, {'X-Trace': '1'}, {'X-Tenant': 'acme', 'Accept': 'application/json'}, {'X-API-Key': '  '}],
+    [
+        None,
+        {},
+        {'X-Trace': '1'},
+        {'X-Tenant': 'acme', 'Accept': 'application/json'},
+        {'X-API-Key': '  '},
+        # key and auth inside a word of the name are not a credential's name
+        {'Idempotency-Key': 'req-1', 'X-Author': 'ada'},
+    ],
 )
 def test_an_http_endpoint_on_another_machine_with_no_token_starts(monkeypatch, headers):
     """No credential header with a value (a header whose name holds none of the words, or an empty one): no refusal."""

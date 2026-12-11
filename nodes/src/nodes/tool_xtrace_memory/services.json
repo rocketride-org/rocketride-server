@@ -16,9 +16,12 @@
 	// Optional:
 	//		Local property definitions: the node's shared memory scope (group,
 	//		agent and app ids) and the ingest and recall options, each call's.
-	//		The user is never a setting: it is each call's caller. The key, the
-	//		org id and the endpoint are the node's connection's (see
-	//		"credentials"), never its config's.
+	//		The user is never a setting: it is each call's caller. The old
+	//		user_id stays declared and hidden (listed, so the engine's schema
+	//		holds it, as only a listed name is resolved) only so a pipeline
+	//		saved with it empty still starts; beginGlobal refuses a non-empty
+	//		one. The key, the org id and the endpoint are the node's
+	//		connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
 		"xtrace_memory.apikey": {
@@ -56,6 +59,13 @@
 			"description": "The PEM certificate of the CA that issued the Custom endpoint's own certificate, for a private XTrace deployment behind a private CA or with a self-signed certificate, used only with a Custom endpoint: with none the connection reaches the provider's usual endpoint and this is not used. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
 			"format": "textarea",
 			"role": "ca"
+		},
+		"xtrace_memory.user_id": {
+			"hidden": true,
+			"type": "string",
+			"optional": true,
+			"title": "User id (no longer used)",
+			"description": "No longer used, and must be empty: each caller's memory is kept under their own user. Declared, hidden, so a pipeline saved with the old empty setting still starts; one that sets a user id is refused at start."
 		},
 		"xtrace_memory.group_ids": {
 			"type": "string",
@@ -132,7 +142,7 @@
 			"maximum": 100
 		}
 	},
-	"properties": ["type", "xtrace_memory.group_ids", "xtrace_memory.agent_id", "xtrace_memory.app_id", "xtrace_memory.wait", "xtrace_memory.ingest_timeout", "xtrace_memory.extract_artifacts", "xtrace_memory.search_mode", "xtrace_memory.search_limit"],
+	"properties": ["type", "xtrace_memory.group_ids", "xtrace_memory.agent_id", "xtrace_memory.app_id", "xtrace_memory.wait", "xtrace_memory.ingest_timeout", "xtrace_memory.extract_artifacts", "xtrace_memory.search_mode", "xtrace_memory.search_limit", "xtrace_memory.user_id"],
 	//
 	// Optional:
 	//		The fields of this node's xTrace connection: its API key, the

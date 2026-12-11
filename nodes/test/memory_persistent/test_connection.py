@@ -145,6 +145,14 @@ def test_the_connection_password_keeps_its_whitespace(built):
     assert built[0]['password'] == f' {SECRET} '
 
 
+@pytest.mark.parametrize(('tls', 'ssl'), [('false', False), ('0', False), ('true', True), ('1', True), (1, True)])
+def test_a_tls_flag_saved_as_a_string_or_a_number_is_read_as_a_flag(built, tls, ssl):
+    """Red on the code that read the flag by truthiness: "false" and "0" turned TLS on."""
+    served = StandInServer({'memory_redis': {'host': 'cache.example.com', 'tls': tls}})
+    _node(ON_CONNECTION, served).beginGlobal()
+    assert built[0]['ssl'] is ssl
+
+
 # ==== The node's own settings =========================================================
 
 

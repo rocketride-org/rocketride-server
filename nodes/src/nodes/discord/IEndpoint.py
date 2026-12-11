@@ -907,8 +907,10 @@ class IEndpoint(IEndpointBase):
             info = {
                 'url-text': 'Discord Bot',
                 'url-link': 'https://discord.com/',
-                'auth-text': 'Bot Token (last 6 chars)',
-                'auth-key': f'...{self._bot_token[-6:]}' if len(self._bot_token) >= 6 else '(set)',
+                'auth-text': 'Bot Token',
+                # None of the token is shown: the monitor masks whole secret values only, so a slice of one is
+                # shown as written
+                'auth-key': '(set)',
             }
             monitorUser([info])
             monitorStatus(f'Discord Bot ready - logged in as {self._bot.user}')

@@ -70,6 +70,7 @@ def _real_iglobal():
         utils.normalize_tool_input = lambda value, **kwargs: value
         # The real clear-text rule from its own file: the node's start reads it beside the session helper
         utils.refuse_key_in_clear = runpy.run_path(str(_CLEARTEXT_PATH))['refuse_key_in_clear']
+        utils.refuse_url_userinfo = runpy.run_path(str(_CLEARTEXT_PATH))['refuse_url_userinfo']
         sys.modules['ai.common.utils'] = utils
 
         package = types.ModuleType('tool_mem0')

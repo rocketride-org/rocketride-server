@@ -217,7 +217,8 @@ NOT_CREATED = 'not created yet: the first run that uses this door creates it'
 NOT_CHECKED = (
     'not reached: the provisioner could not say whether this database exists (it refused or did not answer, or it '
     'has no look-only call), and a connection test never asks it to create one; a run that uses this door asks the '
-    'provisioner for it (creating it if it is new), and a test after such a run succeeds checks it'
+    'provisioner for it (creating it if it is new), and a test within a few minutes of such a run succeeding can '
+    'check it, while the server still holds the address that run was given'
 )
 
 #: The name of the thread a probe runs on once the doors' worker pool has stopped.
