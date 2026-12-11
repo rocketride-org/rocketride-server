@@ -454,8 +454,9 @@ class ExecutionMixin(DAPClient):
                 'full'). When set to anything but 'none', the run emits flow events
                 and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log
                 trace calls. The result has no '_trace' field.
-            env: Accepted and not sent: a pipeline takes no environment from its
-                client. Kept so code written for earlier releases still runs.
+            env: Deprecated and ignored, never sent: a pipeline reads no
+                environment, so a value is typed into the node or comes from
+                an Agent Connection.
             app_id: The app this pipeline is run for: its registry name
                 ``developerId.slug`` (sent as ``appId``). Omit it outside an app
             app: An app's own pipe, by reference, in place of ``pipeline``/

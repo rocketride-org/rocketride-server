@@ -300,7 +300,7 @@ Start a RocketRide pipeline for processing data.
   - `'full'` adds payloads such as model requests, tool input and output, and answers.
   - A `use()` that reuses a running control (`reused` is true, as with `use_existing=True`) keeps that control's trace level and ignores this one; terminate the run and start it again to change the level.
 - `name` (str, optional): Display name for the task. If omitted and `filepath` is given, the file's base name (minus `.pipe`) is used.
-- `env` (Dict[str, str], optional): Accepted, so code written for earlier releases still runs, and not sent: the client ignores it and sends none of its values.
+- `env` (Dict[str, str], optional): Deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection.
 - `app_id` (str, optional): The app this pipeline is run for: its registry name `developerId.slug` (sent as `appId`; see "Running a pipeline for an app" below). Omit it outside an app.
 - `app` (AppPipeRef, optional): An app's OWN pipe, by reference, in place of `pipeline`/`filepath`: `{'appId', 'pipe', 'version'}` (see "Running an app's own pipe by reference" below). No `token` or `app_id` with it.
 
