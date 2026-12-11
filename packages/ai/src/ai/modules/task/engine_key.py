@@ -52,9 +52,10 @@ owns it, holds the one engine, each with its own IGlobal set. Nothing else
 decides sharing, with one conservative exception: a shape that can serve
 only one owner keeps ``hash:ownerId`` on every rung. Its entry source driving
 itself (``EngineContent.self_driven``, read from the source's declared
-``sourceKind``, which the caller hands in) is decided here; anything else
-(the server's RocketRide cloud database nodes, whose DSNs ride the engine
-process once) the caller states through ``private``.
+``sourceKind``, which the caller hands in) is decided here; any other reason
+the caller states through ``private``. A RocketRide cloud database node is
+not one: its engine holds no DSN, and each handle is authorized at its open,
+so its shape shares like any other.
 
 The STACK ORDER (C.23) is the engine's own canonical walk, read through the
 engine binding ``engLib.pipelineStack`` when the process has the engine
@@ -450,7 +451,7 @@ def qualified_key(
         rung: The rung the control resolved on (``spec``, ``me``, ``team``, ``public``).
         owner_id: The owning user (or team, for a team-owned run).
         private: True for a shape that can serve one owner only, on any rung
-            (a self-driven source, a RocketRide cloud database): it keeps its owner.
+            (a self-driven source): it keeps its owner.
         properties: ``properties_digest`` of a ``@spec`` call's off-policy
             ``threads``/``args``, or '' at policy. Ignored outside ``@spec``,
             where both are the server's.
@@ -555,7 +556,7 @@ def key_control(key: str) -> str:
 
 def written_config_digest(configs: Mapping[str, Any]) -> str:
     """
-    The digest of the component configs a self-driven source's task file carries, as written (R284).
+    The digest of the component configs a self-driven source's task file carries, as written.
 
     A scan or a listener runs its own work on exactly these configs, filled
     and with each credential value, so two configs apart in any value are
@@ -728,7 +729,14 @@ class EngineContent:
         return self.source_kind != CONST_REQUEST_SOURCE_KIND
 
     def key(
-        self, *, rung: str, owner_id: str, private: bool = False, properties: str = '', control_id: str = ''
+        self,
+        *,
+        rung: str,
+        owner_id: str,
+        private: bool = False,
+        properties: str = '',
+        control_id: str = '',
+        nodes: Optional[Mapping[str, str]] = None,
     ) -> str:
         """
         The engine key for this shape.
@@ -744,14 +752,20 @@ class EngineContent:
             control_id: The control the key is for (``=control/<32 hex>``).
                 A self-driven source's engine is keyed by it too (its 32 hex);
                 any other shape ignores it and shares by shape.
+            nodes: Provider -> sha256 of each published node the spec
+                resolved: two versions of one node never share an engine.
 
         Returns:
             The engine key.
         """
         # A self-driven source's engine is its control's alone: the control joins the key
         control = control_id.rpartition('/')[2] if self.self_driven and control_id else ''
+        key_hash = self.key_hash
+        if nodes:
+            content = json.dumps([key_hash, sorted(nodes.items())])
+            key_hash = hashlib.sha256(content.encode('utf-8')).hexdigest()
         return qualified_key(
-            self.key_hash,
+            key_hash,
             rung=rung,
             owner_id=owner_id,
             private=private or self.self_driven,

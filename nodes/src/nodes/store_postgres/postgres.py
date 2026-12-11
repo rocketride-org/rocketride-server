@@ -32,9 +32,6 @@ depends(requirements)
 
 from typing import List, Callable, Dict, Any, Mapping, cast
 
-import psycopg2
-from pgvector.psycopg2 import register_vector
-
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import CONTROL_OBJECT_ID
 from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE, PgVectorStoreBase
@@ -99,18 +96,19 @@ class Store(PgVectorStoreBase):
     server: Any | None = None
     similarityDict: dict = {'cosine': '<=>', 'l2': '<->', 'inner_product': '<#>'}
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], server: Any):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
-        Initialize the postgres vector store on the node's connection.
+        Initialize the postgres vector store on the caller's connection.
 
-        The node holds no address, user or password: the connection is
-        opened through the egress proxy's login lane, which logs in to
-        PostgreSQL with the connection's own user and password.
+        The node holds no address, user or password: it works on the session
+        the IGlobal opened with the caller's connection, which every store of
+        that caller shares.
 
         @param provider: The name of the provider.
         @param config: The resolved node config (defaults applied, keys by short name).
         @param bag: A dictionary of additional parameters.
-        @param server: The node's ``self.server``, bound to its connection (``db_connect``).
+        @param client: The caller's login (``IGlobal.Login``), which opens
+            this store's own session.
         """
         # Init the base
         super().__init__(provider, config, bag)
@@ -130,16 +128,20 @@ class Store(PgVectorStoreBase):
         # The similarity metric is an enum of the schema: the operator class follows it
         self.similarity = self.similarityDict[config['similarity']]
 
-        # The connection's login lane: the engine's token is the password under spawn, never held here
-        self.server = server
-        self.client = server.db_connect(psycopg2.connect, self.database)
-
-        # Reads must not hold transactions between calls. Serialize this
-        # connection so SET LOCAL and its query cannot overlap another caller.
-        self.client.autocommit = True
-        register_vector(self.client)
+        # This store's own session, opened with the caller's login. Reads must not
+        # hold transactions between calls, and the base's lock keeps a search's
+        # SET LOCAL and its query to themselves on this connection.
+        self.client = client.connect()
 
         return
+
+    def close(self) -> None:
+        """
+        Close this store's session; the IGlobal closes every store it holds when the control ends.
+        """
+        connection, self.client = self.client, None
+        if connection is not None:
+            connection.close()
 
     def __del__(self):
         """

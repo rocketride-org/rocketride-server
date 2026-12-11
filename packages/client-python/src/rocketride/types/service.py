@@ -39,8 +39,6 @@ Usage:
 from enum import Flag
 from typing import Any, Dict, List, Literal, Optional, TypedDict
 
-from .pipeline import PipelineConfig
-
 
 # ============================================================================
 # Service Definition Types
@@ -147,8 +145,8 @@ class VALIDATION_ERROR(TypedDict, total=False):
 #: per call; with level and connection).
 #: Not looked up:
 #: ``no_project_id``, ``single_component``, ``signed_out``, ``keyring_silent``, ``session_changed``,
-#: ``scope_from_environment``, ``pipeline_key_too_long``, ``node_error`` (the node's own credential
-#: settings are refused in ``errors``).
+#: ``pipeline_key_too_long``, ``node_error`` (the node's own credential settings are refused in
+#: ``errors``).
 CREDENTIAL_BINDING_REASON = Literal[
     'none_chosen',
     'no_connection_of_type',
@@ -162,7 +160,6 @@ CREDENTIAL_BINDING_REASON = Literal[
     'signed_out',
     'keyring_silent',
     'session_changed',
-    'scope_from_environment',
     'pipeline_key_too_long',
     'node_error',
 ]
@@ -181,7 +178,9 @@ class CREDENTIAL_BINDING(TypedDict, total=False):
 
     The lookup a start makes, stopped before any secret is opened. ``status``
     is ``bound`` (a connection is chosen and allows what the node asks for),
-    ``insufficient`` (one is chosen but lacks ``missing``), ``unbound`` (none
+    ``insufficient`` (one is chosen but does not allow all the node needs,
+    ``missing``; a connection the caller cannot view that lists no target for
+    a per-call node is reported so too), ``unbound`` (none
     is usable, ``reason``) or ``unchecked`` (not looked up, ``reason``).
     """
 
@@ -193,7 +192,9 @@ class CREDENTIAL_BINDING(TypedDict, total=False):
         'user', 'team', 'org'
     ]  # Whose connection it is: bound, insufficient, connection_mismatch, lists_no_target
     connection: CREDENTIAL_CONNECTION  # The connection: as level, except at a team the caller's list does not reach (then level alone)
-    missing: List[str]  # The scopes needed beyond the connection's: when insufficient
+    # What the node still needs, when insufficient: what its connection lacks when
+    # the connection is named (connection present), otherwise everything the node needs
+    missing: List[str]
     reason: CREDENTIAL_BINDING_REASON  # Why: when unbound or unchecked
     message: str  # A sentence saying why: with reason
 
@@ -209,26 +210,9 @@ class VALIDATION_RESULT(TypedDict, total=False):
 
     errors: List[VALIDATION_ERROR]  # Validation errors — a run can start despite a wiring error
     warnings: List[VALIDATION_ERROR]  # Validation warnings — pipeline may still execute
-    converted: PipelineConfig  # The pipeline rewritten to the current config format, when it was in the old one
-    conversion: List[VALIDATION_ERROR]  # What the conversion changed or dropped, when it ran
     # Each node that needs a credential, bound or not for the caller, in the pipeline's order: when
     # any node needs one. The errors say the same of each unbound node, word for word
     credentials: List[CREDENTIAL_BINDING]
-
-
-class CONVERT_RESULT(TypedDict):
-    """
-    Result of ``convert()``: a pipeline rewritten from the old node-config format.
-
-    ``pipeline`` is the text to use (unchanged when ``touched`` is False);
-    ``errors`` names every component the converter would not guess at, which
-    keeps its original config.
-    """
-
-    pipeline: PipelineConfig  # The converted pipeline (the input when nothing changed)
-    warnings: List[VALIDATION_ERROR]  # What was changed, dropped or filled in, per component
-    errors: List[VALIDATION_ERROR]  # Components that could not be converted
-    touched: bool  # Whether anything changed
 
 
 # ============================================================================

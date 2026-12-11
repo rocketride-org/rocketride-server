@@ -41,7 +41,6 @@ import httpx
 from rocketlib import IInstanceBase, tool_function, warning
 
 from ai.common.utils import normalize_tool_input, post_with_retry
-from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
@@ -49,8 +48,7 @@ from .IGlobal import IGlobal
 # v0 Platform API configuration
 # ---------------------------------------------------------------------------
 
-# The chats endpoint under the connection's URL, which the v0 type's clientBase
-# ends in /v1 (https://api.v0.dev/v1 at the provider)
+# The chats endpoint under the IGlobal client's base URL (https://api.v0.dev/v1)
 V0_CHATS_PATH = '/chats'
 V0_REQUEST_TIMEOUT = 120  # seconds per attempt — generation can take a while
 
@@ -149,9 +147,7 @@ class IInstance(IInstanceBase):
     def _call_v0(self, path: str, prompt: str) -> Dict[str, Any]:
         """POST a prompt to a v0 Platform API endpoint and return the parsed body.
 
-        ``path`` is under the connection's URL; the control's client sends it
-        through the egress proxy, which writes the connection's key into the
-        request, so none is sent here.
+        ``path`` is under v0's API; the control's client carries the key.
 
         Error handling is left to the framework: ``_dispatch_tool`` calls tool
         methods with no try/except (exceptions propagate) and ``run_agent``
@@ -165,17 +161,13 @@ class IInstance(IInstanceBase):
 
         headers = {'Content-Type': 'application/json'}
 
-        # A failed request names v0 and why, never httpx's text, which names the
-        # egress proxy's internal address (R344 L2): the proxy's own refusal in
-        # its words, else v0's status and the message its error body carries
+        # A failed request names v0 and why: v0's status and the message its
+        # error body carries
         try:
             resp = post_with_retry(
                 path, headers=headers, json={'message': prompt}, timeout=V0_REQUEST_TIMEOUT, client=client
             )
         except httpx.HTTPStatusError as exc:
-            refused = proxy_refusal(exc.response)
-            if refused:
-                raise RuntimeError(f'v0 request refused by the egress proxy: {refused}') from None
             message = _api_message(exc.response)
             raise RuntimeError(
                 f'v0 request failed (HTTP {exc.response.status_code})' + (f': {message}' if message else '')

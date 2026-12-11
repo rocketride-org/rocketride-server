@@ -90,6 +90,33 @@ Error checkStatus(::PyStatus status) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Pre-initializes Python in UTF-8 mode: file names, an open() without
+///     an encoding, text subprocess pipes and the standard streams are
+///     UTF-8 on every platform, whatever the process's locale. Without it,
+///     the isolated configuration leaves Python in the C locale on Linux,
+///     where the file system encoding is ASCII and no non-ASCII file name
+///     can be used, and on the ANSI code page for text on Windows.
+///
+///     It must be the first Python call in the process (Py_DecodeLocale
+///     already follows it) and runs once: init() is its only caller, and
+///     engine::init() calls init() once. A failure stops the start; Python
+///     is never left half configured.
+///------------------------------------------------------------------------
+Error preInitialize() {
+    ::PyPreConfig preconfig;
+    ::PyPreConfig_InitIsolatedConfig(&preconfig);
+    preconfig.utf8_mode = 1;
+
+    const auto status = ::Py_PreInitialize(&preconfig);
+    if (::PyStatus_Exception(status))
+        return APERRL(Python, Ec::Python,
+                      "Python could not be set up to use UTF-8:",
+                      status.err_msg ? status.err_msg : "no reason given");
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		After python has been initialized, add our search paths to the
 ///     beginning of the path list
 ///------------------------------------------------------------------------
@@ -114,29 +141,23 @@ Error setPaths() {
         std::vector<file::Path> paths;
 
         if (const auto &projectDir = application::projectDir()) {
-            // Determine if we are a super module including the rr server repo
-            auto subModule = projectDir / "rocketride-server";
-            auto issubModule = file::exists(subModule);
+            // The server's own tree: the rocketride-server submodule's in a
+            // super module that holds the rr server repo, else the project's
+            const auto serverDir = application::serverSourceDir(projectDir);
             // If we are running in submodule mode
-            if (issubModule) {
+            if (serverDir != projectDir) {
                 // We will target the extension/src directory which is how we can
                 // extend the base server
                 auto target = projectDir / "extension/src";
                 if (file::exists(target))
                     paths.push_back(target);
-
-                // Add the normal dev paths but in the submodule
-                paths.push_back(subModule / "packages/server/engine-lib/rocketlib-python/lib");
-                paths.push_back(subModule / "packages/client-python/src");
-                paths.push_back(subModule / "packages/ai/src");
-                paths.push_back(subModule / "nodes/src");
-            } else {
-                // Add the normal dev paths
-                paths.push_back(projectDir / "packages/server/engine-lib/rocketlib-python/lib");
-                paths.push_back(projectDir / "packages/client-python/src");
-                paths.push_back(projectDir / "packages/ai/src");
-                paths.push_back(projectDir / "nodes/src");
             }
+
+            // Add the normal dev paths, in the submodule when there is one
+            paths.push_back(serverDir / "packages/server/engine-lib/rocketlib-python/lib");
+            paths.push_back(serverDir / "packages/client-python/src");
+            paths.push_back(serverDir / "packages/ai/src");
+            paths.push_back(serverDir / "nodes/src");
 
             if (_allOf(paths, file::exists)) {
                 // We found all the paths, we are in dev mode
@@ -514,6 +535,10 @@ Error init() noexcept {
     // Initialize the JVM
     LOG(Python, "Python init");
 
+    // UTF-8 mode first: every later Python call, the argument decoding
+    // below included, follows the pre-initialization's encoding
+    if (auto ccode = preInitialize()) return ccode;
+
     // Get the original arguments
     auto args = application::args();
 
@@ -555,7 +580,7 @@ Error init() noexcept {
     if (auto ccode = checkStatus(::Py_InitializeFromConfig(&g_config)))
         return ccode;
 
-    // The exit begins when the script's main has returned (R352 item 9):
+    // The exit begins when the script's main has returned:
     // Py_RunMain finalizes Python before the engine writes its exit frame,
     // and that finalization's work (joining the script's non-daemon threads,
     // its atexit handlers, the C runtime's flush in call_ll_exitfuncs) can

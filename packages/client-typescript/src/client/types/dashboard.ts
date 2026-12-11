@@ -87,7 +87,7 @@ export interface DashboardTask {
 	source: string;
 	/** Provider name. */
 	provider: string;
-	/** 'launch' or 'execute'. */
+	/** 'execute': every task starts by execute. */
 	launchType: string;
 	/** Unix timestamp when task was created. */
 	startTime: number;

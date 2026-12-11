@@ -3,7 +3,7 @@
 		{
 			"id": "webhook_1",
 			"provider": "webhook",
-			"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "webhook" },
+			"config": { "hideForm": true, "mode": "Source", "type": "webhook" },
 			"ui": { "position": { "x": 20, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
@@ -16,5 +16,6 @@
 	],
 	"project_id": "a1f0c0de-0004-4a04-8b04-0123456789ae",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }

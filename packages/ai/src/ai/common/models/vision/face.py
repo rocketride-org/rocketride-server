@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-Face detection: MediaPipe BlazeFace (Apache-2.0) loader + facade (vision family, R27).
+Face detection: MediaPipe BlazeFace (Apache-2.0) loader + facade (vision family).
 
 - FaceDetectorLoader: load/preprocess/inference/postprocess for the BlazeFace
   ``.task`` bundle. The detection threshold is part of the model's identity:
@@ -124,8 +124,11 @@ class FaceDetectorLoader(BaseLoader):
             tmp_fd, tmp_path = tempfile.mkstemp(suffix='.tflite', dir=cache_dir)
             os.close(tmp_fd)
             try:
-                # Explicit timeout so a stalled CDN/socket can't hang the load indefinitely.
-                with urllib.request.urlopen(url, timeout=60) as resp, open(tmp_path, 'wb') as out:
+                # Explicit timeout so a stalled CDN/socket can't hang the load indefinitely, and an
+                # opener with no proxies: urllib's default follows HTTP(S)_PROXY from the engine's
+                # environment, and a model that is loaded and run must come from where this names.
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(url, timeout=60) as resp, open(tmp_path, 'wb') as out:
                     shutil.copyfileobj(resp, out)
                 expected = MODEL_SHA256.get(profile)
                 if expected:

@@ -33,23 +33,5 @@
 			]
 		}
 	},
-	"properties": ["type", "google.authType", "access"],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Google Docs",
-				"authType": "service",
-				"serviceKey": "",
-				"adminEmail": "",
-				"userToken": "",
-				"access": "write"
-			}
-		},
-		"dropped": ["customerId", "service.customerId"],
-		"credential": {
-			"userToken": "user.userAuth"
-		}
-	}
+	"properties": ["type", "google.authType", "access"]
 }

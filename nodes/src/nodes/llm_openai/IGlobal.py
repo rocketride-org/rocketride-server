@@ -21,44 +21,22 @@
 # SOFTWARE.
 # =============================================================================
 
+
 from rocketlib import IGlobalBase
-from ai.common.chat import ChatBase
 
 
 class IGlobal(IGlobalBase):
-    """
-    The control's OpenAI chat.
-
-    The node holds no key: its service declares an ``openai`` credential, so
-    the server resolves the connection its caller's levels chose, and the chat
-    reaches OpenAI through the egress proxy, which writes the connection's key
-    into each request.
-    """
-
-    chat: ChatBase | None = None
+    """The OpenAI chat of one caller, built from the key of the node's ``openai`` connection."""
 
     def beginGlobal(self):
-        """
-        Build the control's chat on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
-        # Import store definition
+        """Fetch the node's OpenAI connection and build the chat from its key."""
         from .openai_client import Chat
 
-        # Get our bag
-        bag = self.IEndpoint.endpoint.bag
-
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
-
-        # Get the passed configuration
-        config = self.config
-        self._chat = Chat(self.config.node.provider, config, bag, credential)
+        creds = self.server.credentials('openai')
+        self._chat = Chat(self.config.node.provider, self.config, self.IEndpoint.endpoint.bag, creds.fields['apikey'])
 
     def endGlobal(self):
-        """Close the chat's clients and let it go."""
+        """Close the chat's clients."""
         chat, self._chat = getattr(self, '_chat', None), None
         if chat is not None:
             chat.close()

@@ -365,14 +365,15 @@ test("a check_app naming its app by its own folder does not wait for another app
 	assert.ok(at(events, 'check daybook-ui') < at(events, 'write apps/other-ui/package.json end'), 'the check by folder ran alongside the write');
 });
 
-test('a call naming its app by id waits, at most a set time, for a timed-out call that may still write a package.json: past it, it is not run and says to name the app by its folder; when that call ends in time, it runs on the folder the id then names', async () => {
-	/** Wave 1 writes the package.json that makes `local.new`, past its limit; wave 2 checks the app by that id. */
-	const run = async (lateManifestWaitMs: number): Promise<{ events: string[]; wave2: string }> => {
+test('a call naming its app by id waits, at most a set time, for a timed-out call that may still write a package.json: past it, it is not run and says to name the app by its folder; when that call ends in time, it runs on the folder the id then names', { timeout: 5000 }, async () => {
+	/** Wave 1 writes the package.json that makes `local.new`, past its limit, and ends after `writeMs`, or with none once the run returned; wave 2 checks the app by that id. */
+	const run = async (lateManifestWaitMs: number, writeMs?: number): Promise<{ events: string[]; wave2: string }> => {
 		const events: string[] = [];
 		const folders: Record<string, string> = {};
+		const returned = deferred();
 		const write = stub('write_file', async ({ path, id }) => {
 			events.push('write start');
-			await sleep(150);
+			await (writeMs === undefined ? returned.promise : sleep(writeMs));
 			folders[String(id)] = String(path).split('/')[1];
 			events.push('write end');
 			return 'written';
@@ -383,25 +384,29 @@ test('a call naming its app by id waits, at most a set time, for a timed-out cal
 		});
 		const model = scripted([plan(['write_file', { path: 'apps/new-ui/package.json', id: 'local.new' }]), plan(['check_app', { app: 'local.new' }]), new Error('stop'), done('stopped')], true);
 		await loop(model, [write, check], { appFolder: async (ref) => folders[ref] ?? null, timeoutMs: (tool) => (tool === 'write_file' ? 10 : 1000), lateManifestWaitMs });
+		returned.resolve();
 		await sleep(200);
 		return { events, wave2: JSON.stringify(resultsIn(model.asked[2])) };
 	};
+	// The write is still running when the 20 ms wait ends, however slow the machine: it ends only once the run returned.
 	const gaveUp = await run(20);
 	assert.deepEqual(gaveUp.events, ['write start', 'write end'], 'the check did not run');
 	assert.match(gaveUp.wave2, /names its app by id or name, and write_file on apps\/new-ui\/package\.json, which timed out and is still running, can change which folder that names; it had not ended after 0\.02 s\. Name the app by its folder/);
-	const waited = await run(1000);
+	const waited = await run(1000, 150);
 	assert.deepEqual(waited.events, ['write start', 'write end', 'check local.new in new-ui'], 'the check ran once the write ended, on the folder it made');
 });
 
 /**
- * Wave 1 writes apps/a-ui/package.json past its limit (it ends after `writeMs`); wave 2 is `wave2`. Each
- * check and write logs when it starts; the app ids resolve through `folders`.
+ * Wave 1 writes apps/a-ui/package.json past its limit (it ends after `writeMs`, or only once the run returned
+ * when none is given); wave 2 is `wave2`. Each check and write logs when it starts; the app ids resolve through
+ * `folders`.
  */
-async function afterLateManifestWrite(wave2: Step, writeMs: number, lateManifestWaitMs: number, folders: Record<string, string>): Promise<{ events: string[]; results: string }> {
+async function afterLateManifestWrite(wave2: Step, writeMs: number | undefined, lateManifestWaitMs: number, folders: Record<string, string>): Promise<{ events: string[]; results: string }> {
 	const events: string[] = [];
+	const returned = deferred();
 	const write = stub('write_file', async ({ path }) => {
 		events.push(`write ${String(path)} start`);
-		if (path === 'apps/a-ui/package.json') await sleep(writeMs);
+		if (path === 'apps/a-ui/package.json') await (writeMs === undefined ? returned.promise : sleep(writeMs));
 		events.push(`write ${String(path)} end`);
 		return 'written';
 	});
@@ -411,7 +416,8 @@ async function afterLateManifestWrite(wave2: Step, writeMs: number, lateManifest
 	});
 	const model = scripted([plan(['write_file', { path: 'apps/a-ui/package.json' }]), wave2, new Error('stop'), done('stopped')], true);
 	await loop(model, [write, check], { appFolder: async (ref) => folders[ref] ?? null, timeoutMs: (tool) => (tool === 'write_file' ? 10 : 1000), lateManifestWaitMs });
-	await sleep(writeMs + 50);
+	returned.resolve();
+	await sleep((writeMs ?? 0) + 50);
 	return { events, results: JSON.stringify(resultsIn(model.asked[2])) };
 }
 
@@ -421,8 +427,9 @@ test("only a call naming its app by id waits for a timed-out package.json write:
 	assert.ok(at(events, 'write apps/a-ui/package.json end') < at(events, 'check local.b'), 'the check by id waited for it');
 });
 
-test("a call by id not run because a timed-out package.json write outlasted its wait holds back no other call: a later write of another app's package.json in the same step still runs", async () => {
-	const { events, results } = await afterLateManifestWrite(plan(['check_app', { app: 'local.b' }], ['write_file', { path: 'apps/c-ui/package.json' }]), 300, 20, { 'local.b': 'b-ui' });
+test("a call by id not run because a timed-out package.json write outlasted its wait holds back no other call: a later write of another app's package.json in the same step still runs", { timeout: 5000 }, async () => {
+	// The write is still running when the 20 ms wait ends, however slow the machine: it ends only once the run returned.
+	const { events, results } = await afterLateManifestWrite(plan(['check_app', { app: 'local.b' }], ['write_file', { path: 'apps/c-ui/package.json' }]), undefined, 20, { 'local.b': 'b-ui' });
 	assert.match(results, /names its app by id or name, and write_file on apps\/a-ui\/package\.json, which timed out and is still running/, 'the check by id gave up');
 	assert.ok(events.includes('write apps/c-ui/package.json end'), "the write of c-ui's package.json ran");
 	assert.ok(!events.some((event) => event.startsWith('check')), 'the check did not run');

@@ -127,10 +127,10 @@ class WsEngineClient:
         Args:
             uri: Engine address.
             auth: Credential the SDK connects with.
-            env: Passed to the SDK as-is. ``None`` keeps the SDK default --
-                ``os.environ`` plus ``./.env``, whose ``ROCKETRIDE_*`` vars
-                ``use()`` forwards to the engine as the run's env; ``{}``
-                forwards none.
+            env: Passed to the SDK as-is, which reads it only for its own
+                connection (``ROCKETRIDE_URI``, ``ROCKETRIDE_APIKEY``) and
+                sends none of it with a run. ``None`` keeps the SDK default
+                (``os.environ`` plus ``./.env``); ``{}`` reads none.
         """
         from rocketride import RocketRideClient  # deferred import; SDK on the engine env
 
@@ -469,10 +469,9 @@ def make_engine_client(config: Dict[str, Any]) -> EngineClient:
 
     ``local_engine`` (injected by ``ai.modules.mcp.initModule``, true only on a
     loopback bind) keeps the SDK's default env. Otherwise the client is built
-    with ``env={}``: the SDK would forward this process's ``ROCKETRIDE_*`` vars
-    on every ``use()``, and the engine applies a caller's env over the org,
-    team and user secrets -- so on a deployed engine the server's own vars
-    would override a customer's same-named secrets.
+    with ``env={}``, so this process's ``ROCKETRIDE_URI`` and key never stand
+    in for the connection the caller configured. The SDK sends no env with a
+    run on either bind.
     """
     config = config or {}
     uri = config.get('rocketride_uri') or os.environ.get('RR_MCP_ENGINE_URI') or ''

@@ -384,9 +384,8 @@ def test_the_stdio_server_gets_only_the_os_basics_and_the_nodes_env(monkeypatch)
     assert env == child_environment(node_env)
     assert env['AWS_PROFILE'] == 'mcp' and env['TOKEN'] == 'abc' and env['PYTHONUNBUFFERED'] == '1'
     assert env['PYTHONIOENCODING'] == 'utf-8' and 'PATH' in {name.upper() for name in env}
-    # The pipelines' namespace passes: the node's own default server (rocketride_mcp) reads its URI and key there
-    assert env['ROCKETRIDE_APIKEY'] == 'rr-key'
-    for name in ('OPENAI_API_KEY', 'RR_OAUTH_BROKER_URL', 'AWS_SECRET_ACCESS_KEY'):
+    # Nor does the clients' namespace: a ROCKETRIDE_* value the server needs goes in the node's env setting
+    for name in ('OPENAI_API_KEY', 'RR_OAUTH_BROKER_URL', 'AWS_SECRET_ACCESS_KEY', 'ROCKETRIDE_APIKEY'):
         assert name not in env
 
 

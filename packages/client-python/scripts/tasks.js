@@ -54,6 +54,7 @@ const {
 	saveSourceHash,
 	setState,
 	parseServerAddress,
+	capXdistArgs,
 } = require('../../../scripts/lib');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
@@ -323,7 +324,8 @@ function makeRunPytestAction(options = {}) {
 			const extraArgs = ['-v', '--rootdir', PACKAGE_DIR];
 			// --pytest values pass through as given, one argument each
 			if (options.pytest) {
-				extraArgs.push(...options.pytest);
+				// A worker count given there is held to MAX_TEST_WORKERS (scripts/lib/test-workers.js)
+				extraArgs.push(...capXdistArgs(options.pytest));
 			}
 			// --pytest-pattern goes last, so it wins over a -k given through --pytest
 			extraArgs.push(...pytestPatternArgs(options));

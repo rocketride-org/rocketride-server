@@ -31,7 +31,7 @@
  * chose for the agent in Agent Connections.
  */
 
-import { Answer, Question, agentConnectionsSection } from 'rocketride';
+import { Answer, PIPELINE_FORMAT_SCHEMA, Question, agentConnectionsSection } from 'rocketride';
 import type { AgentConnections, AnswerError, CredentialRecord, PIPELINE_RESULT, PipelineConfig, RocketRideClient, ServiceDefinition, ServiceProperty, SUBMIT_RESULT } from 'rocketride';
 
 import { isAuthRequiredRefusal, pipelineKeyOf } from '../../tools/pipelines/authRequired';
@@ -183,6 +183,7 @@ function modelPipeline(provider: Provider, typed?: string): PipelineConfig {
 	const node = nodeIdOf(provider.id);
 	const model = provider.models.kind === 'listed' ? provider.models.default : typed;
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		project_id: projectIdOf(provider.id),
 		// step: the agent's name in Settings › Agent Connections; without it the row shows the project id
 		name: `Agent: ${provider.title}`,

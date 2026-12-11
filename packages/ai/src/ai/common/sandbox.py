@@ -30,11 +30,27 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
    to inject runtime guard calls that prevent attribute/item access escapes.
 
 2. **Safe builtins** — RestrictedPython's ``safe_builtins`` replaces the full
-   ``__builtins__``, removing dangerous functions by default.
+   ``__builtins__``, removing dangerous functions by default. Its ``type``
+   takes one argument only (``_OneArgumentType``).
 
 3. **Allowlist-only ``__import__``** — a gated ``__import__`` is injected that
    only permits modules explicitly listed in ``allowed_modules``.  Everything
    else raises ``ImportError``.
+
+   A default module hands out only the names on its list in ``_MODULE_NAMES``
+   (attribute and ``from ... import``), and only its listed submodules import;
+   a name withheld in ``_WITHHELD`` is refused with what to use instead.
+   No attribute, item, iteration or import hands the script a module it may
+   not import itself, the builtins module or dict, or a class that creates
+   classes; and a module that reaches it another way (a call result) cannot be
+   used as an attribute receiver.
+
+   Item and attribute assignment, ``del``, the setattr/delattr builtins and
+   the in-place operators go through one write guard, which refuses them on an
+   object the script did not create (reached from a module or a library class).
+   An in-place operator on anything but a list or dict gives a new value. Not
+   covered: methods that change a value (append, update, add, ...) and values
+   the script gets back from a call, which are not tracked.
 
 4. **stdout capture** via a ``StringIO``-backed ``print()`` override.
 
@@ -43,6 +59,9 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
 
 from __future__ import annotations
 
+import builtins
+import collections
+import functools
 import importlib
 import subprocess
 import operator
@@ -50,14 +69,17 @@ import sys
 import threading
 import traceback
 import warnings
-from typing import Any, Dict, Set
+from types import BuiltinFunctionType, FunctionType, MethodType, MethodWrapperType, ModuleType
+from typing import Any, Dict, FrozenSet, Set
 
 from RestrictedPython import compile_restricted, safe_builtins, PrintCollector
 from RestrictedPython.Eval import default_guarded_getiter
 from RestrictedPython.Guards import (
     full_write_guard,
+    guarded_iter_unpack_sequence,
     guarded_unpack_sequence,
     safer_getattr,
+    safer_getattr_raise,
 )
 
 from hosting import is_shared_host
@@ -106,6 +128,319 @@ _DEFAULT_ALLOWED_MODULES = frozenset(
 )
 
 
+def _names(text: str) -> FrozenSet[str]:
+    """One module's allowed names, written as a space-separated string."""
+    return frozenset(text.split())
+
+
+# ── Names a script may read from each default module ───────────────────────
+# An allow-list per module (and per listed submodule): a name not listed here
+# is refused, so a module, helper or name a module gains in a later Python is
+# out until it is added. Left out on purpose: names that are other modules,
+# internal helpers and main()/test entry points, and the public names in
+# _WITHHELD below, each refused with what to use instead.
+_MODULE_NAMES: Dict[str, FrozenSet[str]] = {
+    'math': _names(
+        'acos acosh asin asinh atan atan2 atanh cbrt ceil comb copysign cos cosh degrees dist e erf erfc exp exp2 '
+        'expm1 fabs factorial floor fma fmod frexp fsum gamma gcd hypot inf isclose isfinite isinf isnan isqrt lcm '
+        'ldexp lgamma log log10 log1p log2 modf nan nextafter perm pi pow prod radians remainder sin sinh sqrt '
+        'sumprod tan tanh tau trunc ulp'
+    ),
+    'cmath': _names(
+        'acos acosh asin asinh atan atanh cos cosh e exp inf infj isclose isfinite isinf isnan log log10 nan nanj '
+        'phase pi polar rect sin sinh sqrt tan tanh tau'
+    ),
+    'decimal': _names(
+        'Clamped Context ConversionSyntax Decimal DecimalException DecimalTuple DivisionByZero DivisionImpossible '
+        'DivisionUndefined FloatOperation HAVE_CONTEXTVAR HAVE_THREADS Inexact InvalidContext InvalidOperation MAX_EMAX MAX_PREC MIN_EMIN MIN_ETINY Overflow '
+        'ROUND_05UP ROUND_CEILING ROUND_DOWN ROUND_FLOOR ROUND_HALF_DOWN ROUND_HALF_EVEN ROUND_HALF_UP ROUND_UP '
+        'Rounded Subnormal Underflow getcontext localcontext setcontext'
+    ),
+    'fractions': _names('Fraction'),
+    'statistics': _names(
+        'NormalDist StatisticsError correlation covariance fmean geometric_mean harmonic_mean kde kde_random '
+        'linear_regression mean median median_grouped median_high median_low mode multimode pstdev pvariance '
+        'quantiles stdev variance'
+    ),
+    'random': _names(
+        'Random SystemRandom betavariate binomialvariate choice choices expovariate gammavariate gauss getrandbits '
+        'lognormvariate normalvariate paretovariate randbytes randint random randrange sample shuffle triangular '
+        'uniform vonmisesvariate weibullvariate'
+    ),
+    'string': _names(
+        'Template ascii_letters ascii_lowercase ascii_uppercase capwords digits hexdigits octdigits printable '
+        'punctuation whitespace'
+    ),
+    'textwrap': _names('TextWrapper dedent fill indent shorten wrap'),
+    're': _names(
+        'A ASCII DOTALL I IGNORECASE L LOCALE M MULTILINE Match NOFLAG Pattern PatternError RegexFlag S U UNICODE '
+        'VERBOSE X compile error escape findall finditer fullmatch match search split sub subn'
+    ),
+    'json': _names('JSONDecodeError JSONDecoder JSONEncoder decoder dump dumps load loads'),
+    'json.decoder': _names('JSONDecodeError JSONDecoder scanstring'),
+    'csv': _names(
+        'Dialect DictReader DictWriter Error QUOTE_ALL QUOTE_MINIMAL QUOTE_NONE QUOTE_NONNUMERIC QUOTE_NOTNULL '
+        'QUOTE_STRINGS Sniffer excel excel_tab get_dialect list_dialects reader unix_dialect writer'
+    ),
+    'collections': _names('ChainMap Counter OrderedDict UserDict UserList UserString abc defaultdict deque namedtuple'),
+    'collections.abc': _names(
+        'AsyncGenerator AsyncIterable AsyncIterator Awaitable Buffer ByteString Callable Collection Container '
+        'Coroutine Generator Hashable ItemsView Iterable Iterator KeysView Mapping MappingView MutableMapping '
+        'MutableSequence MutableSet Reversible Sequence Set Sized ValuesView'
+    ),
+    'itertools': _names(
+        'accumulate batched chain combinations combinations_with_replacement compress count cycle dropwhile '
+        'filterfalse groupby islice pairwise permutations product repeat starmap takewhile tee zip_longest'
+    ),
+    'functools': _names('cache cached_property cmp_to_key lru_cache partial partialmethod reduce total_ordering'),
+    'operator': _names(
+        'abs add and_ call concat contains countOf eq floordiv ge getitem gt index indexOf inv invert is_ is_not '
+        'itemgetter le length_hint lshift lt matmul mod mul ne neg not_ or_ pos pow rshift sub truediv truth xor'
+    ),
+    'copy': _names('Error copy deepcopy error replace'),
+    'dataclasses': _names(
+        'Field FrozenInstanceError InitVar KW_ONLY MISSING asdict astuple field fields is_dataclass replace'
+    ),
+    'enum': _names(
+        'CONFORM CONTINUOUS EJECT Enum EnumCheck EnumDict Flag FlagBoundary IntEnum IntFlag KEEP NAMED_FLAGS '
+        'ReprEnum STRICT StrEnum UNIQUE auto member nonmember property unique verify'
+    ),
+    'typing': _names(
+        'AbstractSet Annotated Any AnyStr AsyncContextManager AsyncGenerator AsyncIterable AsyncIterator Awaitable '
+        'BinaryIO ByteString Callable ChainMap ClassVar Collection Concatenate Container ContextManager Coroutine '
+        'Counter DefaultDict Deque Dict Final FrozenSet Generator Generic Hashable IO ItemsView Iterable Iterator '
+        'KeysView List Literal LiteralString Mapping MappingView Match MutableMapping MutableSequence MutableSet '
+        'NamedTuple Never NewType NoDefault NoReturn NotRequired Optional OrderedDict ParamSpec ParamSpecArgs '
+        'ParamSpecKwargs Pattern Protocol ReadOnly Required Reversible Self Sequence Set Sized SupportsAbs '
+        'SupportsBytes SupportsComplex SupportsFloat SupportsIndex SupportsInt SupportsRound TYPE_CHECKING Text '
+        'TextIO Tuple Type TypeAlias TypeAliasType TypeGuard TypeIs TypeVar TypeVarTuple TypedDict Union Unpack '
+        'ValuesView assert_never assert_type cast dataclass_transform final get_args get_origin get_overloads '
+        'get_protocol_members is_protocol is_typeddict override reveal_type runtime_checkable'
+    ),
+    'datetime': _names('MAXYEAR MINYEAR UTC date datetime time timedelta timezone tzinfo'),
+    'time': _names(
+        'altzone asctime ctime daylight get_clock_info gmtime localtime mktime monotonic monotonic_ns perf_counter '
+        'perf_counter_ns process_time process_time_ns sleep strftime strptime struct_time thread_time '
+        'thread_time_ns time time_ns timezone tzname'
+    ),
+    'calendar': _names(
+        'APRIL AUGUST Calendar DECEMBER Day FEBRUARY FRIDAY HTMLCalendar IllegalMonthError IllegalWeekdayError '
+        'JANUARY JULY JUNE MARCH MAY MONDAY Month NOVEMBER OCTOBER SATURDAY SEPTEMBER SUNDAY THURSDAY TUESDAY '
+        'TextCalendar WEDNESDAY calendar day_abbr day_name firstweekday isleap leapdays month month_abbr '
+        'month_name monthcalendar monthrange prcal prmonth timegm weekday weekheader'
+    ),
+    'base64': _names(
+        'a85decode a85encode b16decode b16encode b32decode b32encode b32hexdecode b32hexencode b64decode b64encode '
+        'b85decode b85encode decode decodebytes encode encodebytes standard_b64decode standard_b64encode '
+        'urlsafe_b64decode urlsafe_b64encode z85decode z85encode'
+    ),
+    'hashlib': _names(
+        'blake2b blake2s file_digest md5 new pbkdf2_hmac scrypt sha1 sha224 sha256 sha384 sha3_224 sha3_256 sha3_384 sha3_512 sha512 shake_128 shake_256'
+    ),
+    'hmac': _names('HMAC compare_digest digest digest_size new'),
+    'struct': _names('Struct calcsize error iter_unpack pack pack_into unpack unpack_from'),
+    'difflib': _names(
+        'Differ HtmlDiff IS_CHARACTER_JUNK IS_LINE_JUNK Match SequenceMatcher context_diff diff_bytes '
+        'get_close_matches ndiff restore unified_diff'
+    ),
+    'pprint': _names('PrettyPrinter isreadable isrecursive pformat pp pprint saferepr'),
+    'bisect': _names('bisect bisect_left bisect_right insort insort_left insort_right'),
+    'heapq': _names('heapify heappop heappush heappushpop heapreplace merge nlargest nsmallest'),
+    'array': _names('ArrayType array typecodes'),
+    'numbers': _names('Complex Integral Number Rational Real'),
+    'unicodedata': _names(
+        'UCD bidirectional category combining decimal decomposition digit east_asian_width is_normalized lookup '
+        'mirrored name normalize numeric ucd_3_2_0 unidata_version'
+    ),
+}
+
+# ── Public names withheld from the lists above ─────────────────────────────
+# Each refusal says what the name is and what to use instead, so a script
+# (often written by an agent) gets an answer it can act on. The names build
+# code from given names or evaluate text as code, read or write attributes and
+# items for the script, copy one object's attributes onto another, or change
+# state shared by every caller in the process.
+_SHARED_STATE = ('it changes state shared by the whole process', None)
+_WITHHELD: Dict[str, tuple] = {
+    'operator.attrgetter': ('an attribute getter', 'use a lambda instead, such as lambda x: x.name'),
+    'operator.methodcaller': ('a method caller', 'use a lambda instead, such as lambda x: x.lower()'),
+    'operator.setitem': ('item assignment as a function', 'write obj[key] = value instead'),
+    'operator.delitem': ('item deletion as a function', 'write del obj[key] instead'),
+    'functools.wraps': ('a wrapper-attribute copier', 'define the wrapper function plainly instead'),
+    'functools.update_wrapper': ('a wrapper-attribute copier', 'define the wrapper function plainly instead'),
+    'functools.singledispatch': (
+        'a generic function that evaluates type hints',
+        'use isinstance checks instead; a dict keyed by type(x) matches only the exact type, not subclasses',
+    ),
+    'functools.singledispatchmethod': (
+        'a generic function that evaluates type hints',
+        'use isinstance checks instead; a dict keyed by type(x) matches only the exact type, not subclasses',
+    ),
+    'dataclasses.dataclass': (
+        'a class generator',
+        'use collections.namedtuple, typing.NamedTuple or a dict instead',
+    ),
+    'dataclasses.make_dataclass': (
+        'a class generator',
+        'use collections.namedtuple, typing.NamedTuple or a dict instead',
+    ),
+    'string.Formatter': ('a custom string formatter', 'use an f-string or the format() builtin instead'),
+    'typing.get_type_hints': (
+        'type-hint evaluation',
+        'use typing.get_origin and typing.get_args on the type itself instead',
+    ),
+    'typing.ForwardRef': ('a forward reference by name', 'refer to the type itself instead'),
+    'typing.clear_overloads': _SHARED_STATE,
+    'copy.dispatch_table': _SHARED_STATE,
+    'csv.register_dialect': (
+        'it changes state shared by the whole process',
+        'pass the dialect options to csv.reader or csv.writer instead',
+    ),
+    'csv.unregister_dialect': (
+        'it changes state shared by the whole process',
+        'pass the dialect options to csv.reader or csv.writer instead',
+    ),
+    'csv.field_size_limit': _SHARED_STATE,
+    'calendar.setfirstweekday': (
+        'it changes state shared by the whole process',
+        'pass firstweekday to calendar.Calendar or calendar.TextCalendar instead',
+    ),
+    'calendar.LocaleTextCalendar': (
+        'it changes state shared by the whole process',
+        'use calendar.TextCalendar instead',
+    ),
+    'calendar.LocaleHTMLCalendar': (
+        'it changes state shared by the whole process',
+        'use calendar.HTMLCalendar instead',
+    ),
+    'enum.global_enum': _SHARED_STATE,
+    'enum.global_enum_repr': _SHARED_STATE,
+    'enum.global_flag_repr': _SHARED_STATE,
+    'enum.global_str': _SHARED_STATE,
+    'enum.EnumType': (
+        'a class that creates classes',
+        "derive from enum.Enum in a class statement, or call enum.Enum('Name', 'A B'), instead",
+    ),
+    'enum.EnumMeta': (
+        'a class that creates classes',
+        "derive from enum.Enum in a class statement, or call enum.Enum('Name', 'A B'), instead",
+    ),
+    # Mutable objects every caller in the process shares: a script may not change or read them
+    'hashlib.algorithms_available': (
+        'a set shared by the whole process',
+        'call hashlib.new(name), which raises ValueError for an unknown name, instead',
+    ),
+    'hashlib.algorithms_guaranteed': (
+        'a set shared by the whole process',
+        'call hashlib.new(name), which raises ValueError for an unknown name, instead',
+    ),
+    'decimal.DefaultContext': (
+        'a context shared by the whole process',
+        'use decimal.localcontext(prec=...), decimal.Context(prec=...) or decimal.getcontext() instead',
+    ),
+    'decimal.BasicContext': (
+        'a context shared by the whole process',
+        'use decimal.localcontext(prec=...), decimal.Context(prec=...) or decimal.getcontext() instead',
+    ),
+    'decimal.ExtendedContext': (
+        'a context shared by the whole process',
+        'use decimal.localcontext(prec=...), decimal.Context(prec=...) or decimal.getcontext() instead',
+    ),
+    'random.seed': (
+        'it sets the random generator shared by the whole process',
+        'use random.Random(seed) for a generator of your own instead',
+    ),
+    'random.setstate': (
+        'it sets the random generator shared by the whole process',
+        'use random.Random(seed) for a generator of your own instead',
+    ),
+    'random.getstate': (
+        'it reads the random generator shared by the whole process',
+        'use random.Random(seed) for a generator of your own instead',
+    ),
+    'textwrap.TextWrapper.unicode_whitespace_trans': (
+        'a table shared by the whole process',
+        'use str.translate with a table of your own instead',
+    ),
+    'calendar.HTMLCalendar.cssclasses': ('a list shared by the whole process', None),
+    'calendar.HTMLCalendar.cssclasses_weekday_head': ('a list shared by the whole process', None),
+    # In-place operations as functions: the operator itself goes through the sandbox's write guard
+    **{
+        f'operator.{name}': ('an in-place operation as a function', f'use the operator instead: x {symbol} y')
+        for name, symbol in (
+            ('iadd', '+='),
+            ('iconcat', '+='),
+            ('isub', '-='),
+            ('imul', '*='),
+            ('imatmul', '@='),
+            ('itruediv', '/='),
+            ('ifloordiv', '//='),
+            ('imod', '%='),
+            ('ipow', '**='),
+            ('ilshift', '<<='),
+            ('irshift', '>>='),
+            ('iand', '&='),
+            ('ior', '|='),
+            ('ixor', '^='),
+        )
+    },
+    'typing.overload': (
+        'it records functions in a registry shared by the whole process',
+        'leave out the overload stubs and define the one function instead',
+    ),
+    're.purge': (
+        'it clears the pattern cache shared by the whole process',
+        'compile a pattern once with re.compile and reuse it instead',
+    ),
+}
+
+# The withheld mutable objects themselves: refused by identity wherever they are
+# reached (a class attribute through an instance too), not only by name.
+_SHARED_OBJECT_NAMES = (
+    'hashlib.algorithms_available',
+    'hashlib.algorithms_guaranteed',
+    'decimal.DefaultContext',
+    'decimal.BasicContext',
+    'decimal.ExtendedContext',
+    'textwrap.TextWrapper.unicode_whitespace_trans',
+    'calendar.HTMLCalendar.cssclasses',
+    'calendar.HTMLCalendar.cssclasses_weekday_head',
+)
+
+
+def _find_shared_objects() -> Dict[int, tuple]:
+    """Map id() to (object, its dotted names) for each withheld shared object this Python has."""
+    found: Dict[int, tuple] = {}
+    for full in _SHARED_OBJECT_NAMES:
+        module, *path = full.split('.')
+        value: Any = importlib.import_module(module)
+        try:
+            for part in path:
+                value = getattr(value, part)
+        except AttributeError:
+            continue
+        # One object can carry two names (calendar's two CSS class lists are one list)
+        found.setdefault(id(value), (value, []))[1].append(full)
+    return found
+
+
+_SHARED_OBJECTS = _find_shared_objects()
+
+
+def _not_available(full_name: str) -> str:
+    """The one-sentence refusal for a module name the sandbox does not offer."""
+    what, instead = _WITHHELD.get(full_name, (None, None))
+    text = f"'{full_name}' is not available in the sandbox"
+    if what:
+        text += f' ({what})'
+    if instead:
+        text += f'; {instead}'
+    return text + '.'
+
+
+_BUILTINS_DICT = vars(builtins)
+
+
 # ── Extra builtins added on top of RestrictedPython's safe_builtins ───────
 # safe_builtins is intentionally minimal (no dict, list, enumerate, etc.).
 # These are non-dangerous builtins agents need for everyday data work.
@@ -134,9 +469,48 @@ _EXTRA_SAFE_BUILTINS = frozenset(
         'set',
         'sum',
         'super',
-        'type',
     }
 )
+
+# ── The sandbox's type() ───────────────────────────────────────────────────
+# One argument only: type(x) returns x's type as Python's does. Creating a
+# class with type(name, bases, dict) is refused. type() of a class gives this
+# same one-argument type, never a class that creates classes, so
+# type(int) is type still holds. isinstance(x, type) and issubclass(c, type)
+# still ask about real classes.
+_TYPE_ONE_ARGUMENT = (
+    'type() takes one argument in the sandbox; to define a class use a class statement, '
+    'collections.namedtuple or typing.NamedTuple instead.'
+)
+_CLASS_THAT_CREATES_CLASSES = (
+    'A class that creates classes is not available in the sandbox; use a class statement instead.'
+)
+
+
+def _is_metaclass(value: Any) -> bool:
+    """Whether *value* is a class whose instances are classes (type and its subclasses)."""
+    return isinstance(value, type) and issubclass(value, type)
+
+
+class _OneArgumentTypeMeta(type):
+    """Lets ``isinstance(x, type)`` and ``issubclass(c, type)`` in a script ask about real classes."""
+
+    def __instancecheck__(cls, obj: Any) -> bool:
+        return isinstance(obj, type)
+
+    def __subclasscheck__(cls, sub: Any) -> bool:
+        # The sandbox's type (or a class derived from it) counts as type; anything else asks the builtin
+        return type.__subclasscheck__(cls, sub) or issubclass(sub, type)
+
+
+class _OneArgumentType(metaclass=_OneArgumentTypeMeta):
+    """The sandbox's ``type``: ``type(x)`` only."""
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        if len(args) != 1 or kwargs:
+            raise TypeError(_TYPE_ONE_ARGUMENT)
+        found = type(args[0])
+        return _OneArgumentType if _is_metaclass(found) else found
 
 
 _INPLACE_OPS = {
@@ -155,10 +529,309 @@ _INPLACE_OPS = {
     '@=': operator.imatmul,
 }
 
+# The same operators as plain binary operations: a new value, nothing changed in place
+_BINARY_OPS = {
+    '+=': operator.add,
+    '-=': operator.sub,
+    '*=': operator.mul,
+    '/=': operator.truediv,
+    '%=': operator.mod,
+    '**=': operator.pow,
+    '<<=': operator.lshift,
+    '>>=': operator.rshift,
+    '|=': operator.or_,
+    '^=': operator.xor,
+    '&=': operator.and_,
+    '//=': operator.floordiv,
+    '@=': operator.matmul,
+}
 
-def _guarded_getitem(obj: Any, key: Any) -> Any:
-    """Allow subscript access — RestrictedPython requires this guard."""
-    return obj[key]
+# The method a type defines when the operator changes its value in place
+_INPLACE_METHODS = {
+    '+=': '__iadd__',
+    '-=': '__isub__',
+    '*=': '__imul__',
+    '/=': '__itruediv__',
+    '%=': '__imod__',
+    '**=': '__ipow__',
+    '<<=': '__ilshift__',
+    '>>=': '__irshift__',
+    '|=': '__ior__',
+    '^=': '__ixor__',
+    '&=': '__iand__',
+    '//=': '__ifloordiv__',
+    '@=': '__imatmul__',
+}
+
+# ── Objects the script did not create ──────────────────────────────────────
+# Each run remembers the values the script reaches from outside itself: from a
+# module, from a class it did not define (also when seen through an instance),
+# or from a value already reached that way, by attribute, item, iteration or
+# import. The write guard (item and attribute assignment) and the in-place
+# operators refuse to change them, as they refuse the withheld shared objects.
+# Classes the script defines carry its module name.
+_SCRIPT_MODULE = '<agent_script>'
+_SCALARS = (type(None), bool, int, float, complex, str, bytes)
+# Values no write or in-place operator can change: not remembered, so a loop over methods keeps no garbage
+_UNREMEMBERED = _SCALARS + (FunctionType, BuiltinFunctionType, MethodType, MethodWrapperType, type, ModuleType)
+_NOT_THE_SCRIPTS = (
+    'an object the script did not create is not available in the sandbox; '
+    'make a copy with copy.deepcopy(x) (import copy) and change that instead.'
+)
+# A module or a class is not copied by copy.deepcopy, so its refusal says to make a value instead
+_NOT_THE_SCRIPTS_MODULE_OR_CLASS = (
+    'Changing a module, or a class the script did not define, is not available in the sandbox; '
+    'make a value of your own instead, such as a dict.'
+)
+# A missing entry in the run's record: never the value looked up (None included)
+_UNRECORDED = object()
+
+
+class SandboxRefusal(Exception):
+    """An item or iteration value the sandbox refuses; not a missing key or index, so lookup handlers do not hide it."""
+
+
+def _import_allowed(name: str, granted: FrozenSet[str]) -> bool:
+    """Whether the script may import *name*: a default module, a listed submodule, or a call's extra module."""
+    return name in _MODULE_NAMES or name.split('.')[0] in granted
+
+
+def _module_allowed(module: ModuleType, granted: FrozenSet[str], parent: Any = None, attr: str = '') -> bool:
+    """Whether *module* is one the script may import itself (reached as *parent*.*attr*, when given)."""
+    if module is builtins:
+        return False
+    name = getattr(module, '__name__', None)
+    if isinstance(name, str) and sys.modules.get(name) is module and _import_allowed(name, granted):
+        return True
+    # A submodule a module carries under another name (os.path), when that dotted name is allowed
+    if isinstance(parent, ModuleType):
+        alias = f'{getattr(parent, "__name__", "")}.{attr}'
+        return sys.modules.get(alias) is module and _import_allowed(alias, granted)
+    return False
+
+
+def _checked(
+    value: Any,
+    granted: FrozenSet[str],
+    error: type,
+    parent: Any = None,
+    attr: str = '',
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
+    """Return *value*, or raise *error* for the builtins, a module the script may not import, a withheld shared object, or a metaclass.
+
+    A module that passes is admitted for the run, so the attribute guard accepts it as a receiver.
+    """
+    if value is builtins or value is _BUILTINS_DICT:
+        raise error('The builtins are not available in the sandbox')
+    if isinstance(value, ModuleType):
+        # A module this run already admitted (imported, or checked as os.path) passes wherever it is read again
+        known = admitted is not None and admitted.get(id(value)) is value
+        if not known and not _module_allowed(value, granted, parent, attr):
+            raise error(f"Module '{getattr(value, '__name__', '?')}' is not available in the sandbox")
+        if admitted is not None:
+            admitted[id(value)] = value
+    shared = _SHARED_OBJECTS.get(id(value))
+    if shared is not None and shared[0] is value:
+        names = shared[1]
+        raise error(_not_available(next((n for n in names if n.rsplit('.', 1)[1] == attr), names[0])))
+    if _is_metaclass(value):
+        raise error(_CLASS_THAT_CREATES_CLASSES)
+    return value
+
+
+def _not_the_scripts(value: Any, foreign: Dict[int, Any] | None) -> bool:
+    """Whether *value* is a withheld shared object or one the script reached from outside itself."""
+    shared = _SHARED_OBJECTS.get(id(value))
+    if shared is not None and shared[0] is value:
+        return True
+    return foreign is not None and foreign.get(id(value), _UNRECORDED) is value
+
+
+def _remember(value: Any, foreign: Dict[int, Any] | None) -> None:
+    """Remember a non-scalar *value* as reached from outside the script (kept alive for the run)."""
+    if foreign is not None and not isinstance(value, _UNREMEMBERED):
+        foreign[id(value)] = value
+
+
+def _held_outside_script(obj: Any, name: str, value: Any, foreign: Dict[int, Any]) -> bool:
+    """Whether *obj*.*name* (= *value*) is held outside the script.
+
+    It is when *obj* is a module or a value already from outside, or when the
+    attribute is that very object in the namespace of a class the script did not
+    define (a shared class attribute, also seen through an instance). A value a
+    descriptor builds from the instance's own data (an Enum member's value, a
+    partial's args, an exception's args) is not.
+    """
+    if isinstance(obj, ModuleType) or _not_the_scripts(obj, foreign):
+        return True
+    if not isinstance(obj, type):
+        try:
+            if name in vars(obj):
+                return False  # the instance's own attribute
+        except TypeError:
+            pass
+    for klass in getattr(obj if isinstance(obj, type) else type(obj), '__mro__', ()):
+        held = vars(klass)
+        if name in held:
+            return held[name] is value and getattr(klass, '__module__', None) != _SCRIPT_MODULE
+    return False
+
+
+def _guarded_getattr(
+    obj: Any,
+    name: str,
+    default: Any = None,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
+    """RestrictedPython's attribute guard, plus each default module's name list and the module/builtins check.
+
+    The receiver is checked too, so a module or the builtins dict that reached
+    the script some other way (a call, a loop) cannot be used: a module receiver
+    must be one this run admitted or one the script may import.
+    """
+    if obj is _BUILTINS_DICT:
+        raise AttributeError('The builtins are not available in the sandbox')
+    if isinstance(obj, ModuleType):
+        if admitted is not None and admitted.get(id(obj)) is not obj:
+            if not _module_allowed(obj, granted):
+                raise AttributeError(f"Module '{getattr(obj, '__name__', '?')}' is not available in the sandbox")
+            admitted[id(obj)] = obj
+        allowed = _MODULE_NAMES.get(getattr(obj, '__name__', None))
+        if allowed is not None and name not in allowed:
+            raise AttributeError(_not_available(f'{obj.__name__}.{name}'))
+        # A name a module lacks raises (a listed name this Python does not have, too); it never reads as None
+        found = safer_getattr_raise(obj, name)
+    else:
+        found = safer_getattr(obj, name, default)
+    value = _checked(found, granted, AttributeError, obj, name, admitted)
+    if foreign is not None and not isinstance(value, _UNREMEMBERED) and _held_outside_script(obj, name, value, foreign):
+        _remember(value, foreign)
+    return value
+
+
+def _guarded_getitem(
+    obj: Any,
+    key: Any,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
+    """Subscript access (RestrictedPython requires this guard), with the module/builtins check on the item.
+
+    A refusal is a SandboxRefusal, so ``except KeyError`` does not take it for a missing key. A slice is a
+    new value, the script's own.
+    """
+    if obj is _BUILTINS_DICT:
+        raise SandboxRefusal('The builtins are not available in the sandbox')
+    value = _checked(obj[key], granted, SandboxRefusal, admitted=admitted)
+    if isinstance(key, slice):
+        return value
+    if _not_the_scripts(obj, foreign) or (isinstance(obj, type) and getattr(obj, '__module__', None) != _SCRIPT_MODULE):
+        _remember(value, foreign)
+    return value
+
+
+def _remembering(
+    iterator: Any, granted: FrozenSet[str], foreign: Dict[int, Any], admitted: Dict[int, ModuleType] | None
+) -> Any:
+    """Advance *iterator*, made from a value outside the script: each item goes through the item check and is remembered.
+
+    The iterator is advanced with ``next`` and never handed to ``iter`` again, so an iterator that counts or acts in
+    its ``__iter__`` sees exactly the one call it saw before the sandbox checked its items.
+    """
+    while True:
+        try:
+            item = next(iterator)
+        except StopIteration:
+            return
+        # Outside the handler: a check that refuses is the script's error, never an end of the iteration
+        _remember(_checked(item, granted, SandboxRefusal, admitted=admitted), foreign)
+        yield item
+
+
+def _guarded_getiter(
+    ob: Any,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
+    """Iteration (and unpacking): the items of a value from outside the script get the same check as an item read."""
+    if ob is _BUILTINS_DICT:
+        raise SandboxRefusal('The builtins are not available in the sandbox')
+    ob = default_guarded_getiter(ob)
+    if not _not_the_scripts(ob, foreign):
+        return ob
+    # The iterator is made here, so a value that cannot be iterated fails where the script iterates it (a generator
+    # expression included), not when the generator is first consumed. The item checks stay lazy.
+    return _remembering(iter(ob), granted, foreign, admitted)
+
+
+def _guarded_write(ob: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
+    """The write guard for item and attribute assignment and del: never an object the script did not create.
+
+    That is a remembered or withheld shared object, a module, or a class the script did not define.
+    """
+    if isinstance(ob, ModuleType) or (isinstance(ob, type) and getattr(ob, '__module__', None) != _SCRIPT_MODULE):
+        raise TypeError(_NOT_THE_SCRIPTS_MODULE_OR_CLASS)
+    if _not_the_scripts(ob, foreign):
+        raise TypeError('Changing ' + _NOT_THE_SCRIPTS)
+    return full_write_guard(ob)
+
+
+def _guarded_setattr(ob: Any, name: str, value: Any, *, foreign: Dict[int, Any] | None = None) -> None:
+    """The setattr builtin, through the sandbox's write guard."""
+    setattr(_guarded_write(ob, foreign=foreign), name, value)
+
+
+def _guarded_delattr(ob: Any, name: str, *, foreign: Dict[int, Any] | None = None) -> None:
+    """The delattr builtin, through the sandbox's write guard."""
+    delattr(_guarded_write(ob, foreign=foreign), name)
+
+
+def _counter_clone(counter: collections.Counter) -> collections.Counter:
+    """A new Counter of *counter*'s own type with its counts and instance attributes, built without its constructor.
+
+    ``dict.__new__`` makes the instance of the same class without running its ``__init__``, and ``dict.update`` copies
+    the counts as stored (``Counter.update`` would add to them). The instance attributes are copied one level deep, as
+    ``copy.copy`` would.
+    """
+    clone = dict.__new__(type(counter))
+    dict.update(clone, counter)
+    own = getattr(counter, '__dict__', None)
+    if own:
+        clone.__dict__.update(own)
+    return clone
+
+
+def _guarded_inplace(op: str, x: Any, y: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
+    """``x op= y`` through the write guard.
+
+    A type without an in-place form gets a new value as Python gives it. An
+    object the script did not create is refused. A list or dict (the values
+    the write guard lets a script change) changes in place; anything else gets
+    the new value of the plain operation, so it is never changed in place.
+    """
+    if not hasattr(type(x), _INPLACE_METHODS[op]):
+        return _INPLACE_OPS[op](x, y)
+    if _not_the_scripts(x, foreign):
+        raise TypeError(f"In-place '{op}' on {_NOT_THE_SCRIPTS}")
+    if type(x) in (dict, list) or hasattr(x, '_guarded_writes'):
+        return _INPLACE_OPS[op](x, y)
+    method = _INPLACE_METHODS[op]
+    if isinstance(x, collections.Counter) and getattr(type(x), method) is getattr(collections.Counter, method, None):
+        # A Counter's in-place operators take any mapping and keep its counting (|= keeps the larger count); its
+        # plain operators take only a Counter. So the in-place form runs on a copy: the same value, still a new one.
+        # The same for a script's subclass that inherits the operator. The copy is made here, never by the value's
+        # own copy(): a subclass's constructor may take other arguments, and its copy() may hand back the value
+        # itself, which the in-place form would then change
+        return _INPLACE_OPS[op](_counter_clone(x), y)
+    return _BINARY_OPS[op](x, y)
 
 
 # warnings.catch_warnings() swaps the interpreter-GLOBAL filter list, so two
@@ -224,6 +897,12 @@ def execute_sandboxed(
     # engine container's own access, not the user's.
     shared_host = is_shared_host()
     allowlist = _DEFAULT_ALLOWED_MODULES | (set() if shared_host else (allowed_modules or set()))
+    # A call's extra modules: no name list, but still no module they hold that is not itself allowed
+    granted = frozenset(allowlist - _DEFAULT_ALLOWED_MODULES)
+    # This run's values from outside the script, by id (see _held_outside_script)
+    foreign: Dict[int, Any] = {}
+    # This run's modules the script may use as attribute receivers (imported, or read and checked)
+    admitted: Dict[int, ModuleType] = {}
 
     # ── 1. Build safe builtins ─────────────────────────────────────────
     # RestrictedPython's safe_builtins is very minimal — it omits common
@@ -234,25 +913,48 @@ def execute_sandboxed(
 
     for _name in _EXTRA_SAFE_BUILTINS:
         sandbox_builtins[_name] = getattr(_builtins, _name)
+    sandbox_builtins['type'] = _OneArgumentType
+    sandbox_builtins['setattr'] = functools.partial(_guarded_setattr, foreign=foreign)
+    sandbox_builtins['delattr'] = functools.partial(_guarded_delattr, foreign=foreign)
 
     # ── 2. Inject allowlist-only __import__ ────────────────────────────
     original_import = __builtins__.__import__ if hasattr(__builtins__, '__import__') else __import__
 
-    def restricted_import(name: str, *args: Any, **kwargs: Any) -> Any:
+    def restricted_import(
+        name: str, globals_: Any = None, locals_: Any = None, fromlist: Any = (), level: int = 0
+    ) -> Any:
         top_level = name.split('.')[0]
-        if top_level not in allowlist:
+        if level or top_level == 'builtins' or not _import_allowed(name, granted):
             where = ' on RocketRide Cloud' if shared_host else ''
             raise ImportError(
                 f"Import of '{name}' is not allowed{where}. Allowed modules: {', '.join(sorted(allowlist))}"
             )
+        # ``from <default module> import <name>``: the name must be on the module's list (or a listed submodule)
+        listed = _MODULE_NAMES.get(name)
+        for item in fromlist or ():
+            if listed is not None and item not in listed and f'{name}.{item}' not in _MODULE_NAMES:
+                raise ImportError(_not_available(f'{name}.{item}'))
         try:
-            return original_import(name, *args, **kwargs)
+            module = original_import(name, globals_, locals_, fromlist, level)
         except ModuleNotFoundError:
             # Module is allowed but not installed — auto-install via pip
             if top_level not in _DEFAULT_ALLOWED_MODULES:
                 _pip_install(top_level)
-                return original_import(name, *args, **kwargs)
-            raise
+                module = original_import(name, globals_, locals_, fromlist, level)
+            else:
+                raise
+        # The module and each dotted prefix the import bound (import a.b as c binds a.b) are admitted receivers
+        parts = name.split('.')
+        for end in range(1, len(parts) + 1):
+            imported = sys.modules.get('.'.join(parts[:end]))
+            if isinstance(imported, ModuleType):
+                admitted[id(imported)] = imported
+        admitted[id(module)] = module
+        # Each imported name goes through the same module/builtins check as an attribute
+        for item in fromlist or ():
+            if hasattr(module, item):
+                _remember(_checked(getattr(module, item), granted, ImportError, module, item, admitted), foreign)
+        return module
 
     sandbox_builtins['__import__'] = restricted_import
 
@@ -261,12 +963,13 @@ def execute_sandboxed(
     # After execution, the collected output is in the ``printed`` variable.
     sandbox_globals: Dict[str, Any] = {
         '__builtins__': sandbox_builtins,
-        '_getattr_': safer_getattr,
-        '_getitem_': _guarded_getitem,
-        '_getiter_': default_guarded_getiter,
-        '_iter_unpack_sequence_': guarded_unpack_sequence,
-        '_write_': full_write_guard,
-        '_inplacevar_': lambda op, x, y: _INPLACE_OPS[op](x, y),
+        '_getattr_': functools.partial(_guarded_getattr, granted=granted, foreign=foreign, admitted=admitted),
+        '_getitem_': functools.partial(_guarded_getitem, granted=granted, foreign=foreign, admitted=admitted),
+        '_getiter_': functools.partial(_guarded_getiter, granted=granted, foreign=foreign, admitted=admitted),
+        # A for loop with a tuple target: each item goes through _getiter_ before it is unpacked
+        '_iter_unpack_sequence_': guarded_iter_unpack_sequence,
+        '_write_': functools.partial(_guarded_write, foreign=foreign),
+        '_inplacevar_': functools.partial(_guarded_inplace, foreign=foreign),
         '_print_': PrintCollector,
         '_unpack_sequence_': guarded_unpack_sequence,
         '__metaclass__': type,

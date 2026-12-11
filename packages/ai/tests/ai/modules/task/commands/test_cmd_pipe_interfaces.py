@@ -39,8 +39,8 @@ from ai.common.parameters import describe_parameters
 from ai.modules.task.commands.cmd_pipe import DeployPipeCommands
 
 #: The spec the control holds when the answer begins, and the one a restart puts on it meanwhile
-OLD = {'name': 'Old name', 'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {}}]}
-NEW = {'name': 'New name', 'components': [{'id': 'webhook_1', 'provider': 'webhook', 'config': {}}]}
+OLD = {'schema': 2, 'name': 'Old name', 'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {}}]}
+NEW = {'schema': 2, 'name': 'New name', 'components': [{'id': 'webhook_1', 'provider': 'webhook', 'config': {}}]}
 
 
 class _Control:

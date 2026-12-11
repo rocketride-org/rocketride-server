@@ -22,13 +22,13 @@
 # =============================================================================
 
 """
-The operator's CA bundle (R365): what both relays trust beside their usual roots, by a real TLS handshake.
+What the database doors' gate trusts beside its system roots, by a real TLS handshake.
 
-Before the conversion, an operator behind a private CA set one variable on the
-engine and every node's library trusted it: requests' REQUESTS_CA_BUNDLE,
-httpx's SSL_CERT_FILE, botocore's AWS_CA_BUNDLE, grpcio's
-GRPC_DEFAULT_SSL_ROOTS_FILE_PATH. Both relays now read RR_EGRESS_CA_BUNDLE and
-every one of those names, and add them beside their own roots.
+The operator's CA certificates reach the gate through the one outbound setting,
+RR_OUTBOUND_CA_FILE, read as every outbound client of the server reads it. The
+names the gate read before (RR_EGRESS_CA_BUNDLE, and the libraries' SSL_CERT_FILE,
+SSL_CERT_DIR, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE, AWS_CA_BUNDLE and
+GRPC_DEFAULT_SSL_ROOTS_FILE_PATH) add nothing.
 """
 
 import asyncio
@@ -36,7 +36,6 @@ import datetime
 import hashlib
 import logging
 import os
-import re
 import ssl
 from pathlib import Path
 
@@ -46,21 +45,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from ai.egress.trust import (
-    LEGACY_BUNDLES,
-    OPERATOR_BUNDLE,
-    OperatorBundleError,
-    OperatorRoots,
-    grpc_context,
-    http_context,
-    operator_roots,
-    verified_context,
-)
+from ai.common.utils.outbound import CA_FILE_VARIABLE
+from ai.egress.trust import OperatorBundleError, OperatorRoots, operator_roots, verified_context
 
-#: The names an operator may have set, as documented (trust's module text), pinned here on their own and not
-#: read from the loader's constants: a name dropped from the loader fails the cases below, never leaves them
-#: with it (CodeRabbit #3741 round 2, 4808983897)
-DOCUMENTED_LEGACY = (
+#: The names the gate read before RR_OUTBOUND_CA_FILE: none of them adds to its trust now.
+RETIRED = (
+    'RR_EGRESS_CA_BUNDLE',
     'SSL_CERT_FILE',
     'SSL_CERT_DIR',
     'REQUESTS_CA_BUNDLE',
@@ -68,12 +58,6 @@ DOCUMENTED_LEGACY = (
     'AWS_CA_BUNDLE',
     'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
 )
-EVERY_NAME = ('RR_EGRESS_CA_BUNDLE', *DOCUMENTED_LEGACY)
-
-
-def test_the_loader_reads_every_documented_name():
-    assert OPERATOR_BUNDLE == 'RR_EGRESS_CA_BUNDLE'
-    assert set(DOCUMENTED_LEGACY) <= set(LEGACY_BUNDLES)
 
 
 def _pki(folder: Path, label: str):
@@ -158,164 +142,68 @@ def pki(tmp_path_factory):
     return _pki(tmp_path_factory.mktemp('trust'), 'operator')
 
 
-# ==== Reading the bundles at the start ================================================
+# ==== Reading the operator's setting at the start =====================================
 
 
-def test_the_operators_bundle_that_does_not_load_stops_the_start_naming_it(tmp_path):
-    missing = tmp_path / 'nowhere.pem'
-    # the path as a literal (a Windows path's backslashes are no regex)
-    with pytest.raises(
-        OperatorBundleError, match=re.escape(f'RR_EGRESS_CA_BUNDLE names {missing}, which does not exist')
-    ):
-        operator_roots({OPERATOR_BUNDLE: str(missing)})
-    junk = tmp_path / 'junk.pem'
-    junk.write_text('not a certificate')
-    with pytest.raises(OperatorBundleError, match='holds no certificate the proxy can load'):
-        operator_roots({OPERATOR_BUNDLE: str(junk)})
-
-
-@pytest.mark.parametrize('name', DOCUMENTED_LEGACY)
-def test_a_stale_legacy_bundle_is_a_loud_error_and_the_service_starts_without_it(tmp_path, caplog, name):
-    # a stale AWS_CA_BUNDLE on a deployment that never used S3 did nothing before: it must not stop the engine
-    missing = tmp_path / 'stale.pem'
-    with caplog.at_level(logging.ERROR, logger='ai.egress.trust'):
-        roots = operator_roots({name: str(missing)})
-    assert roots == OperatorRoots()
-    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
-    assert name in record.getMessage() and str(missing) in record.getMessage()
-
-
-def test_every_name_set_is_read_once_and_a_directory_is_a_directory(pki, tmp_path):
-    ca, _ = pki
-    folder = tmp_path / 'certs'
-    folder.mkdir()
-    (folder / 'corp.pem').write_bytes(ca.read_bytes())
-    roots = operator_roots({OPERATOR_BUNDLE: str(ca), 'AWS_CA_BUNDLE': str(ca), 'SSL_CERT_DIR': str(folder)})
-    assert roots == OperatorRoots((str(ca),), (str(folder),))
+def test_the_gate_trusts_the_operators_outbound_ca_file(pki):
+    ca, leaf = pki
+    roots = operator_roots({CA_FILE_VARIABLE: str(ca)})
+    assert roots.files == (str(ca),) and roots.pem.count('-----BEGIN CERTIFICATE-----') == 1
+    assert _verifies(verified_context(roots), leaf)
     assert operator_roots({}) == OperatorRoots()
 
 
-def test_ssl_cert_dir_lists_directories_as_openssl_reads_it_and_each_is_trusted(pki, tmp_path, caplog):
+@pytest.mark.parametrize('name', RETIRED)
+def test_a_retired_name_set_alone_changes_nothing(pki, name):
+    # Each of the seven names the gate read before: its certificates now belong in RR_OUTBOUND_CA_FILE
     ca, leaf = pki
-    public, company = tmp_path / 'public-cas', tmp_path / 'company-cas'
-    public.mkdir()
-    company.mkdir()
-    (company / 'corp.pem').write_bytes(ca.read_bytes())
-    (tmp_path / 'other').mkdir()
-    other_ca, other_leaf = _pki(tmp_path / 'other', 'other')
-    (public / 'other.pem').write_bytes(other_ca.read_bytes())
-    missing = tmp_path / 'gone'
-    value = os.pathsep.join([str(public), str(company), str(missing)])
-    with caplog.at_level(logging.ERROR, logger='ai.egress.trust'):
-        roots = operator_roots({'SSL_CERT_DIR': value})
-    # each directory on its own: both CAs trusted, the missing one alone left out, named
-    # (a leaf from each directory: CodeRabbit #3741 round 3, 4812701719)
-    assert roots.directories == (str(public), str(company))
-    assert _verifies(verified_context(roots), leaf), 'the company directory'
-    assert _verifies(verified_context(roots), other_leaf), 'the public directory'
-    assert any(str(missing) in record.getMessage() for record in caplog.records)
-    # any other name is one path, never split
-    assert operator_roots({'SSL_CERT_FILE': value}) == OperatorRoots()
+    assert operator_roots({name: str(ca)}) == OperatorRoots()
+    assert not _verifies(verified_context(operator_roots({name: str(ca)})), leaf)
 
 
-def test_a_bundle_rotated_or_removed_after_the_start_changes_nothing(pki, tmp_path):
-    """Review item 9: read once at the start; a context built after the file is gone still trusts its CA, no error."""
+def test_a_file_the_setting_cannot_use_stops_the_start_in_its_own_words(pki, tmp_path):
     ca, leaf = pki
-    copy = tmp_path / 'rotated.pem'
-    copy.write_bytes(ca.read_bytes())
-    folder = tmp_path / 'dir'
-    folder.mkdir()
-    (folder / 'a.pem').write_bytes(ca.read_bytes())
-    for roots in (operator_roots({OPERATOR_BUNDLE: str(copy)}), operator_roots({OPERATOR_BUNDLE: str(folder)})):
-        copy.unlink(missing_ok=True)
-        (folder / 'a.pem').unlink(missing_ok=True)
-        assert _verifies(http_context(roots), leaf), 'HTTP relay'
-        assert _verifies(grpc_context(roots), leaf), 'gRPC relay'
-        assert _verifies(verified_context(roots), leaf), 'login lane'
+    junk = tmp_path / 'junk.pem'
+    junk.write_text('not a certificate')
+    keyed = tmp_path / 'keyed.pem'
+    keyed.write_text(ca.read_text() + leaf.read_text())
+    for path, words in (
+        (tmp_path / 'nowhere.pem', 'names a file that cannot be read as PEM text'),
+        (junk, 'names a file that holds no PEM certificate'),
+        (keyed, 'names a file that holds a private key'),
+    ):
+        with pytest.raises(OperatorBundleError) as refused:
+            operator_roots({CA_FILE_VARIABLE: str(path)})
+        assert str(refused.value).startswith(f'{CA_FILE_VARIABLE} {words}')
+        assert str(refused.value).endswith('the server does not start') and str(path) not in str(refused.value)
 
 
-def test_the_bundle_checked_at_the_start_is_the_bundle_trusted(pki, monkeypatch):
-    """
-    CodeRabbit #3741 round 2 (4808979207): the bundle was checked on one read and trusted from a second.
-
-    A file replaced between the two (by one holding no certificate) passed the
-    check and left the roots empty. One read now: the text checked is the text kept.
-    """
-    from ai.egress import trust
-
+def test_each_certificate_is_trusted_once_however_often_the_file_holds_it(pki, tmp_path):
     ca, leaf = pki
-    real = trust._certificates
-    reads = []
-
-    def replaced_after_the_first_read(path):
-        reads.append(path)
-        return real(path) if len(reads) == 1 else ''
-
-    monkeypatch.setattr(trust, '_certificates', replaced_after_the_first_read)
-    roots = operator_roots({OPERATOR_BUNDLE: str(ca)})
-    assert reads == [str(ca)]
+    twice = tmp_path / 'twice.pem'
+    twice.write_text(ca.read_text() + ca.read_text())
+    roots = operator_roots({CA_FILE_VARIABLE: str(twice)})
     assert roots.pem.count('-----BEGIN CERTIFICATE-----') == 1
     assert _verifies(verified_context(roots), leaf)
-
-
-def test_each_certificate_is_loaded_once_however_many_names_hold_it(pki, tmp_path):
-    """Egres's note on item 9: a hashed directory holds each certificate twice (its name, its hash); every context loads them."""
-    ca, leaf = pki
-    folder = tmp_path / 'hashed'
-    folder.mkdir()
-    (folder / 'corp.pem').write_bytes(ca.read_bytes())
-    (folder / 'abcd1234.0').write_bytes(ca.read_bytes())
-    roots = operator_roots({OPERATOR_BUNDLE: str(ca), 'SSL_CERT_DIR': str(folder)})
-    assert roots.pem.count('-----BEGIN CERTIFICATE-----') == 1
-    assert _verifies(verified_context(roots), leaf)
-
-
-def test_a_directory_with_no_certificate_is_refused_as_a_file_is(tmp_path, caplog):
-    """Review item 9: a directory is checked for a usable certificate under the same fatal-or-loud rule."""
-    empty = tmp_path / 'empty'
-    empty.mkdir()
-    (empty / 'README').write_text('no certificate here')
-    with pytest.raises(OperatorBundleError, match='holds no certificate the proxy can load'):
-        operator_roots({OPERATOR_BUNDLE: str(empty)})
-    with caplog.at_level(logging.ERROR, logger='ai.egress.trust'):
-        assert operator_roots({'SSL_CERT_DIR': str(empty)}) == OperatorRoots()
-    assert any('SSL_CERT_DIR' in record.getMessage() for record in caplog.records)
 
 
 # ==== What each relay trusts ==========================================================
 
 
-@pytest.mark.parametrize('name', EVERY_NAME)
-def test_each_name_is_trusted_by_both_relays_beside_their_roots(pki, name):
-    ca, leaf = pki
-    roots = operator_roots({name: str(ca)})
-    assert _verifies(http_context(roots), leaf), 'HTTP relay'
-    assert _verifies(grpc_context(roots), leaf), 'gRPC relay'
-    assert _verifies(verified_context(roots), leaf), 'login lane'
-
-
-def test_without_a_bundle_neither_relay_trusts_a_private_ca(pki):
+def test_without_a_bundle_the_verified_context_trusts_no_private_ca(pki):
     _, leaf = pki
-    assert not _verifies(http_context(OperatorRoots()), leaf)
-    assert not _verifies(grpc_context(OperatorRoots()), leaf)
     assert not _verifies(verified_context(OperatorRoots()), leaf)
 
 
-@pytest.mark.parametrize('name', EVERY_NAME)
-def test_a_bundle_never_removes_a_root(pki, tmp_path, name):
-    # Every root trusted without the variable is trusted with it: the bundle is only added
+def test_the_operators_certificates_never_remove_a_root(pki):
+    # Every root trusted without the setting is trusted with it: the operator's certificates are only added,
     # by each certificate's DER, never its subject: two CAs may share one, and a lost one would hide behind
-    # the other (CodeRabbit #3741 round 2, 4808983905)
+    # the other
     ca, _ = pki
-    roots = operator_roots({name: str(ca)})
-    for build in (http_context, grpc_context, verified_context):
-        before = _ders(build(OperatorRoots()))
-        after = _ders(build(roots))
-        assert before <= after and after - before == {_der(ca)}, build.__name__
-    # ... and a server another CA signed, trusted through a connection's own CA, still verifies beside it
-    other_ca, other_leaf = _pki(tmp_path, 'connection')
-    assert _verifies(http_context(roots, ca_pem=other_ca.read_text()), other_leaf)
-    assert _verifies(grpc_context(roots, ca_pem=other_ca.read_text()), other_leaf)
+    roots = operator_roots({CA_FILE_VARIABLE: str(ca)})
+    before = _ders(verified_context(OperatorRoots()))
+    after = _ders(verified_context(roots))
+    assert before <= after and after - before == {_der(ca)}
 
 
 def _subject_hash(pem_path: Path) -> str:
@@ -335,7 +223,7 @@ def _subject_hash(pem_path: Path) -> str:
 
 def test_a_bundle_never_removes_a_system_root_held_only_in_a_capath(pki, tmp_path, monkeypatch):
     """
-    CodeRabbit #3741 round 3 (4812701723): a root in the system's CA directory is not listed until a handshake uses it.
+    A root in the system's CA directory is not listed until a handshake uses it.
 
     So the DER sets above cannot see one go missing. Here the system's
     ``capath`` holds a root under its subject hash alone, and a leaf it signed
@@ -352,19 +240,18 @@ def test_a_bundle_never_removes_a_system_root_held_only_in_a_capath(pki, tmp_pat
     )
     # the premise: a capath root is not listed before it is used
     assert _der(system_ca) not in _ders(verified_context(OperatorRoots()))
-    roots = operator_roots({OPERATOR_BUNDLE: str(ca)})
-    for build in (grpc_context, verified_context):
-        assert _verifies(build(OperatorRoots()), system_leaf), f'{build.__name__}, no bundle'
-        assert _verifies(build(roots), system_leaf), f'{build.__name__}, the operator bundle beside it'
+    roots = operator_roots({CA_FILE_VARIABLE: str(ca)})
+    assert _verifies(verified_context(OperatorRoots()), system_leaf), 'no bundle'
+    assert _verifies(verified_context(roots), system_leaf), 'the operator bundle beside it'
 
 
 def test_the_system_contexts_verify_with_the_runtimes_default_flags(monkeypatch):
     """
-    CodeRabbit #3741 round 3 (4812701647): the base context was a bare SSLContext, without the default's flags.
+    A context built from a bare SSLContext would miss the default's flags.
 
     Python 3.13's ssl.create_default_context sets VERIFY_X509_STRICT and
-    VERIFY_X509_PARTIAL_CHAIN, which the gRPC relay's and the login lane's
-    contexts lost. They now take whatever flags the factory gives; a factory
+    VERIFY_X509_PARTIAL_CHAIN, which a bare context lacks. The verified
+    context (the doors' and the login lane's) takes whatever flags the factory gives; a factory
     setting VERIFY_X509_STRICT here stands in for 3.13 on any version.
     """
     from ai.egress import trust
@@ -379,8 +266,7 @@ def test_the_system_contexts_verify_with_the_runtimes_default_flags(monkeypatch)
     trust.default_verify_flags.cache_clear()
     monkeypatch.setattr(trust.ssl, 'create_default_context', strict_factory)
     try:
-        for build in (grpc_context, verified_context):
-            assert build(OperatorRoots()).verify_flags & ssl.VERIFY_X509_STRICT, build.__name__
+        assert verified_context(OperatorRoots()).verify_flags & ssl.VERIFY_X509_STRICT
     finally:
         trust.default_verify_flags.cache_clear()
     # and on the Python running this, exactly the default's flags
@@ -390,14 +276,14 @@ def test_the_system_contexts_verify_with_the_runtimes_default_flags(monkeypatch)
 
 def test_the_environment_never_replaces_the_system_roots(pki, monkeypatch):
     """
-    SSL_CERT_FILE naming one CA leaves the gRPC relay's and the lane's system roots as they were (review item 4).
+    SSL_CERT_FILE naming one CA leaves the gRPC relay's and the lane's system roots as they were.
 
     ssl.create_default_context reads OpenSSL's default paths, which
     SSL_CERT_FILE REPLACES on Linux and macOS (the public roots lost) and
     adds to on Windows; the base here reads neither, so the set is the same
-    with the variable as without it on every platform, and the variable's
-    CA comes in as the operator's bundle, beside it. The Linux run shows the
-    replacement this guards against.
+    with the variable as without it on every platform. The variable's CA is
+    not the operator's either: that is RR_OUTBOUND_CA_FILE alone. The Linux
+    run shows the replacement this guards against.
     """
     ca, _ = pki
     for name in ('SSL_CERT_FILE', 'SSL_CERT_DIR', 'ssl_cert_file'):
@@ -405,12 +291,85 @@ def test_the_environment_never_replaces_the_system_roots(pki, monkeypatch):
     before = _ders(verified_context(OperatorRoots()))
     monkeypatch.setenv('SSL_CERT_FILE', str(ca))
     assert _ders(verified_context(OperatorRoots())) == before
-    # read as the operator's bundle (R365's legacy name), it is added beside them, and it alone
-    added = _ders(verified_context(operator_roots({'SSL_CERT_FILE': str(ca)})))
-    assert before < added and added - before == {_der(ca)}
+    # nor is it read as the operator's: the gate's own roots are unchanged by it
+    assert _ders(verified_context(operator_roots({'SSL_CERT_FILE': str(ca)}))) == before
 
 
-def test_a_connection_with_the_check_off_trusts_nothing_and_checks_nothing(pki):
-    _, leaf = pki
-    context = http_context(OperatorRoots(), verify=False)
-    assert context.verify_mode == ssl.CERT_NONE and _verifies(context, leaf)
+# ==== A CA variable the doors no longer read is named at the start ===================
+
+
+def _start_warnings(monkeypatch, caplog, environ):
+    """The egress service's start with ``environ`` its only CA and proxy setting: the warnings of an unread variable."""
+    from ai.common.utils.outbound import PROXY_VARIABLE
+    from ai.egress.doors import pg_gate
+    from ai.egress.service import EgressService
+
+    monkeypatch.setattr(pg_gate, '_ROOTS', None)
+    for name in (*RETIRED, CA_FILE_VARIABLE, PROXY_VARIABLE):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    caplog.clear()
+    service = EgressService(workers=1)
+    try:
+        with caplog.at_level(logging.WARNING):
+            service.start()
+    finally:
+        service.stop()
+    return [record.getMessage() for record in caplog.records if 'no longer add' in record.getMessage()]
+
+
+@pytest.mark.parametrize('beside_the_ca_file', [False, True], ids=['alone', 'beside-RR_OUTBOUND_CA_FILE'])
+@pytest.mark.parametrize('name', RETIRED)
+def test_a_ca_variable_the_doors_no_longer_read_is_named_once_at_the_start(
+    pki, monkeypatch, caplog, name, beside_the_ca_file
+):
+    # Failing first: the doors stopped adding these variables' certificates without a word, so a private CA that
+    # reached a database through one gave a normal start and then a certificate failure at connect. Named whether or
+    # not RR_OUTBOUND_CA_FILE is set, since the operator may expect the old variable to add to it. SSL_CERT_FILE and
+    # SSL_CERT_DIR here name the private CA, not OpenSSL's default, so they are warned of too
+    ca, _ = pki
+    environ = {name: str(ca)}
+    if beside_the_ca_file:
+        environ[CA_FILE_VARIABLE] = str(ca)
+    warned = _start_warnings(monkeypatch, caplog, environ)
+    assert len(warned) == 1
+    assert warned[0].startswith(f'{name} is set; the database doors no longer add its certificates to their trust.')
+    assert f'needs that CA in the file {CA_FILE_VARIABLE} names' in warned[0]
+    # It says the variable still counts for the clients that read it, so an install whose other clients need it keeps it
+    assert warned[0].endswith(f'{name} still serves the clients that read it.')
+    # The variable is named, never what it points at
+    assert str(ca) not in warned[0]
+
+
+def test_every_such_variable_set_is_named_in_one_line(pki, monkeypatch, caplog):
+    # One line per start, however many are set, in RETIRED's order
+    ca, _ = pki
+    environ = {'AWS_CA_BUNDLE': str(ca), 'SSL_CERT_FILE': str(ca), 'REQUESTS_CA_BUNDLE': str(ca)}
+    warned = _start_warnings(monkeypatch, caplog, environ)
+    assert len(warned) == 1
+    listed = 'SSL_CERT_FILE, REQUESTS_CA_BUNDLE and AWS_CA_BUNDLE'
+    assert warned[0].startswith(
+        f'{listed} are set; the database doors no longer add their certificates to their trust.'
+    )
+    assert warned[0].endswith(f'{listed} still serve the clients that read them.')
+    assert str(ca) not in warned[0]
+
+
+@pytest.mark.parametrize(
+    'name, default', [('SSL_CERT_FILE', 'openssl_cafile'), ('SSL_CERT_DIR', 'openssl_capath')], ids=['file', 'dir']
+)
+def test_ssl_cert_file_or_dir_naming_the_openssl_default_is_warned_of_by_nothing(monkeypatch, caplog, name, default):
+    # A container's common setting: OpenSSL's own default carries no private CA
+    path = getattr(ssl.get_default_verify_paths(), default)
+    assert _start_warnings(monkeypatch, caplog, {name: path}) == []
+
+
+def test_ssl_cert_file_linked_to_the_openssl_default_is_warned_of_by_nothing(monkeypatch, caplog, tmp_path):
+    # The default is compared once links are followed, so a link to it counts as it
+    link = tmp_path / 'cert.pem'
+    try:
+        os.symlink(ssl.get_default_verify_paths().openssl_cafile, link)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f'this platform cannot make the link: {error}')
+    assert _start_warnings(monkeypatch, caplog, {'SSL_CERT_FILE': str(link)}) == []

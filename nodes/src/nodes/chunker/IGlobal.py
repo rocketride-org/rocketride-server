@@ -39,12 +39,22 @@ import threading
 
 from rocketlib import IGlobalBase
 
+from .IValidator import overlap_problem
+
 
 class IGlobal(IGlobalBase):
     """IGlobal for the Text Chunker node: the tokenizer cache, keyed by encoding name."""
 
     def beginGlobal(self):
-        """Create the empty tokenizer cache and its lock."""
+        """Check the node's own sizes, then create the empty tokenizer cache and its lock.
+
+        Raises:
+            ValueError: The node's overlap is not smaller than its chunk size: every call that keeps
+                them would fail, so the start does.
+        """
+        # The sizes are params, which self.config refuses: the node's stored values are in the full view
+        if problem := overlap_problem(self._resolved()):
+            raise ValueError(problem)
         self._lock = threading.Lock()
         self._encoders = {}
 

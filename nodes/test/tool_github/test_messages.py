@@ -6,8 +6,8 @@
 """No message text the node supplies contains '*': the engine splits error text on it.
 
 The engine writes an error as ``code*message*location`` (engLib/monitor/App.hpp) and the
-shell splits it with ``split('*')``, so an asterisk in a message cuts it short in the UI
-(the rule in ai/common/config.py, checked by test_credential_resolved.py). Two scans:
+shell splits it with ``split('*')``, so an asterisk in a message cuts it short in the UI.
+Two scans:
 
 - every string literal the node's source passes to an exception, a failure result, a
   warning or a walk stop, or assigns to a result's ``message``, and every module-level
@@ -21,13 +21,11 @@ Neither is the caller's input that two legacy messages repeat (``file_get`` and
 """
 
 import ast
-import json
 from pathlib import Path
 
 import pytest
-import requests
 
-from ._fake_github import FakeGitHub, app, app_config, dispatch, real_node
+from ._fake_github import FakeGitHub, app, app_config, dispatch, install, real_node
 from ._stubs import flat_config, scoped_stubs
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github'
@@ -131,9 +129,6 @@ START_CONFIGS = [
     {'credentialMap': {'*': {'appId': '1', 'privateKey': 'not a pem'}}},
     {'credentialMap': {'*': {'appId': '1', 'privateKey': 'x', '*': 1}}},
     {'credentialMap': {'*': {'appId': '1', 'privateKey': 'x', 'installationId': '1*2'}}},
-    {'credentialMap': {'acme/*': '${ROCKETRIDE_A'}},
-    {'credentialMap': {'acme/*': '${ROCKETRIDE_MISSING}'}},
-    {'credentialMap': json.dumps({'acme/*': '${ROCKETRIDE_MISSING}'})},
     {'credentialMap': {'acme/*': '<REDACTED>'}},
     {'credentialMap': '${ROCKETRIDE_MAP}'},
     {'credentialMap': '{"acme/*": '},
@@ -151,7 +146,7 @@ def test_no_start_error_or_warning_contains_an_asterisk(cfg):
 @pytest.fixture
 def github(monkeypatch):
     fake = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', fake)
+    install(monkeypatch, fake)
     return fake
 
 

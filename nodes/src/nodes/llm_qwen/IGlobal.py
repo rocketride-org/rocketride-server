@@ -29,33 +29,26 @@ class IGlobal(IGlobalBase):
     """
     The control's Qwen chat.
 
-    The node holds no key: its service declares a ``dashscope`` credential, so
-    the server resolves the connection its caller's levels chose (which names
-    the region's host), and the chat reaches DashScope through the egress
-    proxy, which writes the connection's key into each request.
+    The node fetches its ``dashscope`` connection (the key and the region's
+    host) when the pipeline starts and builds the chat from it.
     """
 
     chat: ChatBase | None = None
 
     def beginGlobal(self):
-        """
-        Build the control's chat on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Fetch the node's DashScope connection and build the chat from its key and region host."""
         # Import store definition
         from .qwen_client import Chat
 
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The node's DashScope connection
+        creds = self.server.credentials('dashscope')
 
         # Get the passed configuration
         config = self.config
-        self._chat = Chat(self.config.node.provider, config, bag, credential)
+        self._chat = Chat(self.config.node.provider, config, bag, creds.fields['apikey'], creds.fields['url'])
 
     def endGlobal(self):
         """Close the chat's clients and let it go."""

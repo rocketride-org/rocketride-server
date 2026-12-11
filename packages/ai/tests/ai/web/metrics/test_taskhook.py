@@ -26,7 +26,7 @@ Unit tests for the task hooks' periodic snapshot and engine block wiring.
 
 The hooks' ``metrics`` singleton and ``monitorMetrics`` are replaced with a
 fresh ``MetricsManager`` and a recorder that reads that manager's snapshot,
-as the engine does (R389), so nothing reaches stdout.
+as the engine does, so nothing reaches stdout.
 """
 
 import importlib
@@ -49,7 +49,7 @@ def hooked(monkeypatch):
     arrived = threading.Event()
 
     def record():
-        # The engine reads the snapshot itself (R389): no hook hands it one
+        # The engine reads the snapshot itself: no hook hands it one
         sent.append(manager._take_snapshot())
         arrived.set()
 
@@ -142,7 +142,7 @@ class TestHooks:
         def broken(self):
             raise RuntimeError('stdout closed')
 
-        # On the class: the manager's attributes are slots, so no method is replaced on one (R389)
+        # On the class: the manager's attributes are slots, so no method is replaced on one
         monkeypatch.setattr(MetricsManager, '_take_snapshot', broken)
         taskhook._taskMetricsObjectBegin('task', 0, None)
 

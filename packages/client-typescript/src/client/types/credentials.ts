@@ -61,6 +61,8 @@ export interface CredentialSummary {
 	origin: string;
 	/** Whether it can be used now. */
 	status: CredentialStatus;
+	/** On a create or update answer, what the saved fields ask for that its node will not do, one sentence each (a region a custom endpoint replaces); absent when there is none. The save stands. */
+	warnings?: string[];
 }
 
 /** What adding a credential sends: non-secret fields and secret fields apart. Its origin is its type's: none is sent. */
@@ -105,6 +107,12 @@ export interface CredentialRecord extends CredentialSummary {
 	 * still listed, and may still be changed or deleted.
 	 */
 	problem?: string;
+	/** On a `get` answer, the names of the secret fields it holds, sorted, never a value; absent otherwise and when `heldUnknown`. */
+	secretFieldsHeld?: string[];
+	/** On a `get` answer, set when the server cannot say which secret fields it holds (not active, or a saved secret that does not open); never beside `secretFieldsHeld`. */
+	heldUnknown?: boolean;
+	/** Why `heldUnknown`, in words a person reads. */
+	heldUnknownReason?: string;
 }
 
 /** Which of the person's credentials a list answers: each filter is optional. */
@@ -123,10 +131,24 @@ export interface UpdateCredentialParams {
 	name?: string;
 	/** New non-secret fields, replacing the old; for a type with scopes, `scopes` among them replaces what it allows. */
 	fields?: Record<string, unknown>;
-	/** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
+	/**
+	 * Secret fields to set, each non-empty: each replaces the field it names,
+	 * and every other secret field the connection holds is kept; the keyring
+	 * seals them together. On an update whose `fields` change where the key
+	 * goes, they replace the held ones whole instead, every required one
+	 * included. `{}` is refused: a field left out is kept, so it would change
+	 * nothing (a connection's secret is removed by deleting the connection).
+	 */
 	secretFields?: Record<string, string>;
 	/**
-	 * Beside `secretFields` (`{}` included), on a type whose fields decide where
+	 * Held optional secret fields to remove, by path, at least one, none of
+	 * them in `secretFields`. A required one is refused: it can only be
+	 * replaced. One the credential does not hold removes nothing; `get` says
+	 * which it holds.
+	 */
+	clearSecretFields?: string[];
+	/**
+	 * Beside `secretFields`, on a type whose fields decide where
 	 * its key goes: those sending fields as the person entering the key sees
 	 * them (as `sendingTo` reports them: a default filled, a blank left out),
 	 * such as `{ url: 'https://...' }`. The server refuses the key when the
@@ -151,11 +173,15 @@ export interface CredentialTargetResult {
 	scope?: string;
 	/** Whether it passed: the provider answered one of the statuses the type expects. */
 	ok: boolean;
-	/** The HTTP status the provider or the proxy answered; absent when none came back. */
+	/**
+	 * The HTTP status the provider answered, or, from an older server that
+	 * refused the request before the provider was reached, the proxy's own
+	 * HTTP status, with `refusal` set; absent when none came back.
+	 */
 	status?: number;
 	/** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
 	code?: string;
-	/** The proxy's refusal code when the proxy refused it before the provider saw it (`request_not_allowed`; for gRPC, the status's name). */
+	/** A refusal code an older server sent when it refused a request before the provider saw it; never set now. */
 	refusal?: string;
 	/** What it found, in words a person reads; never a body, a header's value or a secret. */
 	message: string;

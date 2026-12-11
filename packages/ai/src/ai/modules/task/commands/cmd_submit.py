@@ -46,16 +46,14 @@ The result carries the stamps of plan 3.1: ``token`` (the control id),
 ``address``, ``resolved`` (the rung, ``team`` names the answering team),
 ``version`` (absent on ``@spec``), ``engineKey``, ``converged``
 (``none``/``started``) and ``ignored`` (server-controlled arguments a NAME
-call passed: ``threads``, ``args``, ``env``, ``ttl``; on a SPEC call, what a
-``useExisting`` attach to a live control of another spec did not apply:
-``pipeline``, ``env``), and ``appId`` on a spec run started for an app. A
-spec call may name the app it runs for (``appId``, attribution only): the
-run is stamped with it and lives in the app's namespace
-(``TaskCommands.on_execute``); a NAME call ignores it and lists it in
-``ignored``, because a publication is paid for through its publisher. A spec
-call whose ``${ROCKETRIDE_*}`` values differ
-from those its live control runs with puts them on that control in place, so
-the request runs with them under the same control id.
+call passed: ``threads``, ``args``, ``env``, ``ttl``; on a SPEC call, an
+``env`` it sent, which no call applies, and what a ``useExisting`` attach to
+a live control of another spec did not apply: ``pipeline``), and ``appId``
+on a spec run started for an app. A spec call may name the app it runs for
+(``appId``, attribution only): the run is stamped with it and lives in the
+app's namespace (``TaskCommands.on_execute``); a NAME call ignores it and
+lists it in ``ignored``, because a publication is paid for through its
+publisher.
 
 The server adds no deadline of its own (plan 3.1): a request runs until the
 pipeline answers, fails, or the caller cancels its pipe. How long to wait is
@@ -120,8 +118,9 @@ class SubmitCommands(DAPConn):
                 app's own pipe, loaded by the server from a version it
                 serves the caller and run as a spec, R252), and optionally ``source``, ``data`` (inline
                 payload), ``objinfo``, ``mimetype``, ``pipelineTraceLevel``,
-                and the spec-only ``threads``/``args``/``env``/``ttl``/``appId``
-                (the app the spec is run for, ``TaskCommands.on_execute``). The
+                and the spec-only ``threads``/``args``/``ttl``/``appId``
+                (the app the spec is run for, ``TaskCommands.on_execute``). An
+                ``env`` is applied by no call: it is listed in ``ignored``. The
                 retired ``team`` option is refused (a root names the rung).
 
         Returns:
@@ -218,23 +217,18 @@ class SubmitCommands(DAPConn):
         """
         A SPEC call: the caller's ``@spec`` control of the spec's identity (plan 3.3, 3.4).
 
-        Runs the ordinary dev execute path (dev team, plans, env, the address
+        Runs the ordinary dev execute path (dev team, plans, the address
         grammar): the caller's control with the same ``project_id`` and
         resolved config is reused, any other spec gets a control of its own.
-        When that control runs with other ``${ROCKETRIDE_*}`` values than
-        this call resolves, they are put on it IN PLACE first (the restart
-        rules, ``apply_env``), so the request runs with the call's values on
-        the same control id.
         """
-        # Step 1: execute as a dev run, applying the call's values to a live
-        # control of the same spec; the token slot of the result is the control id
+        # Step 1: execute as a dev run; the token slot of the result is the control id
         execute_args = {key: value for key, value in args.items() if key not in ('name', 'data')}
         execute = {**request, 'command': 'execute', 'arguments': execute_args}
-        response = await self.on_execute(execute, apply_env=True)
+        response = await self.on_execute(execute)
         result = response.get('body') or {}
 
-        # Step 2: the control that answered, by its id, and what a useExisting
-        # attach did not apply
+        # Step 2: the control that answered, by its id, and what of the call
+        # it did not apply (an ``env``; a useExisting attach's other spec)
         control = self._server.control_by_key(result['token'])
         return control, self._stamps(
             control, converged=result.get('converged', 'none'), ignored=result.get('ignored') or []
@@ -387,7 +381,10 @@ class SubmitCommands(DAPConn):
             # refused admission is, before the binding or any frame (R314)
             if session is not None:
                 require_session(self, epoch, _SESSION_CHANGED)
-            self._server.admit_binding(control, task, correlation_id, caller)
+            # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
+            # never by the credential; a connection that does not say so is not it
+            dispatch = getattr(self, 'deploy_dispatch', False) is True
+            self._server.admit_binding(control, task, correlation_id, caller, dispatch=dispatch)
             # In flight from the open's send to the close's answer: the
             # engine's CPU meanwhile is billable work (R190), as a streamed
             # pipe's frames are (cmd_data's forward)

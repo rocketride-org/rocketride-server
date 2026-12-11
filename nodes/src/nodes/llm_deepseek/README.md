@@ -9,7 +9,7 @@ nodes that need an LLM. It can also be used directly via lanes: send a question 
 receive a generated answer out.
 
 Built on **LangChain's `ChatOpenAI`** client (DeepSeek exposes an OpenAI-compatible
-API), aimed at the DeepSeek API through the egress proxy on the node's connection (see
+API), aimed at the DeepSeek API with the key of the node's connection (see
 Authentication). Requests are made with **temperature 0**, and `max_tokens` is capped
 at the selected model's output-token limit.
 
@@ -65,29 +65,11 @@ The node has no `apikey` field and holds no key. Its service declares a `deepsee
 credential, so the key is the one held by an **Agent Connections** connection of the
 DeepSeek type: add one in Settings → Agent Connections with your DeepSeek API key,
 then choose it for the node (for yourself, your team or the workspace). The node
-reaches the DeepSeek API through the egress proxy, which writes the connection's key
-into each request; the node's client carries only a placeholder key. A pipeline
+fetches its key when the pipeline starts. A pipeline
 started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED`
 naming the node ("no connection chosen").
 
 ## Notes
-
-### Pipes saved before connections
-
-A pipe saved before connections existed still opens when it used the DeepSeek API:
-the `apikey` and `serverbase` it stored are dropped when it is converted, with a
-warning naming them. DeepSeek's API counts however its URL was written:
-`api.deepseek.com` over https, with or without `:443`, or over plain http with no
-port, bare or with `/v1` or `/beta`. (`http://api.deepseek.com:443` is not one of
-them and is refused like another server.) A pipe that used one of the Ollama-served models (`deepseek-r1:1.5b` through
-`deepseek-r1:671b`, and `deepseek-v3`) or their profiles is refused with "this node now
-reaches only DeepSeek's API; for your own server use the OpenAI-compatible node with an
-OpenAI-compatible connection". A server URL other than DeepSeek's API, a `${...}`
-reference included, is refused with "this node now reaches only DeepSeek's API: remove
-the serverbase to use DeepSeek's API, or for your own server use the OpenAI-compatible
-node with an OpenAI-compatible connection": move that component to `llm_openai_api`. A
-block left behind by an earlier selection (the Custom model's, after switching to a
-cloud model) is never read, so it refuses nothing.
 
 ### Save-time validation
 

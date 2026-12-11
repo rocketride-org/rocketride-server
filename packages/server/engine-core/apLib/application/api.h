@@ -34,6 +34,53 @@ const char **argv() noexcept;
 const std::vector<Text> &args() noexcept;
 bool elevated() noexcept;
 
+//-----------------------------------------------------------------------------
+/// @details
+///		Whether this process runs HOSTED, serving accounts that are not its
+///		operator's: the server is started `--saas` and its tasks `--hosted`,
+///		and neither can be removed by a pipeline (a pipeline's own copy of
+///		an option the engine sets is not passed on). Read from the command
+///		line, so nothing a task carries can change the answer.
+///
+///		Asked by the rules that hold only where a caller is a tenant - the
+///		process's dumpable flag, and the refusal of the engine's `$ENV[...]`
+///		macro in a task's JSON - and declared here, beside args(), because
+///		it was a file-local copy in the Linux platform's init and a second
+///		copy elsewhere would be one more place to disagree
+//-----------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool hosted() noexcept;
+
+//-----------------------------------------------------------------------------
+/// @details
+///		SEALS THE ENVIRONMENT AGAINST EXPANSION, once and for the whole
+///		process. Called at the end of a hosted engine's own start, after the
+///		command line, the user file's variables and the paths have been read.
+///
+///		WHY A PROCESS-WIDE LATCH AND NOT A SCOPE. `$ENV[...]` is read in one
+///		function, `util::Vars` expandEnvInplace, but that function is reached
+///		from eleven callers - the two tree expansions, `Vars::add`, the
+///		static one-key helpers used for URL paths and batch ids, a node's own
+///		path expansion, and `engLib.expand`, which is bound into every node's
+///		Python. Two of those run on threads a task cannot promise to reach,
+///		so a scope carried per thread cannot make the guarantee true. A latch
+///		read in the one function that does the reading covers every caller
+///		and every thread by construction.
+///
+///		NOTHING LEGITIMATE IS LOST. Every expansion after a hosted engine's
+///		start is a `%name%` substitution - batch ids, URL path keys,
+///		`%execPath%` through the binding - and the latch leaves that step
+///		untouched. The engine's own configuration with a macro in it is read
+///		during start, before this is called
+//-----------------------------------------------------------------------------
+ROCKETRIDE_CORE_API void sealEnvironment() noexcept;
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Whether the environment has been sealed. Read without a lock on
+///		every expansion, so it is an atomic that only ever goes one way
+//-----------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool environmentSealed() noexcept;
+
 int detectExecPath() noexcept;
 
 #if ROCKETRIDE_PLAT_WIN
@@ -47,6 +94,12 @@ int bootstrap(int argc, const char **argv, ErrorCode (*entry)()) noexcept;
 ROCKETRIDE_CORE_API file::Path execPath(bool stripExec = false) noexcept;
 inline auto execDir() noexcept { return execPath(true); }
 const file::Path &projectDir() noexcept;
+
+// The server's own source tree under a dev build's project directory:
+// <project>/rocketride-server when the project holds the server as that
+// submodule, else <project> itself; empty for an empty project. The one place
+// this rule is decided (python/init.cpp's paths, IServices::nodesRoot)
+file::Path serverSourceDir(const file::Path &project) noexcept;
 
 TextView buildHash() noexcept;
 TextView buildStamp() noexcept;

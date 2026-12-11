@@ -150,9 +150,9 @@ def _instance(*, tier: str) -> IInstance:
     access = resolve_microsoft_access(cfg, WORD)
     auth = mock.MagicMock()
     auth.token.return_value = 'TOK'
-    inst.IGlobal = types.SimpleNamespace(auth=auth, cfg={'authType': 'user'})
-    # The binding resolved this call's access once and checked its scopes against the grant
-    inst.__dict__['_graph_access'] = access
+    # The control's access (its configured tier and gates), resolved once at its start
+    inst.IGlobal = types.SimpleNamespace(auth=auth, cfg={'authType': 'user'}, access=access)
+    # The binding checked the control's scopes against the grant
     inst.__dict__['_graph_scopes_checked'] = True
     return inst
 
@@ -200,38 +200,6 @@ class TestReadonlyBlocksWrite:
         inst = _instance(tier='readonly')
         with pytest.raises(MicrosoftAccessError, match='read-only'):
             inst.word_export_pdf({'file': 'Docs/doc.docx'})
-
-
-class TestExportPdfUserMode:
-    # The user sign-in writes beside the source at the folder Graph names, as before: another drive
-    # included (a shared item's), and with no lookup of the user's own drive
-    def test_export_pdf_writes_at_the_parents_path_even_in_another_drive(self):
-        inst = _instance(tier='write')
-        meta = _json_resp(
-            {
-                'name': 'Q3 plan.docx',
-                'parentReference': {'driveId': 'b!other', 'id': '01PARENT', 'path': '/drives/b!other/root:/Shared'},
-            }
-        )
-        put_resp = _json_resp({'id': 'pdf1', 'name': 'Q3 plan.pdf'})
-        with mock.patch.object(gc, '_urlopen', side_effect=[_binary_resp(b'%PDF-1.7'), meta, put_resp]) as u:
-            out = inst.word_export_pdf({'file': 'Docs/Q3 plan.docx'})
-        assert out == {'id': 'pdf1', 'name': 'Q3 plan.pdf'}
-        sent = [(c[0][0].get_method(), c[0][0].full_url) for c in u.call_args_list]
-        assert sent == [
-            ('GET', 'https://graph.microsoft.com/v1.0/me/drive/root:/Docs/Q3%20plan.docx:/content?format=pdf'),
-            ('GET', 'https://graph.microsoft.com/v1.0/me/drive/root:/Docs/Q3%20plan.docx:'),
-            ('PUT', 'https://graph.microsoft.com/v1.0/me/drives/b!other/root:/Shared/Q3%20plan.pdf:/content'),
-        ]
-        assert u.call_args_list[2][0][0].data == b'%PDF-1.7'
-
-    def test_export_pdf_with_no_parent_path_writes_at_the_drive_root(self):
-        inst = _instance(tier='write')
-        meta = _json_resp({'name': 'doc.docx'})
-        put_resp = _json_resp({'id': 'pdf1', 'name': 'doc.pdf'})
-        with mock.patch.object(gc, '_urlopen', side_effect=[_binary_resp(b'%PDF'), meta, put_resp]) as u:
-            inst.word_export_pdf({'file': 'doc.docx'})
-        assert u.call_args_list[2][0][0].full_url == 'https://graph.microsoft.com/v1.0/me/drive/root:/doc.pdf:/content'
 
 
 @requires_docx

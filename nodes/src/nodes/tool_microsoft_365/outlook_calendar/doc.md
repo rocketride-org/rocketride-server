@@ -50,7 +50,7 @@ The agent discovers the `outlook_calendar_*` tools and calls them per its instru
 | Field | Required | Notes |
 | --- | --- | --- |
 | `microsoft.authType` | yes | `service` (Entra app, client credentials) or `user` (OAuth). |
-| Microsoft 365 users connection | for `service` | The Entra app's tenant, client ID and secret, and the users it may act as, held at the egress proxy (Settings > Agent Connections); the node holds none. |
+| Microsoft 365 users connection | for `service` | The Entra app's tenant, client ID and secret, and the users it may act as, fetched by the node when the pipeline starts (Settings > Agent Connections). |
 | `microsoft.userPrincipalName` | for `service` | Acting user's UPN — app-only calls target `/users/{upn}`. |
 | `microsoft.userToken` | for `user` | Populated by the sign-in button; broker-refreshed. |
 | `outlook_calendar.access` | no | `readonly` or `write` (default). Resolved by the shared `OUTLOOK_CALENDAR` access spec — scopes are never hand-entered. |

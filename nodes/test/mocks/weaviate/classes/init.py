@@ -26,7 +26,7 @@ Mock Weaviate initialization classes.
 """
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 
 @dataclass
@@ -39,10 +39,20 @@ class Timeout:
 
 
 @dataclass
+class GrpcConfig:
+    """gRPC channel configuration."""
+
+    channel_options: Optional[list] = None
+    credentials: Any = None
+
+
+@dataclass
 class AdditionalConfig:
     """Additional client configuration."""
 
     timeout: Optional[Timeout] = None
+    trust_env: bool = False
+    grpc_config: Optional[GrpcConfig] = None
 
 
 class Auth:

@@ -150,7 +150,8 @@ class IInstance(IInstanceBase):
             if store is None or store.client is None:
                 debug('Elasticsearch store/client is not initialized')
                 return
-            debug(f'writeQuestions text search index={store.index} query="{q_text}" mode=index')
+            # The question is the caller's text: the log carries its length only
+            debug(f'writeQuestions text search index={store.index} query_len={len(q_text)} mode=index')
             hits = store.search_text_all(
                 query=q_text,
                 batch_size=DEFAULT_TEXT_BATCH_SIZE,
@@ -163,7 +164,8 @@ class IInstance(IInstanceBase):
         else:
             client = self._os_get_client()
             index = self._os_get_index()
-            debug(f'writeQuestions search index={index} query="{q_text}" mode=index')
+            # The question is the caller's text: the log carries its length only
+            debug(f'writeQuestions search index={index} query_len={len(q_text)} mode=index')
             hits = client.search_text_all(
                 index=index,
                 query=q_text,

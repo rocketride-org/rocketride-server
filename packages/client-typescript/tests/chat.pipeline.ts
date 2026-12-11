@@ -109,6 +109,7 @@ export function getChatPipeline() {
 	const llmComponent = chooseLLM().component;
 
 	return {
+		schema: 2,
 		components: [
 			{
 				id: "chat_1",

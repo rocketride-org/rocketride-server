@@ -96,7 +96,7 @@ async def _dispatch(ttl, *, audience='=team/team-1', billing='', controls=None):
     ):
         captured['key'] = await start_server_task_as_team(
             server,
-            {'components': []},
+            {'schema': 2, 'components': []},
             attribution=unattended_attribution(audience, org_id='org-1', billing_stamp=billing),
             deployment=DeploymentRef(org_id='org-1', team_id=audience, project_id='proj-1'),
             trigger='schedule',
@@ -130,7 +130,7 @@ async def test_the_pipeline_rides_alongside_ttl_and_the_team_does_not():
     """The execute arguments carry pipeline + ttl, nothing implicit: who pays rides the trusted channel."""
     captured = await _dispatch(None)
     arguments = captured['arguments']
-    assert arguments['pipeline'] == {'components': []}
+    assert arguments['pipeline'] == {'schema': 2, 'components': []}
     assert set(arguments) == {'pipeline', 'ttl'}
     assert (captured['attribution'].rung, captured['attribution'].team_id) == ('team', 'team-1')
 

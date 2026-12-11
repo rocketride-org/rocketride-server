@@ -77,4 +77,4 @@ def resolve_node_config(provider: str, config: Dict[str, Any]) -> ConfigView:
     schema = node_schema(provider)
     if schema is None:
         raise ConfigError(f'The service {provider} was not found')
-    return resolveConfig(schema, IJson.toDict(config))
+    return resolveConfig(schema, IJson.toDict(config), provider=provider)

@@ -69,7 +69,7 @@ def backend(store):
 
 ACTOR = {'userId': 'user-1', 'display': 'Rod C', 'email': 'rod@example.com'}
 OTHER = {'userId': 'user-2', 'display': 'M Harris', 'email': 'mh@example.com'}
-PIPE = {'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': []}
+PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': []}
 
 
 # ============================================================================
@@ -201,6 +201,140 @@ class TestPublish:
                 await backend.publish('org-1', bad, PIPE, ACTOR)
             with pytest.raises(ValueError):
                 await backend.publish(bad, 'acme.proj-1', PIPE, ACTOR)
+
+    @pytest.mark.asyncio
+    async def test_a_pipe_without_its_format_marker_is_refused(self, backend):
+        """A pipe with no root ``schema: 2`` is refused with the format sentence, and no version is stored."""
+        # Deferred, as the backend's own import is: the task package's init pulls the task server
+        from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
+
+        unmarked = {key: value for key, value in PIPE.items() if key != 'schema'}
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', unmarked, ACTOR)
+
+        assert str(refused.value) == FORMAT_MARKER_MISSING
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
+    @pytest.mark.asyncio
+    async def test_a_pipe_holding_dollar_brace_text_is_published_as_written(self, backend):
+        """A ``${...}`` in a setting is text: the publish takes it, and the stored version holds it unchanged."""
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'source': 'webhook_1',
+            'components': [
+                {'id': 'webhook_1', 'provider': 'webhook', 'config': {}},
+                {
+                    'id': 'prompt_1',
+                    'provider': 'prompt',
+                    'config': {'instructions': ['${ROCKETRIDE_X}']},
+                    'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+                },
+            ],
+        }
+
+        try:
+            entry = await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+        except ValueError as refused:
+            pytest.fail(f'the publish was refused: {refused}')
+
+        artifact = await backend.artifact('org-1', 'acme.proj-1', entry['version'])
+        assert artifact['components'][1]['config'] == {'instructions': ['${ROCKETRIDE_X}']}
+
+    @pytest.mark.asyncio
+    async def test_a_component_with_no_config_is_published_as_a_start_takes_it(self, backend):
+        """A start gives a component with no config an empty one, so publish takes it too, and stores it as sent."""
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'components': [{'id': 'chat_1', 'provider': 'chat'}],
+        }
+
+        entry = await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        artifact = await backend.artifact('org-1', 'acme.proj-1', entry['version'])
+        assert artifact['components'] == [{'id': 'chat_1', 'provider': 'chat'}]
+
+    @pytest.mark.asyncio
+    async def test_a_setting_without_the_form_its_node_declares_is_refused_at_publish(self, backend):
+        """An old scope value on a database node: the resolver's pattern check refuses it, in the leaf's own words."""
+        from ai.common.node_config import node_schema
+
+        if node_schema('rocketride_vector') is None:
+            pytest.skip('rocketride_vector service definition is not loaded')
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'components': [{'id': 'vec_1', 'provider': 'rocketride_vector', 'config': {'scope': 'org'}}],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert 'rocketride_vector: ' in str(refused.value)
+        assert (
+            '"scope" must be @org (the default), @team, @me, @<team name> or =team/<team id>; an empty scope is read as @org'
+            in str(refused.value)
+        )
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
+    @pytest.mark.asyncio
+    async def test_a_reserved_value_any_source_reaches_is_refused_at_publish(self, backend):
+        """A published pipe is entered by any of its sources: a reserved value on a node one of them reaches is refused."""
+        from ai.common.node_config import node_schema
+        from ai.modules.task.engine_key import pipeline_stack
+
+        if node_schema('response_text') is None or pipeline_stack({'components': []}, '') is None:
+            pytest.skip('the engine (its schemas and its walk) is not loaded')
+        hook = {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'components': [
+                {'id': 'hook1', 'provider': 'webhook', 'config': dict(hook)},
+                {'id': 'hook2', 'provider': 'webhook', 'config': dict(hook)},
+                {
+                    'id': 'r1',
+                    'provider': 'response_text',
+                    'config': {'laneName': 'my_text'},
+                    'input': [{'lane': 'text', 'from': 'hook1'}],
+                },
+                {
+                    'id': 'r2',
+                    'provider': 'response_text',
+                    'config': {'laneName': 'metadata'},
+                    'input': [{'lane': 'text', 'from': 'hook2'}],
+                },
+            ],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert "Result key 'metadata' is reserved" in str(refused.value)
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
+    @pytest.mark.asyncio
+    async def test_a_config_its_node_refuses_is_refused_at_publish_by_the_check_a_start_makes(self, backend):
+        """Publish runs the start's component check on real nodes: a setting the node does not declare is refused."""
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            # old shape on purpose: the refusal of a key the node does not declare
+            'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {'notASetting': 1}}],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert str(refused.value).startswith('chat: ') and 'unknown config key "notASetting"' in str(refused.value)
+        assert await backend.versions('org-1', 'acme.proj-1') == []
 
 
 # ============================================================================

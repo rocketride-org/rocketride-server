@@ -101,13 +101,5 @@
 			"name": "parameters",
 			"properties": []
 		}
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": []
-	}
+	]
 }

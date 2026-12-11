@@ -33,6 +33,7 @@ Never put real credentials in value files. Use Kubernetes Secrets:
 # Create a secret with the engine's own credentials (a model provider's
 # API key goes in a connection, in Agent Connections, not here)
 kubectl create secret generic rocketride-secrets \
+  --from-literal=RR_APIKEY='your-engine-key' \
   --from-literal=RR_STORE_SECRET_KEY='{"access_key_id": "...", "secret_access_key": "..."}' \
   --from-literal=POSTGRES_PASSWORD='...'
 

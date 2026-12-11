@@ -55,7 +55,14 @@ STORE = {
     'mode': 'subscription',
     'billing': {'plans': [{'nickname': 'Pro', 'amount': 900, 'interval': 'month'}]},
 }
-PIPE = {'project_id': 'docBrain', 'name': 'Doc Brain', 'description': 'Reads', 'source': 'webhook_1', 'components': []}
+PIPE = {
+    'schema': 2,
+    'project_id': 'docBrain',
+    'name': 'Doc Brain',
+    'description': 'Reads',
+    'source': 'webhook_1',
+    'components': [],
+}
 LISTED_PIPE = {**PIPE, 'store': STORE}
 
 

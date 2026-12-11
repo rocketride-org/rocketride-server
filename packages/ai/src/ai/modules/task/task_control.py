@@ -59,12 +59,12 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from rocketride.types.task import TASK_METRICS, TASK_STATE, TASK_STATUS, TASK_STATUS_FLOW, TASK_TOKENS
 
 from ai.llm_usage import fold_llm_models
-from rocketlib.config import CREDENTIAL_KEY, ENGINE_OWNED_KEYS, ConfigError, _coerce, _type_error
+from rocketlib.config import CREDENTIAL_KEY
 
 from ai.account.audience import compose_owner, parse_audience
 from ai.account.roots import KIND_ORG, KIND_PUBLIC, KIND_TEAM, KIND_USER
@@ -73,15 +73,9 @@ from ai.common.parameters import resolve_call_params
 from ai.constants import CONST_SPEND_ALLOW_SECONDS
 
 from .engine_key import EngineContent, IndexMap, index_map_of
-from .pipeline import resolve_pipeline_env
-from .task_convert import STATE_KEY_FIELD
+from . import state_key
+from .state_key import STATE_KEY_FIELD
 from .types import EngineState, LAUNCH_TYPE, TaskError
-
-# A config value that IS one ``${ROCKETRIDE_*}`` placeholder and nothing else:
-# the one shape whose expansion takes the leaf's declared type (plan 6.2). A
-# placeholder inside a longer string stays text.
-WHOLE_PLACEHOLDER = re.compile(r'^\$\{ROCKETRIDE_[A-Za-z0-9_]+\}$')
-TYPED_LEAVES = ('integer', 'number', 'boolean')
 
 # The status field that marks a control a restart moved to another engine: it
 # reads stopped (``state`` CANCELLED, ``completed``, no start time) because no
@@ -89,131 +83,6 @@ TYPED_LEAVES = ('integer', 'number', 'boolean')
 # request will. True on such a control's status (``TaskControl.status_view``)
 # and absent from every other status body.
 STATUS_AWAITING_REQUEST_AFTER_RESTART = 'awaitingRequestAfterRestart'
-
-
-class CallerConfigError(ConfigError):
-    """
-    A control's env value does not fit the typed leaf its placeholder sits on.
-
-    The resolver's error class, so the engine and the server door refuse the
-    same way; ``path`` names the leaf for the door's ``field``.
-    """
-
-    def __init__(self, path: str, message: str) -> None:
-        """Keep the leaf path beside the message."""
-        super().__init__(message)
-        self.path = path
-
-
-def _child_key(node: Dict[str, Any], remaining: str) -> Optional[str]:
-    """
-    The stored key the next step of a dotted ``remaining`` path takes, or None.
-
-    A declared child name may itself carry a dot (a branch block such as
-    ``gpt-5.2``), so the stored keys are matched against the path, never the
-    path split at its dots: the longest key that is the remaining path or
-    leads it before a dot.
-    """
-    keys = [key for key in node if key == remaining or remaining.startswith(key + '.')]
-    return max(keys, key=len) if keys else None
-
-
-def _leaf_at(tree: Any, path: str) -> Any:
-    """The value at a dotted schema ``path`` of a stored config tree, or None."""
-    remaining, node = path, tree
-    while remaining:
-        if not isinstance(node, dict):
-            return None
-        key = _child_key(node, remaining)
-        if key is None:
-            return None
-        node, remaining = node[key], remaining[len(key) + 1 :]
-    return node
-
-
-def _set_leaf(tree: Dict[str, Any], path: str, value: Any) -> None:
-    """Set the value at a dotted schema ``path`` an ``_leaf_at`` walk reached."""
-    remaining, node = path, tree
-    while True:
-        key = _child_key(node, remaining)
-        if key == remaining:
-            node[key] = value
-            return
-        node, remaining = node[key], remaining[len(key) + 1 :]
-
-
-def _typed_leaf(raw: str, value: Any, descriptor: Dict[str, Any], path: str) -> Any:
-    """
-    The value a leaf that was one whole placeholder carries: parsed to its declared scalar type, else as expanded.
-
-    Args:
-        raw: The leaf's stored value: exactly one ``${ROCKETRIDE_*}`` placeholder.
-        value: The same leaf after ``resolve_pipeline_env``.
-        descriptor: The leaf descriptor it resolved from (its ``type``).
-        path: The leaf's dotted schema path, for the refusal.
-
-    Returns:
-        The typed value, or ``value`` itself when there is nothing to type.
-
-    Raises:
-        CallerConfigError: The env value does not parse as the leaf's type.
-    """
-    # Step 1: an unfilled placeholder, and every type but the typed scalars,
-    # stay as expanded
-    if not isinstance(value, str) or value == raw:
-        return value
-    kind = descriptor.get('type')
-    if kind not in TYPED_LEAVES:
-        return value
-
-    # Step 2: the resolver's own coercion. The refusal names the leaf, its
-    # type and the stored placeholder, never the env value it expanded to:
-    # the text goes back to a caller who may run with the team's environment
-    # without reading it
-    coerced = _coerce(value, descriptor)
-    if _type_error(kind, coerced):
-        raise CallerConfigError(path, f'"{path}" expects {kind} (from {raw})')
-    return coerced
-
-
-def typed_caller_config(stored: Dict[str, Any], expanded: Dict[str, Any], view: Any) -> Dict[str, Any]:
-    """
-    Give an expanded whole-placeholder leaf the type its schema declares.
-
-    ``resolve_pipeline_env`` expands textually, so ``${ROCKETRIDE_EDGE}`` on
-    an integer leaf arrives as the string ``"1024"``, which the node's
-    resolver refuses by contract (a string on an integer leaf is a
-    ``ConfigError``; coercing engine-side would accept wrong-type literals).
-    Here the schema and the pre-expansion value are both in hand: a leaf
-    whose STORED value is exactly one placeholder is parsed to its declared
-    integer/number/boolean; an unfilled placeholder, an embedded one and
-    every other type stay as expanded.
-
-    Args:
-        stored: The component's config as the spec stores it (placeholders in place).
-        expanded: The same config after ``resolve_pipeline_env`` (modified in place).
-        view: The resolved ``ConfigView`` of the component (keys, ``path_of``, ``descriptor_of``).
-
-    Returns:
-        ``expanded``.
-
-    Raises:
-        CallerConfigError: The env value does not parse as the leaf's type.
-    """
-    for key in view:
-        # Step 1: only a leaf the spec stores as one whole placeholder is typed
-        path = view.path_of(key)
-        raw = _leaf_at(stored, path)
-        if not isinstance(raw, str) or not WHOLE_PLACEHOLDER.fullmatch(raw):
-            continue
-
-        # Step 2: its expanded value takes the declared type, in place in the
-        # stored tree's shape the open carries
-        value = _leaf_at(expanded, path)
-        typed = _typed_leaf(raw, value, view.descriptor_of(key), path)
-        if typed is not value:
-            _set_leaf(expanded, path, typed)
-    return expanded
 
 
 # ==== Status notes ============================================================
@@ -257,7 +126,6 @@ def expand_note(note: Any, address: str, project_id: str) -> Any:
 if TYPE_CHECKING:
     from ai.account.file_store import DeclaredRoot
 
-    from .task_conn import TaskConn
     from .task_credentials import NodeCredential
     from .task_engine import TaskEngine
 
@@ -297,67 +165,22 @@ def is_control_id(value: Any) -> bool:
     return isinstance(value, str) and CONTROL_ID.match(value) is not None
 
 
-def with_engine_owned(resolved: Any, stored: Any) -> Any:
-    """
-    One component's resolved config with the sections the resolver skips but the engine reads, as the spec stores them.
-
-    The resolver drops a stored ``secureParameters`` block (``ENGINE_OWNED_KEYS``),
-    yet the engine decrypts it into the node's values, so two configs apart
-    only in an encrypted secret resolve to the same view. Both identities
-    built on a resolved config, the control match (``config_hash``) and the
-    key IGlobals are shared by (``TaskControl.resolved_caller_config``), put
-    the block back here, beside the resolved values, so they cannot disagree
-    on what counts as another configuration.
-
-    Args:
-        resolved: The component's resolved config (or what stands for it).
-        stored: The component's config as the spec stores it.
-
-    Returns:
-        ``resolved`` as given when it is not a config object or the stored
-        config carries none of those sections; otherwise a new dict with each
-        stored section copied in verbatim.
-    """
-    # Step 1: only a config object can carry a section, and only a stored
-    # config object holds one to copy
-    if not isinstance(resolved, dict) or not isinstance(stored, dict):
-        return resolved
-    owned = [key for key in sorted(ENGINE_OWNED_KEYS) if key in stored]
-    if not owned:
-        return resolved
-
-    # Step 2: a copy of the resolved values, each section beside them as stored
-    combined = dict(resolved)
-    for key in owned:
-        combined[key] = copy.deepcopy(stored[key])
-    return combined
-
-
 def config_hash(content: EngineContent) -> str:
     """
     The configuration half of a control's identity (plan section 1).
 
-    Hashes each component's RESOLVED config by stack index (defaults applied,
-    ``${ROCKETRIDE_*}`` placeholders unexpanded) with its stored encrypted
-    sections beside it (``with_engine_owned``): a spelled-out default and an
-    omitted one are one control, and two specs apart only in an encrypted
-    secret are two.
+    Hashes each component's RESOLVED config by stack index (defaults applied):
+    a spelled-out default and an
+    omitted one are one control, and so are two specs apart only in a key the
+    resolver skips.
 
     Args:
-        content: The spec's ``EngineContent``: its ``config_by_index`` and
-            ``stored_by_index`` are read.
+        content: The spec's ``EngineContent``: its ``config_by_index`` is read.
 
     Returns:
         sha256 over the sort-keyed JSON of the list.
     """
-    # Step 1: the resolved configs with the sections the resolver skipped
-    configs = [
-        with_engine_owned(resolved, stored)
-        for resolved, stored in zip(content.config_by_index, content.stored_by_index)
-    ]
-
-    # Step 2: their canonical digest
-    serialized = json.dumps(configs, sort_keys=True, default=str)
+    serialized = json.dumps(list(content.config_by_index), sort_keys=True, default=str)
     return hashlib.sha256(serialized.encode('utf-8')).hexdigest()
 
 
@@ -368,12 +191,8 @@ def global_key_of(resolved_config: List[Dict[str, Any]]) -> str:
     The bytes hashed are ``TaskControl.resolved_caller_config()``: one entry
     per component, in stack index order, holding the component's config as
     the node's schema RESOLVES it (defaults applied, the active branch only,
-    under the resolver's short names: the view ``config_hash`` hashes), its
-    ``${ROCKETRIDE_*}`` placeholders filled from the control's env, a leaf
-    that was one whole placeholder typed to its declared scalar, and the
-    stored ``secureParameters`` block verbatim where the spec carries one
-    (the resolver skips it, the engine decrypts it into the node's values).
-    That list is serialised canonically: JSON with sorted keys at every
+    under the resolver's short names: the view ``config_hash`` hashes), and
+    a credentialed node's resolved value. That list is serialised canonically: JSON with sorted keys at every
     depth, no whitespace (``,`` and ``:`` separators), ASCII escapes for
     anything else, encoded UTF-8. Nothing in it depends on the process (no
     dict order, no ``id()``, no ``repr`` of an object), nor on how the spec
@@ -384,8 +203,8 @@ def global_key_of(resolved_config: List[Dict[str, Any]]) -> str:
     the stored config (``caller_config()``), which the engine resolves.
 
     Args:
-        resolved_config: The resolved config by stack index, filled in and
-            typed, as ``resolved_caller_config()`` returns it.
+        resolved_config: The resolved config by stack index, as
+            ``resolved_caller_config()`` returns it.
 
     Returns:
         The SHA-256 of those bytes, as 64 lowercase hex characters.
@@ -816,15 +635,26 @@ class OpenPipe:
     Slots are numbered per engine, so the control keeps a list of records per
     slot (``TaskControl.open_pipes``): one per engine with that slot open.
 
+    A pipe answers only the caller who opened it: a later frame (a write, a
+    close, a cancel, a tool call on the pipe) is matched against ``opener``,
+    and one from another caller finds no record, exactly as a frame naming a
+    slot nobody opened (``DataCommands._attached_binding``). The opener is
+    the account, not the connection, so the same caller reconnecting keeps
+    their pipe (``caller_stamp.caller_identity``).
+
     Attributes:
         engine: The engine the pipe was opened on.
         trace_id: The request tree's wire ``traceId`` (``nodeId.engineId.n``).
         correlation_id: The server-minted request id the open carried.
+        opener: Who opened the pipe: ``caller_stamp.caller_identity`` of the
+            open's account.
+        bytes: The bytes the pipe's writes carried.
     """
 
     engine: 'TaskEngine'
     trace_id: str
     correlation_id: str
+    opener: Tuple[str, str, str]
     bytes: int = 0
 
 
@@ -846,23 +676,24 @@ class EngineShape:
         shared: True for a shared engine (its key names no owner).
         threads: The engine's thread count.
         launch_args: The launch arguments the engine is built with (``name``, ``args``).
-        env_source: Loads a private engine's default values at each start;
-            None for a shared engine.
         self_driven: True when the entry source drives itself (its service
             declares ``sourceKind`` ``listener`` or ``scan``, or none:
             ``EngineContent.self_driven``): the engine runs work no caller
-            sent, on its owner's default values. A ``request`` source (a
+            sent, on the configs its task file carries. A ``request`` source (a
             webhook, a chat, the Pipeline Tool) is False. The engine key
             implies it (the source's provider is part of the shape), so it
             never decides equality.
+        nodes: The published nodes the spec resolved, unpacked before the
+            engine starts; their digests are in ``key``.
     """
 
     key: str
     shared: bool
     threads: int
     launch_args: Dict[str, Any] = field(default_factory=dict, compare=False)
-    env_source: Optional[Callable[[], Awaitable[Dict[str, str]]]] = field(default=None, compare=False)
     self_driven: bool = field(default=False, compare=False)
+    # The published nodes it unpacks before it starts (``TaskControl.nodes``); the key holds their digests
+    nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True)
@@ -927,34 +758,39 @@ class TaskControl:
             stamped from the audience that answered, never derived.
         trigger: What fired a deployment run (``''``, ``'manual'``, ``'schedule'``, or
             ``'submit'`` for a name call started from a published artifact).
-        launch_owner / launch_type: The connection that launched it and how.
+        launch_type: How it was started (execute: every start is).
         project_id / source / provider: The pipeline's short id, entry
             component and that component's provider.
-        pipeline: The spec this control submitted (placeholders unexpanded).
-        config: The component config AS THE SPEC STORES IT (converted,
-            parameter tokens decoded, placeholders unexpanded) by STACK INDEX
+        pipeline: The spec this control submitted.
+        config: The component config AS THE SPEC STORES IT by STACK INDEX
             (``engine_key.stack_order``, the order the task file writes): what
             the frame that starts a binding carries to the engine as
-            ``_caller.config``, env-expanded (plan 5.3); the engine resolves
-            it against the node schemas itself.
+            ``_caller.config`` (plan 5.3); the engine resolves it against the
+            node schemas itself.
         config_hash: sha256 of the sort-keyed JSON of the RESOLVED config by
             stack index (defaults applied): the configuration half of the
             identity, so a spelled-out default is not another control.
-        global_key: The key the engine shares IGlobals by (``global_key_of``
-            over ``resolved_caller_config()``): every control whose nodes
-            resolve to the same values, its env filled in, shares one
-            IGlobal per node, however its spec spells them. It rides every
-            frame's ``_caller.globalKey``; ``refresh_global_key`` recomputes it.
-        credentials: Each node with a credential, by node id (egress proxy
-            plan §4), resolved with the spec as one ``NodeCredential``: the
+        global_key: A fingerprint of this control's resolved configuration,
+            stamped on every frame. The engine keys an IGlobal by control,
+            org, user AND this, so a request always runs on one built from
+            its own frame's configuration, and a changed configuration also
+            releases every caller's IGlobal of the control (``global_key_of``
+            over ``resolved_caller_config()``): two controls whose nodes
+            resolve to the same values carry the same key
+            however their specs spell them - and still never share an
+            IGlobal, since the control is part of its key too. It rides
+            every frame's ``_caller.globalKey``; ``refresh_global_key``
+            recomputes it.
+        credentials: Each node with a credential, by node id, resolved
+            with the spec as one ``NodeCredential``: the
             keyring row it runs on, the choice the ladder gives its caller
             (``task_credentials.select_account``); its scopes, the catalog
             names its label carries and the targets read from its config (a
             collection) kept for the approval; and the value its config
             carries under the reserved key ``credential`` (``{node,
             control, url, host, port, user, verify, scopes}``, ``scopes``
-            the catalog names). Not secret; the egress proxy reads the row
-            and scopes for every label of this control. The value names
+            the catalog names). Not secret; the credential fetch reads the row
+            and scopes for each node of this control. The value names
             this control, so the global key hashes a control of its own for
             a pipeline with one.
         parameters: The pipeline's ``parameters`` admission map (plan 5.2).
@@ -1022,6 +858,12 @@ class TaskControl:
             attached to one, tells the control's ``begin``, so a later move's
             ``end`` never overtakes it. Only whoever set it clears it: a later
             restart of the control waits for it before setting its own.
+        stopping: How many stops are ending the control
+            (``TaskServer.stop_task``), set before a stop's first await. While
+            it is nonzero a restart, or a submit's values, is refused
+            (TASK_STOPPED): either could move the control onto a new engine
+            the stop never stopped. A stop whose engine did not finish
+            stopping in time leaves it set, for the cleanup pass.
         lifecycle: Held while one task-lifecycle event of the control
             (``apaevt_task`` begin, end or restart) goes out to every
             connection (``TaskServer.broadcast_task_event``). The server and
@@ -1083,9 +925,8 @@ class TaskControl:
     rung: str = 'spec'
     trigger: str = ''
 
-    # Launch type and owning connection
-    launch_owner: Optional['TaskConn'] = None
-    launch_type: LAUNCH_TYPE = LAUNCH_TYPE.LAUNCH
+    # Launch type: every start is execute
+    launch_type: LAUNCH_TYPE = LAUNCH_TYPE.EXECUTE
 
     # The pipeline this control submitted
     project_id: Optional[str] = None
@@ -1100,11 +941,10 @@ class TaskControl:
     config_hash: str = ''
 
     # The key of the IGlobals this control's bindings run on: the hash of
-    # its resolved configuration with its env filled in
-    # (``resolved_caller_config()``), so every control of the same resolved
-    # configuration shares them. Rides every frame's _caller; recomputed by
-    # ``refresh_global_key`` whenever ``env`` or ``config`` changes. Empty
-    # until the start computes it
+    # its resolved configuration (``resolved_caller_config()``), so every
+    # control of the same resolved configuration shares them. Rides every
+    # frame's _caller; recomputed by ``refresh_global_key`` whenever
+    # ``config`` changes. Empty until the start computes it
     global_key: str = ''
 
     # Caller-side run settings: never part of the engine key
@@ -1112,23 +952,12 @@ class TaskControl:
     trace_level: Optional[str] = None
     ttl: int = 0
 
-    # The ROCKETRIDE_* values this control's bindings run with, resolved once
-    # from its environment chain (plan 6.2): org, env_team, the ledger user;
-    # rides _caller.env
-    env: Dict[str, str] = field(default_factory=dict)
-
     # Each credentialed node's keyring row, scopes and resolved value, by node
-    # id (egress proxy plan §4), resolved with the spec as one record. The map
-    # is replaced whole in one assignment, never changed in place: the egress
-    # proxy reads a node's row and scopes from its own thread, and one record
-    # never pairs a row with another spec's scopes
+    # id, resolved with the spec as one record. The map is replaced whole in
+    # one assignment, never changed in place: the credential fetch reads a
+    # node's row and scopes from it, and one record never pairs a row with
+    # another spec's scopes
     credentials: Dict[str, 'NodeCredential'] = field(default_factory=dict, repr=False, compare=False)
-
-    # The RocketRide cloud databases this control's DB nodes may open, as
-    # dsn_key -> the owner the account approved FOR THIS CONTROL'S RUN
-    # (SDD 4.4); empty without DB nodes. Authorized when the control is
-    # created; the engine it holds must have been handed exactly these
-    db_approved: Dict[str, str] = field(default_factory=dict, repr=False, compare=False)
 
     # The pipes this control has open, by slot (plan 3.1 P1/P2), and what its
     # bindings did so far (plan 7.5). An engine numbers its own slots, so one
@@ -1168,6 +997,13 @@ class TaskControl:
     version: Optional[int] = None
     pinned: bool = False
 
+    # The published nodes the spec names, as the caller's rungs served them at its start (node_store.resolve)
+    nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+    # The keyring rows a node's fetch served to a caller other than the control's own (their own row, chosen at
+    # fetch time): a write of one reaches this control's IGlobals too (TaskServer.connection_changed)
+    caller_rows: Set[str] = field(default_factory=set, repr=False)
+
     # The declared roots, resolved through the owner when the control started
     # (plan 2.5): ``self.files`` reaches them and nothing else beyond its anchor
     roots: Tuple['DeclaredRoot', ...] = ()
@@ -1203,6 +1039,10 @@ class TaskControl:
     # the moved run's end is told first, and a later restart waits for either
     # before setting its own
     restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
+
+    # How many stops (a terminate, an idle expiry) are ending this control:
+    # while any is, a restart or a submit's values are refused
+    stopping: int = field(default=0, repr=False, compare=False)
 
     # Held while one task-lifecycle event of this control (begin, end,
     # restart) goes out to every connection, so the next one starts only
@@ -1303,50 +1143,25 @@ class TaskControl:
             body['pipes'] = pipes[:1] + [names.author(name) for name in pipes[1:]]
         return body
 
-    def caller_config(self, env: Optional[Mapping[str, str]] = None) -> List[Dict[str, Any]]:
+    def caller_config(self) -> List[Dict[str, Any]]:
         """
-        The config a binding's first frame carries to the engine: ``config`` by stack index, expanded for THIS control (plan 5.3).
+        The config a binding's first frame carries to the engine: ``config`` by stack index, for THIS control (plan 5.3).
 
-        The ``${ROCKETRIDE_*}`` placeholders are filled from the control's own
-        env (resolved once from its environment chain, least privilege), a
-        leaf that was one whole placeholder takes its declared scalar type
-        (``typed_caller_config``), and a node with a credential carries its
-        resolved value under ``credential``; the engine builds this control's
-        IGlobal set from it and keeps nothing it cannot rebuild from the next open.
-
-        Args:
-            env: The values to fill the placeholders from instead of the
-                control's own: a self-driven source's engine writes its one
-                control's config with the values it started with
-                (``caller_config_by_id``). None, as every open, fills in ``env``.
+        Each component's config as the spec stores it, and a node with a
+        credential carries its resolved value under ``credential``; the
+        engine builds this control's IGlobal set from it and keeps nothing it
+        cannot rebuild from the next open.
 
         Returns:
             A new list, one config per component in stack order.
-
-        Raises:
-            CallerConfigError: An env value does not fit its typed leaf.
         """
-        expanded = list(resolve_pipeline_env({'config': self.config}, self.env if env is None else env)['config'])
+        entries = copy.deepcopy(list(self.config))
         components = self.index_map.order((self.pipeline or {}).get('components', []) or [])
-        for index, (component, stored) in enumerate(zip(components, self.config)):
-            if index >= len(expanded) or not isinstance(stored, dict):
-                continue
-            # The component's resolved view, from the same per-control cache
-            # the parameters map reads: the schema is resolved once per
-            # component for the control's life
-            component_id = str(component.get('id') or '')
-            if component_id not in self.param_views:
-                self.param_views[component_id] = node_config.resolve_node_config(
-                    str(component.get('provider') or ''), stored
-                )
-            view = self.param_views[component_id]
-            if view is not None:
-                typed_caller_config(stored, expanded[index], view)
 
         # The credentialed nodes' values, which the stored config never holds
-        return self._with_credentials(expanded, components)
+        return self._with_credentials(entries, components)
 
-    def caller_config_by_id(self, env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+    def caller_config_by_id(self) -> Dict[str, Any]:
         """
         ``caller_config`` by component id: what a self-driven source's engine writes for each component in its task file.
 
@@ -1355,48 +1170,36 @@ class TaskControl:
         from an open (``TaskEngine._build_task``). Keyed by id, so the writer
         puts each config on the very component it was resolved for.
 
-        Args:
-            env: The values to fill the placeholders from (see ``caller_config``).
-
         Returns:
             ``{component id: config}``, one entry per component of the spec.
-
-        Raises:
-            CallerConfigError: An env value does not fit its typed leaf.
         """
         # The same stack order caller_config follows, so entry i is component i's
         components = self.index_map.order((self.pipeline or {}).get('components', []) or [])
         return {
             str(component.get('id') or ''): entry
-            for component, entry in zip(components, self.caller_config(env))
+            for component, entry in zip(components, self.caller_config())
             if isinstance(component, dict)
         }
 
     def resolved_caller_config(self) -> List[Dict[str, Any]]:
         """
-        What the global key hashes: each component's config as its node RESOLVES it, filled for THIS control.
+        What the global key hashes: each component's config as its node RESOLVES it, for THIS control.
 
         By stack index, the same order as ``config``. Each entry is the view
         the node's schema resolves from the stored config (defaults applied,
         the active branch only, under the resolver's short names: the view
-        ``config_hash`` hashes), with the control's ``${ROCKETRIDE_*}``
-        values filled in and a leaf that was one whole placeholder typed to
-        its declared scalar, exactly as ``caller_config`` types it; beside
-        those values, the stored ``secureParameters`` block verbatim where
-        the spec carries one: the resolver skips it, yet the engine decrypts
-        it into the node's values, so two configs apart only in an encrypted
-        secret are two keys; and, for a node with a credential, its resolved
-        value under ``credential``, which names this control, so such a
-        pipeline never shares an IGlobal with another control. Each view is
-        resolved here from the stored config itself, never taken from the
-        parameters map's cache. An entry that is not a config object keys as
-        the open carries it. What an open carries is still ``caller_config()``.
+        ``config_hash`` hashes); and, for a node with a credential, its
+        resolved value under ``credential``, which names this control, so
+        such a pipeline never shares an IGlobal with another control. Each
+        view is resolved here from the stored config itself, never taken from
+        the parameters map's cache. An entry that is not a config object keys
+        as the open carries it. What an open carries is still
+        ``caller_config()``.
 
         Returns:
             A new list, one entry per component in stack order.
 
         Raises:
-            CallerConfigError: An env value does not fit its typed leaf.
             ConfigError: A component's config does not resolve (a start
                 refuses such a spec before it computes any key).
         """
@@ -1406,27 +1209,15 @@ class TaskControl:
         for index, stored in enumerate(self.config):
             # Step 2: an entry that is not a config object keys as carried
             if not isinstance(stored, dict):
-                resolved.append(resolve_pipeline_env({'config': stored}, self.env)['config'])
+                resolved.append(copy.deepcopy(stored))
                 continue
 
-            # Step 3: the node's view of this very config
+            # Step 3: the node's view of this very config, its resolved values
             component = components[index] if index < len(components) else {}
             view = node_config.resolve_node_config(str(component.get('provider') or ''), stored)
+            resolved.append(copy.deepcopy(view.to_dict()))
 
-            # Step 4: the resolved values with this control's env filled in,
-            # each whole-placeholder leaf given its declared type
-            values = view.to_dict()
-            filled = resolve_pipeline_env({'config': values}, self.env)['config']
-            for key, raw in values.items():
-                if isinstance(raw, str) and WHOLE_PLACEHOLDER.fullmatch(raw):
-                    filled[key] = _typed_leaf(raw, filled.get(key), view.descriptor_of(key), view.path_of(key))
-
-            # Step 5: the sections the resolver skips but the engine reads
-            # (the encrypted secrets), as the spec stores them: the same
-            # helper the control match (config_hash) puts them back with
-            resolved.append(with_engine_owned(filled, stored))
-
-        # Step 6: each credentialed node's value, as the open carries it: it
+        # Step 4: each credentialed node's value, as the open carries it: it
         # names this control, so such a pipeline keys an IGlobal of its own
         return self._with_credentials(resolved, components)
 
@@ -1463,11 +1254,10 @@ class TaskControl:
                 entry = entries[index] = {}
             entry[CREDENTIAL_KEY] = copy.deepcopy(credential.value)
             # Deferred: task_credentials reads the egress types, which this module's importers need not load
-            from .task_convert import state_key_rule
             from .task_credentials import fill_state_key
 
             key = (
-                fill_state_key(pin, credential.account, state_key_rule(component.get('provider')))
+                fill_state_key(pin, credential.account, state_key.state_key_rule(component.get('provider')))
                 if pin is not None
                 else None
             )
@@ -1477,10 +1267,9 @@ class TaskControl:
 
     def refresh_global_key(self) -> str:
         """
-        Recompute ``global_key`` from this control's config and env as they are now.
+        Recompute ``global_key`` from this control's config as it is now.
 
-        Called whenever ``env`` or ``config`` is assigned: the start, once
-        both are set, and a later change of the control's environment. The
+        Called whenever ``config`` is assigned: the start, once it is set. The
         key is the hash of the RESOLVED configuration
         (``resolved_caller_config``, see ``global_key_of`` for the bytes), so
         a spec that writes a default out shares with one that leaves it out.
@@ -1490,17 +1279,9 @@ class TaskControl:
 
         Returns:
             The new key (also stored on the control).
-
-        Raises:
-            CallerConfigError: An env value does not fit its typed leaf (the
-                key is left as it was).
         """
-        # Step 1: the config the opens carry, built and validated as an open
-        # builds it; a value that does not fit refuses here, naming the leaf
-        self.caller_config()
-
-        # Step 2: the canonical hash of the resolved configuration is the key
-        # the engine shares IGlobals by
+        # The canonical hash of the resolved configuration is the key the
+        # engine shares IGlobals by
         self.global_key = global_key_of(self.resolved_caller_config())
         return self.global_key
 
@@ -1553,16 +1334,14 @@ class TaskControl:
         """
         Put a checked spec on this control: every field derived from the pipeline, every cache reset.
 
-        The ONE place a live control's spec changes (a restart, a submit
-        whose environment values differ). ``spec`` is a control the server
-        checked the new spec on (``identity_copy`` for a restart, the call's
-        own control for a submit). The control keeps its id, its registry
-        entry, its holds, its idle clock, its counts and its caller-side
-        settings (ttl, trace level), which the caller updates itself.
+        The ONE place a live control's spec changes (a restart). ``spec`` is
+        a control the server checked the new spec on (``identity_copy``). The
+        control keeps its id, its registry entry, its holds, its idle clock,
+        its counts and its caller-side settings (ttl, trace level), which the
+        caller updates itself.
 
         Args:
-            spec: The checked control whose pipeline, config and values this
-                control takes.
+            spec: The checked control whose pipeline and config this control takes.
         """
         # Step 1: the pipeline and what is read straight off it; its parameters
         # map is set up again and the views and index cache built for the old
@@ -1571,23 +1350,20 @@ class TaskControl:
         self.provider = spec.provider
         self.setup_declared_parameters()
 
-        # Step 2: the configuration the opens carry, its identity, the values
-        # filling it and the key the engine shares IGlobals by, all computed
-        # together by the check
+        # Step 2: the configuration the opens carry, its identity and the key
+        # the engine shares IGlobals by, all computed together by the check
         self.config = [dict(entry) for entry in spec.config]
         self.config_hash = spec.config_hash
-        self.env = dict(spec.env)
         self.global_key = spec.global_key
 
-        # Step 3: what the check resolved for the run: its declared roots,
-        # the databases the account approved for it and each node's
-        # credential. A submit checks its spec on the call's own control, so
-        # its credential values name that control: they are this one's from
+        # Step 3: what the check resolved for the run: its declared roots and
+        # each node's credential. A spec checked on another control has
+        # credential values that name that control: they are this one's from
         # here, and the key that hashes them is computed again. Each node's
         # row, scopes and value move as one record, in one assignment: the
-        # egress proxy reads them from its own thread
+        # credential fetch reads them
         self.roots = spec.roots
-        self.db_approved = dict(spec.db_approved)
+        self.nodes = dict(spec.nodes)
         self.credentials = {
             node: replace(credential, value={**copy.deepcopy(credential.value), 'control': self.control_id})
             for node, credential in spec.credentials.items()
@@ -1619,31 +1395,6 @@ class TaskControl:
             True when ``engine`` is one of the control's drains.
         """
         return engine is not None and any(drain.engine is engine for drain in self.draining)
-
-    def global_key_on(self, engine: Optional['TaskEngine']) -> str:
-        """
-        The global key this control's requests use on ``engine``.
-
-        The key its requests opened under on an engine it drains; its own
-        key on the engine of its spec; none on any other engine (an engine
-        it moved off and holds no more).
-
-        Args:
-            engine: An engine.
-
-        Returns:
-            The key, or '' when the control runs nothing there.
-        """
-        # Step 1: requests still finishing there opened under the old key
-        for drain in self.draining:
-            if drain.engine is engine:
-                return drain.global_key
-
-        # Step 2: the engine of its spec runs on its own key; an engine it
-        # moved off runs nothing of it
-        if engine is not None and engine is self.task and not self.moved:
-            return self.global_key
-        return ''
 
     def held_engines(self) -> List['TaskEngine']:
         """
@@ -1876,7 +1627,10 @@ class TaskControl:
         """
         The status body THIS control's holders may see (plan 7.5).
 
-        Every holder gets the engine's availability. On a private engine the
+        Every holder gets the engine's availability, and a body named for its
+        own pipeline (``display_name``), on a private engine too: two
+        controls of one owner may hold one private engine, whose own name is
+        only the first holder's. On a private engine the
         engine's counters are the owner's own work and pass through. On a
         shared engine they are every holder's work: the counts become this
         control's own, the tokens this control's own share (R107), rates and
@@ -1918,6 +1672,11 @@ class TaskControl:
         # addresses; each sees its own door, never the first holder's.
         if isinstance(body.get('notes'), list):
             body['notes'] = [expand_note(note, self.address, self.project_id) for note in body['notes']]
+        # Step 1d: the body names THIS control's pipeline on every engine. A
+        # private engine's own name is the control that started it, and
+        # another control of the owner may hold it under its own pipeline
+        if 'name' in body:
+            body['name'] = self.display_name
         if not shared:
             return body
         # Step 2: a shared engine's counters are replaced by this control's own
@@ -1936,8 +1695,7 @@ class TaskControl:
             currentSize=0,
         )
         # Step 2a: a shared engine names nobody; the body names this control
-        if 'name' in body:
-            body['name'] = self.display_name
+        # (its name already did, above)
         if 'project_id' in body:
             body['project_id'] = self.project_id or ''
         if 'source' in body:

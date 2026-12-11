@@ -32,12 +32,9 @@ header, rate-limit retries, error parsing and pagination. Every tool method in I
 calls through here. The module is deliberately framework-free (no ``ai.common`` import)
 so the stubbed unit suite can exercise it without the engine.
 
-The node holds no token. Every call goes through the control's session on its
-``gohighlevel`` connection at the egress proxy (``IGlobal.session``, built by
-``ai.egress.sdk.sdk_requests_session``, which sends to the proxy's origin only) and is
-addressed under the connection's URL (``IGlobal.base_url``, GoHighLevel's API at the
-proxy). The proxy writes the connection's Private Integration Token into each request's
-``Authorization: Bearer`` header, so no request here carries one.
+Every call goes through the control's session (``IGlobal.session``), which carries the
+``gohighlevel`` connection's Private Integration Token, and is addressed under
+GoHighLevel's API (``IGlobal.base_url``).
 
 Spec baseline: GoHighLevel/highlevel-api-docs @ 0af86a4 (2026-06-19). Re-diff the specs on
 any vendor SDK or spec upgrade: breaking changes have shipped in minor SDK releases.
@@ -276,9 +273,9 @@ class RateLimitError(Exception):
 
 
 def _shown(text: Any, limit: int | None = None) -> str:
-    """GoHighLevel's (or the proxy's) words, safe to show an agent: no URL, host or key, one line.
+    """GoHighLevel's words, safe to show an agent: no URL, host or key, one line.
 
-    The node holds no token to mask, so an echoed one is caught by shape instead
+    An echoed token is caught by shape
     (``ai.common.egress_chat.sanitize_provider_message``: a bearer value, a labelled key, a
     known key prefix, any run of 24 or more key characters).
 
@@ -684,7 +681,7 @@ def _not_answered(exc: requests.RequestException) -> str:
 
     Returns:
         ``GoHighLevel: could not reach GoHighLevel (<timed out | TLS refused | unreachable>): ...``,
-        never a host, a URL or the transport's own text (which names the proxy's address).
+        never a host, a URL or the transport's own text.
     """
     if isinstance(exc, requests.exceptions.Timeout):
         reason = 'timed out'
@@ -693,30 +690,6 @@ def _not_answered(exc: requests.RequestException) -> str:
     else:
         reason = 'unreachable'
     return f'GoHighLevel: could not reach GoHighLevel ({reason}): {CONNECTION_FIX}'
-
-
-def _proxy_refused(exc: PermissionError) -> str:
-    """
-    Name a request the egress session would not complete, without a value.
-
-    The session raises ``ProxyRefused`` for the proxy's own refusal (no connection chosen, a
-    call the connection does not allow, GoHighLevel unreachable from the proxy), whose text is
-    the proxy's sentence: the connection's type and what was refused, never a value. It
-    raises ``OffProxyRequest`` for a redirect away from the proxy, whose text names the
-    other origin, so that one is a fixed sentence.
-
-    Args:
-        exc: What the session raised.
-
-    Returns:
-        The sentence.
-    """
-    # Imported here: the stubbed unit suite loads this module without the engine's packages
-    from ai.egress.sdk import ProxyRefused
-
-    if isinstance(exc, ProxyRefused):
-        return f'GoHighLevel request refused by the egress proxy: {_shown(str(exc))}'
-    return 'GoHighLevel request not sent: GoHighLevel redirected it away from the egress proxy'
 
 
 def call_envelope(
@@ -743,13 +716,13 @@ def call_envelope(
     ``GET /calendars/`` and others all carry one) and are passed through untouched. Path casing
     is passed through untouched as well: GoHighLevel answers a mis-cased path with a 401.
 
-    No ``Authorization`` header is sent: the egress proxy writes the connection's token.
+    The ``Authorization`` header is the session's (``IGlobal`` sets the connection's token).
 
     Args:
-        session: The control's session on its connection at the egress proxy (``IGlobal.session``).
+        session: The control's session on its connection (``IGlobal.session``).
         method: The HTTP method.
         path: The API path, such as ``/contacts/``.
-        base_url: GoHighLevel's API at the proxy (``IGlobal.base_url``, the connection's URL).
+        base_url: GoHighLevel's API (``IGlobal.base_url``).
         params: The query parameters; a None value is left out.
         body: The JSON body.
         files: Multipart files (the body is then not sent as JSON).
@@ -763,7 +736,7 @@ def call_envelope(
 
     Raises:
         GoHighLevelAPIError: GoHighLevel answered with an error, or a success that is not JSON.
-        ValueError: The request got no answer, or the egress proxy refused it.
+        ValueError: The request got no answer.
     """
     headers = {
         'Accept': 'application/json',
@@ -789,10 +762,8 @@ def call_envelope(
                 timeout=timeout,
             )
         except requests.RequestException as exc:
-            # The transport's own text names the proxy's address: it stays on the cause
+            # The transport's own text names the address: it stays on the cause
             raise ValueError(_not_answered(exc)) from exc
-        except PermissionError as exc:
-            raise ValueError(_proxy_refused(exc)) from exc
 
         if not resp.ok:
             # Retry the burst limit, but never the daily one: it resets in about 24h, so
@@ -880,7 +851,7 @@ def call(session: requests.Session, method: str, path: str, **kwargs: Any) -> An
     key. The only normalisation is a JSON ``null`` body becoming an empty dict.
 
     Args:
-        session: The control's session on its connection at the egress proxy.
+        session: The control's session on its connection.
         method: The HTTP method.
         path: The API path.
         **kwargs: As for :func:`call_envelope` (``base_url`` is required).

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-07T00:26:40.217Z
-// Source commit: c8a0dea0a3905b312d67bd87a8ed96268254a748
+// Generated:     2026-12-11T09:03:53.647Z
+// Source commit: f0d35fc7a68053fa535032fc4352a7593fcb4081
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -126,10 +126,29 @@ export interface MissingCredential {
     type: string;
     /** Why it cannot run, in words a person reads (no connection chosen, needs additional access, ...). */
     reason: string;
-    /** For a connection that does not allow enough: the scope names and targets it is missing. */
+    /**
+     * The scope names and targets the node needs. Beside `credentialId`: what
+     * that connection is missing. Without it: everything the node needs, read
+     * from the pipeline, never anything of a connection. A per-call node's can
+     * hold `/per-call`: a marker for any target its connection lists, never a
+     * name to allow (`allow` refuses it); for a connection the person can view
+     * that lists no target it is the whole list, and the connection must list
+     * a target, or another be chosen.
+     */
     scopes?: string[];
-    /** For a connection that does not allow enough: that connection's id. */
+    /**
+     * For a connection that does not allow enough: that connection's id.
+     * Absent when the connection chosen for the node is not one the person
+     * can view (their credentials `list` does not show it, or the run is
+     * another person's), and on every other reason.
+     */
     credentialId?: string;
+    /**
+     * The node's sentence, as the refusal's message words it (the node id, its
+     * type and what it lacks, such as `"db_1" (postgres: ...)`). Absent from an
+     * older server.
+     */
+    text?: string;
 }
 /**
  * The Settings section of the Agent Connections group's landing: where a
@@ -161,10 +180,7 @@ export declare class DAPException extends Error {
      * Machine-readable error code sent by the server, when the failure has one.
      *
      * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
-     * `TASK_COMPLETED`, `TASK_STOPPED`, and `TASK_ENV_CHANGED` when a `use()`
-     * of a pipeline already running with other `ROCKETRIDE_*` values is
-     * refused: restart the task to apply them, or pass `useExisting`; that
-     * refusal lists the variables in `names`; `TASK_AUTH_REQUIRED` when nodes
+     * `TASK_COMPLETED`, `TASK_STOPPED`; `TASK_AUTH_REQUIRED` when nodes
      * have no connection to use, listed in `missing`, with `authUrl` and
      * `pipelineKey`); classify on it rather than on the message text, which
      * is written for people and may be reworded.
@@ -178,25 +194,12 @@ export declare class DAPException extends Error {
      */
     readonly hint?: string;
     /**
-     * The names the server's error packet lists beside its code, as structured
-     * values to read instead of the message.
-     *
-     * A `TASK_ENV_CHANGED` refusal lists the `ROCKETRIDE_*` variables whose
-     * values differ from those the running pipeline uses (names only, never a
-     * value), so a caller can show them without parsing the message. Every
-     * exception this SDK constructs sets the field: an empty array when the
-     * packet lists none (any other failure, or a server that predates the
-     * field). It is declared optional only so that an exception type of an
-     * older contract, which predates the field, stays assignable to this one;
-     * under strict typing read it as `err.names ?? []`.
-     */
-    readonly names?: readonly string[];
-    /**
      * The nodes a `TASK_AUTH_REQUIRED` refusal names: every node of the
      * pipeline that has no connection it may use, one entry each, so a caller
      * asks for them all at once. Every exception this SDK constructs sets the
-     * field: an empty array for any other failure. Optional in the type for
-     * the same older contracts as `names`; read it as `err.missing ?? []`.
+     * field: an empty array for any other failure. It is declared optional only
+     * so that an exception type of an older contract, which predates the field,
+     * stays assignable to this one; read it as `err.missing ?? []`.
      */
     readonly missing?: readonly MissingCredential[];
     /**
@@ -233,7 +236,7 @@ export declare class DAPException extends Error {
     readonly fields?: string[];
     /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey`,
+     * its `code`, `hint`, `missing`, `authUrl`, `pipelineKey`,
      * `field` and `requires` are read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
@@ -1737,6 +1740,8 @@ export interface CredentialSummary {
     origin: string;
     /** Whether it can be used now. */
     status: CredentialStatus;
+    /** On a create or update answer, what the saved fields ask for that its node will not do, one sentence each (a region a custom endpoint replaces); absent when there is none. The save stands. */
+    warnings?: string[];
 }
 /** What adding a credential sends: non-secret fields and secret fields apart. Its origin is its type's: none is sent. */
 export interface CreateCredentialParams {
@@ -1779,6 +1784,12 @@ export interface CredentialRecord extends CredentialSummary {
      * still listed, and may still be changed or deleted.
      */
     problem?: string;
+    /** On a `get` answer, the names of the secret fields it holds, sorted, never a value; absent otherwise and when `heldUnknown`. */
+    secretFieldsHeld?: string[];
+    /** On a `get` answer, set when the server cannot say which secret fields it holds (not active, or a saved secret that does not open); never beside `secretFieldsHeld`. */
+    heldUnknown?: boolean;
+    /** Why `heldUnknown`, in words a person reads. */
+    heldUnknownReason?: string;
 }
 /** Which of the person's credentials a list answers: each filter is optional. */
 export interface CredentialListFilter {
@@ -1795,10 +1806,24 @@ export interface UpdateCredentialParams {
     name?: string;
     /** New non-secret fields, replacing the old; for a type with scopes, `scopes` among them replaces what it allows. */
     fields?: Record<string, unknown>;
-    /** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
+    /**
+     * Secret fields to set, each non-empty: each replaces the field it names,
+     * and every other secret field the connection holds is kept; the keyring
+     * seals them together. On an update whose `fields` change where the key
+     * goes, they replace the held ones whole instead, every required one
+     * included. `{}` is refused: a field left out is kept, so it would change
+     * nothing (a connection's secret is removed by deleting the connection).
+     */
     secretFields?: Record<string, string>;
     /**
-     * Beside `secretFields` (`{}` included), on a type whose fields decide where
+     * Held optional secret fields to remove, by path, at least one, none of
+     * them in `secretFields`. A required one is refused: it can only be
+     * replaced. One the credential does not hold removes nothing; `get` says
+     * which it holds.
+     */
+    clearSecretFields?: string[];
+    /**
+     * Beside `secretFields`, on a type whose fields decide where
      * its key goes: those sending fields as the person entering the key sees
      * them (as `sendingTo` reports them: a default filled, a blank left out),
      * such as `{ url: 'https://...' }`. The server refuses the key when the
@@ -1822,11 +1847,15 @@ export interface CredentialTargetResult {
     scope?: string;
     /** Whether it passed: the provider answered one of the statuses the type expects. */
     ok: boolean;
-    /** The HTTP status the provider or the proxy answered; absent when none came back. */
+    /**
+     * The HTTP status the provider answered, or, from an older server that
+     * refused the request before the provider was reached, the proxy's own
+     * HTTP status, with `refusal` set; absent when none came back.
+     */
     status?: number;
     /** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
     code?: string;
-    /** The proxy's refusal code when the proxy refused it before the provider saw it (`request_not_allowed`; for gRPC, the status's name). */
+    /** A refusal code an older server sent when it refused a request before the provider saw it; never set now. */
     refusal?: string;
     /** What it found, in words a person reads; never a body, a header's value or a secret. */
     message: string;
@@ -2138,6 +2167,11 @@ export interface PipelineComponent {
     control?: PipelineControlConnection[];
 }
 /**
+ * The pipeline format marker every pipeline document carries in its root
+ * `schema` field; 2 is the current format.
+ */
+export declare const PIPELINE_FORMAT_SCHEMA = 2;
+/**
  * Pipeline configuration for RocketRide data processing workflows.
  *
  * Defines a complete pipeline with components, data flow connections,
@@ -2150,6 +2184,8 @@ export interface PipelineConfig {
     name?: string;
     /** Pipeline description */
     description?: string;
+    /** The pipeline format marker: {@link PIPELINE_FORMAT_SCHEMA} (2) for the current format. */
+    schema?: number;
     /** Pipeline version number */
     version?: number;
     /** Array of pipeline components that process data */
@@ -2250,7 +2286,7 @@ export interface SUBMIT_RESULT {
     engineKey: string;
     /** `'none'` when an existing control answered, `'started'` when this call created one */
     converged: "none" | "started";
-    /** Server-controlled arguments a name call passed (threads/args/env/ttl/appId) */
+    /** Arguments the server did not apply: the server-controlled ones a name call passed (threads/args/ttl/appId), and `env` on any start that carried one */
     ignored: string[];
     /** The app the spec run was started for (absent for a name call and for a spec run started for no app) */
     appId?: string;
@@ -2446,7 +2482,9 @@ export interface DeployHistoryEntry {
         enable/disable vocabulary (the trail is immutable). App rails also
         carry `delete`, a binding's lifecycle as its state (`enabled`/
         `disabled`/`removed`), the review transitions (`request`/`approved`/
-        `rejected`/`withdrawn`/`failed`) and the human `reply` row at runtime:
+        `rejected`/`withdrawn`/`failed`), the human `reply` row, and a failed
+        engine's `engine_failed` row (shown without its record, which
+        `deploy.failures` reads as a {@link DeployFailure}) at runtime:
         the union names the pipe-rail actions only, because the shell contract
         (append-only) re-exports this type; compare raw strings for the rest,
         widening first: `(entry.action as string | undefined) === 'delete'`
@@ -2484,6 +2522,44 @@ export interface DeployHistoryEntry {
         to?: string;
     } | null;
 }
+/** The record of one failure row: why a deployment's shared engine ended, or its schedule was refused. */
+export interface DeployFailureData {
+    /** What happened. */
+    kind?: "failed_to_start" | "stopped_unexpectedly" | "exited_with_error" | "schedule_refused";
+    /** The fixed sentence for the kind. */
+    sentence?: string;
+    /** At most 2,048 characters: the engine's own text of a failed start
+        the publishing side started, or the server's own refusal of a
+        scheduled run. Absent on a crash and an error exit. */
+    text?: string;
+    /** On a failed start, in place of `text`, when a caller outside the
+        publishing team started the engine. Absent on every other kind. */
+    startedBy?: string;
+    /** The audience the run resolved through. */
+    audience?: string;
+    /** The schedule's source, on a schedule refusal. */
+    source?: string;
+    /** How many more failures of the same version and kind were held back
+        since the last row (a crash loop writes one row, not one per end). */
+    repeated?: number;
+}
+/** One failure row of a deployment's history (action `engine_failed`) with its record. */
+export interface DeployFailure {
+    /**
+     * Stable append-order key: newest first, never ties. Use as the row
+     * identity when rendering.
+     */
+    seq?: number;
+    /** Unix timestamp (seconds). */
+    at?: number;
+    action?: "engine_failed";
+    teamId?: string;
+    /** The version that failed. */
+    version?: number;
+    /** The engine itself: a failure row has no human actor. */
+    actor?: DeployActor;
+    data?: DeployFailureData;
+}
 /** Body of `deploy.add()` — the generic rail door. */
 export interface PublishResult {
     artifact?: DeployArtifact;
@@ -2520,6 +2596,66 @@ export interface SchedulePreview {
     error?: string;
     /** Unix timestamps (seconds) of the next occurrences. */
     next?: number[];
+}
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+/**
+ * Types of the doors' on-demand Test (`rrext_doors_probe`).
+ */
+/** The door a probe tests: the database, vector or graph door of the RocketRide cloud database nodes. */
+export type DoorKind = "database" | "vector" | "graph";
+/** What a probe asks: the door, the scope word as the node's settings hold it, and (the graph door) the graph. */
+export interface DoorProbeParams {
+    /** The door to test. */
+    door: DoorKind;
+    /** The scope word (`@org`, `@team`, `@me`, `@<team name>`, or empty for the caller's own); omitted, the server's default, `@org`. */
+    scope?: string;
+    /** The graph whose existence the graph door checks; absent, none is checked. */
+    graph?: string;
+}
+/** One check of a probe, in order: the reach, then pgvector or Apache AGE, then the graph. */
+export interface DoorProbeRow {
+    /** The scope word the check ran for. */
+    scope?: string;
+    /** Whether it passed. */
+    ok: boolean;
+    /** What it found, in words a person reads; never a DSN, host, address, port, role or database name. */
+    message: string;
+}
+/**
+ * The result of a probe: the shape of a credential's test (`CredentialTestResult`),
+ * so the same view shows either.
+ */
+export interface DoorProbeResult {
+    /** Whether every check passed (no verdict when `available` is false). */
+    ok: boolean;
+    /** False only when the server runs no doors listener; absent counts as available. */
+    available?: boolean;
+    /** A one-line summary in words a person reads. */
+    message?: string;
+    /** One per check, in order. */
+    results?: DoorProbeRow[];
 }
 /**
  * MIT License
@@ -2931,7 +3067,8 @@ export interface RocketRideClientConfig {
     /** Server URI (will be converted to WebSocket URI automatically) */
     uri?: string;
     /**
-     * Environment variables dictionary for configuration and variable substitution.
+     * Environment variables dictionary for the client's own connection
+     * (`ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`); nothing from it is sent to a run.
      * If provided, it is copied and used instead of process.env. If omitted in
      * Node.js, string values are copied from process.env. The SDK does not load .env files.
      */
@@ -3339,6 +3476,26 @@ export interface ServerInfoResult {
         /** Absolute URL of the environment's web UI. */
         ui: string;
     };
+    /**
+     * The engine's build, whole, as the server reports it.
+     *
+     * The probe's `version` on the wire is this object — `rocketlib.getVersion()`
+     * returns the version string, the build's hash and its stamp — and
+     * {@link ServerInfoResult.version} above is its `version` member, the string
+     * every released SDK has declared. This carries the rest for callers who
+     * want it.
+     *
+     * Absent when the server sends a plain version string instead of the
+     * object, which is what an older server does.
+     */
+    build?: {
+        /** The engine's version, the same string as {@link ServerInfoResult.version}. */
+        version: string;
+        /** The build's hash. */
+        hash: string;
+        /** The build's stamp. */
+        stamp: string;
+    };
 }
 /**
  * MIT License
@@ -3572,7 +3729,7 @@ export interface DashboardTask {
     source: string;
     /** Provider name. */
     provider: string;
-    /** 'launch' or 'execute'. */
+    /** 'execute': every task starts by execute. */
     launchType: string;
     /** Unix timestamp when task was created. */
     startTime: number;
@@ -4163,11 +4320,11 @@ export interface ValidationError {
  * `lists_no_target` (a per-call node's chosen connection lists no target of
  * its own to choose from per call: it comes with `level` and `connection`).
  * Not looked up: `no_project_id`, `single_component`,
- * `signed_out`, `keyring_silent`, `session_changed`, `scope_from_environment`,
+ * `signed_out`, `keyring_silent`, `session_changed`,
  * `pipeline_key_too_long`, `node_error` (the node's own credential settings
  * are refused in `errors`).
  */
-export type CredentialBindingReason = "none_chosen" | "no_connection_of_type" | "disabled" | "chosen_unusable" | "no_keyring" | "connection_mismatch" | "lists_no_target" | "no_project_id" | "single_component" | "signed_out" | "keyring_silent" | "session_changed" | "scope_from_environment" | "pipeline_key_too_long" | "node_error";
+export type CredentialBindingReason = "none_chosen" | "no_connection_of_type" | "disabled" | "chosen_unusable" | "no_keyring" | "connection_mismatch" | "lists_no_target" | "no_project_id" | "single_component" | "signed_out" | "keyring_silent" | "session_changed" | "pipeline_key_too_long" | "node_error";
 /**
  * Whether one node that needs a credential has one bound for the caller, as
  * `validate()` found it: the lookup a start makes, stopped before any secret
@@ -4182,8 +4339,11 @@ export interface CredentialBinding {
     type: string;
     /**
      * `bound`: a connection is chosen and allows what the node asks for.
-     * `insufficient`: one is chosen but lacks `missing`. `unbound`: none is
-     * usable (`reason`). `unchecked`: not looked up (`reason`).
+     * `insufficient`: one is chosen but does not allow all the node needs
+     * (`missing`); a connection the caller cannot view that lists no target
+     * for a per-call node is reported so too. `unbound`: none is usable
+     * (`reason`; `lists_no_target` only for a connection the caller can
+     * view). `unchecked`: not looked up (`reason`).
      */
     status: "bound" | "unbound" | "insufficient" | "unchecked";
     /** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
@@ -4193,7 +4353,7 @@ export interface CredentialBinding {
         id: string;
         name: string;
     };
-    /** The scopes the node needs beyond the connection's: present when insufficient. */
+    /** What the node still needs: what its connection lacks when the connection is named (`connection` present), otherwise everything the node needs. Present when insufficient. */
     missing?: string[];
     /** Why: present when unbound or unchecked. */
     reason?: CredentialBindingReason;
@@ -4212,10 +4372,6 @@ export interface ValidationResult {
     errors: ValidationError[];
     /** Validation warnings — pipeline may still execute. */
     warnings: ValidationError[];
-    /** The pipeline rewritten to the current config format, present when it was in the old one. */
-    converted?: Record<string, unknown>;
-    /** What the conversion changed or dropped, present when it ran. */
-    conversion?: ValidationError[];
     /**
      * Each node that needs a credential, bound or not for the caller, in the
      * pipeline's order: present when any node needs one. The errors say the
@@ -4224,23 +4380,6 @@ export interface ValidationResult {
     credentials?: CredentialBinding[];
     /** Additional fields from the engine response. */
     [key: string]: unknown;
-}
-/**
- * Result of `convert()`: a pipeline rewritten from the old node-config format.
- *
- * `pipeline` is the text to use (the input when `touched` is false); `errors`
- * names every component the converter would not guess at, which keeps its
- * original config.
- */
-export interface ConvertResult {
-    /** The converted pipeline (the input when nothing changed). */
-    pipeline: Record<string, unknown>;
-    /** What was changed, dropped or filled in, per component. */
-    warnings: ValidationError[];
-    /** Components that could not be converted. */
-    errors: ValidationError[];
-    /** Whether anything changed. */
-    touched: boolean;
 }
 /**
  * Protocol capability flags for service drivers.
@@ -4566,7 +4705,7 @@ export interface TASK_STATUS {
     /** Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00) */
     tokens: TASK_TOKENS;
     /**
-     * Counts measured for this caller and not charged, by counter name (R520): the LLM tokens its requests'
+     * Counts measured for this caller and not charged, by counter name: the LLM tokens its requests'
      * model calls reported, `llm.<kind>:<provider>:<model>` (kind: `input`, `output`, `cache_read`,
      * `cache_write`; provider: the node that made the call). A caller who does not own the pipe (a shared
      * agent) gets `llm.<kind>:<provider>`, the model folded away. A request adds its counts when it ends;
@@ -4664,6 +4803,15 @@ export interface TASK_METRICS {
     cpu_memory_mb: number;
     /** Current GPU memory (VRAM) usage in megabytes (per-process) */
     gpu_memory_mb: number;
+    /**
+     * Current GPU utilization percentage (0-100), or absent.
+     *
+     * It is the utilization of the GPU the task was found running on, which is what NVML
+     * reports: a percentage belongs to the device, not to one process. Absent (or null) when
+     * the host has no GPU, when nothing of this task is on a GPU, or when the driver reports
+     * no utilization -- never 0, which would read as an idle GPU.
+     */
+    gpu_percent?: number | null;
     /** Peak CPU utilization percentage during task execution */
     peak_cpu_percent: number;
     /** Peak CPU memory usage in megabytes during task execution */
@@ -5667,13 +5815,14 @@ declare class CredentialsApi {
      */
     allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
     /**
-     * Runs a credential's test: one cheap request to its provider, through the
-     * egress proxy, for each target (at most ten).
+     * Asks for a credential's test. The current server answers that testing is
+     * not available (`available` false) for every type: a node reaches its
+     * provider itself, with its connection's fields.
      *
      * @param credentialId - An active connection of one of the person's levels.
-     * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
-     * @param node - The component the Test runs for (`store_postgres`): a database lacking what it needs (`needs`, pgvector) fails.
-     * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
+     * @param scopes - For compatibility only; the current server ignores it. An older server tested these targets (a node's own; omitted, the connection's own), and a pattern among them ran the type's listing test.
+     * @param node - For compatibility only; the current server ignores it. An older server ran the Test for this component (`store_postgres`), and a database lacking what it needed (`needs`, pgvector) failed.
+     * @returns From the current server: `ok` and `available` false and a message that testing is not available, with no provider verdict. An older server answered whether the provider accepted it, and why not, per target.
      */
     test(credentialId: string, scopes?: string[], node?: string): Promise<CredentialTestResult>;
     /**
@@ -5695,6 +5844,17 @@ declare class CredentialsApi {
      */
     list(filter?: CredentialListFilter): Promise<CredentialRecord[]>;
     /**
+     * One credential the caller can see, as {@link list} shows it, with which
+     * secret fields it holds: `secretFieldsHeld` (names, sorted, never a
+     * value), or `heldUnknown` with `heldUnknownReason` when the server cannot
+     * say (a credential not active, or a saved secret that does not open),
+     * never both. One the caller cannot see is refused as an id no credential has.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     * @returns The credential; it never carries a secret.
+     */
+    get(credentialId: string): Promise<CredentialRecord>;
+    /**
      * Changes a credential: renames it, seals new secret fields, changes its
      * fields, or enables or disables it. Their own needs no role,
      * a team's `team.admin` on it, the org's an org admin; the server refuses
@@ -5711,6 +5871,21 @@ declare class CredentialsApi {
      * @param credentialId - The credential's id, from {@link list}.
      */
     delete(credentialId: string): Promise<void>;
+}
+declare class DoorsApi {
+    /** @param client - The parent RocketRideClient that owns this namespace. */
+    constructor(client: RocketRideClient);
+    /**
+     * Tests one door for the signed-in person: the scope word is resolved as
+     * their own request (their personal database, home team, org or a team they
+     * are a member of), the target authorized, and the checks run once.
+     *
+     * @param params - The door, the scope word and, for the graph door, the graph.
+     * @returns One row per check in order (reach, then pgvector or Apache AGE, then
+     *          the graph), and `ok` when all passed; a refused scope is one failing row.
+     *          `available: false` when the server runs no doors listener.
+     */
+    probe(params: DoorProbeParams): Promise<DoorProbeResult>;
 }
 /**
  * Constructor shape of the `Sequelize` class, injected by the caller so the
@@ -6149,12 +6324,34 @@ export declare class DatabaseApi {
      * @param options.nodeId - Target database node ID.  When empty the call
      *   broadcasts to all tool-lane nodes; the first database node handles it.
      * @returns The dialect reported by the node.
-     * @throws If `token` is empty or the response is not a recognized dialect.
+     * @throws If `token` is empty or the response is not a recognized dialect. A node
+     *   that names a database this enum does not list (ArangoDB's `'arango'`, say) is
+     *   refused with a message that points to {@link DatabaseApi.dialectName}.
      */
     dialect(options: {
         token: string;
         nodeId?: string;
     }): Promise<DatabaseDialect>;
+    /**
+     * The database a pipeline node reports, as the node names it.
+     *
+     * Invokes the same `dialect` tool function as {@link DatabaseApi.dialect}, but returns
+     * the node's identifier as a plain string rather than a member of `DatabaseDialect`:
+     * `'postgres'`, `'mysql'`, `'neo4j'`, `'arango'`, or whatever identifier a later
+     * database node reports. The type is a string so that a new database never needs
+     * the return type widened.
+     *
+     * @param options.token - Pipeline token for authentication and resource access.
+     * @param options.nodeId - Target database node ID.  When empty the call
+     *   broadcasts to all tool-lane nodes; the first database node handles it.
+     * @returns The identifier the node reported.
+     * @throws If `token` is empty, or the node answered no identifier (an empty or
+     *   non-string `dialect`, as from a node that is not a database).
+     */
+    dialectName(options: {
+        token: string;
+        nodeId?: string;
+    }): Promise<string>;
     /**
      * Build a Sequelize ORM instance that transports its SQL over this RocketRide
      * pipe (via `query`, and `transaction` for a Sequelize transaction) instead of a TCP socket.
@@ -6512,6 +6709,36 @@ declare class DeployApi {
     history(projectId: string, params?: DeployListParams & {
         teamId?: string;
     }): Promise<DeployListEnvelope<DeployHistoryEntry>>;
+    /**
+     * A deployment's failure record, newest first, as the standard list
+     * envelope: why its shared engine failed to start, stopped unexpectedly
+     * or exited with an error, or why its schedule was refused.
+     *
+     * Each row is a history row (action `engine_failed`) with its record in
+     * `data`: `kind`, `sentence`, `text` (the engine's own text of a failed
+     * start the publishing side started, or the server's own refusal of a
+     * scheduled run) or `startedBy` (in its place, on a failed start a caller
+     * outside the publishing team started), `audience`, `source` and
+     * `repeated`. A crash or an error exit carries neither `text` nor
+     * `startedBy`. `history` shows the same rows without `data`.
+     *
+     * A version's rows are readable by an org admin. Any other caller needs
+     * `task.monitor` on at least one team, and then reads a version it
+     * published itself, or every version of a deployment that someone else
+     * pointed (a deploy or a rollback) at a team it monitors; a pointer the
+     * caller set does not count. With `version`, a caller who may not read
+     * it is answered as for a version that does not exist; without it, the
+     * rows are those of every version the caller may read.
+     *
+     * @param projectId - The project whose failures to read.
+     * @param params - Optional version + list-API params (`filters.at__gte`
+     *   / `at__lte` take epoch seconds).
+     * @param params.version - Restrict to one registry version.
+     * @returns `{rows, total, page, pageSize}` of {@link DeployFailure} rows.
+     */
+    failures(projectId: string, params?: DeployListParams & {
+        version?: number;
+    }): Promise<DeployListEnvelope<DeployFailure>>;
     /**
      * Disables one team's deployment — the kill switch: NOTHING runs
      * (schedules stop firing and manual runs are refused) until it is
@@ -7191,9 +7418,11 @@ export declare class RocketRideClient extends DAPClient {
      *
      * `config.env` is copied as the configured environment map when provided;
      * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
-     * `config.uri` overrides `ROCKETRIDE_URI`; `config.auth` supplies the fallback
-     * credential used when `login()` receives no credential and the configured environment
-     * has no `ROCKETRIDE_APIKEY`.
+     * The map is read only for the client's own connection (`ROCKETRIDE_URI`,
+     * `ROCKETRIDE_APIKEY`); nothing from it is sent to a run. `config.uri` overrides
+     * `ROCKETRIDE_URI`; `config.auth` supplies the fallback credential used when
+     * `login()` receives no credential and the configured environment has no
+     * `ROCKETRIDE_APIKEY`.
      *
      * The client does not load `.env` files; load them into `process.env` before construction
      * (for example, start Node with `--env-file=.env`).
@@ -7202,7 +7431,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param config.auth - Optional initial API key; `login()` can also use
      *   `ROCKETRIDE_APIKEY` from the configured environment
      * @param config.uri - Server URI (default: CONST_DEFAULT_WEB_CLOUD)
-     * @param config.env - Environment variables dictionary for configuration and substitution
+     * @param config.env - Environment variables dictionary for the client's own connection
      * @param config.onEvent - Callback for server events
      * @param config.onConnected - Callback when connection is established
      * @param config.onDisconnected - Callback when connection is lost
@@ -7225,8 +7454,7 @@ export declare class RocketRideClient extends DAPClient {
      * const client = new RocketRideClient({
      *   env: {
      *     ROCKETRIDE_APIKEY: 'your-api-key',
-     *     ROCKETRIDE_URI: 'wss://your-server.com',
-     *     ROCKETRIDE_PROJECT_ID: 'my-project'
+     *     ROCKETRIDE_URI: 'wss://your-server.com'
      *   }
      * });
      * ```
@@ -7362,13 +7590,13 @@ export declare class RocketRideClient extends DAPClient {
      */
     disconnect(): Promise<void>;
     /**
-     * Update the environment variables used for pipeline substitution.
+     * Update the environment variables the client reads for its own connection.
      *
      * Replaces the client's env dictionary (seeded from `config.env` or, in
-     * Node, from `process.env`) with a copy of the given map. {@link use} reads
-     * it to build the `ROCKETRIDE_*` substitution env sent with the pipeline.
-     * `login()` also consults `ROCKETRIDE_APIKEY` from it when no explicit
-     * credential is supplied. Mirrors the Python SDK's `set_env`.
+     * Node, from `process.env`) with a copy of the given map. `login()`
+     * consults `ROCKETRIDE_APIKEY` from it when no explicit credential is
+     * supplied. Nothing from it is sent to a run. Mirrors the Python SDK's
+     * `set_env`.
      *
      * @param env - The new environment map; copied, so later caller-side
      *   mutations have no effect.
@@ -7402,6 +7630,9 @@ export declare class RocketRideClient extends DAPClient {
      * `pipeline`, as on {@link use}): the server loads it from the app's
      * version exactly as a run does, and checks its connections, and records
      * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
+     * A by-reference validate answers its diagnostics only (no `pipeline` or
+     * `component`): the pipe is the publisher's, not the caller's;
+     * its text is the app's own file (`pipe`), read from the app's source.
      *
      * @param options.pipeline - Pipeline configuration to validate (XOR with app)
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
@@ -7433,41 +7664,11 @@ export declare class RocketRideClient extends DAPClient {
         source?: string;
     }): Promise<ValidationResult>;
     /**
-     * Rewrite a pipeline from the old node-config format to the current one.
-     *
-     * A `.pipe` saved against the old `profile`-based node configuration is
-     * converted by the server from each node's migration data. The server also
-     * converts on its own at validate, start and publish, so this call is for
-     * writing the converted text back to a file. Nothing is stored server-side.
-     *
-     * @param options.pipeline - Pipeline configuration, flat or in the `.pipe` file envelope
-     * @param options.nameHint - The name a nameless pipeline takes when the
-     *        conversion fills it in: pass the file's name without its extension.
-     *        Without one the server uses the `project_id`, never a GUID.
-     * @returns The pipeline to use (the input when `touched` is false), what
-     *          changed per component, and the components that could not be
-     *          converted (they keep their original config)
-     * @throws CommandException if the server refuses the command (`code` says why, when it sends one)
-     *
-     * @example
-     * ```typescript
-     * const result = await client.convert({ pipeline, nameHint: 'docBrain' });
-     * if (result.touched && result.errors.length === 0) {
-     *   await save(result.pipeline);
-     * }
-     * ```
-     *
-     * `warnings` and `errors` are ALWAYS arrays.
-     */
-    convert(options: {
-        pipeline: PipelineConfig | Record<string, unknown>;
-        nameHint?: string;
-    }): Promise<ConvertResult>;
-    /**
      * Start an RocketRide pipeline for processing data.
      *
-     * This method loads a pipeline configuration and sends the client's configured
-     * `ROCKETRIDE_*` values plus any per-use overrides to the server for substitution.
+     * This method loads a pipeline configuration and sends it to the server. No
+     * environment values go with it: nothing fills a `${...}` in a pipeline,
+     * which is text like any other in its setting.
      *
      * When loading from a file via `filepath`, the client automatically unwraps `.pipe` files
      * that use the `{ "pipeline": { ... } }` wrapper format. If the file contains a top-level
@@ -7523,7 +7724,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.useExisting - Attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
      * @param options.args - Command line arguments to pass to pipeline
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
-     * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
+     * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
+     * @param options.env - Deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection
      * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
      *
@@ -7554,11 +7756,11 @@ export declare class RocketRideClient extends DAPClient {
         useExisting?: boolean;
         args?: string[];
         ttl?: number;
-        /** Pipeline trace level. When set, captures every lane write and invoke call in the response under '_trace'. */
+        /** Pipeline trace level. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field. */
         pipelineTraceLevel?: PipelineTraceLevel;
         /** Optional display name for the task (e.g. shown in dashboard). */
         name?: string;
-        /** Unfiltered per-use values merged over the filtered `ROCKETRIDE_*` client environment. */
+        /** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. */
         env?: Record<string, string>;
         /** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
         appId?: string;
@@ -7583,7 +7785,7 @@ export declare class RocketRideClient extends DAPClient {
      * is REQUIRED on a spec call (`invalid_argument` naming the field).
      *
      * The pipeline stays up after the call and expires on its idle ttl.
-     * `threads`/`args`/`env`/`ttl`/`appId` apply to spec calls only; a name call
+     * `threads`/`args`/`ttl`/`appId` apply to spec calls only; a name call
      * ignores them and lists them in `ignored`. `appId` names the app a spec is
      * run for, exactly as on `use()`: attribution only, the server runs the
      * spec in the app's namespace and stamps the usage with it; a named
@@ -7606,12 +7808,13 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.params - Per-call parameter values by public name
      * @param options.data - The payload (a string is sent as UTF-8)
      * @param options.objinfo - Object metadata for the payload
-     * @param options.mimetype - The payload's MIME type (default `application/octet-stream`)
+     * @param options.mimetype - The payload's MIME type. Omitted, a string payload is sent as
+     *                 `text/plain` and binary as `application/octet-stream`, whether the payload
+     *                 travels inline or through a pipe
      * @param options.onSSE - Callback for the request's SSE events
      * @param options.threads - Engine threads (spec calls only)
      * @param options.args - Engine arguments (spec calls only)
      * @param options.ttl - Idle ttl in seconds (spec calls only)
-     * @param options.env - `ROCKETRIDE_*` overrides (spec calls only)
      * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
@@ -7637,7 +7840,6 @@ export declare class RocketRideClient extends DAPClient {
         threads?: number;
         args?: string[];
         ttl?: number;
-        env?: Record<string, string>;
         pipelineTraceLevel?: PipelineTraceLevel;
         /** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
         appId?: string;
@@ -7674,20 +7876,14 @@ export declare class RocketRideClient extends DAPClient {
      * open finish on what they opened on. The IDEs' Restart action is this
      * call (Play is `use()`).
      *
-     * Your own dev run restarts with the environment `use()` sends: the
-     * client's `ROCKETRIDE_*` values with `options.env` laid over them, the
-     * top layer of its environment chain. A one-off value passed to an
-     * earlier `use()` or `submit()` is not kept: pass it in `options.env`
-     * again, where it keeps its precedence. A team's DEPLOYED run (`teamId`)
-     * takes no caller environment: the client's values are not sent for it,
-     * and an `env` passed is forwarded as given and not applied.
+     * No environment values go with a restart: the pipeline carries its own
+     * settings, and the client's environment is read only for its own connection.
      *
      * @param options.token - The existing control id. Optional in the type, as it was in SDK 1.x, where the server looked the run up; a restart now needs it, so a call without one throws before anything is sent. Resolve it with `getTaskToken()` first when you hold only project/source.
      * @param options.projectId - The project identifier.
      * @param options.source - The source component identifier.
      * @param options.pipeline - The pipeline configuration to restart with.
      * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
-     * @param options.env - `ROCKETRIDE_*` overrides laid over the client's own values, as `use()` takes them (your own dev run only).
      * @throws Error when `options.token` is missing or empty.
      */
     restart(options: {
@@ -7696,7 +7892,6 @@ export declare class RocketRideClient extends DAPClient {
         source: string;
         pipeline: Record<string, unknown>;
         teamId?: string;
-        env?: Record<string, string>;
     }): Promise<void>;
     /**
      * Get the current status of a running pipeline.
@@ -7716,31 +7911,42 @@ export declare class RocketRideClient extends DAPClient {
      * The control id is what terminate, restart, send and the status verbs
      * take. Use it to find a control another session started (the id a
      * `use()` or `submit()` returned stays valid across a restart).
-     * Returns undefined if no task is currently running for the given project/source.
      *
      * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
      * omit it to resolve your own dev run.
      *
+     * THROWS when there is no such run, and when there is one the caller may
+     * not see: the server resolves the run and checks `task.monitor` through
+     * one path, so a missing run and a refused one both come back as an error
+     * rather than as a value. There is no "not found" return to read -- a
+     * successful answer always carries the control id.
+     *
      * @param options.projectId - The project identifier.
      * @param options.source - The source component identifier.
      * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+     * @returns The control id.
+     * @throws CommandException - No such run, or one this caller may not monitor.
      */
     getTaskToken(options: {
         projectId: string;
         source: string;
         teamId?: string;
-    }): Promise<string | undefined>;
+    }): Promise<string>;
     /**
      * Returns the unresolved pipeline for a running task.
      *
-     * The pipeline is returned exactly as stored — ${ROCKETRIDE_*} placeholders are
-     * NOT substituted, so no secrets are included in the response.
+     * The pipeline is returned exactly as stored.
      *
      * @param token - The control id returned by {@link getTaskToken} or a `use()` result.
      * A run of another organization's published pipeline is refused: only the
      * publisher's organization reads a published pipeline's source.
      *
-     * @returns The unresolved pipeline dict, or undefined if the task is not found.
+     * THROWS when there is no such task, and when there is one the caller may not
+     * see: the server resolves the control and checks `task.monitor` through one
+     * path, so a missing task and a refused one both come back as an error.
+     *
+     * @returns The unresolved pipeline dict, or undefined when the control carries
+     * no pipeline -- which is a control's state, not a lookup failure.
      */
     getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined>;
     /**
@@ -8076,12 +8282,24 @@ export declare class RocketRideClient extends DAPClient {
      */
     fsClose(handle: string, mode: "r" | "w"): Promise<void>;
     /**
-     * Delete a file.
+     * Delete a file; with `options.ifVersion`, only while it is at that version.
      *
      * @param path - Relative path within the account store
-     * @throws Error if file does not exist or delete fails
+     * @param options - `ifVersion`: a version {@link fsReadJsonVersioned}
+     *   returned. The server then deletes the file only while it is still at
+     *   that version (a file that is gone is a mismatch too). On S3 the version
+     *   is checked and then the file deleted, not in one atomic step: a writer
+     *   that replaces the file between the two can have its file deleted. The
+     *   version is an OPAQUE string: compare it for equality only, never parse
+     *   it. A server that predates versions ignores it and deletes
+     *   unconditionally.
+     * @throws CommandException if the file does not exist or the delete fails;
+     *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
+     *   or gone (the refused attempt deleted nothing)
      */
-    fsDelete(path: string): Promise<void>;
+    fsDelete(path: string, options?: {
+        ifVersion?: string;
+    }): Promise<void>;
     /**
      * List immediate children of a directory.
      *
@@ -8382,6 +8600,30 @@ export declare class RocketRideClient extends DAPClient {
      */
     fsReadJson<T = any>(path: string): Promise<T>;
     /**
+     * Read a JSON file with the version of exactly what was read.
+     *
+     * ONE round trip, like {@link fsReadJson}. Pass the version back as
+     * `ifVersion` to {@link fsWriteJson} / {@link fsWriteJsonVersioned} (or
+     * {@link fsDelete}) to have the server refuse the write when another
+     * writer changed the file in between.
+     *
+     * The version is an OPAQUE string: whatever the server's storage backend
+     * uses (an object store's ETag, a filesystem modification time). Compare
+     * it for equality only and never parse it.
+     *
+     * @param path - Relative path within the account store
+     * @returns The parsed value, and its version. The `version` KEY says
+     *   whether the server has versions: a server that does always answers
+     *   it (a string, or `null` when it has none to tell for this file), and
+     *   a server that predates versions never does, so `version` is then
+     *   absent (`'version' in result` is false). Absent means writes to that
+     *   server are never conditional.
+     */
+    fsReadJsonVersioned<T = any>(path: string): Promise<{
+        value: T;
+        version?: string | null;
+    }>;
+    /**
      * Write an object as JSON.
      *
      * ONE round trip (`fs_put_json`). The handle sequence this used to run —
@@ -8396,10 +8638,51 @@ export declare class RocketRideClient extends DAPClient {
      * documents (it always was — the object is serialised in full either
      * way). Large payloads still belong on the streaming handle API.
      *
+     * `options.ifVersion` makes the write conditional, as for
+     * {@link fsWriteJsonVersioned}, which also returns the file's new version.
+     *
      * @param path - Relative path within the account store
      * @param obj - Any JSON-serialisable value
+     * @param options - `ifVersion`: see {@link fsWriteJsonVersioned}
+     * @throws CommandException when the write fails; `code` is
+     *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
+     *   (the refused attempt wrote nothing; an earlier request whose answer
+     *   was lost, or on S3 an earlier attempt of the same call, may already
+     *   have stored the bytes, and another writer may since have replaced them)
      */
-    fsWriteJson(path: string, obj: any): Promise<void>;
+    fsWriteJson(path: string, obj: any, options?: {
+        ifVersion?: string | null;
+    }): Promise<void>;
+    /**
+     * Write an object as JSON in ONE round trip and return the file's new version.
+     *
+     * @param path - Relative path within the account store
+     * @param obj - Any JSON-serialisable value
+     * @param options - `ifVersion`: left out (or undefined), the write
+     *   replaces whatever is there, as {@link fsWriteJson} always has. A version
+     *   string (as {@link fsReadJsonVersioned} returned it): only while the file
+     *   is still at that version. `null`: only while no file is there. The
+     *   server decides atomically (on a filesystem store, among the writers
+     *   that take the store's lock, which the versioned calls do). The version
+     *   is an OPAQUE string: compare it for equality only, never parse it.
+     * @returns Three different answers:
+     *   - a string: the file's new version;
+     *   - `null`: the server has versions but none to tell for this write (an
+     *     unconditional write, or a create whose bytes another writer replaced
+     *     already or that could not be read back). A caller that conditions
+     *     its next write reads the version first;
+     *   - `undefined`: the server predates versions. It also ignored
+     *     `ifVersion` and wrote unconditionally, so nothing written to it is
+     *     conditional; a caller that must not overwrite reads before writing.
+     * @throws CommandException when the write fails; `code` is
+     *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
+     *   (the refused attempt wrote nothing; an earlier request whose answer
+     *   was lost, or on S3 an earlier attempt of the same call, may already
+     *   have stored the bytes, and another writer may since have replaced them)
+     */
+    fsWriteJsonVersioned(path: string, obj: any, options?: {
+        ifVersion?: string | null;
+    }): Promise<string | null | undefined>;
     /**
      * Retrieve a server dashboard snapshot.
      *
@@ -8618,6 +8901,17 @@ export declare class RocketRideClient extends DAPClient {
      * ```
      */
     get credentials(): CredentialsApi;
+    /**
+     * Lazily-initialised doors API namespace: the on-demand Test of the
+     * RocketRide cloud database nodes' doors, for the signed-in person.
+     *
+     * @example
+     * ```typescript
+     * const result = await client.doors.probe({ door: 'graph', scope: '@org', graph: 'rocketride' });
+     * if (!result.ok) console.log(result.results?.find((row) => !row.ok)?.message);
+     * ```
+     */
+    get doors(): DoorsApi;
     /**
      * Lazily-initialised database API namespace.
      *
@@ -12210,8 +12504,8 @@ export declare class ConnectionManager implements IConnectionManager {
      * webview, setRetainedPort) knows it only once a `shell:status` delivery
      * has carried a settled root state: not before the first delivery, and
      * not while the root is still starting its engine or connecting, when
-     * isConnected() answers false for a root that is about to be connected
-     * (R486). Once known it stays known: a later reconnect does not hide the
+     * isConnected() answers false for a root that is about to be connected.
+     * Once known it stays known: a later reconnect does not hide the
      * product again. A `shell:statusChange` follows the delivery that makes
      * this true.
      *
@@ -13234,6 +13528,10 @@ export declare function typedPrefs<M>(store: PrefsStore): TypedPrefsStore<M>;
 export declare function scopedPrefs(store: PrefsStore, partition: string): PrefsStore;
 /** The retained topic carrying ONE partition's prefs. */
 export declare function prefsTopic(partition: string): string;
+/** The retained topic carrying ONE partition's setting OVERRIDES (the
+ *  `settings` section of its file — deltas the partition OWNS, never the
+ *  merged view). Published by the same hosts that publish prefsTopic. */
+export declare function settingsTopic(partition: string): string;
 /** The minimal bus surface a mirrored prefs store needs. */
 export interface IPrefsBus {
     /** Subscribe to a retained topic (replays the current snapshot). */
@@ -13302,12 +13600,26 @@ export declare const DEV_TOOL_PINS_KEY = "devToolPins";
 /** Marks an entry the host bundle carries (builtin tool or chrome container). */
 export declare const BUILTIN_PIN_PREFIX = "builtin.";
 /**
+ * The pin id for a chrome container id.
+ *
+ * @param containerId - `tool:<appId>` for a store tool, else a builtin id.
+ * @returns The pin id.
+ */
+export declare function pinIdOf(containerId: string): string;
+/**
  * The chrome container id for a pin id — the inverse of {@link pinIdOf}.
  *
  * @param pinId - A `builtin.<id>` or a store tool's app id.
  * @returns The container id.
  */
 export declare function containerIdOf(pinId: string): string;
+/**
+ * Whether a pin names a STORE tool — the entries that have to be loaded.
+ *
+ * @param pinId - The pin id.
+ * @returns True for a store tool.
+ */
+export declare function isStoreToolPin(pinId: string): boolean;
 /**
  * Reads the list out of a prefs bag, tolerating anything that is not one.
  *
@@ -13359,6 +13671,8 @@ export declare function storeToolIds(pins: readonly string[]): string[];
  */
 export declare function applyContainerOrder(orderedContainerIds: readonly string[], pins: readonly string[]): string[];
 type Partition = string;
+/** The shell's own cross-app partition (theme, sidePanelOpen). */
+export declare const SHELL_PARTITION: Partition;
 /**
  * The partition an app's state lives in.
  *
@@ -15798,6 +16112,44 @@ export interface IBannerProps {
  * @returns The banner element.
  */
 export declare function Banner({ variant, children }: IBannerProps): React$1.ReactElement;
+/** One target's (a database's, a bucket's) outcome within a test. */
+export interface IConnectionTestRow {
+    /** The target it was run for; absent for a type with no targets. */
+    scope?: string;
+    /** Which user a database login was tested as: the connection's (`write`) or its read-only user (`read`). */
+    tier?: "write" | "read";
+    /** Whether it passed. */
+    ok: boolean;
+    /** What it found, in words a person reads: never a server's own message or a secret. */
+    message: string;
+    /** Whether pgvector is installed in the database (a Postgres connection's test reports it). */
+    pgvector?: boolean;
+}
+/** A test's result: one cheap request to the provider. */
+export interface IConnectionTestResult {
+    /** Whether the provider accepted it (no verdict when `available` is false). */
+    ok: boolean;
+    /** Whether a test exists for it at all; absent counts as available. */
+    available?: boolean;
+    /** What the test found, in words a person reads. */
+    message?: string;
+    /** One per target and tier, in order; absent when the server sent none. */
+    results?: IConnectionTestRow[];
+}
+/** Props for {@link ConnectionTestView}. */
+export interface IConnectionTestViewProps {
+    /** The connection type's display word. */
+    typeLabel: string;
+    /** What the test returned. */
+    result: IConnectionTestResult;
+}
+/**
+ * Draws a test's outcome.
+ *
+ * @param props - {@link IConnectionTestViewProps}.
+ * @returns The outcome.
+ */
+export declare function ConnectionTestView({ typeLabel, result }: IConnectionTestViewProps): React$1.ReactElement;
 /** Props for the {@link InputField} component — all standard `<input>` props. */
 export type IInputFieldProps = React$1.InputHTMLAttributes<HTMLInputElement>;
 /**
@@ -17990,6 +18342,22 @@ export interface IService {
     content?: string;
     /** Whether this service should receive focus in the catalog. */
     focus?: boolean;
+    /** The node's on-demand door Test, when it declares one (see {@link IServiceProbe}). */
+    probe?: IServiceProbe;
+}
+/**
+ * A node's on-demand door Test (`"probe"` in its services.json): the
+ * door it reaches and the config keys that hold its scope word and, on the
+ * graph door, its graph name. The configuration panel offers a Test for a
+ * node that declares one; it never runs at save or validate.
+ */
+export interface IServiceProbe {
+    /** The door the node reaches. */
+    door: "database" | "vector" | "graph";
+    /** The config key (the leaf's path) holding the scope word. */
+    scope: string;
+    /** The config key holding the graph name: the graph door only. */
+    graph?: string;
 }
 /** Dictionary of service definitions keyed by provider name. */
 export interface IServiceCatalog {
@@ -18368,9 +18736,8 @@ export interface IConfigProblem {
     path: string;
     /** The human-readable message, in the server's wording. */
     message: string;
-    /** The stored key has no place in the schema at all — the shape a
-     *  pre-format-switch config (plan B20) shows up in, which the editor
-     *  hands to the server's converter (§5.6.8) rather than the author. */
+    /** The stored key has no place in the schema at all (the server's
+     *  resolver refuses it the same way). */
     unknownKey?: true;
 }
 /**
@@ -18380,21 +18747,23 @@ export interface IConfigProblem {
  * Step 0: a declared credential's fields are the credential's, typed in its
  * Add form and kept in the keyring, so they are not the node's to validate.
  * Step 1: every stored key must have a place in the schema (a leaf or a
- * group/branch prefix); root `name` and `secureParameters` are tolerated.
+ * group/branch prefix); root `name` and a retired root key an old pipe may
+ * still carry (`RETIRED_ROOT_KEYS`) are tolerated.
  * Step 2: a reachable selector must hold a declared branch.
  * Step 3: every reachable leaf validates against its descriptor. A secret
- * whose value is held encrypted by the engine satisfies its requirement.
+ * held securely elsewhere is the form's to excuse (its `heldSecrets`): the
+ * config alone never says a value is held.
  *
  * @param schema - The service's resolved schema (or the full service definition).
  * @param config - The node's stored config.
  * @returns The problems, empty when the config is valid.
  */
-export declare function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined): IConfigProblem[];
+export declare function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined, provider?: string): IConfigProblem[];
 /**
  * The config a save asks the server to validate: the stored config without
  * the values {@link isStaleCredentialValue} passes over, which the server's
- * resolver would refuse as unknown keys. The node keeps them for automatic
- * conversion; only the check leaves them out.
+ * resolver would refuse as unknown keys. The node keeps them (removing one
+ * is an edit of the pipeline file); only the check leaves them out.
  *
  * @param schema - The node's resolved schema (or the full service definition).
  * @param config - The node's config.
@@ -18436,8 +18805,6 @@ interface INodeConfigFormProps {
     onSubmit: (config: IConfigTree) => void;
     /** Fired with the problems on a failed submit. Optional. */
     onError?: (problems: IConfigProblem[]) => void;
-    /** Env-var names for the `${}` autocomplete (and the hint line). Optional. */
-    envKeys?: string[];
     /** Disables every field (e.g. while the container saves). Optional. */
     disabled?: boolean;
     /** The node's logical type (OAuth scope lookup). Optional. */
@@ -18454,6 +18821,30 @@ interface INodeConfigFormProps {
      * must be entered again). Optional.
      */
     notes?: Readonly<Record<string, string>>;
+    /**
+     * The field paths whose values are saved securely, held outside the config
+     * (an Agent Connection's sealed secrets). Such a secret field shows masked
+     * ("Saved securely", with Replace) and satisfies its requirement without a
+     * value; clearing one (Remove, Disconnect) drops it from the form's held
+     * list until the host hands a new list. Absent: nothing is held. Optional.
+     */
+    heldSecrets?: readonly string[];
+    /**
+     * Called with the form's new held list whenever the person clears a held
+     * secret (Remove, Disconnect). Clearing one changes the held list but not
+     * the config (the value was never in it), so a host that tracks unsaved
+     * edits learns of the reset here. Not called for a list the host hands in.
+     * Optional.
+     */
+    onHeldSecretsChange?: (held: readonly string[]) => void;
+    /**
+     * The held secret field paths the person may remove (an Agent Connection's
+     * optional secrets it is known to hold). Such a field shows Remove beside
+     * Replace; Remove drops it from the held list, as a cleared upload does,
+     * and the host sends the removal when it saves. Absent: no Remove.
+     * Optional.
+     */
+    removableSecrets?: readonly string[];
 }
 /**
  * Renders the node configuration form.
@@ -19340,6 +19731,14 @@ interface UpgradeModalProps {
  */
 export declare const UpgradeModal: React$1.FC<UpgradeModalProps>;
 /**
+ * The names a scope holds once the server confirmed a save: each name set or
+ * kept shows the mask, and a deleted one is gone.
+ *
+ * @param changes - What the save sent (from envChanges).
+ * @returns The saved names, each mapped to the mask.
+ */
+export declare function savedEnv(changes: Record<string, string | null>): Record<string, string>;
+/**
  * The curated set of value symbols shell exposes to remote apps.
  *
  * Per the design-owner decision this covers shell's ENTIRE value export
@@ -19630,6 +20029,7 @@ export declare const shellApi: {
     readonly PUBLIC_NAME_PATTERN: RegExp;
     readonly publicNameProblem: typeof publicNameProblem;
     readonly readmeImageAllowed: typeof readmeImageAllowed;
+    readonly ConnectionTestView: typeof ConnectionTestView;
     readonly BxPlusSquare: IconComponent;
     readonly BxPlusSquareSolid: IconComponent;
     readonly BxLock: IconComponent;

@@ -6,7 +6,7 @@ A RocketRide LLM node that connects MiniMax models to a pipeline through the Min
 
 Provides MiniMax chat models as an `llm` invoke connection for agents and other nodes that need an LLM, and can also be used directly via lanes.
 
-The MiniMax API is OpenAI-compatible, so the node uses **langchain-openai** (`ChatOpenAI`) aimed at the MiniMax API (`/v1`) through the egress proxy, on the node's MiniMax connection (see Authentication), with `temperature: 0` and the selected model's output-token limit as `max_tokens`. When the node configuration is saved, the node checks it against its schema; it no longer test-calls MiniMax: a connection's key is tested in Agent Connections.
+The MiniMax API is OpenAI-compatible, so the node uses **langchain-openai** (`ChatOpenAI`) aimed at the MiniMax API (`/v1`) with the key of the node's MiniMax connection (see Authentication), with `temperature: 0` and the selected model's output-token limit as `max_tokens`. When the node configuration is saved, the node checks it against its schema; it no longer test-calls MiniMax: a connection's key is tested in Agent Connections.
 
 MiniMax M2-series models return chain-of-thought wrapped in `<think>...</think>` inside the `content` field; the node strips that block so downstream pipeline nodes only see the final answer.
 
@@ -65,57 +65,12 @@ the workspace).
 | International    | `https://api.minimax.io`   |
 | China (mainland) | `https://api.minimaxi.com` |
 
-The node reaches MiniMax through the egress proxy, which writes the connection's key
-into each request; the node's client carries only a placeholder key. A pipeline started
+The node fetches its key when the pipeline starts. A pipeline started
 with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the
 node ("no connection chosen").
 
-When a call fails, the error names what went wrong and where to fix it: "MiniMax: MiniMax
-refused the key: check the connection chosen for this node in Agent Connections" (for a
-403, followed by MiniMax's message in parentheses, which says whether the key, its plan,
-its region or the account was refused); "MiniMax: could not reach MiniMax (unreachable / timed out / TLS refused): check the
-connection chosen for this node in Agent Connections"; "MiniMax: the model does not exist
-at MiniMax: check the node's Model (<MiniMax's message>)"; "MiniMax: MiniMax is limiting
-requests (rate limit): <MiniMax's message>", or "try again later" when it gave none; any
-other API error, a 400 or a 5xx, names its HTTP status and MiniMax's message: "MiniMax:
-MiniMax answered with an error (HTTP 400): <MiniMax's message>", or "the run log holds its
-message" when it gave none. MiniMax's message is shown on one line of at most 300
-characters, with any URL or host replaced by `<url>` / `<host>` and anything shaped like a
-key, whole or masked (such as `sk-...abcd`), by `<redacted>`; a 401's sentence never
-carries it. The whole error stays in
-the log. A request the egress proxy itself refused shows the proxy's own sentence after
-"MiniMax: ". Rate-limit and connection errors are retried first; the sentence is shown once
+Rate-limit and connection errors are retried first; the error is shown once
 the retries are spent.
-
-## Notes
-
-### Pipes saved before connections
-
-A pipe saved before connections existed still opens when it used the MiniMax API: the
-`apikey` and `serverbase` it stored are dropped when it is converted, with a warning
-naming them and another naming the endpoint the pipe used ("this pipe used the MiniMax
-endpoint `<value>`: choose a MiniMax connection of that endpoint's region in Settings >
-Agent Connections (api.minimax.io: International, api.minimaxi.com: China (mainland); the
-older hosts api.minimax.chat and api.minimaxi.chat are now reached through the region of
-the country your MiniMax key was issued in)"). A pipe that
-reached the China API through the Custom model's server URL therefore names
-`api.minimaxi.com`: choose a China connection for it. MiniMax's API counts however its
-URL was written: `api.minimax.io` or `api.minimaxi.com` over https or http, with or
-without `:443`, bare or with `/v1`, and so do MiniMax's older hosts
-`api.minimax.chat` and `api.minimaxi.chat`, which the warning names the same way. Which
-country each older host served is not confirmed here, so the warning does not say: choose
-the region (International or China (mainland)) of the country your MiniMax key was issued
-in.
-
-A pipe that used one of the self-hosted models (`MiniMaxAI/MiniMax-M2`,
-`MiniMaxAI/MiniMax-M2.5`, `MiniMaxAI/MiniMax-M2.7`) or their profiles is refused with
-"this node now reaches only MiniMax's API; for your own server use the OpenAI-compatible
-node with an OpenAI-compatible connection". A server URL other than MiniMax's API, a
-`${...}` reference included, is refused with "this node now reaches only MiniMax's API:
-remove the serverbase to use MiniMax's API, or for your own server use the
-OpenAI-compatible node with an OpenAI-compatible connection": move that component to
-`llm_openai_api`. A block left behind by an earlier selection (the Custom model's, after
-switching to a listed model) is never read, so it refuses nothing.
 
 ## Upstream docs
 

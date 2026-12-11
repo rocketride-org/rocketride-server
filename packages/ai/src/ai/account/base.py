@@ -36,7 +36,7 @@ import os
 import re
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from rocketlib import debug
 
@@ -126,7 +126,7 @@ def env_changes(args: Dict[str, Any]) -> Dict[str, Optional[str]]:
 
 
 class DbDecision(NamedTuple):
-    """Answer of ``AccountBase.authorize_db_target``.
+    """Answer of ``AccountBase.authorize_door_target``.
 
     Same shape as the SaaS ``extension.saas.datacore_access.DbDecision``:
     callers read ``.allowed``, ``.reason`` and ``.owner_id`` and never import
@@ -134,10 +134,10 @@ class DbDecision(NamedTuple):
 
     ``owner_id`` names the database an allow approved: the team or user id
     for the team and user scopes, '' for the org database and on every
-    denial. Provision exactly that id; never re-derive the target.
+    denial.
 
     Truthiness follows ``allowed``. A plain NamedTuple is always truthy, so
-    ``if decision:`` would issue a DSN on every denial; here it cannot.
+    ``if decision:`` would open a door on every denial; here it cannot.
     """
 
     allowed: bool
@@ -147,6 +147,16 @@ class DbDecision(NamedTuple):
 
     def __bool__(self) -> bool:
         return self.allowed
+
+
+class NoAccountCheck(RuntimeError):
+    """A doors hook was asked of an edition that checks nothing: a multi-tenant account with no override.
+
+    Raised by ``AccountBase.credential_limits``'s default off the
+    single-tenant edition, and by ``AccountBase.person_teams``'s default on
+    any edition that did not override it; the doors refuse the open on it
+    (its type is logged, never its text).
+    """
 
 
 class OutOfCreditsError(RuntimeError):
@@ -290,6 +300,32 @@ class AccountBase(ABC):
         """
         return None
 
+    async def scopes_gone(self, scopes: Iterable[Tuple[str, str]]) -> Set[Tuple[str, str]]:
+        """
+        Which of these teams and orgs were deleted: the server's re-check after a server bus gap.
+
+        A server process releases the holds of a deleted team's or org's runs
+        when another process tells it on the server bus. A message sent while
+        the bus was away is lost, so after a gap the process asks here about
+        every team and org it holds a run of, and releases those named gone.
+        A release needs positive evidence of a deletion: whatever is not named
+        gone keeps its runs, so an answer that names too little costs nothing.
+
+        Args:
+            scopes: ``(org_id, team_id)`` pairs; ``team_id`` ``''`` names the
+                org itself. Order and duplicates do not matter.
+
+        Returns:
+            The pairs of ``scopes`` that were deleted. A team whose org was
+            deleted is deleted. A pair with an empty ``org_id`` is never gone.
+            This edition deletes neither a team nor an org, so: none.
+
+        Raises:
+            Exception: The edition could not read whether they exist; the
+                caller keeps every hold.
+        """
+        return set()
+
     async def credential_scope_refusal(self, conn, scope_kind: str, scope_id: str) -> Optional[str]:
         """
         Why the caller may not add or change a keyring credential at a scope; None when they may.
@@ -332,7 +368,7 @@ class AccountBase(ABC):
         return None
 
     # =========================================================================
-    # CONCRETE DEFAULTS — no-op in OSS; SaaS overrides all three
+    # CONCRETE DEFAULTS — no-op in OSS; SaaS overrides them
     # =========================================================================
 
     def get_billing_rates(self) -> dict[str, float]:
@@ -353,26 +389,6 @@ class AccountBase(ABC):
         SaaS override: reloads from the metrics_conversions table.
         """
         return {}
-
-    async def get_merged_env(self, user_id: str, org_id: str, team_id: str | None) -> dict[str, str]:
-        """
-        Build the merged ROCKETRIDE_* environment for a user.
-
-        Merge order: os.environ → org → team → user.  Each layer overrides
-        the previous.
-
-        OSS default: returns ROCKETRIDE_* entries from os.environ only.
-        SaaS override: also decrypts org/team/user secrets from the database.
-
-        Args:
-            user_id: The user's internal ID.
-            org_id:  The user's organization ID.
-            team_id: The user's active team ID, or None.
-
-        Returns:
-            Merged key-value dict ready for pipeline variable resolution.
-        """
-        return {k: v for k, v in os.environ.items() if k.startswith('ROCKETRIDE_')}
 
     async def init_account(self, server) -> None:
         """
@@ -730,54 +746,17 @@ class AccountBase(ABC):
     # CLOUD DATABASE — env-gated broker call; raises when unconfigured
     # =========================================================================
 
-    async def authorize_db_target(
-        self, identity: dict, target: dict | None = None, *, credential: str | None = None
-    ) -> DbDecision:
-        """
-        Decide whether a run (or caller) may receive a cloud database DSN.
-
-        Called before every ``resolve_db_dsn``: by the task engine at task
-        start, once per distinct ``(scope, target)`` its DB nodes ask for.
-        The SaaS edition overrides this with the live org/team/user check
-        and its audit log (``extension/saas``, SDD 4.4). This default is for
-        editions with no orgs or teams: one tenant, so only the org scope
-        exists and anything else is refused.
-
-        Args:
-            identity: ``{org_id, user_id, team_id, run_kind, owner_kind,
-                public_endpoint, path, task_id}``. Unused here.
-            target: ``{scope, team_id, user_id}``, or None for the org
-                database.
-            credential: The ``AccountInfo.auth`` of the connection that started
-                or restarted the run: the one that supplied the pipeline, so a
-                restart carries the restarter's, not the original starter's.
-                ``''`` is the trusted in-process deploy dispatch, which holds
-                none. ``None`` means the engine had no connection identity to
-                read (or a caller that predates this argument). An
-                implementation may use it only to look up what that credential
-                is allowed to reach, per call. It is never stored, logged, or
-                added to ``identity``. Unused here.
-
-        Returns:
-            DbDecision(allowed, reason, audit, owner_id). A denial is falsy;
-            an allow's owner_id is the id to provision ('' for the org
-            database, the only one this default allows).
-        """
-        scope = (target or {}).get('scope', 'org')
-        if scope == 'org':
-            return DbDecision(True, 'single_tenant')
-        return DbDecision(False, 'scope_needs_rocketride_cloud')
-
     async def resolve_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> str:
         """
         Resolve the DSN of one RocketRide cloud database.
 
-        The ``rocketride_sql`` / ``rocketride_vector`` / ``rocketride_graph``
-        nodes take no connection configuration. The task engine calls this at
-        task start, after ``authorize_db_target`` allowed the target, and hands
-        the DSNs to the nodes (``ROCKETRIDE_DB_DSNS``). One database per
-        tenant backs all three node types. A tenant is an org, a team or a
-        user inside an org (datacore isolation SDD 4.1).
+        The database, vector and graph doors (R7) take no connection
+        configuration. The server's doors service calls this when a handle
+        opens, after ``authorize_door_target`` allowed the target, and the DSN
+        never leaves the server process: the service connects with it and the
+        engine never sees it. One database per tenant backs all three doors.
+        A tenant is an org, a team or a user inside an org (datacore isolation
+        SDD 4.1).
 
         Default implementation (both editions): call the data-core provisioner
         configured via server-side environment —
@@ -791,15 +770,14 @@ class AccountBase(ABC):
         ``{"scope", "org_id": client_id, "owner_id"}``, and the provisioner
         builds the key. The response is ``{"database", "role", "dsn",
         "created"}`` (only ``dsn`` is read). The endpoint is idempotent (same
-        tenant -> same DSN; the password is derived, not stored), so this is
-        safe to call on every task start with no caching on this side.
+        tenant -> same DSN; the password is derived, not stored); the doors
+        service keeps each target's DSN for 5 minutes (``ai.egress.doors.targets``).
 
         When the environment is not configured (the open-source default), this
-        raises: the cloud databases require a RocketRide cloud deployment.
+        raises; the doors then serve SQLite files instead and never call it.
 
         Args:
-            client_id: The tenant's org id. On an edition with no orgs, the
-                user id (the task engine passes ``org_id or client_id``).
+            client_id: The tenant's org id (the resolved scope's org).
             scope: ``'org'``, ``'team'`` or ``'user'``.
             owner_id: The team id or user id for team and user scope. Must be
                 empty for org scope.
@@ -813,6 +791,63 @@ class AccountBase(ABC):
             ValueError: empty id, unknown scope, or a scope/owner mismatch.
             RuntimeError: the broker rejected the request (HTTP 409: the
                 database is retired or being deleted) or returned no DSN.
+        """
+        broker_url, broker_token, body, headers = self._broker_call(client_id, scope, owner_id)
+
+        import asyncio
+
+        return await asyncio.to_thread(self._call_db_broker, broker_url, broker_token, body, extra_headers=headers)
+
+    async def lookup_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> Optional[str]:
+        """
+        The DSN of a cloud database that already exists, or None when it does not; nothing is created.
+
+        The provisioner's ``/lookup`` sits beside ``/provision`` (the configured
+        URL's last segment swapped, as its other routes are reached) and takes
+        the same body, token and grant. It answers from its registry and
+        creates, locks and writes nothing. The connection test
+        (``ai.egress.doors.probe``) asks it for a database no door opened
+        lately, where ``resolve_db_dsn`` would create the database.
+
+        Args:
+            client_id: The tenant's org id, as ``resolve_db_dsn`` takes it.
+            scope: ``'org'``, ``'team'`` or ``'user'``.
+            owner_id: The team id or user id for team and user scope.
+
+        Returns:
+            The DSN, as ``resolve_db_dsn`` returns it, or None when the provisioner has no such database.
+
+        Raises:
+            NotImplementedError: broker environment not configured, or its URL
+                does not end in ``/provision`` (so it names no sibling route).
+            ValueError: as ``resolve_db_dsn``.
+            RuntimeError: as ``resolve_db_dsn``; an older provisioner, which
+                has no ``/lookup``, answers 404.
+        """
+        broker_url, broker_token, body, headers = self._broker_call(client_id, scope, owner_id)
+        base = broker_url.rstrip('/')
+        if not base.endswith('/provision'):
+            raise NotImplementedError('RR_DB_BROKER_URL does not end in /provision, so it names no look-only route')
+
+        import asyncio
+
+        return await asyncio.to_thread(
+            self._call_db_broker,
+            base[: -len('/provision')] + '/lookup',
+            broker_token,
+            body,
+            extra_headers=headers,
+            absent_is_none=True,
+        )
+
+    def _broker_call(self, client_id: str, scope: str, owner_id: str) -> Tuple[str, str, dict, dict]:
+        """
+        The broker URL, token, body and extra headers of one call naming a tenant (``resolve_db_dsn``'s checks).
+
+        Raises:
+            NotImplementedError: broker environment not configured.
+            ValueError: empty id, unknown scope, or a scope/owner mismatch.
+            RuntimeError: a broker URL that is not https (or http to localhost).
         """
         broker_url = os.environ.get('RR_DB_BROKER_URL', '').strip()
         broker_token = os.environ.get('RR_DB_BROKER_TOKEN', '').strip()
@@ -846,10 +881,7 @@ class AccountBase(ABC):
         # names no tenant, so the account signs what this call is for. Asked
         # here, after the body is final, so the grant names exactly this body.
         headers = self.db_broker_headers(body)
-
-        import asyncio
-
-        return await asyncio.to_thread(self._call_db_broker, broker_url, broker_token, body, extra_headers=headers)
+        return broker_url, broker_token, body, headers
 
     def db_broker_headers(self, body: dict) -> dict:
         """
@@ -858,7 +890,7 @@ class AccountBase(ABC):
         The SaaS edition returns a short-lived tenant grant here
         (``X-Datacore-Grant``), signed by its control plane, naming the one
         tenant ``body`` names; the provisioner then serves that tenant and no
-        other. Called by ``resolve_db_dsn`` only after ``authorize_db_target``
+        other. Called by ``resolve_db_dsn`` only after ``authorize_door_target``
         allowed the target. They cannot replace ``Authorization`` or
         ``Content-Type``.
 
@@ -896,11 +928,13 @@ class AccountBase(ABC):
         )
 
     @staticmethod
-    def _call_db_broker(url: str, token: str, body: dict, *, extra_headers: dict | None = None) -> str:
+    def _call_db_broker(
+        url: str, token: str, body: dict, *, extra_headers: dict | None = None, absent_is_none: bool = False
+    ) -> Optional[str]:
         """Blocking POST of ``body`` to the provisioner; runs in a worker thread.
 
         Stdlib-only on purpose: the account layer has no async-HTTP dependency,
-        and one small request per task start does not justify adding one.
+        and one small request per target every 5 minutes does not justify adding one.
         """
         import json
         import urllib.error
@@ -954,6 +988,9 @@ class AccountBase(ABC):
         except Exception as e:
             raise RuntimeError(f'DB broker unreachable: {e}') from e
 
+        # The look-only route's answer for a database that does not exist: no DSN, and no error
+        if absent_is_none and isinstance(body, dict) and body.get('exists') is False:
+            return None
         dsn = body.get('dsn') if isinstance(body, dict) else None
         if not dsn or not isinstance(dsn, str):
             raise RuntimeError('DB broker response did not include a DSN')
@@ -976,6 +1013,123 @@ class AccountBase(ABC):
             return dsn
         separator = '&' if parsed.query else '?'
         return f'{dsn}{separator}sslmode=require'
+
+    async def authorize_door_target(self, target: dict) -> DbDecision:
+        """
+        Decide whether a door handle may open on a target the scope rule already picked (R7 §7.5).
+
+        Called by the server's doors listener once per handle open, after
+        ``door_scope.resolve_door_scope`` decided WHICH target, and before any
+        database is provisioned or reached. It decides only whether that
+        target is still live for the actor (C16): the actor an enabled member
+        of the org, the team in the org, for ``named_team`` the actor a member
+        of the team, the target not retired. No ``task.control``, no
+        ``team.admin``, no admin reach.
+
+        This default allows only on the single-tenant edition (OSS, whose
+        ``capabilities`` hold ``'oss'``): one org, nothing to check. On any
+        other edition it refuses (``no_account_check``): a multi-tenant
+        server whose account never overrode this hook (a saas pointer moved
+        ahead of the saas half of the doors) refuses every door instead of
+        opening any target the scope rule picks, with no membership or org
+        check. The SaaS edition overrides it with the live facts and writes
+        every denial and every named-team allow to its access log; an allow
+        whose log write fails is refused there.
+
+        Args:
+            target: ``{org_id, kind, id, how, actor_user_id, door, control_id,
+                rung, limits}``, every key present: ``kind`` is ``user``,
+                ``team`` or ``org``; ``how`` is ``own``, ``default_team``,
+                ``org``, ``named_team`` or ``deployment``; ``door`` is
+                ``database``, ``vector`` or ``graph``; ``limits`` the
+                caller's credential limits (C21, ``credential_limits``), ``{}`` for none. Unused here.
+
+        Returns:
+            DbDecision(allowed, reason, audit, owner_id). A denial is falsy,
+            and its reason is shown to the node.
+        """
+        if not self._single_tenant():
+            return DbDecision(False, 'no_account_check', True)
+        return DbDecision(True, 'single_tenant')
+
+    def _single_tenant(self) -> bool:
+        """
+        Whether this account is the single-tenant edition, where the doors' defaults may allow.
+
+        Read from the edition's own ``capabilities`` tag (OSS sets ``('oss',)``),
+        never from the environment: a class attribute cannot leak between
+        servers or tests, and a multi-tenant edition that forgot an override
+        cannot turn itself single-tenant by a missing variable.
+
+        Returns:
+            True only when ``'oss'`` is among the capabilities.
+        """
+        return 'oss' in tuple(getattr(self, 'capabilities', ()) or ())
+
+    async def credential_limits(self, info: Any, *, deploy: bool) -> dict:
+        """
+        What the credential a caller presented may reach, for the doors' ``target.limits`` (R7 C21).
+
+        Called by the server's doors listener on the server's loop when a
+        handle of a binding with a caller opens, before
+        ``authorize_door_target``. The doors never see the credential: only
+        the limits this returns, which are not secret, travel on.
+
+        This default is for the single-tenant edition (OSS), which has no
+        scoped keys: no limits. On any other edition it raises
+        :class:`NoAccountCheck`, and the door does not open: a scoped key
+        must never read as unlimited on a multi-tenant server whose account
+        never overrode this hook. The SaaS edition classifies the key or
+        token live (``pipeline_credential_limits``).
+
+        Args:
+            info: The binding's caller (``AccountInfo``), its credential in ``auth``. Never
+                stored or logged.
+            deploy: True when the binding came from the trusted in-process
+                deploy dispatch, the one start that holds no credential: the
+                only case where an empty ``auth`` is not refused.
+
+        Returns:
+            The limits as a plain dict; ``{}`` when the credential is not narrowed.
+
+        Raises:
+            NoAccountCheck: A multi-tenant edition with no override; the door does not open.
+            Exception: The credential could not be read; the door does not open.
+        """
+        if not self._single_tenant():
+            raise NoAccountCheck("no account check of the caller's credential limits on this server")
+        return {}
+
+    async def person_teams(self, org_id: str, user_id: str) -> List[Dict[str, Any]]:
+        """
+        A person's teams in an org, as their own session would list them.
+
+        Called by the doors (``door_scope.resolve_door_scope_live``) for a
+        person's own run with no caller (a schedule, a listener, a scan) that
+        names ``=team/<tid>``: such a run carries none of the person's
+        memberships, so the id is judged against this list, by the rule a
+        session's teams follow (``pipe_deploy.team_root``): the teams the
+        person is a member of, every team of the org for an org admin. Read
+        live at each door open, never cached.
+
+        This default checks nothing, so it raises :class:`NoAccountCheck`
+        and the door does not open: a multi-tenant server whose account never
+        overrode this hook must not let a callerless run reach a team on a
+        guess. The OSS edition answers its one synthetic team; the SaaS
+        edition reads the person's memberships live.
+
+        Args:
+            org_id: The org of the run (the control's ``orgId``).
+            user_id: The person whose run it is (the control's owner).
+
+        Returns:
+            ``[{'id', 'name', 'permissions'}]``, one per team; ``[]`` for a
+            person who is not an active, enabled member of the org.
+
+        Raises:
+            NoAccountCheck: An edition with no override; the door does not open.
+        """
+        raise NoAccountCheck("no account check of a person's team memberships on this server")
 
     # =========================================================================
     # DEPLOYMENTS — the teams-as-environments interface.

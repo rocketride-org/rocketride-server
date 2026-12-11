@@ -39,7 +39,6 @@ import httpx
 from rocketlib import IInstanceBase, tool_function, debug
 
 from ai.common.utils import normalize_tool_input
-from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
@@ -47,10 +46,10 @@ from .IGlobal import IGlobal
 # Constants
 # ---------------------------------------------------------------------------
 
-#: The search endpoint under the connection's URL (the exa type has no clientBase).
+#: The search endpoint under Exa's API.
 EXA_SEARCH_PATH = '/search'
 
-#: Each attempt's timeout, in seconds: the node's own, as before the proxy.
+#: Each attempt's timeout, in seconds.
 EXA_REQUEST_TIMEOUT = 30
 
 VALID_SEARCH_TYPES = {'auto', 'neural', 'keyword'}
@@ -173,8 +172,7 @@ class IInstance(IInstanceBase):
         if include_text:
             payload['contents'] = {'text': True}
 
-        # No key goes with the request: the proxy writes the connection's
-        # into the x-api-key header
+        # The key rides on the client's own x-api-key header
         headers = {'accept': 'application/json'}
 
         client = self.IGlobal.client
@@ -234,9 +232,9 @@ def _request_with_retry(
     Execute an HTTP POST to the Exa API with retry logic for transient errors.
 
     Args:
-        client: The control's client on its connection at the egress proxy.
-        path: The endpoint's path under the connection's URL.
-        headers: The request's headers (no key: the proxy writes it).
+        client: The control's client, which carries the key.
+        path: The endpoint's path under Exa's API.
+        headers: The request's headers.
         payload: The JSON body.
         max_retries: Retries after the first attempt.
         base_delay: The first retry's wait, doubled on each one after.
@@ -285,10 +283,6 @@ def _request_with_retry(
         except (httpx.HTTPError, ValueError) as exc:
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             detail = f' (HTTP {status})' if status else ''
-            # The egress proxy's own refusal names why (R344 L2)
-            refused = proxy_refusal(exc.response) if isinstance(exc, httpx.HTTPStatusError) else None
-            if refused:
-                raise RuntimeError(f'Exa search request refused by the egress proxy: {refused}') from None
             # A refused status reads HTTPError, as it did with requests
             name = 'HTTPError' if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
             raise RuntimeError(f'Exa search request failed{detail}: {name}') from None

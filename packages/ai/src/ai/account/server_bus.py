@@ -22,13 +22,13 @@
 # =============================================================================
 
 """
-ServerBus: one server process's word to every other process of the same server (R320).
+ServerBus: one server process's word to every other process of the same server.
 
-Most of what a server process knows is its own: its connections, its engines,
-its egress proxy's cache. A few changes must reach every process, because
-each keeps its own copy of something the change makes wrong. The first is a
-keyring row's forget: a row deleted or changed on one process must leave
-every process's egress proxy, not only the one that handled the command.
+Most of what a server process knows is its own: its connections, its engines.
+A few changes must reach every process, because each keeps its own copy of
+something the change makes wrong: the runs it holds of a deployment, team
+or org, the door handles it keeps open on a database, the IGlobals its
+controls built from a connection.
 
 The bus carries a NAMED, CLOSED set of topics (``TOPICS``), each with one
 payload shape of a few short string fields. A payload names what changed
@@ -42,14 +42,13 @@ One primitive, two backends, as the state store has:
   single-process server needs.
 - A networked backend for a multi-process deployment (Redis pub/sub in
   SaaS) installs itself with ``install_server_bus`` at startup, in
-  ``account.init_account``, before ``TaskServer.subscribe_egress_bus``
-  subscribes (``eaas.run`` calls it right after ``init_account``).
+  ``account.init_account``, before anything subscribes.
 
 THE CONTRACT a backend keeps. ``publish(topic, payload, sender=...)`` and
 ``subscribe(topic, handler, on_gap=...)`` are plain synchronous methods,
 safe to call from any thread; ``publish`` may block for a network round
-trip, so callers run it off the server's event loop (the egress forget runs
-on a worker thread). ``publish`` refuses a topic outside ``TOPICS`` or a
+trip, so callers run it off the server's event loop (every publisher here
+sends from a worker thread). ``publish`` refuses a topic outside ``TOPICS`` or a
 payload of the wrong shape with ``ServerBusError`` before sending anything,
 and raises whatever its transport raises when it cannot send; it never
 retries on its own. Delivery is AT MOST ONCE and best effort: a message may
@@ -71,8 +70,17 @@ listening again, so each subscriber can say what it may have missed; the
 in-process backend has no gap and never calls it.
 
 Adding a topic is one row in ``TOPICS`` (its name and its fields' bounds)
-and one subscriber where the change is applied. The Stripe webhook broadcast
-and the permission-change publication (R24) are the expected next topics.
+and one subscriber where the change is applied. The three ``holds.*``
+topics carry an unpublish, a team's deletion and an org's deletion
+to every process, so each releases the runs it holds of them
+(``TaskServer.subscribe_server_bus``); ``deploy_events`` publishes them. The
+``doors.retire_target`` topic carries a database's retirement the same way,
+so every process ends the door handles open on it
+(``deploy_events.retire_door_targets``). The ``credentials.changed`` topic
+carries a keyring write, so every process reaches the controls it runs on
+the row (``TaskServer.publish_connection_changed``). The Stripe webhook
+broadcast and the permission-change publication are the expected next
+topics.
 """
 
 import itertools
@@ -93,10 +101,34 @@ from ai.constants import (
 
 # ==== Topics =====================================================================
 
-#: A keyring row was deleted, or its secret, fields, scopes or status changed:
-#: every process's egress proxy drops what it kept from the row. Payload:
-#: ``{'row_id': <the row's id>}``.
-TOPIC_EGRESS_FORGET_ROW = 'egress.forget_row'
+#: A keyring row was written (its secret, fields, scopes, name or status changed, or it was deleted): every
+#: process reaches the controls it runs on the row, as the writing process did. Payload: ``{'row_id': <the
+#: row's id>, 'revoked': '1' for a disable or a delete, else '0'}``. Never a value of the row.
+TOPIC_CREDENTIALS_CHANGED = 'credentials.changed'
+
+#: A deployment was disabled or removed: every process releases the holds of the runs
+#: resolved through it. Payload: ``{'org_id': <its org>, 'team_id': <its audience, the wire's
+#: teamId: '=user/<uid>', '=team/<tid>', '=org/<oid>' or '@public'>, 'project_id': <its pipeline>}``.
+TOPIC_HOLDS_RELEASE_DEPLOYMENT = 'holds.release_deployment'
+
+#: A team was deleted: every process releases the holds of the team's runs, of every
+#: rung. Payload: ``{'org_id': <the team's org>, 'team_id': <the team's id>}``.
+TOPIC_HOLDS_RELEASE_TEAM = 'holds.release_team'
+
+#: An organization was deleted: every process releases the holds of the org's runs, of
+#: every rung. Payload: ``{'org_id': <the org's id>}``.
+TOPIC_HOLDS_RELEASE_ORG = 'holds.release_org'
+
+#: An owner's database was retired (its team deleted, its user gone from the organization):
+#: every process drops the database's cached DSN and ends the door handles open on it. Payload:
+#: ``{'target_key': <the database's key, doors.targets.provisioner_key: 'user:<oid>:<uid>',
+#: 'team:<tid>' or '<oid>'>}``.
+TOPIC_DOORS_RETIRE_TARGET = 'doors.retire_target'
+
+#: The longest database key ``doors.targets.provisioner_key`` makes from ids within the field bound (the bound the
+#: other topics put on each id): a user's, ``'user:' + org_id + ':' + user_id``, two ids and six characters.
+#: One field bound would refuse a key of two long ids, and its retirement would reach no other process.
+TARGET_KEY_LENGTH = 2 * CONST_SERVER_BUS_MAX_FIELD_LENGTH + len('user::')
 
 #: The closed set of topics. Each maps its payload's fields, exactly, to the
 #: most characters each may hold; every field is a non-empty string. A
@@ -104,7 +136,19 @@ TOPIC_EGRESS_FORGET_ROW = 'egress.forget_row'
 #: missing one, or a value that is not such a string, is never delivered.
 TOPICS: Mapping[str, Mapping[str, int]] = MappingProxyType(
     {
-        TOPIC_EGRESS_FORGET_ROW: MappingProxyType({'row_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}),
+        TOPIC_CREDENTIALS_CHANGED: MappingProxyType({'row_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH, 'revoked': 1}),
+        TOPIC_HOLDS_RELEASE_DEPLOYMENT: MappingProxyType(
+            {
+                'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
+                'team_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
+                'project_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
+            }
+        ),
+        TOPIC_HOLDS_RELEASE_TEAM: MappingProxyType(
+            {'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH, 'team_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}
+        ),
+        TOPIC_HOLDS_RELEASE_ORG: MappingProxyType({'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}),
+        TOPIC_DOORS_RETIRE_TARGET: MappingProxyType({'target_key': TARGET_KEY_LENGTH}),
     }
 )
 
@@ -442,11 +486,9 @@ def install_server_bus(bus: Optional[ServerBus]) -> None:
     """
     Make ``bus`` the server's bus (a networked backend for a multi-process deployment).
 
-    Called once at startup, before ``TaskServer.subscribe_egress_bus``
-    (``eaas.run``, right after ``account.init_account``); None returns to
+    Called once at startup (``account.init_account``); None returns to
     the in-process backend on next use. Subscriptions made on the bus it
-    replaces stay there, which is why the egress proxy subscribes only
-    after the install and not when it starts.
+    replaces stay there, so a subscriber subscribes only after the install.
 
     Args:
         bus: The backend.

@@ -80,7 +80,7 @@ def test_validate_empty_pipeline_passes(patch_service_definitions):
 def test_validate_pipeline_without_components_passes(patch_service_definitions):
     """Source without components yields no required plans."""
     validator = pv.AccountPipelineValidation()
-    pipeline = {'source': 'src', 'components': []}
+    pipeline = {'schema': 2, 'source': 'src', 'components': []}
     assert validator.validate(_account([]), pipeline) is True
 
 
@@ -90,6 +90,7 @@ def test_validate_passes_when_account_has_all_required_plans(patch_service_defin
     patch_service_definitions['providerB'] = {'plans': ['enterprise']}
 
     pipeline = {
+        'schema': 2,
         'source': 'a',
         'components': [
             {'id': 'a', 'provider': 'providerA', 'input': []},
@@ -111,6 +112,7 @@ def test_validate_rejects_when_missing_required_plan(patch_service_definitions):
     patch_service_definitions['providerB'] = {'plans': ['enterprise']}
 
     pipeline = {
+        'schema': 2,
         'source': 'a',
         'components': [
             {'id': 'a', 'provider': 'providerA', 'input': []},
@@ -126,7 +128,7 @@ def test_validate_reads_the_plans_of_a_node_that_only_eaas_serves(patch_service_
     from ai.modules.task import node_store
 
     monkeypatch.setattr(node_store, '_definitions', {'providers': {'plans': ['enterprise']}})
-    pipeline = {'source': 'a', 'components': [{'id': 'a', 'provider': 'providerS', 'input': []}]}
+    pipeline = {'schema': 2, 'source': 'a', 'components': [{'id': 'a', 'provider': 'providerS', 'input': []}]}
 
     validator = pv.AccountPipelineValidation()
     assert validator.validate(_account(['pro']), pipeline) is False
@@ -137,6 +139,7 @@ def test_validate_rejects_when_account_has_no_plans(patch_service_definitions):
     """An empty account.plans list cannot satisfy any required plan."""
     patch_service_definitions['providerA'] = {'plans': ['pro']}
     pipeline = {
+        'schema': 2,
         'source': 'a',
         'components': [{'id': 'a', 'provider': 'providerA', 'input': []}],
     }
@@ -156,6 +159,7 @@ def test_required_plans_only_includes_reachable_nodes(patch_service_definitions)
     patch_service_definitions['providerC'] = {'plans': ['plan-c']}
 
     pipeline = {
+        'schema': 2,
         'source': 'a',
         'components': [
             # Reachable from source 'a'
@@ -178,6 +182,7 @@ def test_required_plans_handles_branching_graph(patch_service_definitions):
     patch_service_definitions['pD'] = {'plans': ['d']}
 
     pipeline = {
+        'schema': 2,
         'source': 'a',
         'components': [
             {'id': 'a', 'provider': 'pA', 'input': []},
@@ -195,6 +200,7 @@ def test_required_plans_handles_unknown_node_id(patch_service_definitions):
     """A child reference whose target id is missing from `nodes` is silently skipped."""
     patch_service_definitions['pA'] = {'plans': ['a']}
     pipeline = {
+        'schema': 2,
         'source': 'a',
         'components': [
             {'id': 'a', 'provider': 'pA', 'input': []},
@@ -212,6 +218,7 @@ def test_required_plans_handles_provider_without_plans_key(patch_service_definit
     """A schema with no 'plans' key is treated as contributing nothing (not crashing)."""
     patch_service_definitions['pA'] = {}  # no 'plans' field at all
     pipeline = {
+        'schema': 2,
         'source': 'a',
         'components': [{'id': 'a', 'provider': 'pA', 'input': []}],
     }
@@ -222,7 +229,7 @@ def test_required_plans_handles_provider_without_plans_key(patch_service_definit
 
 def test_required_plans_no_source_returns_empty(patch_service_definitions):
     """Without a 'source' field there are no required plans."""
-    pipeline = {'components': [{'id': 'x', 'provider': 'pA'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'x', 'provider': 'pA'}]}
     validator = pv.AccountPipelineValidation()
     assert validator._get_pipeline_required_plans(pipeline) == set()
 
@@ -240,6 +247,7 @@ def test_required_plans_visited_set_prevents_revisit(monkeypatch):
     monkeypatch.setattr(pv, 'getServiceDefinition', _counting_lookup)
 
     pipeline = {
+        'schema': 2,
         'source': 'a',
         'components': [
             {'id': 'a', 'provider': 'pA', 'input': []},

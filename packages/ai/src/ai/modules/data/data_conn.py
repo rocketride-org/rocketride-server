@@ -62,6 +62,7 @@ from rocketlib import (
     releaseGlobals,
     warning,
 )
+from ai.common.avi.descriptor import description_to_payload
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -204,9 +205,8 @@ def trace_binding() -> str:
     """
     The binding of the work current on this thread or task (R396).
 
-    The egress client's hooks name it on every request to the proxy
-    (``ai.egress.client.set_binding_source``), so the proxy uses a label only
-    inside a request of the label's own control. With a request current, as
+    The engine's data server installs it as the egress client's binding
+    source (``ai.egress.client.set_binding_source``). With a request current, as
     the engine's billing sees it (the one ``self.process`` carries into
     threads, pools and loops), its binding. With none, the binding of the
     request step that triggered the engine work running (a node global's
@@ -778,18 +778,32 @@ class DataConn(DAPConn):
 
         # Handle different lane types with appropriate initialization
         # Each lane type requires specific setup for data streaming
+        # ONE UPLOAD AS ONE STREAM, so its number is 0 and its name is the
+        # object's - a receiver reads that off the current object. The size is
+        # the one the caller declared for this pipe (None when it declared
+        # none, and then the key is omitted rather than guessed): the engine
+        # fills it from the object today, and when that injection goes, a
+        # stream with no declared size is one whose delivery nothing can
+        # check. `origin` is `ingested` because the bytes come from outside.
+        size = pipe_conn.size
         if lane == 'audio':
-            # Initialize audio stream with BEGIN action and MIME type
-            # MIME type determines audio format handling
-            pipe.writeAudio(AVI_ACTION.BEGIN, mime_type)
+            pipe.writeAudio(
+                AVI_ACTION.BEGIN,
+                mime_type,
+                description_to_payload(size=size, source_mime=mime_type, origin='ingested', stream_index=0),
+            )
         elif lane == 'video':
-            # Initialize video stream with BEGIN action and MIME type
-            # MIME type determines video format handling
-            pipe.writeVideo(AVI_ACTION.BEGIN, mime_type)
+            pipe.writeVideo(
+                AVI_ACTION.BEGIN,
+                mime_type,
+                description_to_payload(size=size, source_mime=mime_type, origin='ingested', stream_index=0),
+            )
         elif lane == 'image':
-            # Initialize image stream with BEGIN action and MIME type
-            # MIME type determines image format handling
-            pipe.writeImage(AVI_ACTION.BEGIN, mime_type)
+            pipe.writeImage(
+                AVI_ACTION.BEGIN,
+                mime_type,
+                description_to_payload(size=size, source_mime=mime_type, origin='ingested', stream_index=0),
+            )
         elif lane == 'raw':
             # Initialize data stream with structured tags
             # Begin object and stream tags for structured data processing
@@ -940,7 +954,7 @@ class DataConn(DAPConn):
             _metrics._set_current_trace(previous)
         if trace_id is not None:
             # The tree's binding ends with it: work that outlives the request
-            # names none to the egress proxy (R396), a thread its steps
+            # names none (R396), a thread its steps
             # started included
             ended = _TRACE_BINDINGS.pop(trace_id, None)
             if ended:
@@ -1374,7 +1388,7 @@ class DataConn(DAPConn):
         - close: Close and finalize a pipe, returning processing results (resets activity timer)
         - cancel: Flag a pipe's request so its write unwinds at the next node boundary
         - tool: Invoke a @tool_function on a pipeline node (optionally using an open pipe)
-        - release: End the IGlobals of a global key on every node (sent by the server only)
+        - release: End a control's IGlobals, every caller's, on every node (sent by the server only)
 
         Args:
             request (Dict[str, Any]): The extended command request containing:
@@ -1502,7 +1516,7 @@ class DataConn(DAPConn):
                     pipe_id = pipe_instance.pipeId
                     trace_id = pipe_instance.traceId
                     # The tree's binding, before any node code of the request
-                    # runs: what its egress requests name to the proxy (R396)
+                    # runs: the binding its work names (R396)
                     _bind_trace(trace_id, caller)
                     step = _metrics._begin_step(trace_id)
                     _metrics._take_excluded_thread_cpu()
@@ -1811,37 +1825,66 @@ class DataConn(DAPConn):
 
     async def _release(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Handle the release command: end the IGlobals of one global key on every node of this engine.
+        Handle the release command: end a control's IGlobals on every node of this engine.
 
-        The server sends it when the last control using the key on this
-        engine ends (a client's ``release`` is refused before it reaches the
-        engine). It names the key and nothing else, needs no pipe and takes
-        no pipe slot: an IGlobal no binding holds ends now, one a binding
-        holds ends at that binding's release, and the next open under the
-        key builds a fresh one. An unknown key does nothing. The engine call
-        takes the slot locks and runs the nodes' ``endGlobal``, so it runs
-        off the event loop, as the pipe calls do.
+        An IGlobal belongs to ONE CALLER, so this ends EVERY caller's slot of
+        the control named, and the configuration the control last sent goes
+        with them.
+
+        The server sends it when the control ends, and on every path that
+        changes the control's resolved configuration or env - otherwise a
+        caller would keep a client, or a credential, built from a
+        configuration that is gone (a client's ``release`` is refused before
+        it reaches the engine). It names the control and nothing else, needs
+        no pipe and takes no pipe slot: a slot no binding holds ends now, one
+        a binding holds ends at that binding's release, and the next frame of
+        that control builds fresh ones. An unknown control does nothing. The
+        engine call takes the slot locks and runs the nodes' ``endGlobal``, so
+        it runs off the event loop, as the pipe calls do.
+
+        The server keeps masking the control's values in this engine's text
+        until the engine's output ends. The IGlobals' teardown prints on stdout
+        and stderr, after this answer has gone on the data channel, and the
+        engine may defer part of it (a pipe its ``putPipe`` kept back runs its
+        ``endGlobal`` later), so no point in the output means the control's
+        text is all out: the end of the output is that point.
 
         Args:
             request: The DAP request.
-            args: ``globalKey``: the key whose IGlobals end.
+            args: ``controlId``: the control whose IGlobals end.
 
         Returns:
-            ``{globalKey, released: True}``.
+            ``{controlId, released: True}``.
 
         Raises:
-            ValueError: No ``globalKey``, or one that is not a non-empty string.
+            ValueError: No ``controlId``, or one that is not a non-empty string.
         """
-        # Step 1: the key, and nothing else from the frame
+        # Step 1: the control, and the configuration key when the server names
+        # one. It sends `globalKey` on the release that follows a CONFIGURATION
+        # CHANGE, carrying the key it is retiring, so only slots built from
+        # that configuration go; the releases for a control leaving the
+        # registry and for a dropped hold send none, and so does an older
+        # server, which still means every slot of the control. Anything
+        # that is not a non-empty string is treated as absent rather than
+        # refused: a release must not fail over a key it did not need
+        control_id = args.get('controlId')
+        if not isinstance(control_id, str) or not control_id:
+            raise ValueError('No controlId specified')
         global_key = args.get('globalKey')
-        if not isinstance(global_key, str) or not global_key:
-            raise ValueError('No globalKey specified')
+        if not isinstance(global_key, str):
+            global_key = ''
+        # Step 2: the engine ends that control's slots on every node, off the
+        # event loop: a node's endGlobal may take as long as it likes
+        await asyncio.to_thread(releaseGlobals, control_id, global_key)
+        self.debug_message(
+            f'Released the IGlobals of the control {control_id}'
+            + (f' built from the configuration {global_key}' if global_key else '')
+        )
 
-        # Step 2: the engine ends or marks the key's slot on every node, off
-        # the event loop: a node's endGlobal may take as long as it likes
-        await asyncio.to_thread(releaseGlobals, global_key)
-        self.debug_message(f'Released the IGlobals {global_key}')
-        return self.build_response(request, body={'globalKey': global_key, 'released': True})
+        # The response body is unchanged on purpose: test_data_conn asserts it
+        # exactly, and the key the release carried belongs in the log line
+        # rather than in an answer no caller reads
+        return self.build_response(request, body={'controlId': control_id, 'released': True})
 
     async def _close(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -2202,7 +2245,7 @@ class DataConn(DAPConn):
             # Inside the try: reading the traceId can raise, and the pipe is
             # taken already, so it must still go back and its hold be booked
             # (and the request's held-pipe count released)
-            # The borrowed tree's binding: what the call's egress requests name to the proxy (R396)
+            # The borrowed tree's binding: the one the call's work names (R396)
             _bind_trace(pipe.traceId, caller)
             return self._exec_request(pipe.traceId, lambda: self._tool_exec(pipe, call, None))
         finally:

@@ -57,17 +57,17 @@ from ..core import DAPClient
 from ..types import EventCallback, ConnectCallback, ConnectErrorCallback, DisconnectCallback
 
 # The first wait, in seconds, before a refused monitor restore is asked for
-# again (R403); it doubles on each refusal
+# again; it doubles on each refusal
 _MONITOR_RESTORE_RETRY_FIRST = 1.0
 
-# The longest wait, in seconds, between two asks for a refused monitor restore (R403)
+# The longest wait, in seconds, between two asks for a refused monitor restore
 _MONITOR_RESTORE_RETRY_MAX = 30.0
 
 # How many times a refused monitor restore is asked for again before the SDK
-# gives up until the next login (R403): after 1, 2, 4, 8, 16 and 30 s
+# gives up until the next login: after 1, 2, 4, 8, 16 and 30 s
 _MONITOR_RESTORE_RETRY_ATTEMPTS = 6
 
-# The refusal codes that asking again cannot change (R403): the caller may not
+# The refusal codes that asking again cannot change: the caller may not
 # watch what the key names (TASK_PERMISSION_DENIED, F67: no such control, not
 # the caller's, a team or org it may not watch, a missing task.monitor), the
 # key names no registered run (TASK_NOT_REGISTERED), or the key itself is
@@ -86,7 +86,7 @@ _MONITOR_CONTROL_KEY_PREFIX = 't:=control/'
 
 
 class _MonitorRetry:
-    """One key's pending restore retry (R403): its stop signal and the task that asks."""
+    """One key's pending restore retry: its stop signal and the task that asks."""
 
     def __init__(self, generation: int) -> None:
         """Make a retry for one restore generation; the task is attached once it starts."""
@@ -174,14 +174,14 @@ class EventMixin(DAPClient):
         # The last add_monitor call id (F77)
         self._monitor_add_id = 0
         # The keys whose restore the server refused after a connect, each
-        # waiting to be asked for again (R403): key_string → its retry. One
+        # waiting to be asked for again: key_string → its retry. One
         # entry per key, so a key never has two retries; a retry whose entry
         # is gone or replaced stops.
         self._monitor_retries: Dict[str, _MonitorRetry] = {}
         # Moved on by every monitor restore and every disconnect; a retry
-        # from an older one stops (R403)
+        # from an older one stops
         self._monitor_restore_generation = 0
-        # The monitor session (R403): moved on by logout, the start of a
+        # The monitor session: moved on by logout, the start of a
         # login, a detach and a lost transport. An answer counts only in the
         # session its request was sent in
         self._monitor_session = 0
@@ -348,7 +348,7 @@ class EventMixin(DAPClient):
             client = RocketRideClient(uri, auth, on_disconnected=my_disconnect_handler)
         """
         # The next connect restores every monitor, so no restore retry or
-        # reconcile outlives the connection (R403)
+        # reconcile outlives the connection
         self._end_monitor_session()
         told, self._caller_connected = self._caller_connected, False
         if told and self._caller_on_disconnected is not None:
@@ -763,7 +763,7 @@ class EventMixin(DAPClient):
         Empties the local ref-count map, then sends an empty types list for
         each key it held to unsubscribe on the server.
 
-        The map is emptied before the first request (R403). A key added while
+        The map is emptied before the first request. A key added while
         the clear is under way is not cleared by it, whether or not the clear
         held it before: when the loop reaches a key that is back in the
         registry, the add (or a remove after it) sent its own request with the
@@ -981,7 +981,7 @@ class EventMixin(DAPClient):
 
     def _end_monitor_session(self) -> None:
         """
-        End the monitor session (R403).
+        End the monitor session.
 
         Its restore retries end, and what it counted in flight and last
         answered starts again (a deauth drops every monitor on the server, and
@@ -1037,7 +1037,7 @@ class EventMixin(DAPClient):
         Called automatically after reconnection.
 
         A restore the server refuses is reported on the debug channel as a
-        failure and asked for again in the background (R403), so the key
+        failure and asked for again in the background, so the key
         does not stay without live events until the next connection: at most
         ``_MONITOR_RESTORE_RETRY_ATTEMPTS`` times, and not at all when the
         refusal says asking again cannot help (``_MONITOR_RESTORE_FINAL_CODES``).
@@ -1079,7 +1079,7 @@ class EventMixin(DAPClient):
 
     def _monitor_restore_refused(self, key_str: str, error: Exception, attempt: int) -> bool:
         """
-        Report a refused monitor restore and say whether to ask again (R403).
+        Report a refused monitor restore and say whether to ask again.
 
         Not when the refusal's code says asking again cannot help
         (``_MONITOR_RESTORE_FINAL_CODES``), and not after the last of
@@ -1131,7 +1131,7 @@ class EventMixin(DAPClient):
         """
         Say one line about a monitor restore on the debug channel.
 
-        A caller's debug callback that raises must not end a retry (R403),
+        A caller's debug callback that raises must not end a retry,
         so its failure is caught here and goes no further.
 
         Args:
@@ -1145,7 +1145,7 @@ class EventMixin(DAPClient):
 
     def _schedule_monitor_retry(self, key_str: str, generation: int) -> None:
         """
-        Start asking for a refused monitor restore again (R403).
+        Start asking for a refused monitor restore again.
 
         Replaces any retry the key already has, so one key never has two. A
         retry from an older restore generation neither replaces nor cancels
@@ -1164,7 +1164,7 @@ class EventMixin(DAPClient):
 
     async def _monitor_retry_wait(self, delay: float, stop: asyncio.Event) -> bool:
         """
-        Wait before the next ask for a refused restore (R403).
+        Wait before the next ask for a refused restore.
 
         Args:
             delay: The wait, in seconds.
@@ -1181,7 +1181,7 @@ class EventMixin(DAPClient):
 
     async def _retry_monitor_restore(self, key_str: str, retry: _MonitorRetry) -> None:
         """
-        Ask for a refused monitor restore again until it lands (R403).
+        Ask for a refused monitor restore again until it lands.
 
         Each refusal doubles the wait, up to ``_MONITOR_RESTORE_RETRY_MAX``,
         and is reported (``_monitor_restore_refused``), which also ends the

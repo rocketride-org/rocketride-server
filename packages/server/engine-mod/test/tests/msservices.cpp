@@ -239,7 +239,298 @@ ErrorOr<ServiceEndpoint> sharepointSource() {
          .serviceConfig = job["config"]["service"],
          .openMode = OPEN_MODE::SOURCE});
 }
+
+//-------------------------------------------------------------------------
+/// @details
+///		A SharePoint source in CONNECTION mode, built FOR a component, which
+///		is what gives the engine's credential call a node to name. It carries
+///		the tenant - the node's in both modes - and neither client setting,
+///		which is the shape the form writes once a connection is chosen
+///	@param[in]	tenant
+///		The tenant the node reads, so a case can make it differ from the
+///		connection's
+///	@param[in]	openMode
+///		SOURCE for a run, CONFIG for what validate and the form's test open
+//-------------------------------------------------------------------------
+ErrorOr<ServiceEndpoint> sharepointConnectionSource(
+    TextView tenant = Tenant, OPEN_MODE openMode = OPEN_MODE::SOURCE) {
+    json::Value job;
+    job["taskId"] = "5de21787-1b81-44da-a5e5-eb64e9a49832";
+    job["nodeId"] = "fa880af7-0299-471a-aa92-dca1062f1f7f";
+
+    // The `credential` record is the SERVER's: a start writes it into the
+    // config of every node whose connection it resolved (task_control's
+    // _with_credentials), and it is where the credential call reads which
+    // node is asking. A test stands in for the server, so it writes one too
+    job["config"]["service"] =
+        json::parse(_ts(R"({"type": "ms-sharepointcpp", "name": "SharePoint",
+            "mode": "source", "authMode": "connection",
+            "credential": {"node": "s1", "type": "sharepoint"},
+            "parameters": {"tenant": ")",
+                        tenant, R"("},
+            "include": [{"path": "Archive/Documents"}]})"))
+            .value();
+    return IServiceEndpoint::getSourceEndpoint(
+        {.jobConfig = job,
+         .taskConfig = job["config"],
+         .serviceConfig = job["config"]["service"],
+         .openMode = openMode});
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Installs a stand-in for the data server's channel, so a credential
+///		can be served without a server. `fields` is the connection's fields
+///		as a Python literal, and `second` replaces them from the SECOND
+///		request on - which is how a case makes a connection change under a
+///		running endpoint. The requests it saw come back in the scope's
+///		`calls`; both texts are handed over as values and read there, never
+///		pasted into the helper's own code
+//-------------------------------------------------------------------------
+py::dict credentialChannel(TextView fields, TextView second = {}) {
+    py::dict scope;
+    scope["firstText"] = std::string(fields);
+    scope["secondText"] = std::string(second);
+    py::exec(
+        "import ast\n"
+        "import rocketlib\n"
+        "\n"
+        "calls = []\n"
+        "first = ast.literal_eval(firstText)\n"
+        "later = ast.literal_eval(secondText) if secondText else first\n"
+        "\n"
+        "def answer(command, arguments, data=None):\n"
+        "    calls.append(dict(arguments))\n"
+        "    fields = first if len(calls) == 1 else later\n"
+        "    return ({'type': 'sharepoint', 'fields': fields}, None)\n"
+        "\n"
+        "rocketlib.setNodeChannel(answer)\n",
+        // SCOPE AS BOTH globals and locals: the names below are bound where
+        // py::exec puts module-level names, and the nested `answer` resolves
+        // `calls`, `first` and `later` as FREE names - which Python looks up
+        // in its globals. With py::globals() as the globals they are not
+        // there, and the first request raises NameError instead of answering
+        scope, scope);
+    return scope;
+}
+
+/// Declared here because the connection cases below call it and its own
+/// definition is further down the file: nodetest would not compile otherwise
+Error scanDrive(ServiceEndpoint &endpoint, std::vector<Text> &files);
+
+/// How many credential requests the stand-in channel saw
+size_t credentialRequests(py::dict &scope) {
+    return py::len(py::cast<py::list>(scope["calls"]));
+}
 }  // namespace msservices_test
+
+
+//-----------------------------------------------------------------------------
+// THE APP REGISTRATION MAY COME FROM A CONNECTION, and the node's own
+// settings mode is untouched.
+//
+// In connection mode the node holds no client id and no client secret: the
+// endpoint asks the server for this component's SharePoint connection with
+// the engine's credential call and signs in with what the connection holds.
+// The tenant stays the NODE's in both modes - it says which directory this
+// source reads - so a connection minted for another tenant is refused rather
+// than followed.
+//
+// Every other case in this file is a settings-mode node, and none of them
+// installs a channel: that is the pin that this change is additive. The
+// sections here add the two things that cannot be read off those - that a
+// settings-mode node asks for nothing at all, and that a connection-mode one
+// reaches Graph with the connection's app rather than the node's.
+//-----------------------------------------------------------------------------
+TEST_CASE("msservices: a SharePoint source can take its app from a connection") {
+    using namespace msservices_test;
+
+    // The channel is Python, so this binary must have an interpreter up.
+    // Asserted rather than assumed: a build where it is not up fails here
+    // with a sentence instead of crashing inside py::exec
+    engine::python::LockPython lock;
+    REQUIRE(Py_IsInitialized());
+
+    // Taken down however a section leaves, so one cannot leave a channel
+    // behind for the next
+    util::Guard noChannel{[] {}, [] {
+                              engine::python::LockPython lock;
+                              py::exec("import rocketlib\n"
+                                       "rocketlib.setNodeChannel(None)\n");
+                          }};
+
+    // Graph and the sign-in, with every sign-in body kept: the body is what
+    // says WHICH app signed in, and that is the whole question here. One
+    // section wants the token spent the moment it is issued, so the next
+    // piece of work signs in again - that is what a refresh is
+    auto bodies = std::make_shared<Shared<std::vector<Text>>>();
+    auto expiring = std::make_shared<Shared<bool>>(false);
+    test::StandInProxy graph{
+        [bodies, expiring](const test::StandInRequest &request) {
+            if (isSignIn(request)) {
+                auto seen = bodies->get();
+                seen.push_back(request.body);
+                bodies->set(seen);
+                // A ONE-SECOND TOKEN, not a zero-second one: the
+                // sign-in refuses a lifetime that is not above 0 (it would
+                // be a token already spent), so a case that wants a refresh
+                // takes a real token and waits for it to age
+                return expiring->get()
+                           ? reply(200,
+                                   R"({"access_token": "graph-token",
+                                       "expires_in": 1,
+                                       "token_type": "Bearer"})")
+                           : token();
+            }
+            return reply(404, R"({"error": {"code": "itemNotFound"}})");
+        }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+
+    // THE TENANT HERE IS THE NODE'S OWN. The endpoint refuses a connection
+    // minted for another tenant before it reads anything else out of it, so
+    // a fixture serving some other tenant would make every section below
+    // stop at that refusal rather than test what it is named for
+    const Text served = _ts("{'tenant': '", Tenant,
+                            "', 'clientId': 'connection-app', "
+                            "'clientSecret': 'connection-secret'}");
+
+    SECTION("THE CONNECTION'S APP IS WHAT SIGNS IN") {
+        auto scope = credentialChannel(served);
+        auto endpoint = sharepointConnectionSource();
+        REQUIRE_NO_ERROR(endpoint);
+
+        // One credential request, naming this component, and the sign-in
+        // carried the connection's client id - not the node's, which has
+        // none at all in this mode
+        REQUIRE(credentialRequests(scope) == 1);
+        const auto seen = bodies->get();
+        REQUIRE(seen.size() == 1);
+        INFO(seen[0].c_str());
+        REQUIRE(seen[0].find("client_id=connection-app") != Text::npos);
+        REQUIRE(seen[0].find("client_secret=connection-secret") != Text::npos);
+    }
+
+    SECTION("A SETTINGS-MODE NODE ASKS FOR NOTHING, which is the additive pin") {
+        // The stored shape every pipeline has today: the three settings, no
+        // authMode. It must not ask the server for anything, and it must
+        // sign in with its OWN app
+        auto scope = credentialChannel(served);
+        auto endpoint = sharepointSource();
+        REQUIRE_NO_ERROR(endpoint);
+
+        REQUIRE(credentialRequests(scope) == 0);
+        const auto seen = bodies->get();
+        REQUIRE(seen.size() == 1);
+        REQUIRE(seen[0].find("client_id=client") != Text::npos);
+    }
+
+    SECTION("A CONNECTION FOR ANOTHER TENANT IS REFUSED, naming both") {
+        // The node reads one directory and the connection was minted for
+        // another: following it would read another tenant's SharePoint under
+        // a pipeline that names this one
+        auto scope = credentialChannel(
+            "{'tenant': 'another-tenant', 'clientId': 'connection-app', "
+            "'clientSecret': 'connection-secret'}");
+        auto endpoint = sharepointConnectionSource();
+        REQUIRE(!endpoint);
+        INFO(endpoint.ccode().message());
+        REQUIRE(endpoint.ccode().message().find("another-tenant")
+                != Text::npos);
+        // AS A VIEW, explicitly: Tenant is a Text, which converts both to a
+        // string view and to a const char *, so find() had two overloads to
+        // choose from and the call was ambiguous. The line above it compiles
+        // because a literal is already a const char *
+        REQUIRE(endpoint.ccode().message().find(_cast<TextView>(Tenant))
+                != Text::npos);
+
+        // And nothing signed in with it
+        REQUIRE(bodies->get().empty());
+    }
+
+    SECTION("A CONNECTION WITH NO APP IN IT IS REFUSED") {
+        auto scope = credentialChannel(_ts("{'tenant': '", Tenant, "'}"));
+        auto endpoint = sharepointConnectionSource();
+        REQUIRE(!endpoint);
+        INFO(endpoint.ccode().message());
+        REQUIRE(endpoint.ccode().message().find("no client id") != Text::npos);
+    }
+
+    SECTION("CONFIG MODE SIGNS IN TO NOTHING, and asks for nothing") {
+        // What the single-component validate and the form's test open. The
+        // app registration is in a connection, which only a run resolves, so
+        // a sign-in here could only fail for a reason that is not the
+        // person's: the structure is checked and nothing is asked
+        auto scope = credentialChannel(served);
+        auto endpoint = sharepointConnectionSource(Tenant, OPEN_MODE::CONFIG);
+        REQUIRE_NO_ERROR(endpoint);
+
+        REQUIRE(credentialRequests(scope) == 0);
+        REQUIRE(bodies->get().empty());
+
+        // And the validate says so, as a WARNING rather than an error: a
+        // person reading the form is told the sign-in is checked at a run
+        auto said = (*endpoint)->validateConfig(false);
+        REQUIRE(said == Ec::Warning);
+        INFO(said.message());
+        REQUIRE(said.message().find("checked when the pipeline runs")
+                != Text::npos);
+    }
+
+    SECTION("TWO ENDPOINTS DO NOT SHARE A CONNECTION'S VALUES") {
+        // Nothing of a connection is held at module or static scope: the
+        // values live on the endpoint that fetched them. The second
+        // endpoint's connection has another app, and each must sign in with
+        // its own
+        auto scope = credentialChannel(
+            served, _ts("{'tenant': '", Tenant,
+                        "', 'clientId': 'second-app', "
+                        "'clientSecret': 'second-secret'}"));
+        auto first = sharepointConnectionSource();
+        REQUIRE_NO_ERROR(first);
+        auto second = sharepointConnectionSource();
+        REQUIRE_NO_ERROR(second);
+
+        REQUIRE(credentialRequests(scope) == 2);
+        const auto seen = bodies->get();
+        REQUIRE(seen.size() == 2);
+        REQUIRE(seen[0].find("client_id=connection-app") != Text::npos);
+        REQUIRE(seen[1].find("client_id=second-app") != Text::npos);
+    }
+
+    SECTION("A CONNECTION EDITED TO ANOTHER TENANT IS REFUSED AT THE REFRESH") {
+        // The sign-in asks for the connection again when its token has
+        // expired, which is what picks up a rotated secret - and it checks
+        // the tenant again on that answer, so a connection edited to another
+        // tenant between a start and a refresh is refused rather than used
+        // The token lives one second, so the scan below - after that
+        // second has passed - signs in again, and the second answer from the
+        // channel is the edited connection
+        expiring->set(true);
+        auto scope = credentialChannel(
+            served,
+            "{'tenant': 'another-tenant', 'clientId': 'connection-app', "
+            "'clientSecret': 'connection-secret'}");
+        auto endpoint = sharepointConnectionSource();
+        REQUIRE_NO_ERROR(endpoint);
+        REQUIRE(credentialRequests(scope) == 1);
+
+        // Past the token's one second, so the next piece of work signs in
+        // again rather than reusing it
+        ap::async::sleep(time::seconds(2));
+
+        std::vector<Text> files;
+        auto scanned = scanDrive(*endpoint, files);
+
+        // It asked again, and the refusal is the tenant's, naming the one
+        // the connection now carries
+        REQUIRE(credentialRequests(scope) == 2);
+        REQUIRE(scanned);
+        INFO(scanned.message());
+        REQUIRE(scanned.message().find("another-tenant") != Text::npos);
+        REQUIRE(files.empty());
+    }
+}
 
 TEST_CASE(
     "msservices: a Graph or sign-in stand-in that is not a loopback address "
@@ -922,6 +1213,120 @@ TEST_CASE(
     }
 }
 
+TEST_CASE(
+    "sharepoint: a next link naming the FIRST page ends the listing without "
+    "handing that page out twice") {
+    // The case below covers a link naming a page that was FOLLOWED (page two
+    // naming page two): such a link is in the followed set, so it was always
+    // caught. This one is the first page, which nothing followed and which
+    // therefore was never in the set.
+    // The followed-links set was built EMPTY, so the FIRST page's own URL was
+    // not in it: a next link naming that same URL passed the duplicate check,
+    // was fetched, and page one's files were handed out a second time before
+    // the link's second appearance ended the listing. The first page's URL is
+    // now seeded, so the cycle is refused at the first link naming it
+    using namespace msservices_test;
+    std::atomic<int> deltaAsks{0};
+
+    // The proxy's own threads read this while the case writes it, so it goes
+    // through the Shared<Text> helper the other cases in this file use. The
+    // URL is only knowable after the proxy is up, and a plain Text written
+    // here and read there is a data race whatever the socket ordering
+    // suggests
+    auto base = std::make_shared<Shared<Text>>();
+
+    // The delta answers one page of A and B whose next link is the very URL
+    // it was just asked for, query included - a link naming the page just
+    // read, which is what Graph does when a skiptoken does not advance
+    test::StandInProxy graph{[&deltaAsks, base](
+                                 const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (request.method == "GET" && request.path == "/v1.0/sites/")
+            return reply(200, R"({"value": [{"id": "site-2",
+                "displayName": "Archive"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives")
+            return reply(200, R"({"value": [{"id": "drive-1",
+                "name": "Documents"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
+            return reply(200, R"({"id": "root-1"})");
+        if (request.path ==
+            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
+            ++deltaAsks;
+            const auto self =
+                _ts(base->get(), request.path,
+                    request.query.empty() ? Text{} : _ts("?", request.query));
+            return reply(200, _ts(R"({"value": [)", driveFile("A"), ",",
+                                  driveFile("B"), R"(], "@odata.nextLink": ")",
+                                  self, R"("})"));
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    base->set(graph.url());
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    auto scanned = scanDrive(*endpoint, files);
+
+    // The listing stops rather than looping, and it is an error: a listing
+    // that cannot finish is not a success with part of a drive.
+    // REQUIRE and not REQUIRE_NO_ERROR, deliberately: an Error is TRUTHY
+    // when one is set, so this line asserts that the scan FAILED
+    REQUIRE(scanned);
+    // Each file ONCE. Two of each is the defect: page one handed out again
+    REQUIRE(files.size() == 2);
+    REQUIRE(files[0] == "A.txt");
+    REQUIRE(files[1] == "B.txt");
+    // And the page was fetched once: the cycle was refused before a second
+    // request, which is what the seed buys over catching it on the rebound
+    REQUIRE(deltaAsks.load() == 1);
+}
+
+TEST_CASE(
+    "msservices: a request is tried in ONE place, ten times, and a "
+    "Retry-After is waited as Graph sent it") {
+    // Each request overload retried MS_MAX_RETRIES times itself AND the call
+    // above it retried MS_MAX_RETRIES times, so a lasting failure cost ten
+    // tries of ten - about 25 minutes with no answer, about 90 throttled, as
+    // the node's README stated. The tries are counted once now, at the call
+    // that knows which status codes the caller accepts
+    using namespace msservices_test;
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy graph{pagedDriveHandler(drive)};
+    REQUIRE(graph);
+    drive->base = graph.url();
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    // Throttled for ever, with a Retry-After of 0 s: the wait Graph asked for
+    drive->answer({throttled()});
+    std::vector<Text> files;
+    const auto started = std::chrono::steady_clock::now();
+    auto scanned = scanDrive(*endpoint, files);
+    const auto took = std::chrono::duration_cast<std::chrono::seconds>(
+                          std::chrono::steady_clock::now() - started)
+                          .count();
+
+    // A failure, asserted by the Error's own truthiness: every attempt was
+    // spent and nothing was listed
+    REQUIRE(scanned);
+    REQUIRE(files.empty());
+
+    // ONE attempt plus MS_MAX_RETRIES retries, counted in one place. The
+    // defect was this page being asked for up to a hundred times; if
+    // MS_MAX_RETRIES changes, this number changes with it
+    REQUIRE(drive->timesAsked(1) == 11);
+
+    // And the throttle waited what Graph SENT (0 s), not the fixed 15 s: a
+    // flat wait would make those eleven tries cost about 150 s, so this bound
+    // holds with a wide margin on a loaded machine while still failing a
+    // build that ignores Retry-After
+    REQUIRE(took < 40);
+}
+
 namespace msservices_test {
 /// Renders an entry from the endpoint to the null target
 void renderToNull(ServiceEndpoint &endpoint, Entry &entry) {
@@ -1525,3 +1930,396 @@ TEST_CASE(
     REQUIRE(files == std::vector<Text>{"Z.txt"});
 }
 
+
+//-----------------------------------------------------------------------------
+// EACH OF THESE PINS A CLAIM THAT WAS UNPINNED, and that is why they exist.
+//
+// A window ran green on twenty-one cases while the drive-list fix below did
+// NOTHING: the 404 it was written for could not reach the branch that reads
+// it, and no case failed to say so. These four fail without their fixes.
+//
+// None of them sleeps for real: where a wait has to be observed, Graph's own
+// Retry-After asks for one second and the case measures that, so the
+// difference between honouring the header and ignoring it is a second rather
+// than the fixed fifteen.
+//-----------------------------------------------------------------------------
+TEST_CASE("sharepoint: a site whose drive list is absent is answered at once, not retried") {
+    // getAllDrives reads a 404 as "this site has no drive list". It never saw
+    // one: requestValues accepted 200 and 410 only, so the 404 was retried to
+    // exhaustion and arrived as a plain failure with the status gone. The
+    // ATTEMPT COUNT is what proves it, not the outcome: eleven asks and about
+    // 150 s before, one ask now
+    using namespace msservices_test;
+    std::atomic<int> drivesAsked{0};
+    test::StandInProxy graph{[&drivesAsked](
+                                 const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (request.method == "GET" && request.path == "/v1.0/sites/")
+            return reply(200, R"({"value": [{"id": "site-2",
+                "displayName": "Archive"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives") {
+            ++drivesAsked;
+            return reply(404, R"({"error": {"code": "itemNotFound"}})");
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    const auto started = std::chrono::steady_clock::now();
+    auto scanned = scanDrive(*endpoint, files);
+    const auto took = std::chrono::duration_cast<std::chrono::seconds>(
+                          std::chrono::steady_clock::now() - started)
+                          .count();
+
+    // IT SUCCEEDS, and hands out nothing. REQUIRE_NO_ERROR, not REQUIRE: an
+    // Error is TRUTHY when an error is set, so REQUIRE(scanned) asserted the
+    // opposite of this case's name and accepted the very failure the fix
+    // exists to remove
+    REQUIRE_NO_ERROR(scanned);
+    REQUIRE(files.empty());
+
+    // ASKED ONCE. The status is an answer, so there is nothing to retry
+    REQUIRE(drivesAsked.load() == 1);
+
+    // And it did not wait. Ten waits of 15 s is about 150 s, so this bound
+    // holds with a wide margin on a loaded machine and still fails a build
+    // that retries the 404
+    REQUIRE(took < 30);
+}
+
+TEST_CASE("sharepoint: the site list is still a failure on a 404") {
+    // The parameter that lets getAllDrives accept a 404 has a DEFAULT, and
+    // this is the assertion that the default did not change: getAllSites
+    // passes nothing, so its 404 is a failure as it always was, not an
+    // absence that would make a whole tenant read as empty
+    using namespace msservices_test;
+    test::StandInProxy graph{[](const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    REQUIRE(scanDrive(*endpoint, files));
+    REQUIRE(files.empty());
+}
+
+TEST_CASE("msservices: a throttled sign-in waits what Graph asked and then signs in") {
+    // The sign-in counts its own tries, so moving the throttle rule into
+    // requestWithCallBack left it waiting a flat 15 s and giving up inside
+    // the window a throttled tenant asked for: a tenant under throttling
+    // could not sign in at all. Retry-After decides the wait here too
+    using namespace msservices_test;
+    std::atomic<int> signIns{0};
+    test::StandInProxy graph{[&signIns](const test::StandInRequest &request) {
+        if (isSignIn(request)) {
+            if (++signIns == 1)
+                return test::StandInReply{
+                    429,
+                    {{"Content-Type", "application/json"},
+                     {"Retry-After", "1"}},
+                    R"({"error": {"code": "TooManyRequests"}})"};
+            return token();
+        }
+        if (request.method == "GET" && request.path == "/v1.0/sites/")
+            return reply(200, R"({"value": [{"id": "site-2",
+                "displayName": "Archive"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives")
+            return reply(200, R"({"value": [{"id": "drive-1",
+                "name": "Documents"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
+            return reply(200, R"({"id": "root-1"})");
+        if (request.path ==
+            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta")
+            return reply(200, _ts(R"({"value": [)", driveFile("A"), R"(]})"));
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+
+    // THE CLOCK STARTS BEFORE THE ENDPOINT IS OPENED, which is where the
+    // sign-in happens: getSourceEndpoint signs in as it opens, so both asks
+    // and the wait between them are over before any scan call is made. Timing
+    // the scan alone measures a window the retry has already left - it reads
+    // a few milliseconds whether the wait happened or not, which is what the
+    // first version of this case did
+    const auto started = std::chrono::steady_clock::now();
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    auto scanned = scanDrive(*endpoint, files);
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - started)
+                          .count();
+
+    // It signed in on the second ask and the scan went on
+    REQUIRE_NO_ERROR(scanned);
+    REQUIRE(files == std::vector<Text>{"A.txt"});
+    REQUIRE(signIns.load() == 2);
+
+    // IT WAITED WHAT GRAPH ASKED: at least the second it named, and nothing
+    // like the flat 15 s a build that ignores the header would spend. The
+    // bound covers the open and the scan together, because the wait is on the
+    // path between them: the scan cannot start until the sign-in it needs has
+    // finished waiting
+    REQUIRE(took >= 900);
+    REQUIRE(took < 10000);
+}
+
+TEST_CASE("sharepoint: a throttled download part waits before its next try") {
+    // The download loop counts its own tries too, and it counted a try and
+    // looped STRAIGHT BACK with no wait at all - survivable only while the
+    // overload retried and waited underneath it. With the overload making
+    // one attempt, ten throttled answers burned the whole budget in the time
+    // of ten round trips, so a throttled Graph refused every part of every
+    // file rather than slowing down
+    using namespace msservices_test;
+    auto base = std::make_shared<Shared<Text>>();
+    std::atomic<int> parts{0};
+    test::StandInProxy graph{[base, &parts](
+                                 const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (isItemLookup(request))
+            return reply(200, _ts(R"({"id": "item-1",
+                "@microsoft.graph.downloadUrl": ")",
+                                  base->get(), R"(/dl"})"));
+        if (request.path == "/dl") {
+            if (++parts == 1)
+                return test::StandInReply{
+                    429,
+                    {{"Content-Type", "application/json"},
+                     {"Retry-After", "1"}},
+                    R"({"error": {"code": "TooManyRequests"}})"};
+            return test::StandInReply{
+                200, {{"Content-Type", "application/octet-stream"}}, "12345"};
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    base->set(graph.url());
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    auto entry = sharepointFile("Archive/Documents/a.txt");
+    const auto started = std::chrono::steady_clock::now();
+    renderToNull(*endpoint, entry);
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - started)
+                          .count();
+
+    // The part was asked again and the object came through
+    REQUIRE(parts.load() == 2);
+    REQUIRE_FALSE(entry.objectFailed());
+
+    // AND IT WAITED what Graph asked before asking again. Without the wait
+    // the second ask follows the first immediately, so this bound is the
+    // whole difference between the two builds
+    REQUIRE(took >= 900);
+    REQUIRE(took < 10000);
+}
+
+TEST_CASE(
+    "msservices: a refusal fails the request on its first answer; a 408, a "
+    "429 and a 5xx are still retried") {
+    // Every answer the call did not accept was retried the same way: eleven
+    // attempts and ten 15-second waits, about 2.5 minutes per request. For a
+    // permission the app does not have (403), a URL Graph will not take (400)
+    // or a conflict (409) that is 2.5 minutes spent asking a question that
+    // has already been answered - once per object, so a misconfigured app
+    // crawls rather than failing.
+    //
+    // A refusal now fails the request on its first answer. The two 4xx that
+    // ask for the request again keep their retries: 408, which the service
+    // timed out itself, and 429, which carries the wait it wants. So does
+    // every 5xx. Each section sets up its own stand-in, because Catch2 runs
+    // the body again per section, which is what makes the asked-once count
+    // mean what it says
+    using namespace msservices_test;
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy graph{pagedDriveHandler(drive)};
+    REQUIRE(graph);
+    drive->base = graph.url();
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+    std::vector<Text> files;
+
+    SECTION("403, a permission the app does not have: asked once") {
+        drive->answer({reply(403, R"({"error": {"code": "accessDenied"}})")});
+        REQUIRE(scanDrive(*endpoint, files));
+        REQUIRE(files.empty());
+        REQUIRE(drive->timesAsked(1) == 1);
+    }
+
+    SECTION("400, a request Graph will not take: asked once") {
+        drive->answer({reply(400, R"({"error": {"code": "invalidRequest"}})")});
+        REQUIRE(scanDrive(*endpoint, files));
+        REQUIRE(files.empty());
+        REQUIRE(drive->timesAsked(1) == 1);
+    }
+
+    SECTION("409, a conflict: asked once") {
+        drive->answer(
+            {reply(409, R"({"error": {"code": "nameAlreadyExists"}})")});
+        REQUIRE(scanDrive(*endpoint, files));
+        REQUIRE(files.empty());
+        REQUIRE(drive->timesAsked(1) == 1);
+    }
+
+    SECTION("429, throttled: asked again, and the second answer is used") {
+        // Retry-After: 0, so the wait is Graph's own and costs nothing here
+        drive->answer({throttled()},
+                      {{0, listingPage(drive->base, {"A"}, 0)}});
+        REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
+        REQUIRE(files.size() == 1);
+        REQUIRE(files[0] == "A.txt");
+        REQUIRE(drive->timesAsked(1) == 2);
+    }
+
+    SECTION("408, the service's own timeout: asked again") {
+        // One fixed 15 s wait, which is the cost of proving the retry
+        drive->answer({reply(408, R"({"error": {"code": "timeout"}})")},
+                      {{0, listingPage(drive->base, {"A"}, 0)}});
+        REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
+        REQUIRE(files.size() == 1);
+        REQUIRE(drive->timesAsked(1) == 2);
+    }
+
+    SECTION("500, the service's own failure: asked again") {
+        drive->answer({reply(500, R"({"error": {"code": "serviceError"}})")},
+                      {{0, listingPage(drive->base, {"A"}, 0)}});
+        REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
+        REQUIRE(files.size() == 1);
+        REQUIRE(drive->timesAsked(1) == 2);
+    }
+
+    SECTION("the 404 the delta scan ACCEPTS is its answer, not a refusal") {
+        // The control for the check itself: the accepted codes are tested
+        // before the refusal, so a delta scan's "not there" must still come
+        // back as an answer - an empty path and no error - and not as the
+        // failure every other 404 now is
+        drive->answer({reply(404, R"({"error": {"code": "itemNotFound"}})")});
+        REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
+        REQUIRE(files.empty());
+        REQUIRE(drive->timesAsked(1) == 1);
+    }
+}
+
+TEST_CASE(
+    "msservices: a sign-in Graph refuses is asked once; a 429 or a 5xx is "
+    "still retried") {
+    // The sign-in counts its own tries, so the refusal rule had to be put
+    // there too: a 400 for a secret the tenant will not take was asked
+    // MS_MAX_TOKEN_RETRIES more times, 15 s apart, so a wrong client secret
+    // cost about a minute per sign-in before the task heard about it.
+    //
+    // The first ask gets the answer under test and a later one gets a token,
+    // so a retry that happens SUCCEEDS and the count says how many asks it
+    // took - which is the only way to tell "asked once" from "asked again"
+    // without waiting for a budget to run out
+    using namespace msservices_test;
+    std::atomic<int> status{400};
+    std::atomic<int> signIns{0};
+    test::StandInProxy graph{
+        [&status, &signIns](const test::StandInRequest &request) {
+            if (isSignIn(request)) {
+                if (signIns.fetch_add(1) > 0) return token();
+                const int code = status.load();
+                return code == 429
+                           ? throttled()
+                           : reply(code, R"({"error": "invalid_client"})");
+            }
+            return reply(404, R"({"error": {"code": "itemNotFound"}})");
+        }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+
+    SECTION("400, credentials the tenant will not take: asked once") {
+        status.store(400);
+        auto endpoint = sharepointSource();
+        REQUIRE(!endpoint);
+        REQUIRE(signIns.load() == 1);
+    }
+
+    SECTION("403: asked once") {
+        status.store(403);
+        auto endpoint = sharepointSource();
+        REQUIRE(!endpoint);
+        REQUIRE(signIns.load() == 1);
+    }
+
+    SECTION("429, throttled: asked again, and the sign-in succeeds") {
+        // Retry-After: 0, so the wait is Graph's own and costs nothing
+        status.store(429);
+        REQUIRE_NO_ERROR(sharepointSource());
+        REQUIRE(signIns.load() == 2);
+    }
+
+    SECTION("500, the service's own failure: asked again") {
+        // One fixed 15 s wait, which is what proves the retry survived
+        status.store(500);
+        REQUIRE_NO_ERROR(sharepointSource());
+        REQUIRE(signIns.load() == 2);
+    }
+}
+
+TEST_CASE(
+    "sharepoint: a download part Graph refuses is not asked again; a 5xx "
+    "still is") {
+    // The parts loop counts its own tries as well. A link that has expired,
+    // or a permission the app does not have, was asked for again up to the
+    // download's limit with a wait between each, so one refused part held the
+    // object for the whole budget. The throttle case above this one is
+    // unchanged: a 429 still waits what Graph asked and tries again
+    using namespace msservices_test;
+    auto base = std::make_shared<Shared<Text>>();
+    std::atomic<int> status{403};
+    std::atomic<int> parts{0};
+    test::StandInProxy graph{[base, &status, &parts](
+                                 const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (isItemLookup(request))
+            return reply(200, _ts(R"({"id": "item-1",
+                "@microsoft.graph.downloadUrl": ")",
+                                  base->get(), R"(/dl"})"));
+        if (request.path == "/dl") {
+            if (parts.fetch_add(1) > 0)
+                return test::StandInReply{
+                    200,
+                    {{"Content-Type", "application/octet-stream"}},
+                    "12345"};
+            return reply(status.load(), R"({"error": {"code": "x"}})");
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    base->set(graph.url());
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    SECTION("403, a refusal: asked once and the object fails") {
+        status.store(403);
+        auto entry = sharepointFile("Archive/Documents/a.txt");
+        renderToNull(*endpoint, entry);
+        REQUIRE(parts.load() == 1);
+        REQUIRE(entry.objectFailed());
+    }
+
+    SECTION("500, the service's own failure: asked again and comes through") {
+        status.store(500);
+        auto entry = sharepointFile("Archive/Documents/a.txt");
+        renderToNull(*endpoint, entry);
+        REQUIRE(parts.load() == 2);
+        REQUIRE_FALSE(entry.objectFailed());
+    }
+}

@@ -752,6 +752,18 @@ export function connectionPanelTitle(typeLabel: string, connection?: IConnection
 }
 
 /**
+ * What the panel says once a save stood with warnings: that it was saved (or
+ * added), then each warning in the server's words.
+ *
+ * @param added - Whether the save added the connection.
+ * @param warnings - The save answer's warnings.
+ * @returns The sentence.
+ */
+export function savedWithWarnings(added: boolean, warnings: readonly string[]): string {
+	return [added ? 'Added.' : 'Saved.', ...warnings].join(' ');
+}
+
+/**
  * The connection panel's footer: Delete left when editing, the primary verb
  * only once something changed, beside a stationary Cancel.
  *
@@ -764,8 +776,9 @@ export function footerVerbs(editing: boolean, dirty: boolean): IFooterVerbs {
 }
 
 /**
- * The form config for a connection: its non-secret fields at their paths,
- * and its secret fields marked as held securely (masked, with Replace).
+ * The form config for a connection: its non-secret fields at their paths.
+ * The secrets it holds are not in the config: the panel hands their paths
+ * (`secretsSet`) to the form as `heldSecrets`, which masks them (with Replace).
  *
  * @param connection - The connection, or undefined for a new one.
  * @param fields - The type's fields.
@@ -773,28 +786,34 @@ export function footerVerbs(editing: boolean, dirty: boolean): IFooterVerbs {
  */
 export function configOfConnection(connection: IConnection | undefined, fields: ServiceProperty[] | null): IConfigTree {
 	if (!connection) return {};
-	// Step 1: each non-secret field at its path (a dotted name stays one key)
+	// Each non-secret field at its path (a dotted name stays one key)
 	const dotted = dottedNames(fields ?? []);
 	let config: IConfigTree = {};
 	for (const [path, value] of Object.entries(connection.fields)) config = setAtPath(config, path, value, dotted);
-
-	// Step 2: the secrets it holds, as the form's "saved securely" marker
-	if (connection.secretsSet.length > 0) config = { ...config, secureParameters: { secure: [...connection.secretsSet] } };
 	return config;
 }
 
 /**
- * Whether the connection form changed: its name, or any field (a Replace
- * that typed nothing changes nothing).
+ * Whether the connection form changed: its name, any field (a Replace
+ * that typed nothing changes nothing), or the secrets it holds (removing a
+ * held secret or signing a held sign-in out changes the held list, not the
+ * config; restoring the list as it was makes the form clean again).
  *
  * @param name - The name now.
  * @param config - The config now.
  * @param initialName - The name it opened with.
  * @param initialConfig - The config it opened with.
+ * @param held - The secret paths the form holds now; omitted: the same as it opened with.
+ * @param initialHeld - The secret paths the connection held when it opened (`secretsSet`); none by default.
  * @returns True when there is something to save.
  */
-export function connectionDraftDirty(name: string, config: IConfigTree, initialName: string, initialConfig: IConfigTree): boolean {
-	return name !== initialName || JSON.stringify(config) !== JSON.stringify(initialConfig);
+export function connectionDraftDirty(name: string, config: IConfigTree, initialName: string, initialConfig: IConfigTree, held?: readonly string[], initialHeld: readonly string[] = []): boolean {
+	if (name !== initialName || JSON.stringify(config) !== JSON.stringify(initialConfig)) return true;
+	if (held === undefined) return false;
+	// As a set: order and repeats do not matter
+	const now = new Set(held);
+	const before = new Set(initialHeld);
+	return now.size !== before.size || [...now].some((path) => !before.has(path));
 }
 
 /**
@@ -932,14 +951,35 @@ export function destinationRefusal(error: unknown): string | null {
 	return code === INVALID_ARGUMENT && requires === DESTINATION_REQUIRES ? error.message : null;
 }
 
+/** What the save takes off either end of a text value: spaces, tabs, CR and LF. */
+const KEPT_TEXT_BLANKS = /^[ \t\r\n]+|[ \t\r\n]+$/g;
+
+/**
+ * A field's value as the save keeps it: text with spaces, tabs, CR and LF
+ * taken off either end, unless the field is kept exactly as typed (a
+ * `textarea`, such as a PEM key, or one declaring `trim: false`). Anything
+ * other than text is as given.
+ *
+ * @param property - The field's definition, or undefined when the type does not list it.
+ * @param value - The value.
+ * @returns The value as kept.
+ */
+function keptText(property: ServiceProperty | undefined, value: unknown): unknown {
+	if (typeof value !== 'string') return value;
+	const declared = property as { format?: unknown; trim?: unknown } | undefined;
+	return declared?.format === 'textarea' || declared?.trim === false ? value : value.replace(KEPT_TEXT_BLANKS, '');
+}
+
 /**
  * The sending fields an edit changes, on a connection holding a secret: the
  * fields deciding where its key goes, or how safely, whose value differs
  * between what the connection holds and what the form would save. As the
  * server compares them: per field, and a value missing, null or blank is the
  * field's declared default, so a default the connection never stored changes
- * nothing. Which fields send is the server's (`IConnectionType.sendingFields`);
- * none known, none change.
+ * nothing. A text value is compared as the save keeps it ({@link keptText}):
+ * spaces, tabs, CR and LF around it taken off, unless the field is a textarea
+ * or declares `trim: false`. Which fields send is the server's
+ * (`IConnectionType.sendingFields`); none known, none change.
  *
  * @param connection - The connection as saved.
  * @param fields - The type's fields, or null when unknown.
@@ -953,11 +993,12 @@ export function sendingChanges(connection: IConnection, fields: ServiceProperty[
 	const input = buildCreateInput({ type: connection.type, level: connection.level, name: connection.name, properties: fields, config });
 	const leaves = flattenLeaves(fields);
 	const defaults = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
+	const properties = new Map(leaves.map((entry) => [entry.path, entry.property]));
 
-	/** A field's value as the server reads it: blank is the default. */
+	/** A field's value as the server reads it: blank is the default, text as the save keeps it. */
 	const value = (held: Record<string, unknown>, path: string): string => {
 		const found = held[path];
-		return JSON.stringify((isBlank(found) ? defaults.get(path) : found) ?? null);
+		return JSON.stringify(keptText(properties.get(path), (isBlank(found) ? defaults.get(path) : found) ?? null));
 	};
 
 	// The type's order first, then any the fields do not list
@@ -979,6 +1020,23 @@ function reachableSecrets(fields: ServiceProperty[], config: IConfigTree): Array
 	const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
 	const dotted = dottedNames(fields);
 	return leaves.filter((entry) => isFlagged(entry.property, 'secret') && isReachable(config, entry, byPath, dotted)).map((entry) => ({ path: entry.path, required: isFlagged(entry.property, 'required') }));
+}
+
+/**
+ * The held secret fields the form may offer Remove for: the optional ones on
+ * the chosen branches that the server says the connection holds. A required
+ * one can only be replaced; one not known to be held offers nothing.
+ *
+ * @param fields - The type's fields, or null when unknown.
+ * @param config - The values now (which branches are chosen).
+ * @param held - The paths the server says it holds (`secretFieldsHeld`), or undefined when not known.
+ * @returns The paths, in the fields' order.
+ */
+export function removableSecretPaths(fields: ServiceProperty[] | null, config: IConfigTree, held: readonly string[] | undefined): string[] {
+	if (!fields || !held) return [];
+	return reachableSecrets(fields, config)
+		.filter((secret) => !secret.required && held.includes(secret.path))
+		.map((secret) => secret.path);
 }
 
 /**
@@ -1064,10 +1122,12 @@ export function keyAgainRefusal(error: unknown): IKeyAgainRefusal | null {
  * @param fields - The type's fields, or null when unknown (then only the name can change).
  * @param config - The values now.
  * @param sending - The type's sending fields (`IConnectionType.sendingFields`), with any a refusal named; none by default.
+ * @param removed - The held optional secret fields the person removed (Remove); one typed again in this save is sent as
+ *   typed, not removed. None by default.
  * @returns The changes, or null when nothing changed.
  * @throws Error - With {@link keyAgainNote}'s words, when a sending field changes and a required key is not typed.
  */
-export function buildConnectionUpdate(connection: IConnection, name: string, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[] = []): IUpdateConnectionInput | null {
+export function buildConnectionUpdate(connection: IConnection, name: string, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[] = [], removed: readonly string[] = []): IUpdateConnectionInput | null {
 	const changes: IUpdateConnectionInput = {};
 	// Step 1: the name, trimmed as the keyring keeps it
 	if (name.trim() !== connection.name) changes.name = name.trim();
@@ -1077,12 +1137,15 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 		const input = buildCreateInput({ type: connection.type, level: connection.level, name, properties: fields, config });
 		if (!sameFields(input.fields, connection.fields)) {
 			changes.fields = input.fields;
-			// What it allowed as loaded rides beside what is saved: the server applies only this save's scope changes (R254)
+			// What it allowed as loaded rides beside what is saved: the server applies only this save's scope changes
 			if (Array.isArray(input.fields.scopes)) changes.scopesLoaded = [...(connection.grants ?? [])];
 		}
 		// Only a secret typed this time is in the config as text: the kept ones are not
 		const replaced = Object.fromEntries(Object.entries(input.secretFields).filter(([path]) => typeof getAtPath(config, path, dottedNames(fields)) === 'string'));
 		if (Object.keys(replaced).length > 0) changes.secretFields = replaced;
+		// Removed and not typed again: sent by name, so the server drops it and keeps the others
+		const cleared = [...new Set(removed)].filter((path) => !(path in replaced)).sort();
+		if (cleared.length > 0) changes.clearSecretFields = cleared;
 
 		// Step 3: a move of where the key goes needs a required key typed; what is typed already goes (Step 2), and an
 		// optional one left blank sends none, never an empty set that would clear a key the connection holds

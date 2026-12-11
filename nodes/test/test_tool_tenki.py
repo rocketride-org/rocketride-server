@@ -138,7 +138,14 @@ shims = importlib.import_module('nodes.tool_tenki.sdk_shims')
 for _name in _added:
     sys.modules.pop(_name, None)
 
-_SERVICES = json.loads((_NODES_SRC / 'nodes' / 'tool_tenki' / 'services.json').read_text())
+# JSON with ``//`` comment lines (the connection block's), which the engine reads and plain json does not.
+_SERVICES = json.loads(
+    '\n'.join(
+        line
+        for line in (_NODES_SRC / 'nodes' / 'tool_tenki' / 'services.json').read_text(encoding='utf-8').splitlines()
+        if not line.strip().startswith('//')
+    )
+)
 
 
 def _raise(error):
@@ -566,10 +573,25 @@ def logs(monkeypatch):
     return captured
 
 
+class _ControlPlane(SimpleNamespace):
+    """The node's control-plane connection in the faked-SDK tests: the kwargs it was built with, and a close."""
+
+    closed = False
+
+    def close(self) -> None:
+        """Record the close a failed start makes."""
+        self.closed = True
+
+
 def _global(monkeypatch, cfg, client=None):
-    """An IGlobal over ``cfg`` (beginGlobal not yet run), and the kwargs of every Client it builds."""
+    """An IGlobal over ``cfg`` (beginGlobal not yet run), and the kwargs of every Client it builds.
+
+    The control-plane connection handed to the Client is the kwargs it was built with, so no SDK is needed.
+    """
     built = []
     monkeypatch.setattr(mod, 'Client', lambda **kwargs: built.append(kwargs) or client or _Client())
+    # Absent from a node that builds no connection of its own, so the other tests still run against it
+    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: _ControlPlane(**kwargs), raising=False)
     glb = mod.IGlobal()
     # The stored config; self.config resolves it through the engine's schema for tool_tenki.
     glb.glb = SimpleNamespace(logicalType='tool_tenki', connConfig=dict(cfg))
@@ -700,21 +722,28 @@ _CUT = 'session_terminated:terminate_requested: termination requested'
 
 
 def test_a_missing_key_stops_startup_before_a_client_exists(monkeypatch, logs):
+    # A blank key is the connection mode, as the server's "when" reads it: with no connection to be had the start
+    # stops naming the key setting, before the SDK is given an empty key (it would read one from the environment)
+    from rocketlib.testing.credentials import StandInServer
+
+    monkeypatch.setattr(mod.IGlobal, 'server', StandInServer())
     glb, built = _global(monkeypatch, {'apikey': '  '})
-    with pytest.raises(Exception, match='apikey is required'):
+    with pytest.raises(ValueError, match='no Luxor Sandbox connection could be had'):
         glb.beginGlobal()
     assert built == []
 
 
 def test_the_client_gets_the_stripped_key_the_public_endpoint_and_a_deadline(monkeypatch, logs):
     _, built = _started(monkeypatch, {'apikey': f'  {_KEY} ', 'exec_timeout_secs': 300})
-    # The gateway is passed too, so the SDK never reads it from the environment
+    # The gateway is passed too, so the SDK never reads it from the environment; the control-plane connection is
+    # the node's, built with the same key, endpoint and deadline
     assert built == [
         {
             'auth_token': _KEY,
             'base_url': 'https://api.luxor.ai',
             'gateway_url': 'wss://sandbox-gateway.luxor.ai',
             'timeout': 300,
+            'rpc': SimpleNamespace(auth_token=_KEY, base_url='https://api.luxor.ai', timeout=300),
         }
     ]
     _, built = _started(monkeypatch, {'base_url': 'https://tenki.example', 'exec_timeout_secs': 5})
@@ -724,9 +753,88 @@ def test_the_client_gets_the_stripped_key_the_public_endpoint_and_a_deadline(mon
             'base_url': 'https://tenki.example',
             'gateway_url': 'wss://sandbox-gateway.tenki.example',
             'timeout': 60,
+            'rpc': SimpleNamespace(auth_token=_KEY, base_url='https://tenki.example', timeout=60),
         }
     ]
+
+
+def test_a_client_that_refuses_its_urls_closes_the_nodes_control_plane_connection(monkeypatch, logs):
+    """The node's connection is open before the Client resolves its URLs: a refusal there closes it, and is raised."""
+    rpcs = []
+    glb, _ = _global(monkeypatch, {'apikey': _KEY})
+    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: rpcs.append(_ControlPlane(**kwargs)) or rpcs[-1])
+
+    def refused(**_kwargs):
+        """A Client that refuses the gateway it was given."""
+        raise ValueError('the gateway URL is not a websocket URL')
+
+    monkeypatch.setattr(mod, 'Client', refused)
+    with pytest.raises(ValueError, match='websocket'):
+        glb.beginGlobal()
+    (rpc,) = rpcs
+    assert rpc.closed, 'the control-plane connection, which carries the key, was left open'
     assert not any('2027-01-01' in line for line in logs)
+
+
+def test_a_close_that_fails_after_the_client_refused_keeps_the_clients_error(monkeypatch, logs):
+    """Closing the connection raises too: the Client's refusal is still the error raised; the close is logged by type."""
+    glb, _ = _global(monkeypatch, {'apikey': _KEY})
+
+    class _FailingClose(_ControlPlane):
+        """A control-plane connection whose close raises."""
+
+        def close(self):
+            """Note the close, then fail it."""
+            super().close()
+            raise RuntimeError('channel already closed')
+
+    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: _FailingClose(**kwargs))
+
+    def refused(**_kwargs):
+        """A Client that refuses the gateway it was given."""
+        raise ValueError('the gateway URL is not a websocket URL')
+
+    monkeypatch.setattr(mod, 'Client', refused)
+    with pytest.raises(ValueError, match='websocket'):
+        glb.beginGlobal()
+    assert any('control-plane connection failed: RuntimeError' in line for line in logs)
+
+
+@pytest.mark.parametrize(
+    ('base_url', 'constructor'),
+    [('https://api.luxor.ai', 'secure_channel'), ('http://api.localhost:9000', 'insecure_channel')],
+)
+def test_the_control_plane_channel_follows_no_environment_proxy_and_keeps_the_sdks_options(
+    monkeypatch, logs, base_url, constructor
+):
+    """The channel that carries the key reaches grpc with the proxy lookup off (the SDK's data plane comes later)."""
+    sdk = pytest.importorskip('tenki_sandbox')
+    transport = pytest.importorskip('tenki_sandbox._transport')
+    grpc = pytest.importorskip('grpc')
+
+    # The network boundary only: grpc's channel constructors note what each channel was built with, and dial nothing
+    built = []
+
+    def recorder(name):
+        def build(target, *args, options=(), **kwargs):
+            built.append((name, tuple(options)))
+            return MagicMock()
+
+        return build
+
+    for name in ('secure_channel', 'insecure_channel'):
+        monkeypatch.setattr(grpc, name, recorder(name))
+
+    # The real SDK client in place of the stub this module loads the node with; the node's own code builds the rest
+    monkeypatch.setattr(mod, 'Client', sdk.Client)
+    glb = mod.IGlobal()
+    glb.glb = SimpleNamespace(logicalType='tool_tenki', connConfig={'apikey': _KEY, 'base_url': base_url})
+    glb.beginGlobal()
+
+    assert [name for name, _ in built] == [constructor]  # one channel: the control plane's
+    options = built[0][1]
+    assert ('grpc.enable_http_proxy', 0) in options
+    assert set(transport.CHANNEL_OPTIONS) <= set(options)  # the SDK's keepalive, user agent and reply size kept
 
 
 def test_an_unparseable_endpoint_stops_startup_naming_the_field_before_a_client_exists(monkeypatch, logs):
@@ -803,6 +911,13 @@ def test_the_editor_says_nothing_about_a_websocket_gateway(monkeypatch, gateway)
     assert _editor_warnings(monkeypatch, {'gateway_url': gateway}) == []
 
 
+def _no_control_plane(monkeypatch):
+    """Record each control-plane connection the node would build (the one that carries the key)."""
+    opened = []
+    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: opened.append(kwargs) or _ControlPlane(**kwargs))
+    return opened
+
+
 @pytest.mark.parametrize(
     ('cfg', 'retired'),
     [
@@ -831,16 +946,6 @@ def test_a_blank_endpoint_stops_startup_before_a_client_exists(monkeypatch, logs
     """The schema minLength counts whitespace; an empty endpoint would let the SDK read TENKI_API_ENDPOINT."""
     glb, built = _global(monkeypatch, {'apikey': _KEY, 'base_url': '   '})
     with pytest.raises(Exception, match='base_url is required'):
-        glb.beginGlobal()
-    assert built == []
-
-
-def test_a_blank_key_is_a_schema_error_before_a_client_exists(monkeypatch, logs):
-    """The schema requires the key (a ${ROCKETRIDE_TENKI_KEY} reference per call); the resolver names the leaf."""
-    from rocketlib.config import ConfigError
-
-    glb, built = _global(monkeypatch, {})
-    with pytest.raises(ConfigError, match='"apikey" is required'):
         glb.beginGlobal()
     assert built == []
 
@@ -1406,10 +1511,18 @@ def test_calls_queued_behind_a_resume_refused_for_the_whole_budget_ask_once_each
     session = _Session()
     inst, _ = _used(monkeypatch, session)
     session.state, session.resume_refusals, session.barrier = 'PAUSED', 10**6, threading.Barrier(4)
-    started = time.monotonic()
+    budgets = []
+    resume = mod.CallerSession._resume
+
+    def recording_resume(self, session, budget):
+        budgets.append(budget)
+        return resume(self, session, budget)
+
+    monkeypatch.setattr(mod.CallerSession, '_resume', recording_resume)
     results = _parallel(*[lambda: inst.list_files({})] * 4)
     assert all('still being torn down' in result['error'] for result in results)
-    assert time.monotonic() - started < 3.0 and session.calls.count('resume') <= 1.0 / 0.01 + 4
+    assert sorted(budgets) == [0, 0, 0, 1.0]
+    assert session.calls.count('resume') <= 1.0 / 0.01 + 4
 
 
 def test_calls_queued_behind_a_given_up_resume_that_tenki_carried_out_are_resumed(monkeypatch, logs):
@@ -2774,7 +2887,8 @@ def test_the_session_field_lists_every_value_the_node_reports():
 
 def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_secret():
     source = (_NODES_SRC / 'nodes' / 'tool_tenki' / 'IGlobal.py').read_text()
-    fields = _SERVICES['propertyDefinitions']
+    # The node's own settings; the connection's fields (tenki_connection.*) are checked in test_tool_tenki_connection.py
+    fields = {name: field for name, field in _SERVICES['propertyDefinitions'].items() if name.startswith('tenki.')}
     unread = [
         name
         for name in fields
@@ -2782,7 +2896,8 @@ def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_s
     ]
     assert unread == []
     assert [name for name, field in fields.items() if field.get('secret')] == ['tenki.apikey']
-    assert fields['tenki.apikey']['required'] is True and fields['tenki.apikey']['env'] == 'ROCKETRIDE_TENKI_KEY'
+    # Optional, so a node can leave it empty and run on its connection; no environment name
+    assert 'required' not in fields['tenki.apikey'] and 'env' not in fields['tenki.apikey']
     arrays = {name for name, field in fields.items() if field['type'] == 'array'}
     assert arrays == {'tenki.secret_policies', 'tenki.allow_domains', 'tenki.toolGroups'}
     assert set(_SERVICES['properties']) == {'type', *fields}

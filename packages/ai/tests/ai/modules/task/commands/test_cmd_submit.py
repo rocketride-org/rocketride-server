@@ -680,8 +680,8 @@ async def test_a_session_replaced_while_the_name_resolves_reaches_no_engine_unde
     catalog, engines, deployments, data_path, monkeypatch
 ):
     """The control was resolved for the first session: neither the team re-check nor ensure_engine (which starts a
-    dormant engine and authorizes its databases with the connection's credential) runs under the next one, and no
-    frame is sent. The dormant start itself is pinned by test_cmd_data's open test.
+    dormant engine) runs under the next one, and no frame is sent. The dormant start itself is pinned by
+    test_cmd_data's open test.
     """
     from ai.modules.task.types import SessionChanged
 
@@ -689,8 +689,7 @@ async def test_a_session_replaced_while_the_name_resolves_reaches_no_engine_unde
     deployments.deploy('=team/team-1')
     conn = _conn(ts, _caller())
     await _submit(conn, name=ADDRESS)
-    control = await _attach(ts, ADDRESS, _caller(), 'task.data')
-    approved = dict(control.db_approved)
+    await _attach(ts, ADDRESS, _caller(), 'task.data')
 
     after = {'checked': [], 'started': []}
     replaced = {'done': False}
@@ -702,10 +701,10 @@ async def test_a_session_replaced_while_the_name_resolves_reaches_no_engine_unde
         replaced['done'] = True
         return resolution
 
-    async def ensure(c, credential=None):
+    async def ensure(c):
         if replaced['done']:
-            after['started'].append(credential)
-        return await real_ensure(c, credential=credential)
+            after['started'].append(c)
+        return await real_ensure(c)
 
     def verify(team_id, perm):
         if replaced['done']:
@@ -716,7 +715,6 @@ async def test_a_session_replaced_while_the_name_resolves_reaches_no_engine_unde
     with pytest.raises(SessionChanged, match='session changed.*submit it again'):
         await _submit(conn, name=ADDRESS, data=b'hello')
     assert after == {'checked': [], 'started': []}
-    assert control.db_approved == approved
     assert data_path == []
 
 

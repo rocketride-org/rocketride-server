@@ -220,7 +220,7 @@ class TraceOwners:
 
     def opened_by(self, conn_id: Any) -> List[Tuple[str, TraceOwner]]:
         """
-        The live trees one connection opened, as a session's end closes them (R324).
+        The live trees one connection opened, as a session's end closes them.
 
         A snapshot, so the caller may release trees while it walks it.
 

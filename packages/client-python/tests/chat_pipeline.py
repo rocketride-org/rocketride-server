@@ -121,6 +121,7 @@ def get_chat_pipeline() -> Dict[str, Any]:
     llm_component, _ = _choose_llm()
 
     return {
+        'schema': 2,
         'components': [
             {
                 'id': 'chat_1',

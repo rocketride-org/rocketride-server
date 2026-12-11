@@ -15,6 +15,7 @@ import pytest
 import requests
 
 from ._stubs import call_options, scoped_stubs
+from ._fake_github import install
 
 TOKEN = 'sentinel-backoff-token-2592'
 NOW = 1_800_000_000.0
@@ -69,12 +70,14 @@ def node(monkeypatch):
             token=TOKEN,
             private_key_pem='',
             get_token=Mock(return_value=TOKEN),
+            redactor=github_client.Redactor(),
+            session=github_client.no_cookie_session(),
             secrets=lambda: (TOKEN,),
         )
-        # The options are the call's settings
+        # The options the call gathers: its own settings and its control's gates
         inst._call_options = call_options(github_client, default_repo='owner/repo', read_only=True)
         request = Mock()
-        monkeypatch.setattr(github_client.requests, 'request', request)
+        install(monkeypatch, request)
         # A real sleep fails the test: every wait must go through the injected one.
         monkeypatch.setattr(github_client.time, 'sleep', Mock(side_effect=AssertionError('slept for real')))
 

@@ -89,9 +89,22 @@ class MissingCredential(TypedDict):
         node: The node's component id in the pipeline.
         type: The credential type the node declares (a provider, such as ``qdrant``).
         reason: Why it cannot run, in words a person reads.
-        scopes: For a connection that does not allow enough: the scope names
-            and targets it is missing.
-        credentialId: For a connection that does not allow enough: that connection's id.
+        scopes: The scope names and targets the node needs. Beside
+            ``credentialId``: what that connection is missing. Without it:
+            everything the node needs, read from the pipeline, never
+            anything of a connection. A per-call node's can hold
+            ``/per-call``: a marker for any target its connection lists,
+            never a name to allow (``allow`` refuses it); for a connection
+            the person can view that lists no target it is the whole list,
+            and the connection must list a target, or another be chosen.
+        credentialId: For a connection that does not allow enough: that
+            connection's id. Absent when the connection chosen for the node
+            is not one the person can view (their credentials ``list`` does
+            not show it, or the run is another person's), and on every
+            other reason.
+        text: The node's sentence, as the refusal's message words it (the
+            node id, its type and what it lacks, such as
+            ``"db_1" (postgres: ...)``). Absent from an older server.
     """
 
     node: str
@@ -99,6 +112,7 @@ class MissingCredential(TypedDict):
     reason: str
     scopes: NotRequired[List[str]]
     credentialId: NotRequired[str]
+    text: NotRequired[str]
 
 
 def _missing_in(value: Any) -> Tuple[MissingCredential, ...]:
@@ -131,6 +145,9 @@ def _missing_in(value: Any) -> Tuple[MissingCredential, ...]:
         credential_id = raw.get('credentialId')
         if isinstance(credential_id, str):
             entry['credentialId'] = credential_id
+        text = raw.get('text')
+        if isinstance(text, str):
+            entry['text'] = text
         entries.append(entry)
     return tuple(entries)
 
@@ -192,12 +209,9 @@ class DAPException(Exception):
         Machine-readable error code sent by the server, or None.
 
         Task failures carry one (``TASK_NOT_REGISTERED``, ``TASK_AMBIGUOUS``,
-        ``TASK_COMPLETED``, ``TASK_STOPPED``, and ``TASK_ENV_CHANGED`` when a
-        ``use()`` of a pipeline already running with other
-        ``ROCKETRIDE_*`` values is refused: restart the task to apply them,
-        or pass ``use_existing``; that refusal lists the variables in
-        ``names``; ``TASK_AUTH_REQUIRED`` when nodes have no connection to
-        use, listed in ``missing``, with ``authUrl`` and ``pipelineKey``);
+        ``TASK_COMPLETED``, ``TASK_STOPPED``; ``TASK_AUTH_REQUIRED`` when
+        nodes have no connection to use, listed in ``missing``, with
+        ``authUrl`` and ``pipelineKey``);
         classify on it rather than on the message text, which is written for
         people.
         """
@@ -214,25 +228,6 @@ class DAPException(Exception):
         """
         hint = self.dap_result.get('hint')
         return hint if isinstance(hint, str) else None
-
-    @property
-    def names(self) -> Tuple[str, ...]:
-        """
-        The names the server's error packet lists beside its code, read instead of the message.
-
-        A ``TASK_ENV_CHANGED`` refusal lists the ``ROCKETRIDE_*`` variables
-        whose values differ from those the running pipeline uses (names
-        only, never a value), so a caller can show them without parsing the
-        message. Empty when the packet lists none (any other failure, or a
-        server that predates the field).
-        """
-        # Step 1: only a list carries names; anything else reads as none
-        names = self.dap_result.get('names')
-        if not isinstance(names, (list, tuple)):
-            return ()
-
-        # Step 2: its string entries, in the server's order
-        return tuple(name for name in names if isinstance(name, str))
 
     @property
     def missing(self) -> Tuple[MissingCredential, ...]:

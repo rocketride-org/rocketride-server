@@ -28,23 +28,12 @@ from ai.common.chat import ChatBase
 
 
 class IGlobal(IGlobalBase):
-    """
-    The control's Gemini chat.
-
-    The node holds no key: its service declares a ``gemini`` credential, so
-    the server resolves the connection its caller's levels chose, and the
-    chat reaches Gemini through the egress proxy, which writes the
-    connection's key into each request.
-    """
+    """The Gemini chat of one caller, built from the key of the node's ``gemini`` connection."""
 
     chat: Optional[ChatBase] = None
 
     def beginGlobal(self):
-        """Initialize the global chat instance, built on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Fetch the node's Gemini connection and build the chat from its key."""
         from depends import depends  # type: ignore
 
         # Load the requirements
@@ -56,14 +45,14 @@ class IGlobal(IGlobalBase):
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The node's connection: the key comes from its fields
+        creds = self.server.credentials('gemini')
 
         # Get a chat to interface
-        self._chat = Chat(self.config.node.provider, self.config, bag, credential)
+        self._chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'])
 
     def endGlobal(self):
-        """Clean up the global chat instance, closing the client its SDK sends through."""
+        """Close the chat's client."""
         chat, self._chat = getattr(self, '_chat', None), None
         if chat is not None:
             chat.close()

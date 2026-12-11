@@ -357,11 +357,11 @@ public:
 
     // A test's hook (none in the engine): runs in putPipe() between its
     // first wait for the calls in flight and its ending mark, the moment
-    // a call counted in after the wait reads no mark (R351 item 5)
+    // a call counted in after the wait reads no mark
     static inline std::function<void(const ServicePipe &)> putPipeBeforeMark;
 
     // Mark a pipe free for the next getPipe(): the end of putPipe(), or of
-    // the last late call into a pipe putPipe() quarantined (R351)
+    // the last late call into a pipe putPipe() quarantined
     void releasePipe(const ServicePipe &pipe) noexcept;
 
     // The last call out of a pipe (BoundCall's count-out): gives the pipe
@@ -375,7 +375,7 @@ public:
     bool endPipeCalls() noexcept;
 
     // Count a getPipe() (put false) or putPipe() (put true) in on
-    // m_pipeOps, or refuse it once the endpoint is ending (R351 item 2)
+    // m_pipeOps, or refuse it once the endpoint is ending
     Error admitPipeOp(bool put) noexcept;
 
     // endEndpoint(), as a task's owner ends an endpoint: an end left whole
@@ -652,7 +652,7 @@ protected:
 
     //=================================================================
     // Members added after the v3 layout, appended so every member
-    // before them keeps its offset (R394). A module built against an
+    // before them keeps its offset. A module built against an
     // older layout is still refused at load (abi.hpp): appending does
     // not keep a derived class's own members where they were
     //=================================================================
@@ -662,7 +662,7 @@ protected:
     ///		The endpoint's teardown has begun: set by endPipeCalls()
     ///		under m_stackLock, with the thread that set it, and cleared
     ///		only by the next beginEndpoint(). From then on getPipe() is
-    ///		refused, and putPipe() too but on that thread (R351 item 2)
+    ///		refused, and putPipe() too but on that thread
     //-----------------------------------------------------------------
     std::atomic<bool> m_ending{false};
     std::atomic<std::thread::id> m_endingThread{};
@@ -671,7 +671,7 @@ protected:
     /// @details
     ///		getPipe() and putPipe() calls in progress, counted in by
     ///		admitPipeOp() and out when they return; endPipeCalls() waits
-    ///		for them (R351 item 2)
+    ///		for them
     //-----------------------------------------------------------------
     std::atomic<int> m_pipeOps{0};
 };

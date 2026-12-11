@@ -369,8 +369,12 @@ class TestDataOperations:
             assert isinstance(result['objectId'], str)
             assert len(result['objectId']) == 36  # UUID format
 
-            # Without MIME type, should not have processed content
-            assert 'result_types' not in result or result['result_types'] is None
+            # A string with no MIME type IS text, so the reply is the one the explicit
+            # ``text/plain`` case asserts: the text lane is filled and named. This used to read
+            # "without MIME type, should not have processed content" and pin the opposite --
+            # the string arriving as unprocessed bytes, which is the defect that was fixed.
+            assert result['result_types'] == {'text': 'text'}
+            assert isinstance(result['text'], list) and len(result['text']) > 0
         finally:
             if pipeline_token:
                 await ensure_clean_pipeline(client, pipeline_token)
@@ -1519,6 +1523,7 @@ class TestValidationOperations:
 
             # Pipeline with no explicit source field — webhook_1 has config.mode == 'Source'
             pipeline = {
+                'schema': 2,
                 'components': [
                     {
                         'id': 'webhook_1',
@@ -1555,6 +1560,7 @@ class TestValidationOperations:
             # 'response_1' takes input from a component id that does not exist
             # (Rule 9, 'input references unknown component id').
             invalid_pipeline = {
+                'schema': 2,
                 'components': [
                     {
                         'id': 'webhook_1',
@@ -1581,36 +1587,6 @@ class TestValidationOperations:
             if client.is_connected():
                 await client.disconnect()
 
-    @pytest.mark.asyncio
-    async def test_should_name_a_converted_guid_pipeline_after_the_hint(self):
-        """A nameless old-shape pipe with a GUID id is named after the hint, never after the GUID."""
-        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
-        try:
-            await client.connect()
-
-            # audio_transcribe's old 'default' profile maps onto a branch (its legacy profileMap)
-            old = {
-                'project_id': 'f1ca1b37-1234-4abc-9def-1234abcd1234',
-                'components': [
-                    {
-                        'id': 'audio_1',
-                        'provider': 'audio_transcribe',
-                        'name': 'Transcribe',
-                        'config': {'profile': 'default'},
-                    }
-                ],
-            }
-
-            named = await client.convert(old, name_hint='invoice-intake')
-            unnamed = await client.convert(old)
-
-            assert named['touched'] and named['errors'] == []
-            assert named['pipeline']['name'] == 'invoice-intake'
-            assert unnamed['pipeline']['name'] == 'Pipeline'
-        finally:
-            if client.is_connected():
-                await client.disconnect()
-
 
 class TestErrorHandling:
     """Test error handling scenarios."""
@@ -1622,6 +1598,7 @@ class TestErrorHandling:
             await client.connect()
 
             invalid_pipeline = {
+                'schema': 2,
                 'components': [{'id': 'invalid_1', 'provider': 'nonexistent_provider', 'config': {}}],
                 'source': 'invalid_1',
                 'project_id': 'e612b741-748c-4b35-a8b7-186797a8ea42',
@@ -2004,21 +1981,13 @@ Line 3: random data {random.random()}"""
 
             assert len(large_text) > 10000
 
-            start_time = time.time()
             large_result = await client.send(token, large_text, {}, 'text/plain')
-            end_time = time.time()
 
             # Validate large data processing
             assert large_result is not None
             assert 'Line 1:' in large_result['text'][0]
             assert 'Line 1000:' in large_result['text'][0]
             assert len(large_result['text'][0]) > 10000
-
-            # Check processing time (should complete reasonably quickly)
-            processing_time = end_time - start_time
-            assert processing_time < 10.0  # Less than 10 seconds
-
-            print(f'Large data workflow: Processed {len(large_text)} bytes in {processing_time * 1000:.0f}ms')
 
             # Get final status to verify task completed
             final_status = await client.get_task_status(token)

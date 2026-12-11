@@ -332,7 +332,7 @@ def artifact_content_dir(artifact_path: str) -> str:
     deploys keep ``bundle/`` (the retained transport zip), ``source/`` (what
     the developer shipped) and ``dist/`` (the server build's servable
     output, entry minting points there) under it; platform seeds write the
-    SAME ``dist/`` layout, and ``source/`` with the app's pipes (R303).
+    SAME ``dist/`` layout, and ``source/`` with the app's pipes.
     Derived by convention — never stored in the artifact JSON.
     """
     return artifact_path[:-5] if artifact_path.endswith('.json') else artifact_path
@@ -452,7 +452,9 @@ class FileDeploymentBackend:
                         registers pre-approved platform artifacts as 'ready'.
 
         Returns:
-            The new registry entry (version, sha256, publishedBy, ...).
+            The new registry entry (version, sha256, publishedBy, ...). A pipe
+            without its format marker (the root ``schema: 2``) is refused, and
+            so is one holding ``$ENV[...]``. A ``${...}`` is text, published as written.
         """
         _safe_id(org_id, 'org_id')
         _safe_id(project_id, 'project_id')
@@ -470,18 +472,38 @@ class FileDeploymentBackend:
         if str(pipeline.get('kind') or 'pipe') == 'pipe':
             from ai.common.parameters import validate_parameters
             from ai.modules.task.address import validate_component_ids, validate_pipe_name
-            from ai.modules.task.task_convert import convert_pipeline
+            from ai.modules.task.component_checks import (
+                component_problems,
+                entry_sources,
+                node_rule_problems,
+                reached_ids,
+            )
+            from ai.modules.task.pipeline import (
+                engine_env_macro_errors,
+                format_marker_problem,
+            )
 
             name = validate_pipe_name(project_id, 'project_id')
             _assert_file_id_matches(pipeline, name.pipe_id)
             validate_component_ids(pipeline)
-            # Old-format node config is converted before it is frozen into an
-            # artifact (plan 5.6.8), so no old-shape artifact is created again
-            conversion = convert_pipeline(pipeline)
-            if conversion.errors:
-                raise ValueError('conversion: ' + '; '.join(e['message'] for e in conversion.errors))
-            if conversion.touched:
-                pipeline = conversion.pipeline
+            # A pipe without its format marker is no artifact: nothing reads its format
+            problem = format_marker_problem(pipeline)
+            if problem is not None:
+                raise ValueError(problem)
+            # Every start refuses the engine's $ENV[...] macro, so publish refuses it too, in validate's words
+            macros = engine_env_macro_errors(pipeline)
+            if macros:
+                raise ValueError('; '.join(e['message'] for e in macros))
+            # What its first start would refuse in a component refuses the publish, in validate's words:
+            # no provider, one no node serves, a config its node's schema refuses
+            refused = component_problems(pipeline.get('components'), structural=True)
+            # A node's own rules (a reserved value) for every node a call can reach: a published pipe is entered by
+            # any of its sources, so the nodes any of them reaches
+            if not refused:
+                reached = reached_ids(pipeline, entry_sources(pipeline))
+                refused = node_rule_problems(pipeline.get('components'), reached)
+            if refused:
+                raise ValueError('; '.join(entry['message'] for entry in refused))
             # The parameters map is frozen into the artifact: it must be valid
             # against the nodes it names (plan 5.4 item 4)
             parameter_errors = validate_parameters(pipeline)
@@ -1038,7 +1060,7 @@ class FileDeploymentBackend:
     async def version_entries(
         self, wanted: Sequence[Tuple[str, str, int]]
     ) -> Dict[Tuple[str, str, int], Dict[str, Any]]:
-        """The registry entries of many versions in one read: the Catalog's listing (R16).
+        """The registry entries of many versions in one read: the Catalog's listing.
 
         Each named project's meta is read once, however many of its versions
         are asked for.

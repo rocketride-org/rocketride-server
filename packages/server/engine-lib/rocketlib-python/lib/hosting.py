@@ -28,9 +28,10 @@ How the engine started this task: the flags on its command line.
 ``--hosted``: the task belongs to a hosted engine. Its rules hold wherever the
 task runs: a credit check before every pipe.
 
-``--shared-host``: the task runs on the engine's own host (spawn), so the
-guards for a shared machine apply: the sandbox keeps to its default modules,
-``tool_python`` ignores ``allowed_modules``, stdio MCP is refused.
+``--shared-host``: the guards for a shared machine apply: the sandbox keeps to
+its default modules, ``tool_python`` ignores ``allowed_modules``, stdio MCP is
+refused. A hosted engine gives it to every task, whatever the runtime (see
+``TaskEngine._shares_host`` in ai.modules.task.task_engine).
 
 ``--modelserver=<address>``: GPU inference is delegated to a model server, so
 this task neither installs nor imports torch and the other tensor runtimes
@@ -64,6 +65,7 @@ and always on a hosted or shared-host engine (``CONST_SHARED_ENGINE_ONLY_ARGS``)
 and importing ``ai`` or ``ai.common`` would run ``depends()``.
 """
 
+import os
 import sys
 from typing import Optional
 
@@ -100,7 +102,7 @@ def is_hosted() -> bool:
 
 
 def is_shared_host() -> bool:
-    """True when this task shares its host with the engine."""
+    """True when the guards for a shared host apply to this task."""
     return SHARED_HOST_FLAG in sys.argv
 
 
@@ -135,6 +137,30 @@ def media_ffmpeg() -> Optional[str]:
     The first occurrence wins. The server passes it from ``RR_MEDIA_FFMPEG``.
     """
     return _flag_value(MEDIA_FFMPEG_FLAG)
+
+
+def bundled_ffmpeg() -> Optional[str]:
+    """
+    imageio-ffmpeg's own bundled FFmpeg binary, found without reading the environment or starting a process.
+
+    The media nodes start it when ``--media-ffmpeg=`` names none. ``imageio_ffmpeg.get_ffmpeg_exe()`` would
+    return ``IMAGEIO_FFMPEG_EXE`` first, unchecked, letting the engine's environment choose the binary, and its
+    env-free detection starts ``ffmpeg -version`` to validate each candidate; the bundled path is built from the
+    package's own platform table instead. Both names it uses are private to imageio-ffmpeg; a test pins them.
+    Imported here, never at module scope: this module is standard library only.
+
+    Returns:
+        The bundled executable's path, or None when imageio-ffmpeg, its binaries or the file are absent.
+    """
+    try:
+        from imageio_ffmpeg._definitions import FNAME_PER_PLATFORM, get_platform
+        from imageio_ffmpeg._utils import _get_bin_dir
+
+        name = FNAME_PER_PLATFORM.get(get_platform(), '')
+        exe = os.path.join(_get_bin_dir(), name) if name else ''
+    except Exception:  # noqa: BLE001 - no imageio-ffmpeg, or no binaries package: no bundled binary
+        return None
+    return exe if exe and os.path.isfile(exe) else None
 
 
 def media_ffmpeg_timeout() -> Optional[str]:

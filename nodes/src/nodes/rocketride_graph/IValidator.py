@@ -22,83 +22,39 @@
 # =============================================================================
 
 """
-RocketRide cloud graph save-time validation.
+RocketRide cloud graph save-time validation: the configuration alone.
 
-The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), and the semantic check is the scope / target
-check and, inside a task, a fast probe of the delivered tenant database for
-the Apache AGE extension and the named graph. Outside a task no DSN is
-delivered, so connectivity is checked when the pipeline runs. psycopg2 is
-imported inside the probe so this module stays import-light.
+The engine imports this module alone in CONFIG mode. The node reaches its
+graph only through the graph door at run time, so nothing here connects,
+reads a DSN or reads the environment: the resolver checks the stored
+configuration against the schema, and the ``scope`` setting is checked to be
+a scope word the door takes (the resolver does not hold a string to its
+``pattern``), as rocketride_sql's and rocketride_vector's are.
 """
 
-import os
-from typing import Mapping
+from rocketlib import ConfigError, IValidatorBase
 
-from rocketlib import IValidatorBase, warning
-
-from ai.common.rocketride_db import DsnNotDelivered, db_target, resolve_rocketride_dsn
-
-
-def probe_connection(config: Mapping) -> None:
-    """
-    Check scope / target and, inside a task, the AGE extension and the graph.
-
-    Reports problems with ``warning()`` and never raises: the user is still
-    editing the node.
-
-    Args:
-        config: The resolved node config (graph, scope, target).
-    """
-    conn = None
-    try:
-        dsn = resolve_rocketride_dsn(*db_target(config))
-
-        from depends import depends  # type: ignore
-
-        depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
-
-        import psycopg2  # type: ignore
-
-        conn = psycopg2.connect(dsn, connect_timeout=3)
-        with conn.cursor() as cur:
-            cur.execute('SELECT 1')
-            cur.execute("SELECT 1 FROM pg_extension WHERE extname = 'age'")
-            if cur.fetchone() is None:
-                warning('The tenant database does not have the Apache AGE extension installed')
-                return
-            graph = config['graph'].strip()
-            cur.execute('SELECT 1 FROM ag_catalog.ag_graph WHERE name = %s', (graph,))
-            if cur.fetchone() is None:
-                warning(f'AGE graph {graph!r} does not exist yet in the tenant database')
-    except DsnNotDelivered:
-        return
-    except Exception as e:
-        warning(str(e).strip().splitlines()[0] if str(e).strip() else repr(e))
-    finally:
-        try:
-            if conn is not None:
-                conn.close()
-        except Exception:
-            pass
+from ai.common.door_scope_words import scope_problem
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the scope and graph probe."""
+    """The resolver's schema check, then the scope word; never a connection."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, probe the tenant database.
+        Validate the stored configuration; nothing is connected either way.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no network.
+            syntaxOnly (bool): True checks the shape only; the checks here have no network part.
 
         Raises:
-            ConfigError: The stored configuration does not fit the schema.
+            ConfigError: The stored configuration does not fit the schema, or its scope is no scope word the
+                graph door takes.
         """
-        self.config
-        if syntaxOnly:
-            return
-        # The stored values, the graph name included: it is a per-call
-        # parameter, and the save-time probe checks the one the form holds.
-        probe_connection(self._resolved())
+        # Step 1: the schema, through the resolver; Step 2: the scope word the door will be asked for
+        problem = scope_problem(self.config['scope'])
+        if problem is not None:
+            raise ConfigError(problem)
+
+
+__all__ = ['IValidator']

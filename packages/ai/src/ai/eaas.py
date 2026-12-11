@@ -9,7 +9,7 @@ Primary Responsibilities:
 -------------------------
 1. Acts as the mid-tier of the pipeline stack, bridging the frontend ALB layer with backend engine nodes.
 2. Accepts incoming WebSocket connections on `/task/service`.
-3. On receiving a 'launch' or 'execute' command, it initiates a new backend engine with the appropriate pipeline configuration.
+3. On receiving an 'execute' command, it initiates a new backend engine with the appropriate pipeline configuration.
 4. On 'terminate', it stops the task and tears down associated WebSocket connections.
 5. Commands with no handler on the connection are refused explicitly rather than silently accepted.
 
@@ -85,6 +85,56 @@ def _require_current_settings() -> None:
         raise SystemExit(str(e))
 
 
+#: The interpreter's switch interval when RR_SWITCH_INTERVAL_MS names none, in milliseconds (Python's own is 5).
+DEFAULT_SWITCH_INTERVAL_MS = 1.0
+
+#: The values RR_SWITCH_INTERVAL_MS may take, in milliseconds.
+SWITCH_INTERVAL_RANGE_MS = (0.5, 5.0)
+
+
+def switch_interval_seconds(environ: Any = os.environ) -> float:
+    """
+    The interpreter's switch interval for this server, in seconds: RR_SWITCH_INTERVAL_MS, else 1 ms.
+
+    One thread's CPU-bound work (a frame-sized bound list being written, a
+    large result being shaped) makes every I/O-bound thread wait up to the
+    switch interval each time it takes the interpreter back, so a shorter interval
+    keeps other callers' reads short with the busy call no slower. The value trades a little switching overhead in CPU-heavy
+    work for shorter waits for everything else; an operator can put it back
+    without a release.
+
+    Args:
+        environ: The environment it is read from.
+
+    Returns:
+        The interval in seconds.
+
+    Raises:
+        SystemExit: The value is not a number from 0.5 to 5: the server does not start.
+    """
+    text = str(environ.get('RR_SWITCH_INTERVAL_MS', '') or '').strip()
+    if not text:
+        return DEFAULT_SWITCH_INTERVAL_MS / 1000.0
+    low, high = SWITCH_INTERVAL_RANGE_MS
+    try:
+        value = float(text)
+    except ValueError:
+        value = float('nan')
+    if not low <= value <= high:
+        raise SystemExit(
+            f'RR_SWITCH_INTERVAL_MS is {text!r}: it must be a number of milliseconds from {low:g} to {high:g} '
+            f'(the interpreter switch interval; unset means {DEFAULT_SWITCH_INTERVAL_MS:g})'
+        )
+    return value / 1000.0
+
+
+def _set_switch_interval() -> None:
+    """Set the interpreter's switch interval once, at server start, and say so (RR_SWITCH_INTERVAL_MS)."""
+    seconds = switch_interval_seconds()
+    _sys.setswitchinterval(seconds)
+    print(f'  Switch interval: {seconds * 1000:g} ms')
+
+
 def _require_writable_task_data(path: str = CONST_TASK_DATA_PATH) -> None:
     """Refuse to serve when tasks could not write their data.
 
@@ -104,6 +154,44 @@ def _require_writable_task_data(path: str = CONST_TASK_DATA_PATH) -> None:
             f'A volume created by an older image is owned by its old user. Fix it once with:\n'
             f'  docker run --rm -v <volume>:{path} alpine chown -R {uid}:{gid} {path}'
         )
+
+
+async def _require_store() -> None:
+    """Refuse to serve when the store RR_STORE_URL names is missing or cannot be reached.
+
+    The server never creates its store: a missing bucket or container stops the
+    start, naming it, rather than letting the server look healthy while every
+    file operation fails. The check is the store's own probe (``IStore.probe``):
+    read-only, at most ``PROBE_TIMEOUT_SECONDS``, made here once, in the server
+    process only. A store URL that cannot be opened at all is refused the same
+    way. No credential reaches the sentence: URLs in it are redacted and a name
+    with ``userinfo@`` is masked.
+
+    Raises:
+        SystemExit: The store is missing, cannot be reached, or cannot be opened; the message says what to do.
+    """
+    from ai.account.store import Store, StoreUnavailable
+    from ai.web.access_log import redact_text
+
+    reach = (
+        "Check the server's credentials and network for it (RR_STORE_SECRET_KEY, or the server's own cloud "
+        'identity), then start the server again.'
+    )
+    try:
+        store = Store.instance()
+    except Exception as e:  # noqa: BLE001 - any failure to open the store refuses the start, named
+        raise SystemExit(redact_text(f'The store RR_STORE_URL names could not be opened: {e}. {reach}')) from None
+    try:
+        await store.raw_store().probe()
+    except StoreUnavailable as e:
+        if e.missing:
+            raise SystemExit(
+                redact_text(
+                    f'{e.what} (RR_STORE_URL) does not exist. The server never creates its store: create it, '
+                    'or point RR_STORE_URL at one that exists, then start the server again.'
+                )
+            ) from None
+        raise SystemExit(redact_text(f'{e.what} (RR_STORE_URL) could not be reached: {e.reason}. {reach}')) from None
 
 
 def _normalize_modelserver(address: str) -> str:
@@ -170,7 +258,13 @@ Examples:
         '--base_port',
         type=int,
         default=20000,
-        help='Base port for task data/debug allocation (default: 20000, range: base to base+9999)',
+        help='Base port for task data/debug allocation (default: 20000, range: base to base+port_window-1)',
+    )
+    parser.add_argument(
+        '--port_window',
+        type=int,
+        default=10000,
+        help='Number of task ports allocated from base_port (default: 10000, range: base to base+port_window-1)',
     )
 
     # Task runtime
@@ -178,7 +272,8 @@ Examples:
         '--runtime',
         choices=RUNTIMES,
         default=RUNTIMES[0],
-        help='How tasks run: spawn, a child process of this engine (default: spawn)',
+        help='How tasks run: spawn (a child process of this engine, the default), docker (a container per '
+        'task) or k8s (a Kubernetes Job per task)',
     )
 
     # Logging
@@ -224,6 +319,7 @@ async def run(config: Dict[str, Any] = None) -> None:
         config['port'] = args.port
         config['modelserver'] = args.modelserver
         config['base_port'] = args.base_port
+        config['port_window'] = args.port_window
         config['runtime'] = args.runtime
         config['verbose'] = args.verbose
         if args.node_path is not None:
@@ -246,16 +342,31 @@ async def run(config: Dict[str, Any] = None) -> None:
     # spelling of a server setting refuses the start before anything reads one
     _require_current_settings()
 
+    # After the .env is loaded (RR_SWITCH_INTERVAL_MS may live there), before anything runs: one value for the
+    # whole server process
+    _set_switch_interval()
+
     # After WebServer, which loads the engine's .env (RR_PROC_PRIVATE may live
     # there), and before serving, so before any task exists.
     _make_engine_private()
 
+    # After the .env is loaded (RR_STORE_URL may live there), before any module reads the store: a missing or
+    # unreachable store stops the start here, naming it, instead of failing every file operation later
+    await _require_store()
+
     # Add our modules
     server.use('services')
     server.use('clients')
-    # The egress proxy starts with the task module: enabled and not startable,
-    # the boot stops here, naming why (R344 L11), as the checks above do
+    # The egress service starts with the task module: enabled and not startable,
+    # the boot stops here, naming why, as the checks above do
     from ai.modules.task.task_server import EgressStartError
+
+    # The nodes the server does not carry: their definitions now, their code on demand. Read before the task
+    # module starts its scheduler: an installed server's Python nodes are these, so a schedule due while the
+    # account starts must find them in the catalogue (the node index is the build's own; it needs no account)
+    from ai.modules.task import node_store
+
+    node_store.start()
 
     try:
         server.use('task')
@@ -272,16 +383,10 @@ async def run(config: Dict[str, Any] = None) -> None:
 
     await account.init_account(server)
 
-    # The egress proxy hears keyring row forgets from every server process
-    # (R320) on the bus init_account just installed (SaaS's Redis one; OSS
-    # keeps the in-process one). Here and not when the proxy starts, which is
-    # before init_account, and before any command is served
-    server.app.state.task.subscribe_egress_bus()
-
-    # The nodes the server does not carry: their definitions now, their code on demand
-    from ai.modules.task import node_store
-
-    node_store.start()
+    # The hold releases of the other server processes, on the bus
+    # init_account just installed (SaaS's Redis one; OSS keeps the in-process
+    # bus), before any command is served
+    server.app.state.task.subscribe_server_bus()
 
     # The public-page catch-all registers LAST, after every module and account
     # route, so every real route wins (FastAPI matches in registration order).
