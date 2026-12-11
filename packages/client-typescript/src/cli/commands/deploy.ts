@@ -436,7 +436,8 @@ Examples:
 				const answer = await client.interfaces(address);
 				if (!out.jsonRequested) {
 					const where = answer.rung === 'team' ? `@team ${answer.teamId}` : `@${answer.rung}`;
-					out.line(`${answer.address}  v${answer.version}  ${where}`);
+					// A live run of your own has no registry version (version is null)
+					out.line(`${answer.address}  ${answer.version != null ? `v${answer.version}` : '(your run)'}  ${where}`);
 					for (const [pipeAddress, byClass] of Object.entries(answer.interfaces)) {
 						out.line(`  ${pipeAddress}`);
 						for (const [classType, nodes] of Object.entries(byClass)) {
