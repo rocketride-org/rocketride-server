@@ -133,9 +133,21 @@ class IGlobal(GraphGlobalBase):
     # ------------------------------------------------------------------
 
     def beginGlobal(self) -> None:
-        """Fetch the FalkorDB connection when the node needs one, then open the driver as the base does."""
+        """Fetch the FalkorDB connection when the node needs one, then open the driver as the base does.
+
+        Raises:
+            ValueError: On the connection profile, a password of the node's own is set beside the connection, or
+                no usable connection could be had. Never quotes a password.
+        """
         # The same rule as the services.json "when": the connection profile
         if _wants_connection(self.config):
+            # Refused before anything is fetched: the node's own password would be silently dropped for the
+            # connection's, so neither one wins unseen; an empty one (the field is listed in every branch) is fine
+            if self.config.get('password') not in (None, ''):
+                raise ValueError(
+                    'graph_falkordb connects with a FalkorDB connection, so its own Password must be empty; clear '
+                    'it, or choose another connection profile'
+                )
             self.connection = self._fetch_connection()
         super().beginGlobal()
 
