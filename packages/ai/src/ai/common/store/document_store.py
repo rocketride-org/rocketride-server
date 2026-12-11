@@ -315,7 +315,7 @@ class DocumentStoreBase(ABC):
             if objectId in objectIds:
                 if doc.score > objectIds[objectId].score:
                     objectIds[objectId].score = doc.score
-                    continue
+                continue
 
             # We will be filling this all in
             doc.page_content = ''
@@ -363,8 +363,8 @@ class DocumentStoreBase(ABC):
             documents[key] = doc
 
         def _addDoc(doc: Doc):
-            # If it doesn't meet our score threshold, skip it
-            if doc.score < self.threshold_search:
+            # If it doesn't meet our score threshold, skip it; GET results carry no similarity score
+            if type != QuestionType.GET and doc.score < self.threshold_search:
                 return
 
             # Get the key for this document
