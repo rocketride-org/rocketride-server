@@ -26,6 +26,7 @@
 # ------------------------------------------------------------------------------
 import os
 from typing import Any, Dict, Mapping
+from urllib.parse import unquote_plus
 
 from ai.common.store import StoreGlobalBase
 
@@ -66,7 +67,7 @@ class IGlobal(StoreGlobalBase):
         # (pymongo refuses a tlsCAFile beside tls=false, and keeps the last of a repeated option): pymongo's own
         # roots stand
         ca = str(self.config.get('caCertificate') or '').strip()
-        tls = [value.strip().lower() for name, value in _uri_options(uri) if name in ('tls', 'ssl')]
+        tls = [unquote_plus(value).strip().lower() for name, value in _uri_options(uri) if name in ('tls', 'ssl')]
         if not ca and (tls[-1:] == ['false'] or not roots_pem(public=False).strip()):
             return MongoClient(uri)
 
