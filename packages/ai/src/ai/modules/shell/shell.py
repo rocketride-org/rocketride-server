@@ -480,16 +480,17 @@ _APP_ID_SEG = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.\-]*$')
 _BUNDLE_CACHE = 'private, max-age=3600, immutable'
 
 # A version's serving tree is THIRD-PARTY content served on the MAIN origin,
-# for apps and pipes alike. The shell loads only subresources from it (JS,
-# CSS, JSON, fonts, images, wasm); anything a browser would render as a
-# document when its URL is opened directly (HTML, SVG, XML, PDF, an unknown
-# type) would run the developer's script with the shell's origin and the
-# signed-in user's storage. Those are served as a download inside an
-# opaque-origin sandbox. The type keeps its real value, so an <img> (which
-# ignores both headers) still shows an SVG icon. Only the listed subresource
-# types serve inline, and they get no sandbox policy: a worker started from a
-# served script takes its CSP from the script's response, and a sandbox there
-# would break it. nosniff comes from the server's global middleware.
+# for apps and pipes alike. The shell loads only subresources from it (the
+# inline types below). A PAGE-TYPE file (HTML, SVG, XML, PDF) is one a browser
+# renders as a page when its URL is opened directly; an HTML, SVG or XML page
+# can run the developer's script with the shell's origin and the signed-in
+# user's storage. A page-type file, and any file whose extension the table
+# below does not list, is served as a download inside an opaque-origin
+# sandbox. The type keeps its real value, so an <img> (which ignores both
+# headers) still shows an SVG icon. The inline types get no sandbox policy: a
+# worker started from a served script takes its CSP from the script's
+# response, and a sandbox there would break it. nosniff comes from the
+# server's global middleware.
 _INLINE_BUNDLE_TYPES = frozenset(
     {
         'text/javascript',

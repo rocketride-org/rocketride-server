@@ -24,12 +24,12 @@
 
 ``/apps/<id>/v<N>/<file>`` and ``/pipelines/<id>/v<N>/<file>`` stream a
 third-party serving tree (an app's built ``dist/``, a pipe's ``store/``) on
-the MAIN origin. A file there that a browser renders as a document (HTML,
-SVG, XML, or anything of unknown type) would run the developer's script with
-the shell's origin when someone opens its URL directly. The route therefore
-marks every such file as a download inside an opaque-origin sandbox, and
-leaves the subresource types the shell loads (JS, CSS, JSON, fonts, raster
-images, wasm) as they are.
+the MAIN origin. A page-type file there (HTML, SVG, XML, PDF) is one a
+browser renders as a page when someone opens its URL directly, and an HTML,
+SVG or XML page can run the developer's script with the shell's origin. The
+route therefore serves every page-type file, and any file whose extension its
+table does not list, as a download inside an opaque-origin sandbox, and
+leaves the inline types the shell loads as they are.
 
 The tests mount ``artifact_static`` on a bare FastAPI app (no security-headers
 middleware), so every header asserted here is set by the route itself.
@@ -103,7 +103,7 @@ def _is_sandboxed_download(resp) -> bool:
 
 
 # =============================================================================
-# DOCUMENT-CAPABLE FILES: download + sandbox
+# PAGE-TYPE AND UNLISTED FILES: download + sandbox
 # =============================================================================
 
 
@@ -121,10 +121,10 @@ def _is_sandboxed_download(resp) -> bool:
     ],
 )
 def test_page_type_and_unlisted_files_are_sandboxed_downloads(monkeypatch, name):
-    """A served file a browser could render as a page never runs with the
-    shell's origin: it carries ``Content-Disposition: attachment`` (opening
-    the URL downloads it) and ``Content-Security-Policy: sandbox`` (if it is
-    rendered anyway, it gets an opaque origin and no script).
+    """A page-type file, or one whose extension the table does not list,
+    carries ``Content-Disposition: attachment`` (opening the URL downloads
+    it) and ``Content-Security-Policy: sandbox`` (if it is rendered anyway,
+    it gets an opaque origin and no script).
     """
     resp = _get(monkeypatch, name)
 
@@ -134,8 +134,8 @@ def test_page_type_and_unlisted_files_are_sandboxed_downloads(monkeypatch, name)
 
 @pytest.mark.parametrize('name', ['evil.svg', 'README.md', 'index.html'])
 def test_pipe_files_get_the_same_policy(monkeypatch, name):
-    """A pipe's store serves through the same function: a file a browser could
-    render is a sandboxed download there too.
+    """A pipe's store serves through the same function: a page-type or
+    unlisted file is a sandboxed download there too.
     """
     resp = _get(monkeypatch, name, b'<svg xmlns="http://www.w3.org/2000/svg"/>', prefix='pipelines')
 
