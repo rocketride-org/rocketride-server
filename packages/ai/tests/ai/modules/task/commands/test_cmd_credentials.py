@@ -2510,7 +2510,7 @@ def _declares(monkeypatch, type_name: Optional[str]) -> None:
     )
 
 
-def _runner(conn, *, fails: Optional[Exception] = None) -> List[Tuple[str, Any]]:
+def _runner(conn, *, fails: Optional[Exception] = None, reused: bool = False) -> List[Tuple[str, Any]]:
     """
     Stand in for the execute and terminate doors, recording what a Test runs and stops.
 
@@ -2523,7 +2523,7 @@ def _runner(conn, *, fails: Optional[Exception] = None) -> List[Tuple[str, Any]]
         runs.append(('execute', request['arguments']['pipeline']))
         if fails is not None:
             raise fails
-        return {'body': {'token': 'probe-token', 'address': '=task/probe'}}
+        return {'body': {'token': 'probe-token', 'address': '=task/probe', 'reused': reused}}
 
     async def terminate(request):
         runs.append(('terminate', request['arguments'].get('token')))
@@ -2606,6 +2606,76 @@ async def test_a_sign_in_that_fails_never_carries_the_runs_own_text(keyring, mon
     assert 'sk-live-9f3c2a7e' not in body['message'] and 'api key' not in body['message']
     assert body['message'] == ('store_qdrant did not sign in with "home-team". Its run says why in that run\'s log.')
     assert [name for name, _ in runs] == ['execute']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'provider',
+    [
+        'Store_Qdrant',  # a node's name is lower case
+        'store qdrant',
+        'store-qdrant',
+        'q' * 65,  # longer than a node's name can be
+        '../../etc/passwd',
+        '<b>store_qdrant</b>',
+        '',
+        None,
+        ['store_qdrant'],
+    ],
+)
+async def test_a_provider_that_is_not_a_nodes_own_name_is_not_named_back(keyring, monkeypatch, provider):
+    """
+    The answers name the node back, so only a name of a node's own shape is taken: 1 to 64 lower-case
+    letters, digits or "_". Anything else is no node, and none of it is echoed into the reply.
+    """
+    conn = _conn()
+    runs = _runner(conn)
+    _declares(monkeypatch, 'qdrant')
+
+    body = await _call(conn, 'test', credentialId='home-team', component={'id': 'x', 'provider': provider})
+
+    assert body['ok'] is False and body['available'] is False
+    assert body['message'] == (
+        'Name the node this connection is tested for: a node signs in to a connection, not the server'
+    )
+    assert runs == [], 'nothing is run for something that is not a node'
+
+
+@pytest.mark.asyncio
+async def test_every_test_is_its_own_run_so_none_reuses_a_live_one(keyring, monkeypatch):
+    """
+    A start reuses the caller's live control of the same (rung, project_id, config) and then waits on an
+    engine already running, which returns without signing in again. So each Test's probe carries a project
+    id of its own: two Tests of the same node, with the same configuration, are two runs.
+    """
+    conn = _conn()
+    runs = _runner(conn)
+    _declares(monkeypatch, 'qdrant')
+
+    await _call(conn, 'test', credentialId='home-team', component=_TESTED_NODE)
+    await _call(conn, 'test', credentialId='home-team', component=_TESTED_NODE)
+
+    ids = [pipeline['project_id'] for name, pipeline in runs if name == 'execute']
+    assert len(ids) == 2 and ids[0] != ids[1], 'two Tests of one node must not share a project id'
+    assert all(pid.startswith('rr-connection-test-') for pid in ids)
+
+
+@pytest.mark.asyncio
+async def test_a_reused_run_is_never_answered_as_a_sign_in(keyring, monkeypatch):
+    """
+    The guard behind the fresh project id: a start that answers `reused` signed in to nothing, because its
+    engine was already running. It must never be reported as a sign-in — a false yes is the one answer here
+    that costs something.
+    """
+    conn = _conn()
+    runs = _runner(conn, reused=True)
+    _declares(monkeypatch, 'qdrant')
+
+    body = await _call(conn, 'test', credentialId='home-team', component=_TESTED_NODE)
+
+    assert body['ok'] is False and body['available'] is False
+    assert body['message'] == 'A run of store_qdrant was already live, so nothing signed in: test it again'
+    assert [name for name, _ in runs] == ['execute', 'terminate'], 'the run it found is still stopped'
 
 
 @pytest.mark.asyncio

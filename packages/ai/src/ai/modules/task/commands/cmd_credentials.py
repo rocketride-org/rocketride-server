@@ -139,6 +139,7 @@ import asyncio
 import copy
 import inspect
 import json
+import secrets
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import (
@@ -1475,11 +1476,19 @@ def _probe_pipeline(component: Mapping[str, Any]) -> Dict[str, Any]:
     configuration being edited. It keeps its own id when it has one, because
     a node's id is part of what its connection choice is recorded under.
 
+    The project id carries a fresh token, so **every Test is its own run**. A
+    start reuses the caller's live control of the same ``(rung, project_id,
+    hash(config))`` and then waits on an engine that is already running, which
+    returns at once without signing in again (``TaskServer.start_task``, the
+    ``reused`` path). Under a fixed project id a second Test of the same node
+    would therefore be answered "signed in" having signed in to nothing --
+    which is the one answer a Test must never give wrongly.
+
     Args:
         component: The node under test (``{id, provider, config}``).
 
     Returns:
-        The pipeline, with its format marker (``schema: 2``) and its own project id.
+        The pipeline, with its format marker (``schema: 2``) and a project id of its own.
     """
     node_id = component.get('id')
     if not isinstance(node_id, str) or not node_id:
@@ -1487,7 +1496,7 @@ def _probe_pipeline(component: Mapping[str, Any]) -> Dict[str, Any]:
     return {
         'schema': 2,
         'name': 'Connection test',
-        'project_id': _PROBE_PROJECT,
+        'project_id': f'{_PROBE_PROJECT}-{secrets.token_hex(8)}',
         'source': _PROBE_SOURCE,
         'components': [
             {
@@ -2042,10 +2051,13 @@ class CredentialsCommands(DAPConn):
             return self.build_response(request, body={'ok': ok, 'available': available, 'message': message})
 
         # Step 1: a Test with no node is no Test. The server cannot sign in for
-        # any type, so without a node there is nothing to run and nothing to say
+        # any type, so without a node there is nothing to run and nothing to say.
+        # The provider must be a node's own short name, which is also what bounds
+        # it: the answers below name it back, and only a name of that shape is
+        # named back
         component = args.get('component')
         provider = component.get('provider') if isinstance(component, Mapping) else None
-        if not isinstance(provider, str) or not provider:
+        if not isinstance(provider, str) or not SHORT_NAME.fullmatch(provider):
             return answer(
                 False,
                 False,
@@ -2065,7 +2077,19 @@ class CredentialsCommands(DAPConn):
                 f'{provider} declares no {row.provider} connection, so a run of it would not use this one',
             )
 
-        # Step 3: the run needs the server this connection is served by
+        # Step 3: a node that is its own source cannot be fed by the webhook, so there is no probe to build.
+        # Read as the server reads it: a component whose config says ``mode: Source`` IS the source
+        # (``resolve_implied_source``). Answered before a run rather than by letting the start refuse one,
+        # so this case is told apart from a configuration that is simply not finished
+        config = component.get('config')
+        if isinstance(config, Mapping) and config.get('mode') == 'Source':
+            return answer(
+                False,
+                False,
+                f'{provider} is its own source, so the Test cannot run it on its own: run the pipeline instead',
+            )
+
+        # Step 4: the run needs the server this connection is served by
         if getattr(self, '_server', None) is None:
             return answer(False, False, 'A connection is tested by running its node, which this server cannot do')
 
@@ -2096,7 +2120,14 @@ class CredentialsCommands(DAPConn):
                 False, True, f'{provider} did not sign in with "{row.name}". Its run says why in that run\'s log.'
             )
 
-        await self._stop_probe(((started or {}).get('body') or {}).get('token'))
+        # Step 5: a control this start REUSED was already running, so its wait returned without signing in
+        # again. The probe's project id carries a fresh token so that cannot happen; this is the guard that
+        # keeps it from being answered as a sign-in if it ever does, because a false yes is the one answer
+        # here that costs something
+        body = (started or {}).get('body') or {}
+        await self._stop_probe(body.get('token'))
+        if body.get('reused'):
+            return answer(False, False, f'A run of {provider} was already live, so nothing signed in: test it again')
         return answer(True, True, f'{provider} signed in with "{row.name}".')
 
     async def _stop_probe(self, token: Any) -> None:
