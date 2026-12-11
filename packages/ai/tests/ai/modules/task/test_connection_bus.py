@@ -152,15 +152,16 @@ async def test_a_revocation_on_one_process_stops_another_processs_control_still_
 
 
 class _Keyring:
-    """A keyring stand-in answering ``get`` as the row is now: active rows by id, every other one gone."""
+    """A keyring stand-in answering ``get`` as the row is now: active rows by id (of ``provider``), every other gone."""
 
-    def __init__(self, *active: str) -> None:
+    def __init__(self, *active: str, provider: str = 'milvus') -> None:
         self.active = set(active)
+        self.provider = provider
         self.asked: list = []
 
     def get(self, row_id):
         self.asked.append(row_id)
-        return object() if row_id in self.active else None
+        return SimpleNamespace(provider=self.provider) if row_id in self.active else None
 
 
 @pytest.mark.parametrize('how', HOLDS)
@@ -205,6 +206,29 @@ async def test_a_revocation_of_a_row_still_revoked_stops_as_before(catalog, engi
     _write(writer, revoked=True)
     await _settle(writer, other)
 
+    assert stopped == [(control.key, 'connection revoked')]
+
+
+async def test_a_revocation_naming_a_row_of_the_internal_type_is_not_read_as_an_active_connection(
+    catalog, engines, released, monkeypatch
+):
+    """Failing first: an active row of the server's internal type was read as an active connection, so the revocation
+    was dropped. Such a row is never a connection (``is_internal_type``): it is read as gone and the revocation stands.
+    """
+    import ai.egress.keyring
+
+    keyring = _Keyring('row-1', provider=ai.egress.keyring.RUN_LOG_KEY_TYPE)
+    monkeypatch.setattr(ai.egress.keyring, 'keyring_backend', lambda: keyring)
+    writer, other = await _process(), await _process()
+    control = await _start(other, _pipeline())
+    _on_row(control)
+    _hold_old_global(control, monkeypatch, 'request')
+    stopped = _stops(other, monkeypatch)
+
+    _write(writer, revoked=True)
+    await _settle(writer, other)
+
+    assert keyring.asked == ['row-1']
     assert stopped == [(control.key, 'connection revoked')]
 
 
