@@ -3,9 +3,6 @@
 import re
 from typing import Any, Callable, Dict, Optional
 
-# A ``${NAME}`` placeholder, which no pipeline takes (validate_placeholders)
-PLACEHOLDER = re.compile(r'\$\{([^}]+)\}')
-
 #: The pipeline format marker: every pipeline document carries it as its root ``schema``.
 PIPELINE_FORMAT_SCHEMA = 2
 
@@ -60,9 +57,15 @@ ENV_PLACEHOLDER_REFUSED_VERSION = (
 
 
 def _first_placeholder(text: str) -> Optional[str]:
-    """The name of the first ``${...}`` placeholder in ``text``, as written, or None when it holds none."""
-    match = PLACEHOLDER.search(text)
-    return match.group(1) if match else None
+    """
+    The name of the first ``${...}`` placeholder in ``text``, as written (empty for ``${}``), or None for none.
+
+    Read in one pass: the first ``${`` opens the first placeholder when a ``}`` follows it, and when none follows it,
+    none follows a later one either.
+    """
+    start = text.find('${')
+    end = text.find('}', start + 2) if start >= 0 else -1
+    return text[start + 2 : end] if end >= 0 else None
 
 
 def validate_placeholders(pipeline: Dict[str, Any], version: bool = False) -> list:

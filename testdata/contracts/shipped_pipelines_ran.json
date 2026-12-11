@@ -52,7 +52,12 @@
 			"provider": "aparavi_aql",
 			"ran": {
 				"db_description": "Enterprise file metadata — documents, emails, images, and other files from connected data sources."
-			}
+			},
+			"notASettingNow": [
+				"password",
+				"url",
+				"user"
+			]
 		},
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/agentic-chat.pipe",
