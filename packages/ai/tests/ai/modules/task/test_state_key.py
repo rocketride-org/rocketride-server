@@ -146,7 +146,7 @@ def test_a_stored_pin_gives_the_store_and_key_it_gave_before(case):
     connection = _connection(case)
     assert state_key.pin_store(rule, case['pin']) == case['store']
     assert fill_state_key(case['pin'], connection, rule) == case['stateKey']
-    # The same key set from a variable: its store comes from the key
+    # The same key with no store: its store comes from the key
     storeless = {'key': case['pin']['key']}
     assert state_key.pin_store(rule, storeless) == case['storeless']['store']
     assert fill_state_key(storeless, connection, rule) == case['storeless']['stateKey']
@@ -254,10 +254,10 @@ def test_a_slash_suffixed_azure_pin_reads_back_as_the_values_it_was_made_from():
     pin = _pin(AZURE_RULE, config)
     assert pin is not None and pin['key'] == 'acme/blob.core.windows.net/'
     assert state_key.pin_store(AZURE_RULE, pin) == pin['store']
-    # The variable form has no store to choose between the readings, and two of them make this key with
+    # A pin with no store has none to choose between the readings, and two of them make this key with
     # different stores (acme + blob.core.windows.net/, acme/blob.core.windows.net + an empty suffix): refused
     assert state_key.pin_store(AZURE_RULE, {'key': pin['key']}) is None
-    # A slash-free suffix reads one way only, and the variable form takes its store
+    # A slash-free suffix reads one way only, and the pin with no store takes its store
     plain = _pin(AZURE_RULE, {'parameters': {'accountName': 'acme', 'endpointSuffix': 'blob.core.windows.net'}})
     assert state_key.pin_store(AZURE_RULE, {'key': plain['key']}) == plain['store']
 
@@ -290,6 +290,15 @@ def test_a_pin_key_longer_than_any_real_key_is_never_read():
     pin = _pin(AZURE_RULE, {'parameters': {'accountName': long_name}})
     assert pin is not None
     assert state_key.pin_store(AZURE_RULE, pin) is None
+
+
+@pytest.mark.parametrize('store', [None, ['minio.lan']], ids=['no store', 'a store'])
+def test_a_pin_key_written_as_a_placeholder_is_refused(store):
+    """Nothing fills a ``${...}``: a key holding one holds a brace, so it parses as no key, with a store or without."""
+    pin = {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}'}
+    if store is not None:
+        pin['store'] = store
+    assert state_key.pin_store(S3_RULE, pin) is None
 
 
 def test_a_one_capture_pin_longer_than_the_bound_still_reads_back():
@@ -376,7 +385,7 @@ def test_the_pin_reads_the_old_values_as_written_and_leaves_the_connection_field
 @pytest.mark.parametrize(
     ('rule', 'config'),
     [
-        # A value the server could read as a placeholder (or an env reference) makes no key
+        # A value holding a brace (a {=field} the server fills, or a ${...} placeholder) makes no key
         (S3_RULE, {'parameters': {'url': 'https://{=secretAccessKey}'}}),
         (S3_RULE, {'parameters': {'url': '${ROCKETRIDE_S3_URL}'}}),
         # A value that is no string

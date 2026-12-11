@@ -352,8 +352,7 @@ class IFilterGlobal(IServiceGlobal, Protocol):
 
     """
     The node configuration, as the server delivered it with the open of the
-    IGlobal's first binding: env-expanded, a tree addressed by the schema's
-    paths, an OWNED dict built by the engine at slot build (never a view
+    IGlobal's first binding: a tree addressed by the schema's paths, an OWNED dict built by the engine at slot build (never a view
     into engine memory). One IGlobal, one resolved configuration: every
     control sharing it carries exactly this config.
     """
@@ -583,9 +582,8 @@ class IGlobalBase:
         """
         The control's resolved configuration: defaults + connConfig, flattened to the active branch.
 
-        The values are the control's, already expanded from its environment by
-        the server, so a client built from them in ``beginGlobal`` is that
-        control's client. Reading a ``param``-flagged key here raises
+        The values are the control's, so a client built from them in
+        ``beginGlobal`` is that control's client. Reading a ``param``-flagged key here raises
         ``ConfigError``: a parameter is per call and belongs in
         ``self.settings`` on the instance.
         """
@@ -1321,8 +1319,8 @@ class Caller(NamedTuple):
     """
     Who a binding serves: the server-set caller context, frozen (plan 4.1 rule 7).
 
-    Read-only: assigning a field raises, and ``params``/``env`` are read-only
-    mapping views (``params`` is per node id, each a read-only view of that
+    Read-only: assigning a field raises, and ``params`` is a read-only
+    mapping view (per node id, each a read-only view of that
     node's values by leaf path, read-only at every depth: an object value is
     a read-only view and an array value a tuple).
     """
@@ -1334,14 +1332,13 @@ class Caller(NamedTuple):
     #: configuration this binding's IGlobal was built from.
     globalKey: str
     userId: str  #: The calling user.
-    teamId: str  #: The team whose environment the control runs with.
+    teamId: str  #: The team the control runs under.
     orgId: str  #: The caller's organization.
     address: str  #: The pipe address the call resolved (developerId.pipelineId[.source]).
     rung: str  #: The rung that answered: spec, me, team or public.
     traceLevel: str  #: The binding's trace level ('' = the engine default).
     correlationId: str  #: The server-minted request id.
     params: Mapping  #: Node id -> the call's admitted parameters for that node, by leaf path.
-    env: Mapping  #: The ROCKETRIDE_* values the control's spec references.
 
 
 #: The caller of a binding that has none (a scan source's own binding, a test).
@@ -1356,7 +1353,6 @@ NO_CALLER = Caller(
     traceLevel='',
     correlationId='',
     params=MappingProxyType({}),
-    env=MappingProxyType({}),
 )
 
 
@@ -1383,8 +1379,8 @@ def freeze_caller(envelope: Any) -> Caller:
         envelope: The dict the server stamped (or a ``Caller`` already frozen).
 
     Returns:
-        Caller: Strings for the identity fields, read-only views over private
-        copies for ``params`` and ``env``.
+        Caller: Strings for the identity fields, and a read-only view over a
+        private copy of ``params``.
 
     Raises:
         TypeError: ``envelope`` is not a mapping.
@@ -1399,7 +1395,6 @@ def freeze_caller(envelope: Any) -> Caller:
         return '' if value is None else str(value)
 
     params = envelope.get('params') if isinstance(envelope.get('params'), Mapping) else {}
-    env = envelope.get('env') if isinstance(envelope.get('env'), Mapping) else {}
     return Caller(
         controlId=text('controlId'),
         globalKey=text('globalKey'),
@@ -1413,7 +1408,6 @@ def freeze_caller(envelope: Any) -> Caller:
         params=MappingProxyType(
             {str(node): _frozen(values) for node, values in params.items() if isinstance(values, Mapping)}
         ),
-        env=MappingProxyType({str(name): '' if value is None else str(value) for name, value in env.items()}),
     )
 
 

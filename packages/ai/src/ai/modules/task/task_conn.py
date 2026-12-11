@@ -377,9 +377,8 @@ class TaskConn(
 
         The base packet carries ``message`` and, for an exception that has
         one, ``code``. A ``TaskError`` adds the fields its code declares for
-        the wire (``TaskError.wire_fields``): ``TASK_ENV_CHANGED`` carries
-        ``names``, the variables whose values differ, so a client names them
-        without reading the prose; ``TASK_AUTH_REQUIRED`` carries ``missing``,
+        the wire (``TaskError.wire_fields``), so a client reads them without
+        reading the prose: ``TASK_AUTH_REQUIRED`` carries ``missing``,
         ``pipelineKey`` and, on a host with a public origin, ``authUrl``.
 
         Args:
@@ -896,7 +895,7 @@ class TaskConn(
         the sys.admin/internal superusers pass outright (they may hold no
         membership rows at all). The session's devTeam carries NO
         authorization meaning: it exists for dev-run billing and
-        environment layering only. Commands that target a SPECIFIC object
+        the run's team layer only. Commands that target a SPECIFIC object
         use verify_team_permission against the addressed team instead.
 
         The deploy dispatch's synthetic identities are unchanged by the union:

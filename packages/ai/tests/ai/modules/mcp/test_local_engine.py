@@ -8,8 +8,9 @@ engine: its host is our server, not the caller's machine.
 - ``send_files`` reads caller-supplied paths off the engine host, so a
   deployed engine neither lists nor runs it.
 - The SDK forwards its process env (``ROCKETRIDE_*`` from ``os.environ`` and
-  ``./.env``) on ``use()``, and the engine applies that env over the caller's
-  own org/team/user secrets, so a deployed engine sends none.
+  ``./.env``) on ``use()``. The engine host's environment is not the caller's
+  to send, so a deployed engine sends none (the server fills nothing from a
+  request's env either: it lists ``env`` in the reply's ``ignored``).
 """
 
 import json
