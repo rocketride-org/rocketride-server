@@ -152,17 +152,24 @@ function makeRunPytestAction(options = {}) {
 			}
 			// Both passes run whatever the other did, so one run shows every red; the step then fails naming each
 			let mainFailure = null;
+			let mainEmpty = false;
 			try {
 				await runPytest({ engine: ENGINE, testsDir: TESTS_DIR, extraArgs, execOpts });
 			} catch (error) {
-				// pytest's exit 5, "no tests collected": every case the selection names is slow, and runs below
-				if (!NO_TESTS_COLLECTED.test(String(error && error.message))) mainFailure = error;
+				// pytest's exit 5, "no tests collected": every case the selection names may be slow, and runs below
+				if (NO_TESTS_COLLECTED.test(String(error && error.message))) mainEmpty = true;
+				else mainFailure = error;
 			}
 			let slowFailure = null;
+			let slowRan = 0;
 			try {
-				await runSlowTests(options, execOpts);
+				slowRan = await runSlowTests(options, execOpts);
 			} catch (error) {
 				slowFailure = error;
+			}
+			// A selection that matches nothing in either phase ran no test: that is a failure, as pytest's own exit 5
+			if (mainEmpty && !slowFailure && slowRan === 0) {
+				throw new Error('the selection matched no test, in the main pass or among the slow tests');
 			}
 			if (mainFailure || slowFailure) {
 				const parts = [];
@@ -263,11 +270,18 @@ function slowProcessOptions(given) {
  *
  * @param {object} options   Builder options, as the main pass took them.
  * @param {object} execOpts  The main pass's execCommand options.
+ * @returns {Promise<number>} How many slow tests ran (0 when the selection names none).
  */
 async function runSlowTests(options, execOpts) {
 	const given = options.pytest || [];
 	const own = slowProcessOptions(given);
-	const base = ['-m', 'pytest', '--rootdir', PACKAGE_DIR, '-p', 'no:cacheprovider', '-m', 'slow'];
+	// No coverage in this phase: it must not replace the main pass's coverage data or report with its own
+	const base = ['-m', 'pytest', '--rootdir', PACKAGE_DIR, '-p', 'no:cacheprovider', '--no-cov', '-m', 'slow'];
+	// Options from the environment (PYTEST_ADDOPTS) would change the listing's format or turn coverage back on, so
+	// this phase runs without them; the main pass keeps them
+	const env = { ...execOpts.env };
+	delete env.PYTEST_ADDOPTS;
+	const slowOpts = { ...execOpts, env };
 	// The listing must print one node id a line: the repository's addopts carry -v and a caller's -v or -q would
 	// change the format, so the listing clears addopts and takes no verbosity of anyone's but its own -q
 	const listing = [
@@ -282,10 +296,10 @@ async function runSlowTests(options, execOpts) {
 	];
 	let listed = '';
 	try {
-		listed = await execCommand(ENGINE, listing, { ...execOpts, collect: true });
+		listed = await execCommand(ENGINE, listing, { ...slowOpts, collect: true });
 	} catch (error) {
 		// pytest's exit 5 is "no tests collected": nothing slow in this selection
-		if (NO_TESTS_COLLECTED.test(String(error && error.message))) return;
+		if (NO_TESTS_COLLECTED.test(String(error && error.message))) return 0;
 		throw error;
 	}
 	// One node id a line, relative to the rootdir (packages/ai); a warnings summary may name one again, so each is
@@ -308,7 +322,7 @@ async function runSlowTests(options, execOpts) {
 		const split = id.indexOf('::');
 		const target = path.join(PACKAGE_DIR, id.slice(0, split)) + id.slice(split);
 		try {
-			await execCommand(ENGINE, [...base, '-v', ...own, target], execOpts);
+			await execCommand(ENGINE, [...base, '-v', ...own, target], slowOpts);
 		} catch (error) {
 			// pytest's 4 (no such file) and 5 (nothing collected) mean the id was not found, not that it failed
 			const missing = /\bPython error [45]\b|\bexit [45]\b/.test(String(error && error.message));
@@ -317,6 +331,7 @@ async function runSlowTests(options, execOpts) {
 		}
 	}
 	if (failed.length) throw new Error(`${failed.length} of ${ids.size} slow tests failed:\n${failed.join('\n')}`);
+	return ids.size;
 }
 
 // ============================================================================
