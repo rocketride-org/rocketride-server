@@ -73,8 +73,9 @@ connection the editor manages:
 The rules:
 
 - **A key you pass in code wins over `ROCKETRIDE_APIKEY`.** Both SDKs send
-  the `login()`/`connect()` credential, else the constructor `auth`, else
-  `ROCKETRIDE_APIKEY` from the environment; an empty value counts as not
+  the `login()`/`connect()` credential, else the credential the client holds
+  (seeded by the constructor `auth`, updated after each successful login),
+  else `ROCKETRIDE_APIKEY` from the environment; an empty value counts as not
   given. So a client built with the deploy key sends the deploy key even
   when `.env` also holds the development key.
 - **Build clients from the pair that matches the verb family** — the two

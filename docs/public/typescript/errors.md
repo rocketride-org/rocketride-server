@@ -25,7 +25,7 @@ What the SDK throws, when, and how to catch it.
 
 A request the server does not answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds.
 
-`disconnect()` gives up on an unanswered `deauth` after 5 seconds and closes the connection anyway; it does not throw.
+`disconnect()` gives up on an unanswered `deauth` after 5 seconds and closes the connection anyway; that timeout does not throw, though a failure while closing the connection still can.
 
 ```typescript
 import { RocketRideClient, AuthenticationException, ConnectionException, LoginAttemptCancelledError } from 'rocketride';

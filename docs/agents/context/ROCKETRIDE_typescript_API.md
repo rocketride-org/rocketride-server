@@ -171,7 +171,7 @@ new RocketRideClient(config?: RocketRideClientConfig)
 
 **Configuration options (`RocketRideClientConfig`):**
 
-- `auth?: string` — API key/token; used when `login()` receives none, and wins over `ROCKETRIDE_APIKEY` in the environment (an empty `auth` falls through to it). See the key order in ROCKETRIDE_CONCEPTS.md
+- `auth?: string` — API key/token; used when `login()` receives none and no earlier login has stored a credential, and wins over `ROCKETRIDE_APIKEY` in the environment (an empty `auth` falls through to it). See the key order in ROCKETRIDE_CONCEPTS.md
 - `uri?: string` — server URI (default: `https://api.rocketride.ai`; also `ROCKETRIDE_URI`)
 - `env?: Record<string, string>` — environment dictionary; when provided it is copied and used instead of `process.env`
 - `onEvent?: (event: DAPMessage) => Promise<void>` — handler for server events
