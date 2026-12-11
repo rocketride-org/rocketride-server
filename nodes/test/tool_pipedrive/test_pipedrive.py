@@ -846,10 +846,33 @@ class TestRequestShapes:
         assert result['size'] == 5
 
     @patch.object(requests.Session, 'request')
+    def test_file_download_decodes_on_1_and_refuses_any_other_as_text(self, mock_request):
+        """An as_text of true or "true" used to return base64, not the text asked for."""
+        mock_request.return_value = _resp(200, json_data={'success': True}, content=b'hello')
+        assert _instance(tool_groups=ALL_GROUPS).file_download({'file_id': 1, 'as_text': '1'})['text'] == 'hello'
+
+        for as_text in (True, 'true', 'yes'):
+            with pytest.raises(ValueError, match='"as_text" must be "1" \\(text\\) or "0" \\(base64\\)'):
+                _instance(tool_groups=ALL_GROUPS).file_download({'file_id': 1, 'as_text': as_text})
+        assert mock_request.call_count == 1
+
+    @patch.object(requests.Session, 'request')
     def test_file_create_rejects_bad_base64(self, mock_request):
         with pytest.raises(ValueError, match='not valid base64'):
             _instance(tool_groups=ALL_GROUPS).file_create({'file_name': 'a.txt', 'content_base64': 'not base64!!'})
         mock_request.assert_not_called()
+
+    @patch.object(requests.Session, 'request')
+    def test_activity_mark_done_reopens_on_0_and_refuses_any_other_done(self, mock_request):
+        """A done of false, "false" or 0.0 used to mark the activity done, the opposite of the request."""
+        mock_request.return_value = _ok({'id': 7, 'done': False})
+        _instance(tool_groups=ALL_GROUPS).activity_mark_done({'activity_id': 7, 'done': '0'})
+        assert mock_request.call_args[1]['json'] == {'done': 0}
+
+        for done in (False, 'false', 0.0):
+            with pytest.raises(ValueError, match='"done" must be "0" \\(reopen\\) or "1" \\(done\\)'):
+                _instance(tool_groups=ALL_GROUPS).activity_mark_done({'activity_id': 7, 'done': done})
+        assert mock_request.call_count == 1
 
 
 class TestNonDictPayloads:
