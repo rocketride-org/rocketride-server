@@ -102,9 +102,7 @@ reaches every database and collection the key can. A private deployment behind
 its own CA, which `REQUESTS_CA_BUNDLE` supplied before, takes that CA's PEM
 certificate in the connection's **CA certificate** (a self-signed certificate
 is given as its own CA). With it, the connection trusts this CA and the server's
-outbound CA only, not the public roots. Since the key goes with every request,
-an `http://` Custom endpoint is accepted only for a deployment on this machine
-(`localhost`, `127.0.0.1` or `::1`); use `https://` for any other.
+outbound CA only, not the public roots.
 
 The node read its endpoint from its **API URL** before, and earlier from
 `HYDRA_DB_BASE_URL` in the engine's environment. Neither is read now: give the

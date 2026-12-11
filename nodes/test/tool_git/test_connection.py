@@ -34,8 +34,6 @@ _ORIGIN_SOURCE = (
 )
 _origin_module = runpy.run_path(str(_ORIGIN_SOURCE))
 ConnectionOrigin = _origin_module['ConnectionOrigin']
-#: The clear-text rule the token mode's start and credential call import alongside the origin check
-_cleartext_module = runpy.run_path(str(_ORIGIN_SOURCE.parent / 'cleartext.py'))
 
 git_repo = _tool_git.git_repo
 IGlobal = _tool_git.IGlobal.IGlobal
@@ -52,11 +50,10 @@ _USERPASS = git_repo._GIT_CREDENTIAL_USERPASS_PLAINTEXT
 
 @pytest.fixture(autouse=True)
 def _real_origin(monkeypatch):
-    """The node's deferred ``from ai.common.utils import ...`` finds the real origin and clear-text checks."""
+    """The node's deferred ``from ai.common.utils import ConnectionOrigin`` finds the real check."""
     utils = ModuleType('ai.common.utils')
     utils.ConnectionOrigin = ConnectionOrigin
     utils.ConnectionOriginError = _origin_module['ConnectionOriginError']
-    utils.refuse_key_in_clear = _cleartext_module['refuse_key_in_clear']
     monkeypatch.setitem(sys.modules, 'ai', sys.modules.get('ai') or ModuleType('ai'))
     monkeypatch.setitem(sys.modules, 'ai.common', sys.modules.get('ai.common') or ModuleType('ai.common'))
     monkeypatch.setitem(sys.modules, 'ai.common.utils', utils)

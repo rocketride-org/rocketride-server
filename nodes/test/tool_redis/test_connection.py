@@ -254,19 +254,11 @@ def test_an_own_password_beside_a_connection_is_refused_before_any_fetch(monkeyp
     assert served.fetches == [] and built == []
 
 
-# ==== The plain-http rule and the host policy on the connection's host =====================
+# ==== The host policy on the connection's host ===========================================
 
 
-def test_a_password_to_an_http_host_elsewhere_is_refused_in_words(monkeypatch, built):
-    _serve(monkeypatch, {'redis': {'host': 'http://redis.example.com:6379', 'password': SECRET}})
-    message = str(_refusal(ON_CONNECTION))
-    assert message.startswith('This Redis connection would send its password in clear text')
-    assert 'its host is http://' in message
-    assert built == []
-
-
-@pytest.mark.parametrize('host', ['localhost', '127.0.0.1', '::1'])
-def test_a_password_to_a_server_on_this_machine_is_allowed(monkeypatch, built, host):
+@pytest.mark.parametrize('host', ['localhost', '127.0.0.1', 'redis.example.com'])
+def test_a_password_goes_to_the_connections_host(monkeypatch, built, host):
     _serve(monkeypatch, {'redis': {'host': host, 'password': SECRET}})
     _node(ON_CONNECTION).beginGlobal()
     assert (built[-1].host, built[-1].password) == (host, SECRET)

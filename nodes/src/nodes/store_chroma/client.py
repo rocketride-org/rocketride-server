@@ -47,11 +47,10 @@ requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
 from typing import Any, Optional
-from urllib.parse import urlsplit
 
 import httpx
 from ai.common.database.tls import pem_file
-from ai.common.utils import CleartextCredentialError, clients_ignore_the_environment, refuse_key_in_clear
+from ai.common.utils import clients_ignore_the_environment
 from chromadb.api import fastapi as chroma_fastapi
 from chromadb.api.client import Client
 from chromadb.config import APIVersion, Settings
@@ -168,8 +167,6 @@ def connect(creds: Any, tenant: str, database: str) -> Client:
         The client, shared by every store the caller opens.
 
     Raises:
-        CleartextCredentialError: The connection holds a token and its URL is http:// to a server that is not
-            this machine, or names no http:// or https:// scheme at all; nothing was sent.
         Exception: It did not open, naming the tenant, the database and why.
     """
     fields = creds.fields
@@ -178,19 +175,6 @@ def connect(creds: Any, tenant: str, database: str) -> Client:
         headers['x-chroma-token'] = str(fields['apikey'])
     if fields.get('bearerToken'):
         headers['authorization'] = f'Bearer {fields["bearerToken"]}'
-    if headers:
-        # Every request carries the token: one crossing a network unencrypted is refused before anything is
-        # written or built, a Chroma on this machine excepted. Not wrapped below: it is not a failure to connect.
-        # A URL with no http:// or https:// is sent over plain http by chromadb (SSL is pinned off), and the
-        # clear-text check cannot judge a scheme it does not see: such a URL is refused first
-        url = str(fields['url']).strip()
-        if urlsplit(url).scheme.lower() not in ('http', 'https'):
-            raise CleartextCredentialError(
-                'This Chroma connection would send its token in clear text: its URL does not start with https:// '
-                'or http://, and Chroma sends such a URL over plain http. Start the URL with https://, or with '
-                'http:// for a server on this machine (localhost, 127.0.0.1 or ::1).'
-            )
-        refuse_key_in_clear(url, sender='This Chroma connection', secret='its token')
     # deferred: an engine-path import
     from ai.common.utils.outbound import connection_roots_pem, current
 

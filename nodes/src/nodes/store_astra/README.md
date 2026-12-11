@@ -50,7 +50,7 @@ Configure the collection, the retrieval score and the tool-server name; where th
 
 The node reaches Astra DB through an Agent Connections connection of the `astra` type, which each level (a person, a team, the workspace) chooses for the node in Settings > Agent Connections. The node's config holds no endpoint and no token; a run whose node has no Astra DB connection chosen is refused at start. The connection holds:
 
-- **URL**: the Data API endpoint, for example `https://<database-id>-<region>.apps.astra.datastax.com`, a custom domain, or your own Data API server such as `http://localhost:8080`. The node sends to the address the connection holds, whatever it is; nothing in RocketRide decides which addresses a connection may name, so which hosts the engine can reach is the operator's network policy. An `http://` URL is accepted only for a server on this machine (`localhost`, `127.0.0.1` or `::1`); any other server takes `https://`, and the node refuses to start rather than send the application token in clear text.
+- **URL**: the Data API endpoint, for example `https://<database-id>-<region>.apps.astra.datastax.com`, a custom domain, or your own Data API server such as `http://localhost:8080`. The node sends to the address the connection holds, whatever it is; nothing in RocketRide decides which addresses a connection may name, so which hosts the engine can reach is the operator's network policy.
 - **Application token**: the database's application token (`AstraCS:...`), or the token your own Data API server expects.
 - **Collections**: the collections the connection may reach, in the database's `default_keyspace`. With none listed it reaches none.
 

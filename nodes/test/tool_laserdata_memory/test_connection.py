@@ -181,56 +181,13 @@ def test_a_connection_with_no_connection_string_is_refused(node, held):
 
 @pytest.mark.parametrize(
     'address',
-    [f'http://iggy:{SECRET}@memory.example.com:3000', f'HTTP://iggy:{SECRET}@10.0.0.7:3000'],
+    [CONNECTION, f'http://iggy:{SECRET}@memory.example.com:3000', f'http://iggy:{SECRET}@localhost:3000'],
 )
-def test_the_connections_string_over_plain_http_to_another_machine_is_refused_in_words(node, connects, address):
-    served = StandInServer({'laserdata': {'connection_string': address}})
-    glb = node({'profile': 'connection'}, served)
-    with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
-    message = str(refused.value)
-    assert 'This LaserData connection would send its password in clear text' in message
-    assert 'connection string' in message
-    assert SECRET not in message and 'example.com' not in message
-    assert glb._loop is None and glb.connection_string == ''
-    assert connects == []
-
-
-@pytest.mark.parametrize(
-    'address',
-    [f'http://iggy:{SECRET}@localhost:3000', f'http://iggy:{SECRET}@127.0.0.1:3000', CONNECTION],
-)
-def test_the_connections_string_to_this_machine_or_not_over_plain_http_is_allowed(node, connects, address):
+def test_the_connections_string_is_held_as_the_server_holds_it(node, connects, address):
     served = StandInServer({'laserdata': {'connection_string': address}})
     glb = node({'profile': 'connection'}, served)
     glb.beginGlobal()
     assert glb.connection_string == address
-
-
-@pytest.mark.parametrize('user', ['http', 'ws', 'HTTP'])
-@pytest.mark.parametrize('on_connection', [True, False], ids=['connection', 'own-string'])
-def test_a_native_string_whose_user_reads_like_a_scheme_is_not_judged_as_a_url(node, connects, user, on_connection):
-    """Red on the code that judged every string as a URL: ``http:pw@localhost`` read as scheme http with no host."""
-    address = f'{user}:{SECRET}@localhost:8090'
-    served = StandInServer({'laserdata': {'connection_string': address}})
-    stored = {'profile': 'connection'} if on_connection else {'profile': 'local', 'connection_string': address}
-    glb = node(stored, served)
-    try:
-        glb.beginGlobal()
-    except ValueError as refused:
-        pytest.fail(f'a native connection string to this machine was refused: {refused}')
-    assert glb.connection_string == address
-
-
-def test_the_nodes_own_string_over_plain_http_to_another_machine_is_refused_too(node):
-    served = StandInServer()
-    glb = node({'profile': 'local', 'connection_string': f'http://iggy:{SECRET}@memory.example.com:3000'}, served)
-    with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
-    message = str(refused.value)
-    assert 'The LaserData memory node would send its password in clear text' in message
-    assert SECRET not in message
-    assert served.fetches == [] and glb._loop is None
 
 
 def test_an_sdk_error_quoting_the_connections_string_reaches_the_caller_without_it(node, monkeypatch):

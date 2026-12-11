@@ -108,12 +108,10 @@ def test_the_servers_outbound_ca_is_trusted_without_a_ca_of_the_nodes_own(monkey
     glb.endGlobal()
     assert not Path(path).exists(), 'the CA file outlived the node'
 
-    # A string that turns TLS off is refused before any client or CA file exists, whatever its spelling (the sign-in
-    # checks' TLS_OFF_REFUSED: the password would cross the network unencrypted), so the outbound CA never meets it
-    built = mongo_client.call_count
+    # The outbound CA never turns TLS on: a string that turns it off is connected as it says (pymongo refuses a
+    # tlsCAFile beside tls=false), the last of a repeated option deciding as in pymongo, its value percent-decoded
     for plain in (uri + '&tls=false', uri + '&TLS=true&ssl=False', uri + '&tls=%66alse'):
         glb._config_restricted = {'host': plain}
-        with pytest.raises(ValueError, match='tls option is false'):
-            glb._build_client(None)
-        assert not glb.__dict__.get('_ca_file'), 'a CA file was written for a refused string'
-    assert mongo_client.call_count == built, 'a client was built for a string that turns TLS off'
+        glb.client = glb._build_client(None)
+        glb.endGlobal()
+        mongo_client.assert_called_with(plain)

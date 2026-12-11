@@ -78,9 +78,8 @@ whoever set the node up.
 
 The service account and user modes keep their own credential and never ask for
 a connection: a stored pipeline in either mode, or with no `authType`, runs as
-before. On every service account path the key's `token_uri` must be `https://`
-(plain `http://` only to this machine), or the node refuses to start. The Sheets
-API must be enabled on the Google Cloud project backing the credential.
+before. The Sheets API must be enabled on the Google Cloud project backing the
+credential.
 
 ## Limits
 

@@ -100,11 +100,6 @@ TLS_CHECK_OFF_REFUSED = {
     )
     for name in ('tlsInsecure', 'tlsAllowInvalidCertificates', 'tlsAllowInvalidHostnames')
 }
-# tls=false (or its older name ssl=false) turns TLS off whole: the password would cross the network unencrypted
-TLS_OFF_REFUSED = (
-    "MongoDB Atlas: the connection string's tls option is false, so its password would cross the network "
-    'unencrypted: remove it'
-)
 SECOND_QUESTION_MARK_REFUSED = (
     "MongoDB Atlas: the connection string's options hold a second '?', which pymongo's parsers have not all "
     'read the same way: write it as %3F'
@@ -158,10 +153,9 @@ def auth_refusal(uri: str) -> Optional[str]:
     (``tlsCertificateKeyFile``, ``tlsCAFile``, ``tlsCRLFile``); a TLS option
     that turns the check of the cluster's certificate or name off
     (``tlsInsecure``, ``tlsAllowInvalidCertificates``,
-    ``tlsAllowInvalidHostnames``, any value but false); ``tls`` (or ``ssl``)
-    set to false; and an option part holding a second ``?``, which a parser
-    that splits elsewhere could read as hiding an option from this check.
-    SCRAM and no authentication pass.
+    ``tlsAllowInvalidHostnames``, any value but false); and an option part
+    holding a second ``?``, which a parser that splits elsewhere could read as
+    hiding an option from this check. SCRAM and no authentication pass.
 
     Args:
         uri: The node's connection string, stripped.
@@ -176,8 +170,6 @@ def auth_refusal(uri: str) -> Optional[str]:
             return TLS_FILE_REFUSED[name]
         if name in TLS_CHECK_OFF_REFUSED and unquote_plus(value).strip().lower() != 'false':
             return TLS_CHECK_OFF_REFUSED[name]
-        if name in ('tls', 'ssl') and unquote_plus(value).strip().lower() == 'false':
-            return TLS_OFF_REFUSED
         if name == 'authmechanism':
             mechanism = unquote_plus(value).strip().upper()
             if mechanism not in SIGN_IN_MECHANISMS:

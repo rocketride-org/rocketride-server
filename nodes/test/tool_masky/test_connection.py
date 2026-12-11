@@ -141,7 +141,7 @@ def test_no_connection_is_refused_naming_the_remedy(stubs, http, monkeypatch):  
     [
         ({'apikey': ' '}, 'not configured'),
         ({'apikey': '${ROCKETRIDE_MASKY_KEY}'}, "the Masky connection's API key holds a placeholder no pipeline takes"),
-        ({**CONNECTION, 'endpoint': 'http://masky.example/api'}, 'https://'),
+        ({**CONNECTION, 'endpoint': 'ftp://masky.example/api'}, 'https://'),
     ],
 )
 def test_an_unusable_connection_is_refused_without_quoting_its_key(stubs, http, monkeypatch, fields, refused):  # noqa: F811

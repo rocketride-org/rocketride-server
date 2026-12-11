@@ -11,8 +11,7 @@ Google Sheets on a Google Sheets connection: a node in connection mode runs on t
 A node whose authentication type is ``connection`` holds no credential of its own: it asks the server for its
 ``google_sheets`` connection when the control starts, keeps the connection's key on the IGlobal instance, and builds
 each tier's service from it as that service account, taking no subject from the node. The service account and user
-modes keep their own credential, ask for no connection and run exactly as before. The key signs a token request sent
-to its ``token_uri``, which may be plain http:// only to this machine, on both paths. Nothing reaches a network: the
+modes keep their own credential, ask for no connection and run exactly as before. Nothing reaches a network: the
 discovery service is a stand-in that records what it was built from.
 """
 
@@ -27,12 +26,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 from rocketlib.testing.credentials import StandInServer
 
-from ..._real_utils import real_utils
-
 SERVICES = Path(__file__).resolve().parents[3] / 'src' / 'nodes' / 'tool_google_workspace' / 'services.sheets.json'
-
-#: The rule every node applies to an address a credential is sent to, the engine's own
-cleartext = real_utils('cleartext')
 
 #: A service account key as Google downloads it (no real key material)
 KEY = {
@@ -62,15 +56,12 @@ def node(monkeypatch):
     """
     The Sheets IGlobal module and the services it builds, over the real lifecycle with stand-in packages.
 
-    The package install is a stand-in, ``ai.common.utils`` holds the engine's own clear-text rule, and
-    ``build_service`` records ``(auth type, settings, scopes)`` and returns a service with a transport.
+    The package install is a stand-in, and ``build_service`` records ``(auth type, settings, scopes)`` and returns a
+    service with a transport.
     """
     depends = ModuleType('depends')
     depends.depends = lambda *args, **kwargs: None
     monkeypatch.setitem(sys.modules, 'depends', depends)
-    monkeypatch.setitem(
-        sys.modules, 'ai.common.utils', SimpleNamespace(refuse_key_in_clear=cleartext.refuse_key_in_clear)
-    )
     lifecycle = importlib.import_module('nodes.tool_google_workspace.IGlobal')
     sheets = importlib.import_module('nodes.tool_google_workspace.sheets.IGlobal')
     built: list = []
@@ -222,39 +213,5 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_builds_noth
 def test_a_connection_whose_key_does_not_read_is_refused_without_quoting_it(node, fields, words):
     with pytest.raises(ValueError, match=words) as refused:
         _begin(node, {'authType': 'connection'}, StandInServer({'google_sheets': fields}))
-    _secrets_absent(str(refused.value))
-    assert node.built == []
-
-
-# ==== The http rule =====================================================================
-
-
-@pytest.mark.parametrize('token_uri', ['http://tokens.example.com/token', 'http://10.0.0.5/token'])
-def test_a_connections_key_whose_token_uri_is_http_to_another_machine_is_refused(node, token_uri):
-    key = {**KEY, 'token_uri': token_uri}
-    server = _serving(key)
-    with pytest.raises(cleartext.CleartextCredentialError, match='in clear text') as refused:
-        _begin(node, {'authType': 'connection'}, server)
-    message = str(refused.value)
-    assert 'This Google Sheets connection' in message and "service account key's token_uri" in message
-    assert token_uri not in message
-    _secrets_absent(message)
-    assert node.built == []
-
-
-@pytest.mark.parametrize('token_uri', ['http://localhost:8080/token', 'http://127.0.0.1:8080/token'])
-def test_a_connections_key_whose_token_uri_is_on_this_machine_is_allowed(node, token_uri):
-    key = {**KEY, 'token_uri': token_uri}
-    glb = _begin(node, {'authType': 'connection'}, _serving(key))
-    glb.service_for('write')
-    assert json.loads(node.built[0][1]['serviceKey'])['token_uri'] == token_uri
-    glb.endGlobal()
-
-
-def test_the_nodes_own_key_whose_token_uri_is_http_to_another_machine_is_refused(node):
-    own = {**OWN_KEY, 'token_uri': 'http://tokens.example.com/token'}
-    with pytest.raises(cleartext.CleartextCredentialError, match='in clear text') as refused:
-        _begin(node, {'authType': 'service', 'serviceKey': json.dumps(own)}, StandInServer())
-    assert 'The Google Sheets node' in str(refused.value)
     _secrets_absent(str(refused.value))
     assert node.built == []

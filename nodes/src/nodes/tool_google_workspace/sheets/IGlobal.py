@@ -32,16 +32,12 @@ holds no credential of its own: the node fetches its Google Sheets connection
 (the ``google_sheets`` type), a service account's key, when the control starts,
 holds it on this instance, and builds each tier's service from it as that
 service account.
-
-The service account's key signs the token request sent to the key's
-``token_uri``: on either path that address must not be plain http:// to another
-machine, and it is checked when the control starts, before any service is built.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping, Tuple
+from typing import Mapping, Tuple
 
 from ..google_client import _decode_blob
 from ..IGlobal import GoogleToolGlobalBase
@@ -58,35 +54,6 @@ CONNECTION_MODE = 'connection'
 GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token'
 
 
-def refuse_token_uri_in_clear(info: Any, sender: str) -> None:
-    """
-    Refuse a service account key whose token request would cross a network unencrypted.
-
-    The SDK signs a token request with the key's private key and sends it to the
-    key's ``token_uri``; a signed request buys a token as it is, so over plain
-    http:// it is readable in transit. Only a server on this machine may take it
-    unencrypted, as ``refuse_key_in_clear`` rules for every node.
-
-    Args:
-        info: The parsed key; anything but an object has no address to check.
-        sender: Who would send it, as the refusal's sentence starts.
-
-    Raises:
-        CleartextCredentialError: The key's token_uri is http:// to a server that is not this machine. The
-            sentence names neither the address nor the key.
-    """
-    # deferred: an engine-path import, as the node's other shared imports are
-    from ai.common.utils import refuse_key_in_clear
-
-    if isinstance(info, dict):
-        refuse_key_in_clear(
-            str(info.get('token_uri') or ''),
-            sender=sender,
-            secret='a token request signed with its service account key',
-            field="service account key's token_uri",
-        )
-
-
 class IGlobal(GoogleToolGlobalBase):
     """Global state for Google Sheets: resolved access plus a Sheets v4 service per tier."""
 
@@ -98,7 +65,7 @@ class IGlobal(GoogleToolGlobalBase):
 
     def _after_begin(self, cfg: Mapping) -> None:
         """
-        Fetch the connection in connection mode; check the own key's token address in service account mode.
+        Fetch the connection in connection mode.
 
         Args:
             cfg: The control's resolved config.
@@ -106,14 +73,9 @@ class IGlobal(GoogleToolGlobalBase):
         Raises:
             ValueError: In connection mode, no connection could be had (the server's words), or its key is empty
                 or no JSON key file. Never quotes the key.
-            CleartextCredentialError: The key's token_uri, the connection's or the node's own, is http:// to a
-                server that is not this machine.
         """
-        auth_type = cfg['authType']
-        if auth_type == CONNECTION_MODE:
+        if cfg['authType'] == CONNECTION_MODE:
             self.connection_key = self._fetch_connection()
-        elif auth_type == 'service':
-            self._check_own_key(cfg)
 
     def _credential(self, cfg: Mapping) -> Tuple[str, Mapping]:
         """
@@ -140,7 +102,6 @@ class IGlobal(GoogleToolGlobalBase):
         Raises:
             ValueError: No connection could be had (the server's words, and what to do), or its key is empty or
                 no JSON key file. Never quotes the key.
-            CleartextCredentialError: The key's token_uri is http:// to a server that is not this machine.
         """
         try:
             fields = self.server.credentials(CONNECTION_TYPE).fields
@@ -165,30 +126,7 @@ class IGlobal(GoogleToolGlobalBase):
         # The SDK requires token_uri, which the connection's save check does not: Google's endpoint when it is absent
         if not info.get('token_uri'):
             info['token_uri'] = GOOGLE_TOKEN_URI
-        refuse_token_uri_in_clear(info, 'This Google Sheets connection')
         return json.dumps(info)
-
-    def _check_own_key(self, cfg: Mapping) -> None:
-        """
-        Refuse the node's own service account key when its token request would cross a network unencrypted.
-
-        A key that is empty or does not read is left to fail where it always has, when a call
-        builds its tier's service: only the address is new here.
-
-        Args:
-            cfg: The control's resolved config.
-
-        Raises:
-            CleartextCredentialError: The key's token_uri is http:// to a server that is not this machine.
-        """
-        text = str(cfg.get('serviceKey') or '').strip()
-        if not text:
-            return
-        try:
-            info = json.loads(_decode_blob(text))
-        except ValueError:
-            return
-        refuse_token_uri_in_clear(info, 'The Google Sheets node')
 
     def endGlobal(self) -> None:
         """Close every service and transport, then let the connection's key go."""

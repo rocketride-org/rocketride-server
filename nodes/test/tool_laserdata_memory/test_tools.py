@@ -40,8 +40,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from .._real_utils import real_utils
-
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_laserdata_memory'
 
 
@@ -151,8 +149,6 @@ def _ensure_ai_common() -> None:
     utils.optional_str = _optional_str
     utils.int_arg = _int_arg
     utils.config_int = _config_int
-    # The real plain-http rule the control applies to its connection string
-    utils.refuse_key_in_clear = real_utils('cleartext').refuse_key_in_clear
 
 
 def _ensure_pkg() -> None:

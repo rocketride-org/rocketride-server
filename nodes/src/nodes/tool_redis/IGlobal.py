@@ -28,7 +28,7 @@ from hosting import is_hosted, is_shared_host
 from rocketlib import IGlobalBase, warning
 
 from ai.common.utils.outbound import roots_pem
-from ai.common.utils import parse_bool, refuse_key_in_clear
+from ai.common.utils import parse_bool
 
 from .host_policy import public_connection, validate_public_host
 from .IValidator import CONNECTION_FIELDS, CONNECTION_KEYS, on_connection, redis_settings
@@ -113,8 +113,7 @@ class IGlobal(IGlobalBase):
         Raises:
             RedisNodeError: If configuration, connectivity or authentication fails.
             ValueError: Signing in with a connection, when none could be had, it holds no host, or the node's own
-                password is set beside it; or a password would go over plain http:// to another machine. The
-                message never quotes a credential.
+                password is set beside it. The message never quotes a credential.
         """
         config = self.config
 
@@ -135,16 +134,6 @@ class IGlobal(IGlobalBase):
             self.connection = self._fetch_connection()
         try:
             view = self._connection_view(config, self.connection) if connected else config
-
-            # A password crossing a network unencrypted is refused before anything is sent; a server on this
-            # machine is excepted: the rule every node keeps, on the connection's host as on the node's own
-            if view.get('password'):
-                refuse_key_in_clear(
-                    str(view.get('host') or ''),
-                    sender='This Redis connection' if connected else 'The Redis node',
-                    secret='its password',
-                    field='host',
-                )
 
             # The connection leaves only: the limits are each call's own. The connection's host goes through the
             # same checks and host policy (create_client) as the node's own

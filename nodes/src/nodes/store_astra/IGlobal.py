@@ -41,20 +41,13 @@ class IGlobal(StoreGlobalBase):
 
     def _build_client(self, creds: Any) -> Any:
         """Open the database handle from the connection's endpoint and application token; astrapy sends nothing for it."""
-        from ai.common.utils import clients_ignore_the_environment, refuse_key_in_clear
+        from ai.common.utils import clients_ignore_the_environment
         from astrapy import DataAPIClient
         from astrapy.utils import api_commander
 
-        url = creds.fields['url']
-        token = creds.fields['applicationToken']
-        if token:
-            # Checked here, whatever astrapy itself allows: every Data API request carries the token, and one
-            # crossing a network unencrypted is refused, a Data API server on this machine excepted
-            refuse_key_in_clear(url, sender='This Astra DB connection', secret='its application token')
-
         # Before the first handle is made: astrapy builds the HTTP clients itself, one per handle
         clients_ignore_the_environment(api_commander)
-        return DataAPIClient().get_database(url, token=token)
+        return DataAPIClient().get_database(creds.fields['url'], token=creds.fields['applicationToken'])
 
     def _close_client(self, client: Any) -> None:
         """Close the database handle's HTTP client, after its stores closed theirs; a client that fails to close is let go."""

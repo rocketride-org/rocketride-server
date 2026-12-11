@@ -75,30 +75,6 @@ _STARTED_ACK = 'workflow was started'
 
 _LOCAL_HOSTS = {'localhost', '127.0.0.1', '0.0.0.0', '::1'}
 
-# A request carrying the API key or the webhook credential follows no redirect: requests drops only an Authorization
-# header on a hop to another host, so X-N8N-API-KEY and a webhook's own header would go wherever a Location pointed.
-# Neither message names the Location, a host or a URL
-_API_REDIRECT_REFUSED = (
-    'answered with a redirect, which the node does not follow, so the API key goes only to the n8n URL: set it to '
-    'the address n8n answers on itself'
-)
-_WEBHOOK_REDIRECT_REFUSED = (
-    'answered with a redirect, which the node does not follow, so the webhook credential goes only to the n8n URL: '
-    'set it to the address n8n answers on itself, and do not end the workflow with a redirecting response'
-)
-
-
-def _is_redirect(resp: 'requests.Response') -> bool:
-    """Whether a response is a 3xx answer, which the node never follows.
-
-    Args:
-        resp: The response to a request sent with ``allow_redirects=False``.
-
-    Returns:
-        True for a status from 300 to 399.
-    """
-    return 300 <= resp.status_code < 400
-
 
 class SystemTrustAdapter(HTTPAdapter):
     """HTTPS transport that verifies against the system's certificate store as well as certifi's bundle.
@@ -186,14 +162,7 @@ def call(
     while True:
         try:
             resp = http.request(
-                method_u,
-                url,
-                headers=headers,
-                params=clean_params,
-                json=body,
-                timeout=timeout,
-                verify=verify_tls,
-                allow_redirects=False,
+                method_u, url, headers=headers, params=clean_params, json=body, timeout=timeout, verify=verify_tls
             )
         except requests.RequestException as exc:
             if method_u == 'GET' and attempt < _MAX_GET_RETRIES:
@@ -206,9 +175,6 @@ def call(
             time.sleep(_retry_delay(resp, attempt))
             continue
         break
-
-    if _is_redirect(resp):
-        raise ValueError(f'n8n API {resp.status_code}: {_API_REDIRECT_REFUSED}')
 
     if resp.status_code == 204:
         return {}
@@ -264,8 +230,6 @@ def trigger_webhook(
         # The node's own Verify TLS setting, as call and preflight pass it (their named exceptions in the node
         # lint); a key of this dict, so that rule does not see it here
         'verify': verify_tls,
-        # The webhook credential rides this request: a redirect is refused below, never followed
-        'allow_redirects': False,
     }
     if files:
         # multipart/form-data: text fields (data=) + binary parts (files=)
@@ -281,12 +245,9 @@ def trigger_webhook(
     except requests.RequestException as exc:
         raise ValueError(f'n8n webhook request failed: {exc}') from exc
 
-    if _is_redirect(resp):
-        raise ValueError(f'n8n webhook {resp.status_code}: {_WEBHOOK_REDIRECT_REFUSED}')
-
     if resp.status_code == 404:
         raise ValueError(
-            f'n8n webhook not found at {url}. A production webhook only exists once the '
+            f'n8n webhook not found at {_without_login(url)}. A production webhook only exists once the '
             'workflow is activated/published in n8n — activate it, or enable test mode while '
             'editing the workflow.'
         )
@@ -505,16 +466,39 @@ def preflight(
 
 def _unreachable_message(base_url: str, exc: Exception) -> str:
     host = (urlparse(base_url).hostname or '').lower()
-    base = f'Could not reach n8n at {base_url} ({type(exc).__name__}).'
+    base = f'Could not reach n8n at {_without_login(base_url)} ({type(exc).__name__}).'
     if host in _LOCAL_HOSTS and _in_container():
         return (
             f'{base} RocketRide appears to be running in a container, so "{host}" points at the '
-            'container itself, not your machine. Use host.docker.internal:5678 (Docker '
+            'container itself, not your machine. Use http://host.docker.internal:5678 (Docker '
             'Desktop, or add `extra_hosts: ["host.docker.internal:host-gateway"]` on Linux), or '
-            'put n8n on the same Docker network and use n8n:5678; with an API key or a webhook '
-            'credential set, either must be https://, as it is another machine to the node.'
+            'put n8n on the same Docker network and use http://n8n:5678.'
         )
     return f'{base} Is n8n running and is the Base URL correct?'
+
+
+def _without_login(url: str) -> str:
+    """The URL as a message or a returned link shows it: a login written before its host left out.
+
+    A base URL may carry ``user:pass@`` before its host; the address is printed in the unreachable and 404 messages
+    and in an execution's link, none of which may quote that password.
+
+    Args:
+        url: The URL to show.
+
+    Returns:
+        The URL with any ``user:pass@`` (or ``user@``) before its host removed; any other URL unchanged.
+    """
+    # Split by hand, not with urlsplit: a malformed address (an unclosed IPv6 bracket) makes urlsplit raise, and this
+    # builds an error message, which must not fail in turn
+    scheme, sep, rest = url.partition('://')
+    if not sep:
+        scheme, rest = '', url
+    end = min((i for i in (rest.find(c) for c in '/?#') if i >= 0), default=len(rest))
+    authority = rest[:end]
+    if '@' not in authority:
+        return url
+    return f'{scheme}{sep}{authority.rpartition("@")[2]}{rest[end:]}'
 
 
 def _in_container() -> bool:
@@ -617,7 +601,8 @@ def clean_execution(e: Dict[str, Any], base_url: Optional[str] = None) -> Dict[s
     if 'data' in e:
         shaped['data'] = e.get('data')
     if base_url and shaped.get('id') and shaped.get('workflowId'):
-        shaped['url'] = f'{base_url.rstrip("/")}/workflow/{shaped["workflowId"]}/executions/{shaped["id"]}'
+        shown = _without_login(base_url).rstrip('/')
+        shaped['url'] = f'{shown}/workflow/{shaped["workflowId"]}/executions/{shaped["id"]}'
     return shaped
 
 

@@ -128,8 +128,7 @@ pattern as the Qdrant node) and switches the visible fields and defaults:
   or an Apache Iggy server of your own (the same string the other two modes take, with the same
   VSR requirement). The node fetches it when the pipeline starts and connects with it only, sending
   the login only to the server that string names; the namespace, stream and recall settings below
-  stay the node's own. A connection string over plain `http://` goes only to a server on this
-  machine.
+  stay the node's own.
 - The `local` and `cloud` modes never use a connection: a node keeps its own connection string and
   runs as before, and an empty one there is refused as before.
 

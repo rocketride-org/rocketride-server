@@ -12,9 +12,8 @@ control starts, and opens python-arango on the connection's endpoint with the co
 still its own, and its Endpoint is not used. The login is held on the IGlobal instance and let go at endGlobal. The
 user/password and token methods ask for no connection and run exactly as before.
 
-A refused fetch reaches the person in the server's words, and no client is built. The connection's password or token
-goes over plain http:// only to a server on this machine, each host of a comma-separated endpoint checked. No error
-quotes a password or a token.
+A refused fetch reaches the person in the server's words, and no client is built. No error quotes a password or a
+token.
 
 The node starts through ``IGlobal.beginGlobal`` with the real python-arango and requests, as its other start tests
 start it: every request is answered in the process (``wire``), and a socket connect fails the test.
@@ -270,49 +269,11 @@ def test_an_unreachable_connection_endpoint_names_the_connection_not_the_host(no
     assert glb.client is None and glb.connection is None
 
 
-# ==== The http rule on the connection's endpoint ===========================================
+# ==== Plain http ==========================================================================
 
 
-@pytest.mark.parametrize('login', ['password', 'token'])
-@pytest.mark.parametrize(
-    'endpoint',
-    [f'http://{REMOTE_HOST}:8529', f'http://localhost:8529,http://{REMOTE_HOST}:8529'],
-    ids=['remote', 'one-remote-host-of-two'],
-)
-def test_a_connections_login_to_a_remote_http_endpoint_is_refused_in_words(node, wire, monkeypatch, login, endpoint):  # noqa: F811
-    secret = _token() if login == 'token' else PASSWORD
-    served = StandInServer({'arangodb': {'endpoint': endpoint, login: secret}})
-    glb = _on_connection(node, monkeypatch, served)
-
-    with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
-
-    message = str(refused.value)
-    assert message.startswith(f'This ArangoDB connection would send its {login} in clear text'), message
-    assert 'its endpoint is http://' in message
-    assert secret not in message and REMOTE_HOST not in message
-    assert wire.sent == []
-    assert glb.client is None and glb.connection is None
-
-
-@pytest.mark.parametrize('password', [' ', '   ', '\t'])
-def test_a_connections_whitespace_password_to_a_remote_http_endpoint_is_refused(node, wire, monkeypatch, password):  # noqa: F811
-    """Red on the code that stripped before deciding: the refusal was skipped and the whitespace password sent."""
-    served = StandInServer({'arangodb': {'endpoint': f'http://{REMOTE_HOST}:8529', 'password': password}})
-    glb = _on_connection(node, monkeypatch, served)
-
-    with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
-
-    message = str(refused.value)
-    assert message.startswith('This ArangoDB connection would send its password in clear text'), message
-    assert REMOTE_HOST not in message
-    assert wire.sent == []
-    assert glb.client is None and glb.connection is None
-
-
-@pytest.mark.parametrize('endpoint', ['http://localhost:8529', 'http://127.0.0.1:8529'])
-def test_a_connections_login_to_a_server_on_this_machine_is_sent_over_http(node, wire, monkeypatch, endpoint):  # noqa: F811
+@pytest.mark.parametrize('endpoint', [f'http://{REMOTE_HOST}:8529', 'http://localhost:8529'])
+def test_a_connections_login_is_sent_over_plain_http_to_any_server(node, wire, monkeypatch, endpoint):  # noqa: F811
     served = StandInServer({'arangodb': {'endpoint': endpoint, 'password': PASSWORD}})
     glb = _on_connection(node, monkeypatch, served)
     glb.beginGlobal()
@@ -323,44 +284,3 @@ def test_a_connections_login_to_a_server_on_this_machine_is_sent_over_http(node,
             assert sent.request.headers.get('Authorization') == _basic('root', PASSWORD), sent.request.path_url
     finally:
         glb.endGlobal()
-
-
-#: A user name and password written into an endpoint, which no refusal may quote
-URL_USER, URL_PASSWORD = 'url-user-not-for-the-message', 'url-password-not-for-the-message'
-
-
-@pytest.mark.parametrize(
-    'endpoint',
-    [
-        f'https://{URL_USER}:{URL_PASSWORD}@{REMOTE_HOST}:8529',
-        f'http://localhost:8529,https://{URL_USER}:{URL_PASSWORD}@{REMOTE_HOST}:8529',
-    ],
-    ids=['one-host', 'second-host-of-two'],
-)
-@pytest.mark.parametrize('path', ['connection', 'own settings'])
-def test_an_endpoint_with_a_login_before_its_host_is_refused_naming_neither(node, wire, monkeypatch, endpoint, path):  # noqa: F811
-    """Red on the code before the check: the start signed in, and its debug line printed the endpoint's login."""
-    if path == 'connection':
-        glb = _on_connection(
-            node, monkeypatch, StandInServer({'arangodb': {'endpoint': endpoint, 'password': PASSWORD}})
-        )
-        words = "This ArangoDB connection's endpoint"
-    else:
-        glb = _unstarted(
-            node,
-            monkeypatch,
-            StandInServer({}),
-            endpoint=endpoint,
-            auth_method='userpass',
-            userpass={'user': 'root', 'password': OWN_PASSWORD},
-        )
-        words = "The ArangoDB node's connection endpoint"
-
-    with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
-
-    message = str(refused.value)
-    assert message.startswith(words) and 'user name or password' in message, message
-    assert URL_USER not in message and URL_PASSWORD not in message and REMOTE_HOST not in message
-    assert wire.sent == []
-    assert glb.client is None and glb.connection is None
