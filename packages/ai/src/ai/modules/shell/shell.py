@@ -493,8 +493,6 @@ _BUNDLE_CACHE = 'private, max-age=3600, immutable'
 _INLINE_BUNDLE_TYPES = frozenset(
     {
         'text/javascript',
-        'application/javascript',
-        'application/x-javascript',
         'text/css',
         'application/json',
         'application/wasm',
@@ -502,7 +500,7 @@ _INLINE_BUNDLE_TYPES = frozenset(
     }
 )
 _INLINE_BUNDLE_PREFIXES = ('font/', 'audio/', 'video/', 'image/')
-_DOCUMENT_HEADERS = {'Content-Security-Policy': 'sandbox', 'Content-Disposition': 'attachment'}
+_SANDBOXED_DOWNLOAD_HEADERS = {'Content-Security-Policy': 'sandbox', 'Content-Disposition': 'attachment'}
 
 # The type of each file a serving tree may hold, fixed here rather than read
 # from the host's mimetypes table: on Windows that table comes from the
@@ -555,10 +553,10 @@ def _bundle_headers(media_type: str) -> dict:
     """Response headers for one serving-tree file of the given type (see above)."""
     headers = {'Cache-Control': _BUNDLE_CACHE, 'Vary': 'Service-Worker'}
     inline = media_type in _INLINE_BUNDLE_TYPES or (
-        media_type.startswith(_INLINE_BUNDLE_PREFIXES) and 'svg' not in media_type and 'xml' not in media_type
+        media_type.startswith(_INLINE_BUNDLE_PREFIXES) and 'svg' not in media_type
     )
     if not inline:
-        headers.update(_DOCUMENT_HEADERS)
+        headers.update(_SANDBOXED_DOWNLOAD_HEADERS)
     return headers
 
 

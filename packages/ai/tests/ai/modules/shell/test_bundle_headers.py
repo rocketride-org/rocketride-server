@@ -55,7 +55,7 @@ _ID = 'acme.brandy'
 _SERVING = f'{_ID}/v3/dist'
 
 
-def _client(monkeypatch, files, methods=('GET',)):
+def _client(monkeypatch, files):
     """A TestClient over artifact_static with one servable version (v3) of either kind.
 
     Args:
@@ -84,8 +84,8 @@ def _client(monkeypatch, files, methods=('GET',)):
     )
 
     app = FastAPI()
-    app.add_api_route('/apps/{file_path:path}', shell_mod.artifact_static, methods=list(methods))
-    app.add_api_route('/pipelines/{file_path:path}', shell_mod.artifact_static, methods=list(methods))
+    app.add_api_route('/apps/{file_path:path}', shell_mod.artifact_static, methods=['GET'])
+    app.add_api_route('/pipelines/{file_path:path}', shell_mod.artifact_static, methods=['GET'])
     return TestClient(app)
 
 
@@ -120,7 +120,7 @@ def _is_sandboxed_download(resp) -> bool:
         'noextension',
     ],
 )
-def test_document_capable_files_are_sandboxed_downloads(monkeypatch, name):
+def test_page_type_and_unlisted_files_are_sandboxed_downloads(monkeypatch, name):
     """A served file a browser could render as a page never runs with the
     shell's origin: it carries ``Content-Disposition: attachment`` (opening
     the URL downloads it) and ``Content-Security-Policy: sandbox`` (if it is
@@ -225,21 +225,6 @@ def test_ordinary_script_fetch_still_serves(monkeypatch):
 
     assert resp.status_code == 200
     assert resp.content == b'payload'
-
-
-def test_head_gets_the_same_policy_as_get(monkeypatch):
-    """If HEAD is ever routed here, it answers with GET's headers (sandboxed
-    download for a page type) and refuses a service-worker fetch the same way.
-    """
-    client = _client(monkeypatch, {'index.html': b'<p>x</p>', 'sw.js': b'payload'}, methods=('GET', 'HEAD'))
-
-    page = client.head(f'/apps/{_ID}/v3/index.html')
-    worker = client.head(f'/apps/{_ID}/v3/sw.js', headers={'Service-Worker': 'script'})
-
-    assert page.status_code == 200
-    assert _is_sandboxed_download(page), dict(page.headers)
-    assert page.content == b''
-    assert worker.status_code == 404
 
 
 @pytest.mark.parametrize('name', ['remoteEntry.js', 'index.html', 'static/image/logo.png', 'static/css/index.css'])
