@@ -1809,17 +1809,18 @@ def test_a_params_plan_the_guard_cannot_bound_is_never_sent(connect, monkeypatch
 
 
 @pytest.mark.parametrize(
-    'reshape',
+    'reshape, read_only',
     [
-        lambda s: s.replace(' AS (c0 agtype)', ' AS (c0 agtype, c1 agtype)'),
-        lambda s: s.replace('SELECT * FROM cypher(', 'SELECT c0 FROM cypher('),
-        lambda s: s + ' ORDER BY 1',
-        _no_limit,
+        (lambda s: s.replace(' AS (c0 agtype)', ' AS (c0 agtype, c1 agtype)'), True),
+        (lambda s: s.replace('SELECT * FROM cypher(', 'SELECT c0 FROM cypher('), True),
+        (lambda s: s + ' ORDER BY 1', True),
+        (_no_limit, True),
+        (_no_limit, False),
     ],
 )
-def test_a_cursor_plan_the_guard_cannot_bound_is_never_sent(connect, monkeypatch, reshape):
+def test_a_plan_without_params_the_guard_cannot_bound_is_never_sent(connect, monkeypatch, reshape, read_only):
     # A plan without $params fails closed too: a select not of the layer's shape would be sent with its bytes
-    # unbounded, one without its outer LIMIT with its rows unbounded
+    # unbounded, one without its outer LIMIT with its rows unbounded (a write's too: it gets the LIMIT as a read does)
     real = graph.translate
 
     def reshaped(*args, **kwargs):
@@ -1830,7 +1831,7 @@ def test_a_cursor_plan_the_guard_cannot_bound_is_never_sent(connect, monkeypatch
     monkeypatch.setattr(graph, 'translate', reshaped)
     made = connect(('cypher(', [('"Ann"',)]))
     with pytest.raises(DoorQueryFailure) as info:
-        GraphBackend(TARGET).call('query', {'cypher': READ}, None)
+        GraphBackend(TARGET).call('query', {'cypher': READ, 'readOnly': read_only}, None)
     assert info.value.kind == KIND_QUERY and str(info.value) == graph.GUARD_SHAPE
     assert made[0].ops() == []
 
@@ -3004,7 +3005,7 @@ def _counted(monkeypatch, largest):
     monkeypatch.setattr(graph, '_open_gate', counted)
 
 
-@pytest.mark.parametrize('params', [False, True], ids=['named cursor', 'execute'])
+@pytest.mark.parametrize('params', [False, True], ids=['plain', 'execute'])
 def test_a_row_past_the_cut_that_the_door_never_read_drops_the_connection_by_the_gates_count(
     connect, monkeypatch, params
 ):
