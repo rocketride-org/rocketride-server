@@ -210,20 +210,26 @@ standing warn row in the readiness checks. Absent/`true` = strict, the default;
 the verify phase needs a `tsconfig.json` in the app folder, and an app without
 one is bundled with no type check.
 
-The server build runs no code from the uploaded tree. For app developers that
-means:
+The server build runs the platform's toolchain, not the app's, and applies
+only some of the app's settings. For app developers that means:
 
 - TypeScript is the platform's version; a `typescript` the app installs, or a
   `tsc` in its tree, is not used.
-- `.npmrc` files and pnpmfiles are ignored, and `pnpm-workspace.yaml` keeps
-  only an allowlist of keys. Lifecycle scripts do not run.
+- `.npmrc` files and pnpmfiles are removed before the install, and lifecycle
+  scripts do not run. `pnpm-workspace.yaml` keeps only an allowlist of keys.
+  Seven of those settings are also read from the root `package.json`'s `pnpm`
+  field (`overrides`, `peerDependencyRules`, `allowedDeprecatedVersions`,
+  `ignoredOptionalDependencies`, `supportedArchitectures`,
+  `neverBuiltDependencies`, `ignoredBuiltDependencies`), and its `resolutions`
+  are read as overrides.
 - postcss and babel config files are not applied (so tailwind does not run),
-  and the `postcss`, `babel`, `browserslist`, `pnpm`, `packageManager` and
-  `devEngines` keys in `package.json` are ignored. Only `package.json`
-  manifests are accepted (`package.yaml` and `package.json5` are refused).
-- A dependency spec (`link:` always, `file:` when it points outside the
-  uploaded tree) is refused, and the bundler refuses loaders outside the
-  platform toolchain and modules outside the job directory.
+  and the `postcss`, `browserslist`, `packageManager` and `devEngines` keys in
+  `package.json` are ignored. Only `package.json` manifests are accepted
+  (`package.yaml` and `package.json5` are refused).
+- A dependency spec is refused when it is `link:` or `git+file:`, or a path
+  that points outside the build workspace. An import may name a loader only
+  when it is a bundler builtin or the platform's CSS loader, and modules must
+  be inside the build workspace or the platform toolchain.
 
 ## Account & checkout messages
 

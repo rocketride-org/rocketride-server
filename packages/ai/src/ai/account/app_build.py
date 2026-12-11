@@ -37,40 +37,42 @@ The store (S3-backed in production) is the system of record only — the
 toolchain never touches it. Each job:
 
   MATERIALIZE  one store fetch of the retained zip -> local scratch
-               workspace; the server's OWN shell/rocketride tgzs placed at
-               the override paths; platform overrides FORCED into the
-               scratch workspace yaml (or a minimal one generated when the
-               pack carried none); the canonical rsbuild config emitted
-               OUTSIDE the app dir so user devDep toolchains can never
-               capture its imports
+               workspace (entries under node_modules, paths holding '!' and
+               package.yaml/package.json5 manifests refused); .npmrc,
+               pnpmfile, .swcrc, browserslist and .corepack.env files
+               removed; postcss/babel config files emptied, config keys
+               stripped from every package.json; link: and out-of-tree path
+               specs refused in manifests and the workspace yaml,
+               out-of-tree paths in the packed lockfile; the server's OWN
+               shell/rocketride tgzs placed at the override paths; the
+               scratch workspace yaml reduced to an allowlist, the root
+               package.json's pnpm settings folded in, platform overrides
+               FORCED (a minimal one generated when the pack carried none);
+               the canonical rsbuild config emitted OUTSIDE the app dir so
+               user devDep toolchains can never capture its imports
   INSTALL      pnpm install --no-frozen-lockfile --ignore-scripts
                --ignore-pnpmfile --prefer-offline (package-manager version
                switching off), filtered to the packed importers —
                devDependencies INCLUDED (the user's @types feed the
-               typecheck gate); post-install lockfile drift diff
+               typecheck gate); the written lockfile checked for
+               out-of-tree paths; post-install lockfile drift diff
   TYPECHECK    the PLATFORM's baked tsc over the user's tsconfig and @types
+               (_TSC_FLAGS resets the tsconfig options that write files or
+               print file lists and traces)
   BUNDLE       the PLATFORM's rsbuild + Module Federation (the artifact
                format is a runtime contract with the shell — never the
                user's bundler), run with ``--no-env``: no .env file is
-               ever loaded into the bundle
+               ever loaded into the bundle; _RESOLVED_GUARD_JS limits the
+               loaders and modules it accepts
   HARVEST      dist tree + manifest-referenced assets (icon/readme) ->
-               store dist/; full output -> build.log
+               store dist/ (a file that links out of its tree is refused);
+               full output -> build.log
   FINALIZE     metadata.build ok|failed (review state is NEVER touched — a
                failed build stays 'private' on the rail), deploy event,
                account refresh for the deployer
 
-The build executes NO developer-controlled code (#1021): lifecycle scripts
-and pnpmfiles are ignored, .npmrc files are removed and pnpm-workspace.yaml
-is reduced to an allowlist, a shipped node_modules is refused, the rsbuild
-config and the tsc are the platform's, every auto-loaded postcss/babel
-config is neutralized, and the
-bundler refuses any loader outside the platform toolchain and any module
-outside the job directory or the toolchain. What the type checker can still
-READ while it compiles is bounded only by the process sandbox (an infra
-concern, not this module); the typecheck runs with incremental and
-composite off and tsBuildInfoFile reset, so tsconfig cannot make it write
-build-info files (and a configured tsBuildInfoFile is not a TS5069 error on
-typescript < 5.6).
+These steps narrow what an upload can make the build load or run. They are
+not a sandbox: tsc and the bundler run with the engine's own file access.
 """
 
 import asyncio

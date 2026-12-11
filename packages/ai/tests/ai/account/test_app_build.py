@@ -57,14 +57,14 @@ from ai.account.app_build import (
 from ai.account.store import Store
 
 # =============================================================================
-# WORKSPACE YAML SURGERY — the ONE deliberate edit + the alias guard
+# WORKSPACE YAML — allowlist + forced platform overrides
 # =============================================================================
 
 
 def test_workspace_yaml_forces_platform_overrides_over_tgz_style():
     """A dev workspace's tgz-style shell override is re-pointed to the
     server's placed tgzs; allowlisted keys survive, unknown keys are dropped
-    (#1021: pnpm 10 reads any setting from this file).
+    (pnpm 10 reads any setting from this file).
     """
     source = 'packages:\n  - apps/*\noverrides:\n  shell: file:.rocketride/shell/old.tgz\nsomeKey: kept\n'
     out = _patched_workspace_yaml(source, 'apps/foo-ui', [])
@@ -1005,7 +1005,7 @@ async def test_exec_streams_lines_live():
 
 
 # =============================================================================
-# #1021 — NO DEVELOPER-CONTROLLED CODE RUNS DURING THE BUILD
+# BUILD HARDENING
 # =============================================================================
 #
 # Every fixture below is inert text: the tests assert on the hardening logic
@@ -1378,7 +1378,7 @@ def test_emitted_config_carries_the_resolved_module_guard(tmp_path):
 
 
 # =============================================================================
-# MANIFEST / WORKSPACE / ENV SANITIZING (#1021, round 2) — inert fixtures
+# MANIFEST / WORKSPACE / ENV SANITIZING — inert fixtures
 # =============================================================================
 
 
