@@ -525,9 +525,9 @@ export function recordLoginOf(conn: DirectConnection, type: string): RecordLogin
 /**
  * The editor's starting fields for a new connection: a record that still
  * holds its old login starts from it, so saving moves it; any other record
- * starts empty. An environment reference is not carried as a password: the
- * editor cannot resolve it, so the person types the password. The record's
- * CA certificate rides along when it names one.
+ * starts empty. The password is carried as written, one shaped like
+ * `${NAME}` included. The record's CA certificate rides along when it names
+ * one.
  *
  * @param conn - The record being edited, or null for a new one.
  * @returns The draft.

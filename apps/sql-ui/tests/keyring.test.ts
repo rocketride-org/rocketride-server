@@ -951,16 +951,17 @@ describe('the saved-passwords banner', () => {
 		assert.equal(failuresNeedOwnBanner(0, false), false);
 	});
 
-	it('shows whenever any record holds a password, wherever it sits in the list', () => {
+	it('shows whenever any record holds a password, wherever it sits in the list, one shaped like ${NAME} included', () => {
 		assert.equal(anyHoldsPassword([PIPELINE, NAMED, RECORD_C]), true);
 		assert.equal(anyHoldsPassword([RECORD_A]), true);
 		assert.equal(holdsPassword(RECORD_C), true);
+		const placeholderShaped: DirectConnection = { ...RECORD_A, config: { host: 'h', password: '${ROCKETRIDE_PG_PASSWORD}' } };
+		assert.equal(anyHoldsPassword([PIPELINE, NAMED, placeholderShaped]), true);
 	});
 
-	it('does not show when no record holds one: moved, named, pipeline-bound, or an environment reference', () => {
+	it('does not show when no record holds one: moved, named or pipeline-bound', () => {
 		const moved: DirectConnection = { ...RECORD_A, config: withoutLogin(RECORD_A.config), connectionId: 'conn-1' };
-		const envRef: DirectConnection = { ...RECORD_A, config: { host: 'h', password: '${ROCKETRIDE_PG_PASSWORD}' } };
 		assert.equal(anyHoldsPassword([]), false);
-		assert.equal(anyHoldsPassword([PIPELINE, NAMED, moved, envRef]), false);
+		assert.equal(anyHoldsPassword([PIPELINE, NAMED, moved]), false);
 	});
 });
