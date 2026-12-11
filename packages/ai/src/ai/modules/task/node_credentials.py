@@ -440,6 +440,11 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     handed = [value for name, value in fields.items() if name in secret_names]
     register_values(control.key, handed_forms(handed, user_values(fields, secret_names)))
 
+    # Step 4d: another caller's own row is recorded on the control, so a write of it reaches the IGlobal built here
+    # (TaskServer.connection_changed); a control that keeps no such record is served the same
+    if not own and isinstance(getattr(control, 'caller_rows', None), set):
+        control.caller_rows.add(account.row_id)
+
     # Step 5: a record of what was served to whom, at the level the failure line uses: ids and the type only,
     # never a field's value nor the row's scopes
     who = 'control' if own else str(getattr(caller, 'userId', '') or '?')
