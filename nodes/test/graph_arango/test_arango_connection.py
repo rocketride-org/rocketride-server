@@ -295,6 +295,22 @@ def test_a_connections_login_to_a_remote_http_endpoint_is_refused_in_words(node,
     assert glb.client is None and glb.connection is None
 
 
+@pytest.mark.parametrize('password', [' ', '   ', '\t'])
+def test_a_connections_whitespace_password_to_a_remote_http_endpoint_is_refused(node, wire, monkeypatch, password):  # noqa: F811
+    """Red on the code that stripped before deciding: the refusal was skipped and the whitespace password sent."""
+    served = StandInServer({'arangodb': {'endpoint': f'http://{REMOTE_HOST}:8529', 'password': password}})
+    glb = _on_connection(node, monkeypatch, served)
+
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+
+    message = str(refused.value)
+    assert message.startswith('This ArangoDB connection would send its password in clear text'), message
+    assert REMOTE_HOST not in message
+    assert wire.sent == []
+    assert glb.client is None and glb.connection is None
+
+
 @pytest.mark.parametrize('endpoint', ['http://localhost:8529', 'http://127.0.0.1:8529'])
 def test_a_connections_login_to_a_server_on_this_machine_is_sent_over_http(node, wire, monkeypatch, endpoint):  # noqa: F811
     served = StandInServer({'arangodb': {'endpoint': endpoint, 'password': PASSWORD}})
