@@ -2577,6 +2577,7 @@ def test_task_server_runs_k8s_when_told_to(monkeypatch, _no_k8s_environment):
 
     monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
     server = ts.TaskServer.__new__(ts.TaskServer)
+    server._engines_stopping = set()
     server._config = {'port': 5565, 'runtime': 'k8s'}
     server._launcher = None
     assert server.launcher().name == 'k8s'

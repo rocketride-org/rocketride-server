@@ -192,6 +192,7 @@ def _engine(*controls, shared=False, self_driven=False):
     engine._bindings = {}
     engine._task_metrics = None
     engine.streams = ChannelStreams()
+    engine.handed_rows = set()
     return engine
 
 
@@ -906,3 +907,23 @@ async def test_another_callers_row_is_recorded_on_the_control_before_it_is_read(
     await _fetch(engine, 'cid-b')
 
     assert seen == [{'row-b'}]
+
+
+@pytest.mark.asyncio
+async def test_the_row_is_recorded_on_the_engine_before_it_is_read(keyring, monkeypatch):
+    """Failing first: the engine kept the row after its secret was read, so a revocation landing meanwhile missed it."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    control = _control('row-a')
+    engine = _engine(control)
+    engine.admit_binding('cid-a', control.key, _caller('user-a'))
+    seen = []
+    read = node_credentials._read_row
+
+    def reading(*args, **kwargs):
+        seen.append(set(engine.handed_rows))
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(node_credentials, '_read_row', reading)
+    await _fetch(engine, 'cid-a')
+
+    assert seen == [{'row-a'}]

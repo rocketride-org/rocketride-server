@@ -1755,6 +1755,7 @@ def test_task_server_runtime_is_spawn_unless_given(monkeypatch, _no_docker_envir
     monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
     monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: hosted)
     server = ts.TaskServer.__new__(ts.TaskServer)
+    server._engines_stopping = set()
     server._config = {'port': 5565} if runtime is None else {'port': 5565, 'runtime': runtime}
     server._launcher = None
     launcher = server.launcher()

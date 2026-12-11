@@ -31,8 +31,12 @@ directly here (``handed_rows``), as the credential fetch records them (test_node
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
+
+from ai.modules.task import task_engine
+from ai.modules.task.types import EngineState
 
 from . import test_task_engine_sharing as sharing
 from .test_task_engine_sharing import _listener, _pipeline, _server, _start, _stop_left_running
@@ -122,3 +126,62 @@ async def test_an_edit_signals_no_engine_left_running(catalog, unkillable):
 
     assert (reply['stillHeld'], reply['ended']) == (0, 0)
     assert engine._launch.terminate.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_revocation_reaches_an_engine_whose_stop_is_still_waiting(catalog, unkillable, monkeypatch):
+    """Failing first: mid-stop the engine was out of the pool and not yet left running, so a revocation passed it by.
+
+    A listener is stopped and its connection disabled while the stop still waits on the runtime: had that stop given
+    up later, the engine would have run on with the revoked secret.
+    """
+    ts = _server()
+    first = await _start(ts, _listener(), user='user-a')
+    engine = first.task
+    engine.handed_rows = {'row-1'}
+    monkeypatch.setattr(task_engine, 'CONST_STOP_WAIT_TIMEOUT', 60)
+    stop = asyncio.ensure_future(ts.stop_task(first.key))
+    for _ in range(200):
+        if engine._launch.kill.call_count:
+            break
+        await asyncio.sleep(0.01)
+    assert engine.state is EngineState.STOPPING and not engine.left_running
+
+    reply = _revoke(ts)
+
+    assert (reply['stillHeld'], reply['ended']) == (1, 1)
+    engine._launch.returncode = 137  # the signals are taken at last
+    await asyncio.wait_for(engine._terminated(), timeout=5)
+    await asyncio.wait_for(stop, timeout=5)
+    await _settle(ts)
+
+
+@pytest.mark.asyncio
+async def test_a_row_a_real_fetch_handed_the_engine_reaches_it_once_its_stop_gave_up(catalog, unkillable, monkeypatch):
+    """The whole road, no record set by hand: the engine's own __init__, the real fetch handler, a stop given up."""
+    from ai.modules.task import credential_scrub, node_credentials
+
+    ts = _server()
+    first = await _start(ts, _listener(), user='user-a')
+    engine = first.task
+    first.credentials = {
+        'local_1': SimpleNamespace(account=SimpleNamespace(row_id='row-1', provider='postgres'), scopes=None)
+    }
+    monkeypatch.setattr(node_credentials, '_control_of', lambda task, arguments: (first, None))
+    monkeypatch.setattr(node_credentials, '_declaration', lambda control, node_id, type_name: (None, {}))
+    monkeypatch.setattr(
+        node_credentials,
+        '_read_row',
+        lambda row_id, type_name, hosted=False: ({'password': 'placeholder-password-9'}, frozenset({'password'})),
+    )
+    try:
+        await node_credentials._answer(engine, {'node': 'local_1', 'type': 'postgres', 'correlationId': 'c1'})
+    finally:
+        credential_scrub.release_control(first.key)
+    await _stop_left_running(ts, first)
+
+    reply = _revoke(ts)
+    await _settle(ts)
+
+    assert (reply['stillHeld'], reply['ended']) == (1, 1)
+    assert engine._launch.terminate.call_count == 2

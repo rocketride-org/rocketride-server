@@ -61,6 +61,7 @@ def _make_server(*, config=None, web_server=None):
         TaskServer: a test-ready instance.
     """
     ts = TaskServer.__new__(TaskServer)
+    ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
     ts._engines = EngineRegistry()
     ts._engine_unavailable = {}
