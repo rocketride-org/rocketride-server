@@ -165,8 +165,9 @@ class GliNERRecognizer:
                         res['start'] += offset
                         res['end'] += offset
 
-                        # Skip entities in the overlap region that might be duplicates
-                        if chunk_idx > 0 and res['start'] < offset + OVERLAP:
+                        # The previous chunk ends at offset + OVERLAP: skip only what it saw whole.
+                        # An entity crossing that end was cut there, so it is kept here.
+                        if chunk_idx > 0 and res['end'] <= offset + OVERLAP:
                             continue
 
                         chunk_results.append(res)
