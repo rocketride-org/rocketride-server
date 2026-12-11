@@ -62,6 +62,7 @@ from rocketlib import (
     releaseGlobals,
     warning,
 )
+from ai.common.avi.descriptor import description_to_payload
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -777,18 +778,32 @@ class DataConn(DAPConn):
 
         # Handle different lane types with appropriate initialization
         # Each lane type requires specific setup for data streaming
+        # ONE UPLOAD AS ONE STREAM, so its number is 0 and its name is the
+        # object's - a receiver reads that off the current object. The size is
+        # the one the caller declared for this pipe (None when it declared
+        # none, and then the key is omitted rather than guessed): the engine
+        # fills it from the object today, and when that injection goes, a
+        # stream with no declared size is one whose delivery nothing can
+        # check. `origin` is `ingested` because the bytes come from outside.
+        size = pipe_conn.size
         if lane == 'audio':
-            # Initialize audio stream with BEGIN action and MIME type
-            # MIME type determines audio format handling
-            pipe.writeAudio(AVI_ACTION.BEGIN, mime_type)
+            pipe.writeAudio(
+                AVI_ACTION.BEGIN,
+                mime_type,
+                description_to_payload(size=size, source_mime=mime_type, origin='ingested', stream_index=0),
+            )
         elif lane == 'video':
-            # Initialize video stream with BEGIN action and MIME type
-            # MIME type determines video format handling
-            pipe.writeVideo(AVI_ACTION.BEGIN, mime_type)
+            pipe.writeVideo(
+                AVI_ACTION.BEGIN,
+                mime_type,
+                description_to_payload(size=size, source_mime=mime_type, origin='ingested', stream_index=0),
+            )
         elif lane == 'image':
-            # Initialize image stream with BEGIN action and MIME type
-            # MIME type determines image format handling
-            pipe.writeImage(AVI_ACTION.BEGIN, mime_type)
+            pipe.writeImage(
+                AVI_ACTION.BEGIN,
+                mime_type,
+                description_to_payload(size=size, source_mime=mime_type, origin='ingested', stream_index=0),
+            )
         elif lane == 'raw':
             # Initialize data stream with structured tags
             # Begin object and stream tags for structured data processing
@@ -1827,6 +1842,13 @@ class DataConn(DAPConn):
         engine call takes the slot locks and runs the nodes' ``endGlobal``, so
         it runs off the event loop, as the pipe calls do.
 
+        The server keeps masking the control's values in this engine's text
+        until the engine's output ends. The IGlobals' teardown prints on stdout
+        and stderr, after this answer has gone on the data channel, and the
+        engine may defer part of it (a pipe its ``putPipe`` kept back runs its
+        ``endGlobal`` later), so no point in the output means the control's
+        text is all out: the end of the output is that point.
+
         Args:
             request: The DAP request.
             args: ``controlId``: the control whose IGlobals end.
@@ -1837,15 +1859,31 @@ class DataConn(DAPConn):
         Raises:
             ValueError: No ``controlId``, or one that is not a non-empty string.
         """
-        # Step 1: the control, and nothing else from the frame
+        # Step 1: the control, and the configuration key when the server names
+        # one. It sends `globalKey` on the release that follows a CONFIGURATION
+        # CHANGE, carrying the key it is retiring, so only slots built from
+        # that configuration go; the releases for a control leaving the
+        # registry and for a dropped hold send none, and so does an older
+        # server, which still means every slot of the control. Anything
+        # that is not a non-empty string is treated as absent rather than
+        # refused: a release must not fail over a key it did not need
         control_id = args.get('controlId')
         if not isinstance(control_id, str) or not control_id:
             raise ValueError('No controlId specified')
+        global_key = args.get('globalKey')
+        if not isinstance(global_key, str):
+            global_key = ''
+        # Step 2: the engine ends that control's slots on every node, off the
+        # event loop: a node's endGlobal may take as long as it likes
+        await asyncio.to_thread(releaseGlobals, control_id, global_key)
+        self.debug_message(
+            f'Released the IGlobals of the control {control_id}'
+            + (f' built from the configuration {global_key}' if global_key else '')
+        )
 
-        # Step 2: the engine ends or marks that control's slots on every node,
-        # off the event loop: a node's endGlobal may take as long as it likes
-        await asyncio.to_thread(releaseGlobals, control_id)
-        self.debug_message(f'Released the IGlobals of the control {control_id}')
+        # The response body is unchanged on purpose: test_data_conn asserts it
+        # exactly, and the key the release carried belongs in the log line
+        # rather than in an answer no caller reads
         return self.build_response(request, body={'controlId': control_id, 'released': True})
 
     async def _close(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:

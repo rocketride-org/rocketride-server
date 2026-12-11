@@ -52,6 +52,41 @@ afterEach(() => {
 /** Reads a workspace-relative file as text. */
 const read = (rel: string): string => fs.readFileSync(path.join(ws, rel), 'utf8');
 
+/**
+ * Fails when `call(large)` approaches quadratic CPU growth against `call(small)`.
+ *
+ * `large` is four times the size of `small`: linear code costs about 4x, quadratic
+ * code 16x, and the bound is 8x. The process's CPU time (user + system) leaves out the
+ * time a busy machine keeps the process waiting. Calls are batched to span several
+ * Windows CPU-clock ticks (15.6 ms), with the same count for both sizes; the sizes
+ * alternate so a machine that changes speed meets both, and the median of three
+ * samples drops one outlier. Jest's test timeout remains the watchdog for code that
+ * never returns. Twin of the Python `assert_linear_time`.
+ */
+function expectLinearTime<T>(call: (arg: T) => unknown, small: T, large: T): void {
+	const cpuSeconds = (): number => {
+		const { user, system } = process.cpuUsage();
+		return (user + system) / 1e6;
+	};
+	const measure = (arg: T, repetitions: number): number => {
+		const started = cpuSeconds();
+		for (let i = 0; i < repetitions; i++) call(arg);
+		return cpuSeconds() - started;
+	};
+	const median = (samples: number[]): number => [...samples].sort((a, b) => a - b)[1];
+
+	for (const arg of [small, large]) measure(arg, 1);
+	let repetitions = 1;
+	while (measure(small, repetitions) < 0.125) repetitions *= 2;
+	const smallSamples: number[] = [];
+	const largeSamples: number[] = [];
+	for (let i = 0; i < 3; i++) {
+		smallSamples.push(measure(small, repetitions));
+		largeSamples.push(measure(large, repetitions));
+	}
+	expect(median(largeSamples)).toBeLessThan(8 * median(smallSamples));
+}
+
 /** The re-includes of the three secret-free templates every appender writes last. */
 const TEMPLATE_REINCLUDES = ['!.env.example', '!.env.sample', '!.env.template'];
 
@@ -391,10 +426,16 @@ describe('packAppSource .npmrc content check', () => {
 	});
 
 	it('npmrcHoldsToken reads a 4 MB line of comment markers in linear time', () => {
-		const started = Date.now();
-		expect(npmrcHoldsToken(new TextEncoder().encode(';'.repeat(4_000_000)))).toBe(false);
-		expect(npmrcHoldsToken(new TextEncoder().encode('x;'.repeat(2_000_000) + '_authToken=npm_old'))).toBe(true);
-		expect(Date.now() - started).toBeLessThan(2000);
+		const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
+		// The Python twins' two shapes and sizes, in bytes: markers only, and a credential behind them
+		const shapes: Array<[(size: number) => Uint8Array, boolean]> = [
+			[(size) => encode(';'.repeat(size)), false],
+			[(size) => encode('x;'.repeat(size / 2) + '_authToken=npm_old'), true],
+		];
+		for (const [make, holds] of shapes) {
+			expectLinearTime(npmrcHoldsToken, make(25_000), make(100_000));
+			expect(npmrcHoldsToken(make(4_000_000))).toBe(holds);
+		}
 	});
 
 	it.each<[string, boolean]>([
@@ -791,5 +832,329 @@ describe('preflightApp', () => {
 		fs.mkdirSync(folder);
 
 		expect(await preflightApp(folder, ws)).toEqual([expect.objectContaining({ id: 'manifest', state: 'fail' })]);
+	});
+});
+
+describe('a declared icon or readme is a file inside the app folder', () => {
+	/** Verify an app whose manifest declares that path, and return the icon or readme check. */
+	const assetCheck = (key: 'icon' | 'readme', declared: string) => {
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: declared });
+		return verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+	};
+
+	it.each(['icon', 'readme'] as const)('refuses a %s one step outside the app folder', (key) => {
+		// It exists, and the pack leaves it behind: the app would be published without the asset
+		// its manifest promises, which is the one failure a verify is there to prevent.
+		fs.mkdirSync(path.join(ws, 'apps'), { recursive: true });
+		fs.writeFileSync(path.join(ws, 'apps', 'outside.png'), 'x');
+
+		const check = assetCheck(key, '../outside.png');
+
+		expect(check.ok).toBe(false);
+		// Refused one step earlier than it used to be, and so with a sharper reason: the `..` is
+		// refused as the SERVER refuses it, before the path is resolved, rather than by the
+		// containment check afterwards. The refusal itself is what this case is for, and is unchanged
+		expect(check.note).toBe(
+			`${key} "../outside.png" has a ".." segment, which the server refuses, so the asset would be dropped`
+		);
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses an absolute %s path', (key) => {
+		// path.join discards the folder when the second part is absolute, so the check asked about
+		// a file on the developer's machine and passed wherever that file happened to exist.
+		const elsewhere = path.join(ws, 'elsewhere.png');
+		fs.writeFileSync(elsewhere, 'x');
+
+		const check = assetCheck(key, elsewhere);
+
+		expect(check.ok).toBe(false);
+		// Also refused before resolution now: the server refuses an absolute declaration wherever
+		// it points, so pointing outside the folder is no longer the part that matters
+		expect(check.note).toContain('is an absolute path');
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses a folder as the %s', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'src' });
+		fs.mkdirSync(path.join(folder, 'src'), { recursive: true });
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toBe(`${key} "src" is a folder, not a file`);
+	});
+
+	it.each(['icon.png', './icon.png', 'assets/icon.png'])('takes %s, a file inside the folder', (declared) => {
+		// The control: the three refusals above must not have narrowed what an asset may be.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', icon: declared });
+		const target = path.join(folder, ...declared.replace(/^\.\//, '').split('/'));
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(target, 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'icon')!;
+
+		expect(check.ok).toBe(true);
+		expect(check.note).toBe(`icon "${declared}" exists`);
+	});
+
+	it('still says a missing asset is missing', () => {
+		const check = assetCheck('icon', 'icon.png');
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toBe('icon "icon.png" does not exist in the app folder');
+	});
+});
+
+
+describe('a declaration the server will not carry', () => {
+	// The pack carries the declaration as the manifest wrote it, and the server validates it again
+	// (`_safe_asset_rel`), skipping an asset it refuses without a word. Resolving before asking hid
+	// two shapes: a traversal that collapses onto a real file, and an absolute path pointing inside
+	// the app folder, which resolves to itself.
+
+	it.each(['icon', 'readme'] as const)('refuses a %s whose traversal collapses onto a real file', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'missing/../icon.png' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toBe(
+			`${key} "missing/../icon.png" has a ".." segment, which the server refuses, so the asset would be dropped`
+		);
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses an absolute %s path pointing inside the app folder', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock' });
+		const asset = path.join(folder, 'icon.png');
+		fs.writeFileSync(asset, 'x');
+		// Written after the folder exists, so the declaration is the app's own real file
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: asset });
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('is an absolute path');
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses a %s whose name the server cannot spell', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'icon#1.png' });
+		fs.writeFileSync(path.join(folder, 'icon#1.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('uses a character the server refuses');
+	});
+
+	it.each(['icon.png', './icon.png', 'assets/icon.png'])('still passes the ordinary path %s', (declared) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', icon: declared });
+		const target = path.join(folder, ...declared.replace(/^\.\//, '').split('/'));
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(target, 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'icon')!;
+
+		expect(check.ok).toBe(true);
+	});
+});
+
+
+describe('verify tests the name the server will look for', () => {
+	// The server strips the declaration before it looks anything up (`_safe_asset_rel`), so a name
+	// with surrounding spaces is read without them. Resolving the manifest's own text answered about
+	// a file the server never reads.
+
+	it.each(['icon', 'readme'] as const)('refuses a %s whose spaces make the server read another name', (key) => {
+		// A LEADING space, to say the same thing on both runtimes: Windows drops a TRAILING space when
+		// CPython creates the file (Node keeps it), so a trailing-space case cannot be built in the
+		// Python twin and would fail there for the filesystem rather than for the behaviour.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: ' icon.png' });
+		// The file the manifest literally names, and NOT the one the server will read
+		fs.writeFileSync(path.join(folder, ' icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('the server reads the path as "icon.png"');
+	});
+
+	it.each(['icon', 'readme'] as const)('accepts a %s whose stripped name is the real file', (key) => {
+		// The spaces are the typo and the file is the real one: the server finds it, so verify must
+		// agree rather than refuse on the manifest's whitespace.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: ' icon.png ' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(true);
+	});
+
+	it.each(['./icon.png', 'assets/./icon.png'])('drops the segments the server drops, for %s', (declared) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', icon: declared });
+		const target = path.join(folder, ...declared.split('/').filter((p) => p !== '' && p !== '.'));
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(target, 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'icon')!;
+
+		expect(check.ok).toBe(true);
+	});
+});
+
+
+describe('a declared asset is one of the files the pack will carry', () => {
+	// Existence inside the app folder is not the same question as "the pack selects it". The pack
+	// applies the baseline excludes and the workspace's .gitignore files, so a declared icon can
+	// exist, be inside the folder, be spelled exactly as the server reads it -- and still never
+	// reach the zip. Verify passed every one of those and the asset was dropped at publish without
+	// a word, which is the failure the asset checks exist to prevent.
+
+	it.each(['icon', 'readme'] as const)('refuses a %s an ignore rule excludes from the pack', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'icon.png' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+		fs.writeFileSync(path.join(folder, '.gitignore'), 'icon.png\n');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('exists but the pack leaves it out');
+		expect(check.note).toContain('apps/clock/icon.png');
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses a %s under a baseline exclude no negation can re-include', (key) => {
+		// `dist/` is a hard floor in the packer, so this one cannot be rescued by a `!` line: the
+		// asset is unpackable by the pack's own rules rather than by a rule the developer wrote.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'dist/icon.png' });
+		fs.mkdirSync(path.join(folder, 'dist'), { recursive: true });
+		fs.writeFileSync(path.join(folder, 'dist', 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('exists but the pack leaves it out');
+	});
+
+	it.each(['icon', 'readme'] as const)('reads an include entry with a doubled slash as the clean path, for a %s', (key) => {
+		// The validator accepted `apps//clock/...` and the explicit-file branch used the entry's own
+		// TEXT as the zip name, so the zip carried the doubled slash while the asset check compared
+		// the clean path: an asset reported missing from an app that deploys correctly.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'dist/icon.png', include: ['apps//clock/dist/icon.png'] });
+		fs.mkdirSync(path.join(folder, 'dist'), { recursive: true });
+		fs.writeFileSync(path.join(folder, 'dist', 'icon.png'), 'x');
+
+		const names = new AdmZip(Buffer.from(packAppSource(ws, 'apps/clock').data)).getEntries().map((entry) => entry.entryName);
+		expect(names).toContain('apps/clock/dist/icon.png');
+		expect(names.filter((name) => name.includes('//'))).toEqual([]);
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+		expect(check.ok).toBe(true);
+	});
+
+	it('still refuses an include entry that is only slashes, or absolute', () => {
+		// Dropping the empty segments must not turn an unusable entry into a usable one: `//` holds
+		// no segment and `/apps/clock` is absolute, which is why they are dropped AFTER those checks.
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', include: ['//'] });
+		expect(verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'include')!.note).toContain('empty entry');
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', include: ['/apps/clock'] });
+		expect(verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'include')!.note).toContain('plain workspace-relative path');
+	});
+
+	it.each([32768, 200000])('verifies a declaration with %i interior spaces without rescanning it', (run) => {
+		// The strip set used to be a regex whose trailing alternative had no start anchor, so it was
+		// retried from every interior space: the review measured 2 s at 32,768. The endpoint scan
+		// reads each end once. The bound is 1 s, which the scan beats by orders of magnitude and the
+		// regex missed at the smaller size alone.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', icon: `  a${' '.repeat(run)}b  ` });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const began = Date.now();
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'icon')!;
+		const took = Date.now() - began;
+
+		// The declared name is not a file, which is not what this case is about: the time is
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('does not exist in the app folder');
+		expect(took).toBeLessThan(1000);
+	});
+
+	it.each(['icon', 'readme'] as const)('still passes a %s an include entry brings into the pack', (key) => {
+		// A named pack root wins over a rule that would exclude it, so the pack carries
+		// apps/clock/assets/icon.png even though the app folder's own walk drops it. Asking the app
+		// root alone called such an asset omitted and failed a verify that should pass.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'assets/icon.png', include: ['apps/clock/assets'] });
+		fs.mkdirSync(path.join(folder, 'assets'), { recursive: true });
+		fs.writeFileSync(path.join(folder, 'assets', 'icon.png'), 'x');
+		fs.writeFileSync(path.join(folder, '.gitignore'), 'assets/\n');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(true);
+		expect(check.note).toBe(`${key} "assets/icon.png" exists`);
+	});
+
+	it.each(['icon', 'readme'] as const)('says nothing about selection for a %s when the include entries cannot be read', (key) => {
+		// The guard on the line above: reading the include entries can throw (a typo, an entry
+		// outside the workspace), and the asset check must not turn that into "the pack leaves your
+		// icon out", which names the wrong file and the wrong problem. The include check carries it.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'icon.png', include: ['apps/clock/nope'] });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const report = verifyAppSource(ws, 'apps/clock');
+		const asset = report.checks.find((c) => c.id === key)!;
+		const include = report.checks.find((c) => c.id === 'include')!;
+
+		expect(asset.ok).toBe(true);
+		expect(asset.note).not.toContain('leaves it out');
+		expect(include.ok).toBe(false);
+		expect(include.note).toContain('does not exist in the workspace');
+	});
+
+	it.each(['icon', 'readme'] as const)('still passes a %s the pack does carry', (key) => {
+		// The control for the two above: the same app, the same declaration, no ignore rule. The
+		// note is the unchanged one, so the selection test cannot pass by refusing everything.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'icon.png' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(true);
+		expect(check.note).toBe(`${key} "icon.png" exists`);
+	});
+});
+
+
+describe('a declared asset is stripped the way the server strips it', () => {
+	// The server normalizes with python's `str.strip()` (`_safe_asset_rel`), and JavaScript's
+	// `trim()` is not the same set of characters. Two code points decide it, and they disagree in
+	// opposite directions, so one test each way is the only honest pinning:
+	//   U+FEFF  is JS whitespace and is NOT python whitespace
+	//   U+001C  is python whitespace and is NOT JS whitespace
+	// `\s` in a regex is no fix: it carries U+FEFF too. The Python client already matches the
+	// server, so both cases are green there before and after -- the divergence is this SDK's.
+
+	it.each(['icon', 'readme'] as const)('refuses a %s carrying a byte-order mark, as the server does', (key) => {
+		// trim() removed the BOM, so verify looked up `icon.png`, found it and passed. The server
+		// keeps the BOM, fails its own character rule and skips the asset: the app publishes
+		// without the icon its manifest promises, which is the failure the character check is for.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: '\uFEFFicon.png' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('uses a character the server refuses');
+	});
+
+	it.each(['icon', 'readme'] as const)('accepts a %s carrying a file separator, as the server does', (key) => {
+		// The other direction: U+001C is whitespace to python, so the server strips it and reads
+		// `icon.png`. trim() leaves it in place, the character rule then refuses it, and verify
+		// refused an asset the server carries without complaint.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: '\u001Cicon.png' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(true);
+		expect(check.note).toBe(`${key} "\u001Cicon.png" exists`);
 	});
 });

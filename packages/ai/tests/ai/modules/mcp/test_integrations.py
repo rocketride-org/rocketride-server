@@ -3,6 +3,7 @@
 `list_integrations`.
 """
 
+import dataclasses
 import json
 
 import pytest
@@ -14,9 +15,14 @@ from ai.modules.mcp.tools import register_all
 
 from .conftest import FakeEngineClient
 
+#: The account variables the definitions below still name; the caller has every one.
+_VARIABLES = ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY', 'ROCKETRIDE_PINECONE_APIKEY']
+
 
 # Credentials are declared on the properties themselves, so these definitions
-# are the whole input: a node with no `env` property is not an integration.
+# are the whole input. Each setting still names an account variable ("env"),
+# as definitions did before the variable path was removed: the tool must
+# neither read the caller's variables nor wire one as a ${NAME} placeholder.
 def _services_with_catalog_nodes():
     return {
         'services': {
@@ -25,7 +31,7 @@ def _services_with_catalog_nodes():
                 'protocol': 'ocr',
                 'classType': ['source'],
                 'description': 'Optical character recognition component',
-                # No `env` anywhere -- must never appear as an integration.
+                # No secret anywhere -- must never appear as an integration.
                 'properties': [{'name': 'language', 'type': 'string'}],
             },
             'store_qdrant': {
@@ -86,27 +92,25 @@ def test_integrations_register_binds_handler_directly():
     assert registry.handler('list_integrations') is not None
 
 
-def test_list_integrations_description_mentions_setup_and_variable_relay():
+def test_list_integrations_description_names_the_set_on_the_node_status_and_no_variable():
     registry = ToolRegistry()
 
     integrations.register(registry)
 
-    description = next(t.description for t in registry.tools() if t.name == 'list_integrations')
-    assert (
-        'Entries include setup instructions you can relay to the user; unconfirmed entries list the '
-        "caller's variable names so you can propose a binding and confirm with the user before using it." in description
-    )
+    tool = next(t for t in registry.tools() if t.name == 'list_integrations')
+    assert 'Entries include setup instructions you can relay to the user.' in tool.description
+    assert 'status "set on the node"' in tool.description
+    assert 'stored with the pipeline' in tool.description
+    for text in (tool.description, registry.hints('list_integrations').reason):
+        assert 'variable' not in text.lower()
 
 
 # --- bare call: compact list --------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_list_integrations_bare_lists_only_credentialed_nodes(monkeypatch):
-    engine = FakeEngineClient(
-        services=_services_with_catalog_nodes(),
-        env_keys=['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY'],
-    )
+async def test_list_integrations_bare_lists_only_credentialed_nodes():
+    engine = FakeEngineClient(services=_services_with_catalog_nodes(), env_keys=_VARIABLES)
     registry = ToolRegistry()
     integrations.register(registry)
 
@@ -114,40 +118,36 @@ async def test_list_integrations_bare_lists_only_credentialed_nodes(monkeypatch)
 
     assert result['ok'] is True
     assert 'note' in result
-    # 'ocr' declares no `env` property, so it needs no setup and must not be
-    # listed as an integration at all.
-    names = [row['name'] for row in result['integrations']]
-    assert names == ['store_pinecone', 'store_qdrant']
-    by_name = {row['name']: row for row in result['integrations']}
-    assert by_name['store_qdrant'] == {
-        'name': 'store_qdrant',
-        'title': 'Qdrant',
-        'status': 'configured',
-        'missing_count': 0,
-    }
-    assert by_name['store_pinecone']['status'] == 'available'
+    # 'ocr' declares no secret, so it needs no setup and must not be listed
+    # as an integration at all.
+    assert result['integrations'] == [
+        {'name': 'store_pinecone', 'title': 'Pinecone', 'status': 'set on the node'},
+        {'name': 'store_qdrant', 'title': 'Qdrant', 'status': 'set on the node'},
+    ]
+    # The caller's variables are never read, whatever they hold
+    assert engine.get_environment_keys_calls == 0
 
 
 @pytest.mark.asyncio
-async def test_list_integrations_bare_sorted_by_name(monkeypatch):
+async def test_list_integrations_bare_sorted_by_name():
     services = {
         'services': {
             'store_qdrant': {
                 'title': 'Qdrant',
                 'protocol': 'qdrant',
                 'classType': ['store'],
-                'properties': [{'name': 'apikey', 'secret': True, 'env': 'ROCKETRIDE_QDRANT_APIKEY'}],
+                'properties': [{'name': 'apikey', 'secret': True}],
             },
             'store_pinecone': {
                 'title': 'Pinecone',
                 'protocol': 'pinecone',
                 'classType': ['store'],
-                'properties': [{'name': 'apikey', 'secret': True, 'env': 'ROCKETRIDE_PINECONE_APIKEY'}],
+                'properties': [{'name': 'apikey', 'secret': True}],
             },
         },
         'version': 'x',
     }
-    engine = FakeEngineClient(services=services, env_keys=[])
+    engine = FakeEngineClient(services=services)
     registry = ToolRegistry()
     integrations.register(registry)
 
@@ -159,9 +159,8 @@ async def test_list_integrations_bare_sorted_by_name(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_list_integrations_bare_skips_env_call_when_no_catalog_overlap(monkeypatch):
-    # Default fixture services ('ocr', 'anthropic') don't collide with the
-    # fake catalog -- the extra get_environment_keys round trip must not fire.
+async def test_list_integrations_bare_with_no_credentialed_node_reads_nothing():
+    # Default fixture services ('ocr', 'anthropic') declare no credential
     engine = FakeEngineClient()
     registry = ToolRegistry()
     integrations.register(registry)
@@ -171,125 +170,79 @@ async def test_list_integrations_bare_skips_env_call_when_no_catalog_overlap(mon
     assert result['ok'] is True
     assert result['integrations'] == []
     assert engine.get_environment_keys_calls == 0
+    assert engine.credential_types_calls == 0
 
 
 @pytest.mark.asyncio
-async def test_list_integrations_bare_env_error_marks_every_row_unconfirmed(monkeypatch):
-    engine = FakeEngineClient(
-        services=_services_with_catalog_nodes(),
-        env_keys=RuntimeError('scope denied'),
-    )
+async def test_list_integrations_does_not_depend_on_a_variable_read():
+    # A variable read that would fail changes nothing: none is made
+    engine = FakeEngineClient(services=_services_with_catalog_nodes(), env_keys=RuntimeError('scope denied'))
     registry = ToolRegistry()
     integrations.register(registry)
 
     result = await registry.handler('list_integrations')(engine, None, {})
 
     assert result['ok'] is True
-    assert len(result['integrations']) == 2
-    assert {row['status'] for row in result['integrations']} == {'unconfirmed'}
+    assert {row['status'] for row in result['integrations']} == {'set on the node'}
+    assert engine.get_environment_keys_calls == 0
 
 
 # --- name detail --------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_list_integrations_detail_configured_has_wiring_no_setup(monkeypatch):
-    engine = FakeEngineClient(
-        services=_services_with_catalog_nodes(), env_keys=['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY']
-    )
+async def test_list_integrations_detail_of_a_secret_only_node_names_its_settings():
+    engine = FakeEngineClient(services=_services_with_catalog_nodes(), env_keys=_VARIABLES)
     registry = ToolRegistry()
     integrations.register(registry)
 
     result = await registry.handler('list_integrations')(engine, None, {'name': 'store_qdrant'})
 
-    assert result['ok'] is True
-    assert result['name'] == 'store_qdrant'
-    assert result['title'] == 'Qdrant'
-    assert result['status'] == 'configured'
-    assert result['missing'] == []
-    assert result['candidates'] == []
-    assert result['caller_variables'] == ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY']
-    assert result['wiring'] == {
-        'url': '${ROCKETRIDE_QDRANT_URL}',
-        'apikey': '${ROCKETRIDE_QDRANT_APIKEY}',
-    }
-    assert 'setup' not in result
-    assert result['fields'] == [
-        {
-            'path': 'url',
-            'title': 'Cluster URL',
-            'kind': 'text',
-            'required': True,
-            'suggests': 'ROCKETRIDE_QDRANT_URL',
+    # The secret setting by title and path, never a value, a variable or a wiring;
+    # the plain setting that names a variable is not a credential
+    assert result == {
+        'ok': True,
+        'name': 'store_qdrant',
+        'title': 'Qdrant',
+        'fields': [{'path': 'apikey', 'title': 'API key', 'required': True}],
+        'status': 'set on the node',
+        'setup': {
+            'settings': [{'title': 'API key', 'path': 'apikey', 'required': True}],
+            'how': credentials_mod.SECRET_SETUP_HOW,
+            'docs': 'https://qdrant.tech/documentation/',
         },
-        {
-            'path': 'apikey',
-            'title': 'API key',
-            'kind': 'secret',
-            'required': True,
-            'suggests': 'ROCKETRIDE_QDRANT_APIKEY',
-        },
-    ]
-
-
-@pytest.mark.asyncio
-async def test_list_integrations_detail_available_has_setup_block(monkeypatch):
-    engine = FakeEngineClient(
-        services=_services_with_catalog_nodes(), env_keys=[]
-    )  # nothing set, no candidates -> 'available'
-    registry = ToolRegistry()
-    integrations.register(registry)
-
-    result = await registry.handler('list_integrations')(engine, None, {'name': 'store_qdrant'})
-
-    assert result['ok'] is True
-    assert result['status'] == 'available'
-    assert result['missing'] == ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY']
-    assert result['candidates'] == []
-    assert result['caller_variables'] == []
-    assert 'wiring' not in result
-    assert result['setup'] == {
-        'variables': ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY'],
-        'how': credentials_mod.SETUP_HOW,
-        'docs': 'https://qdrant.tech/documentation/',
     }
+    assert engine.get_environment_keys_calls == 0
 
 
 @pytest.mark.asyncio
-async def test_list_integrations_detail_unconfirmed_has_candidates_and_caller_variables(monkeypatch):
-    # A near-miss variable name (token match on QDRANT) but not the exact
-    # suggested name -> 'unconfirmed' with a surfaced candidate.
-    engine = FakeEngineClient(services=_services_with_catalog_nodes(), env_keys=['MY_QDRANT_KEY'])
+async def test_no_reply_of_the_catalog_or_the_tool_holds_a_placeholder_with_the_variables_present():
+    # The caller has every variable the definitions name: a catalog that still
+    # wired variables would answer ${ROCKETRIDE_...} for each node here
+    services = _services_with_catalog_nodes()
+    engine = FakeEngineClient(services=services, env_keys=_VARIABLES)
     registry = ToolRegistry()
     integrations.register(registry)
+    handler = registry.handler('list_integrations')
 
-    result = await registry.handler('list_integrations')(engine, None, {'name': 'store_qdrant'})
+    replies = [await handler(engine, None, {})]
+    for name in ('store_qdrant', 'store_pinecone'):
+        replies.append(await handler(engine, None, {'name': name}))
+    catalog = credentials_mod.catalog_from_definitions(services['services'])
+    for spec in catalog.values():
+        state = credentials_mod.evaluate(spec)
+        replies.append(dataclasses.asdict(spec))
+        replies.append(credentials_mod.describe_state(spec, state))
+        replies.append(credentials_mod.setup_block(spec, state))
 
-    assert result['ok'] is True
-    assert result['status'] == 'unconfirmed'
-    assert result['candidates'] == ['MY_QDRANT_KEY']
-    assert result['caller_variables'] == ['MY_QDRANT_KEY']
-    assert 'wiring' not in result
-    assert 'setup' in result
-
-
-@pytest.mark.asyncio
-async def test_list_integrations_detail_env_error_is_unconfirmed_with_empty_caller_variables(monkeypatch):
-    engine = FakeEngineClient(services=_services_with_catalog_nodes(), env_keys=RuntimeError('scope denied'))
-    registry = ToolRegistry()
-    integrations.register(registry)
-
-    result = await registry.handler('list_integrations')(engine, None, {'name': 'store_qdrant'})
-
-    assert result['ok'] is True
-    assert result['status'] == 'unconfirmed'
-    assert result['caller_variables'] == []
-    assert 'setup' in result
-    assert 'wiring' not in result
+    text = json.dumps(replies)
+    assert '${' not in text
+    assert 'ROCKETRIDE_' not in text
+    assert '"wiring"' not in text
 
 
 @pytest.mark.asyncio
-async def test_list_integrations_unknown_name_is_bad_request(monkeypatch):
+async def test_list_integrations_unknown_name_is_bad_request():
     engine = FakeEngineClient()
     registry = ToolRegistry()
     integrations.register(registry)
@@ -302,76 +255,51 @@ async def test_list_integrations_unknown_name_is_bad_request(monkeypatch):
     assert result['hint']
 
 
-def test_two_auth_method_node_still_asks_for_its_default_token_without_env():
-    # A node with two auth methods (tool_github: PAT or GitHub App) keeps the PAT as the
-    # wired default. If every credential were optional the surface would report
-    # 'configured' with an empty wiring, so the PAT stays required and the App fields
-    # optional. Credentials are read from the node's own properties (no catalog file).
+def test_two_auth_method_node_names_its_default_token_required_and_the_app_key_optional():
+    # A node with two auth methods (PAT or an app) and no credentials block: the
+    # PAT stays required and the app key optional. A plain setting is not listed.
     definitions = {
         'tool_github': {
             'title': 'GitHub',
             'properties': [
-                {'name': 'token', 'type': 'string', 'secret': True, 'env': 'ROCKETRIDE_GITHUB_TOKEN'},
-                {'name': 'appId', 'type': 'string', 'required': False, 'env': 'ROCKETRIDE_GITHUB_APP_ID'},
-                {
-                    'name': 'appKey',
-                    'type': 'string',
-                    'secret': True,
-                    'required': False,
-                    'env': 'ROCKETRIDE_GITHUB_APP_KEY',
-                },
+                {'name': 'token', 'type': 'string', 'secret': True},
+                {'name': 'appId', 'type': 'string', 'required': False},
+                {'name': 'appKey', 'type': 'string', 'secret': True, 'required': False},
             ],
         }
     }
     spec = credentials_mod.catalog_from_definitions(definitions)['tool_github']
 
-    result = credentials_mod.evaluate(spec, [])
+    assert credentials_mod.evaluate(spec)['status'] == credentials_mod.SET_ON_NODE
+    assert credentials_mod.setup_block(spec)['settings'] == [
+        {'title': 'token', 'path': 'token', 'required': True},
+        {'title': 'appKey', 'path': 'appKey', 'required': False},
+    ]
 
-    assert result['status'] != 'configured'
-    assert result['missing'] == ['ROCKETRIDE_GITHUB_TOKEN']
 
-
-def _shipped_tool_github_spec():
-    """The catalog entry derived from the engine's resolved tool_github definition."""
+def test_shipped_tool_github_runs_on_a_github_connection_and_wires_nothing():
+    # tool_github carries a credentials block, so it is judged by connections
+    # alone: never configured, no wiring and no secret setting of its own listed
     pytest.importorskip('engLib', reason='the shipped definitions come from the engine')
     import rocketlib
     from rocketlib import IJson
 
     definitions = IJson.toDict(rocketlib.getServiceDefinitions())['services']
-    return credentials_mod.catalog_from_definitions(definitions)['tool_github']
-
-
-def test_shipped_tool_github_runs_on_a_github_connection_and_wires_no_variable():
-    # tool_github's PAT mode (no credential map) runs on a GitHub connection, so it is judged
-    # by connections alone: no variable becomes a binding, the token's included (the node
-    # reads its token only beside a credential map), nor those named after the map's rows.
-    spec = _shipped_tool_github_spec()
+    spec = credentials_mod.catalog_from_definitions(definitions)['tool_github']
 
     assert spec.connection == 'github'
-    result = credentials_mod.evaluate(
-        spec, ['ROCKETRIDE_GITHUB_TOKEN', 'ROCKETRIDE_GITHUB_CREDENTIAL_REPOSITORY', 'ROCKETRIDE_GITHUB_CREDENTIAL']
-    )
-
-    assert result['status'] == 'unconfirmed'
-    assert 'wiring' not in result
-    assert result['missing'] == []
-
-
-def test_shipped_tool_github_asks_for_no_token_variable_without_env():
-    # The token is the connection's: nothing is missing from the caller's variables
-    spec = _shipped_tool_github_spec()
-
-    result = credentials_mod.evaluate(spec, [])
-
-    assert result['status'] != 'configured'
-    assert result['missing'] == []
+    assert spec.fields == ()
+    described = credentials_mod.describe_state(spec, credentials_mod.evaluate(spec))
+    assert described['status'] == credentials_mod.UNCONFIRMED
+    assert 'wiring' not in described
+    assert '${' not in json.dumps(described)
 
 
 # --- nodes that run on a keyring connection (R276) ----------------------------
 
 
 def _services_with_connection_nodes():
-    """An env node beside three converted nodes: no `env` property, a `credentials` block each."""
+    """Two nodes that take their secret in their own setting beside three with a `credentials` block each."""
     services = _services_with_catalog_nodes()
     services['services'].update(
         {
@@ -420,7 +348,7 @@ def _openai_record(**extra):
 def _connection_engine(**overrides):
     kwargs = {
         'services': _services_with_connection_nodes(),
-        'env_keys': [],
+        'env_keys': _VARIABLES,
         # xai is not served here; anthropic is served but nobody has one
         'credential_types': [{'type': 'openai', 'label': 'OpenAI'}, {'type': 'anthropic', 'label': 'Anthropic'}],
         # The record is the caller's home team's, so it serves their own runs
@@ -444,19 +372,50 @@ async def test_list_integrations_lists_connection_nodes_with_their_readiness():
         'name': 'llm_openai',
         'title': 'OpenAI',
         'status': 'connected',
-        'missing_count': 0,
         'connection': 'openai',
     }
     assert by_name['llm_anthropic']['status'] == 'available'
     assert by_name['llm_xai']['status'] == 'unavailable here'
-    # The env nodes keep their own readiness and carry no connection
-    assert by_name['store_pinecone']['status'] == 'available'
+    # The secret-only nodes keep their own status and carry no connection
+    assert by_name['store_pinecone']['status'] == 'set on the node'
     assert 'connection' not in by_name['store_pinecone']
     # Three round trips whatever the number of types: types, one unfiltered
-    # list and the context
+    # list and the context; and no variable read
     assert engine.credential_types_calls == 1
     assert engine.credential_list_calls == 1
     assert engine.credential_context_calls == 1
+    assert engine.get_environment_keys_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_lists_a_secret_only_node_through_its_block_once_it_gains_one():
+    # The same Pinecone definition with a credentials block added: listed as a
+    # connection node, with nothing else changed
+    services = _services_with_connection_nodes()
+    services['services']['store_pinecone']['credentials'] = {'type': 'pinecone', 'label': 'Pinecone'}
+    engine = _connection_engine(
+        services=services,
+        credential_types=[{'type': 'openai', 'label': 'OpenAI'}, {'type': 'pinecone', 'label': 'Pinecone'}],
+        credential_records=[_openai_record(id='conn-2', name='Vectors', type='pinecone', scope='user')],
+    )
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    rows = {row['name']: row for row in (await registry.handler('list_integrations')(engine, None, {}))['integrations']}
+    detail = await registry.handler('list_integrations')(engine, None, {'name': 'store_pinecone'})
+
+    assert rows['store_pinecone'] == {
+        'name': 'store_pinecone',
+        'title': 'Pinecone',
+        'status': 'connected',
+        'connection': 'pinecone',
+    }
+    assert detail['fields'] == []
+    assert detail['connection'] == 'pinecone'
+    assert detail['setup']['connections'] == [{'id': 'conn-2', 'name': 'Vectors', 'level': 'user'}]
+    assert 'settings' not in detail['setup']
+    # The node without a block is still set on the node
+    assert rows['store_qdrant']['status'] == 'set on the node'
 
 
 @pytest.mark.asyncio
@@ -521,16 +480,4 @@ async def test_list_integrations_detail_of_a_connection_node_names_connections_o
     for leaked in ('https://private.example', 'team-secret-id', 'Research'):
         assert leaked not in reply, leaked
     # A connection node needs no variable read
-    assert engine.get_environment_keys_calls == 0
-
-
-@pytest.mark.asyncio
-async def test_list_integrations_only_connection_nodes_skip_the_variable_read():
-    services = {'services': {k: v for k, v in _services_with_connection_nodes()['services'].items() if 'llm' in k}}
-    engine = _connection_engine(services=services)
-    registry = ToolRegistry()
-    integrations.register(registry)
-
-    await registry.handler('list_integrations')(engine, None, {})
-
     assert engine.get_environment_keys_calls == 0

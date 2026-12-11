@@ -21,7 +21,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""RocketRide SQL global state: the node's settings, and nothing else (R7 §7.6).
+"""RocketRide SQL global state: the node's settings, and nothing else.
 
 The node reaches its database through the database door (``self.database`` on its instance), which the server
 serves: the gateway holds the connection, the credential and the reflected schema. Every caller whose resolved

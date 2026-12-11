@@ -246,7 +246,7 @@ def format_pr_body(report: SyncReport) -> str:
     lines.append('')
     lines.append(
         'Automated sync of provider model lists against the `model` selector of each node: one branch per model, '
-        'keyed by model id. Old pipes keep converting from `legacy.profiles`, which the sync never changes.'
+        'keyed by model id.'
     )
     lines.append('')
 

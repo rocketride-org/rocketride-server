@@ -33,7 +33,6 @@ scores are compared with a margin rather than taken at face value.
 import hashlib
 import os
 import tempfile
-import urllib.request
 
 from ai.common.opencv import cv2
 from rocketlib import debug, warning
@@ -89,11 +88,13 @@ def _fetch(url: str, target: str) -> None:
     Raises:
         OSError: If the response runs past the size bound.
     """
-    # An opener with no proxies, NOT urllib's default: left to itself urllib follows HTTP(S)_PROXY
+    # The outbound helper's opener, NOT urllib's default: left to itself urllib follows HTTP(S)_PROXY
     # from the engine's environment, and a model this node then runs would come from wherever that
-    # named. Where a node's requests go is the node's, as it is for every client it builds.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(url, timeout=_FETCH_TIMEOUT) as response:  # noqa: S310 — fixed https URL
+    # named. It goes through the operator's proxy and trusts the operator's CA when the install names
+    # them, and the checksum still decides whether the file is used (resolve_model).
+    from ai.common.utils.outbound import urllib_opener
+
+    with urllib_opener().open(url, timeout=_FETCH_TIMEOUT) as response:  # noqa: S310 — fixed https URL
         with open(target, 'wb') as fh:
             written = 0
             for chunk in iter(lambda: response.read(1 << 16), b''):

@@ -94,7 +94,7 @@ class IGlobal(IGlobalBase):
         # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
         # roots, the server's outbound CA and the connection's own CA
         from ai.common.utils import no_cookies
-        from ai.common.utils.outbound import httpx_kwargs
+        from ai.common.utils.outbound import connection_httpx_kwargs, httpx_kwargs
 
         cfg = self.config
 
@@ -114,8 +114,9 @@ class IGlobal(IGlobalBase):
         # one of Hotdata's alternate environments its address and private CA
         creds = self.server.credentials('hotdata')
         fields = creds.fields
-        # No environment, the operator's outbound proxy, and the usual roots (certifi's, which httpx otherwise
-        # uses) with the server's outbound CA and the connection's own CA beside them, never instead of them
+        # No environment, and the operator's outbound proxy. A connection that names its own CA trusts it and the
+        # server's outbound CA only; one naming none trusts the usual roots (certifi's, which httpx otherwise
+        # uses) and the server's outbound CA
         ca = str(fields.get('caCertificate') or '')
 
         # Step 3: the clients. The API client sends the key and workspace to
@@ -125,7 +126,7 @@ class IGlobal(IGlobalBase):
         # budget (its job_timeout_secs) rides a per-call view
         self.client = HotdataClient(
             http=httpx.Client(
-                **httpx_kwargs(extra_pem=ca),
+                **connection_httpx_kwargs(ca, base='certifi', pinned=True),
                 cookies=no_cookies(),
                 base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
                 headers={

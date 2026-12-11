@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Live tests of the rocketride_vector agent tools through a running server's vector door (#2587, R7).
+"""Live tests of the rocketride_vector agent tools through a running server's vector door (#2587).
 
 The node no longer connects to a database: every operation is a call on the
 instance's vector door, which the server's doors listener runs against the
@@ -310,7 +310,7 @@ async def test_each_scope_is_its_own_database(rig):
     The config's scope reaches the door: a write through the caller's own scope (@me) is not in the org's.
 
     The caller's own is @me, never an empty scope: the three RocketRide database nodes read an empty scope as
-    @org, as the old nodes did (task_convert's DOOR_SCOPE_WORDS), so an empty scope is the org's database.
+    @org, which is the database every older pipeline meant by it, so an empty scope is the org's database.
     """
     start, empty = rig
     await empty(scope='@me')

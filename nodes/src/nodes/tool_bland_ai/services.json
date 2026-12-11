@@ -93,16 +93,5 @@
 		"label": "Bland AI",
 		"description": "The Bland AI API, with an API key.",
 		"properties": ["bland_ai.apikey"]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Default",
-				"serverName": "bland"
-			}
-		},
-		"dropped": ["apikey"]
 	}
 }

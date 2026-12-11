@@ -32,6 +32,7 @@ import { test } from 'node:test';
 
 import type { ServiceProperty } from 'rocketride';
 
+import type { IConnectionType } from './api';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { buildConnectionCreate } from './model';
 import { CONNECTIONS, DEV, DS, TYPES, seedFor } from './testSeed';
@@ -211,15 +212,12 @@ test('a connection of a type whose secret is optional may hold none, as the serv
 	assert.deepEqual(keyless.secretsSet, []);
 	assert.equal(keyless.secretHint, undefined);
 	assert.deepEqual(api.secretsOf(keyless.id), {});
-	// Given one, then cleared with {}: the secret and its hint go
+	// Given one later; {} on an update is refused, whatever the type requires, since a field left out is kept
 	await api.updateConnection(keyless.id, { secretFields: { password: 'pw-12345678' } });
 	assert.deepEqual(api.secretsOf(keyless.id), { password: 'pw-12345678' });
-	const cleared = await api.updateConnection(keyless.id, { secretFields: {} });
-	assert.deepEqual(cleared.secretsSet, []);
-	assert.equal(cleared.secretHint, undefined);
-	assert.deepEqual(api.secretsOf(keyless.id), {});
-	// A type that requires its key refuses {} on an update too, keeping the key it holds
-	await assert.rejects(api.updateConnection('c3', { secretFields: {} }), /A qdrant connection needs apikey in secretFields/);
+	await assert.rejects(api.updateConnection(keyless.id, { secretFields: {} }), /secretFields names at least one secret field: a secret field left out of an update is kept/);
+	await assert.rejects(api.updateConnection('c3', { secretFields: {} }), /secretFields names at least one secret field/);
+	assert.deepEqual(api.secretsOf(keyless.id), { password: 'pw-12345678' });
 	assert.deepEqual(api.secretsOf('c3'), { apikey: 'prod-key-7c2e' });
 });
 
@@ -237,7 +235,47 @@ test('a sign-in’s grant is a secret field, as the form sends it', async () => 
 	await assert.rejects(api.createConnection({ type: 'google', level: { kind: 'user' }, name: 'mine-3', fields: { authType: 'user', 'user.userAuth': 'grant-token' }, secretFields: { 'service.adminEmail': 'a@b.c' } }), /fields names user\.userAuth: no field of a google connection/);
 });
 
-test('an update replaces the secret, and is checked as a create is', async () => {
+/** A database login with four optional secret fields, and a type requiring both of its two. */
+const SECRET_TYPES: IConnectionType[] = [
+	{
+		type: 'pglogin',
+		label: 'Database login',
+		fields: [
+			{ name: 'host', path: 'host', title: 'Host', type: 'string' },
+			...['password', 'readPassword', 'sslkey', 'sslpassword'].map((name) => ({ name, path: name, title: name, type: 'string', secret: true })),
+		],
+	},
+	{
+		type: 'twokey',
+		label: 'Two keys',
+		fields: [
+			{ name: 'url', path: 'url', title: 'URL', type: 'string' },
+			{ name: 'apikey', path: 'apikey', title: 'Key', type: 'string', secret: true, required: true },
+			{ name: 'signing', path: 'signing', title: 'Signing', type: 'string', secret: true, required: true },
+		],
+	},
+] as IConnectionType[];
+
+test('changing a database password keeps its read password and client key', async () => {
+	const api = createMemoryAgentConnectionsApi({ ...seedFor('admin'), types: [...TYPES, ...SECRET_TYPES] });
+	const held = { password: 'pw-1111', readPassword: 'read-2222', sslkey: 'key-3333', sslpassword: 'kp-4444' };
+	const created = await api.createConnection({ type: 'pglogin', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: held });
+	// The form sends only the field typed: the others stay held
+	const updated = await api.updateConnection(created.id, { secretFields: { password: 'pw-5555' } });
+	assert.deepEqual(api.secretsOf(created.id), { ...held, password: 'pw-5555' });
+	assert.deepEqual([...updated.secretsSet].sort(), ['password', 'readPassword', 'sslkey', 'sslpassword']);
+});
+
+test('changing one of two required secrets needs no retyping of the other', async () => {
+	const api = createMemoryAgentConnectionsApi({ ...seedFor('admin'), types: [...TYPES, ...SECRET_TYPES] });
+	const created = await api.createConnection({ type: 'twokey', level: { kind: 'user' }, name: 'k', fields: { url: 'https://k.example.com' }, secretFields: { apikey: 'key-1111', signing: 'sign-2222' } });
+	await api.updateConnection(created.id, { secretFields: { apikey: 'key-3333' } });
+	assert.deepEqual(api.secretsOf(created.id), { apikey: 'key-3333', signing: 'sign-2222' });
+	// A create still needs both
+	await assert.rejects(api.createConnection({ type: 'twokey', level: { kind: 'user' }, name: 'k2', fields: { url: 'https://k.example.com' }, secretFields: { apikey: 'key-1111' } }), /A twokey connection needs signing in secretFields/);
+});
+
+test('an update edits the secret, and is checked as a create is', async () => {
 	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
 	const created = await api.createConnection({ type: 'postgres', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: { password: 'pw-1111' } });
 	const updated = await api.updateConnection(created.id, { name: 'db-2', secretFields: { password: 'pw-3333' } });
@@ -268,4 +306,45 @@ test('allowing access widens the grant', async () => {
 	assert.deepEqual(allowed.grants, ['gmail.send', 'sheets']);
 	// A sign-in's grant is not a field: its fields are untouched
 	assert.deepEqual(allowed.fields, { authType: 'user' });
+});
+
+test('a held optional secret is removed by name, the others kept, and get says which are held', async () => {
+	const api = createMemoryAgentConnectionsApi({ ...seedFor('admin'), types: [...TYPES, ...SECRET_TYPES] });
+	const held = { password: 'pw-1111', readPassword: 'read-2222', sslkey: 'key-3333', sslpassword: 'kp-4444' };
+	const created = await api.createConnection({ type: 'pglogin', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: held });
+	assert.deepEqual((await api.getConnection!(created.id)).secretFieldsHeld, ['password', 'readPassword', 'sslkey', 'sslpassword']);
+
+	// Removed with another set in the same edit; one not held removes nothing
+	await api.updateConnection(created.id, { secretFields: { password: 'pw-5555' }, clearSecretFields: ['readPassword', 'sslkey'] });
+	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-5555', sslpassword: 'kp-4444' });
+	await api.updateConnection(created.id, { clearSecretFields: ['readPassword'] });
+	const read = await api.getConnection!(created.id);
+	assert.deepEqual(read.secretFieldsHeld, ['password', 'sslpassword']);
+	assert.equal(read.heldUnknown, undefined);
+});
+
+test('a removal the type does not allow is refused, naming it, and nothing changes', async () => {
+	const api = createMemoryAgentConnectionsApi({ ...seedFor('admin'), types: [...TYPES, ...SECRET_TYPES] });
+	const created = await api.createConnection({ type: 'twokey', level: { kind: 'user' }, name: 'k', fields: { url: 'https://k.example.com' }, secretFields: { apikey: 'key-1111', signing: 'sign-2222' } });
+	await assert.rejects(api.updateConnection(created.id, { clearSecretFields: ['apikey'] }), /A twokey connection requires apikey: a required secret field can be replaced, never removed/);
+	await assert.rejects(api.updateConnection(created.id, { clearSecretFields: ['token'] }), /clearSecretFields names token: no secret field of a twokey connection/);
+	await assert.rejects(api.updateConnection(created.id, { clearSecretFields: [] }), /clearSecretFields is a list of the secret fields to remove/);
+	await assert.rejects(api.updateConnection(created.id, { secretFields: { signing: 'sign-3333' }, clearSecretFields: ['signing'] }), /signing cannot be both given in secretFields and removed/);
+	assert.deepEqual(api.secretsOf(created.id), { apikey: 'key-1111', signing: 'sign-2222' });
+});
+
+test('get answers an unknown or unseen connection alike, and a disabled one as not known', async () => {
+	const off = { id: 'c-off', name: 'off-db', type: 'postgres', level: { kind: 'user' as const }, ownerName: 'Rod', origin: '', fields: { host: 'h' }, secretsSet: ['password'], status: 'disabled' as const, secrets: { password: 'pw-1111' } };
+	const api = createMemoryAgentConnectionsApi({ ...seedFor('member'), connections: [...CONNECTIONS, off] });
+	// Unknown, and another team's the caller cannot see: one answer
+	await assert.rejects(api.getConnection!('no-such-row'), /No credential with that id is yours to use/);
+	const unseen = CONNECTIONS.find((row) => row.level.kind === 'team' && row.level.teamId === DS.id)!;
+	await assert.rejects(api.getConnection!(unseen.id), /No credential with that id is yours to use/);
+	// Disabled: which secret fields it holds is not known, and never read as none
+	const read = await api.getConnection!('c-off');
+	assert.equal(read.heldUnknown, true);
+	assert.equal(read.secretFieldsHeld, undefined);
+	assert.match(read.heldUnknownReason ?? '', /enable it to see which secret fields it holds/);
+	// A listing says nothing of what is held
+	assert.equal((await api.listConnections()).find((row) => row.id === 'c-off')?.secretFieldsHeld, undefined);
 });

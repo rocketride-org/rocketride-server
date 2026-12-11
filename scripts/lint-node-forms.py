@@ -47,6 +47,11 @@ rule:
                        engine refuses it.
   base-cycle           a listed field whose ``base`` leads back to itself.
   duplicate-field      two listed names that resolve to the same field.
+  one-of               a ``oneOf`` the server would refuse
+                       (credential_types.read_one_of): not a list of two or
+                       more non-empty groups of the form's short field names,
+                       a name in two groups (or twice in one), a name the form
+                       has no field for, or a field the form requires.
   type-agrees          two files of one credential type must offer the same
                        form: the same label and description, the same fields
                        in the same order (the engine refuses two forms of
@@ -57,6 +62,12 @@ rule:
   secret               a field the committed list (lint-node-forms-secrets.json)
                        holds secret for its type is ``"secret": true`` in the
                        form, with or without the central file.
+  ca-role              a field holding the connection's own CA carries
+                       ``"role": "ca"``, the marker the server finds its CA
+                       fields by (its 64 KB and PEM check, at save and at
+                       use). ``caCertificate`` and ``sslrootcert`` must carry
+                       it; it sits only on a plain text field; and "ca" is the
+                       only role.
   missing-field        while the central file is still there, a field of the
                        type a person enters (its region too, where the type
                        has regions) that the form does not offer.
@@ -69,6 +80,10 @@ rule:
                        resolve without the central file. A name only that file
                        defines stops the engine at the first one it meets, so
                        every one of them is listed at once.
+  env-variable         a field that declares ``"env"``: the variable a pipeline
+                       was to read its value from (``${ROCKETRIDE_<NAME>}``). No
+                       pipeline takes one: a secret is the node's connection's,
+                       any other value is written in the node's setting.
 
 The last rule is what the cut is gated on: the central file goes, and a name
 resolves to the file's own ``propertyDefinitions`` or to the global name space,
@@ -118,8 +133,9 @@ CENTRAL = 'core/services.credentials.json'
 #: Every member a node's own ``credentials`` block may carry. ``type`` names the credential type,
 #: ``label`` and ``description`` name it for a person, ``properties`` are the form's fields, and
 #: ``scopes``, ``when``, ``needs`` and ``matches`` are read by the engine and by the server when it
-#: decides which connection a control is served and what it may reach.
-BLOCK_MEMBERS = ('type', 'label', 'description', 'properties', 'scopes', 'when', 'needs', 'matches')
+#: decides which connection a control is served and what it may reach. ``oneOf`` names the field
+#: groups of which a connection holds exactly one (a password or a token, a host or a URL).
+BLOCK_MEMBERS = ('type', 'label', 'description', 'properties', 'scopes', 'when', 'needs', 'matches', 'oneOf')
 
 #: Members the egress proxy read: where a request went, what it was signed with, what it was allowed
 #: to reach and how it was metered. The proxy is gone, and a node's form carries none of them.
@@ -146,6 +162,13 @@ PROXY_MEMBERS = (
 #: The name the engine defines for every service file, so no file defines it: a constant holding that
 #: file's own protocol, put into the file's own name space before its properties are expanded.
 ENGINE_DEFINES = ('type',)
+
+#: The marker a form's field carries when it holds the connection's own CA (ai.connections.catalogue.CA_ROLE)
+CA_ROLE = 'ca'
+
+#: The names every CA field so far has: each must carry the marker. A new CA field under another name carries
+#: it too, and the server finds it by the marker, not by this list
+CA_FIELD_NAMES = ('caCertificate', 'sslrootcert')
 
 #: The one member of a field a form is expected to rewrite against the central file's, since the
 #: proxy came out of every sentence that described it. Everything else of a field must still match
@@ -603,6 +626,39 @@ def _differs(one: dict, other: dict) -> list[str]:
     return sorted(key for key in set(one) | set(other) if one.get(key) != other.get(key))
 
 
+def one_of_problem(raw, fields: dict) -> str | None:
+    """
+    What the server would refuse in a block's ``oneOf``, as ``credential_types.read_one_of`` reads it, or None.
+
+    Args:
+        raw: The block's ``oneOf`` as written.
+        fields: The form's resolved fields by short name.
+
+    Returns:
+        The sentence a person reads, or None when the groups are ones the server takes.
+    """
+    if not isinstance(raw, list) or len(raw) < 2:
+        return '"oneOf" is not a list of two or more groups of field names'
+    seen: set = set()
+    for group in raw:
+        if not isinstance(group, list) or not group:
+            return '"oneOf" holds a group that is not a non-empty list of field names'
+        for one in group:
+            if not isinstance(one, str) or not one:
+                return '"oneOf" holds a group that is not a non-empty list of field names'
+            if one in seen:
+                return f'"oneOf" names {one} twice'
+            seen.add(one)
+    # Short names, as the server matches them: a dotted definition name is no field of the type
+    unknown = [one for group in raw for one in group if one not in fields]
+    if unknown:
+        return f'"oneOf" names {", ".join(unknown)}, which the form has no field for'
+    required = [one for group in raw for one in group if fields[one].get('required') is True]
+    if required:
+        return f'"oneOf" names {", ".join(required)}, which the form requires: a connection holds one group or another'
+    return None
+
+
 def check_form(name: str, service: dict, context: Context, forms: dict) -> list[Finding]:
     """
     Check one node's connection form: its block, its two sentences, and its fields.
@@ -707,11 +763,31 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
     after = resolve_form(listed, own, context.survives)
     by_name = {field.get('name'): field for field in after.values()}
 
+    # The server refuses a oneOf it cannot read when the node loads: reported here, so a form is not taken unread
+    if 'oneOf' in block:
+        problem = one_of_problem(block['oneOf'], by_name)
+        if problem:
+            out.append(Finding('one-of', name, f'its {kind} block {problem}'))
+
     # A field the committed list holds secret must say so, with or without the central file
     for one in context.secrets.get(kind, []):
         field = by_name.get(one)
         if field is not None and field.get('secret') is not True:
             out.append(Finding('secret', name, f'its {kind} field {one} is not "secret": true'))
+
+    # A CA field carries the marker the server's check finds it by, and the marker sits only on plain text
+    for field in after.values():
+        short, role = field.get('name'), field.get('role')
+        if role is not None and role != CA_ROLE:
+            out.append(
+                Finding('ca-role', name, f'its {kind} field {short} has the role {role!r}: "ca" is the only one')
+            )
+        elif role == CA_ROLE and (field.get('secret') is True or field.get('type') != 'string'):
+            out.append(
+                Finding('ca-role', name, f'its {kind} field {short} is marked "role": "ca" but is not plain text')
+            )
+        elif role is None and short in CA_FIELD_NAMES:
+            out.append(Finding('ca-role', name, f'its {kind} field {short} holds a CA and is not marked "role": "ca"'))
 
     fields = context.central.get(kind)
     if context.types and kind not in context.types:
@@ -755,11 +831,14 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
     form = {
         'label': block.get('label'),
         'description': block.get('description'),
+        'oneOf': block.get('oneOf'),
         'fields': (after, resolve_form(listed, own, context.whole)),
     }
     first, earlier = forms.setdefault(kind, (name, form))
     if earlier is not form:
         differs = [member for member in ('label', 'description') if earlier[member] != form[member]]
+        if earlier['oneOf'] != form['oneOf']:
+            differs.append('its oneOf groups')
         if set(earlier['fields'][0]) != set(after):
             differs.append('the fields it offers')
         elif list(earlier['fields'][0]) != list(after):
@@ -816,6 +895,62 @@ def unresolved_properties(parsed: dict) -> list[Finding]:
     return out
 
 
+def env_declarations(parsed: dict) -> list[Finding]:
+    """
+    Every ``"env"`` a service file declares on a field, anywhere in it.
+
+    A field's ``"env"`` named the variable a pipeline was to fill it from, as ``${ROCKETRIDE_<NAME>}``; the node
+    form offered the placeholder and the integrations catalog wrote it into pipelines. Nothing fills a
+    placeholder, so no field declares one.
+
+    Args:
+        parsed: ``{name: parsed file}``.
+
+    Returns:
+        One finding per declaration, naming where it is and the variable.
+    """
+    out: list[Finding] = []
+
+    def walk(node, where: str, name: str, names: bool = False) -> None:
+        """
+        Report every ``"env"`` in one node of a service file, then walk its members.
+
+        Args:
+            node: The node to search: a dict, a list, or a scalar (ignored).
+            where: The node's dotted path in the file, for the finding.
+            name: The service file's name, for the finding.
+            names: True when ``node`` is a map whose keys are names, not field metadata: a selector's ``enum``
+                map (branch names) or ``propertyDefinitions`` (definition names).
+        """
+        if isinstance(node, dict):
+            value = node.get('env')
+            if isinstance(value, str):
+                out.append(
+                    Finding(
+                        'env-variable',
+                        name,
+                        f'{where or "the file"} declares "env": "{value}": nothing fills a variable; a secret '
+                        "is the node's connection's, or, for a node with no credentials block, a setting marked "
+                        '"secret": true; any other value is written in the node\'s setting',
+                    )
+                )
+            for key, child in node.items():
+                # A field's default is a value the node receives, not field metadata: an "env" in it is the
+                # application's own (an MCP server's environment map may hold {"env": "production"}). A key
+                # of a selector's enum map is a branch name, and one of propertyDefinitions a definition's name,
+                # so a branch or a definition called "default" is still walked
+                if key == 'default' and not names:
+                    continue
+                walk(child, f'{where}.{key}' if where else str(key), name, key in ('enum', 'propertyDefinitions'))
+        elif isinstance(node, list):
+            for index, child in enumerate(node):
+                walk(child, f'{where}[{index}]', name)
+
+    for name in sorted(parsed):
+        walk(parsed[name], '', name)
+    return out
+
+
 def parse_all(root, rev: str | None = None, problems: list | None = None) -> dict:
     """
     Every service file under one repository root, parsed.
@@ -860,6 +995,7 @@ def lint(root, rev: str | None = None, secrets: dict | None = None) -> list[Find
             continue
         out.extend(check_form(name, service, context, forms))
     out.extend(unresolved_properties(parsed))
+    out.extend(env_declarations(parsed))
     return out
 
 

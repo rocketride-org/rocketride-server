@@ -667,7 +667,7 @@ def _fail_once(sdk_method, error: Exception, value) -> None:
     sdk_method.side_effect = answer
 
 
-#: Each retried AzureBlobStore method (R463), the SDK call it makes first (on the blob or the container client),
+#: Each retried AzureBlobStore method, the SDK call it makes first (on the blob or the container client),
 #: what that call answers when it succeeds, and the method's arguments.
 _RETRIED = [
     ('write_object', 'blob', 'upload_blob', None, ('a.bin', b'x')),
@@ -702,7 +702,7 @@ _RETRIED = [
 async def test_every_retried_azure_method_retries_the_sdks_transport_error(
     azure_store, azure_mocks, monkeypatch, method, client, call, value, args
 ):
-    """A ServiceRequestError (it derives from neither ConnectionError nor TimeoutError) is retried, never the store's error (R463)."""
+    """A ServiceRequestError (it derives from neither ConnectionError nor TimeoutError) is retried, never the store's error."""
     import types
 
     from tenacity import wait_none

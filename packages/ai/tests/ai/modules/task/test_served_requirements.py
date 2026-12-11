@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-A published agent's requirements are a function of the versions actually served (R76 gap 1, R301).
+A published agent's requirements are a function of the versions actually served.
 
 The registry (publish rows, artifacts, an app's recorded pipes) and the
 keyring are stand-ins; a stored pipeline's needs are written into it as
@@ -916,7 +916,7 @@ from .test_credentials import _node, _stored, catalog, stores  # noqa: E402, F40
 @pytest.mark.parametrize('wrapped', [False, True])
 async def test_a_served_versions_rows_are_its_credentialed_nodes_read_from_its_bytes(world, monkeypatch, wrapped):
     # CodeRabbit on #3711: the other tests stand in for the extraction; this one reads a stored pipeline
-    # with a credentialed component, flat or wrapped as a .pipe file, through the real conversion
+    # with a credentialed component, flat or wrapped as a .pipe file, through the real extraction
     ring, registry = world
     monkeypatch.setattr(served, '_needs', _REAL_NEEDS)
     pipeline = _stored({**_node('store_1', collection='invoices'), 'name': 'Knowledge base'})

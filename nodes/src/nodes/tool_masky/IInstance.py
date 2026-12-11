@@ -43,7 +43,7 @@ from typing import Any, Dict
 
 from rocketlib import IInstanceBase, warning
 
-from .IGlobal import IGlobal, read_settings
+from .IGlobal import IGlobal, read_call_settings
 from .masky_driver import MaskyDriver
 from .masky_core import LIMITS, MaskyError, check_budget, estimate_turn, media_details, speech_over_limit, split_turns
 
@@ -76,16 +76,31 @@ class IInstance(IInstanceBase):
 
     def _call_settings(self) -> Dict[str, Any]:
         """
-        This call's node settings, read from its settings view with ``read_settings``.
+        This call's node settings: its own, read from its settings view, and its control's gates and budget.
+
+        Read-only mode, deletion, public sharing, the credit cap and the share page
+        are the control's, read from its configuration when it started; a call that
+        sends one as a parameter is refused before this runs (the call's settings
+        overlay refuses a key that is not a parameter).
 
         Returns:
             The settings mapping (action, defaults, gates, budgets, per-action options).
 
         Raises:
-            ValueError: The credit cap or the base URL is unusable.
+            ValueError: The base URL is unusable.
         """
         if self._settings_map is None:
-            self._settings_map = read_settings(self.settings)
+            settings = read_call_settings(self.settings)
+            # The node's settings, never the call's
+            control = self.IGlobal
+            settings.update(
+                read_only=control.read_only,
+                allow_delete=control.allow_delete,
+                allow_public_sharing=control.allow_public_sharing,
+                max_credits_per_call=control.max_credits_per_call,
+                share=control.share,
+            )
+            self._settings_map = settings
         return self._settings_map
 
     def _driver(self) -> MaskyDriver | None:
@@ -114,9 +129,7 @@ class IInstance(IInstanceBase):
     def invoke(self, param: Any) -> Any:  # noqa: ANN401
         driver = self._driver()
         if driver is None:
-            raise RuntimeError(
-                'tool_masky: driver not initialized. Set the API key on the node or in ROCKETRIDE_MASKY_KEY'
-            )
+            raise RuntimeError("tool_masky: driver not initialized. Set the node's API Key")
         return driver.handle_invoke(param)
 
     # ------------------------------------------------------------------
@@ -150,9 +163,7 @@ class IInstance(IInstanceBase):
         driver = self._driver()
         settings = self._call_settings()
         if driver is None:
-            raise RuntimeError(
-                'tool_masky: driver not initialized. Set the API key on the node or in ROCKETRIDE_MASKY_KEY'
-            )
+            raise RuntimeError("tool_masky: driver not initialized. Set the node's API Key")
         action = settings.get('action', 'talking_head')
 
         if action == 'talking_head':
@@ -403,11 +414,23 @@ class IInstance(IInstanceBase):
         media.update(details)
         name = f'{str(job).replace(":", "-")}.{_EXTENSIONS.get(mime, "bin")}'
 
-        from ai.common.avi.descriptor import forward_enriched_audio, forward_enriched_image, forward_enriched_video
+        from ai.common.avi.descriptor import (
+            forward_enriched_audio,
+            forward_enriched_image,
+            forward_enriched_video,
+            next_stream_index,
+        )
 
         if mime.startswith('audio/'):
             forward_enriched_audio(
-                self.instance, None, mime, data, duration=details.get('duration_sec'), format='mp3', name=name
+                self.instance,
+                None,
+                mime,
+                data,
+                duration=details.get('duration_sec'),
+                format='mp3',
+                name=name,
+                stream_index=next_stream_index(self, 'audio'),
             )
         elif mime.startswith('video/'):
             forward_enriched_video(
@@ -419,6 +442,7 @@ class IInstance(IInstanceBase):
                 width=details.get('width'),
                 height=details.get('height'),
                 name=name,
+                stream_index=next_stream_index(self, 'video'),
             )
         else:
             forward_enriched_image(
@@ -429,6 +453,7 @@ class IInstance(IInstanceBase):
                 width=details.get('width'),
                 height=details.get('height'),
                 origin='generated',
+                stream_index=next_stream_index(self, 'image'),
             )
 
         self.instance.writeText(json.dumps(receipt))

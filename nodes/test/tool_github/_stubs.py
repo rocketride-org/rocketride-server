@@ -130,7 +130,7 @@ def call_options(github_client, **overrides) -> types.SimpleNamespace:
     """
     A call's options as ``IInstance._options`` builds them from the schema defaults, with ``overrides``.
 
-    For the tests that wire a stand-in IGlobal: the options are the call's settings,
+    For the tests that wire a stand-in IGlobal: the options are what a call gathers from its control and its settings,
     so such a test sets them on the instance (``inst._call_options``).
 
     Args:

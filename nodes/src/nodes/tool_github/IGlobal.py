@@ -33,11 +33,13 @@ its service's credentials ``when`` gives it one, and beginGlobal fetches it
 (``self.server.credentials('github')``). A GitHub App and a map's rows (with
 the PAT branch's token for the repositories no row names) keep their settings
 in the pipe's config. Every credential reaches GitHub directly.
-The default repository, the read-only gate, the tool allowlist, the GraphQL
-gate and response cap and the rate-limit retry policy are each call's settings
-(``IInstance._options``). The schema validates the scalars; ``node_config``
-keeps the semantic checks it cannot express and ``IValidator`` runs the same
-readers at save time. Which credential serves a call, and the installation
+The read-only gate, the tool allowlist, the GraphQL mutation gate and the
+rate-limit retry policy are the node's configuration too, read here once
+(``node_config.read_control_options``): each widens what a call may do with
+the credential, so no call can change them. The default repository and the
+GraphQL response cap are each call's settings (``IInstance._options``). The
+schema validates the scalars; ``node_config`` keeps the semantic checks it
+cannot express and ``IValidator`` runs the same readers at save time. Which credential serves a call, and the installation
 tokens it mints, live in ``credentials``.
 """
 
@@ -75,15 +77,37 @@ class IGlobal(IGlobalBase):
     #: The one HTTP session this control's requests go through; built at start, closed at end.
     session = None
 
+    #: Whether every write, and every GraphQL mutation, is refused (the node's setting); on until the start reads it
+    read_only: bool = True
+    #: The tools the node publishes and accepts calls for; empty means every tool (the node's setting)
+    tools: frozenset = frozenset()
+    #: Whether graphql may run a mutation when read-only mode is off (the node's setting)
+    graphql_allow_mutations: bool = False
+    #: How long, and how often, a call waits out a GitHub rate limit (the node's settings)
+    retry_policy: github_client.RetryPolicy = github_client.RetryPolicy()
+
     def beginGlobal(self) -> None:
-        """Read the auth branch and the map; on the connection, fetch its token.
+        """Read the gates, the allowlist, the retry policy, the auth branch and the map; fetch a connection's token.
 
         Raises:
-            ValueError: A missing or malformed auth field or map row (``node_config``).
+            ValueError: A missing or malformed auth field or map row, an allowlist naming a tool
+                this node does not implement, or a retry setting out of its range (``node_config``).
         """
         # The resolved config: the active authType branch flattened beside the
         # options, every scalar typed and ranged by the schema
         cfg = self.config
+
+        # The node's settings, not params: a call cannot widen them. Read before any
+        # credential is touched, so a bad value fails the start with nothing opened
+        from .IInstance import validate_tool_names
+
+        options = node_config.read_control_options(cfg)
+        self.read_only = options['readOnly']
+        self.tools = validate_tool_names(options['tools'])
+        self.graphql_allow_mutations = options['graphqlAllowMutations']
+        self.retry_policy = github_client.RetryPolicy(
+            budget_seconds=options['rateLimitBudgetSeconds'], max_retries=options['rateLimitMaxRetries']
+        )
 
         auth = node_config.read_auth(cfg)
         self.auth_type = auth['authType']
@@ -131,6 +155,11 @@ class IGlobal(IGlobalBase):
             raise
 
     def endGlobal(self) -> None:
+        # The control's gates go with it, back to the narrow defaults; its retry policy is dropped
+        self.read_only = True
+        self.tools = frozenset()
+        self.graphql_allow_mutations = False
+        self.retry_policy = None
         self.auth_type = 'pat'
         self.token = ''
         self.app_id = ''

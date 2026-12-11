@@ -6,7 +6,6 @@
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"parameters": {},
 				"type": "chat"
 			}
 		},
@@ -18,8 +17,7 @@
 					"You qualify inbound sales leads. From the message, extract company, role, team size and need. Use the Python tool to compute a score: team size 50 or more gives 40 points, 10 to 49 gives 20, under 10 gives 5; a role containing 'head', 'director', 'vp' or 'cto' gives 30; a stated need with a timeline gives 30.",
 					"Reply with JSON only: {\"company\":..., \"score\":..., \"tier\":\"hot\" (70 or more), \"warm\" (40 to 69) or \"cold\", \"reason\":...}."
 				],
-				"max_waves": 8,
-				"parameters": {}
+				"max_waves": 8
 			},
 			"input": [
 				{
@@ -32,9 +30,7 @@
 			"id": "llm_1",
 			"provider": "llm_anthropic",
 			"config": {
-				"profile": "claude-haiku-4-5",
-				"claude-haiku-4-5": {},
-				"parameters": {}
+				"model": "claude-haiku-4-5"
 			},
 			"control": [
 				{
@@ -46,9 +42,7 @@
 		{
 			"id": "memory_1",
 			"provider": "memory_internal",
-			"config": {
-				"type": "memory_internal"
-			},
+			"config": {},
 			"control": [
 				{
 					"classType": "memory",

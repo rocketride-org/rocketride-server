@@ -1170,8 +1170,6 @@ class ConfigView(Mapping[str, Any]):
     @property
     def param_paths(self) -> frozenset[str]: ...
     @property
-    def env_keys(self) -> frozenset[str]: ...
-    @property
     def params(self) -> List[Dict[str, Any]]: ...
     @property
     def capabilities(self) -> int: ...
@@ -1185,6 +1183,9 @@ class ConfigView(Mapping[str, Any]):
         ...
 
 def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None) -> ConfigView: ...
+def reserved_problems(view: ConfigView) -> List[str]:
+    """The values a node's ``reserved`` declarations forbid in a resolved configuration, one sentence per declaration."""
+    ...
 
 class IGlobalBase:
     """Base class for all Python global driver implementations: one object PER CALLER per node (its control, org and user, and its configuration)."""
@@ -1241,7 +1242,6 @@ class Caller(NamedTuple):
     traceLevel: str
     correlationId: str
     params: Mapping[str, Mapping[str, Any]]
-    env: Mapping[str, str]
 
 NO_CALLER: Caller
 
@@ -1465,8 +1465,8 @@ def isCancelled() -> bool:
     """Return whether the engine or the calling engine thread is cancelled."""
     ...
 
-def releaseGlobals(controlId: str) -> None:
-    """Release a control's IGlobals on every node - every caller's: idle ones end now, held ones at their last binding's release."""
+def releaseGlobals(controlId: str, globalKey: str = '') -> None:
+    """Release a control's IGlobals on every node - every caller's: idle ones end now, held ones at their last binding's release. A globalKey narrows the release to the slots built from that configuration; no key releases every slot of the control."""
     ...
 
 def getTask() -> Optional[Dict[str, Any]]:

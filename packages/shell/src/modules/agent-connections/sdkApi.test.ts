@@ -180,7 +180,7 @@ test('a keyring record is a connection: its own team’s, what it allows, its us
 
 test('a connection the server says cannot be used carries its problem, and nodes choosing it need attention', async () => {
 	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
-	// The list answers a problem for it (R198): carried as the server words it
+	// The list answers a problem for it: carried as the server words it
 	const { client } = fakeClient({ list: async () => [{ ...RECORD, scopes: ['docs'], problem }] });
 	const api = sdkAgentConnectionsApi(client);
 	const [connection] = await api.listConnections();
@@ -245,7 +245,7 @@ test('a create names its team and sends its scopes among the fields; update, del
 	// An update sends only the changes named
 	await api.updateConnection('k1', { fields: { url: 'u', scopes: ['docs', 'more'] } });
 	assert.deepEqual(sent.find(([call]) => call === 'update'), ['update', { id: 'k1', changes: { fields: { url: 'u', scopes: ['docs', 'more'] } } }]);
-	// ... and what the form loaded, when it says (R254)
+	// ... and what the form loaded, when it says
 	await api.updateConnection('k1', { fields: { url: 'u', scopes: ['more'] }, scopesLoaded: ['docs'] });
 	assert.deepEqual(sent.filter(([call]) => call === 'update').at(-1), ['update', { id: 'k1', changes: { fields: { url: 'u', scopes: ['more'] }, scopesLoaded: ['docs'] } }]);
 	await api.deleteConnection('k1');
@@ -322,4 +322,35 @@ test('a test for a node sends its targets and component, and keeps each target a
 		{ scope: 'sales', tier: 'write', ok: true, message: 'logged in', pgvector: false },
 		{ scope: 'sales', tier: 'read', ok: false, message: 'refused' },
 	]);
+});
+
+test('get answers which secret fields are held, a clear is sent by name, and an SDK without get falls back to the list', async () => {
+	const { client, sent } = fakeClient({
+		get: async (id) => {
+			sent.push(['get', id]);
+			return { ...RECORD, secretFieldsHeld: ['apikey'] };
+		},
+	});
+	const api = sdkAgentConnectionsApi(client);
+	const read = await api.getConnection!('k1');
+	assert.deepEqual(sent.find(([call]) => call === 'get'), ['get', 'k1']);
+	assert.deepEqual(read.secretFieldsHeld, ['apikey']);
+	assert.equal(read.heldUnknown, undefined);
+
+	// Not known: carried as such, never as an empty list
+	const off = sdkAgentConnectionsApi(fakeClient({ get: async () => ({ ...RECORD, heldUnknown: true, heldUnknownReason: 'not active' }) }).client);
+	const unknown = await off.getConnection!('k1');
+	assert.equal(unknown.heldUnknown, true);
+	assert.equal(unknown.secretFieldsHeld, undefined);
+	assert.equal(unknown.heldUnknownReason, 'not active');
+
+	// A clear goes by name, beside what else changed
+	await api.updateConnection('k1', { clearSecretFields: ['signing'] });
+	assert.deepEqual(sent.filter(([call]) => call === 'update').at(-1), ['update', { id: 'k1', changes: { clearSecretFields: ['signing'] } }]);
+
+	// An SDK of an earlier release has no get: the listed row, which names none held
+	const older = await sdkAgentConnectionsApi(fakeClient().client).getConnection!('k1');
+	assert.equal(older.id, 'k1');
+	assert.equal(older.secretFieldsHeld, undefined);
+	await assert.rejects(sdkAgentConnectionsApi(fakeClient().client).getConnection!('nope'), /No credential with that id is yours to use/);
 });

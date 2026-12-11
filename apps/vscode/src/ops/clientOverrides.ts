@@ -17,9 +17,9 @@
 // refcounting is broker state, not host policy.)
 // =============================================================================
 
-// Deep imports on purpose — ext-host-safe .ts leaves (see busHost.ts).
-import { registerOpHandlers } from 'shell/src/ops/busOps';
-import type { IOpBus, OpImplTable } from 'shell/src/ops/busOps';
+// The shell's DOM-free entry (see busHost.ts).
+import { registerOpHandlers } from 'shell/core';
+import type { IOpBus, OpImplTable } from 'shell/core';
 import type { HostOpMap } from 'shared/ops/hostOps';
 import type { ConnectionManager } from '../connection/connection';
 import { DeployManager } from '../connection/deploy-manager';
@@ -41,14 +41,7 @@ function slotClient(connectionManager: ConnectionManager, connection?: 'dev' | '
 export function registerVscodeClientOverrides(bus: IOpBus, connectionManager: ConnectionManager): void {
 	const impls: OpImplTable<HostOpMap> = {
 		'host.env.get': async (p) => slotClient(connectionManager, p.connection).account.getEnv(p.scope, p.scopeId),
-		'host.env.set': async (p) => {
-			const result = await slotClient(connectionManager, p.connection).account.setEnv(p.scope, p.env, p.scopeId);
-			// Env-gate consumers (ProjectProvider) watch the slot's manager.
-			const manager = p.connection === 'deploy' ? DeployManager.getDeployInstance() : connectionManager;
-			// eslint-disable-next-line @typescript-eslint/no-explicit-any
-			(manager as any).emit?.('shell:envKeysChanged');
-			return result;
-		},
+		'host.env.set': async (p) => slotClient(connectionManager, p.connection).account.setEnv(p.scope, p.env, p.scopeId),
 	};
 	registerOpHandlers<HostOpMap>(bus, impls);
 }

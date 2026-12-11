@@ -20,6 +20,7 @@ Focus areas:
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import errno
 import heapq
@@ -33,6 +34,7 @@ import pytest
 from rocketride import EVENT_TYPE
 
 from ai.modules.task import task_server as task_server_module
+from ai.modules.task.pipeline import FORMAT_MARKER_MISSING, FORMAT_MARKER_MISSING_VERSION
 from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
 from ai.modules.task.types import TaskError
@@ -59,6 +61,7 @@ def _make_server(*, config=None, web_server=None):
         TaskServer: a test-ready instance.
     """
     ts = TaskServer.__new__(TaskServer)
+    ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
     ts._engines = EngineRegistry()
     ts._engine_unavailable = {}
@@ -69,6 +72,7 @@ def _make_server(*, config=None, web_server=None):
     ts._engine_restarts = {}
     ts._restart_tasks = set()
     ts._release_tasks = set()
+    ts._ttl_stops = set()
     ts._connections = {}
     ts._connection_id = 0
     ts._unauthed_by_ip = {}
@@ -615,6 +619,64 @@ def test_verify_control_sys_admin_bypasses():
     assert TaskServer._verify_control(control, account, 'task.data') is control
 
 
+def _seen_run(owner_kind, caller_id, *, team_id='team-1', org_id='org-1', run_kind=None):
+    """A run as run_view reads it: its owner, its caller, its ledger team and paying org."""
+    owner_id = {'user': caller_id or 'user-a', 'team': team_id, 'org': org_id}[owner_kind]
+    return SimpleNamespace(
+        owner_kind=owner_kind,
+        owner_id=owner_id,
+        run_kind=run_kind or ('dev' if owner_kind == 'user' else 'deploy'),
+        caller_id=caller_id,
+        teamId=team_id if owner_kind != 'org' else '',
+        orgId=org_id,
+    )
+
+
+def _seer(user_id='user-a', *, team_perms=('task.data',), org_admin=False):
+    """A person of org-1 holding ``team_perms`` on team-1."""
+    return SimpleNamespace(
+        userId=user_id,
+        sysPermissions=[],
+        organization={
+            'id': 'org-1',
+            'permissions': ['org.admin'] if org_admin else [],
+            'teams': [{'id': 'team-1', 'permissions': list(team_perms)}],
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    'account, run',
+    [
+        # own: an org run's caller sees their own (task status, its pipeline, a subscription by its id)
+        (_seer('user-a'), _seen_run('org', 'user-a')),
+        # team: task.monitor on the run's team
+        (_seer('user-z', team_perms=('task.monitor',)), _seen_run('team', 'user-a')),
+        # org: an org admin sees a member's @me run
+        (_seer('user-z', team_perms=(), org_admin=True), _seen_run('user', 'user-a', run_kind='deploy')),
+    ],
+)
+def test_verify_control_task_monitor_asks_run_view(account, run):
+    """task.monitor asks to SEE the run: the one rule (run_view) answers, not the owner's permission list."""
+    assert TaskServer._verify_control(run, account, 'task.monitor') is run
+
+
+def test_verify_control_task_monitor_refuses_a_run_the_person_does_not_see():
+    """A member without a view of another caller's run is refused it, uniformly."""
+    member = _seer('user-b', team_perms=('task.data', 'task.control'))
+    with pytest.raises(PermissionError, match="'task.monitor' denied"):
+        TaskServer._verify_control(_seen_run('team', 'user-a'), member, 'task.monitor')
+    with pytest.raises(PermissionError, match='no permissions for this task'):
+        TaskServer._verify_control(_seen_run('org', 'user-a'), member, 'task.monitor')
+    # A member's personal dev run is theirs: an org admin of the same org is refused it
+    admin = _seer('user-z', team_perms=(), org_admin=True)
+    with pytest.raises(PermissionError):
+        TaskServer._verify_control(_seen_run('user', 'user-a', run_kind='dev'), admin, 'task.monitor')
+    # Acting is unchanged: an org run's caller holds task.data on it and no task.control
+    with pytest.raises(PermissionError, match="'task.control' denied"):
+        TaskServer._verify_control(_seen_run('org', 'user-a'), _seer('user-a'), 'task.control')
+
+
 # ---------------------------------------------------------------------------
 # Connection registry — _dapbase_on_connected / _dapbase_on_disconnected
 # ---------------------------------------------------------------------------
@@ -833,7 +895,7 @@ async def test_cleanup_tasks_skips_running_task(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=0.0, now=None):
+def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=None, now=None):
     """
     Register a real TaskControl idle for ``idle`` seconds and schedule its expiry.
 
@@ -843,7 +905,8 @@ def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=0.0, now=
         ttl: The control's idle ttl (0 = no idle limit).
         idle: Seconds since the control's last activity.
         run_kind: ``'dev'`` counts the engine's pipeline events as activity.
-        pipeline_event: The engine's last dev pipeline event (monotonic).
+        pipeline_event: The engine's last dev pipeline event (monotonic);
+            default: the last activity, never newer (#4235).
         now: Monotonic time of the registration (default: the machine's clock).
 
     Returns:
@@ -851,9 +914,9 @@ def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=0.0, now=
     """
     task = MagicMock()
     task.is_task_complete = MagicMock(return_value=False)
-    task.last_pipeline_event = pipeline_event
     control = TaskControl(id=key, key=key, run_kind=run_kind, ttl=ttl, task=task)
     control.last_activity = (time.monotonic() if now is None else now) - idle
+    task.last_pipeline_event = control.last_activity if pipeline_event is None else pipeline_event
     ts._task_control[key] = control
     ts._schedule_control(control)
     return control
@@ -929,6 +992,7 @@ async def test_remove_task_calls_stop_and_broadcasts():
     task.stop_task = AsyncMock()
     task.is_task_complete.return_value = False
     task.is_live = True
+    task.left_running = False
     task.release.return_value = 0
     # The control's one hold: the engine's last
     task.holds = frozenset({key})
@@ -1248,6 +1312,17 @@ async def test_monitor_ttl_reaps_a_task_that_stayed_silent(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_monitor_ttl_reaps_a_silent_task_while_the_clock_is_below_its_ttl():
+    """The helper's control idle for its ttl is released with the clock below the ttl: no test here depends on uptime (#4235)."""
+    ts = _make_server()
+    ts.stop_task = AsyncMock()
+    _ttl_control(ts, 'early', ttl=900, idle=900, now=100.0)
+
+    assert await ts._ttl_cycle(100.0) == 1
+    ts.stop_task.assert_awaited_once_with('early', reason='ttl')
+
+
+@pytest.mark.asyncio
 async def test_monitor_ttl_spares_a_task_whose_clock_was_reset(monkeypatch):
     """Activity after scheduling re-schedules: a busy control survives its stale deadline."""
     ts = _make_server()
@@ -1289,6 +1364,32 @@ async def test_monitor_ttl_drops_the_stale_entry_of_a_replaced_control(monkeypat
 
     ts.stop_task.assert_not_awaited()
     assert len(ts._control_expiry) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_ttl_stop_that_does_not_end_holds_no_other_check():
+    """A stop whose runtime does not take its signals runs on by itself; the pass still releases the next control."""
+    ts = _make_server()
+    stopped = []
+
+    async def stop_task(key, reason='user'):
+        stopped.append((key, reason))
+        if key == 'stuck':
+            await asyncio.Event().wait()
+
+    ts.stop_task = stop_task
+    # The stuck control's deadline is the earlier one: the pass pops it first
+    _ttl_control(ts, 'stuck', ttl=100, idle=300)
+    _ttl_control(ts, 'idle', ttl=100, idle=150)
+
+    assert await asyncio.wait_for(ts._ttl_cycle(), timeout=5) == 2
+    assert stopped == [('stuck', 'ttl'), ('idle', 'ttl')]
+    (stuck,) = ts._ttl_stops
+    assert not stuck.done()
+
+    # The server's shutdown ends it with its other background tasks
+    await ts.shutdown()
+    assert stuck.cancelled()
 
 
 # ---------------------------------------------------------------------------
@@ -1528,4 +1629,43 @@ async def test_start_task_refuses_a_spec_without_a_project_id_naming_the_field()
 
     assert excinfo.value.code == TaskError.INVALID_ARGUMENT
     assert excinfo.value.field == 'project_id'
+    assert ts._task_control == {}
+
+
+@pytest.mark.asyncio
+async def test_start_task_refuses_a_dev_spec_without_its_format_marker():
+    """A dev run of a pipeline with no root ``schema: 2`` is refused on ``pipeline``, and nothing is registered."""
+    ts = _make_server()
+    pipeline = _launch_pipeline()
+    del pipeline['schema']
+
+    with pytest.raises(TaskError) as excinfo:
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}}, conn=MagicMock(), **LAUNCH_IDENTITY
+        )
+
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'pipeline'
+    assert str(excinfo.value) == FORMAT_MARKER_MISSING
+    assert ts._task_control == {}
+
+
+@pytest.mark.asyncio
+async def test_start_task_refuses_a_deployment_run_without_its_format_marker_saying_to_publish_again():
+    """A deployment run starts a registry version: its refusal says to add the marker and publish again."""
+    ts = _make_server()
+    pipeline = _launch_pipeline()
+    del pipeline['schema']
+
+    with pytest.raises(TaskError) as excinfo:
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+            conn=MagicMock(),
+            run_kind='deploy',
+            **LAUNCH_IDENTITY,
+        )
+
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'pipeline'
+    assert str(excinfo.value) == FORMAT_MARKER_MISSING_VERSION
     assert ts._task_control == {}

@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The process-wide registry of local model weights (``ai.common.models.shared``, R27).
+The process-wide registry of local model weights (``ai.common.models.shared``).
 
 Stand-in loaders count their loads, so the tests show one copy per model,
 device and options; the user count and the idle hold; one load at a time in
@@ -308,7 +308,7 @@ def test_a_wait_for_the_shared_lock_is_reported_as_queue_wait(monkeypatch):
         staticmethod(lambda model, raw, batch_size, fields, **kw: [{} for _ in range(batch_size)]),
     )
     reported = []
-    # The wrapper's own reference to the engine's metrics (R389)
+    # The wrapper's own reference to the engine's metrics
     monkeypatch.setattr(
         mod,
         '_metrics',

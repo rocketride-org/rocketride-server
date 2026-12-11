@@ -139,26 +139,5 @@
 		"label": "DeepL",
 		"description": "The DeepL API (Pro or Free), with an API key.",
 		"properties": ["deepl.apikey", "deepl.region"]
-	},
-	//
-	// Optional:
-	//		A pipe saved with a key converts: the key is dropped with a warning
-	//		(a person chooses a connection for the node). No warn rule names a
-	//		Free key: a legacy.warn message names the stored value, and that
-	//		value is the key itself; the first call names a Free key on a Pro
-	//		connection instead (IInstance.WRONG_REGION_FREE_KEY).
-	//
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "DeepL",
-				"targetLang": "EN-US",
-				"formality": "default",
-				"modelType": ""
-			}
-		},
-		"dropped": ["apikey"]
 	}
 }

@@ -113,6 +113,13 @@ class CredentialRecord(CredentialSummary):
             key: its plain sending fields (endpoint, region, host, port,
             TLS) as the proxy reads them, never a secret, so the person
             entering the key sees where it will go. Absent otherwise.
+        secretFieldsHeld: On a ``get`` answer, the names of the secret
+            fields it holds, sorted, never a value. Absent otherwise, and
+            when the server cannot say (``heldUnknown``).
+        heldUnknown: On a ``get`` answer, True when the server cannot say
+            which secret fields it holds: not active, or a saved secret
+            that does not open. Never beside ``secretFieldsHeld``.
+        heldUnknownReason: Why ``heldUnknown``, in words a person reads.
     """
 
     fields: dict[str, Any]
@@ -123,6 +130,9 @@ class CredentialRecord(CredentialSummary):
     usedBy: NotRequired[int]
     problem: NotRequired[str]
     sendingTo: NotRequired[dict[str, Any]]
+    secretFieldsHeld: NotRequired[list[str]]
+    heldUnknown: NotRequired[bool]
+    heldUnknownReason: NotRequired[str]
 
 
 class CredentialTargetResult(TypedDict):

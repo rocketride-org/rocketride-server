@@ -414,6 +414,26 @@ def test_pack_refuses_a_symlink_whose_real_location_leaves_the_pipe_directory(tm
         pack_pipe(os.path.join(folder, 'link.pipe'))
 
 
+def test_pack_refuses_a_file_reached_through_a_directory_link_that_leaves_the_pipe_directory(tmp_path):
+    """The same rule through a DIRECTORY link, which every account can make, so it is proved on Windows too."""
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'README.md').write_text('not yours', encoding='utf-8')
+    folder = _folder(tmp_path, 'junction', {'junction.pipe': _pipe_json({'readme': 'out/README.md'})})
+    link = os.path.join(folder, 'out')
+    if os.name == 'nt':
+        # A junction needs no privilege, unlike the symlink the case above needs; what the refusal
+        # rests on is realpath, which resolves one. os.path.islink() does NOT answer True for a
+        # junction, so a check written on that would have packed the file outside.
+        import _winapi
+
+        _winapi.CreateJunction(str(outside), link)
+    else:
+        os.symlink(str(outside), link, target_is_directory=True)
+    with pytest.raises(ValueError, match='out/README.md resolves outside'):
+        pack_pipe(os.path.join(folder, 'junction.pipe'))
+
+
 def test_pack_refuses_a_non_pipe_invalid_json_an_invalid_block_and_an_oversized_readme(tmp_path):
     folder = _folder(
         tmp_path,

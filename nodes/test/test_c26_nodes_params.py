@@ -887,12 +887,16 @@ def test_bland_ai_places_each_call_with_its_own_defaults(monkeypatch):
 # ==== tool_filesystem ============================================================
 
 
-def test_filesystem_gates_each_call_by_its_own_policy():
-    # The node keeps nothing on its control: the control is its config
-    control = control_config('tool_filesystem')
-    default = _call('nodes.tool_filesystem', control)
+def test_filesystem_gates_every_call_by_its_controls_policy():
+    # The gates and the whitelist are the control's configuration: a call cannot widen them
+    default = _call('nodes.tool_filesystem', _control('nodes.tool_filesystem', 'tool_filesystem'))
     deleting = _call(
-        'nodes.tool_filesystem', control, {'allowDelete': True, 'pathWhitelist': [{'whitelistPattern': '^docs/'}]}
+        'nodes.tool_filesystem',
+        _control(
+            'nodes.tool_filesystem',
+            'tool_filesystem',
+            {'allowDelete': True, 'pathWhitelist': [{'whitelistPattern': '^docs/'}]},
+        ),
     )
 
     assert not default._is_method_allowed('delete_file')
@@ -903,11 +907,13 @@ def test_filesystem_gates_each_call_by_its_own_policy():
     deleting._check_path('docs/file.txt')
 
 
-def test_filestore_sinks_each_call_by_its_own_settings():
-    control = control_config('filestore')
-    default = _call('nodes.tool_filesystem', control)._policy()
+def test_filestore_sinks_every_call_by_its_controls_settings():
+    default = _call('nodes.tool_filesystem', _control('nodes.tool_filesystem', 'filestore'))._policy()
     custom = _call(
-        'nodes.tool_filesystem', control, {'targetDir': 'exports/', 'onConflict': 'overwrite', 'emitUrl': True}
+        'nodes.tool_filesystem',
+        _control(
+            'nodes.tool_filesystem', 'filestore', {'targetDir': 'exports/', 'onConflict': 'overwrite', 'emitUrl': True}
+        ),
     )._policy()
 
     assert (default.target_dir, default.on_conflict.name, default.emit_url) == ('output/', 'UNIQUE', False)

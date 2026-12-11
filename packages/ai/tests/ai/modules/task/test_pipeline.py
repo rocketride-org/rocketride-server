@@ -6,12 +6,18 @@ omits an explicit ``source`` field. It scans every component, returns the id
 of the single ``config.mode == 'Source'`` component, and refuses to guess
 when the pipeline contains more than one.
 
-``substituted_env`` identifies the submitted references used in validation.
+No helper here fills a ``${...}``: it is text, passed on as written (``test_placeholders_as_text.py``).
 """
 
 import pytest
 
-from ai.modules.task.pipeline import resolve_implied_source, substituted_env
+import ai.modules.task.pipeline as pipeline_module
+from ai.modules.task.pipeline import (
+    FORMAT_MARKER_MISSING,
+    FORMAT_MARKER_MISSING_VERSION,
+    format_marker_problem,
+    resolve_implied_source,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -169,12 +175,41 @@ def test_mode_match_is_case_sensitive_and_exact(mode_value):
 
 
 # ---------------------------------------------------------------------------
-# substituted_env
+# No placeholder is filled
 # ---------------------------------------------------------------------------
 
 
-def test_substituted_env_lists_only_the_references_that_resolve():
-    """Missing, non-ROCKETRIDE_ and unreferenced variables are not substitutions."""
-    pipeline = {'a': '${ROCKETRIDE_ONE}', 'b': 'x ${ROCKETRIDE_MISSING} ${OTHER}', '${ROCKETRIDE_TWO}': 1}
-    env = {'ROCKETRIDE_ONE': 'v1', 'ROCKETRIDE_TWO': 'v2', 'OTHER': 'v3', 'ROCKETRIDE_UNUSED': 'v4'}
-    assert substituted_env(pipeline, env) == {'ROCKETRIDE_ONE': 'v1', 'ROCKETRIDE_TWO': 'v2'}
+def test_no_helper_fills_a_placeholder_from_an_environment():
+    """The fillers and the prefix that let a ``ROCKETRIDE_`` placeholder through are gone: a ``${...}`` stays text."""
+    for name in ('resolve_pipeline_env', 'references_env', 'substituted_env', 'ALLOWED_ENV_PREFIX'):
+        assert not hasattr(pipeline_module, name), name
+
+
+# ---------------------------------------------------------------------------
+# The format marker: the root schema, stored as the integer 2 and nothing else
+# ---------------------------------------------------------------------------
+
+
+def test_a_pipeline_with_the_integer_marker_passes():
+    assert format_marker_problem({'schema': 2, 'components': []}) is None
+
+
+@pytest.mark.parametrize(
+    'marker',
+    [
+        pytest.param(True, id='a bool (True is an int in Python)'),
+        pytest.param(2.0, id='a real equal to 2'),
+        pytest.param('2', id='a string'),
+        pytest.param(None, id='null'),
+        pytest.param(1, id='another integer'),
+    ],
+)
+def test_a_marker_that_is_not_the_integer_2_is_refused(marker):
+    """The same set the engine refuses: only a JSON integer whose value is 2 is the marker."""
+    assert format_marker_problem({'schema': marker, 'components': []}) == FORMAT_MARKER_MISSING
+
+
+def test_no_marker_is_refused_and_a_registry_version_says_to_publish_again():
+    assert format_marker_problem({'components': []}) == FORMAT_MARKER_MISSING
+    assert format_marker_problem({'components': []}, version=True) == FORMAT_MARKER_MISSING_VERSION
+    assert format_marker_problem('not a pipeline') == FORMAT_MARKER_MISSING

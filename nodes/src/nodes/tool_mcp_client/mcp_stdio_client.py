@@ -44,7 +44,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ai.common.child_environment import child_environment
-from ai.common.egress_chat import sanitize_provider_message
 from hosting import is_shared_host
 
 if TYPE_CHECKING:
@@ -58,56 +57,35 @@ except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
     from mcp_tools_list import fetch_all_tool_entries
 
 
-#: Characters of a stdio server's stderr an error quotes: its end, where a failed server says why. The sanitizer
-#: shows no more than this of any text either, so a longer tail would only be cut again.
-STDERR_LIMIT = 300
+#: What a server that stopped before it answered is told of its environment: it inherits none of the engine's
+#: variables (no ROCKETRIDE_* either), so a variable it needs, a RocketRide server's ROCKETRIDE_URI and key
+#: included, is set in this node's own setting. Nothing the server printed is quoted: its stderr goes to the null
+#: device (McpStdioClient.start), and a quote of a process's own output is only as safe as the masking it passes
+ENV_SETTING_HINT = (
+    "Set any variable it needs in this node's Environment variables "
+    '(ROCKETRIDE_URI and ROCKETRIDE_APIKEY for the RocketRide server).'
+)
 
-#: Characters of stderr kept before the quote is cut: the quote's own and as many again, so a credential label
-#: (``password:``) the final cut would separate from its value is still beside it when the sanitizer reads it
-_STDERR_WINDOW = 2 * STDERR_LIMIT
 
-#: What the error says of stderr whose last :data:`_STDERR_WINDOW` characters hold no line break: the line's start,
-#: and any label in it, is lost, so none of it is quoted
-_STDERR_ONE_LONG_LINE = f'(the end of a line over {_STDERR_WINDOW} characters, not quoted)'
+def _exit_message(req_id: Optional[int], code: Optional[int], *, sending: bool = False) -> str:
+    """
+    The error for a server that exited before answering, or before a message could be sent to it.
+
+    It says when, the exit code when the server has one, and where a variable it needs goes; nothing the server
+    printed.
+
+    Args:
+        req_id: The request's id, or None for a notification.
+        code: The server's exit code, or None while it still runs.
+        sending: The server went before a message could be sent, not while one waited for its answer.
+    """
+    when = f'before a message could be sent (id={req_id})' if sending else f'while waiting for response (id={req_id})'
+    exited = f' with code {code}' if code is not None else ''
+    return f'MCP server exited {when}{exited}. {ENV_SETTING_HINT}'
 
 
 class McpProtocolError(RuntimeError):
     pass
-
-
-def _stderr_tail(stream: Any) -> str:  # noqa: ANN401
-    """The end of a stdio server's stderr, at most :data:`STDERR_LIMIT` characters, made safe to quote in an error.
-
-    The stream is read to its end in pieces, keeping only the last
-    :data:`_STDERR_WINDOW` characters, so a server that wrote megabytes costs
-    no more memory than that. The window goes through the shared
-    provider-message sanitizer whole, once, so a label and its value stay
-    together even across a line break (``password:`` at one line's end, the
-    value on the next) or inside a quoted secret that wraps; the sanitizer
-    then keeps its end (a server's stderr can echo its configuration, keys
-    and endpoints included).
-    """
-    # Step 1: the window, whatever was read when the stream fails; whether anything came before it
-    window, cut = '', False
-    try:
-        while chunk := stream.read(STDERR_LIMIT):
-            joined = window + chunk
-            if len(joined) > _STDERR_WINDOW:
-                cut = True
-                joined = joined[-_STDERR_WINDOW:]
-            window = joined
-    except Exception:
-        pass
-
-    # Step 2: the window's first line may have lost its start, a label with it: dropped whole. With no
-    # line break the window is the middle of one line (a quoted secret's tail, say): none of it is quoted
-    if cut:
-        if '\n' not in window:
-            return _STDERR_ONE_LONG_LINE
-        window = window.split('\n', 1)[1]
-
-    # Step 3: the whole window made safe at once, every label beside its value across line breaks; its end kept
-    return sanitize_provider_message(window, keep_end=True)
 
 
 @dataclass(frozen=True)
@@ -163,16 +141,19 @@ class McpStdioClient:
             )
 
         # The server inherits nothing else from the engine: the OS basics it needs to
-        # start and the pipelines' ROCKETRIDE_* namespace (child_environment), then the
-        # node's own env setting, which wins (a variable the server needs, AWS_PROFILE
-        # say, goes in that setting)
+        # start (child_environment, no ROCKETRIDE_* name), then the node's own env
+        # setting, which wins (a variable the server needs, AWS_PROFILE or
+        # ROCKETRIDE_URI say, goes in that setting)
         env = child_environment(self._env)
 
+        # Its stderr goes to the null device: nothing reads it, so nothing can wait on it, and a server that writes
+        # a great deal neither blocks on a full pipe nor fills a disk. An error names where a variable goes and the
+        # exit code, never what the server printed (_exit_message)
         self._proc = self._process.popen(
             [self._command, *self._args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding='utf-8',
             bufsize=1,
@@ -234,11 +215,6 @@ class McpStdioClient:
                     proc.stdout.close()
             except Exception:
                 pass
-            try:
-                if proc.stderr:
-                    proc.stderr.close()
-            except Exception:
-                pass
 
     def list_tools(self) -> List[McpToolDef]:
         tools = fetch_all_tool_entries(self._request, error_cls=McpProtocolError)
@@ -294,8 +270,19 @@ class McpStdioClient:
         if proc is None or proc.stdin is None:
             raise RuntimeError('MCP stdio client not started')
         line = json.dumps(msg, ensure_ascii=False)
-        proc.stdin.write(line + '\n')
-        proc.stdin.flush()
+        try:
+            proc.stdin.write(line + '\n')
+            proc.stdin.flush()
+        except OSError:
+            # The server closed its stdin, as a server that stopped at start does (a missing variable, before the
+            # initialize request is written): the same error as an exit while waiting
+            raise RuntimeError(_exit_message(msg.get('id'), self._exit_code(proc), sending=True)) from None
+
+    @staticmethod
+    def _exit_code(proc: Any) -> Optional[int]:  # noqa: ANN401
+        """The server's exit code, or None while it still runs (or for a process that cannot say)."""
+        poll = getattr(proc, 'poll', None)
+        return poll() if poll is not None else None
 
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
         proc = self._proc
@@ -310,9 +297,9 @@ class McpStdioClient:
 
             line = proc.stdout.readline()
             if not line:
-                # Process ended or stdout closed: the end of its stderr says why, bounded and sanitized
-                err = _stderr_tail(proc.stderr) if proc.stderr else ''
-                raise RuntimeError(f'MCP server exited while waiting for response (id={req_id}). stderr: {err}')
+                # Process ended or stdout closed. The commonest cause is a variable the server needs and does not
+                # have (rocketride_mcp stops on a missing ROCKETRIDE_URI), so the error names where it goes
+                raise RuntimeError(_exit_message(req_id, self._exit_code(proc)))
 
             line = line.strip()
             if not line:

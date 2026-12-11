@@ -132,17 +132,5 @@
 				}
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"instructions": [
-					"Please provide a detailed and helpful response to the following question:"
-				]
-			}
-		},
-		"dropped": []
 	}
 }

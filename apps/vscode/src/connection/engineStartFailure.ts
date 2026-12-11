@@ -23,7 +23,7 @@
 
 /**
  * ENGINE START FAILURE — the connection status an engine's start that ends
- * without a connection leaves (R567).
+ * without a connection leaves.
  *
  * An engine's start reports progress ('working'), which the connection
  * manager shows as `connecting`, and then ends in 'ready', 'error' or 'idle'.

@@ -117,11 +117,8 @@ def new_profile_fields(provider_config: Dict[str, Any], services_path: Path) -> 
 
     A node whose service declares a ``credentials`` block (converted to the
     egress proxy) holds no key: its key is the connection's, kept in the
-    keyring, so a profile must never get an ``apikey`` field again. And a
-    field the node's ``legacy.dropped`` lists (``apikey``, a ``base_url`` or
-    ``serverbase`` that moved into the connection) is gone from its schema,
-    so writing it into a profile would bring it back. Both are left out,
-    whatever the defaults or the provider's ``extra_profile_fields`` say.
+    keyring, so a profile must never get an ``apikey`` field again, whatever
+    the defaults or the provider's ``extra_profile_fields`` say.
 
     These fields stay on the new profile the merger builds. None of them
     reaches the services file: a branch of the ``model`` selector is written
@@ -137,12 +134,8 @@ def new_profile_fields(provider_config: Dict[str, Any], services_path: Path) -> 
     fields = {**_DEFAULT_EXTRA_FIELDS, **provider_config.get('extra_profile_fields', {})}
     service = load_services(str(services_path))
     gone = set()
-    if isinstance(service, dict):
-        if isinstance(service.get('credentials'), dict):
-            gone.add('apikey')
-        legacy = service.get('legacy')
-        if isinstance(legacy, dict):
-            gone.update(str(name).split('.')[-1] for name in legacy.get('dropped') or [])
+    if isinstance(service, dict) and isinstance(service.get('credentials'), dict):
+        gone.add('apikey')
     return {name: value for name, value in fields.items() if name.split('.')[-1] not in gone}
 
 

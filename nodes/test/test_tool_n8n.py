@@ -88,7 +88,8 @@ def test_services_schema_only_shows_relevant_n8n_fields():
     fields = service['propertyDefinitions']
 
     assert fields['tool_n8n.apiKey']['optional'] is True
-    assert fields['tool_n8n.apiKey']['env'] == 'ROCKETRIDE_N8N_KEY'
+    # No setting reads a ${ROCKETRIDE_*} variable of its own: an n8n connection holds the URL and credentials
+    assert not [name for name, field in fields.items() if 'env' in field]
     assert _selector(service, 'mode') == {
         'sync': ['tool_n8n.syncTimeout'],
         'async': ['tool_n8n.asyncTimeout'],
@@ -112,14 +113,12 @@ def test_services_schema_only_shows_relevant_n8n_fields():
     }
     top_level = {prop for prop in service['properties'] if isinstance(prop, str)}
     assert branch_fields.isdisjoint(top_level)
-    # a credential the selected auth kind sends is required once that branch is selected
-    for field in (
-        'tool_n8n.webhookHeaderName',
-        'tool_n8n.webhookHeaderValue',
-        'tool_n8n.webhookUser',
-        'tool_n8n.webhookToken',
-    ):
-        assert fields[field]['required'] is True, field
+    # The header name is required once its branch is selected. The credential each kind sends is optional in the
+    # schema (signing in with a connection, the node holds none of its own); on its own settings the start refuses
+    # a missing one in the schema's words (test_tool_n8n_connection.py)
+    assert fields['tool_n8n.webhookHeaderName']['required'] is True
+    for field in ('tool_n8n.webhookHeaderValue', 'tool_n8n.webhookUser', 'tool_n8n.webhookToken'):
+        assert 'required' not in fields[field] and fields[field]['optional'] is True, field
 
 
 class _PreventDefault(Exception):
@@ -145,6 +144,8 @@ def _build_import_stubs():
     rocketlib.IGlobalBase = IGlobalBase
     rocketlib.engine = importlib.import_module('rocketlib.engine')
     rocketlib.config = importlib.import_module('rocketlib.config')
+    # IGlobal refuses a missing webhook credential with the engine's own ConfigError, as the schema did
+    rocketlib.ConfigError = rocketlib.config.ConfigError
     rocketlib.Entry = object
     rocketlib.tool_function = lambda **kwargs: lambda f: f  # pass-through decorator
     rocketlib.debug = lambda *a, **kw: None
@@ -612,8 +613,10 @@ def _make_instance(**overrides):
 
 def test_async_requires_api_key():
     inst = _make_instance(api_key='')
-    with pytest.raises(ValueError, match='API key'):
+    with pytest.raises(ValueError, match=r"the node's API Key \(X-N8N-API-KEY\)") as raised:
         inst._run_webhook('enrich', {}, test_mode=False)
+    # The node's field, never a variable: no ROCKETRIDE_* name reaches a task
+    assert 'ROCKETRIDE_' not in str(raised.value)
 
 
 def test_async_sync_short_circuit_when_data_returned(monkeypatch):
@@ -1027,7 +1030,10 @@ def test_emit_binary_to_image_lane():
     inst._emit_binary('image/png', b'XYZ')
     kinds = [c[0] for c in inst.instance.calls]
     assert kinds == ['image', 'image', 'image']  # BEGIN, WRITE, END
-    write_call = [c for c in inst.instance.calls if len(c) == 4][0]
+    # Selected by ACTION, not by length: this read "the first call with four elements",
+    # which meant the WRITE only while the BEGIN carried three. The BEGIN carries a
+    # descriptor now, so length picked the BEGIN and compared its JSON against the bytes
+    write_call = [c for c in inst.instance.calls if c[1] == A.WRITE][0]
     assert write_call[3] == b'XYZ'
 
 
@@ -1120,7 +1126,7 @@ def test_a_call_cannot_change_tls_verification(monkeypatch):
 
     def record(name, answer):
         def stub(*a, **kw):
-            verify.append((name, kw.get('verify')))
+            verify.append((name, kw.get('verify_tls')))
             return answer
 
         return stub
@@ -1198,3 +1204,57 @@ def test_pipeline_flush_keeps_a_stream_still_arriving_for_the_next_flush():
     fields, files = sent[1]
     assert fields == {}
     assert files == {'image_0': ('image_0.png', b'abcd', 'image/png')}
+
+
+@pytest.mark.parametrize(
+    'mime,lane',
+    [('image/png', 'image'), ('audio/mpeg', 'audio'), ('video/mp4', 'video')],
+)
+def test_binary_from_a_workflow_describes_its_stream_on_begin(mime, lane):
+    """Whatever a workflow returns describes itself: this BEGIN carried no payload at all.
+
+    The engine used to build a description for an empty BEGIN out of the object being
+    read. It forwards what the producer sends now, and ``description_from_payload`` answers
+    None for an absent payload, so a receiver got nothing for anything n8n returned.
+    Everything here is known before the first byte - the bytes are complete - so the size
+    is declared, and ``origin`` is ``generated`` because a workflow made them.
+    """
+    pytest.importorskip('ai.common.avi.descriptor')
+
+    inst = _bin_inst()
+    inst.instance = _FakeInstance(listeners=(lane,))
+    inst._emit_binary(mime, b'abcd')
+
+    # The whole triplet went out on that lane, and the payload rides the BEGIN
+    assert [call[1] for call in inst.instance.calls] == [A.BEGIN, A.WRITE, A.END]
+    begin = inst.instance.calls[0]
+    assert begin[0] == lane and begin[2] == mime
+    assert len(begin) == 4, f'the BEGIN carries no payload argument: {begin!r}'
+
+    # The description IS the payload: these four keys and nothing around them. The lane
+    # it went out on, asserted above, is what says whether these bytes are image or audio
+    sent = json.loads(bytes(begin[3]).decode('utf-8'))
+    assert sent == {
+        'origin': 'generated',
+        'size': 4,
+        'source_mime': mime,
+        'stream_index': 0,
+    }
+
+    # The bytes still go out on their own write, untouched by the descriptor
+    assert inst.instance.calls[1][3] == b'abcd'
+
+
+def test_two_streams_on_one_lane_are_numbered_in_turn():
+    """A workflow that returns two pictures for one object numbers them 0 and 1, as the engine did."""
+    pytest.importorskip('ai.common.avi.descriptor')
+
+    inst = _bin_inst()
+    inst.instance = _FakeInstance(listeners=('image',))
+    inst._emit_binary('image/png', b'first')
+    inst._emit_binary('image/png', b'second-one')
+
+    numbers = [
+        json.loads(bytes(call[3]).decode('utf-8'))['stream_index'] for call in inst.instance.calls if call[1] == A.BEGIN
+    ]
+    assert numbers == [0, 1], inst.instance.calls

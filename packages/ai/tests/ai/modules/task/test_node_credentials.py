@@ -192,6 +192,7 @@ def _engine(*controls, shared=False, self_driven=False):
     engine._bindings = {}
     engine._task_metrics = None
     engine.streams = ChannelStreams()
+    engine.handed_rows = set()
     return engine
 
 
@@ -263,6 +264,30 @@ async def test_engine_level_work_on_a_private_engine_gets_its_one_controls_row(k
     body = await _fetch(_engine(_control('row-a'), self_driven=self_driven))
 
     assert body['fields']['apikey'] == 'placeholder-a-key'
+
+
+@pytest.mark.asyncio
+async def test_an_engine_level_fetch_registers_its_values_for_masking(keyring):
+    """A C++ node's endpoint asks with no binding: what it is handed is masked in that control's output too.
+
+    The masking is the HANDLER's, registered before it replies, so it cannot depend on who asked - and this is
+    what lets a C++ node's fetch (engine-level, no correlationId) need no masking code of its own.
+    """
+    from ai.modules.task import credential_scrub
+
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    control = _control('row-a')
+    try:
+        body = await _fetch(_engine(control))
+
+        # Served in the clear to the asker, which is the point of the call
+        assert body['fields']['apikey'] == 'placeholder-a-key'
+
+        # And held against that control's output from now on
+        line = 'request failed: placeholder-a-key was refused'
+        assert credential_scrub.mask(line, [control.key]) == 'request failed: *** was refused'
+    finally:
+        credential_scrub.release_control(control.key)
 
 
 @pytest.mark.asyncio
@@ -550,6 +575,48 @@ async def test_two_callers_of_one_control_each_get_their_own_row(keyring):
     assert second['fields']['apikey'] == 'placeholder-b-personal-key'
 
 
+@pytest.mark.asyncio
+async def test_another_callers_own_row_is_recorded_on_the_control_and_the_controls_own_is_not(keyring):
+    """The row a fetch chose for another caller is kept on the control, so a write of it can reach the IGlobal.
+
+    The control's own row is in its credentials already; only the rows its other callers' fetches chose are not.
+    """
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    control = _control('row-a')
+    control.caller_rows = set()
+    engine = _engine(control)
+    engine.admit_binding('cid-a', control.key, _caller('user-a'))
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+
+    await _fetch(engine, 'cid-a')
+    assert control.caller_rows == set()
+
+    await _fetch(engine, 'cid-b')
+    assert control.caller_rows == {'row-b'}
+
+
+@pytest.mark.asyncio
+async def test_every_row_handed_to_an_engine_is_recorded_on_the_engine(keyring):
+    """Failing first: only the control kept the rows, and it goes when its engine stops.
+
+    An engine a stop left running still holds what it was handed, after its controls are gone: the engine keeps
+    every row a fetch handed it, any caller's, so a revocation of one signals its stop again.
+    """
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    control = _control('row-a')
+    engine = _engine(control)
+    engine.handed_rows = set()
+    engine.admit_binding('cid-a', control.key, _caller('user-a'))
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+
+    await _fetch(engine, 'cid-a')
+    await _fetch(engine, 'cid-b')
+
+    assert engine.handed_rows == {'row-a', 'row-b'}
+
+
 # ==== Another caller's row is held to the checks the start made of the control's own ===================
 
 
@@ -815,3 +882,48 @@ def test_the_handler_is_registered_on_the_data_channel():
 
     assert node_credentials.COMMAND == 'credential.get'
     assert 'credential.get' in task_channel._commands
+
+
+# ==== Another caller's row is recorded before it is read, for a write of it that lands meanwhile ==========
+
+
+@pytest.mark.asyncio
+async def test_another_callers_row_is_recorded_on_the_control_before_it_is_read(keyring, monkeypatch):
+    """A write of the row that lands while it is read still finds the control: it is recorded before the read."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    control = _control('row-a')
+    control.caller_rows = set()
+    engine = _engine(control)
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+    seen = []
+    read = node_credentials._read_row
+
+    def reading(*args, **kwargs):
+        seen.append(set(control.caller_rows))
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(node_credentials, '_read_row', reading)
+    await _fetch(engine, 'cid-b')
+
+    assert seen == [{'row-b'}]
+
+
+@pytest.mark.asyncio
+async def test_the_row_is_recorded_on_the_engine_before_it_is_read(keyring, monkeypatch):
+    """Failing first: the engine kept the row after its secret was read, so a revocation landing meanwhile missed it."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    control = _control('row-a')
+    engine = _engine(control)
+    engine.admit_binding('cid-a', control.key, _caller('user-a'))
+    seen = []
+    read = node_credentials._read_row
+
+    def reading(*args, **kwargs):
+        seen.append(set(engine.handed_rows))
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(node_credentials, '_read_row', reading)
+    await _fetch(engine, 'cid-a')
+
+    assert seen == [{'row-a'}]

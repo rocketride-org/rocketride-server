@@ -138,14 +138,21 @@ def test_one_driver_serves_two_calls_through_their_own_views():
 
 
 def test_an_instance_works_through_its_calls_view_of_the_driver(monkeypatch):
-    """The instance builds its view from its own settings (read_settings), never the control's."""
+    """The instance builds its view from its own settings (read_call_settings) and its control's gates."""
     d, _client = _driver()
     inst = IInstanceMod.IInstance()
-    inst.IGlobal = types.SimpleNamespace(driver=d)
-    monkeypatch.setattr(
-        IInstanceMod, 'read_settings', lambda settings: {'read_only': True, 'include_media_urls': False, **settings}
+    inst.IGlobal = types.SimpleNamespace(
+        driver=d,
+        read_only=True,
+        allow_delete=False,
+        allow_public_sharing=False,
+        max_credits_per_call=0.5,
+        share='private',
     )
-    inst.settings = {'action': 'live'}
+    monkeypatch.setattr(IInstanceMod, 'read_call_settings', lambda settings: {'include_media_urls': False, **settings})
+    # A call's settings that would lift the gate: the control's wins
+    inst.settings = {'action': 'live', 'read_only': False}
     view = inst._driver()
     assert view is inst._driver()
     assert view._settings['action'] == 'live' and view._client is d._client
+    assert (view._settings['read_only'], view._settings['max_credits_per_call']) == (True, 0.5)

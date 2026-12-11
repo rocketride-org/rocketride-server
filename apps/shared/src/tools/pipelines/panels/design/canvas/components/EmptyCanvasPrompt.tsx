@@ -216,7 +216,7 @@ export default function EmptyCanvasPrompt({ instantiateTemplate, onNodeAdded }: 
 		// required leaf has no default. Non-configurable definitions never
 		// need configuration.
 		const service = servicesJson?.[providerKey];
-		const formDataValid = hasConfigurableSchema(service) ? validateConfig(service, constantMarkers(service)).length === 0 : true;
+		const formDataValid = hasConfigurableSchema(service) ? validateConfig(service, constantMarkers(service), providerKey).length === 0 : true;
 		onNodeAdded(nodeId, formDataValid);
 	};
 

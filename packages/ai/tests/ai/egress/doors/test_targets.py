@@ -41,9 +41,12 @@ from ai.common.server_env import check_server_environment
 from ai.egress.doors.backend import DoorRefusal
 from ai.egress.doors.targets import (
     DSN_TTL,
+    STORE_ROOT_QUERY_REFUSAL,
     TargetNotCreated,
     TargetResolver,
+    TargetRetired,
     broker_configured,
+    provisioner_key,
     store_root,
     to_sqlalchemy_url,
 )
@@ -52,12 +55,24 @@ from ai.modules.task.door_scope import DoorScope
 BROKER = {'RR_DB_BROKER_URL': 'https://broker.example/provision', 'RR_DB_BROKER_TOKEN': 'broker-token'}
 
 
-class FakeProvisioner:
-    """The account's ``resolve_db_dsn``: a DSN per call, or a raise."""
+#: What an older provisioner answers the look-only call: it has no such route
+NO_LOOKUP_ROUTE = RuntimeError('DB broker rejected provision for this account (HTTP 404)')
 
-    def __init__(self, error: Exception = None) -> None:
+
+class FakeProvisioner:
+    """The account's ``resolve_db_dsn``: a DSN per call, or a raise; and its ``lookup_db_dsn``: ``lookup``."""
+
+    def __init__(self, error: Exception = None, lookup: Any = NO_LOOKUP_ROUTE) -> None:
         self.calls: List[Tuple[str, str, str]] = []
         self.error = error
+        self.lookup = lookup
+        self.lookups: List[Tuple[str, str, str]] = []
+
+    async def lookup_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> Any:
+        self.lookups.append((client_id, scope, owner_id))
+        if isinstance(self.lookup, Exception):
+            raise self.lookup
+        return self.lookup
 
     async def resolve_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> str:
         self.calls.append((client_id, scope, owner_id))
@@ -154,6 +169,37 @@ def test_the_store_root_is_the_filesystem_stores_own(monkeypatch, tmp_path):
     assert store_root() == tmp_path
 
 
+@pytest.mark.parametrize('resolved', [True, False], ids=['root path', 'url only'])
+def test_a_store_root_holding_a_question_mark_is_refused_naming_rr_store_url(monkeypatch, tmp_path, resolved):
+    # Failing first: the root was answered as it is, and every owner's sqlite:///<root>/... URL read what follows the
+    # '?' as its query: every scope's file was one file, and one scope's DELETE reached another's rows
+    from ai.account.store import Store
+
+    root = tmp_path / 'a?b'
+    backend = SimpleNamespace(_url=f'filesystem://{root.as_posix()}', _root_path=root if resolved else None)
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: SimpleNamespace(raw_store=lambda: backend)))
+    with pytest.raises(DoorRefusal) as refused:
+        store_root()
+    assert str(refused.value) == STORE_ROOT_QUERY_REFUSAL and 'RR_STORE_URL' in str(refused.value)
+    # The operator's path is not in the words a node is answered with
+    assert 'a?b' not in str(refused.value) and tmp_path.name not in str(refused.value)
+
+    resolver = TargetResolver(environ={})
+    with pytest.raises(DoorRefusal):
+        _resolve(resolver, None, '=org/org-1')
+
+
+def test_two_scopes_under_a_plain_root_are_two_sqlite_databases(tmp_path):
+    # The mutation pair, read the way the engine reads each target's URL: the database is the scope's own file
+    from sqlalchemy.engine import make_url
+
+    resolver = TargetResolver(environ={}, root=lambda: tmp_path)
+    user = _resolve(resolver, None, '=user/u1', org='org-1')
+    team = _resolve(resolver, None, '=team/t1', org='org-1')
+    assert make_url(user.url).database != make_url(team.url).database
+    assert Path(make_url(user.url).database) == Path(user.key)
+
+
 # ==== create=False: the probe's resolver creates nothing ==========================
 
 
@@ -178,7 +224,8 @@ def test_without_create_a_broker_target_is_answered_from_the_cache_only(tmp_path
     clock = Clock()
     resolver = TargetResolver(environ=BROKER, clock=clock, root=lambda: tmp_path)
     scope = DoorScope('org-1', '=org/org-1')
-    # Not cached: the provisioner, whose one call creates, is never asked, and whether it exists is not known
+    # Not cached, and the provisioner has no look-only call: its create call is never made, and whether the
+    # database exists is not known
     with pytest.raises(TargetNotCreated) as missing:
         asyncio.run(resolver.target_for(account, scope, create=False))
     assert missing.value.known is False and missing.value.target.url == '' and missing.value.target.key == 'org-1'
@@ -192,6 +239,51 @@ def test_without_create_a_broker_target_is_answered_from_the_cache_only(tmp_path
     with pytest.raises(TargetNotCreated):
         asyncio.run(resolver.target_for(account, scope, create=False))
     assert len(account.calls) == 1
+
+
+def _looked_up(lookup: Any, tmp_path: Any) -> Tuple[Any, FakeProvisioner]:
+    """An uncached broker target asked for with ``create=False``: what came back, and the account."""
+    account = FakeProvisioner(lookup=lookup)
+    resolver = TargetResolver(environ=BROKER, clock=Clock(), root=lambda: tmp_path)
+    try:
+        target = asyncio.run(resolver.target_for(account, DoorScope('org-1', '=team/t1'), create=False))
+    except TargetNotCreated as missing:
+        return ('not created', missing.known), account
+    except DoorRefusal as refused:
+        return ('refused', type(refused).__name__), account
+    return ('target', target.url, target.dialect), account
+
+
+def test_without_create_an_uncached_broker_target_that_exists_is_looked_up_and_answered(tmp_path):
+    dsn = 'postgresql://role:pw@pooler:5432/t_team?sslmode=require'
+    outcome, account = _looked_up(dsn, tmp_path)
+    assert outcome == ('target', to_sqlalchemy_url(dsn), 'postgresql')
+    # The look-only call, with /provision's body; the call that creates is never made
+    assert account.lookups == [('org-1', 'team', 't1')] and account.calls == []
+
+
+def test_without_create_an_uncached_broker_target_the_provisioner_does_not_have_is_known_not_created(tmp_path):
+    outcome, account = _looked_up(None, tmp_path)
+    assert outcome == ('not created', True)
+    assert account.calls == []
+
+
+@pytest.mark.parametrize(
+    'failure',
+    [NO_LOOKUP_ROUTE, RuntimeError('DB broker unreachable: timed out'), NotImplementedError('no /provision URL')],
+)
+def test_without_create_a_provisioner_that_cannot_say_leaves_it_not_known(tmp_path, failure):
+    # An older provisioner, an unreachable one, or a broker URL with no sibling route: not checked, as before
+    outcome, account = _looked_up(failure, tmp_path)
+    assert outcome == ('not created', False)
+    assert account.calls == []
+
+
+def test_without_create_a_retired_broker_target_is_refused_as_an_open_refuses_it(tmp_path):
+    retired = RuntimeError('this RocketRide cloud database has been retired and cannot be used (HTTP 409: retained)')
+    outcome, account = _looked_up(retired, tmp_path)
+    assert outcome == ('refused', 'TargetRetired')
+    assert account.calls == []
 
 
 # ==== With a broker ==============================================================
@@ -249,10 +341,125 @@ def test_a_retired_target_is_refused_and_its_dsn_dropped():
     assert len(retired.calls) == 2
 
 
+class _HeldProvisioner(FakeProvisioner):
+    """A provisioner whose answer is held after it is made, until the test lets it through."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.answered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def resolve_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> str:
+        dsn = await super().resolve_db_dsn(client_id, scope, owner_id)
+        self.answered.set()
+        await self.release.wait()
+        return dsn
+
+
+def test_a_409_also_refuses_an_earlier_answer_for_the_same_target_still_in_flight():
+    # Failing first: two opens of one target; the first got its DSN and waited to cache it, the second met the
+    # provisioner's 409. The 409 dropped only the cached DSN, so the first answer then cached the retired one for
+    # DSN_TTL, and later opens reached the retired database without asking
+    async def run():
+        resolver = TargetResolver(environ=BROKER, clock=Clock())
+        held = _HeldProvisioner()
+        retired = FakeProvisioner(RuntimeError('retired (HTTP 409: dropping)'))
+        first = asyncio.ensure_future(resolver.target_for(held, DoorScope('org-1', '=team/t1')))
+        await held.answered.wait()
+        with pytest.raises(TargetRetired):
+            await resolver.target_for(retired, DoorScope('org-1', '=team/t1'))
+        held.release.set()
+        with pytest.raises(TargetRetired):
+            await first
+        return resolver
+
+    resolver = asyncio.run(run())
+    assert 'team:t1' not in resolver._dsns and resolver._retired == {}
+
+
+def test_a_retirement_while_the_provisioner_answers_is_neither_cached_nor_used():
+    # Failing first: an answer the provisioner gave before the account retired the target, but not yet cached when
+    # the retirement came, was cached for DSN_TTL, so opens reached the retired database until it expired
+    async def run(retire: bool):
+        resolver = TargetResolver(environ=BROKER, clock=Clock())
+        held = _HeldProvisioner()
+        opening = asyncio.ensure_future(resolver.target_for(held, DoorScope('org-1', '=team/t1')))
+        await held.answered.wait()
+        if retire:
+            resolver.retire('team:t1')
+        held.release.set()
+        try:
+            target = await opening
+        except TargetRetired as refused:
+            return None, refused, resolver
+        return target, None, resolver
+
+    target, refused, resolver = asyncio.run(run(True))
+    assert target is None and refused.key == 'team:t1' and 'retired' in str(refused)
+    assert 'team:t1' not in resolver._dsns
+    # The record of it lasts only while answers are in flight
+    assert resolver._retired == {} and resolver._asking == 0
+    # The mutation pair: the same answer with no retirement is cached and used
+    target, refused, resolver = asyncio.run(run(False))
+    assert refused is None and target.key == 'team:t1' and 'team:t1' in resolver._dsns
+    # A retirement with nothing in flight drops the DSN and records nothing
+    resolver.retire('team:t1')
+    assert 'team:t1' not in resolver._dsns and resolver._retired == {}
+
+
 def test_another_provisioner_failure_is_raised_as_the_servers_own():
     resolver = TargetResolver(environ=BROKER, clock=Clock())
     with pytest.raises(RuntimeError):
         _resolve(resolver, FakeProvisioner(RuntimeError('DB broker unreachable: timed out')), '=org/org-1')
+
+
+# ==== The provisioner's key ======================================================
+
+
+@pytest.mark.parametrize(
+    'kind, org, owner, key',
+    [
+        pytest.param('user', 'org-1', 'u1', 'user:org-1:u1', id='user'),
+        pytest.param('team', 'org-1', 't1', 'team:t1', id='team'),
+        pytest.param('team', '', 't1', 'team:t1', id='team-without-its-org'),
+        pytest.param('org', 'org-1', '', 'org-1', id='org'),
+        pytest.param('org', 'org-1', 'not-read', 'org-1', id='org-owner-not-read'),
+    ],
+)
+def test_the_provisioner_key_of_each_kind(kind, org, owner, key):
+    assert provisioner_key(kind, org, owner) == key
+
+
+@pytest.mark.parametrize(
+    'kind, org, owner',
+    [
+        pytest.param('user', '', 'u1', id='user-without-its-org'),
+        pytest.param('user', 'org-1', '', id='user-without-its-id'),
+        pytest.param('team', 'org-1', '', id='team-without-its-id'),
+        pytest.param('org', '', 'x', id='org-without-its-id'),
+        pytest.param('group', 'org-1', 'g1', id='unknown-kind'),
+        pytest.param('', 'org-1', 'u1', id='no-kind'),
+    ],
+)
+def test_the_provisioner_key_refuses_an_unknown_kind_or_a_missing_id(kind, org, owner):
+    with pytest.raises(ValueError):
+        provisioner_key(kind, org, owner)
+
+
+@pytest.mark.parametrize(
+    'owner, kind, owner_id',
+    [
+        pytest.param('=user/u1', 'user', 'u1', id='user'),
+        pytest.param('=team/t1', 'team', 't1', id='team'),
+        pytest.param('=org/org-1', 'org', '', id='org'),
+    ],
+)
+def test_a_broker_target_is_named_by_the_one_key_rule_a_retirement_uses(tmp_path, owner, kind, owner_id):
+    # The key an open caches its DSN under, and the key the account's retirement ends the handles of, are one
+    resolver = TargetResolver(environ=BROKER, root=lambda: tmp_path)
+    target = _resolve(resolver, FakeProvisioner(), owner)
+    assert target.kind == kind
+    assert target.key == provisioner_key(kind, 'org-1', owner_id)
 
 
 @pytest.mark.parametrize(

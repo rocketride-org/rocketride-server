@@ -19,8 +19,8 @@ The flag resets on ``execve``, so every process that should be private calls
 and interpreter startup, then the ``ai`` package import). It covers only the
 calling process: anything that process starts is a separate process.
 
-On Linux the engine binary also clears the flag itself at native start
-(R348), before any Python runs, unless a developer kept it with
+On Linux the engine binary also clears the flag itself at native start,
+before any Python runs, unless a developer kept it with
 ``RR_DUMPABLE=1`` (never honoured for ``--saas`` or ``--hosted``). This
 module's call stays: it is what a hosted engine and ``RR_PROC_PRIVATE=1``
 rely on, and it wins over ``RR_DUMPABLE``.

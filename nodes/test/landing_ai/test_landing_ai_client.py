@@ -403,16 +403,8 @@ def test_each_service_declares_the_landing_ai_credential_and_no_key_or_region(se
     assert service['propertyDefinitions']['landing_ai.apikey']['secret'] is True
     declared = json.dumps([service['properties'], service['propertyDefinitions']])
     assert 'api_key' not in declared and '"env"' not in declared
-    # A pipe written with a key or a region converts: both are dropped, never refused
-    assert {'api_key', 'region'} <= set(service['legacy']['dropped'])
-    assert 'refuse' not in service['legacy']
-    # Two notices, by key: the key's loss, naming no value ("secret", which an old profile's pipe needs too), and
-    # the region a pipe stored, named so a connection of that region is chosen
-    warns = {warn['key']: warn for warn in service['legacy']['warn']}
-    assert set(warns) == {'api_key', 'region'}
-    assert warns['api_key'].get('secret') is True and '{value}' not in warns['api_key']['message']
-    assert 'choose a Landing.ai connection of the {value} region' in warns['region']['message']
-    assert 'secret' not in warns['region']
+    # The old-format section is gone: no pipeline is converted any more
+    assert 'legacy' not in service
 
 
 @pytest.mark.parametrize(

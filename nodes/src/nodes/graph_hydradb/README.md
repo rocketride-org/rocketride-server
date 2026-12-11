@@ -62,14 +62,13 @@ attempting a network probe.
 
 **Collection** partitions memory operations inside the chosen database and
 defaults to `default`. Change it to isolate separate users or workspaces that
-share a HydraDB database. It is a per-call parameter: a pipeline may expose it
-in its `parameters` map, and each call may then send its own collection, so one
-node serves every user or workspace. It is not a tool argument: no tool takes a
-collection, and an agent cannot choose one through its tool calls, so it stays
-in the collection its caller picked. The call's collection applies to
-ingestion, recall, and relation inspection alike, so a memory stored in one
-collection is not retrieved by a call that names another. A collection that is
-blank after trimming fails the tool call rather than falling back to
+share a HydraDB database. It is the node's setting, not a per-call parameter:
+the node reads it once when the pipeline starts, a pipeline cannot expose it in
+its `parameters` map, and a call cannot name another collection. It is not a
+tool argument either: no tool takes a collection, so an agent cannot choose one.
+To serve several users or workspaces, give each its own node. The collection
+applies to ingestion, recall, and relation inspection alike. A collection that
+is blank after trimming fails the pipeline's start rather than falling back to
 `default`.
 
 ### Max results
@@ -102,15 +101,13 @@ inspection, and the database's collection list and status. It has no scopes: it
 reaches every database and collection the key can. A private deployment behind
 its own CA, which `REQUESTS_CA_BUNDLE` supplied before, takes that CA's PEM
 certificate in the connection's **CA certificate** (a self-signed certificate
-is given as its own CA); it is trusted beside the usual roots.
+is given as its own CA). With it, the connection trusts this CA and the server's
+outbound CA only, not the public roots.
 
 The node read its endpoint from its **API URL** before, and earlier from
-`HYDRA_DB_BASE_URL` in the engine's environment. Neither is read now. A pipe
-saved with an API URL still opens: the conversion drops it and names it, so the
-connection can be given that endpoint, and drops the stored key without naming
-it. Its notice says the key, whether the pipe held its own or read it from the
-account variable `ROCKETRIDE_GRAPH_HYDRADB_APIKEY`, is now the connection's: that
-variable no longer supplies the node's key. While the engine's environment
+`HYDRA_DB_BASE_URL` in the engine's environment. Neither is read now: give the
+connection that endpoint. The key is the connection's too: the account variable
+`ROCKETRIDE_GRAPH_HYDRADB_APIKEY` no longer supplies the node's key. While the engine's environment
 still sets `HYDRA_DB_BASE_URL` to an endpoint other than the public one, a pipe
 holding the node is refused before it starts, naming the variable (the server
 checks it; the node reads no environment variable): neither can see which
@@ -121,8 +118,7 @@ A redirect is followed only on the connection itself (a trailing slash, another
 path under its endpoint). A Custom endpoint that starts with `http://` is
 reached exactly as written: a deployment that answers it with a redirect to
 `https://` is not followed there, as the node's requests session followed it
-before, since that would leave the connection. Give the `https://` address; a
-converted pipe's notice says so when the address it held starts with `http://`.
+before, since that would leave the connection. Give the `https://` address.
 
 ## Limitations
 
@@ -164,8 +160,7 @@ list while still returning the raw response under `result`.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `hydradb.api_key` | `string` | **API Key**<br/>HydraDB API key. Falls back to the HYDRA_DB_API_KEY environment variable if left blank. |  |
-| `hydradb.collection` | `string` | **Collection**<br/>Collection scope within the database (per-user/workspace partition for memories). | `"default"` |
+| `hydradb.collection` | `string` | **Collection**<br/>Collection scope within the database (per-user/workspace partition for memories). Every tool call stays in it: a call cannot name another. | `"default"` |
 | `hydradb.database` | `string` | **Database**<br/>HydraDB database - the space that stores your context. Create one in the HydraDB dashboard. |  |
 | `hydradb.max_results` | `integer` | **Max results**<br/>Default maximum number of results returned by recall_memory. | `10` |
 | `hydradb.profile` | `string` |  | `"default"` |

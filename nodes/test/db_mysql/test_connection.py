@@ -38,6 +38,10 @@ def module(monkeypatch):
     monkeypatch.delitem(sys.modules, f'{PACKAGE}.IGlobal', raising=False)
     loaded = importlib.import_module(f'{PACKAGE}.IGlobal')
     monkeypatch.setitem(sys.modules, f'{PACKAGE}.IGlobal', loaded)
+    # The stand-in engine takes no SQLAlchemy event, so the refusal hook records the CA it was given on it;
+    # test_the_pinned_refusal_hook_says_the_sentence_on_a_real_engine runs the hook itself
+    monkeypatch.setattr(loaded, 'real_say_pinned_refusal', loaded._say_pinned_refusal, raising=False)
+    monkeypatch.setattr(loaded, '_say_pinned_refusal', lambda engine, ca: setattr(engine, 'pinned_ca', ca))
     return loaded
 
 
@@ -48,6 +52,7 @@ class _Engine:
         self.url = url
         self.failure = failure
         self.disposed = False
+        self.pinned_ca = None
 
     def connect(self):
         raise self.failure
@@ -170,6 +175,7 @@ def test_the_engine_opens_on_the_fetched_login_and_checks_the_host_against_its_c
     assert 'MySQL test private CA' in _names(context), 'the connection CA is trusted'
     assert not {'ssl_ca', 'ssl_verify_cert', 'ssl_verify_identity'} & set(node.recorded['connect_args'])
     assert '_pem_files' not in node.__dict__, 'a CA alone writes no file'
+    assert node.engine.pinned_ca == root_ca.strip(), 'a connect the CA does not sign says so, in words'
 
     node.endGlobal()
     assert node.engine is None
@@ -188,35 +194,31 @@ def test_verify_full_without_a_ca_still_checks_the_host_name_against_the_usual_r
     node.endGlobal()
 
 
-def test_a_connection_ca_is_trusted_beside_the_usual_roots(module, root_ca, monkeypatch):
+def test_a_connection_ca_is_the_only_authority_it_trusts(module, root_ca, monkeypatch):
     from rocketlib.testing.credentials import StandInServer
 
     no_operator_ca(monkeypatch)
-    usual = ssl.create_default_context().get_ca_certs()
     node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode='verify-ca')}))
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
     context = _context(node)
     assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is False
-    assert len(context.get_ca_certs()) == len(usual) + 1
+    assert _names(context) == ['MySQL test private CA'], 'pinned: no public root beside it'
     node.endGlobal()
 
 
-def test_the_servers_outbound_ca_and_the_connections_own_are_trusted_beside_the_usual_roots(
-    module, root_ca, monkeypatch
-):
-    # The usual roots, the server's CA (its outbound setting) and the connection's root certificate, in that order
+def test_the_servers_outbound_ca_and_the_connections_own_are_the_only_authorities(module, root_ca, monkeypatch):
+    # Pinned: the server's CA (its outbound setting) and the connection's root certificate, in that order, alone
     from rocketlib.testing.credentials import StandInServer
 
     operator_ca(monkeypatch, 'MySQL test operator CA')
-    usual = _names(ssl.create_default_context())
     node = _node(module, StandInServer({'mysql': _fields(root_ca)}))
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
     context = _context(node)
-    assert _names(context) == [*usual, 'MySQL test operator CA', 'MySQL test private CA']
+    assert _names(context) == ['MySQL test operator CA', 'MySQL test private CA']
     assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is True
     node.endGlobal()
 
@@ -381,3 +383,38 @@ def test_a_refused_fetch_fails_the_start_with_its_code(module, root_ca):
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for name in ('IGlobal.py', 'IInstance.py'):
         assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name
+
+
+@pytest.mark.parametrize(
+    'code, says',
+    [(19, True), (20, True), (18, True), (10, False), (62, False)],
+    ids=['public chain', 'no issuer', 'self-signed server', 'expired', 'another host'],
+)
+def test_the_pinned_refusal_hook_says_the_sentence_on_a_real_engine(module, root_ca, code, says):
+    """The hook on a real SQLAlchemy engine: a chain the CA does not sign is the sentence; any other error is its own."""
+    sqlalchemy = pytest.importorskip('sqlalchemy')
+    from ai.common.utils.outbound import PINNED_REFUSAL
+
+    failure = ssl.SSLCertVerificationError(1, 'certificate verify failed')
+    failure.verify_code = code
+
+    def connect():
+        # PyMySQL raises its OperationalError (a DBAPI error) inside the except, so the TLS failure is its context
+        import sqlite3
+
+        try:
+            raise failure
+        except ssl.SSLCertVerificationError as error:
+            raise sqlite3.OperationalError(f"Can't connect to MySQL server on 'db.example.com' ({error})")
+
+    engine = sqlalchemy.create_engine('sqlite://', creator=connect)
+    module.real_say_pinned_refusal(engine, root_ca)
+    try:
+        with pytest.raises(Exception) as refused:
+            engine.connect()
+    finally:
+        engine.dispose()
+    if says:
+        assert isinstance(refused.value, ConnectionError) and str(refused.value) == PINNED_REFUSAL
+    else:
+        assert not isinstance(refused.value, ConnectionError) and PINNED_REFUSAL not in str(refused.value)

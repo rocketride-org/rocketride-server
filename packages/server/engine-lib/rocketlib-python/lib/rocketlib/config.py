@@ -59,11 +59,6 @@ from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 # ==== Constants ==============================================================
 
-#: A ``${ROCKETRIDE_*}`` placeholder inside a config VALUE. The server expands
-#: it from the control's environment before the config reaches the engine;
-#: a value still carrying one (the editor, validation) is not validated.
-ENV_PLACEHOLDER = re.compile(r'\$\{(ROCKETRIDE_[A-Za-z0-9_]*)\}')
-
 #: Root-level keys the editor owns that are not node configuration.
 EDITOR_OWNED_KEYS = frozenset({'name'})
 
@@ -78,6 +73,15 @@ EDITOR_OWNED_KEYS = frozenset({'name'})
 # would refuse to start on `unknown config key "secureParameters"`, which is a
 # node that worked yesterday refusing today over something no one reads.
 LEGACY_ENGINE_KEYS = frozenset({'secureParameters'})
+
+#: The root key an older engine wrote onto every component's config: the
+#: component's provider, or null. A node whose settings declare a root "type"
+#: (a source's constant, search_exa's search mode) reads it as that setting.
+#: On any other node it is no setting, and a stored pipeline may still carry
+#: it, so the resolver skips it when its value is null or the component's own
+#: provider - what the engine wrote - and refuses any other value as an unknown
+#: key. The stored config is not changed: the key is left out of the walk.
+ENGINE_TYPE_KEY = 'type'
 
 #: Written by the server, never by a node author or a pipeline: the root key
 #: under which a node whose service declares ``credentials`` finds its
@@ -96,6 +100,14 @@ UNCHECKED_TYPES = frozenset({'constant', 'oauth2', 'upload', 'secret', 'env', 'n
 #: 5.1: settings is re-resolved per distinct params map and cached on the
 #: control). A call whose map is not cached resolves it again; nothing is lost.
 OVERLAY_CACHE_SIZE = 64
+
+#: The longest value a schema's `pattern` is searched over when the leaf names
+#: no maxLength of its own. A search costs time in the length of the value, so
+#: an unbounded value is time a saved config can take from the resolver; past
+#: this the value is refused on its length and never searched. The longest
+#: patterned setting this tree ships is 65 characters, so nothing real is near
+#: it. A leaf that wants a different bound says so with maxLength.
+_PATTERN_SEARCH_LIMIT = 1024
 
 
 # ==== Errors =================================================================
@@ -335,17 +347,6 @@ def _set_path(tree: Dict[str, Any], segments: List[str], value: Any) -> None:
 # ==== Value helpers ==========================================================
 
 
-def _has_placeholder(value: Any) -> bool:
-    """Return True when ``value`` (or any string inside it) carries a ${ROCKETRIDE_*} placeholder."""
-    if isinstance(value, str):
-        return ENV_PLACEHOLDER.search(value) is not None
-    if isinstance(value, dict):
-        return any(_has_placeholder(item) for item in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_has_placeholder(item) for item in value)
-    return False
-
-
 def _enum_values(enum: Any) -> Optional[List[Any]]:
     """Return the allowed values of an enum member in any of its three forms, or None."""
     if isinstance(enum, dict):
@@ -356,7 +357,7 @@ def _enum_values(enum: Any) -> Optional[List[Any]]:
 
 
 def _coerce(value: Any, descriptor: Dict[str, Any]) -> Any:
-    """Coerce an expanded placeholder string to the leaf's declared scalar type."""
+    """Coerce a string to the leaf's declared scalar type; a value of any other kind, or text that does not parse, is returned as it is."""
     kind = descriptor.get('type')
     if not isinstance(value, str) or kind not in ('number', 'integer', 'boolean'):
         return value
@@ -397,15 +398,15 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
     """
     Check one value against its leaf descriptor, appending any problem to ``problems``.
 
-    Step 1: required leaves need a value. Step 2: a placeholder-bearing value is
-    typed only once expanded, so it passes here. Step 3: type, enum, bounds.
+    Step 1: required leaves need a value. Step 2: type, enum, bounds, every
+    value as written.
     """
     kind = descriptor.get('type')
     if value is None or value == '':
         if descriptor.get('required') and kind not in UNCHECKED_TYPES:
             problems.append(f'"{key}" is required')
         return
-    if kind in UNCHECKED_TYPES or _has_placeholder(value):
+    if kind in UNCHECKED_TYPES:
         return
 
     mismatch = _type_error(kind, value)
@@ -442,6 +443,37 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
             problems.append(f'"{key}" must be at least {descriptor["minLength"]} characters')
         if 'maxLength' in descriptor and len(value) > descriptor['maxLength']:
             problems.append(f'"{key}" must be at most {descriptor["maxLength"]} characters')
+        # The form the schema asks for. A search, not a full match, because that is what `pattern`
+        # means in JSON Schema; the patterns in this tree anchor themselves with ^ and $ where they
+        # mean to. The pattern is named, never the value, as the bounds above name theirs.
+        pattern = descriptor.get('pattern')
+        if isinstance(pattern, str) and pattern:
+            # The length is bounded BEFORE the search, because a search costs time in the length of
+            # the value and the value arrives from whoever saved the config. The bound is the leaf's
+            # own maxLength where it names one, else a limit no patterned setting here comes near;
+            # over it the length is the answer, which the line above has already given when the leaf
+            # names one.
+            limit = descriptor.get('maxLength', _PATTERN_SEARCH_LIMIT)
+            if len(value) > limit:
+                if 'maxLength' not in descriptor:
+                    problems.append(f'"{key}" must be at most {limit} characters')
+            else:
+                try:
+                    matched = re.search(pattern, value) is not None
+                except re.error:
+                    # A pattern that does not compile is the schema's defect, not this value's, and
+                    # refusing every save over it would be worse than checking nothing. It is caught
+                    # where it can be fixed instead: a test compiles every pattern every node ships.
+                    matched = True
+                if not matched:
+                    # A leaf says its form in words with `patternDescription`, and that is what the
+                    # person is told; the pattern is the fallback, for a form short enough to read.
+                    # The scope pattern is 737 characters, which is why the words come first.
+                    says = descriptor.get('patternDescription')
+                    if isinstance(says, str) and says:
+                        problems.append(f'"{key}" {says}')
+                    else:
+                        problems.append(f'"{key}" must have the form {pattern}')
     elif kind == 'array':
         if 'minItems' in descriptor and len(value) < descriptor['minItems']:
             problems.append(f'"{key}" must have at least {descriptor["minItems"]} items')
@@ -460,6 +492,121 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
         elif item.get('type') not in (None, 'object'):
             for index, element in enumerate(value):
                 _validate_value(f'{key}[{index}]', element, item, problems)
+
+
+def reserved_problems(view: 'ConfigView') -> List[str]:
+    """
+    The values a node's ``reserved`` declarations forbid in a resolved configuration, one sentence per declaration.
+
+    A field declares the values it may not take, and the sentence that says so::
+
+        "reserved": {"values": ["metadata", ...], "message": "Result key {keys} is reserved: ... {reserved}."}
+
+    ``{keys}`` names the forbidden values the configuration uses (quoted, sorted, once each), ``{reserved}`` the whole
+    list. Fields that carry the same declaration (a top-level field and the same field inside an array's items) are
+    answered together, in one sentence. This is not part of ``resolveConfig``: a start's resolve and the shared
+    component check pass these values, and the rule is applied where a node is about to be called (the node's own
+    validator and binding, and the server's check of the nodes a source reaches).
+
+    Args:
+        view: A resolved configuration (``resolveConfig``).
+
+    Returns:
+        The sentences, empty when no declared value is used.
+    """
+    found: Dict[Tuple[str, Tuple[str, ...]], List[str]] = {}
+    values = view.to_dict()
+    for key, value in values.items():
+        try:
+            descriptor = view.descriptor_of(key)
+        except KeyError:
+            continue
+        _collect_reserved(value, descriptor, found)
+    sentences = []
+    for (message, listed), used in found.items():
+        keys = ', '.join(repr(value) for value in sorted(set(used)))
+        sentences.append(message.replace('{keys}', keys).replace('{reserved}', ', '.join(listed)))
+    return sentences
+
+
+def _reserved_rule(descriptor: Any) -> Optional[Tuple[str, Tuple[str, ...]]]:
+    """A field's ``reserved`` declaration as (sentence, values), or None when it declares none it can use."""
+    rule = descriptor.get('reserved') if isinstance(descriptor, dict) else None
+    if not isinstance(rule, dict):
+        return None
+    listed, message = rule.get('values'), rule.get('message')
+    if not isinstance(listed, list) or not listed or not isinstance(message, str) or not message:
+        return None
+    return message, tuple(str(value) for value in listed)
+
+
+def _collect_reserved(
+    value: Any, descriptor: Dict[str, Any], found: Dict[Tuple[str, Tuple[str, ...]], List[str]]
+) -> None:
+    """Note each declared value ``value`` uses, walking into array items as the resolver validates them."""
+    rule = _reserved_rule(descriptor)
+    if rule is not None and isinstance(value, str) and value in rule[1]:
+        found.setdefault(rule, []).append(value)
+    if not isinstance(value, (list, tuple)):
+        return
+    item = descriptor.get('item') or descriptor.get('items')
+    if not isinstance(item, dict):
+        return
+    fields = _group_fields(item)
+    for element in _used_items(value, descriptor.get('itemKey'), fields):
+        if fields is None:
+            _collect_reserved(element, item, found)
+        elif isinstance(element, dict):
+            _collect_reserved_object(element, fields, found)
+
+
+def _used_items(value: Any, item_key: Any, fields: Optional[List[Dict[str, Any]]]) -> List[Any]:
+    """
+    The elements of an array a node uses: every element, or for a keyed array (``itemKey``) one per key.
+
+    A keyed array's element is used only when every member of its item is set (a non-empty value), and of the used
+    elements naming one key only the last counts: the node reads the array as a mapping, last entry wins, and an
+    incomplete entry neither counts nor replaces an earlier one (the response node's ``configured_keys``). A rule on
+    the items then judges what the node will use, never an entry it ignores.
+
+    Args:
+        value: The array as configured.
+        item_key: The field's ``itemKey`` declaration (the member that names an element), or None.
+        fields: The item's member declarations, or None when the item is a single value.
+
+    Returns:
+        The elements to judge, in their order.
+    """
+    if not isinstance(item_key, str) or not item_key or fields is None:
+        return list(value)
+    names = [str(child.get('name')) for child in fields if child.get('name')]
+    last: Dict[str, Any] = {}
+    for element in value:
+        if not isinstance(element, dict):
+            continue
+        if any(element.get(name) in (None, '') for name in names):
+            continue
+        ident = str(element.get(item_key))
+        last.pop(ident, None)
+        last[ident] = element
+    return list(last.values())
+
+
+def _collect_reserved_object(
+    element: Dict[str, Any], fields: List[Dict[str, Any]], found: Dict[Tuple[str, Tuple[str, ...]], List[str]]
+) -> None:
+    """Note each declared value an array element whose item is a group of fields uses."""
+    for child in fields:
+        name = child.get('name')
+        if not name:
+            continue
+        member = element.get(str(name))
+        grouped = _group_fields(child)
+        if grouped is not None:
+            if isinstance(member, dict):
+                _collect_reserved_object(member, grouped, found)
+        else:
+            _collect_reserved(member, child, found)
 
 
 def _thawed(value: Any) -> Any:
@@ -605,9 +752,7 @@ class ConfigView(Mapping):
     ``settings['maxEdge']``), and SCHEMA-ONLY: a key the schema does not declare
     is an ``AttributeError``/``KeyError``, never a silent None. The view knows
     which keys are ``param``-flagged, so ``IGlobal.config`` can refuse them
-    with a teaching message while ``settings`` serves them, and which keys
-    the spec sets from the environment (``${ROCKETRIDE_*}``; the server
-    expands them before the config reaches the control's IGlobal).
+    with a teaching message while ``settings`` serves them.
 
     ``config.node`` is the one reserved group: the node's identity as a
     read-only ``NodeInfo`` (plan 5.6.4), served by attribute, item and ``in``
@@ -626,7 +771,6 @@ class ConfigView(Mapping):
         '_paths',
         '_param_keys',
         '_param_paths',
-        '_env_keys',
         '_params',
         '_capabilities',
         '_node',
@@ -634,6 +778,7 @@ class ConfigView(Mapping):
         '_schema',
         '_stored',
         '_shared',
+        '_provider',
     )
 
     def __init__(
@@ -646,10 +791,10 @@ class ConfigView(Mapping):
         *,
         node: Optional[NodeInfo] = None,
         refuse_params: bool = False,
-        env_keys: Optional[frozenset] = None,
         schema: Optional[Dict[str, Any]] = None,
         stored: Optional[Dict[str, Any]] = None,
         shared: Optional['_Overlays'] = None,
+        provider: str = '',
     ):
         """
         Build a view. Callers use ``resolveConfig``; this is the resolver's constructor.
@@ -665,33 +810,29 @@ class ConfigView(Mapping):
             node (NodeInfo): The node's identity record (``config.node``);
                 ``NO_NODE`` when the view has none.
             refuse_params (bool): Raise ``ConfigError`` on param-flagged keys.
-            env_keys (frozenset): The env-valued keys of the view this one
-                derives from. A derived view (overlaid, restricted) keeps
-                them: which keys the environment decides is a fact of the
-                SPEC, not of the values currently in them.
             schema (dict): The resolved schema the view came from; None for
                 a view built without one, which cannot move a selector.
             stored (dict): The stored config tree the view came from.
             shared (_Overlays): The schema index and the re-resolution cache
                 of the view this one derives from.
+            provider (str): The provider the view was resolved with - the
+                argument, or the node's. A re-resolve needs it: the stored
+                tree keeps the engine-written root ``type``, and skipping
+                that echo is what the provider decides.
         """
         param_paths = _param_paths(params)
         object.__setattr__(self, '_values', dict(values))
         object.__setattr__(self, '_descriptors', dict(descriptors))
+        # Short name -> its dot-joined path. A declared name may hold a dot ("gpt-5.2"): split a path with
+        # _segments, never at every dot, or a value lands under a key no reader finds
         object.__setattr__(self, '_paths', dict(paths))
         object.__setattr__(self, '_params', list(params))
         object.__setattr__(self, '_capabilities', int(capabilities))
         object.__setattr__(self, '_node', node if node is not None else NO_NODE)
+        object.__setattr__(self, '_provider', str(provider or ''))
         object.__setattr__(self, '_refuse_params', refuse_params)
         object.__setattr__(self, '_param_paths', param_paths)
         object.__setattr__(self, '_param_keys', frozenset(key for key, path in paths.items() if path in param_paths))
-        object.__setattr__(
-            self,
-            '_env_keys',
-            env_keys
-            if env_keys is not None
-            else frozenset(key for key, value in values.items() if _has_placeholder(value)),
-        )
         object.__setattr__(self, '_schema', schema)
         object.__setattr__(self, '_stored', stored if stored is not None else {})
         object.__setattr__(self, '_shared', shared if shared is not None else _Overlays())
@@ -763,11 +904,6 @@ class ConfigView(Mapping):
         return self._param_paths
 
     @property
-    def env_keys(self) -> frozenset:
-        """The keys whose value carries a ``${ROCKETRIDE_*}`` placeholder."""
-        return self._env_keys
-
-    @property
     def params(self) -> List[Dict[str, Any]]:
         """The node's self-contained ``params`` descriptors, as the engine emitted them."""
         return list(self._params)
@@ -826,10 +962,10 @@ class ConfigView(Mapping):
             self._capabilities,
             node=self._node,
             refuse_params=refuse_params,
-            env_keys=self._env_keys,
             schema=self._schema,
             stored=self._stored,
             shared=self._shared,
+            provider=self._provider,
         )
 
     def overlay(self, params: Optional[Mapping[str, Any]]) -> 'ConfigView':
@@ -915,7 +1051,7 @@ class ConfigView(Mapping):
     # ---- Internals --------------------------------------------------------
 
     def _with_values(self, values: Dict[str, Any]) -> 'ConfigView':
-        """Clone with ``values`` and no refusal (settings never refuses); the env-valued keys, the node record and the schema stay."""
+        """Clone with ``values`` and no refusal (settings never refuses); the node record, the provider and the schema stay."""
         return ConfigView(
             values,
             self._descriptors,
@@ -923,10 +1059,10 @@ class ConfigView(Mapping):
             self._params,
             self._capabilities,
             node=self._node,
-            env_keys=self._env_keys,
             schema=self._schema,
             stored=self._stored,
             shared=self._shared,
+            provider=self._provider,
         )
 
     def _index(self) -> Optional[_Schema]:
@@ -969,15 +1105,22 @@ class ConfigView(Mapping):
         merged = copy.deepcopy(self._stored)
         for path, value in values_by_path.items():
             _set_path(merged, _segments(path, index), copy.deepcopy(value))
+        # WITH THE PROVIDER THE FIRST RESOLVE HAD. The stored tree keeps the
+        # engine-written root "type" (the view holds the caller's config as
+        # it is), and whether that echo is skipped or refused as an unknown
+        # key is what the provider decides. The server resolves with the
+        # provider and NO node, so without it here a call that moves a
+        # selector was refused on a node whose own resolution takes the same
+        # config and the same value
         try:
-            view = resolveConfig(self._schema, merged, node=self._node)
+            view = resolveConfig(self._schema, merged, node=self._node, provider=self._provider)
         except ConfigError as e:
             raise _overlay_error(
                 {target: f'selects a branch that does not resolve: {e}' for target in selector_targets}
             )
 
-        # The re-resolved view keeps what the environment decides (a fact of
-        # the spec) and shares the cache of the view it derives from
+        # The re-resolved view keeps the schema and the stored tree, and shares
+        # the cache of the view it derives from
         derived = ConfigView(
             view._values,
             view._descriptors,
@@ -985,10 +1128,10 @@ class ConfigView(Mapping):
             view._params,
             view._capabilities,
             node=view._node,
-            env_keys=self._env_keys,
             schema=self._schema,
             stored=self._stored,
             shared=self._shared,
+            provider=self._provider,
         )
         self._shared.put(key, derived)
         return derived
@@ -1060,7 +1203,9 @@ def _flatten_conn_config(
             problems.append(f'unknown config key "{path}"')
 
 
-def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None) -> ConfigView:
+def resolveConfig(
+    schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None, *, provider: str = ''
+) -> ConfigView:
     """
     Resolve a node's stored configuration against its engine-resolved schema.
 
@@ -1072,6 +1217,8 @@ def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeIn
             addressed by the leaf paths. Native: the owned dict the engine
             hands the control's IGlobal.
         node (NodeInfo): The node's identity, served as ``config.node``.
+        provider (str): The component's provider, for a resolve with no ``node`` (the server's): the value of an
+            engine-written root ``type`` the resolver skips (``ENGINE_TYPE_KEY``). Defaults to ``node.provider``.
 
     Returns:
         ConfigView: Defaults + stored values, validated and flattened to the active branch.
@@ -1114,9 +1261,21 @@ def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeIn
             "that key is the server's, which puts a node's resolved credential under it"
         )
 
-    # Step 1: the stored tree, by path. Unknown keys are reported here.
+    # Step 1: the stored tree, by path. Unknown keys are reported here. A root
+    # "type" the engine wrote on a node that declares none is left out of the
+    # walk (a new dict, so the caller's tree is not changed); any other value of
+    # it is walked, and refused as the unknown key it is
+    tree = connConfig or {}
+    owner = provider or (node.provider if node is not None else '')
+    if (
+        isinstance(tree, dict)
+        and ENGINE_TYPE_KEY in tree
+        and ENGINE_TYPE_KEY not in indexed.children.get('', ())
+        and (tree[ENGINE_TYPE_KEY] is None or (owner and tree[ENGINE_TYPE_KEY] == owner))
+    ):
+        tree = {key: value for key, value in tree.items() if key != ENGINE_TYPE_KEY}
     stored: Dict[str, Any] = {}
-    _flatten_conn_config(connConfig or {}, '', indexed, stored, problems)
+    _flatten_conn_config(tree, '', indexed, stored, problems)
 
     # Step 2: the effective value of every path - stored non-None wins over the default.
     def value_of(path: str) -> Any:
@@ -1196,4 +1355,7 @@ def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeIn
         schema=schema,
         stored=copy.deepcopy(connConfig) if isinstance(connConfig, dict) else {},
         shared=_Overlays(indexed),
+        # The EFFECTIVE provider, so a re-resolve of the stored tree reads
+        # the root "type" exactly as this resolve read it
+        provider=owner,
     )

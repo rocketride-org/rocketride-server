@@ -120,7 +120,7 @@ class DataServer(DAPBase):
 
         # A hosted task asks EaaS for credit before every getPipe(); any other
         # sets no gate. Either way the engine's one call is made here, at its
-        # start, so node code can never set the gate after (R389)
+        # start, so node code can never set the gate after
         engLib.setPipeGate(require_credit if is_hosted() else None)
 
         # A node's self.state and self.files ask EaaS over this channel, which
@@ -297,7 +297,7 @@ _allowed_until = 0.0
 
 # The same, per PAYING UNIT for the bindings the data path opens (plan P9):
 # (orgId, address, controlId). EaaS checks the limit of the org the binding's
-# control pays from (R525), which the caller's orgId alone does not name, so
+# control pays from, which the caller's orgId alone does not name, so
 # the control is part of the key; the address keeps a paid pipe of identical
 # content on the same engine apart (the subscription gate). An allow for one
 # control never answers for another
@@ -407,7 +407,7 @@ def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway
     This engine's doors gateway, from the ``egress`` section of its launch line, else of its task file.
 
     The server's launch puts the section, this launch's token included, on
-    the launch line the engine read from its stdin at start-up (R294), and
+    the launch line the engine read from its stdin at start-up, and
     the engine hands it over in memory (``engLib.launchEgress()``): the task
     file holds the addresses only. The file is read only for a task without
     a launch line (an engine started by hand with a task file of its own).
@@ -416,7 +416,7 @@ def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway
     which opens when ``processArguments`` runs, after this server started.
     Only the section is kept; the rest of the file is dropped at return.
 
-    The engine's alone (R389): the gateway it builds carries the engine's
+    The engine's alone: the gateway it builds carries the engine's
     token and aims at the server's doors listener, so it is built once, for
     the engine's one ``setNodeGateway`` call, never handed to node code.
 

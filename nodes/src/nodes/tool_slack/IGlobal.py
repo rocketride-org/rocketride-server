@@ -52,16 +52,13 @@ SLACK_API_BASE = 'https://slack.com/api'
 
 
 #: What a bot-mode node with no connection says. The server chose its connection from the stored
-#: config, where the webhook URL read as set, so it gave none; the node reads it empty. Two causes
-#: read that way, and the node sees only the value, not which: a ``${...}`` reference whose variable
-#: is empty (the server counts the reference as set, so clearing it or filling the variable is the
-#: fix), and a value an older engine saved EMPTY and encrypted (the server never decrypts; saving
-#: the pipe again leaves an empty value unencrypted). Choosing a connection fixes neither, so the
-#: sentence names both remedies.
+#: config, where the webhook URL read as set, so it gave none; the node reads it empty: a value an
+#: older engine saved EMPTY and encrypted (the server never decrypts; saving the pipe again leaves an
+#: empty value unencrypted). Choosing a connection does not fix it, so the sentence names the setting
+#: and both remedies.
 _SAVED_EMPTY = (
-    'tool_slack: webhookUrl is saved empty (or its variable is empty), so this pipe was given no connection: '
-    'clear the variable reference to use a Slack connection (bot mode) or give the variable a webhook URL; '
-    'a webhookUrl saved empty is fixed by saving the pipe again'
+    'tool_slack: the Incoming Webhook URL setting (webhookUrl) is saved empty, so this pipe was given no '
+    'connection: save the pipe again to run as a bot on a Slack connection, or write a webhook URL in that setting'
 )
 
 #: The code of the server's refusal of a credential the node's stored config does not declare
@@ -71,8 +68,8 @@ _NOT_DECLARED = 'not_declared'
 def _resolve_webhook_url(cfg: Mapping) -> str:
     """Return the webhook URL from the resolved config, or ``''`` for bot mode.
 
-    The URL reaches the node through its config (a ``${ROCKETRIDE_SLACK_WEBHOOK_URL}``
-    reference resolved per call); there is no process-env fallback.
+    The URL reaches the node through its config (written in its Incoming Webhook URL
+    setting); there is no process-env fallback.
     """
     return str(cfg.get('webhookUrl') or '').strip()
 

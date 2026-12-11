@@ -127,6 +127,7 @@ def _old_pipe():
             {
                 'id': 'b',
                 'provider': 'chat',
+                # old shape on purpose: the diff compares configs; never started
                 'config': {'default': {'strlen': 512}},
                 'input': [{'lane': 'text', 'from': 'a'}],
                 'ui': {'position': {'x': 10, 'y': 10}},

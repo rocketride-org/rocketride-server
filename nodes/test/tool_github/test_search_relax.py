@@ -172,7 +172,7 @@ class _Cfg:
 def _make_instance(cfg=None):
     inst = mod.IInstance()
     inst.IGlobal = cfg or _Cfg()
-    # The default repository and the read-only gate are the call's settings
+    # The options the call gathers: its default repository and its control's read-only gate
     inst._call_options = SimpleNamespace(default_repo=inst.IGlobal.default_repo, read_only=inst.IGlobal.read_only)
     return inst
 

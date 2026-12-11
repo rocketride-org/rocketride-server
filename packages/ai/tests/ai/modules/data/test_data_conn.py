@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncio
+import json
 import threading
 
 import pytest
@@ -42,7 +43,8 @@ def _make_conn():
     conn._server = MagicMock()
     conn._server._target = MagicMock()
     conn.debug_message = MagicMock()
-    # The tables __init__ makes: the request-id index of open pipes, and the bindings whose close is in flight
+    # The tables __init__ makes: the request-id index of open pipes, the bindings whose close is in flight, and
+    # what runs once a request's reply has been sent
     conn._open_by_correlation = {}
     conn._closing = {}
     return conn
@@ -303,42 +305,94 @@ def test_warn_on_unconsumed_lane_is_symmetric_for_text_on_a_json_pipeline(monkey
 # ---------------------------------------------------------------------------
 
 
-def _make_pipe_conn(lane, mime_type='text/plain'):
-    """Build a DataConnPipe stand-in with the bare attributes _begin/_end use."""
+def _make_pipe_conn(lane, mime_type='text/plain', size=None):
+    """Build a DataConnPipe stand-in with the bare attributes _begin/_end use.
+
+    ``size`` is the byte count the caller declared for this upload, which the lane's
+    BEGIN now carries: the engine fills it from the object today, and when that
+    injection goes, a stream with no declared size is one whose delivery the media lane
+    cannot check.
+    """
     pipe = MagicMock()
     return SimpleNamespace(
-        pipe=pipe, lane=lane, mime_type=mime_type, text_decoder=None, text_parts=None, has_failed=False, cancelled=False
+        pipe=pipe,
+        lane=lane,
+        mime_type=mime_type,
+        size=size,
+        text_decoder=None,
+        text_parts=None,
+        has_failed=False,
+        cancelled=False,
     )
 
 
+def _begin_payload(call):
+    """The description a lane's BEGIN carried: the payload itself, parsed.
+
+    The payload IS the description - one flat JSON object this producer chose - because
+    the producer builds it and the engine is a pipe. There is no envelope to open and no
+    marker to check: the lane the stream went out on is the lane, and each case below
+    reads the keys it cares about.
+    """
+    action, mime, payload = call.args
+    return action, mime, json.loads(bytes(payload).decode('utf-8'))
+
+
 def test_begin_audio_calls_writeAudio_with_begin_action():
-    """The audio lane writes an AVI_ACTION.BEGIN to the pipe."""
+    """The audio lane writes an AVI_ACTION.BEGIN carrying the stream's own metadata."""
     from rocketlib import AVI_ACTION
 
     conn = _make_conn()
-    pipe_conn = _make_pipe_conn('audio', 'audio/wav')
+    pipe_conn = _make_pipe_conn('audio', 'audio/wav', size=9)
     conn._begin(pipe_conn)
-    pipe_conn.pipe.writeAudio.assert_called_once_with(AVI_ACTION.BEGIN, 'audio/wav')
+
+    action, mime, payload = _begin_payload(pipe_conn.pipe.writeAudio.call_args)
+    assert (action, mime) == (AVI_ACTION.BEGIN, 'audio/wav')
+    # One upload as one stream: number 0, the size the caller declared, and no identity -
+    # the object's name and id are the receiver's to read off its current object
+    assert payload == {'origin': 'ingested', 'size': 9, 'source_mime': 'audio/wav', 'stream_index': 0}
 
 
 def test_begin_video_calls_writeVideo_with_begin_action():
-    """The video lane writes an AVI_ACTION.BEGIN."""
+    """The video lane writes an AVI_ACTION.BEGIN carrying the stream's own metadata."""
     from rocketlib import AVI_ACTION
 
     conn = _make_conn()
-    pipe_conn = _make_pipe_conn('video', 'video/mp4')
+    pipe_conn = _make_pipe_conn('video', 'video/mp4', size=11)
     conn._begin(pipe_conn)
-    pipe_conn.pipe.writeVideo.assert_called_once_with(AVI_ACTION.BEGIN, 'video/mp4')
+
+    action, mime, payload = _begin_payload(pipe_conn.pipe.writeVideo.call_args)
+    assert (action, mime) == (AVI_ACTION.BEGIN, 'video/mp4')
+    assert payload == {'origin': 'ingested', 'size': 11, 'source_mime': 'video/mp4', 'stream_index': 0}
 
 
 def test_begin_image_calls_writeImage_with_begin_action():
-    """The image lane writes an AVI_ACTION.BEGIN."""
+    """The image lane writes an AVI_ACTION.BEGIN carrying the stream's own metadata."""
     from rocketlib import AVI_ACTION
 
     conn = _make_conn()
-    pipe_conn = _make_pipe_conn('image', 'image/png')
+    pipe_conn = _make_pipe_conn('image', 'image/png', size=7)
     conn._begin(pipe_conn)
-    pipe_conn.pipe.writeImage.assert_called_once_with(AVI_ACTION.BEGIN, 'image/png')
+
+    action, mime, payload = _begin_payload(pipe_conn.pipe.writeImage.call_args)
+    assert (action, mime) == (AVI_ACTION.BEGIN, 'image/png')
+    assert payload == {'origin': 'ingested', 'size': 7, 'source_mime': 'image/png', 'stream_index': 0}
+
+
+def test_begin_omits_a_size_the_caller_never_declared():
+    """
+    An upload that declared no size sends none, rather than a guess.
+
+    A zero would be worse than silence: the media lane compares what arrives against the
+    declared size, so "0" would mark a stream that delivered its bytes as over-long,
+    where an absent key simply means nothing can be checked.
+    """
+    conn = _make_conn()
+    pipe_conn = _make_pipe_conn('image', 'image/png', size=None)
+    conn._begin(pipe_conn)
+
+    _, _, payload = _begin_payload(pipe_conn.pipe.writeImage.call_args)
+    assert payload == {'origin': 'ingested', 'source_mime': 'image/png', 'stream_index': 0}
 
 
 def test_begin_raw_writes_tag_object_and_stream():
@@ -2526,11 +2580,13 @@ async def test_a_borrowed_pipe_goes_back_and_its_hold_is_booked_when_reading_it_
 
 @pytest.mark.asyncio
 async def test_release_ends_the_keys_iglobals_off_the_event_loop(monkeypatch):
-    """The engine call gets the key alone, on a worker thread; no pipe, no slot, no target is touched."""
+    """The engine call gets the control and an empty key, on a worker thread; no pipe, no slot, no target is touched."""
     import threading
 
     calls = []
-    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key: calls.append((key, threading.get_ident())))
+    monkeypatch.setattr(
+        data_conn, 'releaseGlobals', lambda key, global_key: calls.append((key, global_key, threading.get_ident()))
+    )
     conn = _make_conn()
     conn._pipe_map = {}
     conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
@@ -2540,10 +2596,41 @@ async def test_release_ends_the_keys_iglobals_off_the_event_loop(monkeypatch):
     )
 
     assert body == {'controlId': '=control/' + 'c' * 32, 'released': True}
-    assert [key for key, _ in calls] == ['=control/' + 'c' * 32]
-    assert calls[0][1] != threading.get_ident(), 'the engine call runs off the event loop'
+    # Two positional arguments, not one: the stub takes exactly what the
+    # engine binding takes, so a change to the call's shape fails here
+    assert [(key, global_key) for key, global_key, _ in calls] == [('=control/' + 'c' * 32, '')]
+    assert calls[0][2] != threading.get_ident(), 'the engine call runs off the event loop'
     assert conn._pipe_map == {}
     conn._server._target.getPipe.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('sent', 'forwarded'),
+    [
+        ('=config/' + 'a' * 32, '=config/' + 'a' * 32),  # the server named the retired configuration
+        (None, ''),  # a release that names none means every slot of the control
+        ('', ''),  # and so does an empty one
+        (['=config/x'], ''),  # anything that is not a string is absent, never a refusal
+    ],
+)
+async def test_release_forwards_the_global_key_the_server_sent(monkeypatch, sent, forwarded):
+    """The key the server retires rides through to the engine; a release must not fail over a key it did not need."""
+    calls = []
+    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key, global_key: calls.append((key, global_key)))
+    conn = _make_conn()
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+
+    arguments = {'subcommand': 'release', 'controlId': '=control/' + 'c' * 32}
+    if sent is not None:
+        arguments['globalKey'] = sent
+
+    body = await conn.on_rrext_process({'command': 'rrext_process', 'arguments': arguments})
+
+    # The body is the same either way: the key belongs in the log line, not
+    # in an answer no caller reads
+    assert body == {'controlId': '=control/' + 'c' * 32, 'released': True}
+    assert calls == [('=control/' + 'c' * 32, forwarded)]
 
 
 @pytest.mark.asyncio
@@ -2551,12 +2638,28 @@ async def test_release_ends_the_keys_iglobals_off_the_event_loop(monkeypatch):
 async def test_release_without_a_control_is_refused_and_ends_nothing(monkeypatch, arguments):
     """No control, an empty one or one that is not a string: refused before the engine is called."""
     calls = []
-    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key: calls.append(key))
+    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key, global_key: calls.append((key, global_key)))
     conn = _make_conn()
 
     with pytest.raises(ValueError, match='No controlId'):
         await conn._release({}, arguments)
     assert calls == []
+
+
+def test_a_closed_pipe_books_its_hold_after_its_put_back(monkeypatch):
+    """The close's cleanup: putPipe, which ends the binding's slot, first, and the billing booking after it."""
+    monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    events = []
+    conn = _make_conn()
+    conn._target.putPipe.side_effect = lambda pipe: events.append('put')
+    conn._record_hold = lambda started, bytes_in, trace_id=None: events.append('hold')
+
+    conn._cleanup_pipe(
+        DataConnPipe(pipe_id=4, pipe=MagicMock(), trace_id=7, hold_started=1.0, caller={'controlId': 'c'})
+    )
+
+    assert events == ['put', 'hold']
 
 
 def test_a_tool_label_outside_the_trace_set_still_traces_with_its_own_text_in_the_payload():

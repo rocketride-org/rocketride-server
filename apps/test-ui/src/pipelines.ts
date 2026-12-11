@@ -296,7 +296,7 @@ export function getEmbeddingPipeline() {
 			{
 				id: 'webhook_1',
 				provider: 'webhook',
-				config: { mode: 'Source', type: 'webhook', parameters: {} },
+				config: { mode: 'Source', type: 'webhook' },
 			},
 			{
 				id: 'preprocessor_1',
@@ -336,7 +336,7 @@ export function getNerPipeline() {
 			{
 				id: 'webhook_1',
 				provider: 'webhook',
-				config: { mode: 'Source', type: 'webhook', parameters: {} },
+				config: { mode: 'Source', type: 'webhook' },
 			},
 			{
 				id: 'ner_1',
@@ -369,7 +369,7 @@ export function getCpuOnlyPipeline() {
 			{
 				id: 'webhook_1',
 				provider: 'webhook',
-				config: { mode: 'Source', type: 'webhook', parameters: {} },
+				config: { mode: 'Source', type: 'webhook' },
 			},
 			{
 				id: 'parse_1',
@@ -402,7 +402,7 @@ export function getFullDocumentPipeline() {
 			{
 				id: 'webhook_1',
 				provider: 'webhook',
-				config: { mode: 'Source', type: 'webhook', parameters: {} },
+				config: { mode: 'Source', type: 'webhook' },
 			},
 			{
 				id: 'parse_1',

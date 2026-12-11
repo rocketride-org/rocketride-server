@@ -82,17 +82,9 @@ def test_the_node_holds_no_server_tls_switch_or_key():
     assert not connection & {name for name in service['properties'] if isinstance(name, str)}
 
 
-def test_an_old_config_loses_the_server_and_key_it_carried_and_names_where_it_went():
-    """A pipe written before the connection existed converts: its server is named, its key dropped, nothing refused."""
-    legacy = _service()['legacy']
-
-    assert {'host', 'port', 'apikey', 'ssl'} <= set(legacy['dropped'])
-    assert not {'tenant', 'database', 'collection'} & set(legacy['dropped'])
-    # The last two name the variable the key may have come from (entry 4), by the server: never by the key
-    assert [rule['key'] for rule in legacy['warn']] == ['profile', 'host', 'port', 'ssl', 'host', 'profile']
-    assert all('apikey' not in rule['key'] for rule in legacy['warn'])
-    assert 'refuse' not in legacy
-    assert set(legacy['profiles']) == {'local', 'cloud'}
+def test_the_services_file_has_no_legacy_section():
+    """The old-format section is gone: no pipeline is converted any more."""
+    assert 'legacy' not in _service()
 
 
 def test_the_test_connection_lists_the_tenant_and_database_the_test_node_names():

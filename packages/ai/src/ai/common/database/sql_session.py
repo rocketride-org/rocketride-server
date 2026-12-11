@@ -21,7 +21,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""One pipe's SQL session: the one seam every database call of ``DatabaseInstanceBase`` goes through (R7 §7.6).
+"""One pipe's SQL session: the one seam every database call of ``DatabaseInstanceBase`` goes through.
 
 A database node's instance reaches its database only through a ``SqlSession``, one per pipe, made by the first call
 that needs it and closed by ``endInstance``. Two kinds serve it:
@@ -32,7 +32,7 @@ that needs it and closed by ``endInstance``. Two kinds serve it:
 - ``DoorSqlSession`` (``door_session``) sends them through the node's database door (``self.database``), for the
   node on a RocketRide database (rocketride_sql): the server runs them, and nothing in the engine holds a DSN.
 
-What the seam keeps, whichever side runs the statement (R10):
+What the seam keeps, whichever side runs the statement:
 
 - A transaction lasts across tool calls on one pipe, from ``begin`` to ``finish``; outside one every statement is a
   unit of its own, committed when it succeeds and rolled back when it fails or its result overflows.

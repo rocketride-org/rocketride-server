@@ -65,28 +65,10 @@ def _sealing_validate(payload, custom):
     return {'errors': [], 'warnings': [], **echo}
 
 
-def _fixture_conversion(monkeypatch):
-    """Convert with the real converter over one fixture node (a secret ``apikey``, a plain ``region``)."""
-    from ai.modules.task import task_convert
-
-    schema = {
-        'capabilities': 0,
-        'params': [],
-        'properties': [
-            {'name': 'apikey', 'path': 'apikey', 'type': 'string', 'secret': True},
-            {'name': 'region', 'path': 'region', 'type': 'string'},
-        ],
-    }
-    lookup = lambda provider: (schema, {'title': 'Fixture'}) if provider == 'fixture' else (None, None)  # noqa: E731
-    real = task_convert.convert_pipeline
-    monkeypatch.setattr(task_convert, 'convert_pipeline', lambda pipeline: real(pipeline, lookup))
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('form', ['pipeline', 'component'])
 async def test_pipe_validate_answers_what_was_sent_never_the_engines_sealed_echo(monkeypatch, form):
     """The reply carries the secret where the caller wrote it: a stored reply never loses it to a sealed block."""
-    _fixture_conversion(monkeypatch)
     monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', _sealing_validate)
     component = {'id': 'f1', 'provider': 'fixture', 'name': 'F', 'config': {'apikey': 'sk-plain', 'region': 'eu'}}
     pipeline = (
@@ -100,75 +82,38 @@ async def test_pipe_validate_answers_what_was_sent_never_the_engines_sealed_echo
     body = result.body.decode()
     assert 'secureParameters' not in body
     assert 'sk-plain' in body
-    # A current-shape config the conversion leaves as it is: nothing about it in the reply
-    assert '"converted"' not in body and '"conversion"' not in body
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('form', ['pipeline', 'component'])
-async def test_pipe_validate_keeps_the_errors_of_a_component_the_converter_refuses_unchanged(monkeypatch, form):
-    """Nothing changed, but the converter refuses it, as a start would: the reply says so, on both forms."""
+async def test_pipe_validate_refuses_a_whole_pipeline_without_its_format_marker(monkeypatch):
+    """A whole pipeline with no root ``schema: 2`` is refused with the format sentence before the engine sees it."""
     import json
 
-    from ai.common import node_config
+    from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
 
-    if node_config.node_schema('weaviate') is None:
-        pytest.skip('weaviate service definition is not loaded')
-    monkeypatch.setattr(
-        pipe_validate_mod, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': [], **payload}
-    )
-    # An old-shape profile the node never had: the conversion refuses it and changes nothing
-    component = {
-        'id': 'w1',
-        'provider': 'weaviate',
-        'name': 'W',
-        'config': {'profile': 'no-such-profile', 'cloud': {'host': 'h'}},
-    }
-    pipeline = (
-        {'name': 'P', 'components': [component]} if form == 'pipeline' else {'version': 1, 'component': component}
-    )
-
-    body = json.loads((await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)).body.decode())['data']
-
-    assert [e['id'] for e in body['errors']] == ['w1'], body['errors']
-    assert 'no-such-profile' in body['errors'][0]['message']
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('form', ['pipeline', 'component'])
-async def test_pipe_validate_converts_as_a_start_does_and_says_what_a_sealed_block_lost(monkeypatch, form):
-    """A stale sealed block is removed before validation, as at start: the notice names it; the component stays as sent."""
-    import json
-
-    from ai.modules.task import task_convert
-
-    _fixture_conversion(monkeypatch)
     seen = []
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: seen.append(payload) or {})
 
-    def validator(payload, custom):
-        seen.append(payload)
-        return {'errors': [], 'warnings': [], **payload}
+    pipeline = {'source': 'a', 'components': [{'id': 'a', 'config': {'mode': 'Source'}}]}
+    result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
 
-    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', validator)
-    config = {'region': 'eu', 'secureParameters': {'secure': ['apikey'], 'token': 'c2VhbGVk'}}  # gitleaks:allow
-    component = {'id': 'f1', 'provider': 'fixture', 'name': 'F', 'config': config}
-    pipeline = (
-        {'name': 'P', 'components': [component]} if form == 'pipeline' else {'version': 1, 'component': component}
-    )
+    body = json.loads(result.body.decode())
+    assert body['status'] == 'Error'
+    assert body['error']['message'] == FORMAT_MARKER_MISSING
+    assert seen == []
 
-    body = json.loads((await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)).body.decode())['data']
 
-    # The engine validated the converted config, with no block
-    assert 'secureParameters' not in json.dumps(seen)
-    converted = body['converted'] if form == 'component' else body['converted']['components'][0]
-    assert converted['config'] == {'region': 'eu'}
-    # Exactly the sealed notice: no pipeline-level notice for a pipeline the single form never sent
-    assert body['conversion'] == [
-        {'id': 'f1', 'message': task_convert.SEALED_REMOVED.format(component='F', settings='optional: apikey')}
-    ]
-    if form == 'component':
-        # The drawer's own form values are never swapped under it
-        assert body['component'] == component
+@pytest.mark.asyncio
+async def test_pipe_validate_reads_a_pipeline_in_its_file_form_inside_the_wrapper(monkeypatch):
+    """``{"pipeline": {...}}`` is read inside the wrapper, as the DAP validate reads it: its marker is found."""
+    seen = []
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: seen.append(payload) or {})
+
+    pipeline = {'schema': 2, 'source': 'a', 'components': [{'id': 'a', 'config': {'mode': 'Source'}}]}
+    await pipe_validate_mod.pipe_Validate(MagicMock(), {'pipeline': pipeline})
+
+    # The engine is handed the pipeline once wrapped, never the wrapper wrapped again
+    assert seen == [{'pipeline': {**pipeline, 'version': 1}}]
 
 
 @pytest.mark.asyncio

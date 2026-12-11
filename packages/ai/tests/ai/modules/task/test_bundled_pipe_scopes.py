@@ -23,23 +23,27 @@
 """The pipelines this repository ships read their credential scopes as a run reads them (spec §2 rule 6, §6).
 
 Every bundled pipeline (the examples, the nodes' ``example.pipe`` files, the
-server's test pipelines and the skills' examples) is read with the engine's
-own services, as a start reads it: first converted by the converter the start
-door runs (``convert_pipeline``, which ``_require_converted`` wraps: an old
-profile shape is rewritten, one it cannot map is an error naming the
-component), then each component whose service declares a ``credentials``
-block must convert, resolve against its node's current schema and give its
-scopes from literals, the way a start, a restart and a validation read them. A scope field set from the environment would be refused at every one of
-them ("a scope field must be a literal"), and still is after a conversion.
+apps' pipes, the MCP package's pipeline, and the whole-pipeline examples in
+the docs) is read with the engine's own services,
+as a start reads it. Each carries its format marker, each component's config
+resolves against its node's current schema with no member it does not know,
+and each component whose service declares a
+``credentials`` block must resolve against its node's current schema and give
+its scopes from literals, the way a start, a restart and a validation read
+them. Nothing fills a ``${...}``, so a scope is the text as written.
 """
 
 import json
+import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import pytest
+from rocketlib import ConfigError, IJson, resolveConfig
 
-from ai.modules.task.task_convert import convert_pipeline
+from ai.common.node_config import node_schema
+from ai.modules.task.pipeline import format_marker_problem
 from ai.modules.task.task_credentials import read_scopes, service_credential
 
 try:
@@ -50,19 +54,73 @@ except ImportError:  # the client falls back to plain JSON the same way
 #: The repository root: packages/ai/tests/ai/modules/task/ is six levels below it.
 REPO_ROOT = Path(__file__).resolve().parents[6]
 
-#: Where the shipped pipelines live, as globs from the root.
-PIPE_GLOBS = (
-    'examples/**/*.pipe',
-    'nodes/src/nodes/**/*.pipe',
-    'packages/server/test/pipelines/*.json',
-    'docs/**/*.pipe',
+#: Every ``.pipe`` file in the repository is a pipeline, found wherever it sits, so one added anywhere is scanned
+#: with no list to extend. These directories hold nothing of the repository's own and are not walked, each for the
+#: reason given.
+SKIPPED_DIRS = {
+    '.git': "the repository's own store",
+    'node_modules': 'installed packages',
+    'dist': 'build output, copied from the sources the scan reads',
+    'build': 'build output',
+    '.rocketride': 'vendored copies a workspace installs',
+}
+
+#: Pipelines kept as JSON files rather than ``.pipe``, as globs from the root.
+JSON_PIPE_GLOBS = ('packages/client-mcp/src/rocketride_mcp/pipelines/*.json',)
+
+#: Where the docs show whole pipelines, in their ```json blocks.
+DOC_GLOBS = (
+    'docs/**/*.md',
+    'nodes/src/nodes/**/README.md',
+    'packages/client-mcp/README.md',
 )
+
+#: A fenced JSON block of a markdown file.
+_JSON_BLOCK = re.compile(r'```json[c5]?\r?\n(.*?)```', re.DOTALL)
 
 
 def _bundled() -> List[str]:
-    """Every shipped pipeline file, as sorted repo-relative paths."""
-    found = {path.relative_to(REPO_ROOT).as_posix() for pattern in PIPE_GLOBS for path in REPO_ROOT.glob(pattern)}
+    """Every pipeline file in the repository (each ``.pipe``, and the JSON pipelines), as sorted repo-relative paths."""
+    found = set()
+    for folder, dirs, files in os.walk(REPO_ROOT):
+        # Pruned in place, so a skipped directory is never entered
+        dirs[:] = [name for name in dirs if name not in SKIPPED_DIRS]
+        for name in files:
+            if name.endswith('.pipe'):
+                found.add((Path(folder) / name).relative_to(REPO_ROOT).as_posix())
+    found |= {path.relative_to(REPO_ROOT).as_posix() for pattern in JSON_PIPE_GLOBS for path in REPO_ROOT.glob(pattern)}
     return sorted(found)
+
+
+def _doc_blocks() -> List[Tuple[str, str]]:
+    """Every docs JSON block that shows pipeline components or carries the format marker, named ``file#n``."""
+    found = []
+    for path in sorted({path for pattern in DOC_GLOBS for path in REPO_ROOT.glob(pattern)}):
+        text = path.read_text(encoding='utf-8')
+        for index, block in enumerate(_JSON_BLOCK.findall(text), 1):
+            if '"components"' in block or '"schema"' in block:
+                found.append((f'{path.relative_to(REPO_ROOT).as_posix()}#{index}', block))
+    return found
+
+
+def _doc_pipelines() -> List[Tuple[str, Dict[str, Any]]]:
+    """
+    Every whole pipeline a doc shows in a JSON block, named ``file#n``.
+
+    A block that carries the format marker is a whole pipeline and must parse
+    (:func:`test_every_doc_example_that_carries_the_marker_parses`); one
+    without it is a fragment (``...`` for the rest) and is not read.
+    """
+    found = []
+    for name, block in _doc_blocks():
+        try:
+            parsed = json5.loads(block) if json5 else json.loads(block)
+        except ValueError:
+            continue
+        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+        if isinstance(pipeline, dict) and isinstance(pipeline.get('components'), list):
+            found.append((name, pipeline))
+    return found
 
 
 def _pipeline(relpath: str) -> Dict[str, Any]:
@@ -71,6 +129,11 @@ def _pipeline(relpath: str) -> Dict[str, Any]:
         parsed = json5.load(handle) if json5 else json.load(handle)
     pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else {}
     return pipeline if isinstance(pipeline, dict) else {}
+
+
+def _shipped() -> List[Tuple[str, Dict[str, Any]]]:
+    """Every shipped pipeline, from a file or a doc, with its name."""
+    return [(relpath, _pipeline(relpath)) for relpath in _bundled()] + _doc_pipelines()
 
 
 def _components(relpath: str) -> List[Dict[str, Any]]:
@@ -101,40 +164,28 @@ def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
     """
     What a start of ``pipeline`` would refuse in its credentialed nodes, each named with ``name``.
 
-    The pipeline goes through the converter the start door runs first, as a
-    start sends it; then each credentialed node's converted config is read
-    for its scopes, as the start reads it. A conversion error of another node
-    (a removed provider, an old key of a source's) is that node's, outside
-    this guard: the start refuses it for that node.
+    Each credentialed node's config is read for its scopes as the file holds
+    it, as the start reads it.
 
     Args:
         name: What the problems are named by (the file).
         pipeline: The pipeline as the file holds it.
 
     Returns:
-        One line per problem: a credentialed node the conversion cannot map,
-        an error naming no node, or a credentialed node whose converted config
-        does not fit its schema or whose scope field is not a literal.
+        One line per problem: a credentialed node whose config does not fit
+        its schema, or whose scopes cannot be read from it.
     """
-    # Step 1: the start door's converter; an unmappable old shape is an error naming its component
-    result = convert_pipeline(pipeline)
-    components = [c for c in result.pipeline.get('components') or [] if isinstance(c, dict)]
+    # Step 1: the credentialed nodes, by id
+    components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
     credentialed = {
         str(c.get('id')): c
         for c in components
         if isinstance(c.get('provider'), str) and service_credential(c['provider']) is not None
     }
-    problems = [
-        f'{name} {error.get("id", "")}: conversion: {error["message"]}'
-        for error in result.errors
-        if 'id' not in error or error['id'] in credentialed
-    ]
-    refused = {error.get('id') for error in result.errors}
 
-    # Step 2: each credentialed node's scopes, read from its converted config
+    # Step 2: each credentialed node's scopes, read from its config
+    problems = []
     for node_id, component in credentialed.items():
-        if node_id in refused:
-            continue
         provider = component['provider']
         try:
             read_scopes(service_credential(provider), provider, component.get('config') or {}, node_id)
@@ -144,77 +195,197 @@ def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
 
 
 def test_every_credentialed_node_of_a_shipped_pipeline_reads_its_scopes_from_literals():
-    """Converted as a start converts it, its config fits its node's schema and each field a scope reads holds a literal."""
+    """Read as a start reads it, its config fits its node's schema and its scopes read from the file as written."""
     problems = []
-    for relpath in sorted({relpath for relpath, _ in _credentialed()}):
-        problems.extend(_scope_problems(relpath, _pipeline(relpath)))
+    for name, pipeline in _shipped():
+        problems.extend(_scope_problems(name, pipeline))
     assert problems == []
 
 
-def _qdrant_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
-    """A webhook -> Qdrant pipeline, the store configured with ``config``."""
-    return {
-        'schema': 2,
-        'project_id': 'scopeGuard',
-        'source': 'hook',
-        'components': [
-            {'id': 'hook', 'provider': 'webhook', 'config': {}},
-            {'id': 'store_1', 'provider': 'qdrant', 'config': config, 'input': [{'lane': 'documents', 'from': 'hook'}]},
-        ],
-    }
+def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
+    """
+    What the current format refuses in a pipeline: no format marker, or a component config its node's schema refuses.
+
+    Args:
+        name: What the problems are named by (the file, or the doc and its block).
+        pipeline: The pipeline as it is written.
+
+    Returns:
+        One line per problem.
+    """
+    problems = []
+    marker_problem = format_marker_problem(pipeline)
+    if marker_problem is not None:
+        problems.append(f'{name}: {marker_problem}')
+    for component in pipeline.get('components') or []:
+        problems.extend(_component_problems(name, component))
+    return problems
 
 
-def _postgres_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
-    """A webhook -> PostgreSQL pipeline, the database node configured with ``config``."""
-    return {
+def _component_problems(name: str, component: Any) -> List[str]:
+    """
+    What the current format refuses in one component: a provider no node serves, or a config its schema refuses.
+
+    Args:
+        name: What the problems are named by (the file, or the doc and its block).
+        component: The component as it is written.
+
+    Returns:
+        One line per problem.
+    """
+    if not isinstance(component, dict) or not isinstance(component.get('provider'), str):
+        return []
+    if component['provider'] == '...':
+        return []  # a skeleton's elided provider (the docs' field-layout examples), no node to check
+    schema = node_schema(component['provider'])
+    if schema is None:
+        return [f'{name} {component.get("id")}: no node serves the provider {component["provider"]!r}']
+    config = component.get('config') or {}
+    problems = []
+    try:
+        resolveConfig(schema, IJson.toDict(config))
+    except (ConfigError, ValueError) as error:
+        for part in str(error).split('; '):
+            problems.append(f'{name} {component.get("id")}: {part}')
+    return problems
+
+
+def _doc_fragments() -> List[Tuple[str, Dict[str, Any]]]:
+    """
+    Every component a doc shows on its own, outside a whole pipeline, with a config: named ``file#n``.
+
+    A block with neither the format marker nor a components list is a fragment, and the whole-pipeline
+    checks above do not read it; a reader still copies the component's config into a pipeline, so the
+    config is held to its node's schema the same way. A block that does not parse (``...`` for the rest)
+    is not read, and neither is a component with no config, which shows where a node goes, not a setting.
+    """
+    found = []
+    for path in sorted({path for pattern in DOC_GLOBS for path in REPO_ROOT.glob(pattern)}):
+        text = path.read_text(encoding='utf-8')
+        for index, block in enumerate(_JSON_BLOCK.findall(text), 1):
+            if '"components"' in block or '"schema"' in block or '"provider"' not in block:
+                continue
+            try:
+                parsed = json5.loads(block) if json5 else json.loads(block)
+            except ValueError:
+                continue
+            for item in parsed if isinstance(parsed, list) else [parsed]:
+                if isinstance(item, dict) and isinstance(item.get('config'), dict):
+                    found.append((f'{path.relative_to(REPO_ROOT).as_posix()}#{index}', item))
+    return found
+
+
+def test_every_shipped_pipeline_is_in_the_current_format():
+    """Each carries its format marker and each node's config resolves against its node's schema, as written."""
+    problems = []
+    for name, pipeline in _shipped():
+        problems.extend(_config_problems(name, pipeline))
+    assert problems == []
+
+
+def test_every_doc_component_shown_on_its_own_is_in_the_current_format():
+    """A component a doc shows outside a whole pipeline: its config resolves against its node's schema, as written."""
+    fragments = _doc_fragments()
+    assert fragments, 'no doc shows a component on its own: the fragment scan reads nothing'
+    problems = []
+    for name, component in fragments:
+        problems.extend(_component_problems(name, component))
+    assert problems == []
+
+
+def test_every_doc_example_that_carries_the_marker_parses():
+    """A docs block with the format marker is a whole pipeline: a typo that breaks it fails here, never drops it."""
+    broken = []
+    for name, block in _doc_blocks():
+        if '"schema"' not in block:
+            continue
+        try:
+            parsed = json5.loads(block) if json5 else json.loads(block)
+        except ValueError as error:
+            broken.append(f'{name}: {error}')
+            continue
+        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+        if not isinstance(pipeline, dict) or not isinstance(pipeline.get('components'), list):
+            broken.append(f'{name}: carries the format marker but no components list')
+    assert broken == []
+
+
+#: What each rewritten component ran with before the rewrite into the current format.
+RAN = REPO_ROOT / 'testdata' / 'contracts' / 'shipped_pipelines_ran.json'
+
+
+def test_the_scan_sees_a_value_split_at_a_dot_inside_a_branch_name():
+    """
+    The shape a path split at every dot writes is a problem, never passed as the setting it spells.
+
+    The Cohere reranker's branch "rerank-english-v3.0" is one key; split at its dot ("rerank-english-v3" > "0") the
+    tree is an unknown key, which this scan must report, and the one-key form passes.
+    """
+    split = {
         'schema': 2,
-        'project_id': 'scopeGuard',
-        'source': 'hook',
         'components': [
-            {'id': 'hook', 'provider': 'webhook', 'config': {}},
             {
-                'id': 'db_1',
-                'provider': 'db_postgres',
-                'config': config,
-                'input': [{'lane': 'questions', 'from': 'hook'}],
-            },
+                # old shape on purpose: the split form the scan must refuse
+                'id': 'rerank_1',
+                'provider': 'rerank_cohere',
+                'config': {
+                    'profile': 'rerank-english-v3.0',
+                    'top_n': 5,
+                    'rerank-english-v3': {'0': {'model': 'rerank-english-v3.0'}},
+                },
+            }
         ],
     }
+    problems = _config_problems('split', split)
+    assert any('unknown config key "rerank-english-v3"' in problem for problem in problems), problems
+    whole = {
+        **split,
+        'components': [{**split['components'][0], 'config': {'profile': 'rerank-english-v3.0', 'top_n': 5}}],
+    }
+    assert _config_problems('whole', whole) == []
 
 
-@pytest.mark.parametrize(
-    'config',
-    [
-        # The current shape
-        {'database': '${ROCKETRIDE_DATABASE}'},
-        # An old profile shape, which the conversion rewrites and keeps the database of
-        {
-            'profile': 'default',
-            'default': {'database': '${ROCKETRIDE_DATABASE}', 'host': 'db.example.com', 'password': 'old-password'},
-        },
-    ],
-    ids=['current', 'old-profile'],
-)
-def test_a_scope_field_set_from_the_environment_is_still_refused_after_the_conversion(config):
-    """The conversion never makes a scope field from the environment pass: the guard still names it."""
-    problems = _scope_problems('guard', _postgres_pipeline(config))
+def test_every_rewritten_component_resolves_to_what_it_ran_with():
+    """The rewrite kept each node's meaning: its config resolves to every value the old file ran with."""
+    problems = []
+    for case in json.loads(RAN.read_text(encoding='utf-8'))['cases']:
+        components = {c.get('id'): c for c in _components(case['file'])}
+        component = components.get(case['id'])
+        if component is None:
+            problems.append(f'{case["file"]} {case["id"]}: the component is gone')
+            continue
+        if component.get('provider') != case['provider']:
+            problems.append(
+                f'{case["file"]} {case["id"]}: provider {component.get("provider")!r}, not {case["provider"]!r}'
+            )
+            continue
+        view = resolveConfig(node_schema(case['provider']), IJson.toDict(component.get('config') or {}))
+        now = dict(view.to_dict())
+        for key, value in case['ran'].items():
+            if now.get(key) != value:
+                problems.append(f'{case["file"]} {case["id"]} {key}: ran with {value!r}, resolves to {now.get(key)!r}')
+        for key, change in (case.get('equivalent') or {}).items():
+            if now.get(key) != change['now']:
+                problems.append(
+                    f'{case["file"]} {case["id"]} {key}: resolves to {now.get(key)!r}, not {change["now"]!r}'
+                )
+    assert problems == []
 
-    # The scope read refuses it, not the conversion: the converted config kept the placeholder
-    assert len(problems) == 1 and problems[0].startswith('guard db_1: ')
-    assert 'conversion:' not in problems[0] and 'database' in problems[0]
+
+def test_the_shipped_set_is_the_one_the_stamp_covers():
+    """Every place a pipeline ships is scanned: the files, and the docs' whole-pipeline examples."""
+    files = _bundled()
+    assert any(path.startswith('apps/') for path in files)
+    assert any(path.startswith('packages/client-mcp/') for path in files)
+    assert len(_doc_pipelines()) >= 10
 
 
-@pytest.mark.parametrize(
-    'config',
-    [
-        {'collection': '${ROCKETRIDE_COLLECTION}'},
-        {'profile': 'cloud', 'cloud': {'collection': '${ROCKETRIDE_COLLECTION}', 'apikey': 'old-key'}},
-    ],
-    ids=['current', 'old-profile'],
-)
-def test_a_per_call_collection_set_from_the_environment_passes_the_guard(config):
-    """Qdrant's collection is a per-call scope (R121 A1): its value takes no part in the grant, so it may come from anywhere (R344)."""
-    assert _scope_problems('guard', _qdrant_pipeline(config)) == []
+@pytest.mark.parametrize('relpath', [path for path in _bundled() if path.startswith('apps/')])
+def test_no_app_pipe_holds_a_placeholder(relpath):
+    """An app starts its own pipe as written and nothing fills a ``${...}``, so it holds none: its servers and keys
+    are connections.
+    """
+    assert '${' not in json.dumps(_pipeline(relpath))
 
 
 @pytest.mark.parametrize('relpath', [path for path in _bundled() if path.endswith('.pipe')])

@@ -31,7 +31,6 @@
 			"title": "Incoming Webhook URL",
 			"description": "Slack incoming-webhook URL for zero-scope setups. Enables ONLY message_post, and messages always go to the channel the webhook was created for. Leave empty to run as a bot on the node's Slack connection (Settings > Agent Connections).",
 			"secret": true,
-			"env": "ROCKETRIDE_SLACK_WEBHOOK_URL",
 			"optional": true
 		}
 	},
@@ -42,8 +41,8 @@
 	//		are this node's own fields, defined above; beginGlobal reads them
 	//		with self.server.credentials('slack'). "when": only bot mode asks
 	//		for a connection, when no webhook URL is set (null: absent, or
-	//		empty once resolved; a ${...} reference counts as set until the
-	//		run resolves it); webhook mode needs none.
+	//		empty once resolved; a ${...} reference is text nothing fills, so
+	//		it counts as set); webhook mode needs none.
 	//
 	"credentials": {
 		"type": "slack",
@@ -68,34 +67,6 @@
 			{
 				"name": "Slack smoke test (node builds on its connection)",
 				"text": "test message"
-			}
-		]
-	},
-	//
-	// Optional:
-	//		A pipe saved with a bot token converts: the token is dropped with a
-	//		warning (a person chooses a connection for the node). The webhook URL
-	//		is kept: it is the other mode's, and still the node's own.
-	//
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Slack",
-				"token": "",
-				"webhookUrl": ""
-			}
-		},
-		"dropped": ["token"],
-		"warn": [
-			// The token is never named, but its loss is: a secret rule (no {value})
-			// tells every pipe that stored one, an old profile included, whose
-			// dropped keys otherwise go without a word
-			{
-				"key": "token",
-				"secret": true,
-				"message": "tool_slack no longer holds a Slack bot token: the token this pipe stored, its own or a variable's, is not read. Create a Slack connection with that token and choose it for this node (Settings > Agent Connections). A webhook URL, when the pipe has one, is kept and still used"
 			}
 		]
 	}

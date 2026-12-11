@@ -65,6 +65,7 @@ class StubGate:
         self.limit: Optional[str] = None
         self.cancels = 0
         self.closed = False
+        self.severed = False
         self.defaults: List[Any] = []
         self.settled: List[int] = []
 
@@ -85,6 +86,9 @@ class StubGate:
 
     def close(self) -> None:
         self.closed = True
+
+    def sever(self) -> None:
+        self.severed = True
 
     def release(self) -> None:
         pass
@@ -171,16 +175,42 @@ def test_the_vector_cursor_reads_the_gates_flag_after_each_statement():
     cursor.bound()
 
 
-def test_the_graph_doors_fetch_reads_the_flag_before_a_row_is_used():
+def test_the_graph_doors_statement_reads_the_flag_before_a_row_is_used():
+    # Every plan's rows come on the plain cursor (AGE refuses cypher() under DECLARE CURSOR), whose whole result
+    # libpq holds once the statement returns: the flag is read then, before any row is taken
     backend = GraphBackend(
         Target(key='o1', kind='org', owner_id='o1', org_id='o1', dialect='postgresql', url='postgresql://u@h/d')
     )
     backend._gate = StubGate(FLAG_OVER_CAP)
+    cursor = StubCursor()
     with pytest.raises(DoorQueryFailure) as info:
-        backend._fetch(lambda count: [('row',)] * count, 3)
+        backend._send(cursor, 'SELECT 1')
     assert info.value.kind == KIND_OVERFLOW and str(info.value) == str(graph._over_bytes())
+    # The mutation pair: unflagged, the statement stands
     backend._gate.flag = None
-    assert backend._fetch(lambda count: [('row',)] * count, 2) == [('row',), ('row',)]
+    backend._send(cursor, 'SELECT 1')
+    assert cursor.sent[-1].endswith('; SELECT 1')
+
+
+def test_a_graph_read_without_params_answers_its_gates_flag_before_a_row_is_taken(monkeypatch):
+    # The same flag end to end, through GraphBackend.call: the gate flags the select's rows over the cap as they pass
+    # it, so the flag is up when the statement returns; the call answers overflow in the door's words, rolled back,
+    # and the reader takes no row
+    from .test_graph import _pooled
+
+    backend = GraphBackend(
+        Target(key='o1', kind='org', owner_id='o1', org_id='o1', dialect='postgresql', url='postgresql://u@h/d')
+    )
+
+    def flagged(conn):
+        backend._gate.flag = FLAG_OVER_CAP
+        return [('"Ann"',), ('"Bob"',)]
+
+    made = _pooled(monkeypatch, DoorMemory(10 * 1024 * 1024, 1.0), ('cypher(', flagged))
+    with pytest.raises(DoorQueryFailure) as info:
+        backend.call('query', {'cypher': 'MATCH (n:Person) RETURN n.name AS name'}, None)
+    assert info.value.kind == KIND_OVERFLOW and str(info.value) == str(graph._over_bytes())
+    assert made[0].taken == 0 and made[0].log[-1] == 'ROLLBACK'
 
 
 def test_a_cancelled_operation_answers_its_own_timeout_never_a_memory_word():
@@ -228,12 +258,13 @@ def test_the_mutation_pair_a_pool_wait_after_rows_moved_aborts_the_vector_transa
     assert cur.sent == []
 
 
-def test_the_sever_shuts_the_socket_then_closes_the_gate(monkeypatch):
+def test_the_sever_shuts_the_socket_then_severs_the_gate_never_closing_it(monkeypatch):
+    # The gate ends keeping its reservation (Gate.sever); its close, which gives the bytes back, is the worker's own
     shut: List[Any] = []
     monkeypatch.setattr(graph, 'shut_socket', shut.append)
     gate = StubGate()
     sever('conn', gate)
-    assert shut == ['conn'] and gate.closed
+    assert shut == ['conn'] and gate.severed and not gate.closed
     sever('conn', None)
     assert shut == ['conn', 'conn']
 
@@ -251,8 +282,8 @@ def test_a_vector_store_with_a_gate_cancels_through_it_and_severs_both_sides(mon
     monkeypatch.setattr(graph, 'CANCEL_GRACE', 0.1)
     op.cancel()
     op.end()
-    # The gate's CancelRequest first, then (the operation not ending in the grace) the socket and the gate
-    assert gate.cancels == 1 and shut == ['conn'] and gate.closed
+    # The gate's CancelRequest first, then (the operation not ending in the grace) the socket and the gate's sever
+    assert gate.cancels == 1 and shut == ['conn'] and gate.severed and not gate.closed
 
 
 def test_a_vector_store_opens_its_gate_under_the_targets_three_parties(monkeypatch):

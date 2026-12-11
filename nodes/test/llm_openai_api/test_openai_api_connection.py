@@ -98,6 +98,38 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
     assert async_client.trust_env is False and async_client.is_closed, 'its own async client, closed with it'
 
 
+def test_both_clients_trust_the_connections_ca_beside_the_usual_roots_and_are_built_as_before_without_one(monkeypatch):
+    """A connection's CA reaches both clients' contexts beside certifi's roots; with none, neither is given one."""
+    from test._operator_ca import common_names, no_operator_ca, private_ca
+
+    # No operator CA, so a connection with no CA builds its clients with httpx's own roots, as before
+    no_operator_ca(monkeypatch)
+    built = []
+
+    def recorded(real):
+        """The SDK's client factory, keeping the keywords of every client it builds."""
+
+        def build(**kwargs):
+            built.append(kwargs)
+            return real(**kwargs)
+
+        return build
+
+    monkeypatch.setattr(node_chat, 'DefaultHttpxClient', recorded(node_chat.DefaultHttpxClient))
+    monkeypatch.setattr(node_chat, 'DefaultAsyncHttpxClient', recorded(node_chat.DefaultAsyncHttpxClient))
+    ca = private_ca('OpenAI-compatible connection test CA')
+    for fields in ({'url': 'https://llm.corp.example/v1', 'caCertificate': ca}, {'url': 'https://llm.corp.example/v1'}):
+        node = _node(monkeypatch, StandInServer({_TYPE: fields}))
+        node.beginGlobal()
+        node.endGlobal()
+
+    with_ca, without = built[:2], built[2:]
+    for kwargs in with_ca:
+        trusted = common_names(kwargs['verify'])
+        assert 'OpenAI-compatible connection test CA' in trusted and len(trusted) > 1
+    assert [sorted(kwargs) for kwargs in without] == [['cookies', 'trust_env']] * 2
+
+
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
     server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}})
     server.refuse(_TYPE, 'not_chosen', 'No connection is chosen for this node')

@@ -6,7 +6,6 @@
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"parameters": {},
 				"type": "chat"
 			}
 		},
@@ -18,8 +17,7 @@
 					"You write a short daily status report. Use the HTTP request tool to GET the public JSON at https://api.github.com/repos/rocketride-org/rocketride-server, then use the Python tool to compute anything numeric.",
 					"Report: repository name, stars, forks, open issues, last push time. Use only values from the response. Output five lines at most."
 				],
-				"max_waves": 8,
-				"parameters": {}
+				"max_waves": 8
 			},
 			"input": [
 				{
@@ -32,9 +30,7 @@
 			"id": "llm_1",
 			"provider": "llm_anthropic",
 			"config": {
-				"profile": "claude-haiku-4-5",
-				"claude-haiku-4-5": {},
-				"parameters": {}
+				"model": "claude-haiku-4-5"
 			},
 			"control": [
 				{
@@ -46,9 +42,7 @@
 		{
 			"id": "memory_1",
 			"provider": "memory_internal",
-			"config": {
-				"type": "memory_internal"
-			},
+			"config": {},
 			"control": [
 				{
 					"classType": "memory",

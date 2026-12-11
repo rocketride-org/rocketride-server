@@ -139,7 +139,7 @@ export class DeployManager extends ConnectionManager {
 	 * the dev connection's resolved URL and credential: they are one source
 	 * of truth here, and writing them together also heals a dev-side sync
 	 * that a superseded connection attempt skipped. The credential is the
-	 * one the live dev connection presented (R495). Best-effort: no live dev
+	 * one the live dev connection presented. Best-effort: no live dev
 	 * connection, so no credential, simply skips the mirror.
 	 */
 	private async syncSharedDeployEnv(): Promise<void> {

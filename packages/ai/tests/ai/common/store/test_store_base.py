@@ -24,7 +24,6 @@ from types import SimpleNamespace
 import pytest
 from rocketlib.config import ConfigError
 
-from ai.common.config import UnresolvedCredentialError
 from ai.common.schema import Doc, DocMetadata
 from ai.common.store.store_global_base import StoreGlobalBase
 from ai.common.targets import TargetRefused
@@ -331,7 +330,7 @@ def test_lane_handlers_delegate_to_store_when_present():
 
 
 # ---------------------------------------------------------------------------
-# 5. The two tool switches: the call's setting where declared, else the class default
+# 5. The two tool switches: the config's setting where declared, else the class default
 # ---------------------------------------------------------------------------
 
 
@@ -356,29 +355,30 @@ def test_switches_default_off_on_a_managed_node_and_on_elsewhere():
 
 
 @pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
-def test_a_managed_driver_can_be_opened_up_by_a_call(switch):
-    """A call opts in with the switch set to true on a driver that defaults to off; the next call does not."""
-    managed = _make({}, logical_type='rocketride_vector', cls=_ManagedGlobal)
+def test_a_managed_driver_is_opened_by_its_config_never_by_a_call(switch):
+    """The config opts in with the switch set to true on a driver that defaults to off; a call cannot send it."""
+    managed = _make({switch: True}, logical_type='rocketride_vector', cls=_ManagedGlobal)
     managed.beginGlobal()
     other = 'allow_write' if switch == 'expose_tools' else 'expose_tools'
 
-    opened = _instance_on(managed, **{switch: True})
+    opened = _instance_on(managed)
     assert getattr(opened, f'_vectordb_{switch}')() is True
     assert getattr(opened, f'_vectordb_{other}')() is False
-    assert getattr(_instance_on(managed), f'_vectordb_{switch}')() is False
+    with pytest.raises(ConfigError):
+        _instance_on(_make({}, logical_type='rocketride_vector', cls=_ManagedGlobal), **{switch: True})
 
 
 @pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
 def test_an_empty_switch_keeps_the_class_default(switch):
     """An empty value names no choice: a managed driver stays off, a driver whose class default is on stays on."""
-    managed = _make({}, logical_type='rocketride_vector', cls=_ManagedGlobal)
+    managed = _make({switch: ''}, logical_type='rocketride_vector', cls=_ManagedGlobal)
     managed.beginGlobal()
-    assert getattr(_instance_on(managed, **{switch: ''}), f'_vectordb_{switch}')() is False
+    assert getattr(_instance_on(managed), f'_vectordb_{switch}')() is False
 
     # The same definition (it declares both switches) on a driver whose class default is on
-    g = _make({}, logical_type='rocketride_vector')
+    g = _make({switch: ''}, logical_type='rocketride_vector')
     g.beginGlobal()
-    assert getattr(_instance_on(g, **{switch: ''}), f'_vectordb_{switch}')() is True
+    assert getattr(_instance_on(g), f'_vectordb_{switch}')() is True
 
 
 @pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
@@ -398,54 +398,32 @@ def test_a_switch_the_definition_does_not_declare_is_a_config_error():
 
 
 # ---------------------------------------------------------------------------
-# 6. A credential still written as an unfilled ${ROCKETRIDE_...}
+# 6. A credential is sent as written, a ${...} in it included
 # ---------------------------------------------------------------------------
-
-
-class _KeyedGlobal(_TestableGlobal):
-    """A driver that sends ``apikey`` to its server."""
-
-    credential_fields = ('apikey',)
 
 
 def _cloud(apikey):
     return {'profile': 'cloud', 'cloud': {'host': 'search.example.com', 'apikey': apikey}}
 
 
-def _keyed(conn_config, cls=_KeyedGlobal):
+def _keyed(conn_config):
     """A global on the weaviate node, whose key is still its own config (on its cloud branch)."""
-    return _make(conn_config, logical_type='weaviate', cls=cls)
+    return _make(conn_config, logical_type='weaviate', cls=_TestableGlobal)
 
 
-def test_an_unfilled_key_stops_the_store_before_it_opens():
-    g = _keyed(_cloud('${ROCKETRIDE_WEAVIATE_KEY}'))
-
-    with pytest.raises(UnresolvedCredentialError, match='no variable named ROCKETRIDE_WEAVIATE_KEY was found'):
-        g.beginGlobal()
-    assert not g.opened, 'the driver opened a connection with the placeholder as its key'
-
-
-def test_a_filled_key_opens_the_store():
-    g = _keyed(_cloud('a-real-key'))
+@pytest.mark.parametrize('apikey', ['a-real-key', '${ROCKETRIDE_WEAVIATE_KEY}'])
+def test_a_written_key_opens_the_store_as_written(apikey):
+    g = _keyed(_cloud(apikey))
 
     g.beginGlobal()
     g.store_for(_call(g))
 
-    assert g.opened and g.opened_with[1]['apikey'] == 'a-real-key'
+    assert g.opened and g.opened_with[1]['apikey'] == apikey
 
 
-def test_a_branch_without_the_credential_is_not_checked():
-    """The local branch has no key; ``_credentials`` reads nothing and the store opens."""
+def test_a_branch_without_a_key_opens_the_store():
+    """The local branch has no key, and the store opens without one."""
     g = _keyed({'profile': 'local'})
-
-    g.beginGlobal()
-    g.store_for(_call(g))
-
-    assert g.opened
-
-
-def test_a_driver_without_credential_fields_is_not_checked():
-    g = _keyed(_cloud('${ROCKETRIDE_NOT_SENT}'), cls=_TestableGlobal)
 
     g.beginGlobal()
     g.store_for(_call(g))

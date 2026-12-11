@@ -156,6 +156,44 @@ def _require_writable_task_data(path: str = CONST_TASK_DATA_PATH) -> None:
         )
 
 
+async def _require_store() -> None:
+    """Refuse to serve when the store RR_STORE_URL names is missing or cannot be reached.
+
+    The server never creates its store: a missing bucket or container stops the
+    start, naming it, rather than letting the server look healthy while every
+    file operation fails. The check is the store's own probe (``IStore.probe``):
+    read-only, at most ``PROBE_TIMEOUT_SECONDS``, made here once, in the server
+    process only. A store URL that cannot be opened at all is refused the same
+    way. No credential reaches the sentence: URLs in it are redacted and a name
+    with ``userinfo@`` is masked.
+
+    Raises:
+        SystemExit: The store is missing, cannot be reached, or cannot be opened; the message says what to do.
+    """
+    from ai.account.store import Store, StoreUnavailable
+    from ai.web.access_log import redact_text
+
+    reach = (
+        "Check the server's credentials and network for it (RR_STORE_SECRET_KEY, or the server's own cloud "
+        'identity), then start the server again.'
+    )
+    try:
+        store = Store.instance()
+    except Exception as e:  # noqa: BLE001 - any failure to open the store refuses the start, named
+        raise SystemExit(redact_text(f'The store RR_STORE_URL names could not be opened: {e}. {reach}')) from None
+    try:
+        await store.raw_store().probe()
+    except StoreUnavailable as e:
+        if e.missing:
+            raise SystemExit(
+                redact_text(
+                    f'{e.what} (RR_STORE_URL) does not exist. The server never creates its store: create it, '
+                    'or point RR_STORE_URL at one that exists, then start the server again.'
+                )
+            ) from None
+        raise SystemExit(redact_text(f'{e.what} (RR_STORE_URL) could not be reached: {e.reason}. {reach}')) from None
+
+
 def _normalize_modelserver(address: str) -> str:
     """Give a bare --modelserver port ('5590') the host it names: localhost.
 
@@ -234,7 +272,8 @@ Examples:
         '--runtime',
         choices=RUNTIMES,
         default=RUNTIMES[0],
-        help='How tasks run: spawn, a child process of this engine (default: spawn)',
+        help='How tasks run: spawn (a child process of this engine, the default), docker (a container per '
+        'task) or k8s (a Kubernetes Job per task)',
     )
 
     # Logging
@@ -310,6 +349,10 @@ async def run(config: Dict[str, Any] = None) -> None:
     # After WebServer, which loads the engine's .env (RR_PROC_PRIVATE may live
     # there), and before serving, so before any task exists.
     _make_engine_private()
+
+    # After the .env is loaded (RR_STORE_URL may live there), before any module reads the store: a missing or
+    # unreachable store stops the start here, naming it, instead of failing every file operation later
+    await _require_store()
 
     # Add our modules
     server.use('services')

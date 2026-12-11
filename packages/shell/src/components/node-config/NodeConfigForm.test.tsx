@@ -67,9 +67,11 @@ const renderForm = (NodeConfigForm as unknown as { render: (props: INodeConfigFo
  * @param schema - The schema's properties.
  * @param initial - The config the container opens with.
  * @param heldSecrets - The host's held list, when it passes one.
+ * @param options - `onError: false` holds the form as a container that passes
+ *   no error callback, which is how the SQL app's connection editor holds it.
  * @returns The handles the tests drive.
  */
-function holdForm(schema: ServiceProperty[], initial: IConfigTree, heldSecrets?: readonly string[]) {
+function holdForm(schema: ServiceProperty[], initial: IConfigTree, heldSecrets?: readonly string[], options?: { onError?: boolean }) {
 	const handle: { current: INodeConfigFormHandle | null } = { current: null };
 	const changes: IConfigTree[] = [];
 	const submitted: IConfigTree[] = [];
@@ -86,9 +88,9 @@ function holdForm(schema: ServiceProperty[], initial: IConfigTree, heldSecrets?:
 			config = next;
 		},
 		onSubmit: (values) => submitted.push(values),
-		onError: (problems) => failures.push(problems),
 		onHeldSecretsChange: (held) => heldChanges.push(held),
 	};
+	if (options?.onError !== false) props.onError = (problems) => failures.push(problems);
 	const form = shallow((given: INodeConfigFormProps) => renderForm(given, handle), props);
 
 	/** Draws the form with the container's config now. */
@@ -121,7 +123,46 @@ function holdForm(schema: ServiceProperty[], initial: IConfigTree, heldSecrets?:
 		return handle.current.submit();
 	};
 
-	return { draw, widget, oauth, submit, changes, submitted, failures, heldChanges };
+	/**
+	 * Draws the form again with a config the container replaced wholesale,
+	 * which is the only way to clear a value no field renders for.
+	 *
+	 * @param next - The config the container now holds.
+	 * @returns The element drawn.
+	 */
+	const redraw = (next: IConfigTree): React.ReactElement => {
+		config = next;
+		return draw();
+	};
+
+	return { draw, redraw, widget, oauth, submit, changes, submitted, failures, heldChanges };
+}
+
+/**
+ * The banner the form draws for problems no field can carry, as one string.
+ *
+ * @param element - The drawn form.
+ * @returns Its text, or null when no banner is drawn.
+ */
+function bannerText(element: React.ReactElement): string | null {
+	const banner = find(element, (candidate) => candidate.type === Banner);
+	if (!banner) return null;
+	const parts: string[] = [];
+	const walk = (node: unknown): void => {
+		if (node === null || node === undefined || typeof node === 'boolean') return;
+		if (typeof node === 'string' || typeof node === 'number') {
+			parts.push(String(node));
+			return;
+		}
+		if (Array.isArray(node)) {
+			node.forEach(walk);
+			return;
+		}
+		const child = (node as { props?: { children?: unknown } }).props?.children;
+		if (child !== undefined) walk(child);
+	};
+	walk((banner.props as AnyProps).children);
+	return parts.join(' ');
 }
 
 // =============================================================================
@@ -233,4 +274,144 @@ test('a sign-in the connection holds shows as signed in, and Disconnect takes it
 	// Disconnect: off the held list, so signed out
 	form.oauth().onDisconnect();
 	assert.equal(form.oauth().authenticated, false);
+});
+
+// =============================================================================
+// A PROBLEM NO FIELD CAN CARRY: THE FORM SAYS IT ITSELF
+// =============================================================================
+
+/** A node with one plain field, and nothing else to render. */
+const ONE_FIELD: ServiceProperty[] = [{ name: 'host', type: 'string', title: 'Host', path: 'host' }];
+
+test('an unknown stored key blocks the save and the form says so, with no error callback to say it for us', () => {
+	// A container that passes no onError: the SQL app's connection editor. Before this the user
+	// pressed Save and nothing happened at all
+	const form = holdForm(ONE_FIELD, { host: 'db.acme.io', timeuot: 30 }, undefined, { onError: false });
+
+	// Said on open, as a field with such a problem already says it
+	const text = bannerText(form.draw());
+	assert.ok(text, 'no banner for a problem with no field');
+	assert.match(text, /timeuot/);
+	assert.match(text, /unknown config key/);
+	assert.match(text, /no such setting; remove it from the pipeline file/);
+
+	// And the save is still refused, with nothing handed to onSubmit
+	assert.equal(form.submit(), false);
+	assert.deepEqual(form.submitted, []);
+});
+
+test('a problem at a path that has a field is shown at the field, and not in the banner as well', () => {
+	// `url` is required and empty: the field carries it, so the banner must stay away
+	const form = holdForm(CONNECTION_FIELDS, {}, ['apikey', 'serviceKey']);
+
+	assert.equal(form.submit(), false);
+	assert.equal(bannerText(form.draw()), null);
+	assert.equal(form.widget(TextWidget, 'url').invalid, true);
+});
+
+test('a clean form saves and draws no banner', () => {
+	const form = holdForm(ONE_FIELD, { host: 'db.acme.io' });
+
+	assert.equal(bannerText(form.draw()), null);
+	assert.equal(form.submit(), true);
+	assert.deepEqual(form.submitted, [{ host: 'db.acme.io' }]);
+});
+
+test('the banner goes when the unknown key does, because the set behind it is built fresh each render', () => {
+	const form = holdForm(ONE_FIELD, { host: 'db.acme.io', timeuot: 30 }, undefined, { onError: false });
+	assert.ok(bannerText(form.draw()), 'no banner to begin with');
+
+	// The container clears the key the form has no field for
+	assert.equal(bannerText(form.redraw({ host: 'db.acme.io' })), null);
+	assert.equal(form.submit(), true);
+});
+
+test('a field path from a form drawn before does not hide an unknown key in the next one', () => {
+	// The failure a kept set would cause, rather than the one it would not: `timeout` has a field in
+	// the first schema and none in the second, so a set carried between renders would hold the path
+	// and the banner would be missing where it is needed
+	const withField: ServiceProperty[] = [...ONE_FIELD, { name: 'timeout', type: 'number', title: 'Timeout', path: 'timeout' }];
+	const first = holdForm(withField, { host: 'db.acme.io', timeout: 30 }, undefined, { onError: false });
+	assert.equal(bannerText(first.draw()), null);
+
+	const second = holdForm(ONE_FIELD, { host: 'db.acme.io', timeout: 30 }, undefined, { onError: false });
+	const text = bannerText(second.draw());
+	assert.ok(text, 'the banner is missing for a key the previous form had a field for');
+	assert.match(text, /timeout/);
+});
+
+test('a setting the schema declares but the form does not draw gets the sentence that is true of it', () => {
+	// A hidden leaf: render skips it, the validator does not, so its problem has nowhere to go. No
+	// shipped node has one today; the wording must be right before one does, because such a setting
+	// IS one the node offers
+	const hidden: ServiceProperty[] = [...ONE_FIELD, { name: 'region', type: 'string', title: 'Region', path: 'region', hidden: true, required: true } as ServiceProperty];
+	const form = holdForm(hidden, { host: 'db.acme.io' }, undefined, { onError: false });
+
+	// Held back until a save is attempted, exactly as a field holds back "is required"
+	assert.equal(bannerText(form.draw()), null);
+
+	assert.equal(form.submit(), false);
+	const text = bannerText(form.draw());
+	assert.ok(text, 'no banner after the save was refused');
+	assert.match(text, /region/);
+	assert.match(text, /this form does not show that setting/);
+});
+
+test('a declared branch whose stored value is not a block is told to nest it, not to remove it', () => {
+	// `gpt-4` IS a branch this node declares, so "this node has no such setting; remove it from the
+	// pipeline file" was wrong twice: it names a setting the node offers, and it asks for the value to
+	// be deleted rather than written as the block it belongs in. The cause is that `declaredPaths`
+	// holds LEAVES, so no group or branch is ever in it; the problem's own `unknownKey` is what that
+	// sentence belongs to
+	const selector: ServiceProperty[] = [
+		{
+			name: 'model',
+			type: 'string',
+			default: 'gpt-5.2',
+			path: 'model',
+			enum: {
+				'gpt-5.2': { properties: [{ name: 'temperature', type: 'number', path: 'gpt-5.2.temperature' }] },
+				'gpt-4': { properties: [{ name: 'penalty', type: 'number', path: 'gpt-4.penalty' }] },
+			},
+		} as ServiceProperty,
+	];
+	const form = holdForm(selector, { model: 'gpt-5.2', 'gpt-4': 2 }, undefined, { onError: false });
+
+	const text = bannerText(form.draw());
+	assert.ok(text, 'no banner for a stored value that cannot be saved');
+	assert.match(text, /gpt-4/);
+	assert.match(text, /must be a group of settings/);
+	assert.match(text, /write them nested under it/);
+	assert.doesNotMatch(text, /no such setting/);
+	assert.equal(form.submit(), false);
+
+	// THE PAIR, so the unknown-key sentence is not lost with it: a key the
+	// node declares nowhere still says that, and still says to remove it
+	const unknown = holdForm(selector, { model: 'gpt-5.2', tempreature: 1 }, undefined, { onError: false });
+	const said = bannerText(unknown.draw());
+	assert.ok(said, 'no banner for an unknown key');
+	assert.match(said, /tempreature/);
+	assert.match(said, /no such setting; remove it from the pipeline file/);
+});
+
+test('a value under a selector branch that is not chosen is no problem at all, so there is no banner', () => {
+	// Why the class is absent rather than hidden: validateConfig skips unreachable leaves in both of
+	// its value steps, and walkStored skips every path the schema declares. If someone later makes
+	// it walk unreachable leaves, this fails and the form needs a way to show them
+	const selector: ServiceProperty[] = [
+		{
+			name: 'model',
+			type: 'string',
+			default: 'gpt-5.2',
+			path: 'model',
+			enum: {
+				'gpt-5.2': { properties: [{ name: 'temperature', type: 'number', path: 'gpt-5.2.temperature' }] },
+				'gpt-4': { properties: [{ name: 'penalty', type: 'number', path: 'gpt-4.penalty' }] },
+			},
+		} as ServiceProperty,
+	];
+	const form = holdForm(selector, { model: 'gpt-5.2', 'gpt-4': { penalty: 2 } }, undefined, { onError: false });
+
+	assert.equal(bannerText(form.draw()), null);
+	assert.equal(form.submit(), true);
 });

@@ -6,7 +6,6 @@
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"parameters": {},
 				"type": "chat"
 			}
 		},
@@ -19,8 +18,7 @@
 					"The reviewer replies 'ACCEPT' or 'REVISE:' followed by feedback. If it replies REVISE, call writer_1.run_agent again with the previous draft and the feedback, then review the new draft.",
 					"Stop when the reviewer replies ACCEPT or after 3 reviews, whichever comes first. Final answer: the last draft, then a line 'Reviews: <number> (accepted)' or 'Reviews: 3 (not accepted, limit reached)'."
 				],
-				"max_waves": 12,
-				"parameters": {}
+				"max_waves": 12
 			},
 			"input": [
 				{
@@ -37,7 +35,6 @@
 					"You are a writer. Write the text the brief asks for, in plain English. When you are given a draft and feedback, return a revised draft that addresses every point. Return only the draft."
 				],
 				"max_waves": 8,
-				"parameters": {},
 				"agent_description": "Writer. Give it a brief, or a previous draft plus reviewer feedback, and it returns a draft."
 			},
 			"control": [
@@ -55,7 +52,6 @@
 					"You are a strict reviewer. Check the draft against the brief for accuracy, clarity and length (at most 60 words). If it is good, reply with exactly 'ACCEPT'. Otherwise reply 'REVISE:' followed by at most three specific changes."
 				],
 				"max_waves": 8,
-				"parameters": {},
 				"agent_description": "Reviewer. Give it a draft; it replies ACCEPT or REVISE with feedback."
 			},
 			"control": [
@@ -69,9 +65,7 @@
 			"id": "llm_1",
 			"provider": "llm_anthropic",
 			"config": {
-				"profile": "claude-haiku-4-5",
-				"claude-haiku-4-5": {},
-				"parameters": {}
+				"model": "claude-haiku-4-5"
 			},
 			"control": [
 				{
@@ -91,9 +85,7 @@
 		{
 			"id": "memory_1",
 			"provider": "memory_internal",
-			"config": {
-				"type": "memory_internal"
-			},
+			"config": {},
 			"control": [
 				{
 					"classType": "memory",

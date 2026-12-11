@@ -82,6 +82,9 @@ from .IGlobal import IGlobal
 
 _RESPONSE_VALUES = ('accept', 'decline', 'tentativelyAccept')
 
+# Pages one delta_sync call follows before handing next_link back to the caller
+_MAX_DELTA_PAGES = 50
+
 
 class IInstance(MicrosoftToolInstanceBase):
     IGlobal: IGlobal
@@ -659,8 +662,8 @@ class IInstance(MicrosoftToolInstanceBase):
                 'delta_link': {
                     'type': 'string',
                     'description': (
-                        'The deltaLink returned by a previous call, to fetch only what changed since then. '
-                        'Omit on the first call.'
+                        'The deltaLink returned by a previous call, to fetch only what changed since then, '
+                        'or its next_link when delta_link came back null. Omit on the first call.'
                     ),
                 },
             },
@@ -668,7 +671,8 @@ class IInstance(MicrosoftToolInstanceBase):
         description=(
             'Sync a calendar view incrementally. First call with "start"/"end"; pass the returned '
             '"delta_link" back in on subsequent calls to fetch only what changed. Returns {events, '
-            'delta_link, next_link}.'
+            'delta_link, next_link}; next_link is set only when the result was too large for one call: '
+            'pass it back as "delta_link" to get the rest.'
         ),
     )
     def outlook_calendar_delta_sync(self, args: dict) -> dict:
@@ -684,8 +688,15 @@ class IInstance(MicrosoftToolInstanceBase):
             end = require_str(args, 'end', tool_name=op)
             params = {'startDateTime': start, 'endDateTime': end}
             data = request(self._auth(), 'GET', f'{self._base()}/calendarView/delta', params=params)
+        # Graph pages delta results: follow nextLink until the deltaLink (request() only accepts Graph hosts)
+        events = [clean_event(e) for e in data.get('value') or []]
+        for _ in range(_MAX_DELTA_PAGES - 1):
+            if data.get('@odata.deltaLink') or not data.get('@odata.nextLink'):
+                break
+            data = request(self._auth(), 'GET', data['@odata.nextLink'])
+            events.extend(clean_event(e) for e in data.get('value') or [])
         return {
-            'events': [clean_event(e) for e in data.get('value') or []],
+            'events': events,
             'delta_link': data.get('@odata.deltaLink'),
             'next_link': data.get('@odata.nextLink'),
         }

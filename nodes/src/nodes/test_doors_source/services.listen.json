@@ -18,7 +18,7 @@
 	// Required for a source:
 	//		How work reaches it: a listener waits for messages of its own and
 	//		never finishes by itself, so its runs have no caller and run until
-	//		they are stopped (R7 C34)
+	//		they are stopped
 	//
 	"sourceKind": "listener",
 	//
@@ -91,13 +91,5 @@
 			"title": "Script",
 			"properties": ["test_doors_source.script"]
 		}
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": []
-	}
+	]
 }

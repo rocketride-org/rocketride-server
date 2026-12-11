@@ -37,7 +37,7 @@ Start with the profile that matches the language or domain of the input, then ad
 
 ### Model
 
-The profile selector defaults to `bertLarge`. A named profile pins only the model identifier; the aggregation strategy, confidence threshold and metadata flag are the shared settings below (`biomedical` starts its threshold at `0.85`). Select `custom` to enter a model name yourself; the field is required, there is no fallback model. A custom model must work with the NER pipeline and the selected aggregation strategy.
+The profile selector defaults to `bertLarge`. A named profile pins only the model identifier; the aggregation strategy, confidence threshold and metadata flag are the shared settings below (`biomedical` starts its threshold at `0.85`). Select `custom` to enter a model name yourself; the field is required, there is no fallback model. A custom model must work with the NER pipeline and the selected aggregation strategy. A custom model whose config names classes of its own (`auto_map`) is refused when it loads: its repository's code would run. A self-hosted operator can allow it by its exact id in `RR_TRUSTED_MODEL_CODE`; a hosted engine never runs it.
 
 ### Entity aggregation strategy
 
@@ -63,7 +63,7 @@ This node declares GPU capability. It initializes its recognizer once at pipelin
 
 ### Result handling
 
-Each recognized item is formatted with `entity_group`, `word`, `score`, `start`, and `end`. Empty or whitespace-only text yields no entities. If recognition raises an exception, the node reports the error and returns an empty list, while text and documents continue through their normal lane handling.
+Each recognized item is formatted with `entity_group`, `word`, `score`, `start`, and `end`. Empty or whitespace-only text yields no entities. If recognition raises an exception (the model or model server fails), the node logs it and raises it, so the object fails instead of passing on with no entities.
 
 ### Text and document behavior
 

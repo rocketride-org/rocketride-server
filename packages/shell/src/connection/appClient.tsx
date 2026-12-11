@@ -29,7 +29,7 @@
 // without `appId` runs in the CALLER's developer namespace, and an
 // organization that has claimed no developer id is refused: a store app
 // worked for its author and failed for its first customer, and its usage was
-// never attributed to it (R257).
+// never attributed to it.
 //
 // The shell therefore scopes each app: ShellLayout puts <AppClientScope>
 // around the mounted app, and AppLayout carries the same scope onto the
@@ -50,7 +50,7 @@
 // backgrounded app's late call with another app's id.
 //
 // An app runs its OWN pipe by reference with `app: { pipe }` on use(),
-// submit() or validate() (R252): the view fills `app.appId` and `app.version`
+// submit() or validate(): the view fills `app.appId` and `app.version`
 // (the registry version the shell loaded the app from), so the server loads
 // the pipe from exactly the version whose UI is running. A call's own
 // members win, as with `appId`.

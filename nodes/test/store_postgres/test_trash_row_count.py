@@ -7,7 +7,7 @@
 The pgvector store's trash reports the UPDATE's row count, and None when psycopg2 does not know it.
 
 Moved from ``test_rocketride_db.py`` when ``ai.common.rocketride_db`` was
-removed (R7): the rocketride_vector half of that case went with the module,
+removed: the rocketride_vector half of that case went with the module,
 this store's half stays. psycopg2 and pgvector are stood in, so no database
 is needed.
 """

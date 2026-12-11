@@ -370,8 +370,9 @@ class TestSegmentCodec:
         decoded_by_seq = {
             m['body']['logSeq']: m for m in decoded if isinstance(m.get('body'), dict) and 'logSeq' in m['body']
         }
+        # ... with the seal stamp every record a writer of this version stores carries
         for original in appended:
-            assert decoded_by_seq[original['body']['logSeq']] == original
+            assert decoded_by_seq[original['body']['logSeq']] == {**original, run_log.SEAL_STAMP: run_log.SEAL_VERSION}
 
     @pytest.mark.asyncio
     async def test_cross_segment_leave_stored_full(self, istore, spool_root, monkeypatch):
@@ -782,6 +783,25 @@ class TestTruncation:
     def test_small_events_pass_untouched(self):
         msg = output_event('short')
         assert truncate_event(msg, max_bytes=1024) is msg
+
+    def test_a_token_after_a_literal_escape_is_never_cut_through(self):
+        # Failing first: a literal escape (written doubled) right before a sealed token read as escaping the
+        # token's start, so the 1024-character cut kept part of the token, which a reader shows as text
+        from ai.modules.task.run_log_seal import ESCAPE, TOKEN_END, TOKEN_START
+
+        token = TOKEN_START + 'x' * 100 + TOKEN_END
+        msg = {**output_event('a' * 970 + ESCAPE * 2 + token + 'b' * 200_000), 'seal': 1}
+        output = truncate_event(msg, max_bytes=1024)['body']['output']
+        assert TOKEN_START not in output and output.startswith('a' * 970 + ESCAPE * 2)
+
+    def test_an_unsealed_output_keeps_its_first_1024_characters_whatever_they_hold(self):
+        # Failing first: the cut that keeps a sealed token whole ran on records not yet sealed too (they are escaped
+        # after the cut), so a literal U+E000 in console output (an icon font's glyph) dropped everything after it
+        from ai.modules.task.run_log_seal import TOKEN_START
+
+        text = 'ab' + TOKEN_START + 'x' * 5000
+        output = truncate_event(output_event(text), max_bytes=1024)['body']['output']
+        assert output == text[:1024] + '…[truncated]'
 
 
 # =============================================================================

@@ -44,7 +44,7 @@ TEST_CASE("store::validatePipeline") {
     // A pipeline the canvas could draw: webhook -> parse -> extract_data, which
     // calls llm_openai -> chunker -> response
     json::Value root = R"({
-        "pipeline": {
+        "pipeline": { "schema": 2,
             "source": "webhook_1",
             "version": 1,
             "components": [
@@ -282,7 +282,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
 
     SECTION("a list where a component's id belongs") {
         auto answer = validatePipelineOrComponent(R"({
-            "pipeline": {"source": "a", "components": [
+            "pipeline": { "schema": 2,"source": "a", "components": [
                 {"id": ["a"], "provider": "webhook", "config": {}}
             ]}
         })"_json);
@@ -293,7 +293,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
 
     SECTION("a list where a provider belongs") {
         auto answer = validatePipelineOrComponent(R"({
-            "pipeline": {"source": "a", "components": [
+            "pipeline": { "schema": 2,"source": "a", "components": [
                 {"id": "a", "provider": ["webhook"], "config": {}}
             ]}
         })"_json);
@@ -305,7 +305,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
         // This one reached the encrypt walk, where config["type"] on a
         // string threw
         auto answer = validatePipelineOrComponent(R"({
-            "pipeline": {"source": "a", "components": [
+            "pipeline": { "schema": 2,"source": "a", "components": [
                 {"id": "a", "provider": "webhook", "config": "text"}
             ]}
         })"_json);
@@ -315,7 +315,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
 
     SECTION("a component entry that is not an object at all") {
         auto answer = validatePipelineOrComponent(R"({
-            "pipeline": {"source": "a", "components": ["not a component"]}
+            "pipeline": { "schema": 2,"source": "a", "components": ["not a component"]}
         })"_json);
         REQUIRE_NO_ERROR(answer);
         REQUIRE_FALSE(reported(*answer).empty());
@@ -347,7 +347,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
         json::Value root = R"({
             "errors": "mine",
             "warnings": 7,
-            "pipeline": {"source": "a", "components": [
+            "pipeline": { "schema": 2,"source": "a", "components": [
                 {"id": "a", "provider": "no_such_provider", "config": {}}
             ]}
         })"_json;
@@ -357,16 +357,40 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
         REQUIRE((*answer)["errors"].isArray());
     }
 
-    SECTION("a version 0 pipeline whose parameters is not an object") {
-        // upgradeComponent asked parameters for a member, and isMember on a
-        // string throws. validate runs at every start, so this reached a run
+    SECTION("a `version` member is ignored, and nothing reads parameters") {
+        // THIS SECTION USED TO PIN A CRASH. upgradeComponent asked
+        // `parameters` for a member to decide how to convert an older
+        // pipeline, and isMember on a string throws - which validate
+        // reached at every start.
+        //
+        // Nothing converts now: upgradeComponent is gone and `version` is
+        // not read. So the shape that used to crash simply loads, which is
+        // the behaviour worth pinning in its place. The pipeline still
+        // carries its version, because a stored one may and it is ignored
+        // rather than refused
         auto answer = validatePipelineOrComponent(R"({
-            "pipeline": {"version": 0, "source": "a", "components": [
+            "pipeline": { "schema": 2, "version": 0, "source": "a",
+                          "components": [
                 {"id": "a", "provider": "gmail",
                  "config": {"type": "gmail", "parameters": "text"}}
             ]}
         })"_json);
-        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+        REQUIRE_NO_ERROR(answer);
+
+        // IT RETURNS, which is the whole of it: reaching this line at all is
+        // the crash not happening. What it SAYS is another rule's business -
+        // a `parameters` that is a string is a wrongly typed field, and this
+        // case takes no view on how that is reported. The one thing it does
+        // ask is that nothing is said about the version or a conversion,
+        // because neither is read any more
+        for (const auto &line : reported(*answer)) {
+            INFO(line);
+            REQUIRE(line.find("version") == Text::npos);
+        }
+
+        // And the version it carried is still there, untouched: the engine
+        // no longer stamps it either
+        REQUIRE((*answer)["pipeline"]["version"].asInt() == 0);
     }
 }
 
@@ -380,7 +404,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
 //-----------------------------------------------------------------------------
 TEST_CASE("store::validatePipeline::echoesTheConfigUnchanged") {
     json::Value root = R"({
-        "pipeline": {"source": "a", "components": [
+        "pipeline": { "schema": 2,"source": "a", "components": [
             {"id": "a", "provider": "webhook", "config": {}}
         ]}
     })"_json;
@@ -423,7 +447,7 @@ TEST_CASE("store::validatePipeline::echoesTheConfigUnchanged") {
 //-----------------------------------------------------------------------------
 TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
     const auto pipelineWith = [](TextView typeJson) {
-        return _ts(R"({"pipeline": {"source": "a", "components": [
+        return _ts(R"({"pipeline": { "schema": 2,"source": "a", "components": [
             {"id": "a", "provider": "webhook",
              "config": {"type": )",
                    typeJson, R"(}}
@@ -528,7 +552,7 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
         // The other half of the same read: when there is no string type, the
         // walk fell back to component["provider"].asString()
         auto answer = validatePipelineOrComponent(R"({
-            "pipeline": {"source": "a", "components": [
+            "pipeline": { "schema": 2,"source": "a", "components": [
                 {"id": "a", "provider": {"name": "webhook"}, "config": {}}
             ]}
         })"_json);
@@ -545,9 +569,16 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
 // response_text, webhook or chunker and validate returned the password.
 //
 // Nothing unseals a stored block now, in either form of validate, so there is
-// no plain value to hand back. And a config whose listed setting has no value
-// beside it is refused outright, naming the setting, because such a config
-// cannot run: that is a refusal where there used to be a leaky success.
+// no plain value to hand back.
+//
+// AND NOTHING IS REFUSED FOR IT EITHER. The refusal these sections used to
+// pin - a setting listed as sealed with no plain value beside it - was
+// `refuseSealedOnlyValues`, which goes with the rest of the sealed block's
+// readers. `webhook` declares no `password` setting at all, so there is
+// nothing missing for the ordinary required-key check to refuse: the config
+// loads, the block rides along untouched, and the one thing that must stay
+// true is the one these sections were really written for - the value never
+// comes back in the open, because nothing ever opened it.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
     // A block listing a setting, with nothing in the open: the shape the
@@ -560,8 +591,8 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
         return config;
     };
 
-    SECTION("the whole-pipeline form refuses it, and returns no plain value") {
-        json::Value root = R"({"pipeline": {"source": "a",
+    SECTION("the whole-pipeline form loads it, and returns no plain value") {
+        json::Value root = R"({"pipeline": { "schema": 2,"source": "a",
             "components": [{"id": "a", "provider": "webhook",
                             "config": {}}]}})"_json;
         root["pipeline"]["components"][json::ArrayIndex(0)]["config"] =
@@ -570,18 +601,22 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
         auto answer = validatePipelineOrComponent(root);
         REQUIRE_NO_ERROR(answer);
 
+        // Nothing is said about it at all: the block is not the engine's
+        // business and `password` is not a setting this node declares
         const auto said = reported(root);
-        REQUIRE_FALSE(said.empty());
-        REQUIRE(said.front().find("password") != Text::npos);
+        for (const auto &line : said) {
+            INFO(line);
+            REQUIRE(line.find("password") == Text::npos);
+        }
 
-        // Whatever else the reply holds, it does not hold the setting in the
-        // open: nothing unsealed it, so there is nothing to hold
+        // AND THE POINT OF THE CASE: the setting does not come back in the
+        // open, because nothing unsealed it
         const auto &config = (*answer)["pipeline"]["components"]
                                       [json::ArrayIndex(0)]["config"];
         REQUIRE_FALSE(config.isMember("password"));
     }
 
-    SECTION("the single-component form refuses it, and returns no plain value") {
+    SECTION("the single-component form loads it, and returns no plain value") {
         json::Value root(json::objectValue);
         json::Value component = R"({"id": "a", "provider": "webhook"})"_json;
         component["config"] = sealedOnly();
@@ -589,8 +624,9 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
 
         auto answer = validatePipelineOrComponent(root);
         REQUIRE_NO_ERROR(answer);
-        REQUIRE((*answer).isMember("errors"));
         REQUIRE_FALSE((*answer)["component"]["config"].isMember("password"));
+        // The block itself is returned where it sat
+        REQUIRE((*answer)["component"]["config"].isMember("secureParameters"));
     }
 
     SECTION("a listed setting WITH a value beside it is returned as it was sent") {

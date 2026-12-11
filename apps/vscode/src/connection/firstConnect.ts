@@ -22,7 +22,7 @@
 // =============================================================================
 
 /**
- * FIRST CONNECT — whether the host's first connection attempt is still to come (R526).
+ * FIRST CONNECT — whether the host's first connection attempt is still to come.
  *
  * At window start the host publishes its connection status to the webviews
  * (busHost's `shell:status`) before the connection manager has begun its first

@@ -61,7 +61,7 @@ class IGlobal(IGlobalBase):
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
-        from ai.common.utils.outbound import httpx_kwargs
+        from ai.common.utils.outbound import connection_httpx_kwargs
 
         # The resolved config, read first: a stored value off the schema stops
         # the node at start, as it did before the connection
@@ -87,13 +87,13 @@ class IGlobal(IGlobalBase):
         # A keyless Cognee gets no X-Api-Key at all
         headers = {'X-Api-Key': fields['apikey']} if fields.get('apikey') else {}
 
-        # A private CA is trusted beside the usual roots, never instead of them: with one, beside the system's
-        # store, as before; without one, httpx's own roots (verify=True), as before
+        # A connection that names its private CA trusts it and the server's outbound CA only; one naming none
+        # trusts httpx's own roots (verify=True), as before
         ca_pem = fields.get('caCertificate') or ''
 
         # The calls name /api/v1/...; each sends its own timeout (the call's request_timeout)
         self.client = httpx.Client(
-            **httpx_kwargs(system_store=bool(ca_pem), extra_pem=ca_pem, verify=True),
+            **connection_httpx_kwargs(ca_pem, base='system' if ca_pem else 'certifi', pinned=True, verify=True),
             cookies=no_cookies(),
             base_url=fields['url'],
             headers=headers,

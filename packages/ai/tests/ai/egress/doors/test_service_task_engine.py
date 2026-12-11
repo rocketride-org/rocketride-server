@@ -74,6 +74,8 @@ def test_a_new_holder_ends_the_engine_level_door_handles(monkeypatch):
     monkeypatch.setattr(doors_service, 'end_binding', lambda engine_id, cid: ended.append((engine_id, cid)))
     engine = TaskEngine.__new__(TaskEngine)
     engine._holds = {}
+    # No first holder recorded, as __init__ leaves it: the first acquire on an engine holding nothing records it
+    engine._first_holder = ''
     engine._task_metrics = None
     engine._last_activity = 0.0
     engine.engine_id = 7
@@ -115,6 +117,7 @@ def _admitting_server():
     engine.engine_id = 7
     control = SimpleNamespace(key='=control/aaaa', task=engine, moved=False, id='aaaa')
     server = TaskServer.__new__(TaskServer)
+    server._engines_stopping = set()
     server._task_control = {control.key: control}
     return server, engine, control
 

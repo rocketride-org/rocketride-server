@@ -85,12 +85,17 @@ inline Error requestError(
     if (!failure.RawResponse)
         return APERRLL(
             Error, Ec::RequestFailed, location, desc,
+            // THE ADVICE NO LONGER OFFERS THE OFF SWITCH, because there is
+            // none: a connection cannot turn the certificate check off any
+            // more, and a stored "false" from before the removal means
+            // nothing. A self-signed account is its own authority, so its
+            // certificate goes in the same field a private CA's does
             _ts(": the storage account could not be reached: ", failure.what(),
-                ". For an account behind a private CA, give that CA in its "
-                "Azure Blob Storage connection's CA certificate (optional) "
-                "field in Settings > Agent Connections; only for a "
-                "self-signed one, turn off Verify the storage account's "
-                "certificate"));
+                ". For an account behind a private CA, or a self-signed "
+                "account, give that certificate in its Azure Blob Storage "
+                "connection's CA certificate (optional) field in Settings > "
+                "Agent Connections. Certificate verification can no longer "
+                "be turned off"));
 
     const bool refused = failure.StatusCode == HttpStatusCode::Unauthorized ||
                          failure.StatusCode == HttpStatusCode::Forbidden;
@@ -139,8 +144,7 @@ inline Error requestError(
 ///		policy read and every other upload turned the account's 403 into
 ///		an Exception, and - worse for the person - a store behind a CA the
 ///		engine does not trust gave the SDK's raw text with no sentence
-///		naming the CA field or the verification switch, because that
-///		sentence is requestError's.
+///		naming the CA field, because that sentence is requestError's.
 ///
 ///		The catch-all is last and matters: these functions are noexcept,
 ///		so an exception that is not a std::exception would otherwise

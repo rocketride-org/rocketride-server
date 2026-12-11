@@ -149,7 +149,9 @@ class RocketRideClient(
                 Optional; uses ROCKETRIDE_URI from env or .env if empty.
             auth: Your API key or access token. Optional; uses ROCKETRIDE_APIKEY from env or .env if empty.
             **kwargs: Additional options:
-                - env: Dictionary of environment variables to use instead of os.environ
+                - env: Dictionary of environment variables to use instead of os.environ and
+                    .env, read only for the client's own connection (ROCKETRIDE_URI,
+                    ROCKETRIDE_APIKEY); nothing from it is sent to a run
                 - module: Custom module name for client identification
                 - ws_path: Custom WebSocket path override (default: '/task/service').
                     Use '/models' for the model server.
@@ -243,7 +245,8 @@ class RocketRideClient(
         # Trace callback for observing all call() traffic
         self._on_trace: 'Callable[[int, DAPMessage], None] | None' = kwargs.get('on_trace', None)
 
-        # Public mode — permanently unauthenticated, only rrext_public_* commands
+        # Public mode — permanently unauthenticated, only rrext_public_* commands. Read by
+        # connect(), which attaches without logging in when it is set.
         self._public = kwargs.get('public', False)
 
         # Pop kwargs consumed by this constructor so they don't collide
@@ -438,7 +441,7 @@ class RocketRideClient(
 
     @cached_property
     def credentials(self) -> CredentialsApi:
-        """The signed-in person's keyring: the screens (context, types, agents), choosing (choose, allow, test) and managing (create, list, update, delete)."""
+        """The signed-in person's keyring: the screens (context, types, agents), choosing (choose, allow, test) and managing (create, list, get, update, delete)."""
         return CredentialsApi(self)
 
     @cached_property
@@ -505,9 +508,7 @@ class RocketRideClient(
         """
         Retrieve the unresolved pipeline for a running task.
 
-        The pipeline is returned exactly as stored on the task —
-        ``${ROCKETRIDE_*}`` placeholders are NOT substituted, so no secrets
-        are included in the response.
+        The pipeline is returned exactly as stored on the task.
 
         Args:
             token: The control id returned by :meth:`get_task_token`.

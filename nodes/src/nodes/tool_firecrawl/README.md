@@ -46,9 +46,7 @@ Firecrawl type: add one in Settings → Agent Connections with your Firecrawl AP
 choose it for the node (for yourself, your team or the workspace). The node fetches the
 key from its connection when the pipeline starts and keeps it in memory for the run.
 A pipeline started with no connection chosen for the
-node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe
-saved before connections existed still opens: the `apikey` it stored is dropped when it
-is converted.
+node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 
 ## Notes
 

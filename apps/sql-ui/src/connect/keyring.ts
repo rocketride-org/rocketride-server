@@ -246,6 +246,21 @@ export function readConfigField(config: Record<string, unknown>, name: string): 
 }
 
 /**
+ * Whether a record's node config is in the old profile form: a root
+ * `profile` key, the selector every database node's old config named its
+ * profile by (`{"profile": "default", "default": {...}}`). A server that
+ * does not convert that form refuses a node started with it. A current
+ * config is nested by the node's own groups (`postgresdb: {...}`) and has no
+ * `profile` key, so a group alone is not the old form.
+ *
+ * @param config - The record's node config.
+ * @returns True for the old profile form.
+ */
+export function isOldProfileForm(config: Record<string, unknown>): boolean {
+	return Object.prototype.hasOwnProperty.call(config, 'profile');
+}
+
+/**
  * A node config without its login fields, at the root and inside every old
  * profile block, so a rewritten record stores no secret in any shape.
  *
@@ -264,19 +279,8 @@ export function withoutLogin(config: Record<string, unknown>): Record<string, un
 }
 
 /**
- * Whether a value is an environment reference (`${ROCKETRIDE_PG_PASSWORD}`):
- * a name the server resolves, not a password stored in the record.
- *
- * @param value - A config value.
- * @returns True for a reference.
- */
-function isEnvReference(value: string): boolean {
-	return /^\$\{[^}]+\}$/.test(value.trim());
-}
-
-/**
- * The literal password a record's config holds, if any. An environment
- * reference is not one: the record never held the secret itself.
+ * The password a record's config holds, if any, as written: a value shaped
+ * like `${NAME}` is a password like any other, since nothing fills one.
  *
  * @param conn - A saved connection.
  * @returns The password, or undefined.
@@ -284,7 +288,7 @@ function isEnvReference(value: string): boolean {
 function passwordOf(conn: SavedSqlConnection): string | undefined {
 	if (conn.mode !== 'direct') return undefined;
 	const value = readConfigField(conn.config, 'password');
-	return typeof value === 'string' && value.length > 0 && !isEnvReference(value) ? value : undefined;
+	return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 // =============================================================================
@@ -521,9 +525,9 @@ export function recordLoginOf(conn: DirectConnection, type: string): RecordLogin
 /**
  * The editor's starting fields for a new connection: a record that still
  * holds its old login starts from it, so saving moves it; any other record
- * starts empty. An environment reference is not carried as a password: the
- * editor cannot resolve it, so the person types the password. The record's
- * CA certificate rides along when it names one.
+ * starts empty. The password is carried as written, one shaped like
+ * `${NAME}` included. The record's CA certificate rides along when it names
+ * one.
  *
  * @param conn - The record being edited, or null for a new one.
  * @returns The draft.

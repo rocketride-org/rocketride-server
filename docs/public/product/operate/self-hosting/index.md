@@ -207,13 +207,17 @@ For a clustered deployment, see the Helm chart under `deploy/helm/rocketride/`.
 ## Provider credentials
 
 Pipelines that call external models or stores need those providers' API keys.
-Supply them as environment variables in the engine's environment (never committed);
-a node's `config` references the variable rather than the literal secret. See
+A key is the node's connection, chosen in Settings > Agent Connections; the
+pipeline never holds it. A node with no connection takes its key in its own
+setting. Nothing fills a `${...}` placeholder in a pipeline: the server and
+the engine fill nothing from an environment. See
 [Nodes](/nodes) for each provider's required keys.
 
 ## Related
 
 - [Cloud](/operate/cloud): the managed alternative.
+- [Tasks in containers](/operate/self-hosting/task-containers): run each
+  pipeline in a container of its own (`--runtime=docker`).
 - [WebSocket protocol](/connect/websocket): what clients speak to the engine.
 - [Runtime & engine](/concepts/runtime-engine): what the engine does with a
   pipeline.

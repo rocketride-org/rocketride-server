@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from ._avi_descriptor_stub import avi_descriptor_stub
+
 _NODE_DIR = Path(__file__).parents[1] / 'src' / 'nodes' / 'embedding_image'
 
 _BEGIN, _WRITE, _END = 0, 1, 2
@@ -37,8 +39,12 @@ def _load_instance_module(monkeypatch):
         ),
         'ai.common.schema': types.SimpleNamespace(Doc=object, DocMetadata=object),
         'ai.common.image': types.SimpleNamespace(ImageProcessor=object),
-        'ai.common.avi.descriptor': types.SimpleNamespace(
-            descriptor_from_payload=lambda data: {}, attach_source=None, attach_name=None
+        # Built from the real module's own names (nodes/test/_avi_descriptor_stub), so a
+        # function this node starts importing is here without an edit. This file is
+        # deselected by skip_node, so a hand-built stand-in drifting here would have
+        # surfaced in nobody's run until the node was turned back on
+        'ai.common.avi.descriptor': avi_descriptor_stub(
+            description_from_payload=lambda data: {}, attach_source=None, attach_name=None
         ),
     }
     for name, value in stubs.items():

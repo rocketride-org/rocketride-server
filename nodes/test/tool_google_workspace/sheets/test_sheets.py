@@ -406,26 +406,38 @@ def test_check_connection_reports_missing_user_oauth_scope(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def _services_json() -> dict:
+    """The service's services.sheets.json: JSON with ``//`` comment lines."""
+    text = _SERVICES_JSON.read_text(encoding='utf-8')
+    lines = [line for line in text.splitlines() if not line.strip().startswith('//')]
+    return json.loads('\n'.join(lines))
+
+
 def test_services_json_shape():
-    data = json.loads(_SERVICES_JSON.read_text())
+    data = _services_json()
     assert data['classType'] == ['tool']
     assert data['capabilities'] == ['invoke']
     assert data['lanes'] == {}  # tool node: no data lanes
     assert data['path'] == 'nodes.tool_google_workspace.sheets'
     assert data['propertyDefinitions']['access']['default'] == 'write'
     assert [row[0] for row in data['propertyDefinitions']['access']['enum']] == ['readonly', 'write']
-    assert data['properties'] == ['type', 'google.authType', 'access']
+    # The service's own selector: the shared google.* branches plus the connection mode
+    assert data['properties'] == ['type', 'sheets.authType', 'access']
+    assert list(data['propertyDefinitions']['sheets.authType']['enum']) == ['service', 'user', 'connection']
     # OAuth node: the framework can't drive it without live creds, so no dynamic test block.
     assert 'test' not in data
 
 
 def test_services_json_no_secret_defaults():
     """Secrets must never carry a real default (gitleaks scans services*.json)."""
-    data = json.loads(_SERVICES_JSON.read_text())
-    # Credentials come from the shared google.* definitions; the node declares none of its own.
+    data = _services_json()
+    # The own credentials come from the shared google.* definitions; the only secret the service
+    # declares is its connection's key, which carries no default
     assert 'preconfig' not in data
     for name, prop in data['propertyDefinitions'].items():
-        assert not prop.get('secret') and prop.get('type') not in ('oauth2', 'upload'), name
+        assert prop.get('type') not in ('oauth2', 'upload'), name
+        if prop.get('secret'):
+            assert name.startswith('google_sheets_connection.') and 'default' not in prop, name
 
 
 # ---------------------------------------------------------------------------

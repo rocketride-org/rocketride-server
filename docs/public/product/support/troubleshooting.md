@@ -82,3 +82,4 @@ and start a long-lived pipeline **once** rather than per request.
 - [Execution model](/concepts/execution-model): how lanes and control flow.
 - [Pipeline JSON Reference](/reference/pipeline-reference): every field of a `.pipe`.
 - [Glossary](/reference/glossary): terms used across the docs.
+- [Debug a pipeline](/guides/debugging): where to look, in order.

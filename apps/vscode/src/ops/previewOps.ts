@@ -35,8 +35,8 @@ import { getLogger } from '../shared/util/output';
 import { signInPreview } from '../auth/previewAuth';
 import { PREVIEW_TOKENS, followHost, keepsPreviewLogin, mayBeginPreviewLogin, previewSessionOf, sessionIdentityOf } from '../appdev/previewSessions';
 import { ConfigManager } from '../config';
-import { registerOpHandlers } from 'shell/src/ops/busOps';
-import type { IOpBus, OpImplTable } from 'shell/src/ops/busOps';
+import { registerOpHandlers } from 'shell/core';
+import type { IOpBus, OpImplTable } from 'shell/core';
 import type { PreviewHostOpMap, AppBuilderLoadPayload } from 'shared/ops/previewOps';
 
 /** Longest wait for each server check before a move: a silent server fails

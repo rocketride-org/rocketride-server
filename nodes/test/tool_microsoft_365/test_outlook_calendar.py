@@ -134,9 +134,9 @@ def _instance(*, tier: str) -> IInstance:
     access = resolve_microsoft_access(cfg, OUTLOOK_CALENDAR)
     auth = mock.MagicMock()
     auth.token.return_value = 'TOK'
-    inst.IGlobal = types.SimpleNamespace(auth=auth, cfg={'authType': 'user'})
-    # The binding resolved this call's access once and checked its scopes against the grant
-    inst.__dict__['_graph_access'] = access
+    # The control's access (its configured tier and gates), resolved once at its start
+    inst.IGlobal = types.SimpleNamespace(auth=auth, cfg={'authType': 'user'}, access=access)
+    # The binding checked the control's scopes against the grant
     inst.__dict__['_graph_scopes_checked'] = True
     return inst
 
@@ -277,14 +277,53 @@ class TestDeltaSync:
     def test_delta_sync_first_call_uses_start_end_params(self):
         inst = _instance(tier='readonly')
         with mock.patch.object(
-            gc, '_urlopen', return_value=_resp({'value': [], '@odata.nextLink': 'https://next'})
+            gc, '_urlopen', return_value=_resp({'value': [], '@odata.deltaLink': 'https://graph.microsoft.com/d'})
         ) as u:
             out = inst.outlook_calendar_delta_sync({'start': '2026-08-01T00:00:00', 'end': '2026-08-08T00:00:00'})
-            assert out == {'events': [], 'delta_link': None, 'next_link': 'https://next'}
+            assert out == {'events': [], 'delta_link': 'https://graph.microsoft.com/d', 'next_link': None}
             req = u.call_args[0][0]
             assert '/calendarView/delta' in req.full_url
             assert 'startDateTime=' in req.full_url
             assert 'endDateTime=' in req.full_url
+
+    def test_delta_sync_follows_next_link_until_delta_link(self):
+        # Every page but the last carries only a nextLink; all events and the final deltaLink come back.
+        inst = _instance(tier='readonly')
+        next_url = 'https://graph.microsoft.com/v1.0/me/calendarView/delta?$skiptoken=p2'
+        delta_url = 'https://graph.microsoft.com/v1.0/me/calendarView/delta?$deltatoken=end'
+        pages = [
+            _resp({'value': [{'id': 'e1'}], '@odata.nextLink': next_url}),
+            _resp({'value': [{'id': 'e2'}], '@odata.deltaLink': delta_url}),
+        ]
+        with mock.patch.object(gc, '_urlopen', side_effect=pages) as u:
+            out = inst.outlook_calendar_delta_sync({'start': '2026-08-01T00:00:00', 'end': '2026-08-08T00:00:00'})
+        assert [e['id'] for e in out['events']] == ['e1', 'e2']
+        assert out['delta_link'] == delta_url
+        assert out['next_link'] is None
+        assert u.call_args_list[1][0][0].full_url == next_url
+
+    def test_delta_sync_refuses_next_link_off_graph(self):
+        # A nextLink on another host is not followed with the bearer token.
+        inst = _instance(tier='readonly')
+        with mock.patch.object(
+            gc, '_urlopen', return_value=_resp({'value': [], '@odata.nextLink': 'https://evil.example/x'})
+        ) as u:
+            with pytest.raises(ValueError, match='non-Graph URL'):
+                inst.outlook_calendar_delta_sync({'start': '2026-08-01T00:00:00', 'end': '2026-08-08T00:00:00'})
+        assert u.call_count == 1
+
+    def test_delta_sync_page_cap_returns_next_link(self, monkeypatch):
+        # At the page cap the tool stops and hands the pending nextLink back.
+        monkeypatch.setitem(IInstance.outlook_calendar_delta_sync.__globals__, '_MAX_DELTA_PAGES', 2)
+        inst = _instance(tier='readonly')
+        next_url = 'https://graph.microsoft.com/v1.0/me/calendarView/delta?$skiptoken=more'
+        with mock.patch.object(
+            gc, '_urlopen', side_effect=lambda *a, **k: _resp({'value': [{'id': 'e'}], '@odata.nextLink': next_url})
+        ) as u:
+            out = inst.outlook_calendar_delta_sync({'start': '2026-08-01T00:00:00', 'end': '2026-08-08T00:00:00'})
+        assert u.call_count == 2
+        assert len(out['events']) == 2
+        assert out == {'events': out['events'], 'delta_link': None, 'next_link': next_url}
 
     def test_delta_sync_without_start_end_or_delta_link_raises(self):
         inst = _instance(tier='readonly')
@@ -302,7 +341,9 @@ def _app_instance(acting: str = _ALICE) -> IInstance:
     """A read call in the app mode, acting as ``acting``."""
     inst = _instance(tier='readonly')
     inst.IGlobal = types.SimpleNamespace(
-        auth=inst.IGlobal.auth, cfg={'authType': 'service', 'userPrincipalName': acting}
+        auth=inst.IGlobal.auth,
+        cfg={'authType': 'service', 'userPrincipalName': acting},
+        access=inst.IGlobal.access,
     )
     return inst
 

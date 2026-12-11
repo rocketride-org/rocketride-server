@@ -153,7 +153,7 @@ def test_the_files_on_disk_hold_no_plaintext_secret(ring, path):
     account = _load(path)['accounts'][0]
     assert set(account) == {
         'id', 'org_id', 'scope_kind', 'scope_id', 'provider', 'name', 'origin', 'fields', 'scopes',
-        'status', 'created_at', 'updated_at', 'nonce', 'ciphertext',
+        'status', 'created_at', 'updated_at', 'nonce', 'ciphertext', 'revision',
     }  # fmt: skip
 
 
@@ -728,7 +728,7 @@ def test_a_scope_the_proxy_cannot_match_stored_before_it_was_refused_still_opens
     assert ring.get(stored.id).scopes == tuple(sorted([scope, 'docs']))
 
 
-# ==== add_scopes: one write, merged with what the file holds then (R180) ===============
+# ==== add_scopes: one write, merged with what the file holds then ===============
 
 
 def test_add_scopes_merges_with_what_the_account_holds_and_returns_it(ring, path):
@@ -794,7 +794,7 @@ def test_add_scopes_from_two_writers_at_once_loses_none(path):
     assert set(first.get(stored.id).scopes) == {'docs', *(f'{p}-{n}' for p in 'ab' for n in range(15))}
 
 
-# ==== update's scope_edit: only a form's own changes, in one write (R254) ===============
+# ==== update's scope_edit: only a form's own changes, in one write ===============
 
 
 def test_an_edit_keeps_a_scope_allowed_after_the_form_loaded_and_drops_only_its_own_removal(ring):
@@ -1456,7 +1456,7 @@ def test_the_module_logs_nothing_secret(ring, caplog):
 
 
 # =============================================================================
-# A connection's id (R377)
+# A connection's id
 # =============================================================================
 
 
@@ -1527,3 +1527,261 @@ def test_a_row_check_that_refuses_leaves_the_file_as_it_was(ring, path):
 
     assert _load(path) == before
     assert ring.get(stored.id).fields == {} and json.loads(ring.secret(stored.id)) == {'apikey': KEY}
+
+
+# =============================================================================
+# A secret edit: each given field replaces its own, every other held field kept
+# =============================================================================
+
+#: A database login's four optional secret fields, as one connection holds them
+DB_SECRET = {
+    'password': 'db-pass-0001',
+    'readPassword': 'read-pass-0001',
+    'sslkey': 'client-key-pem-0001',
+    'sslpassword': 'key-pass-0001',
+}
+
+
+class _MovingGuard:
+    """A key guard for an update that moves the row's host: the destination it states is the row's."""
+
+    carries_key = True
+
+    def check(self, row, holds_key):
+        """The destination stated is where the row sends its key: nothing to refuse here."""
+
+    def moved(self, row):
+        """The sending field the update changes on the row."""
+        return ('host',)
+
+
+def test_changing_the_password_keeps_the_read_password_and_client_key(ring, path):
+    # The form sends only the field typed: before, the file replaced the held fields with it and dropped the rest
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET))
+    before = _load(path)['accounts'][0]
+
+    ring.update(stored.id, org_id=ORG, secret_edit=SecretEdit.of({'password': 'db-pass-0002'}))
+
+    after = _load(path)['accounts'][0]
+    assert json.loads(ring.secret(stored.id)) == {**DB_SECRET, 'password': 'db-pass-0002'}
+    assert after['nonce'] != before['nonce'] and 'db-pass-0002' not in json.dumps(_load(path))
+
+
+def test_two_saves_each_edit_the_secret_held_at_their_write(ring):
+    # Two forms loaded together: each edit is applied to what the file holds when it writes, so neither undoes the other
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET))
+
+    ring.update(stored.id, org_id=ORG, secret_edit=SecretEdit.of({'password': 'db-pass-0002'}))
+    ring.update(stored.id, org_id=ORG, secret_edit=SecretEdit.of({'readPassword': 'read-pass-0002'}))
+
+    assert json.loads(ring.secret(stored.id)) == {
+        **DB_SECRET,
+        'password': 'db-pass-0002',
+        'readPassword': 'read-pass-0002',
+    }
+
+
+def test_a_secret_edit_on_an_update_that_moves_the_key_is_refused_and_writes_nothing(ring, path):
+    # The kept fields would go where the update moves the row: only a secret given whole may move it
+    from ai.egress.keyring import SecretEdit
+    from ai.egress.origins import KeyNotCarried
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET), fields={'host': 'db.example'})
+    before = _load(path)
+
+    with pytest.raises(KeyNotCarried) as refused:
+        ring.update(
+            stored.id,
+            org_id=ORG,
+            fields={'host': 'elsewhere.example'},
+            secret_edit=SecretEdit.of({'password': 'db-pass-0002'}),
+            key_guard=_MovingGuard(),
+        )
+
+    assert refused.value.moved == ('host',)
+    assert _load(path) == before
+
+
+def test_a_secret_edit_beside_a_whole_secret_or_giving_no_field_is_refused(ring, path):
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET))
+    before = _load(path)
+
+    for given, field in (
+        ({'secret': _sealed('rotated'), 'secret_edit': SecretEdit.of({'password': 'db-pass-0002'})}, 'secret'),
+        ({'secret_edit': SecretEdit()}, 'secretFields'),
+        ({'secret_edit': SecretEdit.of({'password': ''})}, None),
+    ):
+        with pytest.raises(CredentialsInvalid) as refused:
+            ring.update(stored.id, org_id=ORG, **given)
+        if field is not None:
+            assert refused.value.field == field
+        assert 'db-pass' not in str(refused.value)
+    assert _load(path) == before
+
+
+def test_a_secret_edit_of_a_secret_that_does_not_open_writes_nothing(ring, path):
+    # The fields left out cannot be read, so they cannot be kept: refused naming the file, never a value
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET))
+    content = _load(path)
+    sealed = bytearray(base64.b64decode(content['accounts'][0]['ciphertext']))
+    sealed[0] ^= 0x01
+    content['accounts'][0]['ciphertext'] = base64.b64encode(bytes(sealed)).decode()
+    _save(path, content)
+
+    with pytest.raises(CredentialsFileError) as refused:
+        ring.update(stored.id, org_id=ORG, secret_edit=SecretEdit.of({'password': 'db-pass-0002'}))
+
+    assert path in str(refused.value) and 'db-pass' not in str(refused.value)
+    assert _load(path) == content
+
+
+def test_a_secret_edit_removes_the_fields_it_clears_and_keeps_the_others(ring):
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET))
+
+    ring.update(stored.id, org_id=ORG, secret_edit=SecretEdit.of({}, ['readPassword', 'sslpassword']))
+    assert json.loads(ring.secret(stored.id)) == {'password': 'db-pass-0001', 'sslkey': 'client-key-pem-0001'}
+
+    # Set and remove in one edit; removing one no longer held removes nothing
+    ring.update(
+        stored.id, org_id=ORG, secret_edit=SecretEdit.of({'password': 'db-pass-0002'}, ['sslkey', 'readPassword'])
+    )
+    assert json.loads(ring.secret(stored.id)) == {'password': 'db-pass-0002'}
+
+
+def test_a_secret_edit_that_gives_and_removes_one_field_is_refused(ring, path):
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET))
+    before = _load(path)
+
+    with pytest.raises(CredentialsInvalid) as refused:
+        ring.update(
+            stored.id, org_id=ORG, secret_edit=SecretEdit(fields=(('password', 'x' * 12),), clear=('password',))
+        )
+
+    assert refused.value.field == 'clearSecretFields' and 'x' * 12 not in str(refused.value)
+    assert _load(path) == before
+
+
+# =============================================================================
+# The revision: every write of a row moves it by one
+# =============================================================================
+
+
+def _revision(path, index=0):
+    # The row's revision as the file holds it: a disabled row's too, which get() does not answer
+    return _load(path)['accounts'][index]['revision']
+
+
+def test_a_new_row_is_revision_0_and_every_kind_of_write_moves_it_by_exactly_one(ring, path):
+    # The server folds the revision into a node's resolved value, so a write that left it alone would leave
+    # a node on the old secret: each kind of write is listed, a secret-only rotation and a status change included
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(
+        ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET), fields={'host': 'db.example'}, scopes=['read']
+    )
+    assert ring.get(stored.id).revision == '0' and _revision(path) == 0
+
+    writes = [
+        ('fields', lambda: ring.update(stored.id, org_id=ORG, fields={'host': 'db2.example'})),
+        ('a whole secret', lambda: ring.update(stored.id, org_id=ORG, secret=json.dumps(DB_SECRET))),
+        (
+            'a secret edit',
+            lambda: ring.update(stored.id, org_id=ORG, secret_edit=SecretEdit.of({'password': 'db-pass-0002'})),
+        ),
+        (
+            'a scope edit',
+            lambda: ring.update(stored.id, org_id=ORG, scope_edit=ScopeEdit.between(['read'], ['read', 'write'])),
+        ),
+        ('scopes replaced', lambda: ring.update(stored.id, org_id=ORG, scopes=['read'])),
+        ('a rename', lambda: ring.update(stored.id, org_id=ORG, name='renamed')),
+        ('an origin', lambda: ring.update(stored.id, org_id=ORG, origin='https://db.example')),
+        ('disabled', lambda: ring.update(stored.id, org_id=ORG, status='disabled')),
+        ('enabled again', lambda: ring.update(stored.id, org_id=ORG, status='active')),
+        ('add_scopes', lambda: ring.add_scopes(ORG, stored.id, ['docs'])),
+    ]
+    for expected, (what, write) in enumerate(writes, start=1):
+        write()
+        assert _revision(path) == expected, what
+        # A disabled row is not answered; every other is, its revision as text
+        ref = ring.get(stored.id)
+        if what == 'disabled':
+            assert ref is None
+        else:
+            assert ref.revision == str(expected), what
+
+    # A refused write writes nothing, so it moves nothing
+    with pytest.raises(CredentialsInvalid):
+        ring.update(stored.id, org_id=ORG, status='paused')
+    assert ring.get(stored.id).revision == str(len(writes))
+
+
+def test_each_row_keeps_its_own_revision(ring, path):
+    # A write of one row moves that row's alone: another row's nodes keep their IGlobals
+    first = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    second = ring.create(ORG, 'user', USER, 'openai', 'other', SECRET)
+
+    ring.update(first.id, org_id=ORG, fields={'region': 'eu'})
+
+    assert (ring.get(first.id).revision, ring.get(second.id).revision) == ('1', '0')
+    assert (_revision(path, 0), _revision(path, 1)) == (1, 0)
+
+
+def test_a_row_written_before_revisions_reads_as_0_and_its_next_write_makes_it_1(ring, path):
+    # A file an older server wrote has no revision on its rows: it opens, and the count starts from there
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    content = _load(path)
+    del content['accounts'][0]['revision']
+    _save(path, content)
+
+    assert ring.get(stored.id).revision == '0'
+
+    ring.update(stored.id, org_id=ORG, fields={'region': 'eu'})
+
+    assert ring.get(stored.id).revision == '1' and _revision(path) == 1
+
+
+def test_a_field_this_version_does_not_know_survives_every_rewrite(ring, path):
+    # A newer server's field on a row: this version rewrites the whole file on every write, so a key it
+    # dropped would be lost to the newer server for good. Read back from disk, never the cache
+    first = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    second = ring.create(ORG, 'user', USER, 'openai', 'other', SECRET)
+    content = _load(path)
+    content['accounts'][0]['future_field'] = {'x': 1}
+    _save(path, content)
+
+    # A write of that very row, one that seals its secret again (a rename), and a write of another row
+    ring.update(first.id, org_id=ORG, fields={'region': 'eu'})
+    assert _load(path)['accounts'][0]['future_field'] == {'x': 1}
+    ring.update(first.id, org_id=ORG, name='renamed')
+    assert _load(path)['accounts'][0]['future_field'] == {'x': 1}
+    ring.update(second.id, org_id=ORG, name='renamed-too')
+    ring.add_scopes(ORG, second.id, ['docs'])
+
+    on_disk = _load(path)['accounts']
+    assert on_disk[0]['future_field'] == {'x': 1}
+    assert 'future_field' not in on_disk[1]
+    # The row it rides on still works as it did: its write landed and its secret opens
+    assert dict(ring.get(first.id).fields) == {'region': 'eu'} and ring.get(first.id).name == 'renamed'
+    assert ring.secret(first.id) == SECRET
+
+
+@pytest.mark.parametrize('value', [True, -1, '3', 1.5, None], ids=['true', 'negative', 'text', 'fraction', 'null'])
+def test_a_malformed_revision_is_corrupt_and_named(ring, path, value):
+    # A bool is an int to Python: it is refused all the same, as a count of writes is never true
+    os.makedirs(os.path.dirname(path))
+    _save(path, _one_account(revision=value))
+    with pytest.raises(CredentialsFileError) as caught:
+        ring.list()
+    assert str(caught.value) == f'The keyring file {path} is corrupt: account 0 has no valid revision'

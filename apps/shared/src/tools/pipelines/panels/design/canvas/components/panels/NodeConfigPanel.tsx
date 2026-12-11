@@ -219,7 +219,7 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 
 	// --- Context ------------------------------------------------------------
 	const { nodes, updateNode, onContentUpdated, parameters, setParameters } = useFlowGraph();
-	const { servicesJson, requestNodeSchema, handleValidatePipeline, pendingOAuthTokens, clearPendingOAuthTokens, envKeys = [], oauth2RootUrl, oauthReturnUrl, onOpenExternal, onOpenLink } = useFlowProject();
+	const { servicesJson, requestNodeSchema, handleValidatePipeline, pendingOAuthTokens, clearPendingOAuthTokens, oauth2RootUrl, oauthReturnUrl, onOpenExternal, onOpenLink } = useFlowProject();
 
 	// The OAuth environment the form's consent-flow widgets consume — the
 	// canvas bridges its project context into the form's minimal contract.
@@ -306,7 +306,7 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	const persistGrant = useCallback(
 		(apply: (config: IConfigTree) => IConfigTree) => {
 			const persisted = apply(node.data.config ?? {});
-			const problems = schema ? validateConfig(schema, persisted) : [];
+			const problems = schema ? validateConfig(schema, persisted, node.data.provider) : [];
 			setConfig(apply(configRef.current));
 			updateNode(node.id, { config: persisted, formDataErrors: problems.length > 0 ? problems : undefined, formDataValid: problems.length === 0 });
 			queueMicrotask(() => requestAnimationFrame(() => onContentUpdated()));
@@ -472,7 +472,7 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				// Write to node. The flags take the canvas's own verdict: a value
 				// left under a credential's field passed the form but the
 				// server's resolver still refuses it, so its red gear stays
-				const problems = schema ? validateConfig(schema, next) : [];
+				const problems = schema ? validateConfig(schema, next, node.data.provider) : [];
 				const updatedNode = updateNode(node.id, {
 					config: next,
 					formDataErrors: problems.length > 0 ? problems : undefined,
@@ -697,7 +697,6 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 							onChange={onChange}
 							onSubmit={(next) => { void onSubmit(next); }}
 							onError={onError}
-							envKeys={envKeys}
 							disabled={isSubmitting || isLocked}
 							provider={node.data.provider}
 							nodeId={node.id}

@@ -159,15 +159,8 @@ def test_the_app_mode_declares_a_microsoft_users_connection_scoped_to_its_acting
         'when': {'authType': ['service']},
         'scopes': [{'field': 'userPrincipalName'}],
     }
-    legacy = raw['legacy']
-    assert legacy['dropped'] == ['tenantId', 'clientId', 'clientSecret']
-    warn = {rule['key']: rule for rule in legacy['warn']}
-    assert set(warn) == {'tenantId', 'clientId', 'clientSecret'}
-    assert '{value}' in warn['tenantId']['message'] and '{value}' in warn['clientId']['message']
-    # The secret's notice is fixed: it never quotes the value
-    assert warn['clientSecret']['secret'] is True and '{value}' not in warn['clientSecret']['message']
-    # The user mode keeps its sign-in, as before
-    assert legacy['credential'] == {'userToken': 'user.userAuth'}
+    # The old-format section is gone: no pipeline is converted any more
+    assert 'legacy' not in raw
 
 
 def test_the_app_branch_keeps_only_the_acting_user():

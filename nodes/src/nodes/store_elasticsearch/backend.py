@@ -33,11 +33,32 @@ def resolve_backend(logical_type: Any) -> str:
     return BACKEND_OPENSEARCH if 'opensearch' in str(logical_type).lower() else BACKEND_ELASTICSEARCH
 
 
-def normalize_opensearch_host(host: str, use_auth: bool) -> str:
-    """Ensure the host has a scheme; upgrade to https when auth is enabled."""
+def normalize_opensearch_host(host: str, use_auth: bool, setting: str = 'Host') -> str:
+    """
+    The host with its scheme: http when it names none, https whenever basic authentication is on.
+
+    The scheme is read in any case, so ``HTTP://`` is upgraded exactly as ``http://`` is: a password sent with
+    authentication on must never travel over plain HTTP, and certificate verification alone does not turn TLS on.
+    The scheme comes back lowercase.
+
+    Args:
+        host: The host as configured, with or without a scheme.
+        use_auth: Whether the client signs in (basic authentication or a connection).
+        setting: The setting the host came from, named when it is refused.
+
+    Returns:
+        The host with an ``http://`` or ``https://`` scheme.
+
+    Raises:
+        ValueError: The host names a scheme other than http or https. Names the setting, never the host.
+    """
     host = (host or '').strip()
-    if '://' not in host:
-        host = f'http://{host}'
-    if use_auth and host.startswith('http://'):
-        host = 'https://' + host[len('http://') :]
-    return host
+    scheme, separator, rest = host.partition('://')
+    if not separator:
+        scheme, rest = 'http', host
+    scheme = scheme.lower()
+    if scheme not in ('http', 'https'):
+        raise ValueError(f'OpenSearch: the {setting} must start with http:// or https://')
+    if use_auth and scheme == 'http':
+        scheme = 'https'
+    return f'{scheme}://{rest}'

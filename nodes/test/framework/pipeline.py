@@ -287,6 +287,27 @@ class SchemaPaths:
                 return path
         return None
 
+    def profile_problem(self, profile: Optional[str]) -> Optional[str]:
+        """Why ``profile`` cannot select a branch of this node, or None when it can.
+
+        A test profile is a value of the node's root selector. The literal
+        ``default`` on a node that declares no selector is the one name that
+        selects nothing and is still accepted: such a node has one shape, and
+        its test blocks name it that way.
+
+        Args:
+            profile: A ``profiles`` entry of a test block, or None for none.
+        """
+        if not profile or self.selector_for(profile):
+            return None
+        roots = [path for path in self.selectors if '.' not in path]
+        if not roots:
+            if profile == 'default':
+                return None
+            return f'profile {profile!r} names a branch, but the node declares no selector'
+        branches = ', '.join(repr(value) for root in roots for value in self.selectors[root])
+        return f'profile {profile!r} is no branch of the selector {" / ".join(roots)} (its branches: {branches})'
+
     def path_for(self, name: str, branch: Optional[str]) -> Optional[str]:
         """The path short name ``name`` resolves at with ``branch`` selected, or None when undeclared."""
         candidates = self.leaves.get(name) or []
@@ -408,6 +429,11 @@ class PipelineBuilder:
         # it is hoisted. An undeclared credential goes flat so the resolver
         # names it instead of the builder hiding it.
         paths = SchemaPaths(node.property_definitions, node.properties) if node else SchemaPaths({}, [])
+        # A profile the schema has no branch for would otherwise run the node
+        # on its default branch under the profile's name, and pass for it
+        problem = paths.profile_problem(profile)
+        if problem:
+            raise ValueError(f'{provider}: test {problem}; name a branch the node declares')
         selector = paths.selector_for(profile)
         if selector:
             config[selector] = profile

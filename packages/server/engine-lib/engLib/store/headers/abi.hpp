@@ -30,8 +30,7 @@
 
 //-----------------------------------------------------------------------------
 //
-//	The layout stamp a C++ node module is checked against when it is loaded
-//	(R394).
+//	The layout stamp a C++ node module is checked against when it is loaded.
 //
 //	A node module is a shared library of its own: its classes derive from
 //	IServiceEndpoint, IServiceFilterGlobal and IServiceFilterInstance and add

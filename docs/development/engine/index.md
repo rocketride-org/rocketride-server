@@ -289,7 +289,7 @@ When extending the engine with Python (custom nodes, filter callbacks), Pydantic
 
 - **Boost** -- filesystem, threading
 - **OpenSSL** -- cryptography
-- **Python 3.10** -- optional, for Python integration
+- **Python 3.12** -- embedded (the vcpkg `python3` port); the interpreter that runs pipeline nodes and the AI modules
 - **Java** -- optional, for Tika document processing
 - **vcpkg packages** -- replxx, tinyxml2, crashpad, etc.
 
@@ -356,12 +356,12 @@ an engine of your own or one shared by a published pipeline, is covered in
 Each node now reaches its provider itself, so the two egress proxy pages are
 gone:
 
-- Your own outbound proxy (`HTTPS_PROXY`, `NO_PROXY`): a server that reaches
-  providers only through a corporate proxy or a TLS-inspecting gateway is not
-  supported until an operator setting for it exists.
-- What the proxy trusted over TLS: `RR_EGRESS_CA_BUNDLE` now applies only to
-  the database doors' TLS, and the corporate proxy or TLS-inspecting gateway
-  case is not supported until an operator setting for it exists.
+- Your own outbound proxy (`HTTPS_PROXY`, `NO_PROXY`): the operator setting is
+  `RR_OUTBOUND_PROXY` and `RR_OUTBOUND_CA_FILE`, on the self-hosting production
+  page, with the nodes it covers.
+- What the proxy trusted over TLS: the database doors trust the system's roots
+  plus `RR_OUTBOUND_CA_FILE`'s certificates. `RR_EGRESS_CA_BUNDLE` and the
+  libraries' CA variables are no longer read there.
 
 ---
 

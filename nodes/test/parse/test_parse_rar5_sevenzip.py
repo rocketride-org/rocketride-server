@@ -99,7 +99,7 @@ COMPONENTS = [
     {
         'id': 'webhook_1',
         'provider': 'webhook',
-        'config': {'hideForm': True, 'mode': 'Source', 'parameters': {}, 'type': 'webhook'},
+        'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
     },
     {'id': 'parse_1', 'provider': 'parse', 'config': {}, 'input': [{'lane': 'tags', 'from': 'webhook_1'}]},
     {'id': 'response_1', 'provider': 'response_text', 'config': {}, 'input': [{'lane': 'text', 'from': 'parse_1'}]},

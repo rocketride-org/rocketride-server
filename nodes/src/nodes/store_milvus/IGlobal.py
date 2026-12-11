@@ -50,7 +50,7 @@ class IGlobal(StoreGlobalBase):
         token = str(creds.fields.get('apikey') or '')
         tls: Dict[str, Any] = {}
         # deferred: an engine-path import
-        from ai.common.utils.outbound import current, roots_pem
+        from ai.common.utils.outbound import connection_roots_pem, current
 
         ca = str(creds.fields.get('caCertificate') or '').strip()
         operator = current()
@@ -61,7 +61,7 @@ class IGlobal(StoreGlobalBase):
             # it, with the server's outbound CA beside it and no public root; one that names none gets the usual
             # roots (certifi's) and the server's CA. pymilvus reads the file again each time it rebuilds its
             # channel (and only over TLS): endGlobal removes it
-            self._ca_file = pem_file(roots_pem(extra_pem=ca, public=not ca), prefix='rr-milvus-ca-')
+            self._ca_file = pem_file(connection_roots_pem(ca, base='certifi', pinned=True), prefix='rr-milvus-ca-')
             tls['server_pem_path'] = self._ca_file
         try:
             return MilvusClient(

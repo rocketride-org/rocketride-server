@@ -1,5 +1,5 @@
 {
-	"comment": "The endpoint key a store node keeps from before it keyed by its connection, byte for byte. Each case is an old pipe's parameters group, the inputs the OLD node made its key from (url and accessKey as it read them, the access key resolved from its env when the pipe named one; accountName and endpointSuffix with the old default), and the run's connection (its origin and plain accessKeyId). stateKey is the key the server's fill gives the engine (null: the pin does not hold, the connection is for another store). The Python half is state_key_pins.json, which holds each case's stored pin, and test_state_key.py (packages/ai/tests/ai/modules/task), which checks fill_state_key gives stateKey; the C++ half (engine-mod/test/tests/objstore.cpp, azure.cpp) builds the old key with the old formula, copied from base.cpp:173-181 @ ae8ec0dd78 and blob.cpp:102-109 @ a4a7e1e2c2, and checks the node keyed by stateKey makes that key, for a source and for a target.",
+	"comment": "The endpoint key a store node keeps from before it keyed by its connection, byte for byte. Each case is an old pipe's parameters group, the inputs the OLD node made its key from (url and accessKey as it read them; accountName and endpointSuffix with the old default), and the run's connection (its origin and plain accessKeyId). stateKey is the key the server's fill gives the engine (null: the pin does not hold, the connection is for another store). The Python half is state_key_pins.json, which holds each case's stored pin, and test_state_key.py (packages/ai/tests/ai/modules/task), which checks fill_state_key gives stateKey; the C++ half (engine-mod/test/tests/objstore.cpp, azure.cpp) builds the old key with the old formula, copied from base.cpp:173-181 @ ae8ec0dd78 and blob.cpp:102-109 @ a4a7e1e2c2, and checks the node keyed by stateKey makes that key, for a source and for a target.",
 	"cases": [
 		{
 			"name": "aws with no url: the public endpoint",
@@ -10,9 +10,9 @@
 			"stateKey": "/AKIAIOSFODNN7EXAMPLE"
 		},
 		{
-			"name": "aws with its access key from ROCKETRIDE_AWS_ACCESS_KEY",
+			"name": "aws in eu-west-1 with its access key written",
 			"service": "aws",
-			"parameters": { "accessKey": "${ROCKETRIDE_AWS_ACCESS_KEY}", "secretKey": "${ROCKETRIDE_AWS_SECRET_KEY}", "region": "eu-west-1" },
+			"parameters": { "accessKey": "AKIAENVSUPPLIED00000", "secretKey": "secret", "region": "eu-west-1" },
 			"old": { "url": "", "accessKey": "AKIAENVSUPPLIED00000" },
 			"connection": { "origin": "https://s3.eu-west-1.amazonaws.com", "accessKeyId": "AKIAENVSUPPLIED00000" },
 			"stateKey": "/AKIAENVSUPPLIED00000"

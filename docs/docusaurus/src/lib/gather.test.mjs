@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { pageDescription, stampLastUpdate, gather, assertNoUnexpectedPlaceholders, EXPECTED_PLACEHOLDERS } = require('../../scripts/lib/gather.js');
+const { pageDescription, stampLastUpdate, gather, assertNoUnexpectedPlaceholders, EXPECTED_PLACEHOLDERS, withProviderIds } = require('../../scripts/lib/gather.js');
 
 describe('pageDescription', () => {
 	it('uses the same paragraph finder as the meta description', () => {
@@ -106,6 +106,40 @@ describe('pageDescription', () => {
 
 	it('returns an empty string when the page has no leading prose', () => {
 		assert.equal(pageDescription('---\ntitle: T\n---\n\n# T\n\n```js\ncode();\n```\n'), '');
+	});
+});
+
+describe('withProviderIds', () => {
+	it('puts one provider ID after the H1 and summary, keeping the summary first', () => {
+		const md = '# llm_x\n\nA node that answers questions.\n\n## Lanes\n';
+		const out = withProviderIds(md, [{ id: 'llm_x', title: 'X' }]);
+		assert.equal(out, '# llm_x\n\nA node that answers questions.\n\nProvider ID in a `.pipe` file: `llm_x`\n\n## Lanes\n');
+		assert.equal(pageDescription(out), 'A node that answers questions.');
+	});
+
+	it('lists several provider IDs with their service titles', () => {
+		const out = withProviderIds('---\ntitle: T\n---\n# t\n\nSummary.\n', [
+			{ id: 'chat', title: 'Chat' },
+			{ id: 'webhook', title: '' },
+		]);
+		assert.equal(out, '---\ntitle: T\n---\n# t\n\nSummary.\n\nProvider IDs in a `.pipe` file:\n\n- `chat` (Chat)\n- `webhook`\n\n');
+	});
+
+	it('leaves the README alone when the node registers no provider ID', () => {
+		assert.equal(withProviderIds('# t\n\nSummary.\n', []), '# t\n\nSummary.\n');
+	});
+	it('keeps a wrapped summary line that starts with inline code inside the summary', () => {
+		const md = '# memory_x\n\nA node that keeps values by\n`session_id`. Pick it for state.\n\n## About\n';
+		const out = withProviderIds(md, [{ id: 'memory_x', title: 'X' }]);
+		assert.equal(
+			out,
+			'# memory_x\n\nA node that keeps values by\n`session_id`. Pick it for state.\n\nProvider ID in a `.pipe` file: `memory_x`\n\n## About\n',
+		);
+	});
+	it('still stops the summary at a code fence', () => {
+		const md = '# t\n\nSummary.\n```json\n{}\n```\n';
+		const out = withProviderIds(md, [{ id: 't', title: '' }]);
+		assert.equal(out, '# t\n\nSummary.\n\nProvider ID in a `.pipe` file: `t`\n\n```json\n{}\n```\n');
 	});
 });
 

@@ -193,19 +193,31 @@ def test_an_encoded_slash_cannot_hide_dot_segments_through_dispatch(node):
     assert node.github.calls == []
 
 
-def test_one_control_serves_a_writing_and_a_read_only_call(node):
-    """The readOnly gate is a call's setting: one control (one credential), two calls, two outcomes."""
-    from ..framework.controls import bind_call
+def test_a_call_cannot_lift_the_controls_read_only_mode(node):
+    """The readOnly gate is the node's setting: a call of a read-only control cannot write, whatever it sends."""
+    from rocketlib.config import ConfigError
 
-    writer = node.build({'token': TOKEN})
-    glb = writer.IGlobal
-    reader = bind_call(node.IInstance(), glb, {'readOnly': True})
+    from ..framework.controls import bind_call, resolved_config
+
+    reader = node.build({'token': TOKEN, 'readOnly': True})
     node.github.routes[('POST', '/repos/acme/api/issues/7/labels')] = response([{'name': 'bug'}])
-
     args = {'repo': 'acme/api', 'issue_number': 7, 'labels': ['bug']}
-    refused = _invoke(reader, 'issue_add_labels', args)
-    written = _invoke(writer, 'issue_add_labels', args)
+
+    # A call that sends the old parameter is refused: readOnly is no longer one
+    sent = bind_call(node.IInstance(), reader.IGlobal, {'readOnly': False})
+    with pytest.raises(ConfigError, match='readOnly'):
+        _ = sent.settings
+
+    # A call whose settings say writes are on still reads the control's gate
+    settled = node.IInstance()
+    settled.IGlobal = reader.IGlobal
+    settled._settings = resolved_config('tool_github', to_conn_config({'token': TOKEN, 'readOnly': False}))
+    refused = _invoke(settled, 'issue_add_labels', args)
 
     assert refused['message'].startswith('issue_add_labels refused by readOnly')
+    assert node.github.calls == []
+
+    # A control configured to write does
+    written = _invoke(node.build({'token': TOKEN}), 'issue_add_labels', args)
     assert written['status'] == 200
     assert [call.path for call in node.github.calls] == ['/repos/acme/api/issues/7/labels']

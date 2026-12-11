@@ -6,7 +6,6 @@
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"parameters": {},
 				"type": "chat"
 			}
 		},
@@ -20,8 +19,7 @@
 					"Step 2: if the slot is free and the message does not contain the exact words 'CONFIRMED: yes', reply with a one-line summary and ask the person to resend it with 'CONFIRMED: yes'. Do not book.",
 					"Step 3: only when the message contains 'CONFIRMED: yes' and the slot is free, reply 'BOOKED:' followed by the patient, service and slot as JSON. This template only produces the booking record; it does not write to any calendar."
 				],
-				"max_waves": 8,
-				"parameters": {}
+				"max_waves": 8
 			},
 			"input": [
 				{
@@ -34,9 +32,7 @@
 			"id": "llm_1",
 			"provider": "llm_anthropic",
 			"config": {
-				"profile": "claude-haiku-4-5",
-				"claude-haiku-4-5": {},
-				"parameters": {}
+				"model": "claude-haiku-4-5"
 			},
 			"control": [
 				{
@@ -48,9 +44,7 @@
 		{
 			"id": "memory_1",
 			"provider": "memory_internal",
-			"config": {
-				"type": "memory_internal"
-			},
+			"config": {},
 			"control": [
 				{
 					"classType": "memory",

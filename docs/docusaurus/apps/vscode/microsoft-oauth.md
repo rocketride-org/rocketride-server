@@ -194,10 +194,10 @@ below.
    user's directory profile, and Outlook Calendar reads free/busy
    schedules): give the app only the permissions its nodes need.
 
-   A pipe saved with `microsoft.tenantId`, `microsoft.clientId` and
-   `microsoft.clientSecret` in the node converts with notices naming the
-   tenant and client ID (never the secret): make a Microsoft 365 users
-   connection from them and choose it.
+   `microsoft.tenantId`, `microsoft.clientId` and `microsoft.clientSecret`
+   are no settings of the node, so a pipe saved with them is refused at
+   validate: remove them, make a Microsoft 365 users connection from their
+   values and choose it.
 
 ### App-only limitations
 

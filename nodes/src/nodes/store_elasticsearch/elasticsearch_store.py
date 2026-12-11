@@ -38,7 +38,7 @@ from elasticsearch.helpers import bulk, scan, BulkIndexError
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
-from ai.common.utils.outbound import with_operator_roots
+from ai.common.utils.outbound import connection_context, with_operator_roots
 
 from .constants import (
     CONTENT_FIELD,
@@ -68,7 +68,9 @@ def connection_client(creds: Any) -> Elasticsearch:
     The Elasticsearch client for an Elastic Cloud deployment, on the caller's own connection.
 
     The connection holds the cluster's URL and its API key, which every
-    request carries as ``Authorization: ApiKey``, as Elastic Cloud takes it.
+    request carries as ``Authorization: ApiKey``, as Elastic Cloud takes it,
+    and may hold the CA behind the cluster's certificate, trusted beside the
+    usual roots and the operator's.
     The client keeps elasticsearch-py's default transport, urllib3, as the
     self-managed client does. The URL is given as a host mapping, its path
     the client's path prefix, so a URL with no port takes its scheme's.
@@ -87,28 +89,38 @@ def connection_client(creds: Any) -> Elasticsearch:
         'port': parts.port or (443 if https else 80),
         'path_prefix': parts.path,
     }
+    ca = str(creds.fields.get('caCertificate') or '').strip()
     return Elasticsearch(
-        [host], headers={'authorization': f'ApiKey {creds.fields["apikey"]}'}, request_timeout=60, **_trust(https)
+        [host],
+        headers={'authorization': f'ApiKey {creds.fields["apikey"]}'},
+        request_timeout=60,
+        **_trust(https, ca),
     )
 
 
-def _trust(https: bool) -> Dict[str, Any]:
+def _trust(https: bool, ca_pem: str = '') -> Dict[str, Any]:
     """
-    The client's TLS argument for a cluster: the operator's CA beside the usual roots, for an https:// one.
+    The client's TLS argument for a cluster: the operator's CA and the connection's beside the usual roots, for an
+    https:// one.
 
     The shared outbound helper adds the CA the operator set at the server (its
-    outbound CA setting) to the roots verification trusts; with none set it
-    leaves the client as it is, verifying against elasticsearch-py's default
-    roots. Over http there is no certificate. Verification stays on either way.
+    outbound CA setting) to the roots verification trusts, and the
+    connection's own CA beside it; with neither set it leaves the client as it
+    is, verifying against elasticsearch-py's default roots (certifi's). Over
+    http there is no certificate. Verification stays on either way.
 
     Args:
         https: Whether the cluster is reached over https.
+        ca_pem: The connection's own CA (PEM text); '' for none, as a self-managed cluster always has.
 
     Returns:
-        ``{'ssl_context': ...}`` when the operator set a CA and the cluster is https, else nothing.
+        ``{'ssl_context': ...}`` when the operator or the connection set a CA and the cluster is https, else nothing.
     """
     if not https:
         return {}
+    if ca_pem:
+        # Beside certifi's roots, which elasticsearch-py verifies with, and the operator's: never instead of them
+        return {'ssl_context': connection_context(ca_pem, base='certifi')}
     trust = with_operator_roots(True)
     return {} if trust is True else {'ssl_context': trust}
 

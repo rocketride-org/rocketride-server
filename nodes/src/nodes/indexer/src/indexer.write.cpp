@@ -128,9 +128,18 @@ Error IFilterGlobal::openWordDb() noexcept {
         LOGT("Compression has been disabled");
     m_db->setCompress(m_indexCompress);
 
-    // Notify a wordBatchId has been born
-    MONITOR(infoFmt, R"({"wordDbName": "{}", "wordDbBatchId": "{}"})})",
-            wordDbPath().fileName(), currentBatchId());
+    // Notify a wordBatchId has been born. BUILT, not formatted: the
+    // format string here carried a stray ")}" after its closing brace, so
+    // the text it produced was not valid json whatever the values were, and
+    // a word database's file name can carry characters that would have
+    // broken it anyway. The json writer escapes them
+    json::Value notice;
+    notice["wordDbName"] = (TextView)wordDbPath().fileName();
+    // As TEXT, because the format string quoted it: the shape on the wire
+    // is what a consumer reads, and this change is about how the text is
+    // built, not about what it says
+    notice["wordDbBatchId"] = _ts(currentBatchId());
+    MONITOR(info, notice);
 
     return {};
 }

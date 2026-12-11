@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Monitor restore, retry and the drain rule under random interleavings (R403) — no server required.
+"""Monitor restore, retry and the drain rule under random interleavings — no server required.
 
 A seeded generator drives the event mixin through random interleavings of
 the login replay, retries, add_monitor, remove_monitor, clear_all_monitors,

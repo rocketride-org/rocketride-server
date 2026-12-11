@@ -1163,17 +1163,12 @@ ORDER BY table_schema, table_name, ordinal_position"""
         lanes = self.instance.getListeners()
         try:
             result = self.get_data({'question': question_text})
-        except MissingLlmError as e:
-            # A configuration error: on the text/answers lanes when one is wired,
-            # otherwise through the engine's error path (a table-only pipeline
-            # has no lane that carries an error message).
+        except Exception as e:
+            # On the text/answers lanes when one is wired, otherwise through the
+            # engine's error path (a table-only pipeline has no lane that carries an error message).
             error(f'db_hotdata: error handling question: {e}')
             if 'text' not in lanes and 'answers' not in lanes:
                 raise
-            self._emitError(str(e), lanes)
-            return
-        except Exception as e:
-            error(f'db_hotdata: error handling question: {e}')
             self._emitError(str(e), lanes)
             return
 
@@ -1236,7 +1231,8 @@ ORDER BY table_schema, table_name, ordinal_position"""
 
         if payload is not None:
             rows = _rows_from_payload(payload)
-            if not rows and payload not in (None, [], {}, ''):
+            # An empty object, list or {"rows": []} is a valid answer with no rows
+            if not rows and payload != '' and not isinstance(payload, (dict, list)):
                 raise ValueError(
                     f'db_hotdata: the answers lane needs an object or a list of objects, got {type(payload).__name__}'
                 )

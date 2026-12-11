@@ -33,7 +33,7 @@ Commands:
     list / start / stop / upload: Task lifecycle
     store dir/type/write/rm/mkdir/stat: File store operations
     app create/deploy/verify: App lifecycle
-    deploy add/list/get/versions/history/publish/run/artifact/
+    deploy add/list/get/versions/history/failures/publish/run/artifact/
         enable/disable/remove/log/schedule: Deploy lifecycle
 
 For detailed help:

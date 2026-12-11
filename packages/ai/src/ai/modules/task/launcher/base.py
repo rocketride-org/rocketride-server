@@ -48,8 +48,8 @@ from hosting import (
 )
 
 # Task subprocesses of a hosted engine get these flags on their command line
-# (see the hosting module): --hosted always, --shared-host when the task shares
-# the engine's host. Pipeline-supplied args can add flags but not remove these,
+# (see the hosting module): --hosted and --shared-host, whatever the runtime
+# (TaskEngine._shares_host). Pipeline-supplied args can add flags but not remove these,
 # so the task can rely on them.
 CONST_HOSTED_CHILD_FLAG = HOSTED_FLAG
 CONST_SHARED_HOST_CHILD_FLAG = SHARED_HOST_FLAG
@@ -115,35 +115,32 @@ class LaunchLine:
     """
     What one launch's engine reads on its stdin and its task file never carries (R293, R294).
 
-    ``TaskEngine._build_task`` puts the secrets here: this launch's whole
-    ``egress`` section, its token included, and a private engine's env
-    values. The engine merges them into the task it loaded, in memory
-    (``engLib/launch``). No field shows in a repr, so a log line of the
-    object carries nothing of them.
+    ``TaskEngine._build_task`` puts the secret here: this launch's whole
+    ``egress`` section, its token included. The engine merges it into the
+    task it loaded, in memory (``engLib/launch``). No field shows in a repr,
+    so a log line of the object carries nothing of it.
     """
 
     # The task's egress section as the egress service gave it, token included; None without the service
     egress: Optional[Dict[str, Any]] = field(default=None, repr=False)
-    # The engine's default environment (config.env); empty on a shared engine
-    env: Dict[str, str] = field(default_factory=dict, repr=False)
 
     @property
     def due(self) -> bool:
-        """Whether this launch has a line to deliver: an egress section, or an env value."""
-        return self.egress is not None or bool(self.env)
+        """Whether this launch has a line to deliver: an egress section."""
+        return self.egress is not None
 
     def encode(self) -> bytes:
         """
         The line as it is written to the engine's stdin.
 
-        ``{"v": 1, "env": {...}, "egress": {...}}`` and one newline: compact
-        JSON, ASCII only, so no byte of a value can end the line early.
-        ``egress`` is left out when there is none.
+        ``{"v": 1, "egress": {...}}`` and one newline: compact JSON, ASCII
+        only, so no byte of a value can end the line early. ``egress`` is
+        left out when there is none.
 
         Returns:
             The line, its newline included.
         """
-        line: Dict[str, Any] = {'v': LAUNCH_LINE_VERSION, 'env': dict(self.env)}
+        line: Dict[str, Any] = {'v': LAUNCH_LINE_VERSION}
         if self.egress is not None:
             line['egress'] = self.egress
         return json.dumps(line, separators=(',', ':'), ensure_ascii=True).encode('ascii') + b'\n'
@@ -156,8 +153,8 @@ class LaunchSpec:
     # The task's id, for names and labels
     task_id: str
     # The resolved task file; never logged, and not in a repr (a self-driven
-    # engine's component configs are in it, R286). The egress token and the
-    # env values are not: they ride launch_line
+    # engine's component configs are in it, R286). The egress token is not:
+    # it rides launch_line
     task_file: bytes = field(repr=False)
     # SHA-256 of the run's /task/data token (the token itself never leaves Task)
     token_sha256: str
@@ -178,13 +175,15 @@ class LaunchSpec:
     media_ffmpeg_timeout: Optional[str] = None
     # The engine is hosted (--saas): the task gets --hosted
     hosted: bool = False
-    # The task shares the engine's host: it gets --shared-host
+    # The guards for a shared host apply (TaskEngine._shares_host): the task gets --shared-host
     shared_host: bool = False
     # Attach the VS Code debugger to the task (subprocess runtime only)
     debug_attach: bool = False
     # The launch line (LaunchLine.encode), written to the task's stdin right
     # after it starts; None when the launch has none. Never logged
     launch_line: Optional[bytes] = field(default=None, repr=False)
+    # The folders of the packaged nodes the run loads (node_store.place), for a task that cannot see the engine's nodes/
+    nodes: List[str] = field(default_factory=list)
 
 
 def check_launch_line(launcher: 'Launcher', line: Optional[bytes]) -> None:
@@ -299,6 +298,15 @@ class Launch(abc.ABC):
     def returncode(self) -> Optional[int]:
         """The task's exit code, or None while it runs."""
 
+    @property
+    def lost(self) -> Optional[str]:
+        """What the runtime saw of a task it lost, for the task's console; else None.
+
+        Read for a task that ended without reporting it (no ``>EXIT``) and that
+        nobody asked to stop.
+        """
+        return None
+
     @abc.abstractmethod
     async def wait(self) -> int:
         """Wait for the task to exit and return its exit code."""
@@ -328,9 +336,17 @@ class Launcher(abc.ABC):
 
     # Whether the runtime writes the launch line to the task's stdin. A
     # runtime that cannot is refused every launch that has one
-    # (check_launch_line): no runtime says so by default. A docker runtime
-    # would deliver it through -i, a k8s one through an attached stdin
+    # (check_launch_line): no runtime says so by default. docker delivers it
+    # through the attached `start -a -i`, k8s through `kubectl attach -i`
+    # after the start stream
     delivers_launch_line: bool = False
+
+    # The task cannot see the engine's files, so TaskEngine says what it needs from them.
+    # A CLI process carries its stdio, so the task can be cut off from the engine while it runs
+    isolated: bool = False
+
+    async def prepare(self) -> None:
+        """One-time work before the first task; ``TaskServer`` runs it at start."""
 
     @property
     @abc.abstractmethod

@@ -92,14 +92,14 @@ MAX_LOGIN_MESSAGE = 1 << 20
 #: bytes, each counted with its 5-byte header: held back from the node until a host list's server is chosen
 MAX_LOGIN_HELD = 1 << 20
 
-#: What the node is told when the database refuses the login (D6); the database's own text names the real user
+#: What the node is told when the database refuses the login; the database's own text names the real user
 LOGIN_FAILED = "the database refused the connection's login"
 
 #: What the node is told (28000, ``no_password``) when the connection has no password and the database asks for
 #: one: refused by the lane with nothing sent, as libpq's "no password supplied", never a 28P01 for a password unset
 NO_PASSWORD = 'The connection has no password and the database asked for one'
 
-#: What the node is told for the login refusals whose SQLSTATE says why (R121 A3): each a fixed
+#: What the node is told for the login refusals whose SQLSTATE says why: each a fixed
 #: text that names the cause and nothing the database said (never the real user, the database's
 #: name or its objects, D6). Any other SQLSTATE is told :data:`LOGIN_FAILED`.
 LOGIN_FAILED_BY_SQLSTATE = {
@@ -625,7 +625,7 @@ def _md5_response(user: str, password: str, salt: bytes) -> bytes:
 
 def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) -> _Refusal:
     """
-    What the node is told of a database's ErrorResponse during login (D6), its text logged only.
+    What the node is told of a database's ErrorResponse during login, its text logged only.
 
     The node gets the database's SQLSTATE and severity and the fixed text
     for that SQLSTATE (:func:`login_failed_text`: its cause where the code

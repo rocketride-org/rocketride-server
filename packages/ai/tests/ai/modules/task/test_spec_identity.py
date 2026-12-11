@@ -26,14 +26,13 @@ The ENGINE KEY is the spec's shape (``engine_key``: providers, wiring, the
 source, ``avoidMocks``); controls with one engine key run on one engine. The
 GLOBAL KEY is the hash of the control's resolved configuration (``global_key_of``
 over ``TaskControl.resolved_caller_config()``: each node's resolved config by
-stack index, defaults applied, the control's env values filled in and typed);
+stack index, defaults applied, every value as written);
 controls with one global key share one IGlobal per node on that engine.
 
 Every key here is what a real start computes: each spec is started on a fresh
 server (``_start``), so no registered control is reused and each pair of keys
 comes from its own spec alone. The configs resolve against the small catalog
-the sharing tests use (webhook -> prompt), except for the old-format case,
-which needs the engine's own node definitions and its converter.
+the sharing tests use (webhook -> prompt).
 """
 
 from __future__ import annotations
@@ -42,13 +41,8 @@ import copy
 from typing import Any, Dict, Tuple
 
 import pytest
-import rocketlib
-
-from ai.egress.keyring import AccountRef, set_keyring_backend
-from ai.modules.task.task_server import _require_converted
 
 from . import test_task_engine_sharing as sharing
-from .test_credentials import _Egress, _Keyring
 from .test_stack_index import _renamed, needs_engine
 from .test_task_engine_sharing import _pipeline, _server, _start
 
@@ -57,12 +51,6 @@ catalog = sharing.catalog
 engines = sharing.engines
 deployments = sharing.deployments
 serving = sharing.serving
-
-#: The old-format case converts and resolves against the engine's own definitions.
-needs_definitions = pytest.mark.skipif(
-    rocketlib.getServiceSchema('llm_openai') is None or rocketlib.getServiceSchema('webhook') is None,
-    reason='the engine definitions are not loaded',
-)
 
 # =============================================================================
 # HELPERS
@@ -99,147 +87,8 @@ async def _keys(pipeline: Dict[str, Any]) -> Tuple[str, str]:
     return control.task.engine_key, control.global_key
 
 
-@pytest.fixture
-def merged_env(deployments, monkeypatch) -> Dict[str, str]:
-    """
-    The environment chain every start reads: one map the test sets before each start.
-
-    Returns:
-        The map; ``get_merged_env`` answers a copy of what it holds when asked.
-    """
-    # The map the test fills, and the account's chain answering from it
-    values: Dict[str, str] = {}
-
-    async def merged(user_id, org_id, team_id):
-        """The chain's merged values: whatever the test put in the map."""
-        # A copy: the start must not see a later edit of the map
-        return dict(values)
-
-    monkeypatch.setattr(deployments, 'get_merged_env', merged)
-    return values
-
-
-async def _control_with_env(merged_env: Dict[str, str], pipeline: Dict[str, Any], env: Dict[str, str]):
-    """
-    The control a fresh server starts from ``pipeline`` with ``env`` as its environment chain.
-
-    Args:
-        merged_env: The ``merged_env`` fixture's map.
-        pipeline: The spec.
-        env: The values the chain answers for this start.
-
-    Returns:
-        The started control.
-    """
-    # The chain answers exactly ``env`` for this one start
-    merged_env.clear()
-    merged_env.update(env)
-    return await _control(pipeline)
-
-
 # =============================================================================
-# a. THE OLD STORED FORMAT AND THE CURRENT FLAT ONE
-# =============================================================================
-
-#: The current flat form of an OpenAI LLM on GPT-5.4: the selector value at its path, defaults never written.
-#: It holds no key: the node reaches OpenAI through its connection.
-CURRENT_LLM = {'model': 'gpt-5.4'}
-
-#: The same configuration as the old editor stored it: a profile name and a profile-named block,
-#: with the key the node held then, which the conversion drops.
-LEGACY_LLM_BLOCK = {'profile': 'openai-5-4', 'openai-5-4': {'apikey': 'sk-test'}}
-
-#: The same again with the profile's key written flat beside the profile name.
-LEGACY_LLM_FLAT = {'profile': 'openai-5-4', 'apikey': 'sk-test'}
-
-#: The current form as a v3 pipe saved it, while the node still took a key: current but for the key.
-CURRENT_LLM_WITH_KEY = {**CURRENT_LLM, 'apikey': 'sk-test'}
-
-#: The connection every person chose for the LLM node.
-OPENAI_ROW = AccountRef('row-openai', 'user', 'openai', 'llm', '', {}, ())
-
-
-@pytest.fixture
-def openai_connection():
-    """A keyring in which every person chose OPENAI_ROW for every node; removed after."""
-    ring = _Keyring(OPENAI_ROW, everyone=OPENAI_ROW.row_id)
-    set_keyring_backend(ring)
-    yield ring
-    set_keyring_backend(None)
-
-
-async def _proxied_keys(ts, pipeline: Dict[str, Any]) -> Tuple[str, str]:
-    """
-    The engine key and the global key a start on ``ts`` computes for ``pipeline``.
-
-    The LLM node declares a credential, whose value names its control, so
-    the global key of each control is its own: the forms are started on one
-    server, where the same spec is the same control.
-
-    Args:
-        ts: A server running the egress proxy.
-        pipeline: The spec.
-
-    Returns:
-        ``(engine key, global key)``.
-    """
-    control = await _start(ts, pipeline)
-    return control.task.engine_key, control.global_key
-
-
-def _llm_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    A webhook -> OpenAI LLM spec on the engine's real nodes, the LLM configured with ``config``.
-
-    Args:
-        config: The LLM component's stored config.
-
-    Returns:
-        The spec.
-    """
-    # The one shape every variant shares; only the stored config differs
-    return {
-        'schema': 2,
-        'project_id': 'llmBrain',
-        'name': 'LLM brain',
-        'source': 'webhook_1',
-        'components': [
-            {'id': 'webhook_1', 'provider': 'webhook', 'name': 'Hook', 'config': {}},
-            {
-                'id': 'llm_1',
-                'provider': 'llm_openai',
-                'name': 'LLM',
-                'config': copy.deepcopy(config),
-                'input': [{'lane': 'questions', 'from': 'webhook_1'}],
-            },
-        ],
-    }
-
-
-@needs_definitions
-@pytest.mark.asyncio
-async def test_an_old_format_spec_converts_to_the_current_ones_engine_key_and_global_key(engines, openai_connection):
-    """The start door converts the old format first: what runs, and both keys, are the current spec's."""
-    # The old forms are old (the door rewrites them) and the current form is
-    # current (left as written), each converting to the current config
-    current = _llm_pipeline(CURRENT_LLM)
-    assert _require_converted(copy.deepcopy(current)).touched is False
-    for legacy in (LEGACY_LLM_BLOCK, LEGACY_LLM_FLAT, CURRENT_LLM_WITH_KEY):
-        converted = _require_converted(_llm_pipeline(legacy))
-        assert converted.touched is True
-        assert converted.pipeline['components'][1]['config'] == CURRENT_LLM
-
-    # Started, every form computes the current spec's two keys
-    ts = _server()
-    ts._egress = _Egress()
-    expected = await _proxied_keys(ts, current)
-    assert await _proxied_keys(ts, _llm_pipeline(LEGACY_LLM_BLOCK)) == expected
-    assert await _proxied_keys(ts, _llm_pipeline(LEGACY_LLM_FLAT)) == expected
-    assert await _proxied_keys(ts, _llm_pipeline(CURRENT_LLM_WITH_KEY)) == expected
-
-
-# =============================================================================
-# b. WHAT A PERSON SEES, NOT WHAT RUNS
+# a. WHAT A PERSON SEES, NOT WHAT RUNS
 # =============================================================================
 
 
@@ -258,7 +107,7 @@ async def test_project_id_names_description_and_layout_change_neither_key(catalo
 
 
 # =============================================================================
-# c. OTHER COMPONENT IDS, ANOTHER LISTING ORDER
+# b. OTHER COMPONENT IDS, ANOTHER LISTING ORDER
 # =============================================================================
 
 
@@ -288,7 +137,7 @@ async def test_other_component_ids_and_listing_order_keep_both_keys(catalog, eng
 
 
 # =============================================================================
-# d. A SPELLED-OUT DEFAULT
+# c. A SPELLED-OUT DEFAULT
 # =============================================================================
 
 
@@ -327,36 +176,27 @@ async def test_a_spelled_out_default_keeps_both_keys(catalog, engines):
 
 
 # =============================================================================
-# e. ENVIRONMENT VALUES
+# d. AN ENV THE REQUEST SENDS
 # =============================================================================
 
 
 @pytest.mark.asyncio
-async def test_an_env_value_the_spec_names_moves_only_the_global_key(catalog, engines, merged_env):
-    """A placeholder's value is the caller's: another value is another IGlobal on the same engine."""
-    # One spec naming one variable, started under two values of it
-    spec = _pipeline(instructions=['${ROCKETRIDE_TONE}'])
-    dry = await _control_with_env(merged_env, spec, {'ROCKETRIDE_TONE': 'dry'})
-    warm = await _control_with_env(merged_env, spec, {'ROCKETRIDE_TONE': 'warm'})
+async def test_an_env_the_request_sends_changes_neither_key(catalog, engines):
+    """An ``env`` a request still sends fills nothing: every start of one spec has the same two keys."""
+    # One spec, started with no env and under two values of one variable
+    spec = _pipeline(instructions=['Be brief.'])
+    plain = await _control(spec)
+    dry = await _start(_server(), spec, env={'ROCKETRIDE_TONE': 'dry'})
+    warm = await _start(_server(), spec, env={'ROCKETRIDE_TONE': 'warm'})
 
-    assert warm.task.engine_key == dry.task.engine_key
-    assert warm.global_key != dry.global_key
-
-
-@pytest.mark.asyncio
-async def test_an_env_value_the_spec_does_not_name_changes_neither_key(catalog, engines, merged_env):
-    """The control keeps only the variables its spec names, so another variable's value never reaches its opens."""
-    # The named variable fixed, a variable the spec never names set two ways
-    spec = _pipeline(instructions=['${ROCKETRIDE_TONE}'])
-    one = await _control_with_env(merged_env, spec, {'ROCKETRIDE_TONE': 'dry', 'ROCKETRIDE_OTHER': 'one'})
-    two = await _control_with_env(merged_env, spec, {'ROCKETRIDE_TONE': 'dry', 'ROCKETRIDE_OTHER': 'two'})
-
-    assert (two.task.engine_key, two.global_key) == (one.task.engine_key, one.global_key)
-    assert one.env == two.env == {'ROCKETRIDE_TONE': 'dry'}
+    assert {control.task.engine_key for control in (plain, dry, warm)} == {plain.task.engine_key}
+    assert {control.global_key for control in (plain, dry, warm)} == {plain.global_key}
+    # The control keeps no env and its open carries the config as written
+    assert not hasattr(dry, 'env') and dry.caller_config() == plain.caller_config()
 
 
 # =============================================================================
-# f. ONE CONFIG VALUE
+# e. ONE CONFIG VALUE
 # =============================================================================
 
 
@@ -372,7 +212,7 @@ async def test_one_config_value_apart_moves_only_the_global_key(catalog, engines
 
 
 # =============================================================================
-# g. THE PARAMETERS MAP
+# f. THE PARAMETERS MAP
 # =============================================================================
 
 
@@ -391,7 +231,7 @@ async def test_the_parameters_map_changes_neither_key(catalog, engines):
 
 
 # =============================================================================
-# h. THE SHAPE
+# g. THE SHAPE
 # =============================================================================
 
 
@@ -414,7 +254,7 @@ async def test_wiring_provider_source_and_avoid_mocks_each_move_the_engine_key(c
 
 
 # =============================================================================
-# i. KEY ORDER AND LIST ORDER INSIDE A CONFIG
+# h. KEY ORDER AND LIST ORDER INSIDE A CONFIG
 # =============================================================================
 
 
@@ -439,40 +279,3 @@ async def test_key_order_in_a_config_changes_neither_key_and_list_order_moves_th
     flipped = await _keys(spec(reversed_list))
     assert flipped[0] == base[0]
     assert flipped[1] != base[1]
-
-
-# =============================================================================
-# j. A TYPED ENV VALUE
-# =============================================================================
-
-
-@pytest.mark.asyncio
-async def test_a_placeholder_on_an_integer_leaf_carries_its_typed_value(catalog, engines, merged_env):
-    """
-    ``"5"`` from the env on an integer leaf is carried as ``5``: equal typed values are one global key.
-
-    The written-out ``5`` is another configuration identity (the resolved
-    config keeps the placeholder), so it is another control; its resolved
-    config with the env filled in and typed holds the same value, so it is
-    the same global key and shares the IGlobal.
-    """
-    # The integer leaf as a placeholder under three spellings of five, then
-    # written as a literal five, then a placeholder under six
-    placeholder = _pipeline()
-    placeholder['components'][1]['config'] = {'maxTokens': '${ROCKETRIDE_MAX}'}
-    literal = _pipeline()
-    literal['components'][1]['config'] = {'maxTokens': 5}
-
-    fives = [await _control_with_env(merged_env, placeholder, {'ROCKETRIDE_MAX': text}) for text in ('5', '05', ' 5')]
-    written = await _control_with_env(merged_env, literal, {})
-    six = await _control_with_env(merged_env, placeholder, {'ROCKETRIDE_MAX': '6'})
-
-    # The open carries an integer, whatever text the env held
-    carried = fives[0].caller_config()[fives[0].index_map.to_index('prompt_1')]['maxTokens']
-    assert carried == 5 and type(carried) is int
-
-    # Equal typed values: one global key, one engine; another value: another key
-    assert {control.global_key for control in fives} == {written.global_key}
-    assert {control.task.engine_key for control in (*fives, written, six)} == {written.task.engine_key}
-    assert six.global_key != written.global_key
-    assert written.config_hash != fives[0].config_hash

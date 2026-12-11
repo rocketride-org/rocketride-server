@@ -89,9 +89,9 @@ from ai.account.models import APP_ENTRY_ADAPTER, resolve_org_permissions, team_i
 from ai.account.pipe_deploy import pipe_serving_block_of
 from ai.account.roots import KIND_ORG, format_root
 
-#: The artifact kinds that walk the store review ladder (plan S8): apps, and
-#: pipes since C.17; nodes join when the node rail publishes to the store.
-REVIEWED_KINDS = ('app', 'pipe')
+#: The artifact kinds that walk the store review ladder (plan S8): apps,
+#: pipes since C.17, and the nodes the node rail publishes to the store.
+REVIEWED_KINDS = ('app', 'pipe', 'node')
 
 #: The artifact kinds whose publish rows the ``where`` verb and the version
 #: chips read: a pipe's rows read as an app's do (plan 10.1).
@@ -211,21 +211,21 @@ def _actor_of(conn: Any) -> Dict[str, str]:
     }
 
 
-#: An app verb refused because another principal holds the connection before it changed anything (R324)
+#: An app verb refused because another principal holds the connection before it changed anything
 _APP_SESSION_CHANGED = 'The session changed while the request ran, so nothing was changed: send it again'
 
-#: An app verb refused after its change was made: sending it again would make the change twice (R324)
+#: An app verb refused after its change was made: sending it again would make the change twice
 _APP_DONE_SESSION_CHANGED = (
     "The session changed after the change was made, so its answer was not sent: read the app's versions to see it"
 )
 
-#: An app verb's answer withheld: it was read for the session that asked, which is gone (R324)
+#: An app verb's answer withheld: it was read for the session that asked, which is gone
 _APP_READ_SESSION_CHANGED = 'The session changed while the request ran, so its answer was not sent: send it again'
 
 
 class _Session:
     """
-    The one session an app verb acts for, taken before its first await (R324).
+    The one session an app verb acts for, taken before its first await.
 
     A second ``auth`` on a connection replaces ``_account_info`` while a
     verb may be suspended at an await. The helpers here read the caller's
@@ -650,7 +650,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     (→ 'private', history 'withdrawn') — the review queue only ever holds
     current work.
 
-    One session (R324): its org, developer id and actor are read before
+    One session: its org, developer id and actor are read before
     the first await, and every write names them, never a session that
     replaced it on the connection meanwhile. What the deploy began finishes
     (the version, its content, its build), since a stored version with no
@@ -750,9 +750,13 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     guard_error = _zip_guard(archive)
     if guard_error:
         return conn.build_error(request, guard_error)
-    # The version's pipes, listed from the zip itself (R252): a by-reference
+    # The version's pipes, listed from the zip itself: a by-reference
     # run loads one only when it is listed here and its bytes still match
     pipes = pipes_of_zip(archive)
+    # One without its format marker would be refused at its first run: it is refused here, naming the file
+    unmarked = unmarked_pipe(archive, pipes)
+    if unmarked:
+        return conn.build_error(request, unmarked)
 
     # ── Registry row first: version allocation names the content paths ────
     artifact = {
@@ -968,13 +972,13 @@ _ZIP_MAX_MANIFEST = 1 * 1024 * 1024  # 1 MB — package.json read before the gua
 
 def env_file_refusal(entry: str) -> str:
     """
-    The one refusal for an upload (an app or a pipe bundle) that carries a ``.env`` file (R456).
+    The one refusal for an upload (an app or a pipe bundle) that carries a ``.env`` file.
 
     Shared by the deploy door (``_zip_guard``) and the build worker, worded
     as the SDK packers word theirs, so the developer reads the same sentence
     whichever door refused. The SDK packers honour ``.gitignore``, so an
     ignored file is a fix as good as a removed one. A credentials file
-    (``.dev.vars``, ``.netrc``; R469) is not a ``.env`` file and is named as
+    (``.dev.vars``, ``.netrc``) is not a ``.env`` file and is named as
     what it is.
 
     Args:
@@ -1028,7 +1032,7 @@ def _zip_guard(archive: Any) -> str:
     downstream is then bounded by having passed this gate.
 
     An upload carrying a developer ``.env`` file (``file_store.is_env_file``)
-    is refused whole, before anything is stored (R456): every file of a
+    is refused whole, before anything is stored: every file of a
     version's ``source/`` tree is readable by store reviewers, and app
     credentials live in Agent Connections. Every entry is checked by name
     before any is decompressed, so the refusal names the file whatever else
@@ -1092,7 +1096,7 @@ PIPE_SUFFIX = '.pipe'
 
 def pipe_record(path: str, raw: bytes) -> Optional[Dict[str, Any]]:
     """
-    One ``.pipe`` file's ``metadata.pipes`` record, or None when it could never run as a spec (R252, R303).
+    One ``.pipe`` file's ``metadata.pipes`` record, or None when it could never run as a spec.
 
     The ONE rule for what a version records about a pipe, whoever lists it:
     a deploy for each pipe of its source zip (``pipes_of_zip``) and the
@@ -1130,7 +1134,7 @@ def pipe_record(path: str, raw: bytes) -> Optional[Dict[str, Any]]:
 
 def pipes_of_zip(archive: Any) -> List[Dict[str, Any]]:
     """
-    The ``.pipe`` files an app's source zip carries, as a version's ``metadata.pipes`` records them (R252).
+    The ``.pipe`` files an app's source zip carries, as a version's ``metadata.pipes`` records them.
 
     Every ``*.pipe`` entry at its zip-relative path, the path its bytes are
     unpacked under in the version's ``source/`` tree, so ``appManifest.include``
@@ -1156,6 +1160,46 @@ def pipes_of_zip(archive: Any) -> List[Dict[str, Any]]:
         if record is not None:
             pipes.append(record)
     return pipes
+
+
+def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
+    """
+    Why the first of a version's listed pipes that carries no format marker cannot run, or None when each carries it.
+
+    A run of an app's own pipe is refused without the root ``schema: 2``; a deploy refuses the version instead, in
+    the same words, after the file's path. Only entries named by a pipe ``pipes_of_zip`` listed are read, each entry
+    once through its own ``ZipInfo``, never again by name: a zip holding one name many times would otherwise have
+    its last (largest) entry decompressed once per record. So the bytes read here are bounded by what
+    ``_zip_guard`` already let through, its decompressed-size cap (``_ZIP_MAX_UNPACKED``). An entry that does not
+    parse to a pipeline object is no runnable pipe (``pipe_record`` would not have listed it) and is passed over.
+
+    Args:
+        archive: The app's source zip (a ``zipfile.ZipFile``).
+        pipes: ``pipes_of_zip(archive)``.
+
+    Returns:
+        ``"<path>: <the refusal>"``, or None.
+    """
+    import json as _json
+
+    # Deferred, as the backends import it: the task package's init pulls the task server
+    from ai.modules.task.pipeline import format_marker_problem
+
+    listed = {record['path'] for record in pipes}
+    for item in archive.infolist():
+        if item.is_dir() or item.filename not in listed:
+            continue
+        try:
+            parsed = _json.loads(archive.read(item))
+        except ValueError:
+            continue
+        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+        if not isinstance(pipeline, dict):
+            continue
+        problem = format_marker_problem(pipeline)
+        if problem is not None:
+            return f'{item.filename}: {problem}'
+    return None
 
 
 async def registry_entry_of(org_id: str, artifact_id: str, version: int) -> Optional[Dict[str, Any]]:
@@ -1220,7 +1264,7 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
     another org's rail stays impossible (the generic add verb is always
     caller-org).
 
-    ONE SESSION (R324): the verb acts for the session that sent it. Its
+    ONE SESSION: the verb acts for the session that sent it. Its
     identity is snapshotted before the first await (``_Session``) and every
     helper reads that snapshot, never the connection. When another
     principal holds the connection meanwhile (``session_standing``: a
@@ -2366,7 +2410,7 @@ async def open_version_dirs(artifact_id: str, kind: str = 'app') -> Dict[int, st
     """Registry version -> serving dir, EVERY servable version (OSS), for either kind.
 
     OSS serving is OPEN (a localhost single-tenant server gains nothing
-    from the gate — Rod's call), so the resolver is just "what exists and
+    from the gate), so the resolver is just "what exists and
     serves" on the single implicit 'local' org.
     """
     from ai.account import account

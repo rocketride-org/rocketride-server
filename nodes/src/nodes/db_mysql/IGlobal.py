@@ -129,7 +129,11 @@ class IGlobal(DatabaseGlobalBase):
             # PyMySQL tries TLS whenever the server offers it unless it is told not to
             connect_args['ssl_disabled'] = True
         connect_args.update(kwargs.pop('connect_args', {}))
-        return self._create_engine(url, connect_args=connect_args, **kwargs)
+        engine = self._create_engine(url, connect_args=connect_args, **kwargs)
+        ca = str(fields.get('sslrootcert') or '').strip()
+        if ca and tls is not None:
+            _say_pinned_refusal(engine, ca)
+        return engine
 
     def _tls_context(self, fields: Mapping[str, Any], verify_cert: bool, verify_host: bool) -> ssl.SSLContext:
         """
@@ -145,9 +149,11 @@ class IGlobal(DatabaseGlobalBase):
         """
         # Step 1: the system's trusted roots, as PyMySQL's own context has them, with the server's outbound CA
         # and the connection's root certificate beside them (deferred: an engine-path import)
-        from ai.common.utils.outbound import ssl_context
+        from ai.common.utils.outbound import connection_context
 
-        context = ssl_context(system_store=True, extra_pem=str(fields.get('sslrootcert') or ''))
+        context = connection_context(
+            str(fields.get('sslrootcert') or ''), base='system', pinned=True, field='sslrootcert'
+        )
         # MySQL's self-generated certificates fail Python 3.13's strict X.509 check; PyMySQL turns it off too
         context.verify_flags &= ~ssl.VERIFY_X509_STRICT
 
@@ -209,3 +215,27 @@ class IGlobal(DatabaseGlobalBase):
     def _db_description(self, config: Dict[str, Any]) -> str:
         """Return the user-provided database description (empty string if unset)."""
         return config['db_description'] or ''
+
+
+def _say_pinned_refusal(engine: Engine, ca: str) -> None:
+    """
+    Let a connect to a server whose certificate the connection's own CA does not sign say so, in words.
+
+    The connection's CA is the only authority it trusts (beside the operator's), so a server with a public
+    certificate is refused by TLS with OpenSSL's words; SQLAlchemy's ``handle_error`` hands that failure here,
+    and the sentence is raised in its place, the original kept as its cause.
+
+    Args:
+        engine: The engine the node opened.
+        ca: The connection's CA.
+    """
+    from sqlalchemy import event
+
+    from ai.common.utils.outbound import pinned_refusal
+
+    @event.listens_for(engine, 'handle_error')
+    def _pinned(context: Any) -> Any:
+        said = pinned_refusal(context.original_exception, ca)
+        if said is not None:
+            return ConnectionError(said)
+        return None

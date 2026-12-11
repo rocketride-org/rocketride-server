@@ -197,7 +197,7 @@ async def test_on_receive_handles_none_message():
 
 @pytest.mark.asyncio
 async def test_on_receive_refuses_launch_as_an_unsupported_command():
-    """The DAP ``launch`` command is gone (R7): it is answered as any unknown command, and nothing starts."""
+    """The DAP ``launch`` command is gone: it is answered as any unknown command, and nothing starts."""
     server = MagicMock()
     server.start_task = AsyncMock()
     conn = _make_conn(account_info=_make_account_info(), server=server)

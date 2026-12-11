@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.cuda_utils import model_gpu_gb
-from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..base import BaseLoader, get_model_server_address, ModelClient, refusing_remote_code, remote_code_allowed
 from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.sentence_transformers')
@@ -134,15 +134,17 @@ class SentenceTransformerLoader(BaseLoader):
         if model_name.startswith('sentence-transformer/'):
             model_name = model_name[21:]
 
-        # Enable trust_remote_code by default (can be overridden via kwargs)
-        kwargs.setdefault('trust_remote_code', True)
+        # A model's own repository code runs only for an id the operator names (RR_TRUSTED_MODEL_CODE); a
+        # caller's own flag is not read
+        kwargs['trust_remote_code'] = remote_code_allowed(model_name)
 
         exclude_gpus = exclude_gpus or []
 
         if allocate_gpu:
             # === SERVER MODE: CPU-first for accurate memory measurement ===
             logger.info(f'Loading SentenceTransformer {model_name} to CPU...')
-            model = ST(model_name_or_path=model_name, device='cpu', **kwargs)
+            with refusing_remote_code(model_name):
+                model = ST(model_name_or_path=model_name, device='cpu', **kwargs)
             model.eval()
 
             memory_gb = SentenceTransformerLoader._get_memory_footprint(model)
@@ -162,7 +164,8 @@ class SentenceTransformerLoader(BaseLoader):
                 device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
             logger.info(f'Loading SentenceTransformer {model_name} to {device}')
-            model = ST(model_name_or_path=model_name, device=device, **kwargs)
+            with refusing_remote_code(model_name):
+                model = ST(model_name_or_path=model_name, device=device, **kwargs)
             model.eval()
 
             gpu_index = int(device.split(':')[1]) if ':' in device else (0 if device == 'cuda' else -1)

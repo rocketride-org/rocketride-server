@@ -56,7 +56,7 @@ class Chat(ChatBase):
 
         # Get the api key, don't save it. Ollama takes any key, so an unset or blank
         # one becomes the fixed local key: given None, ChatOpenAI and the openai SDK
-        # would read OPENAI_API_KEY (R424)
+        # would read OPENAI_API_KEY
         apikey = config.get('apikey')
         if not isinstance(apikey, str) or not apikey.strip():
             apikey = KEYLESS_API_KEY

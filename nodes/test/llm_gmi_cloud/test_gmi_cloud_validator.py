@@ -4,7 +4,7 @@
 # =============================================================================
 
 """
-GMI Cloud save-time validation is syntax-only (R418): nothing it does leaves the process.
+GMI Cloud save-time validation is syntax-only: nothing it does leaves the process.
 
 ``IValidator.validateConfig`` runs on the server's event loop, so it keeps the
 schema check and the local checks and calls nothing: no SDK client, no

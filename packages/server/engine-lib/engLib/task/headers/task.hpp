@@ -32,6 +32,140 @@ extern Error executeTask(const file::Path &path, json::Value &value) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
+///		THE FIRST PLACE A TASK'S JSON COULD SPELL THE ENGINE'S `$ENV[...]`
+///		MACRO, which `expandTree` would turn into the task process's value
+///		of that variable. A hosted engine refuses such a task rather than
+///		expand it, naming where it was found and never what it held.
+///
+///		Declared here, rather than kept inside executeTask, so the rule can
+///		be driven directly by a case: what counts as spelling the macro - a
+///		member's NAME as well as its value, at any depth, in any case,
+///		inside an array - is the part worth pinning, while whether this
+///		engine is hosted is read from its command line and is not a unit
+///		test's to change
+///	@param[in]	task
+///		The task's JSON
+///	@param[out]	where
+///		The path to the first place found; untouched when there is none
+///	@returns
+///		True when the macro could be spelled somewhere in the task
+//-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool envMacroAt(const json::Value &task,
+                                    Text &where) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
+///		THE ONE REFUSAL OF `$ENV[...]` IN A TASK'S TEXT, on a hosted engine.
+///		Every entry point that turns text into a task calls this BEFORE it
+///		parses, because the parse is itself a substitution-and-expansion
+///		pass: by the time a parsed tree exists, a macro in it has already
+///		been read from the environment.
+///
+///		It checks three times with ONE matcher, and every check is made on a
+///		TREE rather than on the text: as parsed, then after the task's own
+///		`vars` block is substituted over a copy, then after this engine's
+///		command-line vars are - the two passes the engine makes, in its
+///		order. A macro that exists only once a substitution has run is
+///		refused by a later pass, instead of being guessed at by a matcher
+///		that tries to see through a substitution.
+///
+///		THE TREE AND NOT THE TEXT, because the tree is what the engine
+///		substitutes over and its strings are already decoded. A text check
+///		is not a near-enough mirror, it is the wrong object: a JSON escape
+///		in the macro's own letters is never the macro as bytes and is the
+///		macro exactly as a string, so anyone who can spell $ walks
+///		past a text check.
+///
+///		A text this cannot parse is REFUSED, not waved through. `json::parse`
+///		reads a text with the same `Value::parse` call, so such a text would
+///		fail there too - but a refusal that holds only because two parsers
+///		agree rests on something this function cannot see.
+///
+///		`envMacroAt` above stays in use inside `executeTask`: a task can
+///		reach it as a tree that never came from any of these entry points
+///		(the python debug connection builds one), so the tree check is not
+///		redundant with this one and neither replaces the other
+///	@param[in]	config
+///		The task's text, exactly as the engine received it
+///	@returns
+///		An error naming where the macro was found, never what it held; no
+///		error on a self-hosted engine, where the environment is the
+///		operator's own
+//-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API Error refuseHostedEnvMacro(TextView config) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
+///		THE RULE ITSELF, without the question of whether this engine is
+///		hosted. `refuseHostedEnvMacro` is that question plus this; this is
+///		the half a case can drive, which is the same split `envMacroAt` has
+///		and for the same reason: the command line a test binary runs under
+///		is not a case's to change, and the three passes are the part worth
+///		pinning.
+///
+///		Not for a caller to use in place of `refuseHostedEnvMacro`: a
+///		self-hosted engine expands these macros as it always has, and this
+///		one refuses them whoever asks
+///	@param[in]	config
+///		The task's text, exactly as the engine received it
+///	@returns
+///		An error naming where the macro was found, never what it held
+//-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API Error refuseEnvMacroInText(TextView config) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
+///		THE PASSES THEMSELVES, over a tree. `refuseEnvMacroInText` parses
+///		and calls this; `executeTask` calls it directly for a task that
+///		arrived as a tree through no door at all (the `exec` task builds
+///		one per batch). ONE function for both, so the door and the
+///		backstop cannot drift into different rules - which is how the
+///		backstop came to check a literal spelling only while the door
+///		checked every pass.
+///
+///		The passes: the tree as given, then the engine's substitution
+///		passes in its order over a copy, with the one matcher after each.
+///	@param[in]	task
+///		The task's JSON, already parsed and not yet expanded
+///	@param[in]	taskVarsBootstrapped
+///		True when something will still bootstrap the task's own `vars`
+///		block over this tree - which `json::parse` does for a task that
+///		came as TEXT, and nothing does for one that came as a tree. False
+///		leaves that pass out, so a task is never refused over a
+///		substitution the engine will not make
+///	@returns
+///		An error naming where the macro was found, never what it held
+//-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API Error refuseEnvMacroInTree(
+    const json::Value &task, bool taskVarsBootstrapped) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
+///		THE FIRST `$ENV[...]` THE EXPANSION COULD NOT READ, with the member
+///		it sits at and the names it asked for. Used to fail the task that
+///		carries it, after the task's macros have been expanded.
+///
+///		ANCHORED at the start of a string, which is the engine's own trigger
+///		- deliberately NOT the wider matcher the hosted refusal uses. That
+///		one may be wider than the trigger because refusing early is free;
+///		this one fails a task that would otherwise have run, so it must match
+///		exactly what the engine tried and failed to expand. A value
+///		mentioning the macro in prose, or carrying it mid-string, runs today
+///		and keeps running
+///	@param[in]	task
+///		The task's JSON, already expanded
+///	@param[out]	where
+///		The path to the first place found; untouched when there is none
+///	@param[out]	key
+///		The variable names that place asked for; untouched when none
+///	@returns
+///		True when a string still carries a macro the engine could not read
+//-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool unexpandedEnvAt(const json::Value &task, Text &where,
+                                         Text &key) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Forward declare so that python dbgconn can see it
 //-------------------------------------------------------------------------
 extern Error executeArguments(std::vector<Text> args) noexcept;

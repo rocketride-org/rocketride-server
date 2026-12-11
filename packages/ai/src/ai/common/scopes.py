@@ -314,7 +314,7 @@ def scopes_admit(allowed: Iterable[str], target: str) -> bool:
 
     A name is admitted when the list holds it, or a pattern naming it (``*``,
     ``logs-*``: any entry holding ``*``, ``?`` or ``[``), whatever the type. A
-    target that is itself a pattern (a converted pipe's path) is admitted only
+    target that is itself a pattern (a path a pipe stores as one) is admitted only
     when the list holds the same pattern or ``*``: whether one pattern lies
     within another is not judged.
 

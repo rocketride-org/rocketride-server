@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""L2 replay (R01..R10): the seed questions as real messages.
+"""L2 replay: the seed questions as real messages.
 
 The ten made-up questions in ``replay_seeds.md`` are posted into the live test
 channel and driven through the node.

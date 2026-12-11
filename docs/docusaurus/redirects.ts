@@ -1,6 +1,9 @@
 // Auto-generated redirect map (old docs.rocketride.org URLs -> new spine routes).
 // Regenerate when the node catalog or IA changes.
 
+import fs from 'fs';
+import path from 'path';
+
 type RedirectItem = { to: string; from: string | string[] };
 
 const redirects: RedirectItem[] = [
@@ -576,8 +579,44 @@ const MOVED_PREFIXES: Array<[oldPrefix: string, newPrefix: string]> = [
 	['/protocols/mcp', '/connect/mcp'],
 ];
 
+// Node pages are staged under their category folder (build/docs-content/nodes/
+// <category>/<name>) but served flat at /nodes/<name> through an injected slug.
+// Agents guess the nested URL (/nodes/llm/llm_openai), so redirect it to the
+// flat page. The map is read from the staged tree docs:gather wrote.
+const NODES_CONTENT_DIR = path.join(process.env.ROCKETRIDE_DOCS_CONTENT || path.resolve(__dirname, 'content'), 'nodes');
+
+function readNodeCategories(): Map<string, string> {
+	const map = new Map<string, string>();
+	let categories: fs.Dirent[] = [];
+	try {
+		categories = fs.readdirSync(NODES_CONTENT_DIR, { withFileTypes: true });
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return map; // no staged node tree (a docs-only checkout)
+		throw err;
+	}
+	for (const category of categories) {
+		if (!category.isDirectory()) continue;
+		for (const entry of fs.readdirSync(path.join(NODES_CONTENT_DIR, category.name), { withFileTypes: true })) {
+			if (!entry.isDirectory() && !/\.mdx?$/.test(entry.name)) continue;
+			const name = entry.isDirectory() ? entry.name : entry.name.replace(/\.mdx?$/, '');
+			if (name.startsWith('_')) continue;
+			map.set(name, category.name);
+		}
+	}
+	return map;
+}
+
+const NODE_CATEGORIES = readNodeCategories();
+
+function nestedNodeRedirects(existingPath: string): string[] {
+	const m = /^\/nodes\/([^/]+)(\/[^/]+)?\/?$/.exec(existingPath);
+	const category = m && NODE_CATEGORIES.get(m[1]);
+	return category ? [`/nodes/${category}/${m[1]}${m[2] || ''}`] : [];
+}
+
 export function createRedirects(existingPath: string): string[] | undefined {
 	const sources = MOVED_PREFIXES.filter(([, newPrefix]) => existingPath === newPrefix || existingPath.startsWith(`${newPrefix}/`)).map(([oldPrefix, newPrefix]) => oldPrefix + existingPath.slice(newPrefix.length));
+	sources.push(...nestedNodeRedirects(existingPath));
 	return sources.length ? sources : undefined;
 }
 

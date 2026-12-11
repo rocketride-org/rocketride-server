@@ -82,25 +82,28 @@ agents require ≥1 llm and don't support memory. `db_*` nodes require 1 llm (to
 Always read the node's `invoke` cardinality in the index and satisfy min/max.
 
 ## File shape (for reference; you assemble this in Phase 2)
-```json
+A skeleton of the shape, not a pipeline: its `"..."` values are placeholders, so it is not
+meant to validate.
+```text
 {
   "components": [ { "id": "...", "provider": "...", "config": {}, "input": [] } ],
   "project_id": "literal-guid-here",
   "viewport": { "x": 0, "y": 0, "zoom": 1 },
-  "schema": 2,
-  "version": 1
+  "schema": 2
 }
 ```
-`components` is the only field the engine requires today; write `"schema": 2` too, the format
-marker every pipeline carries (a later release refuses a pipeline without it). `project_id` (a literal GUID), `viewport`, `version`, and
+`components` and `"schema": 2`, the format marker every pipeline carries, are required: a
+pipeline without the marker is refused. `project_id` (a literal GUID), `viewport` and
 `source` are **optional** in the current schema — keep `components` first and include a literal-GUID
 `project_id` as an editor convention, but they aren't hard requirements. The `source` field is
 managed by the editor; omit it when hand-writing.
 
 ## Freshness notes (reconcile against the live engine / docs)
-- **Env substitution:** the task server resolves only `${ROCKETRIDE_*}` variables (e.g.
-  `${ROCKETRIDE_SUPPORT_PROMPT}`) — any non-prefixed `${VAR}` is replaced with `<REDACTED>`.
-  Provider keys are connections (Settings > Agent Connections), not variables.
+- **No placeholders:** nothing fills a `${ROCKETRIDE_...}` placeholder: it is text like any other
+  in its setting (a setting that takes a number refuses it). Validate and every start refuse the engine's `$ENV[...]` macro. A secret is the
+  connection chosen for the node (Settings > Agent Connections); any other value (model, URL,
+  collection, prompt) is written in the node's setting; a value that varies per request is a
+  pipeline parameter, only for a field the node marks `"param": true`, never a secret.
 - **Response node:** the current docs show a single `response` provider with `config.laneName`
   (e.g. `{ "provider": "response", "config": { "laneName": "answers" } }`). Our bundled catalog
   snapshot still lists lane-specific variants (`response_answers`, `response_text`, …). Use whatever

@@ -4,7 +4,7 @@
 # =============================================================================
 
 """
-Saving a Kimi node checks its config against the schema and nothing else (R418).
+Saving a Kimi node checks its config against the schema and nothing else.
 
 ``validateConfig`` runs on the server's event loop, so it must never leave the
 process: the old probe (a 1-token "Hi" to Moonshot AI, after loading the

@@ -85,6 +85,7 @@ from ai.common.database.statements import (
     wire_check_values,
 )
 
+from ..ai.linear_time import assert_linear_time
 from .statement_corpus import BINDS, COUNTED, PAYLOAD, SQLITE, UNCOUNTED, UNREAD, UNTERMINATED, VALID, generated
 
 # ==== Counts =================================================================
@@ -888,12 +889,24 @@ def test_names_of_these_functions_that_call_nothing_are_taken():
         refuse_statement(parse_statement(sql), read_path=True, in_transaction=False)
 
 
-def test_the_wire_scan_keeps_no_token_of_a_large_literal():
-    # Cost (measured): a 48 MB string literal is three tokens, read in a few hundredths of a second
+def test_the_wire_scan_keeps_no_token_of_a_large_literal(monkeypatch):
+    # A 48 MB string literal is one token and no copy of it is made: past the text's own check (its UTF-8 test
+    # copies the text once), the scan peaks at kilobytes, where a copy would be 48 MB
     text = "SELECT '" + 'x' * (48 * 1024 * 1024) + "' AS a"
-    started = time.perf_counter()
-    one_wire_statement(text, 'postgresql', 'select')
-    assert time.perf_counter() - started < 5
+    check = statements._check_text
+
+    def checked(sql):
+        check(sql)
+        tracemalloc.reset_peak()
+
+    monkeypatch.setattr(statements, '_check_text', checked)
+    tracemalloc.start()
+    try:
+        one_wire_statement(text, 'postgresql', 'select')
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1024 * 1024, peak
 
 
 def test_dml_returning_is_wrapped_with_a_limit_and_its_own_with_list_kept():
@@ -1044,23 +1057,24 @@ def test_the_scanner_keeps_a_few_bytes_per_token():
     assert peak < 16 * 1024 * 1024
 
 
-def test_the_scanner_is_linear_on_shapes_that_were_once_quadratic():
-    # Each of these took a quadratic or per-character path once; a tenth of the cap each, well under a second
-    size = MAX_STATEMENT_CHARS // 10
-    shapes = [
-        'SELECT ' + '$a$x$a$ ' * (size // 8),
-        "SELECT 'a'" + "\n'a'" * (size // 4),
-        "SELECT 'a'" + ' ' * size,
-        "SELECT '" + "''" * (size // 2) + "'",
-        'SELECT ' + '/*' * (size // 4) + '*/' * (size // 4) + ' 1',
-        "SELECT 'a'" + '\n--x' * (size // 4),
-        ("'a'" + ' ' * 50) * (size // 53),
-        'SELECT 1' + ' -- c\n' * (size // 6),
-    ]
-    for sql in shapes:
-        started = time.perf_counter()
-        statement_count(sql)
-        assert time.perf_counter() - started < 5, sql[:20]
+#: Shapes that each took a quadratic or per-character path once, made to a size in characters
+_ONCE_QUADRATIC = {
+    'dollar quotes': lambda n: 'SELECT ' + '$a$x$a$ ' * (n // 8),
+    'string continuations': lambda n: "SELECT 'a'" + "\n'a'" * (n // 4),
+    'spaces after a string': lambda n: "SELECT 'a'" + ' ' * n,
+    'doubled quotes': lambda n: "SELECT '" + "''" * (n // 2) + "'",
+    'nested comments': lambda n: 'SELECT ' + '/*' * (n // 4) + '*/' * (n // 4) + ' 1',
+    'line comments after a string': lambda n: "SELECT 'a'" + '\n--x' * (n // 4),
+    'strings apart': lambda n: ("'a'" + ' ' * 50) * (n // 53),
+    'line comments': lambda n: 'SELECT 1' + ' -- c\n' * (n // 6),
+}
+
+
+@pytest.mark.parametrize('shape', sorted(_ONCE_QUADRATIC))
+def test_the_scanner_is_linear_on_shapes_that_were_once_quadratic(shape):
+    # Four times the text, up to a tenth of the cap, costs about four times as much (linear_time.py)
+    make = _ONCE_QUADRATIC[shape]
+    assert_linear_time(statement_count, make(MAX_STATEMENT_CHARS // 40), make(MAX_STATEMENT_CHARS // 10))
 
 
 def _exact_count(sql, dialect='postgresql'):

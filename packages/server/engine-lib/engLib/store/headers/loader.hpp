@@ -48,6 +48,14 @@ using LoaderTargetPtr = std::shared_ptr<LoaderTarget>;
 /// as a value type
 struct LoaderHandle {
     LoaderTargetPtr state;
+
+    // The endpoint this handle stands for when it is NOT the loader's own:
+    // an endpoint reached through the handle (`loader.target.target`) is
+    // handed back as a handle too, and this is the endpoint it forwards to.
+    // Held by reference, so it stays alive for as long as the handle does.
+    // Empty on the handle `loader.target` itself, which forwards to the
+    // loader's endpoint
+    ServiceEndpoint nested;
 };
 
 //

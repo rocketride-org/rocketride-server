@@ -79,6 +79,7 @@ def no_launch(monkeypatch):
 def _server():
     """A TaskServer with ``__init__`` bypassed and no real account service."""
     ts = TaskServer.__new__(TaskServer)
+    ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
     ts._engines = EngineRegistry()
     ts._engine_unavailable = {}

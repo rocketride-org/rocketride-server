@@ -20,31 +20,35 @@ For every node in the approved topology, in order:
    while designing (Phase 1b) this session, reuse it with `--cache-ok` (serves the cached copy with
    no reconnect — still schema-grounded, just not re-fetched); a full re-fetch only on a cache miss.
 2. **State what the schema says** before filling: the **required** fields, any **conditional**
-   rules in prose ("if `batch_size` set, `max_batch_wait_ms` is required"), and the profile shape
-   for LLM/embedding/store nodes. (Forcing function 10.)
+   rules in prose ("if `batch_size` set, `max_batch_wait_ms` is required"), and the selector
+   (`model`, `profile`, ...) and its branches for LLM/embedding/store nodes. (Forcing function 10.)
 3. **Fill only fields the schema defines.** A node whose schema has no key field (LLM, embedding,
    store and the other connection-backed nodes) takes its key from the connection chosen for it in
-   Settings > Agent Connections: write no key at all. A node that still declares its own key field
-   takes a `${ROCKETRIDE_*}` env reference there — never a literal key. Secret **values** never travel through tools or the model: over MCP,
+   Settings > Agent Connections: write no key at all. A node that can also take its own key
+   (`telegram`'s `botToken` with `authMode: "connection"`, `tool_masky`'s `apikey` left empty)
+   runs on its connection too — never a literal key in a shared pipeline, never a
+   `${ROCKETRIDE_...}` placeholder (nothing fills one). A node with no connection
+   (no `credentials` block, such as `llm_bedrock` or `store_pinecone`) takes its key in its own
+   setting (`accessKey`/`secretKey`, `apikey`). Every other value is written in the node's setting. Secret **values** never travel through tools or the model: over MCP,
    credentials are configured out-of-band — `list_integrations` reports per-integration readiness
-   and (with a `name`) returns concrete setup steps to relay to the user. LLM/embedding/store nodes use a profile block:
+   and (with a `name`) returns concrete setup steps to relay to the user. An LLM node selects its model with
+   its `model` selector (other nodes name theirs in the schema, e.g. `embedding_transformer`'s `profile`):
    ```json
-   "config": { "profile": "openai-5", "openai-5": {}, "parameters": {} }
+   "config": { "model": "gpt-5" }
    ```
    Source nodes need the full source config, not `{}`:
-   `{ "hideForm": true, "mode": "Source", "parameters": {}, "type": "<provider>" }`.
+   `{ "hideForm": true, "mode": "Source", "type": "<provider>" }`.
 
    The block above is the `<Good>` shape. The `<Bad>` shape — guessed from memory — fails validation
    and leaks a key:
    ```json
    "config": { "model": "gpt-5", "apikey": "sk-...", "max_tokens": 4096 }
    ```
-   Three bugs in one line: an **`apikey` the LLM schema no longer has** (literal or
-   `${ROCKETRIDE_*}`, it is never used: remove it and choose a connection for the node),
+   Three bugs in one line: an **`apikey` the LLM schema no longer has** (a literal or a
+   placeholder, it is never used: remove it and choose a connection for the node),
    **no `profile` wrapper**, and **`max_tokens` is not a real field** (the schema calls it
-   `modelTotalTokens`). On conversion, a dropped `apikey` is removed with a warning only when
-   the rest of the config is valid; on this line it is dropped silently and the conversion
-   fails on `max_tokens` until that field is removed. Fetch the schema, then copy the `<Good>`
+   `modelTotalTokens`). Validate, start and publish refuse this line, naming `apikey` and
+   `max_tokens` as settings the schema does not declare. Fetch the schema, then copy the `<Good>`
    shape — never type config from memory.
 4. **Run the 9-point checklist as a gate** (full list in `PIPELINE_ANTIPATTERNS.md`). State each
    item yes/no for this node before moving on — do not skip and claim "applied":
@@ -55,7 +59,7 @@ For every node in the approved topology, in order:
 
 1. **Assemble** the `.pipe`: `components` first (each with `id`, `provider`, `config`, and
    `input` for non-source nodes; `control` on controlled nodes), then a **literal-GUID**
-   `project_id`, `viewport`, `version: 1`. File extension **`.pipe`**.
+   `project_id`, `viewport`, `"schema": 2`. File extension **`.pipe`**.
 2. **validate()** the whole pipeline (L3): `validate_pipeline` tool / `tools/validate-pipeline.py <file>`
    (calls `client.validate()` → `{errors, warnings}`) / `--static` lint if no engine.
 3. **The re-validation loop** (Forcing function 11): if `errors` is non-empty, show them
@@ -87,7 +91,7 @@ Hand the validated `.pipe` to `rocketride-running-pipelines`.
 | "I'll run the checklist once at the end" | Per node, as a gate, stated yes/no. A checklist skimmed once is a checklist skipped. |
 | "validate() erred but I fixed it in the text" | A fix you didn't re-validate is a guess. Re-call validate() until errors == []. |
 | "Zero errors but warnings — ship it" | Read each warning; fix or justify. Warnings are often the real bug. |
-| "Hardcode the key just for the test" | Never. `${ROCKETRIDE_*}` always; literal keys leak and break substitution. |
+| "Hardcode the key just for the test" | Never on a node with a connection: its key is the connection chosen for it, and a literal key leaks. A node with no connection takes its key in its own setting. A `${...}` placeholder is never filled. |
 | "Skip the cost gate, it's a small run" | Present Gate C.5 regardless; let the user decide. |
 
 ## Supporting files
