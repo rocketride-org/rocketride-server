@@ -22,6 +22,10 @@ What the SDK throws, when, and how to catch it.
 | `sendFiles` with a non-positive `maxConcurrent` | `RangeError` |
 | `Answer.getJson()` on non-JSON content | throws |
 
+A request the server does not answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds.
+
+`disconnect()` gives up on an unanswered `deauth` after 5 seconds and closes the connection anyway; it does not throw.
+
 ```typescript
 import { RocketRideClient, AuthenticationException, ConnectionException, LoginAttemptCancelledError } from 'rocketride';
 

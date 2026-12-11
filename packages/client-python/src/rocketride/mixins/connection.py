@@ -214,7 +214,7 @@ class ConnectionMixin(DAPClient):
             return
         try:
             request = {'type': 'request', 'command': 'deauth', 'seq': self._next_seq(), 'arguments': {}}
-            await self.request(request)
+            await self.request(request, timeout=5000)  # ms: a silent server must not block disconnect()
         except Exception:
             pass  # Best-effort
         self._connect_result = None

@@ -249,7 +249,9 @@ class DAPClient(DAPBase):
 
         except asyncio.TimeoutError:
             # Handle timeouts specifically
-            self.raise_exception(asyncio.TimeoutError('Connection time out'))
+            # As TypeScript words it; wait_for only raises this when effective_timeout is set
+            ms = int(effective_timeout) if float(effective_timeout).is_integer() else effective_timeout
+            self.raise_exception(asyncio.TimeoutError(f'Request timed out after {ms}ms'))
 
         except Exception as e:
             # Handle other errors
