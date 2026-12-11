@@ -34,6 +34,8 @@ API = ConnectionOrigin.of('https://api.example.com/v2')
         ('https://api.example.com/v2%2Fadmin', 'encoded slash'),
         ('https://api..example.com', 'empty host label'),
         ('https://api.example.com\n/v2', 'line break'),
+        (' https://api.example.com/v2', 'control character'),
+        ('https://api.example.com/v2\x7f', 'control character'),
         ('', 'not a URL'),
         (None, 'not a URL'),
     ],
@@ -179,9 +181,20 @@ def test_an_origin_with_no_path_takes_every_path_on_its_server():
         ('https://api.example.com/v2\\..\\admin', 'backslash'),
         # An authority the parsers read differently: urlsplit takes the host after the @, requests and urllib3 end
         # the authority at the backslash and connect to the host before it
-        ('https://evil.example\\@api.example.com/v2', 'backslash, a space or a control character'),
-        ('https://evil.example @api.example.com/v2', 'backslash, a space or a control character'),
-        ('https://evil.example\x00@api.example.com/v2', 'backslash, a space or a control character'),
+        ('https://evil.example\\@api.example.com/v2', 'backslash'),
+        ('https://evil.example @api.example.com/v2', 'control character'),
+        ('https://evil.example\x00@api.example.com/v2', 'control character'),
+        # Read on the raw text: urlsplit strips a leading or trailing space, and keeps a space or a control
+        # character in the path, which the clients encode or refuse
+        (' https://api.example.com/v2', 'control character'),
+        ('https://api.example.com/v2 ', 'control character'),
+        ('https://api.example.com/v2/a b', 'control character'),
+        ('https://api.example.com/v2/\x0busers', 'control character'),
+        ('https://evil.example\x0b@api.example.com/v2', 'control character'),
+        # Refused before urlsplit, which would drop them: a tab, a carriage return, a line feed
+        ('https://evil.example\t@api.example.com/v2', 'line break'),
+        ('https://evil.example\r@api.example.com/v2', 'line break'),
+        ('https://evil.example\n@api.example.com/v2', 'line break'),
         # A host this check cannot compare
         ('https://[fe80::1%25eth0]/v2', 'cannot compare'),
         ('not a url', 'http or https'),
@@ -276,5 +289,5 @@ def test_an_http_origin_takes_its_own_scheme_only():
 
 def test_a_connection_url_whose_authority_the_clients_read_apart_is_refused():
     """A backslash before the @ makes urlsplit read one host and the HTTP clients another: never an origin."""
-    with pytest.raises(ConnectionOriginError, match='backslash, a space or a control character'):
+    with pytest.raises(ConnectionOriginError, match='backslash'):
         ConnectionOrigin.of('https://evil.example\\@api.example.com/v2')
