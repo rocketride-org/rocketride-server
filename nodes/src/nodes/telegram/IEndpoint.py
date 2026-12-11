@@ -30,6 +30,8 @@ from urllib.parse import urlparse
 from requests.status_codes import codes as status_codes
 from fastapi.responses import JSONResponse
 
+from ai.common.utils.outbound import aiohttp_kwargs
+
 from rocketlib import (
     IEndpointBase,
     monitorUser,
@@ -69,6 +71,12 @@ def _failure(e: BaseException) -> str:
 #: How long ``_run`` waits for the bot's start, in seconds.
 START_TIMEOUT = 30
 
+#: The credential type the connection mode asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'telegram'
+
+#: Where the bot token comes from (the root setting authMode); absent or anything else is the node's own settings
+AUTH_MODES = ('settings', 'connection')
+
 
 class IEndpoint(IEndpointBase):
     """
@@ -86,13 +94,64 @@ class IEndpoint(IEndpointBase):
     #: The running ``_startup`` (its task on the server loop), so a start the wait gave up on can be ended there
     _startup_task: asyncio.Task | None = None
     _http_session = None  # aiohttp.ClientSession
+    #: What each of the session's requests takes so the operator's outbound proxy and CA apply (aiohttp_kwargs):
+    #: ``ssl``, and ``proxy`` when the install names one. Read once, when the session opens
+    _outbound: Dict[str, Any] = {}
     _bot_token: str = ''
+    #: The Telegram connection's bot token, in the connection mode only (set on the instance in beginEndpoint)
+    _connection_token: str = ''
     _mode: str = 'polling'
     _webhook_url: str = ''
     _webhook_secret: str = ''
     #: What Telegram refused a webhook registration with (HTTP status and error code), for the start's error
     _webhook_refusal: str = ''
     _inflight: set
+
+    def _auth_mode(self) -> str:
+        """Where the bot token comes from: the root setting ``authMode``; absent or unknown is the node's settings."""
+        try:
+            mode = self.endpoint.serviceConfig['authMode']
+        except Exception:
+            return 'settings'
+        return mode if isinstance(mode, str) and mode in AUTH_MODES else 'settings'
+
+    def beginEndpoint(self) -> None:
+        """
+        In the connection mode, fetch the node's Telegram connection for this control and hold its token here.
+
+        A self-driven source asks in beginEndpoint: the control's own work, which the server answers as such
+        (``rocketlib.credentials``). The token stays on this instance until endEndpoint. A bot token in the node's
+        own settings beside a connection is refused rather than either one silently winning.
+
+        Raises:
+            RuntimeError: A bot token of the node's own beside the connection, no connection to be had (the server's
+                words, and what to do), or a connection whose token is empty. Never quotes a token.
+        """
+        super().beginEndpoint()
+        if self._auth_mode() != 'connection':
+            return
+        if str(self._get_telegram_config().get('botToken') or '').strip():
+            raise RuntimeError(
+                'Telegram Bot signs in with a Telegram connection, so its own Bot Token must be empty; clear it, or '
+                'set Sign in with to these settings'
+            )
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise RuntimeError(
+                f'Telegram Bot signs in with a Telegram connection, but none could be had ({e}); choose a connection '
+                'for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        token = str(fields.get('token') or '').strip()
+        if not token:
+            raise RuntimeError("Telegram Bot: the Telegram connection's bot token is empty")
+        self._connection_token = token
+
+    def endEndpoint(self) -> None:
+        """The control is done with the endpoint: the bot token it held (the connection's, or its own) goes with it."""
+        for name in ('_connection_token', '_bot_token'):
+            self.__dict__.pop(name, None)
+        super().endEndpoint()
 
     def _get_telegram_config(self) -> Dict[str, Any]:
         """Read the Telegram config block from serviceConfig parameters.
@@ -145,6 +204,9 @@ class IEndpoint(IEndpointBase):
         # cookie Telegram set and send it back on every later call, and nothing here needs one (the
         # bot token is in the URL). DummyCookieJar is aiohttp's own store that keeps nothing.
         self._http_session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+        # aiohttp takes its proxy and verification per request: every call below spreads these. The machine's
+        # store, as aiohttp's own default context trusts, with the operator's CA beside it when one is set
+        self._outbound = aiohttp_kwargs(system_store=True)
 
         failure = ''
         try:
@@ -293,7 +355,7 @@ class IEndpoint(IEndpointBase):
         await self._delete_webhook()
         url = f'https://api.telegram.org/bot{self._bot_token}/setWebhook'
         async with self._http_session.post(
-            url, json={'url': self._webhook_url, 'secret_token': self._webhook_secret}
+            url, json={'url': self._webhook_url, 'secret_token': self._webhook_secret}, **self._outbound
         ) as resp:
             data = await resp.json()
             if not data.get('ok'):
@@ -315,7 +377,7 @@ class IEndpoint(IEndpointBase):
         """
         try:
             url = f'https://api.telegram.org/bot{self._bot_token}/deleteWebhook'
-            async with self._http_session.post(url) as resp:
+            async with self._http_session.post(url, **self._outbound) as resp:
                 await resp.json()
         except Exception as e:
             debug(f'Telegram: deleteWebhook error: {_failure(e)}')
@@ -362,6 +424,7 @@ class IEndpoint(IEndpointBase):
                     url,
                     params=params,
                     timeout=aiohttp.ClientTimeout(total=35),
+                    **self._outbound,
                 ) as resp:
                     data = await resp.json()
 
@@ -598,16 +661,50 @@ class IEndpoint(IEndpointBase):
         try:
             pipe.open(entry)
 
+            # IMPORTED HERE, NOT AT THE TOP OF THE MODULE. `ai.common.avi`
+            # pulls its frame extractor in its __init__, which imports
+            # rocketlib's own names, and this endpoint is loaded standalone
+            # against a STUBBED rocketlib by its tests (and by anything else
+            # that reads the class without the engine). A module-level import
+            # breaks that load outright; media_inspect imports the same
+            # helpers inside its method for the same reason
+            from ai.common.avi.descriptor import description_to_payload
+
+            # ONE WHOLE OBJECT AS ONE STREAM, so its number is 0 and its name
+            # is the object's, which a receiver reads off the current object
+            # rather than from here. What only this producer can say is the
+            # stream's own byte length: the engine fills it in from the
+            # object's Entry today, and when that injection goes, a stream
+            # with no declared size is one whose delivery nothing can check
+            # (rocketlib's media lane compares what arrives against it)
             if mime_type.startswith('image/'):
-                pipe.writeImage(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeImage(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    description_to_payload(
+                        size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
+                )
                 pipe.writeImage(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeImage(AVI_ACTION.END, mime_type)
             elif mime_type.startswith('audio/'):
-                pipe.writeAudio(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeAudio(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    description_to_payload(
+                        size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
+                )
                 pipe.writeAudio(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeAudio(AVI_ACTION.END, mime_type)
             elif mime_type.startswith('video/'):
-                pipe.writeVideo(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeVideo(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    description_to_payload(
+                        size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
+                )
                 pipe.writeVideo(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeVideo(AVI_ACTION.END, mime_type)
             else:
@@ -653,7 +750,7 @@ class IEndpoint(IEndpointBase):
         """
         try:
             url = f'https://api.telegram.org/bot{self._bot_token}/getFile'
-            async with self._http_session.get(url, params={'file_id': file_id}) as resp:
+            async with self._http_session.get(url, params={'file_id': file_id}, **self._outbound) as resp:
                 data = await resp.json()
             if not data.get('ok'):
                 debug(f'Telegram: getFile failed: error {data.get("error_code")}')
@@ -665,7 +762,7 @@ class IEndpoint(IEndpointBase):
                 debug(f'Telegram: file {file_id} too large ({file_size} bytes), skipping')
                 return None
             download_url = f'https://api.telegram.org/file/bot{self._bot_token}/{file_path}'
-            async with self._http_session.get(download_url) as resp:
+            async with self._http_session.get(download_url, **self._outbound) as resp:
                 content = await resp.read()
                 if len(content) == 0:
                     debug(f'Telegram: WARNING — 0 bytes downloaded! headers={dict(resp.headers)}')
@@ -694,7 +791,7 @@ class IEndpoint(IEndpointBase):
             if len(text) > 4096:
                 text = text[:4093] + '...'
             url = f'https://api.telegram.org/bot{self._bot_token}/sendMessage'
-            async with self._http_session.post(url, json={'chat_id': chat_id, 'text': text}) as resp:
+            async with self._http_session.post(url, json={'chat_id': chat_id, 'text': text}, **self._outbound) as resp:
                 data = await resp.json()
                 if not data.get('ok'):
                     debug(f'Telegram: sendMessage failed: error {data.get("error_code")}')
@@ -724,7 +821,8 @@ class IEndpoint(IEndpointBase):
         """
         # Read config HERE (sync context)
         config = self._get_telegram_config()
-        self._bot_token = config.get('botToken', '')
+        # The bot token: the connection's, fetched in beginEndpoint, in the connection mode; else the node's own
+        self._bot_token = self._connection_token if self._auth_mode() == 'connection' else config.get('botToken', '')
         self._mode = config.get('mode', 'polling')
         self._webhook_url = config.get('webhookUrl', '')
         debug(f'Telegram _run: mode={self._mode!r} token_present={bool(self._bot_token)}')

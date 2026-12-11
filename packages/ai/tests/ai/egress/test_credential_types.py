@@ -233,7 +233,6 @@ def test_the_sending_fields_are_every_non_secret_field_but_scopes():
         'region',
         'accessKeyId',
         'caCertificate',
-        'verifyCertificate',
     }
 
 
@@ -405,3 +404,18 @@ def test_an_empty_answer_is_not_kept_so_a_table_held_from_before_the_registry_fi
     kept = len(asked)
     assert 'openai' in held and held.refusal('openai') is None and len(list(held)) == len(registry)
     assert len(asked) == kept
+
+
+def test_every_ca_field_the_engine_resolves_is_marked_and_nothing_else_is():
+    """The server finds a type's CA fields by "role": "ca" (its 64 KB and PEM check): every one is marked, nothing else is."""
+    from ai.connections.catalogue import ca_field_paths
+
+    marked, named = set(), set()
+    for name, schema in fixture_schemas().items():
+        for prop in schema.get('properties') or []:
+            if prop.get('role') == 'ca':
+                marked.add((name, prop['name']))
+            if prop.get('name') in ('caCertificate', 'sslrootcert'):
+                named.add((name, prop['name']))
+        assert ca_field_paths(schema) == [path for kind, path in sorted(marked) if kind == name]
+    assert marked == named and len(marked) == 16

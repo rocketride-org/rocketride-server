@@ -86,7 +86,7 @@ def _frame(inst, data: bytes) -> None:
 def _unended(inst, data: bytes, size: int) -> None:
     """An image stream declaring ``size`` bytes that carries ``data`` and whose producer sends no END."""
     # The BEGIN carries the stream descriptor with its declared size, as the engine delivers it
-    descriptor = json.dumps({'type': 'ImageStream', 'metadata': {'objectId': 'o1', 'size': size}}).encode('utf-8')
+    descriptor = json.dumps({'size': size}).encode('utf-8')
     inst.writeImage(AVI_ACTION.BEGIN, 'image/png', descriptor)
     inst.writeImage(AVI_ACTION.WRITE, 'image/png', data)
 
@@ -237,3 +237,44 @@ def test_a_failed_encode_raises_its_cause(monkeypatch):
     with pytest.raises(RuntimeError, match=r'crf 99 is out of range \[0, 51\]'):
         inst.flush()
     assert videos == []
+
+
+def test_the_composed_video_describes_itself_on_begin(monkeypatch):
+    """The BEGIN carries the video stream's whole description; it used to carry b''.
+
+    The engine built one from the object being read, so an empty payload still reached a
+    receiver as a full description. It forwards what the producer sends now, and
+    ``description_from_payload`` answers None for empty bytes - so the response node added
+    no ``metadata`` key at all for a composed video. This node holds the encoded video
+    before it writes a byte of it, so its size is declared rather than omitted, and
+    ``origin`` is ``generated``: it made this video, it did not extract it.
+
+    The harness above records only WRITE and END, which is why this went unnoticed: every
+    case in this file passed while the BEGIN described nothing.
+    """
+    pytest.importorskip('ai.common.avi.descriptor')
+
+    inst, _encoded, _videos = _composer(monkeypatch)
+    calls = []
+    inst.instance.writeVideo = lambda action, mime, data=b'': calls.append((action, mime, bytes(data)))
+
+    _frame(inst, b'a')
+    _frame(inst, b'b')
+    inst.flush()
+
+    assert [action for action, _m, _d in calls] == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END]
+    _action, mime, payload = calls[0]
+    assert mime == 'video/mp4'
+    assert payload, 'the BEGIN carries no descriptor'
+
+    sent = json.loads(payload.decode('utf-8'))
+    assert sent == {
+        'origin': 'generated',
+        'size': 2,
+        'source_mime': 'video/mp4',
+        'stream_index': 0,
+        'name': 'clip.mp4',
+    }
+
+    # The bytes still go out on their own write
+    assert calls[1][2] == b'ab'

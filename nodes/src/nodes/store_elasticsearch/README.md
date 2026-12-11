@@ -100,6 +100,10 @@ The OpenSearch text path emits every matching hit it scans, as answers, text, an
 
 Self-managed Elasticsearch supplies no credentials to its client configuration and takes no connection. OpenSearch uses the configured username and password when **Authentication** is `basic`, its default; the connection normalizes the host to HTTPS in that case. With OpenSearch **Authentication** set to `none`, the implementation passes no username or password to the client.
 
+### OpenSearch connection
+
+With OpenSearch **Authentication** set to **OpenSearch connection**, the node holds no login of its own: it uses the server and login an **OpenSearch** connection holds (Settings → Agent Connections → Add connection → OpenSearch, then choose it for the node, for yourself, your team or the workspace). The connection names the server's URL, a username and a password and, for a cluster behind a private or self-signed CA, that CA's PEM certificate, trusted beside the usual roots (and the server's outbound CA), never instead of them. The node fetches the connection when the pipeline starts and keeps its client, for that caller only, until the pipeline ends. It signs in only to the connection's server, over HTTPS (a URL with no scheme, or `http://`, is reached with `https://`, as with `basic`); the node's **Host** is not used. A pipeline whose node has no connection chosen fails to start with a sentence naming what to do. `basic` stays the default, and every pipeline saved with `basic` or `none` runs exactly as before and asks for no connection.
+
 ### Elasticsearch connection (Elastic Cloud profiles)
 
 On the **Elastic Cloud Hosted** and **Elastic Cloud Serverless** profiles the node's configuration names no host, port or key. It declares that it needs an **Elasticsearch connection**: a keyring entry that holds
@@ -113,9 +117,7 @@ Connections are added under **Settings › Agent Connections**. A connection bel
 
 The API key is the connection's, kept encrypted in the server's keyring. The node fetches its connection when the pipeline starts and builds elasticsearch-py's own client from it, which sends every request straight to the connection's URL with the key in `Authorization`. Elasticsearch checks each request against the key's privileges, and the node limits nothing beyond them: it reaches every index the key can, so give the key a role descriptor that names only the node's index. The connection's **Test** asks `GET /_security/_authenticate`, which any valid key may call.
 
-A pipe saved with an Elastic Cloud profile before the node took a connection converts when it is opened, validated, started or published: its API key is dropped, with a notice that names nothing of it, and its host and port are dropped with a notice naming each, so you can make the connection for that deployment. A Hosted pipe that kept the default port reached the deployment on 9243: put `:9243` in the connection's URL. A self-managed pipe keeps its host and port.
-
-The node no longer reads `ROCKETRIDE_ELASTICSEARCH_APIKEY`. A pipe whose API key was `${ROCKETRIDE_ELASTICSEARCH_APIKEY}` (from a `.env` or an account variable) loses it on conversion, and the conversion's notice for its deployment names the variable: put that key on the Elasticsearch connection.
+The node no longer reads `ROCKETRIDE_ELASTICSEARCH_APIKEY`: put that key on the Elasticsearch connection.
 
 What changes on the Elastic Cloud profiles: saving warns about an index whose name starts with `.` (Elasticsearch reserves such names for hidden and system indices); a key limited to the node's index keeps the node off them. On every profile the node's tile shows the deployment type instead of the host and port. Everything else the node did, it still does.
 

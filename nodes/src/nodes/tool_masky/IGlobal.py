@@ -27,7 +27,7 @@ from typing import Any, Dict, List
 from rocketlib import IGlobalBase, warning
 
 from .masky_client import MaskyClient, normalize_base_url
-from .masky_core import LIMITS
+from .masky_core import LIMITS, MASKY_BASE_URL
 from .masky_driver import MaskyDriver
 
 # Plain http is accepted only for these hosts (a local mock server), so the API
@@ -37,6 +37,9 @@ LOCAL_HOSTS = ('localhost', '127.0.0.1', '::1')
 # A ${NAME} the task did not fill, or the <REDACTED> the server substitutes
 # for a non-ROCKETRIDE_ placeholder: neither is a key to send anywhere
 _UNRESOLVED_CREDENTIAL = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|<REDACTED>')
+
+#: The credential type a node with no API key of its own asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'masky'
 
 
 def validate_base_url(raw: str) -> str:
@@ -56,6 +59,23 @@ def validate_base_url(raw: str) -> str:
         'baseUrl must start with https:// (plain http is allowed only for localhost, 127.0.0.1 or ::1), '
         'so the API key is never sent unencrypted.'
     )
+
+
+def _endpoint_of(base_url: str) -> tuple:
+    """
+    The endpoint a base URL names, for comparing two spellings: scheme and host in any case, the default port as
+    none, the path without its trailing slash; empty is Masky's own API (``normalize_base_url``).
+    """
+    url = normalize_base_url(base_url)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return (url,)
+    scheme = parts.scheme.lower()
+    if port == {'https': 443, 'http': 80}.get(scheme):
+        port = None
+    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
 
 
 def check_api_key(value: Any) -> str:
@@ -179,10 +199,12 @@ def read_settings(cfg: Mapping) -> Dict[str, Any]:
 def config_warnings(cfg: Mapping) -> List[str]:
     """Problems worth flagging in the editor; never raises."""
     found: List[str] = []
-    try:
-        check_api_key(cfg['apikey'])
-    except ValueError as e:
-        found.append(str(e))
+    # An empty key is the connection mode (the server checks the node has a connection); a key set must be usable
+    if str(cfg['apikey'] or '').strip():
+        try:
+            check_api_key(cfg['apikey'])
+        except ValueError as e:
+            found.append(str(e))
     try:
         settings = read_settings(cfg)
     except ValueError as e:
@@ -256,9 +278,13 @@ class IGlobal(IGlobalBase):
         self.share = control['share']
 
         try:
-            # A ${ROCKETRIDE_...} placeholder with no saved value must not reach Masky as the key.
-            api_key = check_api_key(cfg.apikey)
-            base_url = validate_base_url(cfg.baseUrl)
+            if str(cfg.apikey or '').strip():
+                # A ${ROCKETRIDE_...} placeholder with no saved value must not reach Masky as the key.
+                api_key = check_api_key(cfg.apikey)
+                base_url = validate_base_url(cfg.baseUrl)
+            else:
+                # No key of the node's own: the key and endpoint of its Masky connection, held by this instance
+                api_key, base_url = self._fetch_connection(cfg.baseUrl)
         except ValueError as e:
             warning(str(e))
             raise
@@ -280,6 +306,42 @@ class IGlobal(IGlobalBase):
         # One free, unauthenticated pricing read per run, so every later estimate
         # uses Masky's live rates without a request at call time. Never fails start.
         self.driver.load_pricing()
+
+    def _fetch_connection(self, node_base_url: Any) -> tuple:
+        """
+        The Masky connection's API key and endpoint, fetched from the server for this control.
+
+        The key goes only to the connection's endpoint (Masky's own API when it names none): the client, the
+        account's name for a caller's state and every call are built on it. A base URL set on the node beside a
+        connection is refused rather than either one silently deciding where the key goes; the node's default
+        (Masky's own API) is no setting of its own.
+
+        Args:
+            node_base_url: The node's base URL as resolved (its hidden default when unset).
+
+        Returns:
+            ``(api_key, base_url)``.
+
+        Raises:
+            ValueError: A node base URL beside the connection, no connection to be had (the server's words, and what
+                to do), or a connection whose key is blank or a placeholder, or whose endpoint is not https (or http
+                to a loopback host). Never quotes the key.
+        """
+        if _endpoint_of(str(node_base_url or '').strip()) != _endpoint_of(MASKY_BASE_URL):
+            raise ValueError(
+                "tool_masky runs on a Masky connection, so its endpoint is the connection's; clear the node's base "
+                'URL, and set a custom endpoint on the connection instead'
+            )
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'tool_masky has no API key of its own, and no Masky connection could be had ({e}); set its API key, '
+                'or choose a connection for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        api_key = check_api_key(fields.get('apikey'))
+        base_url = validate_base_url(str(fields.get('endpoint') or '').strip() or MASKY_BASE_URL)
+        return api_key, base_url
 
     def endGlobal(self) -> None:
         if self.driver is not None:

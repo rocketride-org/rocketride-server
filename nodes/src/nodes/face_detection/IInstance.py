@@ -7,7 +7,7 @@ import json
 
 from rocketlib import IInstanceBase, AVI_ACTION
 from ai.common.image import ImageProcessor
-from ai.common.avi.descriptor import descriptor_from_payload, forward_enriched_image
+from ai.common.avi.descriptor import description_from_payload, forward_enriched_image, index_after_forwarded
 
 from .IGlobal import IGlobal
 
@@ -71,7 +71,15 @@ class IInstance(IInstanceBase):
 
         if self.instance.hasListener('image'):
             image_bytes = ImageProcessor.get_bytes(annotated, fmt='JPEG')
-            forward_enriched_image(self.instance, self._source_descriptor, 'image/jpeg', image_bytes)
+            forward_enriched_image(
+                self.instance,
+                self._source_descriptor,
+                'image/jpeg',
+                image_bytes,
+                # The engine forwards the inbound stream on (only END is suppressed), so
+                # this one is the stream AFTER it on this lane, not the lane's first
+                stream_index=index_after_forwarded(self, 'image', self._source_descriptor),
+            )
 
     def writeImage(self, action: int, mimeType: str, buffer: bytes):
         """Accumulate an inbound image stream and run face detection on END.
@@ -92,7 +100,7 @@ class IInstance(IInstanceBase):
         """
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the source stream descriptor (provenance), not image bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self._image_data = bytearray()
 
         elif action == AVI_ACTION.WRITE:

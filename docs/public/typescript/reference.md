@@ -162,6 +162,7 @@ See [Deployments](/clients/typescript/deploy) for the model.
 | `deploy.get(projectId, teamId)` | One team's deployment, registry-joined. |
 | `deploy.versions(projectId, params?)` | Registry versions (the version strip), newest first. |
 | `deploy.history(projectId, { teamId?, page?, pageSize?, search?, filters?, sort? }?)` | The immutable audit trail, newest first, server-paged. `teamId` restricts to one team's pointer changes (org-wide publish rows always ride along). |
+| `deploy.failures(projectId, { version?, page?, pageSize?, search?, filters?, sort? }?)` | Why a deployment failed (engine failed to start, stopped unexpectedly, exited with an error, or schedule refused), newest first, server-paged. Rows are `DeployFailure`: history rows with their record in `data`; `text` (a failed start the publishing side started, or a schedule refusal) or `startedBy` (a failed start an outside caller started). Readable by an org admin, or, for a caller with `task.monitor` on some team, by the version's publisher or by a caller with `task.monitor` on a team someone else pointed at the deployment; `history` shows the same rows without `data`. |
 | `deploy.disable(projectId, teamId)` | The kill switch: nothing runs until enabled again. |
 | `deploy.enable(projectId, teamId)` | Enable a disabled deployment. |
 | `deploy.remove(projectId, teamId)` | Soft remove — history and artifacts survive forever. |
@@ -177,7 +178,7 @@ See [Deployments](/clients/typescript/deploy) for the model.
 Returns mirror the Python table: `add`/`addApp` → `PublishResult`; `createApp` →
 `CreatedApp`; `verifyApp` → `AppVerifyReport`; `deploy`, `get`,
 `disable`, `enable`, `remove`, `setSchedule`, `pauseSchedule`, `resumeSchedule`,
-`setSourceConfig` → `Deployment`; `list`/`versions`/`history` →
+`setSourceConfig` → `Deployment`; `list`/`versions`/`history`/`failures` →
 `DeployListEnvelope<T>`; `run` → `{ token, version }`; `artifact` →
 `PipelineConfig`; `preview` → `SchedulePreview`; `delete` → `DeployDeleteResult`.
 
@@ -380,7 +381,7 @@ constructor(expectJson?: boolean)  // default false
 - **ServiceParamDescriptor**: `{ field, type, title, description, default, enum?, minimum?, maximum? }` — one pipeline parameter; `field` is the target leaf's `path`, and `type`/`title`/`description`/`default` are `null` when the node declares none. <!-- language-specific -->
 - **PROTOCOL_CAPS**: Bit flags for `ServiceSummary.capabilities` (`GPU`, `INVOKE`, `NETWORK`, ...); `PROTOCOL_CAPS.MULTITENANT` (`1 << 17`) is retired: no node carries it and the server reads it nowhere. Engines on published rungs are shared by the pipeline's shape; `@spec` runs and pipelines whose entry source drives itself (a listener or poller) get an engine per owner. A pipeline with a RocketRide cloud database node takes the shared engine of its rung like any other.
 - **QuestionHistory**: `{ role: string, content: string }` · **QuestionExample**: `{ given: string, result: string }` · **QuestionType**/**QuestionText**.
-- **Deploy types**: `DeployArtifact`, `Deployment`, `DeploymentSchedule`, `DeployActor`, `DeployHistoryEntry`, `PublishResult`, `DeployListEnvelope<T>` (the generic list/versions/history envelope), `DeployListParams`, `SchedulePreview`, `AppVerifyReport`, `AppVerifyCheck` (from `rocketride`).
+- **Deploy types**: `DeployArtifact`, `Deployment`, `DeploymentSchedule`, `DeployActor`, `DeployHistoryEntry`, `DeployFailure`, `DeployFailureData`, `PublishResult`, `DeployListEnvelope<T>` (the generic list/versions/history/failures envelope), `DeployListParams`, `SchedulePreview`, `AppVerifyReport`, `AppVerifyCheck` (from `rocketride`).
 - **Credential types**: `ConnectionsContext`, `ConnectionsTeam`, `CredentialTypeInfo`, `AgentConnections`, `AgentNode`, `NodeChoices`, `NodeChoiceChange`, `ConnectionLevel`, `CredentialSummary`, `CredentialRecord`, `CredentialScope`, `CredentialStatus`, `CredentialTestResult`, `CredentialTargetResult` (from `rocketride`); see [Connections](/clients/typescript/credentials).
 - **Credential parameter types**: `CreateCredentialParams`, `UpdateCredentialParams`, `CredentialListFilter`: the argument objects of `credentials.create`, `credentials.update` and `credentials.list` (from `rocketride`; Python takes the same values as keyword arguments). <!-- language-specific -->
 - **CreatedApp**: `deploy.createApp`'s result — `{ appId, folder, files, vendored, installed }` (from `rocketride`; Python's `create_app` returns the same keys as a plain dict). <!-- language-specific -->

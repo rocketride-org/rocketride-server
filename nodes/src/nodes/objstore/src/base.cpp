@@ -255,11 +255,8 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // usual roots: the SDK replaces its trust set with the file it is
     // given, so the bundle is the engine's roots PLUS this certificate, and
     // it is held for as long as the client built from it
-    // Built per CLIENT, not per holder, and only when verification is ON:
-    // with it off a CA beside it is IGNORED, which is the documented rule,
-    // so parsing one would make a damaged certificate fail a start that the
-    // off switch says should not care. Nothing is kept on this object, so
-    // there is no slot for a stale bundle to sit in either
+    // Built per CLIENT, not per holder: nothing is kept on this object, so
+    // there is no slot for a stale bundle to sit in
     // The connection's CA and the server's outbound CA beside the engine's
     // roots, or none for the SDK's own trust (egress::connectionTrust)
     auto trusted = egress::connectionTrust(*fields);
@@ -326,7 +323,12 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         clientCfg.endpointOverride = served;
         clientCfg.scheme =
             clear ? Aws::Http::Scheme::HTTP : Aws::Http::Scheme::HTTPS;
-        clientCfg.verifySSL = egress::verifyCertificate(*fields);
+        // ALWAYS VERIFIED. A connection could turn this off until this
+            // release; the field is gone from the form and the engine no
+            // longer reads it, so a stored "false" means nothing and an
+            // endpoint's certificate is always checked. Set rather than
+            // left to the SDK's default, so the line says what it is
+            clientCfg.verifySSL = true;
 
         // ONE LINE WHEN THE TRAFFIC IS IN CLEAR and the connection holds a
         // key to sign with: a local emulator is the reason the form takes
@@ -343,10 +345,7 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
                     "when the connection holds one - are sent unencrypted. "
                     "Only a local emulator should be reached this way");
             });
-        if (!clientCfg.verifySSL)
-            LOG(Always, "This connection's certificate verification is OFF "
-                        "for an s3 endpoint: its traffic can be intercepted");
-        else if (held && applyCaFile)
+        if (held && applyCaFile)
             // Its own CA beside the engine's roots, never instead of them
             clientCfg.caFile = held->path();
         clientCfg.followRedirects =

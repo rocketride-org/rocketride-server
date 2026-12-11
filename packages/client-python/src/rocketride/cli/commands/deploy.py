@@ -22,7 +22,7 @@
 
 """
 Deploy lifecycle commands: ``deploy add/list/get/versions/history/
-publish/run/artifact/enable/disable/remove/log`` plus the ``deploy
+failures/publish/run/artifact/enable/disable/remove/log`` plus the ``deploy
 schedule`` subgroup.
 
 CLI verbs follow the platform vocabulary — deploy = version to server,
@@ -79,6 +79,24 @@ def _print_history_entry(out: Output, entry: Dict[str, Any]) -> None:
         out.line(f'  {data["comment"]}')
     if data.get('message'):
         out.line(f'  {data["message"]}')
+
+
+def _print_failure(out: Output, entry: Dict[str, Any]) -> None:
+    """
+    Print one failure row: when, version, kind and sentence, then the real text or who started the engine.
+
+    Args:
+        out: The output channel.
+        entry: The failure row (a history row with its ``data`` record).
+    """
+    data = entry.get('data') or {}
+    version = f'  v{entry["version"]}' if entry.get('version') is not None else ''
+    more = f'  (and {data["repeated"]} more)' if data.get('repeated') else ''
+    out.line(f'{format_when(entry.get("at"))}{version}  {data.get("kind") or "?"}  {data.get("sentence") or ""}{more}')
+    if data.get('text'):
+        out.line(f'  {data["text"]}')
+    elif data.get('startedBy'):
+        out.line(f'  Started by {data["startedBy"]}')
 
 
 async def _connect_deploy(args, out: Output):
@@ -216,6 +234,21 @@ async def run_deploy(args) -> int:
                 for row in rows:
                     _print_history_entry(out, row)
             out.result({'history': rows, 'total': envelope.get('total', len(rows))})
+            return 0
+
+        # deploy failures: why a deployed engine failed or a schedule was refused
+        if subcommand == 'failures':
+            client = await _connect_deploy(args, out)
+            if client is None:
+                return 1
+            envelope = await client.deploy.failures(args.project, args.version)
+            rows = envelope.get('rows', [])
+            if not rows:
+                out.line('No failures found')
+            else:
+                for row in rows:
+                    _print_failure(out, row)
+            out.result({'failures': rows, 'total': envelope.get('total', len(rows))})
             return 0
 
         # deploy publish: the rung bind. The SDK method is named

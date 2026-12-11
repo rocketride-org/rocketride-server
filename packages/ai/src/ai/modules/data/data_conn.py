@@ -20,8 +20,11 @@ processing operations, enabling remote data pipeline control and monitoring.
 
 import asyncio
 import codecs
+import ctypes
 import json
+import os
 import re
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -33,6 +36,7 @@ from ai.constants import (
     CONST_DATA_OPEN_TARGET_WAIT,
     CONST_DATA_PIPE_TIMEOUT,
     CONST_DATA_SHUTDOWN_TIMEOUT,
+    CONST_RELEASE_MARK_PREFIX,
     CONST_TASK_CANCELLED_CODE,
 )
 from ai.common.dap import DAPConn
@@ -62,6 +66,7 @@ from rocketlib import (
     releaseGlobals,
     warning,
 )
+from ai.common.avi.descriptor import description_to_payload
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -222,6 +227,204 @@ def trace_binding() -> str:
         return _TRACE_BINDINGS.get(trace_id, '')
     held = _STEP_BINDING.get()
     return held.binding if held is not None else ''
+
+
+# A release's token as the server mints it (TaskEngine.release_globals): 32 lowercase hex digits, nothing else
+_RELEASE_TOKEN = re.compile(r'[0-9a-f]{32}')
+
+
+def _flush_above_descriptors() -> bool:
+    """
+    Write out the text held above fd 1 and fd 2: Python's streams, then the C runtime's buffers.
+
+    The engine's output sink sits on the descriptors themselves (OutputSink:
+    fd 1 and fd 2 are pipes it reads, one reader each, in order), so a byte
+    written to a descriptor follows every byte written to it before. Only
+    text still held above them (a stream node code set up with a buffer of
+    its own, the C runtime's buffer of native code) could come after a line
+    written with ``os.write``, so it goes out first. Every step is tried; one
+    that fails leaves its text where it was, and says so. A closed stream
+    holds nothing and is passed over.
+
+    Returns:
+        True when every buffer was written out; False when one may still hold text.
+    """
+    drained = True
+    for stream in {
+        id(s): s for s in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__) if s is not None
+    }.values():
+        if getattr(stream, 'closed', False) is True:
+            continue
+        try:
+            stream.flush()
+        except Exception:
+            drained = False
+    return _flush_c_stdio() and drained
+
+
+def _flush_c_stdio() -> bool:
+    """
+    Flush the C runtime's ``stdout`` and ``stderr``, the buffers native code prints into, and no other stream.
+
+    Never ``fflush(NULL)``: that takes the lock of every open stream, and a
+    thread blocked reading one (the engine's stdin) would hold the release
+    up. The shared C runtime is the one the engine, Python and native node
+    code load (``ucrtbase`` on Windows, the C library elsewhere).
+
+    Returns:
+        True when both were flushed; False when a flush failed or the runtime could not be reached, so its
+        buffer may still hold text.
+    """
+    try:
+        if sys.platform == 'win32':
+            libc = ctypes.CDLL('ucrtbase')
+            libc.__acrt_iob_func.restype = ctypes.c_void_p
+            libc.__acrt_iob_func.argtypes = [ctypes.c_uint]
+            streams = [libc.__acrt_iob_func(1), libc.__acrt_iob_func(2)]
+        else:
+            libc = ctypes.CDLL(None)
+            names = ('__stdoutp', '__stderrp') if sys.platform == 'darwin' else ('stdout', 'stderr')
+            streams = [ctypes.c_void_p.in_dll(libc, name).value for name in names]
+        libc.fflush.argtypes = [ctypes.c_void_p]
+        drained = True
+        for stream in streams:
+            # fflush answers 0, or EOF when it could not write the buffer out
+            if stream and libc.fflush(stream):
+                drained = False
+        return drained
+    except Exception:
+        return False
+
+
+def _write_release_mark(token: str) -> None:
+    """
+    Write a release's mark on stdout and on stderr, after what is held above the descriptors.
+
+    The server reads the two streams apart, so the mark goes on both, each
+    after every byte written there before it; it is a plain line, as a node's
+    would be. The token makes it a line no node output is by accident or
+    looks like, but node code runs in this process, so code that goes
+    looking can read it and write the line early: it defends against
+    accident and imitation, not against a node that already holds the
+    credential.
+
+    No mark is written while a buffer above the descriptors may still hold
+    text (a flush failed): a mark tells the server the control's text has
+    all come out, and that text would come after it, when a later flush
+    succeeds. With no mark, the server keeps masking the control until the
+    engine's output ends.
+
+    Args:
+        token: The release's token, already checked (``_RELEASE_TOKEN``).
+    """
+    if not _flush_above_descriptors():
+        return
+    line = f'{CONST_RELEASE_MARK_PREFIX}{token}\n'.encode('ascii')
+    for fd in (1, 2):
+        rest = line
+        try:
+            while rest:
+                rest = rest[os.write(fd, rest) :]
+        except OSError:
+            # The stream is gone or stalled at the exit: no mark there, so the server keeps masking until the end
+            pass
+
+
+class _ControlPipes:
+    """
+    The request pipes this engine has out, per control, and the release marks that wait on them.
+
+    A release ends a slot no binding holds at once; a slot a binding holds
+    ends at that binding's ``putPipe`` (its ``endInstance`` lets go of the
+    slot, and the last binding to let go of a released slot runs its
+    ``endGlobal`` there, on that thread). So once none of a control's pipes
+    is out, every slot of it the release reached has printed what it will,
+    and its mark can go. Counted where data_conn takes and returns a request
+    pipe, beside the billing count (``_REQUEST_PIPES``). A pipe node code
+    takes itself (``getPipe`` naming a caller) is not counted; it normally
+    ends inside the request that is.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._out: Dict[str, int] = {}
+        self._waiting: Dict[str, List[str]] = {}
+
+    @staticmethod
+    def _control(caller: Any) -> str:
+        """The control a caller context names, or ``''``."""
+        control = caller.get('controlId') if isinstance(caller, dict) else None
+        return control if isinstance(control, str) else ''
+
+    def taking(self, caller: Any) -> None:
+        """A request of the caller's control is about to take a pipe (called before its ``getPipe``)."""
+        control = self._control(caller)
+        if control:
+            with self._lock:
+                self._out[control] = self._out.get(control, 0) + 1
+
+    def returned(self, caller: Any) -> None:
+        """
+        The pipe is back (called after its ``putPipe``), or its ``getPipe`` failed: the last one writes the marks.
+
+        Args:
+            caller: The caller context the pipe was taken with.
+        """
+        control = self._control(caller)
+        if not control:
+            return
+        with self._lock:
+            left = self._out.get(control, 0) - 1
+            if left > 0:
+                self._out[control] = left
+                return
+            self._out.pop(control, None)
+            marks = self._waiting.pop(control, [])
+        for token in marks:
+            _write_release_mark(token)
+
+    def mark(self, control_id: str, token: str) -> None:
+        """
+        A release of the control was carried out: write its mark now, or once the control's last pipe is back.
+
+        Args:
+            control_id: The released control.
+            token: The release's token, already checked.
+        """
+        with self._lock:
+            if self._out.get(control_id, 0) > 0:
+                self._waiting.setdefault(control_id, []).append(token)
+                return
+        _write_release_mark(token)
+
+
+#: The node engine's one record of its requests' pipes per control
+_CONTROL_PIPES = _ControlPipes()
+
+
+class _ControlHold:
+    """
+    One request's place in its control's pipe count (``_CONTROL_PIPES``), from its admission: given back once.
+
+    Taken when the request is accepted, before it waits for a pipe slot (the semaphore), so a full release that
+    arrives while it waits finds the control's count above zero and its mark waits; a request that waited
+    uncounted would bind with the caller's configuration after the mark was written. Given back on whichever path
+    ends the request first, and only once: a failed wait, a failed open, a borrowed call's reply.
+    """
+
+    def __init__(self, caller: Any) -> None:
+        self._caller = caller
+        self._lock = threading.Lock()
+        self._held = True
+        _CONTROL_PIPES.taking(caller)
+
+    def give_back(self) -> None:
+        """Count the request out of its control's pipes (the last one out writes the waiting marks); once only."""
+        with self._lock:
+            if not self._held:
+                return
+            self._held = False
+        _CONTROL_PIPES.returned(self._caller)
 
 
 def _traceComponent(label: str) -> str:
@@ -434,6 +637,10 @@ class DataConn(DAPConn):
         self._thread_count: Optional[int] = None
         self._pipe_sem: Optional[asyncio.Semaphore] = None
         self._pipe_sem_init_lock = asyncio.Lock()
+
+        # What runs once a request's reply has been sent, by the request's seq (send): a borrowed tool call's
+        # place in its control's pipe count, given back only after its reply (an error's text included) has gone
+        self._after_reply: Dict[Any, Callable[[], None]] = {}
 
         # Mapping a pipe id to its DataConnPipe instance for tracking active data streams
         # This allows us to correlate DAP commands with specific pipe instances and their metadata
@@ -777,18 +984,32 @@ class DataConn(DAPConn):
 
         # Handle different lane types with appropriate initialization
         # Each lane type requires specific setup for data streaming
+        # ONE UPLOAD AS ONE STREAM, so its number is 0 and its name is the
+        # object's - a receiver reads that off the current object. The size is
+        # the one the caller declared for this pipe (None when it declared
+        # none, and then the key is omitted rather than guessed): the engine
+        # fills it from the object today, and when that injection goes, a
+        # stream with no declared size is one whose delivery nothing can
+        # check. `origin` is `ingested` because the bytes come from outside.
+        size = pipe_conn.size
         if lane == 'audio':
-            # Initialize audio stream with BEGIN action and MIME type
-            # MIME type determines audio format handling
-            pipe.writeAudio(AVI_ACTION.BEGIN, mime_type)
+            pipe.writeAudio(
+                AVI_ACTION.BEGIN,
+                mime_type,
+                description_to_payload(size=size, source_mime=mime_type, origin='ingested', stream_index=0),
+            )
         elif lane == 'video':
-            # Initialize video stream with BEGIN action and MIME type
-            # MIME type determines video format handling
-            pipe.writeVideo(AVI_ACTION.BEGIN, mime_type)
+            pipe.writeVideo(
+                AVI_ACTION.BEGIN,
+                mime_type,
+                description_to_payload(size=size, source_mime=mime_type, origin='ingested', stream_index=0),
+            )
         elif lane == 'image':
-            # Initialize image stream with BEGIN action and MIME type
-            # MIME type determines image format handling
-            pipe.writeImage(AVI_ACTION.BEGIN, mime_type)
+            pipe.writeImage(
+                AVI_ACTION.BEGIN,
+                mime_type,
+                description_to_payload(size=size, source_mime=mime_type, origin='ingested', stream_index=0),
+            )
         elif lane == 'raw':
             # Initialize data stream with structured tags
             # Begin object and stream tags for structured data processing
@@ -1267,7 +1488,11 @@ class DataConn(DAPConn):
                     self._put_back(target, conn_pipe.pipe, conn_pipe.trace_id)
                     self.debug_message(f'Returned pipe {conn_pipe.pipe_id} to endpoint')
                 finally:
-                    self._record_hold(conn_pipe.hold_started, conn_pipe.written, conn_pipe.trace_id)
+                    try:
+                        self._record_hold(conn_pipe.hold_started, conn_pipe.written, conn_pipe.trace_id)
+                    finally:
+                        # Its putPipe ran the binding's endInstance: the control's release marks may go
+                        _CONTROL_PIPES.returned(getattr(conn_pipe, 'caller', None))
 
             # Release the entry
             if conn_pipe.entry:
@@ -1358,6 +1583,25 @@ class DataConn(DAPConn):
 
             except Exception as e:
                 self.debug_message(f'Error in zombie pipe cleanup: {e}')
+
+    async def send(self, message: Dict[str, Any]) -> None:
+        """
+        Send a message, then run what waits on a request's reply being out (``_after_reply``).
+
+        A borrowed tool call gives its control's pipe count back here, after its reply (an error's text, a node's
+        output) has gone: given back earlier, it could write the control's release marks first, and the reply would
+        then reach the server after the control's values stopped masking. Run whether or not the send succeeded.
+
+        Args:
+            message: The DAP message.
+        """
+        try:
+            await super().send(message)
+        finally:
+            if isinstance(message, dict) and message.get('type') == 'response':
+                after = self._after_reply.pop(message.get('request_seq'), None)
+                if after is not None:
+                    after()
 
     async def on_rrext_process(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -1453,13 +1697,21 @@ class DataConn(DAPConn):
             if served is not None and served.correlation_id == correlation_id and served.is_open:
                 return self.build_response(request, body={'pipeId': served.pipe_id, 'traceId': served.trace_id})
 
-        # Waits for the source to bind `state.target`, then sizes the semaphore
-        # from its threadCount config; see `_ensure_pipe_sem`.
-        pipe_sem = await self._ensure_pipe_sem()
+        # Counted for its control from here, before any wait: a full release of the control that arrives while
+        # this open waits for a slot finds it, and its mark waits for it (_ControlHold). Given back if the open
+        # never takes a pipe; an open that does hands the count to its pipe, returned at its put-back (_cleanup)
+        hold = _ControlHold(caller)
+        try:
+            # Waits for the source to bind `state.target`, then sizes the semaphore
+            # from its threadCount config; see `_ensure_pipe_sem`.
+            pipe_sem = await self._ensure_pipe_sem()
 
-        # Acquire semaphore in async context (non-blocking for event loop)
-        self.debug_message(f'Waiting for semaphore slot (max: {self._thread_count})...')
-        await pipe_sem.acquire()
+            # Acquire semaphore in async context (non-blocking for event loop)
+            self.debug_message(f'Waiting for semaphore slot (max: {self._thread_count})...')
+            await pipe_sem.acquire()
+        except BaseException:
+            hold.give_back()
+            raise
 
         try:
             self.debug_message('Acquired semaphore slot for new pipe')
@@ -1482,7 +1734,8 @@ class DataConn(DAPConn):
                     hold_started = time.perf_counter()
                     set_pending_caller(caller)
                     # Held for a request from before getPipe until the hold
-                    # is booked after putPipe (_record_hold), R106
+                    # is booked after putPipe (_record_hold), R106. The control's
+                    # count was taken before the slot wait (hold)
                     _REQUEST_PIPES.taking()
                     try:
                         # The caller is named to getPipe, which stamps it on the
@@ -1491,6 +1744,7 @@ class DataConn(DAPConn):
                         pipe_instance = self._require_target().getPipe(trace_level, caller=caller)
                     except BaseException:
                         _REQUEST_PIPES.returned()
+                        hold.give_back()
                         raise
                     finally:
                         set_pending_caller(None)
@@ -1569,7 +1823,13 @@ class DataConn(DAPConn):
                         if stopwatch is not None:
                             self._book_step_cpu(stopwatch)
                             stopwatch = None
-                        self._record_hold(hold_started, 0, failed_trace_id)
+                        try:
+                            self._record_hold(hold_started, 0, failed_trace_id)
+                        finally:
+                            hold.give_back()
+                    # A failure before a pipe was taken (the entry, say) gives the control's count back too: once,
+                    # whichever of these got there first
+                    hold.give_back()
                     raise
                 finally:
                     if stopwatch is not None:
@@ -1827,9 +2087,17 @@ class DataConn(DAPConn):
         engine call takes the slot locks and runs the nodes' ``endGlobal``, so
         it runs off the event loop, as the pipe calls do.
 
+        A release that carries a token (``releaseMark``) is marked in this
+        engine's output once the slots it reached have printed all they will:
+        now when none of the control's pipes is out, else when its last one is
+        back (``_ControlPipes``). The server keeps masking the control's
+        values until it reads the mark. One with no token, or one that is not
+        32 lowercase hex digits, writes nothing.
+
         Args:
             request: The DAP request.
-            args: ``controlId``: the control whose IGlobals end.
+            args: ``controlId``: the control whose IGlobals end;
+                ``releaseMark``: the release's token, optional.
 
         Returns:
             ``{controlId, released: True}``.
@@ -1851,6 +2119,9 @@ class DataConn(DAPConn):
         global_key = args.get('globalKey')
         if not isinstance(global_key, str):
             global_key = ''
+        token = args.get('releaseMark')
+        if not isinstance(token, str) or not _RELEASE_TOKEN.fullmatch(token):
+            token = ''
 
         # Step 2: the engine ends or marks that control's slots on every node,
         # off the event loop: a node's endGlobal may take as long as it likes
@@ -1859,6 +2130,11 @@ class DataConn(DAPConn):
             f'Released the IGlobals of the control {control_id}'
             + (f' built from the configuration {global_key}' if global_key else '')
         )
+
+        # Step 3: the mark, after the teardown output of every slot the release reached; off the loop too,
+        # as the flush before it may wait on a full pipe
+        if token:
+            await asyncio.to_thread(_CONTROL_PIPES.mark, control_id, token)
         # The response body is unchanged on purpose: test_data_conn asserts it
         # exactly, and the key the release carried belongs in the log line
         # rather than in an answer no caller reads
@@ -2145,10 +2421,30 @@ class DataConn(DAPConn):
         # Acquire semaphore when borrowing a pipe (no pipe_id) to prevent
         # tool traffic from saturating the endpoint beyond threadCount.
         borrowed = conn_pipe is None
+        hold: Optional[_ControlHold] = None
+        deferred = False
         if borrowed:
+            # A borrowed pipe counts for its control from here, before the slot wait (_ControlHold), and is
+            # counted out only once this request's reply has been sent (send), so the control's release marks
+            # never go before the reply, an error's text included. A request with no seq has no reply to wait
+            # for: its count goes back when this handler ends
+            hold = _ControlHold(caller)
+            seq = request.get('seq') if isinstance(request, dict) else None
+            if seq is not None and seq not in self._after_reply:
+                self._after_reply[seq] = hold.give_back
+                deferred = True
             # Standalone tool calls open no pipe, so lazy-init the semaphore here.
-            pipe_sem = await self._ensure_pipe_sem()
-            await pipe_sem.acquire()
+            try:
+                pipe_sem = await self._ensure_pipe_sem()
+                await pipe_sem.acquire()
+            except BaseException as exc:
+                # An error is answered, and its reply gives the count back. A cancelled wait is answered by
+                # nothing: it holds no pipe yet, so its count goes back now
+                if not deferred or not isinstance(exc, Exception):
+                    if deferred:
+                        self._after_reply.pop(seq, None)
+                    hold.give_back()
+                raise
 
         # The trace label plays the document-name role in BEGIN/END (the same
         # slot a data-lane BEGIN carries the object name in). No node targeted
@@ -2177,6 +2473,9 @@ class DataConn(DAPConn):
                 self._reset_pipe_activity(conn_pipe)
             if borrowed:
                 self._pipe_sem.release()
+            # A request with no seq has no reply to wait for: its control's count goes back now
+            if hold is not None and not deferred:
+                hold.give_back()
 
     def _tool_call(
         self, call: ToolCall, conn_pipe: Optional[DataConnPipe], caller: Optional[Dict[str, Any]]
@@ -2207,7 +2506,8 @@ class DataConn(DAPConn):
         # hold is billed (plan 5.3, 8.1, 8.3)
         hold_started = time.perf_counter()
         set_pending_caller(caller)
-        # Held for a request from before getPipe until the hold is booked (R106)
+        # Held for a request from before getPipe until the hold is booked (R106). The control's count was taken
+        # before the slot wait and goes back after the reply is sent (_tool, _ControlHold)
         _REQUEST_PIPES.taking()
         try:
             # The caller is named to getPipe, which stamps it on the pipe as it

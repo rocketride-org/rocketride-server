@@ -367,8 +367,8 @@ def test_the_service_declares_a_llamaparse_credential_and_no_key():
     assert not [name for name in declared if name.split('.')[-1] == 'api_key']
     # No property reads an account variable any more
     assert all('env' not in definition for definition in service['propertyDefinitions'].values())
-    # A pipe written with a key converts: the key is dropped, never refused
-    assert 'api_key' in service['legacy']['dropped']
+    # The old-format section is gone: no pipeline is converted any more
+    assert 'legacy' not in service
 
 
 def test_the_config_holds_no_key():

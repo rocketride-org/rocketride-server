@@ -225,7 +225,7 @@ _CREDENTIALED_INDEX = {'PIP_EXTRA_INDEX_URL': 'https://u:hunter2@private.example
 _CREDENTIALED_OTHER = {
     'PIP_CONSTRAINT': 'https://u:hunter2@private.example/c.txt',
     'HF_ENDPOINT': 'https://u:hunter2@hf-mirror.example',
-    'ROCKETRIDE_REGISTRY_URL': 'https://u:hunter2@registry.example',
+    'TORCH_REGISTRY_URL': 'https://u:hunter2@registry.example',
     'PATH': '/usr/bin',
 }
 

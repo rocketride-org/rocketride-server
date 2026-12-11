@@ -61,14 +61,13 @@ agent never collide, since each name starts with its node's id, so the default
 
 ### STDIO transport
 
-Launches a local subprocess as the MCP server and speaks JSON-RPC over its stdin/stdout. The subprocess does not inherit the engine's environment. It gets four things, with `PYTHONUNBUFFERED=1` set:
+Launches a local subprocess as the MCP server and speaks JSON-RPC over its stdin/stdout. The subprocess does not inherit the engine's environment. It gets three things, with `PYTHONUNBUFFERED=1` set:
 
 - What the operating system needs to start a process: the executable search path, the home and temp directories, the locale, the Windows system folders, TLS trust and proxy settings, and the `VIRTUAL_ENV`, `LC_*` and `XDG_*` variables.
 - The `PYTHON*`, `UV_*` and `PIP_*` variables whose names do not look like secrets. `UV_PUBLISH_TOKEN` or `UV_INDEX_<NAME>_PASSWORD`, for example, does not pass.
-- The pipelines' own `ROCKETRIDE_*` variables, which any pipe can already reference as `${ROCKETRIDE_*}`. These may include keys the pipelines are given, such as `ROCKETRIDE_OPENAI_KEY`. The default server, `python -m rocketride_mcp`, reads `ROCKETRIDE_URI` and its key there. The task's database credentials, `ROCKETRIDE_DB_DSNS`, are never inherited.
 - The variables set in **Environment variables**.
 
-A self-hosted server that needs anything else from its host (`AWS_PROFILE`, say) gets it only by setting it there. The engine's own `RR_*` settings, its cloud identity and provider keys outside `ROCKETRIDE_*` (such as `OPENAI_API_KEY`) never reach it. This applies to self-hosted engines only: RocketRide Cloud refuses the STDIO transport.
+A server that needs anything else gets it only by setting it there: `AWS_PROFILE`, say, or the `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` the RocketRide MCP server (`python -m rocketride_mcp`) reads. No `ROCKETRIDE_*` variable reaches it from the engine: that is the clients' namespace. A value there can be a `${ROCKETRIDE_*}` reference, which the server fills in from the run's environment chain: your organisation's, team's and user's values, or the server's own `ROCKETRIDE_*` environment on a self-hosted install. A value sent with a single call fills it only on your own dev run. A server that stops at start for a missing variable gets an error naming this setting. The engine's own `RR_*` settings, its cloud identity and provider keys (such as `OPENAI_API_KEY`) never reach it. This applies to self-hosted engines only: RocketRide Cloud refuses the STDIO transport.
 
 Most published MCP servers start from a package runner and read their credentials from the environment. For example, the GitHub server takes the command line `npx -y @modelcontextprotocol/server-github` and the environment variable `GITHUB_PERSONAL_ACCESS_TOKEN`. A variable set here overrides an operating-system variable of the same name. The STDIO transport is not available on RocketRide Cloud; use an HTTP transport there.
 
@@ -101,6 +100,14 @@ The list is a per-call setting: a pipeline can expose it as a parameter, so each
 For the HTTP transports (`streamable-http` and `sse`), set `bearer` to send an `Authorization: Bearer <token>` header on every request. The token is stored encrypted and masked in the UI. Arbitrary additional headers (e.g. API-key headers) can be supplied via `headers`; a `bearer` value overrides any `Authorization` key in `headers`.
 
 The STDIO transport has no authentication fields. Pass a server's API key as an environment variable under **Environment variables**. Unlike the bearer token, environment variables and headers are not masked in the configuration panel.
+
+### Agent Connections
+
+For the two HTTP transports, **Sign in with** chooses where the token comes from: the node's own settings (the default; every pipeline saved before connections existed runs this way and asks for no connection), or an **MCP server connection** from Settings → Agent Connections, chosen for the node for yourself, your team or the workspace. The connection names the server's `https://` URL (its host, and optionally the path every endpoint stays under, such as `https://mcp.example.com/v1`) and the bearer token the server issued.
+
+On a connection the node holds no token of its own: its own bearer token must be empty and its headers must not name `Authorization`, or the start is refused. Its endpoint must be on the connection's server and port and under its path. The node fetches the connection when the pipeline starts, keeps it for that caller until the pipeline ends, and holds every request to the connection's origin before it is sent: a redirect off the server, or under another path on it, and a legacy transport's message URL elsewhere, are refused, never followed with the token. A connection's server may be on a private network, as an endpoint in the node's settings may: the token goes to the connection's host name and nowhere else. A connection may give its server's own CA certificate (a private CA or a self-signed certificate): the node then trusts that CA and the operator's outbound CA only, not the public roots, and a server presenting a public certificate is refused saying so. Without one it trusts the system's store and the operator's CA. STDIO ignores the setting.
+
+The **Butterbase** preset runs on a Butterbase connection when its API key is empty: the connection's key, sent only to the production server (`https://api.butterbase.ai`) or to the connection's custom endpoint, where the node's endpoint must then be. A Butterbase node with its own key asks for no connection and runs as before.
 
 ---
 

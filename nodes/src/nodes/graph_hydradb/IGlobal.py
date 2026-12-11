@@ -75,7 +75,7 @@ class IGlobal(IGlobalBase):
         # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
         # roots, the server's outbound CA and the connection's own CA
         from ai.common.utils import no_cookies
-        from ai.common.utils.outbound import httpx_kwargs
+        from ai.common.utils.outbound import connection_httpx_kwargs
 
         config = self.config
 
@@ -92,15 +92,15 @@ class IGlobal(IGlobalBase):
         # The connection's key, and its private deployment and that deployment's CA when it names them
         creds = self.server.credentials('hydradb')
         fields = creds.fields
-        # The deployment's CA and the server's outbound CA are trusted beside the usual roots, never instead of
-        # them: the machine's store for a private deployment that names its CA (as before), certifi's otherwise
+        # A deployment that names its CA is trusted through it and the server's outbound CA only; one naming none
+        # through certifi's roots and the server's outbound CA
         ca = str(fields.get('caCertificate') or '')
 
         # One httpx client, its base URL the connection's endpoint and the key on every request, shared by every
         # call of this control
         self._http_client = httpx.Client(
             # Nothing from the environment, the operator's outbound proxy, and those roots
-            **httpx_kwargs(system_store=bool(ca), extra_pem=ca),
+            **connection_httpx_kwargs(ca, base='system' if ca else 'certifi', pinned=True),
             cookies=no_cookies(),
             base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
             headers={'Authorization': f'Bearer {fields["apikey"]}'},

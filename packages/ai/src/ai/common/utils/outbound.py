@@ -29,15 +29,26 @@ operator's setting through :func:`httpx_kwargs`, :func:`requests_kwargs` or
 node passed before this setting existed (``trust_env=False`` and nothing
 more), so an install that names neither variable behaves as it always has.
 
+A connection's own server is reached through :func:`connection_context` and
+its client shapes: the same base, the operator's certificates, and the
+connection's own CA, pinned to it where the type pins.
+
+The C++ connectors take the operator's CA, but not the proxy, through the
+engine's egress code: Azure Blob and the S3-compatible store on Linux, and
+Azure Blob on Windows, where its bundle stands in place of the Windows store.
 Not covered yet: the server's own outbound calls (OAuth token exchange, the
-database provisioner, model downloads), the C++ nodes (azure, objstore), and
-SDKs that build a transport with no proxy hook.
+database provisioner, model downloads), the S3-compatible store on Windows,
+the SharePoint connector, and SDKs that build a transport with no proxy hook.
 """
 
 import atexit
+import http.client
+import functools
 import os
 import re
+import socket
 import ssl
+import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional
 from urllib.parse import quote, unquote, urlsplit
@@ -57,6 +68,11 @@ __all__ = [
     'set_current',
     'with_operator_roots',
     'ssl_context',
+    'urllib_opener',
+    'connection_context',
+    'connection_httpx_kwargs',
+    'connection_aiohttp_kwargs',
+    'connection_roots_pem',
 ]
 
 #: The server's variable naming the operator's outbound proxy.
@@ -458,6 +474,342 @@ def roots_pem(*, extra_pem: str = '', public: bool = True) -> str:
     return '\n'.join(parts) + '\n'
 
 
+# =============================================================================
+# A connection's trust: one way for every client a connection builds
+# =============================================================================
+#
+# A connection may carry the authority its own server's certificate chains to (``caCertificate``,
+# ``sslrootcert``). Every client a node builds for a connection takes its trust from these, so each starts
+# from one base, adds the operator's certificates (RR_OUTBOUND_CA_FILE) and the connection's own, and pins
+# to the connection's own where that type pins:
+#
+#   - ``base``: where trust starts: ``'system'``, the machine's store, or ``'certifi'``, certifi's bundle.
+#   - ``pinned``: when the connection gives its own authority, trust it and the operator's certificates
+#     only, not the public list; when it gives none, ``pinned`` changes nothing and the base applies.
+#
+# A type keeps its base and its pinning here exactly as it built them by hand before; which types pin is a
+# product decision made per type, one argument at each call.
+#
+# A connection's CA field holds its own server's chain, at most 64 KB, as every form says. A provider's public
+# bundle (Amazon RDS's global one is about 170 KB) is the operator's to set, in RR_OUTBOUND_CA_FILE. The same
+# check refuses a larger one when the connection is saved and again when a client is built from it.
+
+#: The most certificate text a connection's CA field holds: its own server's chain, as its form promises
+MAX_CONNECTION_CA = 64 * 1024
+
+
+def ca_problem(value: Any, field: str) -> Optional[str]:
+    """
+    What is wrong with a connection's CA field, or None when it loads.
+
+    The one check, made when a connection is saved (so the form refuses a bad one) and when a client is built
+    from it (a row saved before the check). It reads a field the type marks ``"role": "ca"``.
+
+    Args:
+        value: The field's value, not empty.
+        field: The field's name, which the sentence names (never its value).
+
+    Returns:
+        A sentence naming the field; None for PEM text of at most :data:`MAX_CONNECTION_CA` characters holding
+        at least one certificate.
+    """
+    if not isinstance(value, str):
+        return f'{field} is the PEM text of one or more certificates'
+    if len(value) > MAX_CONNECTION_CA:
+        return (
+            f"{field} is over {MAX_CONNECTION_CA // 1024} KB: a connection's CA is its own server's certificate "
+            f"chain. A provider's public bundle (Amazon RDS's, for example) goes in the server's {CA_FILE_VARIABLE}"
+        )
+    # Text holding a non-ASCII character is refused by the loader with a TypeError
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=value)
+    except (ssl.SSLError, ValueError, TypeError):
+        return f'{field} is not the PEM text of a certificate'
+    return None
+
+
+def _within_limit(ca_pem: str, field: str) -> None:
+    """
+    Refuse a connection's CA over :data:`MAX_CONNECTION_CA`, in :func:`ca_problem`'s words.
+
+    Args:
+        ca_pem: The connection's CA, as the client is about to load it.
+        field: The field's name.
+
+    Raises:
+        ValueError: The CA is over the limit.
+    """
+    if len(ca_pem) > MAX_CONNECTION_CA:
+        raise ValueError(ca_problem(ca_pem, field))
+
+
+def connection_context(
+    ca_pem: str = '', *, base: str = 'system', pinned: bool = False, field: str = 'caCertificate'
+) -> ssl.SSLContext:
+    """
+    A TLS context for a connection's server: the base, the operator's certificates and the connection's own CA.
+
+    Args:
+        ca_pem: The connection's own CA certificates (PEM text); '' for none.
+        base: ``'system'`` (the machine's store) or ``'certifi'`` (certifi's bundle).
+        pinned: Trust only the connection's CA and the operator's certificates when the connection gives one.
+        field: The CA field's name, which a refusal names.
+
+    Returns:
+        The context.
+
+    Raises:
+        ValueError: An unknown base, or a CA over :data:`MAX_CONNECTION_CA`.
+    """
+    if base not in ('system', 'certifi'):
+        raise ValueError(f'a connection trust base is system or certifi, not {base!r}')
+    _within_limit(ca_pem, field)
+    if pinned and ca_pem.strip():
+        # The connection's authority and the operator's, nothing else: no public root is loaded
+        return ssl.create_default_context(cadata=roots_pem(extra_pem=ca_pem, public=False))
+    return ssl_context(system_store=base == 'system', extra_pem=ca_pem)
+
+
+#: What a pinned connection's client says when its server's certificate does not chain to the connection's CA
+PINNED_REFUSAL = (
+    "The server's certificate is not signed by this connection's CA, the only authority it trusts: if the server "
+    'uses a public certificate, clear the CA field'
+)
+
+#: OpenSSL's verify results for a chain that reaches no trusted authority: a server certificate that is its own
+#: issuer (18) among them. An expired certificate (10) or one naming another host (62) is signed by the right
+#: authority and keeps its own error
+_UNTRUSTED_CHAIN = frozenset({2, 18, 19, 20, 21})
+_UNTRUSTED_TEXT = (
+    'unable to get local issuer certificate',
+    'unable to get issuer certificate',
+    'self-signed certificate',
+    'self signed certificate',
+    'unable to verify the first certificate',
+)
+
+
+def chain_untrusted(error: BaseException) -> bool:
+    """
+    Whether an error, or one it was raised from or carries, is a certificate chain that reaches no trusted authority.
+
+    Read from ``ssl.SSLCertVerificationError``'s verify code where the error keeps it, else from OpenSSL's words
+    (a driver that reports only the text). An expired certificate, or one for another host, is not this.
+
+    Args:
+        error: The error a client raised.
+
+    Returns:
+        True for an untrusted chain.
+    """
+    seen: set = set()
+    stack: list = [error]
+    while stack:
+        current_error = stack.pop()
+        if current_error is None or id(current_error) in seen:
+            continue
+        seen.add(id(current_error))
+        if isinstance(current_error, ssl.SSLCertVerificationError):
+            return current_error.verify_code in _UNTRUSTED_CHAIN
+        text = str(current_error).lower()
+        if 'certificate verify failed' in text and any(words in text for words in _UNTRUSTED_TEXT):
+            return True
+        stack.extend((current_error.__cause__, current_error.__context__))
+        stack.extend(arg for arg in getattr(current_error, 'args', ()) if isinstance(arg, BaseException))
+    return False
+
+
+def pinned_refusal(error: BaseException, ca_pem: str) -> Optional[str]:
+    """
+    The sentence for a pinned connection's client whose server's certificate does not chain to the connection's CA.
+
+    Args:
+        error: The error the client raised.
+        ca_pem: The connection's CA ('' when it gives none).
+
+    Returns:
+        :data:`PINNED_REFUSAL`, or None when the connection gives no CA or the error is another.
+    """
+    return PINNED_REFUSAL if ca_pem.strip() and chain_untrusted(error) else None
+
+
+def _pinned_transport(context: ssl.SSLContext, proxy: Any, *, limits: Any = None) -> Any:
+    """
+    An httpx transport on a pinned context that says :data:`PINNED_REFUSAL` for a chain it does not trust.
+
+    Args:
+        context: The pinned context the transport verifies against.
+        proxy: The operator's proxy, or None.
+        limits: The ``httpx.Limits`` of the transport's pool; None is httpx's default. A client given a transport
+            ignores its own ``limits``, so a caller that needs other limits gives them here.
+    """
+    import httpx
+
+    # Through an https:// proxy two TLS sessions open: the proxy's own, then the target's inside the tunnel
+    https_proxy = str(getattr(proxy, 'url', proxy) or '').lower().startswith('https://')
+
+    class _PinnedTransport(httpx.HTTPTransport):
+        """Sends as httpx does; a connect that fails on an untrusted chain says why, in words."""
+
+        def handle_request(self, request: Any) -> Any:
+            """
+            Send; an untrusted chain is raised again in words, the original kept as its cause.
+
+            The words are :data:`PINNED_REFUSAL` for the target's chain, the connection's CA's business, and
+            :data:`PROXY_CERTIFICATE_UNTRUSTED` for an https:// proxy's own, which clearing the connection's CA
+            cannot mend. httpcore tells the two apart in its trace events: the target's TLS inside a proxy tunnel is
+            ``proxy.start_tls``, the proxy's own ``connection.start_tls``, so a failure before any
+            ``proxy.start_tls`` began is the proxy's.
+            """
+            started: list = []
+            caller_trace = request.extensions.get('trace')
+
+            def trace(event: str, info: Any) -> None:
+                started.append(event)
+                if caller_trace is not None:
+                    caller_trace(event, info)
+
+            request.extensions['trace'] = trace
+            try:
+                return super().handle_request(request)
+            except httpx.ConnectError as error:
+                if chain_untrusted(error):
+                    if https_proxy and 'proxy.start_tls.started' not in started:
+                        raise httpx.ConnectError(PROXY_CERTIFICATE_UNTRUSTED, request=request) from error
+                    raise httpx.ConnectError(PINNED_REFUSAL, request=request) from error
+                raise
+
+    pool = {} if limits is None else {'limits': limits}
+    return _PinnedTransport(verify=context, proxy=proxy, trust_env=False, **pool)
+
+
+def connection_httpx_kwargs(
+    ca_pem: str = '',
+    *,
+    base: str = 'system',
+    pinned: bool = False,
+    verify: Optional[bool] = None,
+    proxy_type: Any = None,
+    field: str = 'caCertificate',
+    limits: Any = None,
+) -> Dict[str, Any]:
+    """
+    :func:`httpx_kwargs` for a connection's server, its trust built as :func:`connection_context` builds it.
+
+    Args:
+        ca_pem: As :func:`connection_context`.
+        base: As :func:`connection_context`.
+        pinned: As :func:`connection_context`.
+        verify: As :func:`httpx_kwargs`: False turns checking off (the connection's own switch), True a client
+            that always passed it.
+        proxy_type: As :func:`httpx_kwargs`.
+        field: As :func:`connection_context`.
+        limits: The ``httpx.Limits`` of the pinned transport's pool (None is httpx's default). Used only when the
+            keywords carry a pinned transport, which the client's own ``limits`` would not reach; otherwise the
+            caller's ``limits`` on the client applies as before.
+
+    Returns:
+        ``trust_env``, and ``proxy`` and ``verify`` when they are set.
+
+    Raises:
+        ValueError: As :func:`connection_context`.
+    """
+    _within_limit(ca_pem, field)
+    kwargs = httpx_kwargs(system_store=base == 'system', extra_pem=ca_pem, verify=verify, proxy_type=proxy_type)
+    if pinned and ca_pem.strip() and kwargs.get('verify') is not False:
+        # One transport carries the pinned context, the operator's proxy and the caller's pool limits (a client
+        # given a transport takes none of them from its own keywords), and says PINNED_REFUSAL for a server its CA
+        # does not sign
+        context = connection_context(ca_pem, base=base, pinned=True, field=field)
+        transport = _pinned_transport(context, kwargs.get('proxy'), limits=limits)
+        return {'trust_env': False, 'transport': transport}
+    return kwargs
+
+
+def connection_aiohttp_kwargs(
+    ca_pem: str = '', *, base: str = 'system', pinned: bool = False, field: str = 'caCertificate'
+) -> Dict[str, Any]:
+    """
+    :func:`aiohttp_kwargs` for a connection's server, its ``ssl`` built as :func:`connection_context` builds it.
+
+    The keywords are a request's, never ``ClientSession``'s, which takes no
+    ``ssl``: spread them on each call, as in
+    ``session.get(url, **connection_aiohttp_kwargs(ca_pem))``.
+
+    Args:
+        ca_pem: As :func:`connection_context`.
+        base: As :func:`connection_context`.
+        pinned: As :func:`connection_context`.
+        field: As :func:`connection_context`.
+
+    Returns:
+        ``ssl``, and ``proxy`` when the operator names one.
+
+    Raises:
+        ValueError: As :func:`connection_context`.
+    """
+    _within_limit(ca_pem, field)
+    kwargs = aiohttp_kwargs(system_store=base == 'system', extra_pem=ca_pem)
+    kwargs['ssl'] = connection_context(ca_pem, base=base, pinned=pinned, field=field)
+    return kwargs
+
+
+def connection_roots_pem(
+    ca_pem: str = '', *, base: str = 'certifi', pinned: bool = False, field: str = 'caCertificate'
+) -> str:
+    """
+    The PEM text a file-only client trusts (libpq's ``sslrootcert``, gRPC's root certificates): the base's
+    roots, the operator's certificates and the connection's own CA, or, pinned with a CA given, the
+    connection's CA and the operator's alone.
+
+    Such a client trusts what the file holds INSTEAD of its own roots, so the base is in the text: certifi's
+    bundle, or the machine's store as PEM (read from OpenSSL's default file, or on Windows from the ROOT
+    store). The caller writes the text to a file of its own, as it removes it later.
+
+    Args:
+        ca_pem: As :func:`connection_context`.
+        base: As :func:`connection_context`.
+        pinned: As :func:`connection_context`.
+        field: As :func:`connection_context`.
+
+    Returns:
+        The text, each part from a line of its own.
+
+    Raises:
+        ValueError: An unknown base, or a CA over :data:`MAX_CONNECTION_CA`.
+    """
+    if base not in ('system', 'certifi'):
+        raise ValueError(f'a connection trust base is system or certifi, not {base!r}')
+    _within_limit(ca_pem, field)
+    if pinned and ca_pem.strip():
+        return roots_pem(extra_pem=ca_pem, public=False)
+    if base == 'certifi':
+        return roots_pem(extra_pem=ca_pem)
+    own = roots_pem(extra_pem=ca_pem, public=False).strip()
+    return '\n'.join(part for part in (_system_roots_pem().strip(), own) if part) + '\n'
+
+
+@functools.lru_cache(maxsize=1)
+def _system_roots_pem() -> str:
+    """
+    The machine's trusted roots as PEM text, read once per process: OpenSSL's default file, or on Windows the
+    ROOT store (which is not a file). Empty when neither can be read.
+    """
+    if os.name == 'nt':
+        pems = [
+            ssl.DER_cert_to_PEM_cert(der)
+            for der, encoding, trust in ssl.enum_certificates('ROOT')  # type: ignore[attr-defined]
+            if encoding == 'x509_asn' and (trust is True or '1.3.6.1.5.5.7.3.1' in trust)
+        ]
+        return ''.join(pems)
+    paths = ssl.get_default_verify_paths()
+    for candidate in (paths.cafile, paths.openssl_cafile):
+        if candidate and os.path.isfile(candidate):
+            with open(candidate, 'r', encoding='ascii', errors='replace') as f:
+                return f.read()
+    return ''
+
+
 def _bundle_path() -> str:
     """
     A file holding certifi's roots and the operator's certificates, written once per process, for ``requests``.
@@ -527,3 +879,155 @@ def outbound_session(session: Any) -> Any:
     if 'verify' in outbound:
         session.verify = outbound['verify']
     return session
+
+
+def connection_requests_kwargs(ca_file: str) -> Dict[str, Any]:
+    """
+    A ``requests`` call's keywords for a connection that gives its own CA: the certificate check, and nothing else.
+
+    For a connection that gives its server's CA (``connection_roots_pem(ca, pinned=True)`` written to a file): the
+    call then verifies against that CA and the operator's only. Given per call rather than set on the session,
+    because a call's own ``verify`` is the one thing requests does not let an environment CA variable replace.
+    The session's proxies are left as they are, so a session that connects only to addresses it has already
+    checked (``pinned_session``) keeps doing so; :func:`outbound_session` is the one that gives a session the
+    operator's proxy.
+
+    Args:
+        ca_file: The file the call verifies against; empty for none.
+
+    Returns:
+        ``{'verify': ca_file}``, or ``{}`` when there is no file: the call's check is then the session's.
+    """
+    return {'verify': ca_file} if ca_file else {}
+
+
+#: Why an https:// proxy's TLS was refused: its certificate is one neither the machine's store nor the operator's CA
+#: file trusts. Names the setting, never the proxy's URL or its login
+PROXY_CERTIFICATE_UNTRUSTED = (
+    "The outbound proxy's certificate is not trusted: the machine's store and the operator's CA file do not "
+    'vouch for it. Add the CA that issued it to RR_OUTBOUND_CA_FILE.'
+)
+
+
+def urllib_opener(*handlers: Any) -> urllib.request.OpenerDirector:
+    """
+    The urllib opener a node sends through: the operator's proxy and CA when the install names them, nothing else.
+
+    ``urllib.request.urlopen`` and a bare ``build_opener`` read HTTP_PROXY, HTTPS_PROXY and NO_PROXY from the
+    process environment and take neither the operator's proxy nor its CA. This one keeps the environment's proxies
+    out (``ProxyHandler({})``), verifies against the machine's store with the operator's CA beside it
+    (:func:`ssl_context` with ``system_store=True``), and sends through the operator's proxy for every host, whatever
+    the environment's NO_PROXY names.
+
+    An https:// operator proxy is reached over TLS, verified with the same context: the ``CONNECT`` and its
+    ``Proxy-Authorization`` travel inside that TLS, never in clear, and the target's own TLS session runs inside the
+    tunnel (:class:`_ProxyTunnelConnection`). A proxy whose certificate is not trusted is refused before anything is
+    sent to it (:data:`PROXY_CERTIFICATE_UNTRUSTED`).
+
+    Built per call, from the setting as it is then: an opener built at import would hold no setting at all, since an
+    engine reads it after its nodes' modules load.
+
+    Args:
+        *handlers: The caller's own handlers (a redirect handler, say), added after these.
+
+    Returns:
+        The opener.
+    """
+    context = ssl_context(system_store=True)
+    proxies = requests_kwargs().get('proxies')
+    https_proxy = bool(proxies) and any(url.lower().startswith('https://') for url in proxies.values())
+    https = _HttpsProxyTunnelHandler(context) if https_proxy else urllib.request.HTTPSHandler(context=context)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), https, *handlers)
+    if proxies:
+        opener.add_handler(_OperatorProxyHandler(proxies))
+    return opener
+
+
+class _ProxyTunnelConnection(http.client.HTTPSConnection):
+    """
+    An HTTPS connection through an https:// proxy: TLS to the proxy, ``CONNECT`` inside it, TLS to the target inside.
+
+    ``http.client`` sends a tunnel's ``CONNECT`` on a plain socket, so an https:// proxy's login would cross in clear.
+    Here the socket to the proxy is wrapped in TLS first (``proxy_context``, verified against the proxy's own name),
+    the ``CONNECT`` and its headers are sent on that, and the target's session is a second TLS session over the
+    first: urllib3's ``SSLTransport``, the transport its own https:// proxy pool uses (urllib3 ships in every engine
+    with requests), verified with the request's context against the target's name. A request with no tunnel (plain
+    http through the proxy) is sent on the proxy's TLS session as it is.
+    """
+
+    def __init__(self, *args: Any, proxy_context: ssl.SSLContext, **kwargs: Any) -> None:
+        """An HTTPS connection whose host is the proxy; ``proxy_context`` verifies the proxy's certificate."""
+        super().__init__(*args, **kwargs)
+        self._proxy_context = proxy_context
+
+    def connect(self) -> None:
+        """Open TLS to the proxy, then the tunnel and the target's TLS inside it."""
+        # The import is here, so a urllib3 that ever moved its transport fails the https:// proxy only
+        from urllib3.util.ssltransport import SSLTransport
+
+        sock = socket.create_connection((self.host, self.port), self.timeout, self.source_address)
+        try:
+            proxy = self._proxy_context.wrap_socket(sock, server_hostname=self.host)
+        except ssl.SSLCertVerificationError:
+            sock.close()
+            raise OSError(PROXY_CERTIFICATE_UNTRUSTED) from None
+        except BaseException:
+            sock.close()
+            raise
+        self.sock = proxy
+        if self._tunnel_host:
+            # http.client's own CONNECT, its headers (Proxy-Authorization among them), and its refusal on a non-200
+            # ("Tunnel connection failed: 407 ..."), all on the proxy's TLS session
+            self._tunnel()
+            self.sock = SSLTransport(proxy, self._context, server_hostname=self._tunnel_host)
+
+
+class _HttpsProxyTunnelHandler(urllib.request.HTTPSHandler):
+    """The HTTPS handler of an opener whose operator proxy is an https:// one: every request on a proxy tunnel."""
+
+    def __init__(self, context: ssl.SSLContext) -> None:
+        """Verify the proxy and the target with ``context`` (the machine's store and the operator's CA)."""
+        super().__init__(context=context)
+        self._tunnel_context = context
+
+    def https_open(self, req: Any) -> Any:
+        """Open the request on a :class:`_ProxyTunnelConnection` (the operator's proxy handler set the proxy)."""
+        return self.do_open(
+            functools.partial(_ProxyTunnelConnection, proxy_context=self._tunnel_context),
+            req,
+            context=self._tunnel_context,
+        )
+
+
+class _OperatorProxyHandler(urllib.request.ProxyHandler):
+    """
+    The operator's outbound proxy for every request, whatever the environment's NO_PROXY names.
+
+    urllib's own handler skips the proxy for a host its environment lists in NO_PROXY (``proxy_bypass``);
+    a node reads nothing from the environment, so this one never does. Otherwise it is urllib's.
+    """
+
+    def proxy_open(self, req: Any, proxy: str, type: str) -> Any:  # noqa: A002 (urllib's own name)
+        """Send through the proxy, as urllib does, with no NO_PROXY check, and only once per request."""
+        import base64
+
+        # An http:// request through an https:// proxy comes back here as https (urllib reopens it with the proxy's
+        # type): applied again, the proxy would become the request's tunnel host and the connection would send
+        # CONNECT to the proxy itself. Already sent through the proxy, it goes on as it is: the absolute-form request
+        # on the proxy's TLS session (:class:`_ProxyTunnelConnection` with no tunnel)
+        if getattr(req, '_operator_proxied', False):
+            return None
+        req._operator_proxied = True
+        orig_type = req.type
+        proxy_type, user, password, hostport = urllib.request._parse_proxy(proxy)
+        if proxy_type is None:
+            proxy_type = orig_type
+        # A user name sends the login, its password empty when the setting gives none (``ops:@``, ``ops@``), as
+        # requests and httpx send it through the same proxy; urllib's own handler would drop it
+        if user:
+            creds = base64.b64encode(f'{unquote(user)}:{unquote(password or "")}'.encode()).decode('ascii')
+            req.add_header('Proxy-authorization', 'Basic ' + creds)
+        req.set_proxy(unquote(hostport), proxy_type)
+        if orig_type == proxy_type or orig_type == 'https':
+            return None
+        return self.parent.open(req, timeout=req.timeout)

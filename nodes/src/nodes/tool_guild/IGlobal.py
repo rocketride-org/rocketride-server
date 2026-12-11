@@ -25,19 +25,43 @@
 Guild.ai tool node - global (shared) state.
 
 Reads the Guild API endpoint, trigger API key, workspace coordinates, and run
-options from the resolved node config. Tool logic lives on IInstance via
+options from the resolved node config; with neither key half set, the key,
+endpoint and CA come from the node's Guild connection, held on the instance. Tool logic lives on IInstance via
 @tool_function; the pipeline lane handlers live there too (dual node).
 """
 
 from __future__ import annotations
 
+import urllib.parse
 from typing import Any
 
+from ai.common.utils.outbound import MAX_CONNECTION_CA, ca_problem
 from rocketlib import IGlobalBase
 
 from . import guild_client
 
 DEFAULT_BASE_URL = 'https://app.guild.ai'
+
+#: The credential type a node with neither key half asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'guild'
+
+
+def _endpoint_of(base_url: str) -> tuple:
+    """
+    The endpoint a base URL names, for comparing two spellings: scheme and host in any case, the default port as
+    none, the path without its trailing slash; empty is Guild Cloud.
+    """
+    url = (base_url or '').strip() or DEFAULT_BASE_URL
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return (url,)
+    scheme = parts.scheme.lower()
+    if port == {'https': 443, 'http': 80}.get(scheme):
+        port = None
+    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
+
 
 #: The session cap when the configuration gives none (the schema's default).
 DEFAULT_MAX_SESSIONS = 10
@@ -93,8 +117,21 @@ class IGlobal(IGlobalBase):
         # guild_client.safe_segment.
         self.base_url = cfg.baseUrl.strip().rstrip('/')
 
-        key_id = str(cfg.apiKeyId or '').strip()
-        key_secret = str(cfg.apiKeySecret or '').strip()
+        # Decided on the values as stored, so every stored configuration starts as it did: both halves absent or
+        # empty is the connection mode; one absent or empty half was the schema's refusal before the connection
+        # existed, and still fails the start; a whitespace-only half passed the schema, so it still starts, and
+        # each call fails by name (guild_client.call), as it always did
+        raw_id, raw_secret = str(cfg.apiKeyId or ''), str(cfg.apiKeySecret or '')
+        key_id, key_secret = raw_id.strip(), raw_secret.strip()
+        ca_pem = ''
+        if not raw_id and not raw_secret:
+            # Neither key half in the node: the key, endpoint and CA of its Guild connection, held on this instance
+            key_id, key_secret, self.base_url, ca_pem = self._fetch_connection(self.base_url)
+        elif not raw_id or not raw_secret:
+            raise ValueError(
+                'tool_guild: set both the API Key ID and the API Key Secret, or leave both empty to use a Guild '
+                'connection'
+            )
         # Required by the schema, but a whitespace-only value passes `required` and would
         # build /api/workspaces//...: refuse it here, naming the field.
         self.owner = cfg.owner.strip()
@@ -118,8 +155,52 @@ class IGlobal(IGlobalBase):
         self.max_sessions = read_max_sessions(cfg.get('maxSessions'))
 
         # One HTTP session for every call this caller makes, with the key as Basic
-        # auth; a blank key half still fails each call by name, as it always did
-        self.http = guild_client.open_http_session(key_id, key_secret)
+        # auth, trusting a connection's own CA beside the usual roots
+        self.http = guild_client.open_http_session(key_id, key_secret, ca_pem)
+
+    def _fetch_connection(self, node_base_url: str) -> tuple:
+        """
+        The Guild connection's key, endpoint and CA, fetched from the server for this control.
+
+        The key goes only to the connection's endpoint (Guild Cloud when it names none). A base URL set on the node
+        beside a connection is refused rather than either one silently deciding where the key goes; the node's
+        default (Guild Cloud) is no setting of its own. The two are compared as the endpoint each names.
+
+        Args:
+            node_base_url: The node's base URL as resolved, stripped (its default when unset).
+
+        Returns:
+            ``(key_id, key_secret, base_url, ca_pem)``.
+
+        Raises:
+            ValueError: A node base URL beside the connection, no connection to be had (the server's words, and what
+                to do), a connection whose key is incomplete, or one whose CA is over the connection-CA limit. Never
+                quotes the key or the CA.
+        """
+        if _endpoint_of(node_base_url) != _endpoint_of(DEFAULT_BASE_URL):
+            raise ValueError(
+                "tool_guild runs on a Guild connection, so its endpoint is the connection's; clear the node's Guild "
+                'Base URL (or set it back to https://app.guild.ai), and set a custom endpoint on the connection'
+            )
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'tool_guild has no API key of its own, and no Guild connection could be had ({e}); set its API key, '
+                'or choose a connection for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        key_id = str(fields.get('keyId') or '').strip()
+        key_secret = str(fields.get('keySecret') or '').strip()
+        if not key_id or not key_secret:
+            raise ValueError("tool_guild: the Guild connection's API key is incomplete (its id or its secret is empty)")
+        base_url = (str(fields.get('endpoint') or '').strip() or DEFAULT_BASE_URL).rstrip('/')
+        ca_pem = str(fields.get('caCertificate') or '')
+        # The session's trust bundle (guild_client.SystemTrustAdapter) loads the CA without the bound every other
+        # connection client applies, and a connection saved before the save-time check can hold a larger one: refuse
+        # it here, in the same words, before any trust is built from it
+        if len(ca_pem) > MAX_CONNECTION_CA:
+            raise ValueError(ca_problem(ca_pem, 'caCertificate'))
+        return key_id, key_secret, base_url, ca_pem
 
     def endGlobal(self) -> None:
         """Close the caller's HTTP session."""

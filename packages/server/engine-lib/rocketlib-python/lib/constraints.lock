@@ -152,7 +152,7 @@
 # requirement: regex
 # requirement: requests
 # requirement: requests>=2.34.2
-# requirement: restrictedpython
+# requirement: restrictedpython>=9.0
 # requirement: rfdetr; python_version >= "3.10"
 # requirement: rtmlib>=0.0.13
 # requirement: safetensors

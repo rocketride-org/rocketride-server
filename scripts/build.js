@@ -21,6 +21,8 @@
 // ! parseArgs() is called first and global variables are set.
 // !
 const path = require('path');
+// Node built-ins only, so it loads before the workspace is installed
+const { parseModuleArg, resolveModuleOptions, describeModuleOptions } = require('./lib/module-options');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -41,6 +43,7 @@ async function handleTermination(signal) {
 // Linux-only: only the Linux clang flags file defines it
 const CMAKE_CONFIGS = ['Release', 'RelWithDebInfo', 'Sanitize'];
 
+// The command line as the actions it asks for, the global commands among them, and the options
 function parseArgs(args) {
 	const requests = [];
 	const options = {
@@ -61,6 +64,7 @@ function parseArgs(args) {
 		buildHash: null,
 		buildStamp: null,
 		except: [], // --except=<task>: tasks left out of the global commands' expansion
+		moduleArgs: [], // flags the builder does not know, held for a module's declared options
 	};
 	const globalCommands = []; // Commands without module (e.g., just "build")
 
@@ -139,6 +143,20 @@ function parseArgs(args) {
 			options.cmakeConfig = value;
 		} else if (arg.startsWith('--taskserver=')) {
 			options.taskserver = arg.substring('--taskserver='.length);
+		} else if (arg.startsWith('--checkout=')) {
+			// container:build-on-wsl: the WSL checkout to build in
+			options.checkout = arg.substring('--checkout='.length);
+		} else if (arg.startsWith('--distro=')) {
+			// container:build-on-wsl / container:sync-from-wsl: the WSL distribution
+			options.distro = arg.substring('--distro='.length);
+		} else if (arg.startsWith('--runtime=')) {
+			// How the engine runs tasks (spawn | docker | k8s): node tests, server:dev
+			const runtime = arg.substring('--runtime='.length);
+			if (!['spawn', 'docker', 'k8s'].includes(runtime)) {
+				console.error(`Error: --runtime=${runtime}: expected 'spawn', 'docker' or 'k8s'`);
+				process.exit(1);
+			}
+			options.runtime = runtime;
 		} else if (arg.startsWith('--log=')) {
 			options.logFile = arg.substring('--log='.length);
 			currentLogFile = options.logFile; // For signal handlers
@@ -211,6 +229,11 @@ function parseArgs(args) {
 			options.buildStamp = arg.substring('--stamp='.length);
 		} else if (arg.startsWith('--except=')) {
 			options.except.push(arg.substring('--except='.length));
+		} else if (parseModuleArg(arg)) {
+			// A flag the builder does not know (its value may hold a ':'): held until the registry is
+			// loaded, then accepted only if a module whose command this run names declares it
+			// (lib/module-options); anything else is refused there as an unknown argument
+			options.moduleArgs.push(parseModuleArg(arg));
 		} else if (arg.includes(':')) {
 			// Unified model: action names like "server:build", "nodes:sync"
 			// Extract module from action name (first part before colon)
@@ -229,31 +252,7 @@ function parseArgs(args) {
 	return { requests, options, globalCommands };
 }
 
-/**
- * Expand global commands to all modules that support them
- *
- * Looks for actions like "moduleName:command" with descriptions (public actions)
- */
-function expandGlobalCommands(globalCommands, registry, options) {
-	const requests = [];
-
-	for (const command of globalCommands) {
-		for (const moduleName of registry.names()) {
-			const actionName = `${moduleName}:${command}`;
-			const actionDef = registry.getAction(actionName);
-			if (actionDef) {
-				const actionObj = typeof actionDef.action === 'function' ? actionDef.action(options) : actionDef.action;
-				// Only expand to public actions (those with descriptions)
-				if (actionObj?.description) {
-					requests.push({ module: moduleName, command: actionName });
-				}
-			}
-		}
-	}
-
-	return requests;
-}
-
+// Usage, options and the actions the registry has, for --help
 function showHelp(registry, options) {
 	console.log(`
 Rocketride Build System
@@ -280,6 +279,12 @@ Actions:`);
 		for (const cmd of cmds) {
 			console.log(`    ${cmd.full.padEnd(30)} ${cmd.description}`);
 		}
+		// The module's own flags, which only its commands take (lib/module-options)
+		const own = describeModuleOptions(mod);
+		if (own.length) {
+			console.log(`    options of ${moduleName}:`);
+			for (const line of own) console.log(line);
+		}
 	}
 
 	console.log(`
@@ -290,6 +295,9 @@ Options:
                       splits them on whitespace, so name a test with spaces by wildcard or tag
   --cmake-config=TYPE C++ build type (default: Release); repeat it on every call
                       (TYPE: Release|RelWithDebInfo|Sanitize; Sanitize = ASan + UBSan, Linux only)
+  --checkout=DIR      container:build-on-wsl: the WSL checkout to build in (or RR_WSL_CHECKOUT)
+  --distro=NAME       container:build-on-wsl, container:sync-from-wsl: the WSL distribution
+                      (default Ubuntu-22.04, or RR_WSL_DISTRO)
   --except=TASK       Leave TASK out of a global command (repeatable): test --except=ai:test
                       runs every module's test but ai's; a name not in the expansion is an error
   --force, -f         Force rebuild (ignore cache/state)
@@ -316,6 +324,8 @@ Options:
   --install-all       check-externals:run: ignore # contract-check: skip-install markers, install every requirement*.txt
   --rebuild-cache     check-externals:run: force a full re-resolve (deletes constraints.txt,
                       requirements.hash and the satisfied/ verdicts)
+  --runtime=spawn|docker|k8s  How the engine runs tasks (node tests, server:dev): a child process,
+                      a container or a Kubernetes Job; default spawn
   --saas              Enable SaaS mode
   --sequential, -s    Run modules sequentially (default: parallel)
   --simulate-gpus=N   Simulate N virtual GPUs on cuda:0 (model_server:dev)
@@ -338,6 +348,7 @@ Examples:
 `);
 }
 
+// The builder: read the command line, resolve the actions it names and run them
 async function main() {
 	const args = process.argv.slice(2);
 
@@ -429,7 +440,7 @@ async function main() {
 	}
 
 	// Expand global commands (e.g., "build" -> "build:server", "build:playground-ui", etc.)
-	let expandedRequests = expandGlobalCommands(globalCommands, registry, options);
+	let expandedRequests = registry.expandGlobalCommands(globalCommands, options);
 	try {
 		expandedRequests = require('./lib/except').applyExcept(expandedRequests, options.except, globalCommands);
 	} catch (err) {
@@ -438,6 +449,18 @@ async function main() {
 	}
 	const requests = [...explicitRequests, ...expandedRequests];
 
+	// Flags the parser held (lib/module-options): each must be an option a module of this run's
+	// commands declares. Its value lands in options under its camelCase name; any other is refused
+	if (options.moduleArgs.length) {
+		const reserved = new Set(Object.keys(options));
+		const { values, errors } = resolveModuleOptions(options.moduleArgs, requests, registry, reserved);
+		if (errors.length) {
+			for (const error of errors) console.error(`Error: ${error}`);
+			process.exit(1);
+		}
+		Object.assign(options, values);
+	}
+
 	// Handle --list-actions - show ALL registered actions across all modules
 	if (options.listActions) {
 		console.log('\nAll Registered Actions:\n');
@@ -445,7 +468,8 @@ async function main() {
 		const allActions = registry.listActions(options);
 		for (const action of allActions) {
 			const desc = action.description ? ` - ${action.description}` : '';
-			console.log(`  ${action.name}${desc}`);
+			const where = action.available ? '' : ' (not on this OS)';
+			console.log(`  ${action.name}${desc}${where}`);
 		}
 		console.log(`\nTotal: ${allActions.length} actions\n`);
 		process.exit(0);
@@ -459,6 +483,7 @@ async function main() {
 		for (const name of modules) {
 			const mod = registry.get(name);
 			console.log(`  ${name.padEnd(20)} ${mod.description || ''}`);
+			for (const line of describeModuleOptions(mod)) console.log(line);
 		}
 		console.log(`\nTotal: ${modules.length} modules\n`);
 		process.exit(0);
@@ -486,7 +511,9 @@ async function main() {
 			console.log(`${command}`);
 			console.log('─'.repeat(40));
 
-			if (actionDef) {
+			if (actionDef && !registry.isAvailable(actionDef)) {
+				console.log(`  ✖ ${registry.unavailableMessage(actionDef)}\n`);
+			} else if (actionDef) {
 				const actionObj = typeof actionDef.action === 'function' ? actionDef.action(options) : actionDef.action;
 				if (actionObj?.steps) {
 					printFlowDiagram({ steps: actionObj.steps });
@@ -516,12 +543,17 @@ async function main() {
 				.map((a) => a.name)
 				.filter((n) => {
 					const def = registry.getAction(n);
+					if (!registry.isAvailable(def)) return false;
 					const obj = typeof def?.action === 'function' ? def.action(options) : def?.action;
 					return obj?.description;
 				});
 			if (availableActions.length > 0) {
 				console.error(`Available actions: ${availableActions.join(', ')}`);
 			}
+			process.exit(1);
+		}
+		if (!registry.isAvailable(actionDef)) {
+			console.error(`Error: ${registry.unavailableMessage(actionDef)}`);
 			process.exit(1);
 		}
 	}

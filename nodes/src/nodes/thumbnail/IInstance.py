@@ -26,11 +26,12 @@ from rocketlib import AVI_ACTION, Entry, IInstanceBase, warning
 from ai.common.schema import Doc, DocMetadata
 from ai.common.image import ImageProcessor
 from ai.common.avi.descriptor import (
-    descriptor_from_payload,
+    description_from_payload,
     attach_source,
-    image_source_layer,
     forward_enriched_image,
+    current_object_path,
     inherited_or_derived_name,
+    next_stream_index,
 )
 from .IGlobal import IGlobal
 
@@ -80,7 +81,7 @@ class IInstance(IInstanceBase):
         # Handle the start of image data streaming
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the stream descriptor (source provenance), not image bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self.image_data = bytearray()  # Initialize buffer to accumulate chunks
             return self.preventDefault()  # Signal to prevent further default handling
 
@@ -147,6 +148,7 @@ class IInstance(IInstanceBase):
                     image_bytes,
                     width=thumbnail.width,
                     height=thumbnail.height,
+                    stream_index=next_stream_index(self, 'image'),
                 )
 
             # Clear the image data to free memory
@@ -162,7 +164,9 @@ class IInstance(IInstanceBase):
         Returns:
             str: The name, or None when no source name is available.
         """
-        return inherited_or_derived_name(self._source_descriptor, ext='png')
+        # an un-named source is named after the object this node is reading, which is
+        # where the engine's descriptor used to carry it
+        return inherited_or_derived_name(self._source_descriptor, ext='png', fallback_path=current_object_path(self))
 
     def writeDocuments(self, documents: list[Doc]):
         """
@@ -195,14 +199,19 @@ class IInstance(IInstanceBase):
             # self-describe, so synthesize its media layer from the decoded frame so it
             # matches the image lane, and nest the frame's existing source (the video).
             new_md = doc.metadata.model_copy()
-            new_md.source = image_source_layer(
-                size=len(base64.b64decode(doc.page_content)),
-                width=image.width,
-                height=image.height,
-                stream_index=getattr(doc.metadata, 'chunkId', None),
-                name=getattr(doc.metadata, 'name', None),
-                prior_source=getattr(doc.metadata, 'source', None),
-            )
+            # The layer this node chooses to write, as a dict: there is no shape to satisfy,
+            # so there is no helper to call. Absent values are left out rather than sent as
+            # null, and the frame's own source (the video) nests underneath
+            layer = {
+                'source_mime': 'image/png',
+                'size': len(base64.b64decode(doc.page_content)),
+                'width': image.width,
+                'height': image.height,
+                'stream_index': getattr(doc.metadata, 'chunkId', None),
+                'name': getattr(doc.metadata, 'name', None),
+                'source': getattr(doc.metadata, 'source', None),
+            }
+            new_md.source = {key: value for key, value in layer.items() if value is not None}
             self.instance.writeDocuments([Doc(type='Image', page_content=thumbnail_base64, metadata=new_md)])
 
         self.preventDefault()

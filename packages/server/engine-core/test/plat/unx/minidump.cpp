@@ -54,7 +54,7 @@ static int runCrashChild(const char *mode, const char *crashDb = nullptr,
     // re-exec'd child can compute an empty execDir(), so it can't self-locate the
     // handler sitting next to the binary. Honor a caller-provided override (CI,
     // relocated installs); otherwise use the handler next to the binary.
-    const char *handlerEnv = ::getenv("ROCKETRIDE_CRASHPAD_HANDLER");
+    const char *handlerEnv = ::getenv("RR_CRASHPAD_HANDLER");
     auto handler = (handlerEnv && *handlerEnv)
                        ? std::string(handlerEnv)
                        : _ts(application::execDir() / "crashpad_handler");
@@ -63,8 +63,8 @@ static int runCrashChild(const char *mode, const char *crashDb = nullptr,
     REQUIRE(pid >= 0);
     if (pid == 0) {
         ::setenv("RR_CRASH_CHILD", mode, 1);
-        ::setenv("ROCKETRIDE_CRASHPAD_HANDLER", handler.c_str(), 1);
-        if (crashDb) ::setenv("ROCKETRIDE_CRASHDB_DIR", crashDb, 1);
+        ::setenv("RR_CRASHPAD_HANDLER", handler.c_str(), 1);
+        if (crashDb) ::setenv("RR_CRASHDB_DIR", crashDb, 1);
         char *const argv[] = {const_cast<char *>(exe.c_str()),
                               const_cast<char *>(dumpsFlag), nullptr};
         ::execv(exe.c_str(), argv);
@@ -85,10 +85,10 @@ static int runCrashChild(const char *mode, const char *crashDb = nullptr,
 
 // Crashpad's handler is out-of-process, so a crash must be observed from a
 // separate process. crashpad_handler is copied next to the test binary by
-// CMake; ROCKETRIDE_CRASHPAD_HANDLER can override. Skips if neither is present.
+// CMake; RR_CRASHPAD_HANDLER can override. Skips if neither is present.
 TEST_CASE("crashpad") {
     auto handler = application::execDir() / "crashpad_handler";
-    if (!plat::env("ROCKETRIDE_CRASHPAD_HANDLER") && !file::exists(handler)) {
+    if (!plat::env("RR_CRASHPAD_HANDLER") && !file::exists(handler)) {
         WARN("crashpad_handler not found next to test binary; skipping");
         return;
     }

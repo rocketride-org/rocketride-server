@@ -260,22 +260,28 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
         const Text detail = Text{e.GetMessage()};
         // The advice is chosen BEFORE the macro: a preprocessor directive
         // cannot sit inside a macro's argument list
+        // THE ADVICE NO LONGER OFFERS THE OFF SWITCH, because there is
+        // none: a connection cannot turn the certificate check off any
+        // more, and a stored "false" from before the removal means
+        // nothing. So the one answer a person has is the authority's own
+        // certificate - a self-signed store's included, since such a store
+        // is its own authority - and the advice says where it goes
 #if ROCKETRIDE_PLAT_WIN
         // WINDOWS: the connection's CA certificate field cannot be applied
         // by this SDK build (it verifies against the Windows certificate
         // store), so the advice is the one that works here
         const TextView advice =
-            ". For a store behind a private CA, install that CA in the "
-            "Windows certificate store for this engine: on Windows this "
-            "node cannot use its S3 connection's CA certificate (optional) "
-            "field. For a self-signed store, turn off Verify the store's "
-            "certificate";
+            ". For a store behind a private CA, or a self-signed store, "
+            "install that certificate in the Windows certificate store for "
+            "this engine: on Windows this node cannot use its S3 "
+            "connection's CA certificate (optional) field. Certificate "
+            "verification can no longer be turned off";
 #else
         const TextView advice =
-            ". For a store behind a private CA, give that CA in its S3 "
-            "connection's CA certificate (optional) field in Settings > "
-            "Agent Connections; only for a self-signed store, turn off "
-            "Verify the store's certificate";
+            ". For a store behind a private CA, or a self-signed store, "
+            "give that certificate in its S3 connection's CA certificate "
+            "(optional) field in Settings > Agent Connections. Certificate "
+            "verification can no longer be turned off";
 #endif
         return APERRLL(ServiceObjectStore, Ec::RequestFailed, _location,
                        _ts("The S3 store could not be reached",

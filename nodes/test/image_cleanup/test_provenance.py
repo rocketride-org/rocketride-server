@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 from rocketlib import AVI_ACTION
-from ai.common.avi.descriptor import build_stream_descriptor, descriptor_to_payload
+from ai.common.avi.descriptor import description_to_payload
 
 NODES_SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes'
 # Move to the front rather than "insert only if absent": another test dir already on
@@ -68,14 +68,7 @@ def _send(inst, action, mime, buffer):
 def _frame_descriptor_payload():
     """A frame descriptor (image/png with a nested video source), serialized for the BEGIN slot."""
     video = {'source_mime': 'video/mp4', 'duration': 74.05}
-    frame = build_stream_descriptor(
-        None,
-        'image',
-        objectId='v1',
-        parent='/inbox/BBC.mp4',
-        permissionId=0,
-        signature='s',
-        nodeId='n',
+    frame = description_to_payload(
         origin='extracted',
         source_mime='image/png',
         size=40213,
@@ -83,7 +76,7 @@ def _frame_descriptor_payload():
         name='BBC.frame0.png',
         source=video,
     )
-    return descriptor_to_payload(frame)
+    return frame
 
 
 def test_image_cleanup_forwards_nested_source_and_name():
@@ -102,6 +95,8 @@ def test_image_cleanup_forwards_nested_source_and_name():
     _, begin_mime, begin_payload = capture.calls[0]
     assert begin_mime == 'image/png'
 
+    # The BEGIN carries the whole descriptor the node built - {type, metadata} - which
+    # the engine forwards untouched; it used to wrap these fields in one of its own
     payload = json.loads(begin_payload.decode('utf-8'))
     # The transform's own size at the top; the input's chain nested under `source`.
     assert payload['size'] == len(_OUT_BYTES)

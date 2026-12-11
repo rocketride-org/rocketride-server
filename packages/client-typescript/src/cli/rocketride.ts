@@ -36,7 +36,6 @@
  *   store dir/type/write/...   File store operations
  *   app create/deploy/verify   App lifecycle
  *   pipe new                   Pipeline scaffold (no connection)
- *   node convert <files...>    Convert an old-format node definition (no connection)
  *   deploy add/list/publish/.. Deploy lifecycle (deployment target)
  *   profile run/start/tree/..  Profile the server process or a pipeline
  *
@@ -133,7 +132,7 @@ Getting started:
 Connections (.env, written by 'rocketride login' / 'init'):
   ROCKETRIDE_URI / ROCKETRIDE_APIKEY                 development: start, upload, validate,
                                                      store, profile, app create, app dev
-                                                     (pipe new and node convert need no connection)
+                                                     (pipe new needs no connection)
   ROCKETRIDE_DEPLOY_URI / ROCKETRIDE_DEPLOY_APIKEY   deployment target: deploy *, app deploy,
                                                      publish, versions, and other lifecycle verbs
 

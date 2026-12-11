@@ -577,7 +577,9 @@ class DataMixin(DAPClient):
                 or an address, bare or rooted (``@<team>/...``, ``=team/<tid>/...``),
                 the open resolves the way ``submit()`` resolves a name
             objinfo: Optional metadata about your data (e.g., {"name": "my_data.csv"})
-            mime_type: MIME type of your data (auto-detected if not provided)
+            mime_type: MIME type of your data (``application/octet-stream`` when not
+                given: a pipe is opened before any data is written, so there is nothing
+                here to detect from -- unlike ``send()``, which has the payload)
             provider: Optional provider specification
             params: Per-call parameter values by public name (the pipeline's
                 ``parameters`` map); an unknown name is refused by the server
@@ -639,7 +641,8 @@ class DataMixin(DAPClient):
                 the open resolves the way ``submit()`` resolves a name
             data: Your data as string or bytes to process
             objinfo: Optional metadata about the data (e.g., {"name": "data.txt"})
-            mimetype: MIME type of the data (auto-detected if not specified)
+            mimetype: MIME type of the data. Not given, a str is sent as ``text/plain``
+                and bytes as ``application/octet-stream``
 
             params: Per-call parameter values by public name (the pipeline's
                 ``parameters`` map); an unknown name is refused by the server
@@ -673,6 +676,14 @@ class DataMixin(DAPClient):
         # Convert string to bytes if needed
         if isinstance(data, str):
             buffer = data.encode('utf-8')
+            # The documented detection, finally done. A string with no mimetype opened the
+            # pipe as application/octet-stream -- the pipe's own default, for data nothing
+            # has looked at -- so a node that branches on text took the branch for bytes,
+            # and the one call shape where the type is not a guess was the one that
+            # guessed wrong: a str IS text, and this method has just encoded it as UTF-8.
+            # Bytes keep the octet-stream default, because there nothing can be detected
+            # without reading the payload.
+            mimetype = mimetype or 'text/plain'
         elif isinstance(data, bytes):
             buffer = data
         else:

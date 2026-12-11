@@ -976,6 +976,42 @@ function conformanceSource(maxN, versionsDir = VERSIONS_DIR) {
 }
 
 /**
+ * Undo a failed re-mint: put vN's previous text back (when it was being
+ * rewritten), restore the derived files and remove the scratch folder. Each
+ * step runs whatever the one before it did, and a step that fails is reported
+ * on its own line and never raised: the error that stopped the re-mint stays the
+ * one its caller raises, never hidden behind a failed recovery (a vN that can be
+ * read but not written, say).
+ *
+ * @param {object} undo
+ * @param {boolean} undo.changed - Whether vN was being rewritten.
+ * @param {string} undo.versionPath - vN's file.
+ * @param {string} undo.original - vN's text before the re-mint.
+ * @param {() => void} undo.restoreDerived - Puts the derived files back.
+ * @param {() => void} [undo.cleanupFn] - Removes the scratch folder.
+ */
+function recoverFailedRemint({ changed, versionPath, original, restoreDerived, cleanupFn = cleanup }) {
+	const report = (what, failure) => console.error(`[shell:freeze --remint] ${what}: ${failure && failure.message}`);
+	if (changed) {
+		try {
+			fs.writeFileSync(versionPath, original);
+		} catch (failure) {
+			report(`could not put ${versionPath} back`, failure);
+		}
+	}
+	try {
+		restoreDerived();
+	} catch (failure) {
+		report('could not restore the derived contract files', failure);
+	}
+	try {
+		cleanupFn();
+	} catch (failure) {
+		report('could not remove the scratch folder', failure);
+	}
+}
+
+/**
  * The newest version whose floors hold while v<prev> is re-minted: the one
  * before it. v<prev> is the in-progress version, never released (the re-mint
  * refuses a published one), so the live surface may lose a member only it
@@ -1224,13 +1260,8 @@ function main() {
 			changed = extractBundleBody(original) !== candidateBody.trim();
 			if (changed) writeVersion(prev, candidateBody, 'shell:remint');
 		} catch (err) {
-			// The derived files and the scratch folder are put back even when putting vN back throws
-			try {
-				if (changed) fs.writeFileSync(versionPath, original);
-			} finally {
-				restoreDerived();
-				cleanup();
-			}
+			// Undone in full, and the error that stopped the re-mint is the one raised
+			recoverFailedRemint({ changed, versionPath, original, restoreDerived });
 			throw err;
 		}
 
@@ -1242,14 +1273,9 @@ function main() {
 			writeApiVersion(prev);
 		} catch (err) {
 			// Put the previous vN back, and the derived files committed with it,
-			// so the tree stays as it was: the derived files even when putting vN
-			// back throws
-			try {
-				if (changed) fs.writeFileSync(versionPath, original);
-			} finally {
-				restoreDerived();
-				cleanup();
-			}
+			// so the tree stays as it was; the error that stopped the re-mint is
+			// the one raised
+			recoverFailedRemint({ changed, versionPath, original, restoreDerived });
 			throw err;
 		}
 		cleanup();
@@ -1335,4 +1361,4 @@ function main() {
 // re-mint's floor rule, without running a freeze.
 if (require.main === module) main();
 
-module.exports = { declarationTexts, conformanceSource, remintFloorVersion };
+module.exports = { declarationTexts, conformanceSource, remintFloorVersion, recoverFailedRemint };

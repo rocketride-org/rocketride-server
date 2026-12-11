@@ -2108,7 +2108,9 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.params - Per-call parameter values by public name
 	 * @param options.data - The payload (a string is sent as UTF-8)
 	 * @param options.objinfo - Object metadata for the payload
-	 * @param options.mimetype - The payload's MIME type (default `application/octet-stream`)
+	 * @param options.mimetype - The payload's MIME type. Omitted, a string payload is sent as
+	 *                 `text/plain` and binary as `application/octet-stream`, whether the payload
+	 *                 travels inline or through a pipe
 	 * @param options.onSSE - Callback for the request's SSE events
 	 * @param options.threads - Engine threads (spec calls only)
 	 * @param options.args - Engine arguments (spec calls only)
@@ -2159,7 +2161,15 @@ export class RocketRideClient extends DAPClient {
 		if (app !== undefined) {
 			refuseBesideApp({ appId });
 		}
-		const data = typeof options.data === 'string' ? new TextEncoder().encode(options.data) : options.data;
+		// Whether the payload is text is read HERE, beside the payload itself, because everything
+		// below may be reached through an await: a `filepath` call reads the file, and a caller that
+		// reuses its options object can replace `options.data` while that read is in flight. Reading
+		// it again later would send the payload captured on this line and label it from whatever
+		// replaced it -- bytes sent as `text/plain`. The Python client reads its own flag in the same
+		// place, and is safe twice over, since its payload is a parameter rather than a caller's object
+		const payload = options.data;
+		const sentText = typeof payload === 'string';
+		const data = typeof payload === 'string' ? new TextEncoder().encode(payload) : payload;
 
 		// Step 2: the request arguments
 		const arguments_: Record<string, unknown> = {};
@@ -2179,7 +2189,16 @@ export class RocketRideClient extends DAPClient {
 			}
 			arguments_.pipeline = JSON.parse(JSON.stringify(spec));
 		}
-		const optional: Record<string, unknown> = { source, params, objinfo, mimetype, threads, args, ttl, pipelineTraceLevel, appId };
+		// A string payload with no type is text on EVERY path. `send()` applies that rule in the
+		// branch that encodes a string, which covers the streaming path below; the inline path never
+		// reached it -- an undefined `mimetype` is dropped from the arguments and the server fills
+		// `application/octet-stream`, so the same call meant text or binary depending on whether the
+		// payload happened to fit inline. Binary keeps the server's default, because there nothing
+		// can be detected without reading the payload, and an explicit `mimetype` still wins.
+		// From the flag captured with the payload, never from `options.data` again (see above) and
+		// never from `data`, which is already encoded and so never a string
+		const sentType = mimetype ?? (sentText ? 'text/plain' : undefined);
+		const optional: Record<string, unknown> = { source, params, objinfo, mimetype: sentType, threads, args, ttl, pipelineTraceLevel, appId };
 		for (const [key, value] of Object.entries(optional)) {
 			if (value !== undefined) arguments_[key] = value;
 		}
@@ -2223,7 +2242,7 @@ export class RocketRideClient extends DAPClient {
 		// Step 4: stream on the control the server answered with: its id rides
 		// the token slot, so the data path lands on that control without a
 		// second resolution.
-		const result = await this.send(stamps.token, data, objinfo ?? {}, mimetype, onSSE, undefined, params);
+		const result = await this.send(stamps.token, data, objinfo ?? {}, sentType, onSSE, undefined, params);
 		return { ...(result ?? {}), ...stamps };
 	}
 
@@ -2470,6 +2489,12 @@ export class RocketRideClient extends DAPClient {
 		let buffer: Uint8Array;
 		if (typeof data === 'string') {
 			buffer = new TextEncoder().encode(data);
+			// The documented detection, finally done: a string with no mimetype opened the pipe
+			// as application/octet-stream -- the pipe's own default, for data nothing has looked
+			// at -- so a node that branches on text took the branch for bytes. A string IS text,
+			// and this method has just encoded it as UTF-8. Binary keeps octet-stream, because
+			// there nothing can be detected without reading the payload.
+			mimetype = mimetype ?? 'text/plain';
 		} else if (data instanceof Uint8Array) {
 			buffer = data;
 		} else {

@@ -14,7 +14,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const AdmZip = require('adm-zip');
 
-const { packageNode, contentDigest, syncNodes, isTestNode, NODES_CONTRACT } = require('./tasks');
+const { packageNode, contentDigest, syncNodes, isTestNode, NODES_CONTRACT, capture } = require('./tasks');
 
 // What every test node declares in each of its services files, and no packaged node may declare
 // together: a test node added under another name fails here rather than in a release
@@ -303,6 +303,17 @@ test('in this tree every test node is left out, and no node left in declares its
 		names.filter((name) => !isTestNode(name) && !kept.includes(name)).sort()
 	);
 	fs.rmSync(out, { recursive: true, force: true });
+});
+
+test('a command that does not finish by its deadline is killed and reported', async () => {
+	const started = Date.now();
+	const result = await capture(process.execPath, ['-e', 'setTimeout(() => {}, 1e6)'], { timeout: 200 });
+	assert.ok(Date.now() - started < 5000);
+	assert.strictEqual(result.timedOut, true);
+	assert.notStrictEqual(result.code, 0);
+	assert.notStrictEqual(result.code, -1);
+	assert.match(result.stderr, /did not answer within 0\.2 s/);
+	assert.strictEqual((await capture(process.execPath, ['-e', 'process.stdout.write("ok")'])).stdout, 'ok');
 });
 
 test('the index contract is the one the engine reads', () => {

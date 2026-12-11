@@ -33,6 +33,7 @@ const SPINE = [
 		items: [
 			{ id: 'quickstart', label: 'Overview' },
 			{ id: 'quickstart/coding-agents', label: 'Use from a coding agent' },
+			{ id: 'quickstart/first-agent', label: 'Build your first agent' },
 			{ id: 'quickstart/ide-walkthrough', label: 'Build in your IDE' },
 			{ id: 'quickstart/sdk-integration', label: 'Integrate with an SDK' },
 			{ id: 'quickstart/cli', label: 'Run from the CLI' },
@@ -46,6 +47,7 @@ const SPINE = [
 			{ id: 'concepts/runtime-engine', label: 'Runtime & Engine' },
 			{ id: 'concepts/nodes', label: 'Nodes' },
 			{ id: 'concepts/agents-tools-skills', label: 'Agents & Tools' },
+			{ id: 'concepts/how-agents-run', label: 'How Agents Run' },
 			{ id: 'concepts/execution-model', label: 'Execution Model' },
 			{ id: 'concepts/apps', label: 'Apps' },
 		],
@@ -63,9 +65,13 @@ const SPINE = [
 		label: 'Guides',
 		items: [
 			{ id: 'guides/error-handling', label: 'Error Handling' },
+			{ id: 'guides/testing-pipelines', label: 'Test Your Pipelines' },
+			{ id: 'guides/debugging', label: 'Debug a Pipeline' },
 			{ id: 'guides/performance', label: 'Performance' },
 			{ id: 'guides/advanced-agents', label: 'Advanced Agents' },
 			{ id: 'guides/best-practices', label: 'Best Practices' },
+			{ id: 'guides/human-in-the-loop', label: 'Human Approval and Review Loops' },
+			{ id: 'guides/framework-agents', label: 'Framework Agent Nodes' },
 			// Placeholder until the content pass (plan phase 2).
 			{ id: 'guides/observability', label: 'Observability' },
 			{
@@ -109,6 +115,7 @@ const SPINE = [
 			{ id: 'operate', label: 'Choose How to Run' },
 			{ id: 'operate/cloud', label: 'Cloud' },
 			{ id: 'operate/cloud-databases', label: 'Cloud Databases' },
+			{ id: 'operate/portability', label: 'Portability and Licensing' },
 			{
 				label: 'Self-hosting',
 				items: [
@@ -117,6 +124,7 @@ const SPINE = [
 					// (plan phase 2); production is seeded from the old
 					// performance page's topology section.
 					{ id: 'operate/self-hosting/docker', label: 'Docker' },
+					{ id: 'operate/self-hosting/task-containers', label: 'Tasks in Containers' },
 					{ id: 'operate/self-hosting/kubernetes', label: 'Kubernetes' },
 					{ id: 'operate/self-hosting/production', label: 'Production' },
 				],
@@ -141,6 +149,7 @@ const SPINE = [
 			{ id: 'support/contributing', label: 'Contributing' },
 			{ id: 'support/security-policy', label: 'Security Policy' },
 			{ id: 'support/release-notes', label: 'Release Notes' },
+			{ id: 'support/versioning-and-stability', label: 'Versioning and Stability' },
 		],
 	},
 ];

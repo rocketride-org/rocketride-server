@@ -1040,35 +1040,30 @@ class IFilterInstance(IServiceFilterInstance, Protocol):
 # need no bookkeeping of their own.
 # =========================================================================
 
-#: Doc.type values marking a media BEGIN payload as a stream descriptor. Mirrors
-#: ai.common.avi.descriptor.STREAM_TYPES and testdata/contracts/descriptor_keys.json;
-#: kept as a literal because rocketlib must not import ai at runtime.
-_AVI_STREAM_TYPES = ('VideoStream', 'AudioStream', 'ImageStream')
-
 #: Media handlers wrapped on every subclass, mapped to the lane they serve.
 _AVI_MEDIA_METHODS = {'writeImage': 'image', 'writeAudio': 'audio', 'writeVideo': 'video'}
 
 
 def _avi_declared_size(payload: Any) -> Optional[int]:
     """
-    Read the byte count a media BEGIN payload declares.
+    Read the byte count a media BEGIN payload declares, if it declares one.
 
-    Only the size is wanted, so this deliberately accepts payloads that
-    ``ai.common.avi.descriptor.descriptor_from_payload`` rejects: that parser also
-    demands ``metadata.objectId``, which the C++ builder emits only when the entry
-    carries one. A stream can declare a perfectly usable size without it.
+    A producer describes its stream in whatever JSON it chooses, or not at all, so this
+    asks one question of that JSON - does it name a ``size``? - and answers None to
+    everything else: no payload, bytes that are not JSON, JSON that is not an object, no
+    ``size`` key, or a ``size`` that is not a non-negative whole number. A stream whose
+    size is unknown is simply not checked, which is the whole of the rule: this lane may
+    hold a producer to a number it declared and to nothing else.
 
-    A ``type`` marker is required, though. With ``ROCKETRIDE_STREAM_DESCRIPTOR=0``
-    the engine forwards the producer's own enrichment unwrapped, and that carries a
-    ``size`` but never a ``type`` — reading it would make the kill switch quietly
-    change behaviour instead of disabling the feature.
+    No key is required of a producer here and none is inferred. There is no marker to
+    recognise a description by and nothing to recognise: the LANE already says whether
+    these bytes are audio, video or an image.
 
     Args:
         payload (Any): The raw BEGIN byte slot.
 
     Returns:
-        Optional[int]: The declared size, or None when the payload is not a stream
-        descriptor or declares no usable size.
+        Optional[int]: The declared size, or None when none was declared.
     """
     if not payload:
         return None
@@ -1076,12 +1071,9 @@ def _avi_declared_size(payload: Any) -> Optional[int]:
         data = json.loads(bytes(payload).decode('utf-8'))
     except (UnicodeDecodeError, ValueError):
         return None
-    if not isinstance(data, dict) or data.get('type') not in _AVI_STREAM_TYPES:
+    if not isinstance(data, dict):
         return None
-    metadata = data.get('metadata')
-    if not isinstance(metadata, dict):
-        return None
-    size = metadata.get('size')
+    size = data.get('size')
     if isinstance(size, bool) or not isinstance(size, int) or size < 0:
         return None
     return size
@@ -2096,17 +2088,27 @@ class IInstanceBase:
 
     def _avi_reset_lanes(self) -> None:
         """
-        Report and clear whatever the finished object left pending.
+        Report and clear whatever the finished object left pending, and start the numbering again.
 
         Runs from ``open()``, which reports but never commits: the current object is
         already the next one by then. The reset matters in its own right — an object
         can end still owing trailing ENDs, and carrying that debt across the boundary
         would swallow the next object's genuine ones.
+
+        It also clears the producer's stream numbering (``descriptor.next_stream_index``
+        keeps its count under ``_stream_counts``), because ``stream_index`` counts per
+        OBJECT and this is the object boundary. That helper also starts again when the
+        current object's id changes, but an id is not a boundary: a held pipe can close an
+        object and reopen THE SAME id on this same instance, and then the id has not
+        changed while the object has. The open is the boundary, so the open clears it.
         """
         for lane, state in (getattr(self, '_avi_lanes', None) or {}).items():
             if state.open:
                 self._avi_warn_lost(lane, state)
             state.reset()
+        # The next object's first stream on any lane is 0 again
+        if getattr(self, '_stream_counts', None) is not None:
+            self._stream_counts = {}
 
     def preventDefault(self) -> None:
         """Prevent the default action from occurring."""

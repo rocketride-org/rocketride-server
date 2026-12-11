@@ -1,4 +1,6 @@
 import argparse
+import json
+import os
 import sys
 import asyncio
 import threading
@@ -27,6 +29,10 @@ from engLib import debug, warning
 
 class TaskNotPrivateError(RuntimeError):
     """The task should be private and is not; __main__ exits non-zero on it."""
+
+
+class TaskRequirementsError(RuntimeError):
+    """The published nodes the pipeline names cannot be installed together; __main__ exits non-zero on it."""
 
 
 # Total budget for the shared WebServer to come up: the startup callback plus
@@ -321,20 +327,43 @@ def _is_listening(server: Optional[Any]) -> bool:
     return bool(getattr(getattr(server, 'server', None), 'started', False))
 
 
-def _announce_channel(server: Optional[Any]) -> None:
-    """Tell the engine the listener is up, then that startup requests are over.
+def _announce_channel(server: Optional[Any], future: Optional[Any] = None) -> None:
+    """Tell the engine the listener is up, then that startup requests are over, whenever the listener binds.
 
     Startup-only requests to the engine belong between the two signals;
     there are none yet, so the startup phase closes at once. A server that
     never bound gets no signal: the engine would dial a port nobody holds.
 
+    A listener that is not up yet, on a server that is still starting (a
+    loaded machine can take longer than the startup budget), is announced
+    when it binds, by a watcher, and not never: the startup wait gives up
+    after its budget so the subprocess goes on, and before this the engine
+    was then never told, so it never dialled the data channel and the
+    pipeline's input never arrived. The watcher stops without a signal if
+    ``serve()`` ends first.
+
     Args:
         server: The WebServer from ``_setup_shared_web_server``, or ``None``.
+        future: The ``serve()`` future, or ``None`` when there is no server.
     """
-    if not _is_listening(server):
+    if _is_listening(server):
+        _channel_signal('1')
+        _channel_signal('2')
         return
-    _channel_signal('1')
-    _channel_signal('2')
+    if server is None or future is None or future.done():
+        return
+
+    def announce_when_listening() -> None:
+        """Poll until the listener binds (signal) or ``serve()`` ends (no signal)."""
+        while not future.done():
+            if _is_listening(server):
+                debug('shared WebServer began listening after the startup wait; announcing the channel now')
+                _channel_signal('1')
+                _channel_signal('2')
+                return
+            time.sleep(_SHARED_SERVER_POLL_INTERVAL_SECONDS)
+
+    threading.Thread(target=announce_when_listening, name='announce-channel', daemon=True).start()
 
 
 def require_shared_web_server(node_name: str) -> Any:
@@ -402,6 +431,42 @@ def _teardown_shared_web_server(server: Optional[Any], future: Optional[Any]) ->
             future.result(timeout=_SHARED_SERVER_SHUTDOWN_TIMEOUT_SECONDS)
         except Exception as e:
             debug(f'shared WebServer serve() future raised: {e}')
+
+
+def _solve_published_requirements() -> None:
+    """Solve the requirements of the published nodes the pipeline names around the server's pins, before they load.
+
+    A published node's provider is ``<developerId>.<name>`` and its folder ``nodes/<developerId>__<name>``;
+    the server's own solve already holds every other node's.
+
+    Raises:
+        TaskRequirementsError: Two of them, or one and the server, cannot be installed together.
+    """
+    import importlib.util
+
+    # The server names the run's published folders; a run with none (the rail off included) solves nothing here
+    try:
+        published = json.loads(os.environ.get('RR_PUBLISHED_NODES') or '{}')
+    except ValueError:
+        published = {}
+    if not isinstance(published, dict) or not published:
+        return
+
+    from depends import RequirementsConflict, ensure_run_constraints
+
+    dirs = set()
+    for module in published:
+        spec = importlib.util.find_spec(f'nodes.{module}')
+        if spec and spec.submodule_search_locations:
+            dirs.add(list(spec.submodule_search_locations)[0])
+    if not dirs:
+        return
+    try:
+        ensure_run_constraints(sorted(dirs))
+    except RequirementsConflict as e:
+        message = f'Refusing to run: {e}'
+        warning(message)
+        raise TaskRequirementsError(message) from e
 
 
 def run():
@@ -482,7 +547,10 @@ def run():
         debug(f'failed to mirror shared_web_server into ai.node: {e}')
 
     # Let the engine connect now, before the pipeline exists
-    _announce_channel(shared_web_server)
+    _announce_channel(shared_web_server, _shared_web_server_future)
+
+    # The run's published nodes are on disk (EaaS placed them); solve their requirements before they load
+    _solve_published_requirements()
 
     # Block direct GPU library imports (torch, tensorflow, etc.) when running
     # in model server mode — all GPU inference goes through ModelClient RPC
@@ -527,7 +595,7 @@ if __name__ == '__main__':
     try:
         run()
 
-    except TaskNotPrivateError:
+    except (TaskNotPrivateError, TaskRequirementsError):
         # Non-zero exit with no >EXIT event: the engine records the task as
         # ended abnormally rather than completed.
         sys.exit(1)

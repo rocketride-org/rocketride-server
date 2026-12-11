@@ -58,6 +58,7 @@ from ai.account.server_bus import (
     install_server_bus,
 )
 from ai.egress.keyring import keyring_backend, set_keyring_backend
+from ai.modules.task import credential_scrub
 from ai.modules.task.task_engine import TaskEngine, filter_subprocess_env
 from ai.common.utils.outbound import Outbound
 from ai.modules.task.task_server import ControlRegistry, EgressStartError, OutboundStartError, TaskServer
@@ -80,6 +81,28 @@ def bus():
     install_server_bus(fresh)
     yield fresh
     install_server_bus(None)
+
+
+@pytest.fixture(autouse=True)
+def operator_group(monkeypatch):
+    """
+    No operator group held around any test here, and no developer's own proxy variables read into one.
+
+    ``start_egress`` holds the outbound proxy's password, and those of the server's ambient ``HTTP_PROXY``,
+    ``HTTPS_PROXY`` and ``ALL_PROXY``, in a masking group every later masking call in the process reads
+    (``credential_scrub.register_operator``). A test that started egress would leave it for every later test on its
+    worker to mask with, and a developer's real proxy password would join it. The ambient variables are unset in
+    either case, so a test that wants one sets it, and the group is removed before and after: cleared, not saved and
+    restored, as for the keyring (tests/conftest.py).
+    """
+    for name in credential_scrub.AMBIENT_PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    with credential_scrub._lock:
+        credential_scrub._held.pop(credential_scrub.OPERATOR_KEY, None)
+    yield
+    with credential_scrub._lock:
+        credential_scrub._held.pop(credential_scrub.OPERATOR_KEY, None)
 
 
 class _LaunchStop(Exception):
@@ -170,7 +193,11 @@ def _launchable(ts: TaskServer, *, runtime: str = 'spawn', start=None):
 
     # A runtime that delivers the launch line (as spawn does): it rides the spec
     t._launcher = SimpleNamespace(
-        name=runtime, task_data_path=tempfile.gettempdir(), start=start or record, delivers_launch_line=True
+        name=runtime,
+        task_data_path=tempfile.gettempdir(),
+        start=start or record,
+        delivers_launch_line=True,
+        isolated=False,
     )
     return t, launches
 
@@ -487,6 +514,64 @@ async def test_an_outbound_setting_with_the_egress_service_off_stops_the_boot(mo
     assert 'S3cret' not in str(stopped.value)
 
 
+@pytest.mark.parametrize(
+    ('runtime', 'variable'),
+    [
+        ('docker', 'RR_OUTBOUND_PROXY'),
+        ('docker', 'RR_OUTBOUND_CA_FILE'),
+        ('k8s', 'RR_OUTBOUND_PROXY'),
+        ('k8s', 'RR_OUTBOUND_CA_FILE'),
+    ],
+)
+async def test_an_outbound_setting_with_tasks_in_containers_or_pods_stops_the_boot(
+    monkeypatch, file_keyring, tmp_path, runtime, variable
+):
+    """The egress block reaches spawn tasks alone: under docker or k8s the setting would reach none."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    monkeypatch.delenv('RR_OUTBOUND_PROXY', raising=False)
+    monkeypatch.delenv('RR_OUTBOUND_CA_FILE', raising=False)
+    if variable == 'RR_OUTBOUND_PROXY':
+        monkeypatch.setenv(variable, 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128')
+    else:
+        cert = tmp_path / 'operator.pem'
+        cert.write_text(_operator_pem(tmp_path), encoding='ascii')
+        monkeypatch.setenv(variable, str(cert))
+    ts = _server(config={'runtime': runtime})
+
+    with pytest.raises(OutboundStartError) as stopped:
+        ts.start_egress()
+
+    message = str(stopped.value)
+    assert message.startswith(
+        'The outbound setting cannot be used: RR_OUTBOUND_PROXY or RR_OUTBOUND_CA_FILE is set, but tasks run '
+        f'under --runtime={runtime}: '
+    )
+    assert variable in message
+    # Never the value: no proxy URL (its password), no file's path or content
+    for value in ('S3cret', 'ops', 'proxy.corp', str(tmp_path), 'operator.pem', 'BEGIN CERTIFICATE'):
+        assert value not in message
+    built.assert_not_called()
+    assert ts._outbound is None
+
+
+@pytest.mark.parametrize('config', [{}, {'runtime': ''}, {'runtime': 'spawn'}], ids=['unset', 'empty', 'spawn'])
+async def test_an_outbound_setting_with_spawn_tasks_starts_the_server_as_before(monkeypatch, file_keyring, config):
+    """Spawn, named or by default, is the runtime the block reaches: the service starts and keeps the setting."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    monkeypatch.setenv('RR_OUTBOUND_PROXY', 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128')
+    monkeypatch.delenv('RR_OUTBOUND_CA_FILE', raising=False)
+    ts = _server(config=config)
+
+    ts.start_egress()
+
+    built.return_value.start.assert_called_once_with()
+    assert ts._egress is built.return_value
+    assert ts._outbound is not None and ts._outbound.proxy == 'http://proxy.corp.example:3128'
+    await ts.shutdown()
+
+
 async def test_unset_the_launch_block_is_what_it_was(monkeypatch):
     monkeypatch.delenv('RR_OUTBOUND_PROXY', raising=False)
     monkeypatch.delenv('RR_OUTBOUND_CA_FILE', raising=False)
@@ -508,6 +593,65 @@ def _operator_pem(directory) -> str:
     spec.loader.exec_module(module)
     cert, _key = module.make_cert(Path(directory))
     return Path(cert).read_text(encoding='ascii')
+
+
+def test_the_start_masks_the_operators_proxy_password_and_the_ambient_ones(monkeypatch, file_keyring):
+    """start_egress holds the outbound proxy's password, and the ambient proxy variables' ones, for every control."""
+    monkeypatch.setenv('RR_OUTBOUND_PROXY', 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128')
+    monkeypatch.delenv('RR_OUTBOUND_CA_FILE', raising=False)
+    monkeypatch.setenv('HTTPS_PROXY', 'http://corp:Ambient-pw-77@proxy.corp.example:8080')
+    started = _Service()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: started)
+    ts = _server()
+    started.start = lambda: None
+    try:
+        ts.start_egress()
+        masked = credential_scrub.mask('a pr0xy-S3cret! b pr0xy-S3cret%21 c Ambient-pw-77', ['any-control'])
+        assert masked == 'a *** b *** c ***'
+    finally:
+        credential_scrub._held.pop(credential_scrub.OPERATOR_KEY, None)
+
+
+#: The password the pair below starts egress with; the second test checks that nothing masks it any more
+_OUTBOUND_LOGIN_WORD = 'Leaked-pr0xy-pw-1'
+#: An ambient proxy password, as a developer's own HTTPS_PROXY would carry one
+_AMBIENT_LOGIN_WORD = 'Dev-machine-pw-2'
+
+
+def test_a_start_holds_the_operators_group_past_its_own_return(monkeypatch, file_keyring):
+    """
+    The first of a pair: a start holds the group and this test leaves it held, as the other starts here do.
+
+    In file order, the test after it is the next one on the same worker, and it must find nothing held
+    (operator_group removes it). An ambient HTTPS_PROXY is set too, as a developer's machine would have it.
+    """
+    monkeypatch.setenv('RR_OUTBOUND_PROXY', f'http://ops:{_OUTBOUND_LOGIN_WORD}@proxy.corp.example:3128')
+    monkeypatch.delenv('RR_OUTBOUND_CA_FILE', raising=False)
+    monkeypatch.setenv('HTTPS_PROXY', f'http://dev:{_AMBIENT_LOGIN_WORD}@proxy.home.example:8080')
+    started = _Service()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: started)
+    ts = _server()
+    started.start = lambda: None
+    ts.start_egress()
+    assert credential_scrub.held_count(credential_scrub.OPERATOR_KEY) > 0
+    assert credential_scrub.mask(f'{_OUTBOUND_LOGIN_WORD} {_AMBIENT_LOGIN_WORD}', ['any-control']) == '*** ***'
+
+
+def test_a_later_test_finds_no_operator_group_an_earlier_start_left():
+    """
+    The second of the pair: the group the start before it held is gone, the ambient password with it.
+
+    Without operator_group this fails whenever it runs after the first on its worker: both passwords the earlier
+    start held still mask this test's text. No ambient proxy variable is left for a start here to read either.
+    """
+    # The ordering limit: this proves the fixture only when it runs after the first of the pair on the same worker,
+    # as it does in file order (-p no:randomly, one worker or any xdist split that keeps the file together). Shuffled
+    # by pytest-randomly or split across workers it can pass without proving anything; it never fails falsely
+    assert credential_scrub.held_count(credential_scrub.OPERATOR_KEY) == 0
+    text = f'{_OUTBOUND_LOGIN_WORD} {_AMBIENT_LOGIN_WORD}'
+    assert credential_scrub.mask(text, ['any-control']) == text
+    for name in credential_scrub.AMBIENT_PROXY_VARIABLES:
+        assert name not in os.environ and name.lower() not in os.environ
 
 
 async def test_a_valid_outbound_setting_read_at_start_reaches_every_launch(monkeypatch, file_keyring, tmp_path):

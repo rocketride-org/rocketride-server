@@ -1226,7 +1226,10 @@ class TestTheSurfaceIsTheNodesSetting:
         """
         from ai.common.parameters import resolve_call_params
 
-        pipeline = {'components': [{'id': 'pd_1', 'provider': 'tool_pipedrive', 'config': {'apiToken': 'k1'}}]}
+        pipeline = {
+            'schema': 2,
+            'components': [{'id': 'pd_1', 'provider': 'tool_pipedrive', 'config': {'apiToken': 'k1'}}],
+        }
         sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
         for key in _SURFACE_KEYS:
             per_node, errors = resolve_call_params(pipeline, {'widen': f'pd_1.{key}'}, {'widen': sent[key]})

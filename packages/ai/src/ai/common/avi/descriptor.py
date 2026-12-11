@@ -1,568 +1,523 @@
-"""Audio/video stream descriptor helper (parse + optional enrich).
+# =============================================================================
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
 
-A stream *descriptor* is a small JSON document delivered on the media ``BEGIN``
-payload so a receiving node knows what stream it is about to consume — the source
-backlink, size, duration, fps, ... — *before* the raw bytes arrive. Today a receiver
-gets only an ``AVI_ACTION`` + mime + bytes and must buffer blindly.
+"""
+A media stream's description: whatever JSON the node that sends it chooses to send.
 
-This module is the Python (consumer) half of a cross-language pair (no shared code, only
-a shared JSON contract). The producer is the C++ ``buildStreamDescriptor()``
-(``store/core/stream_descriptor.hpp``, called from ``Binder::buildBeginPayload()``), which
-builds the descriptor from ``currentEntry`` on the media ``BEGIN``. Here
-:func:`descriptor_from_payload` parses that JSON back into a :class:`Doc`. Canonical keys are
-the module constants below, mirrored in the guardrail fixture
-``testdata/contracts/descriptor_keys.json``.
+There is no fixed shape. A media lane's ``BEGIN`` buffer carries a JSON object if its
+producer wants it to, holding whatever that producer has to say. No key is required - not a
+type, a mime, a size or a stream number - none is forbidden, and a producer may send
+nothing at all.
 
-Wire contract (canonical keys mirrored in the guardrail fixture
-``testdata/contracts/descriptor_keys.json``):
+So receiving is one function, :func:`description_from_payload`, which gives back a plain
+dict or None. Everything else here is optional: a node may build its own JSON instead.
 
-* The descriptor is a :class:`Doc` whose ``type`` is one of :data:`STREAM_TYPES` and
-  whose ``page_content`` is ``None``. Its ``metadata`` is a :class:`DocMetadata`
-  carrying the standard source backlink plus media fields (added dynamically via the
-  model's ``extra='allow'``).
-* ``metadata.objectId`` and the ``type`` marker are what identify a payload as a
-  descriptor. ``chunkId`` is required by :class:`DocMetadata` but is not meaningful for
-  a whole stream, so the parser defaults it to ``0`` when absent — the C++ builder need
-  not emit it.
-* ``model_dump(exclude_none=True)`` means unset optional fields are **omitted, not
-  null**, so the per-stream key set varies. Consumers must read optionals defensively.
+A RECEIVER reads every key with a default, looks at the stream itself, or raises an error
+naming what it needed and did not get.
+
+THE KEYS A PRODUCER SENDS are written in that node's own README - what it puts in a
+description, what each key means, and when it leaves one out. There is no schema and no
+list of blessed keys, because the set belongs to the producer.
+
+THE OBJECT'S IDENTITY IS NOT A STREAM'S. ``objectId``, ``chunkId``, ``parent``,
+``permissionId``, ``signature`` and ``nodeId`` belong to the object a node is working on,
+and a receiver reads them from its current object rather than from a stream. Nothing here
+writes them and no producer in this repository sends them, which its tests assert on what
+reaches the wire. Nothing filters them either: a list of keys that are taken out is as
+fixed a contract as a list of keys that must be in, and a producer's own ``parent`` - the
+frame or the page this stream came from - is its to send.
+
+ONE CONVENTION: a description nested inside another sits under the key ``source``, which the
+nesting helpers overwrite.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from rocketlib import AVI_ACTION
-from ai.common.schema import Doc, DocMetadata
+from ai.common.schema import DocMetadata
 
-# Doc.type values that mark a payload as a stream descriptor.
-STREAM_TYPES = ('VideoStream', 'AudioStream', 'ImageStream')
+#: The extension a derived image name gets for a mime type, defaulting to png.
+_MIME_EXT = {'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp'}
 
-# Map a node-facing lane kind to the descriptor Doc type.
-_KIND_TO_TYPE = {'video': 'VideoStream', 'audio': 'AudioStream', 'image': 'ImageStream'}
-
-# origin values: how the media entered the pipeline.
-ORIGINS = ('ingested', 'extracted', 'generated')
-
-# Source-backlink metadata keys the C++ builder always emits for a real (non-generated)
-# stream. `origin` is excluded: buildStreamDescriptor() never defaults it (only Tika/node
-# enrichment sets it), so a bare native BEGIN can omit it. Synced to descriptor_keys.json.
-REQUIRED_METADATA_KEYS = (
-    'objectId',
-    'parent',
-    'permissionId',
-    'signature',
-    'nodeId',
-    'source_mime',
-    'size',
-    'stream_index',
-)
-
-# Best-effort media keys (omitted when unknown).
-OPTIONAL_COMMON_KEYS = ('start_offset', 'duration', 'container_mime', 'resource_name')
-OPTIONAL_VIDEO_KEYS = ('fps', 'width', 'height')
-OPTIONAL_AUDIO_KEYS = ('sample_rate', 'channels', 'format')
-
-# Media-detail fields projected onto a derived document's `source` block: the stream
-# fields a document does not already carry via its own DocMetadata (which supplies the
-# identity/backlink objectId/parent/permissionId/signature/nodeId). Identity/security and
-# `origin` are excluded; only media detail (mime/size/dims/timing/codec) is kept.
-SOURCE_DETAIL_KEYS = (
-    ('source_mime', 'size', 'stream_index') + OPTIONAL_COMMON_KEYS + OPTIONAL_VIDEO_KEYS + OPTIONAL_AUDIO_KEYS
-)
-
-# A provenance "hop layer" = the media detail above + the derived `name` that identifies
-# this hop's output. Used to nest a source chain across multi-hop transforms.
-SOURCE_LAYER_KEYS = SOURCE_DETAIL_KEYS + ('name',)
-
-# Required by DocMetadata but not part of the stream contract; the parser supplies it.
-_PARSER_DEFAULTED = {'chunkId': 0}
+# ---------------------------------------------------------------------------
+# The wire
+# ---------------------------------------------------------------------------
 
 
-def descriptor_to_payload(doc: Doc) -> bytes:
-    """Serialize a stream descriptor to UTF-8 JSON bytes for the ``BEGIN`` payload.
-
-    Args:
-        doc: The stream descriptor document (``type`` in :data:`STREAM_TYPES`).
-
-    Returns:
-        UTF-8 encoded JSON bytes. ``ensure_ascii=False`` keeps non-ASCII ``parent``
-        paths (e.g. emoji) intact; both sides treat the payload as UTF-8.
+def description_from_payload(buffer: Optional[bytes]) -> Optional[Dict[str, Any]]:
     """
-    return json.dumps(doc.toDict(), ensure_ascii=False).encode('utf-8')
-
-
-def descriptor_from_payload(buffer: Optional[bytes]) -> Optional[Doc]:
-    """Parse a media ``BEGIN`` payload into a stream descriptor.
+    Read a media ``BEGIN`` buffer as the stream's description.
 
     Args:
-        buffer: The raw ``BEGIN`` byte slot. May be empty (no descriptor) or arbitrary
-            non-descriptor bytes.
+        buffer (Optional[bytes]): The raw ``BEGIN`` byte slot, which may be empty and may
+            hold anything at all.
 
     Returns:
-        The parsed :class:`Doc`, or ``None`` when the payload is empty, not valid UTF-8
-        JSON, or not a stream descriptor. Returning ``None`` (never raising) keeps a
-        raw-byte ``BEGIN`` safe and prevents a corrupt payload from killing the stream.
+        Optional[Dict[str, Any]]: The JSON object the producer sent, as a plain dict, or
+        None when the buffer is empty, is not UTF-8, is not JSON, or is JSON that is not an
+        object. None means this stream came with no description, which is allowed.
     """
     if not buffer:
         return None
     try:
-        data = json.loads(bytes(buffer).decode('utf-8'))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        parsed = json.loads(bytes(buffer).decode('utf-8'))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        # RecursionError is NOT a ValueError - it is a RuntimeError - and json.loads raises
+        # it for deeply nested input: b'[' * 100000 is enough. A receiver reads this slot
+        # with whatever a producer put there, so the one thing it must never do is raise
         return None
-    if not isinstance(data, dict) or data.get('type') not in STREAM_TYPES:
-        return None
-    metadata = data.get('metadata')
-    if not isinstance(metadata, dict) or 'objectId' not in metadata:
-        return None
-    # chunkId is required by DocMetadata but has no meaning for a whole stream.
-    for key, value in _PARSER_DEFAULTED.items():
-        metadata.setdefault(key, value)
-    try:
-        return Doc.fromDict(data)
-    except Exception:
-        # Shape looked like a descriptor but failed model validation → treat as absent.
-        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
-def build_stream_descriptor(pInstance: Any, kind: str, **media_fields: Any) -> Doc:
-    """Build a (partial) stream descriptor from a node instance plus media fields.
+def description_to_payload(**fields: Any) -> bytes:
+    """
+    Encode a description for the ``BEGIN`` buffer, leaving out what the producer does not know.
 
-    Python does NOT build the authoritative descriptor — the C++ engine does at
-    ``Binder::writeX``. This helper is for optional producer enrichment and for tests:
-    it wraps the instance's source backlink (via :class:`DocMetadata`) plus any known
-    media fields into a :class:`Doc`.
+    A key whose value is None is omitted rather than sent as null: an absent key says "I do
+    not know this", a null says "I know it is nothing".
 
     Args:
-        pInstance: A node instance exposing ``instance.currentObject`` (used by
-            :class:`DocMetadata` to auto-fill the source backlink). ``None`` is allowed
-            for tests that pass all fields explicitly via ``media_fields``.
-        kind: The lane kind — ``'video'``, ``'audio'`` or ``'image'``.
-        **media_fields: Media attributes to stamp onto the metadata (e.g. ``duration``,
-            ``fps``, ``source_mime``, ``size``, ``stream_index``, ``origin``). ``None``
-            values are skipped so they are omitted from the payload.
+        **fields: Whatever this producer has to say about the stream it is beginning.
 
     Returns:
-        A :class:`Doc` descriptor with ``page_content=None``.
-
-    Raises:
-        ValueError: If ``kind`` is not video/audio/image.
+        bytes: UTF-8 JSON, with ``ensure_ascii=False`` so a non-ASCII name survives.
     """
-    doc_type = _KIND_TO_TYPE.get(kind)
-    if doc_type is None:
-        raise ValueError(f'Unknown stream kind: {kind!r} (expected one of video|audio|image)')
-    metadata = DocMetadata(pInstance) if pInstance is not None else DocMetadata(**_extract_backlink(media_fields))
-    for key, value in media_fields.items():
-        if value is not None:
-            setattr(metadata, key, value)
-    return Doc(type=doc_type, page_content=None, metadata=metadata)
+    return json.dumps({k: v for k, v in fields.items() if v is not None}, ensure_ascii=False).encode('utf-8')
 
 
-def _extract_backlink(media_fields: dict) -> dict:
-    """Pull DocMetadata's required fields out of ``media_fields`` for the no-instance path.
-
-    :class:`DocMetadata` requires ``objectId`` and ``chunkId``; when no ``pInstance`` is
-    given (tests), take ``objectId`` from ``media_fields`` and default ``chunkId=0``.
+def nested_source(description: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """
-    return {'objectId': media_fields.get('objectId', ''), 'chunkId': 0}
+    An upstream description, ready to nest under ``source`` in this hop's own.
+
+    Every key the upstream producer chose travels, as it sent it. One that already carries a
+    ``source`` brings it along, so the chain goes as deep as the pipeline is long with no
+    per-hop bookkeeping. A copy is returned, so a mutation downstream cannot travel back.
+
+    Args:
+        description (Optional[Dict[str, Any]]): The description this node received, or
+            None, or anything else that arrived in that slot.
+
+    Returns:
+        Dict[str, Any]: A copy of it, or ``{}`` when there is nothing to nest.
+    """
+    if not isinstance(description, dict):
+        return {}
+    return dict(description)
 
 
 # ---------------------------------------------------------------------------
-# Derived-document provenance: stamp a media source's detail + a name onto a
-# document produced from it (frame_grabber frames, transcript segments, ...).
-# One implementation, consumed by every media -> document node.
+# Counting the streams of one object
 # ---------------------------------------------------------------------------
 
 
-def _source_stem(descriptor: Optional[Doc]) -> Optional[str]:
-    """The source media's own file name without extension, from the descriptor.
+def next_stream_index(owner: Any, lane: str) -> int:
+    """
+    The producer's own number for the stream it is about to begin, from 0 per object.
+
+    The rule, for a producer that wants to number its streams: per object, per lane, from 0,
+    in the order the producer begins them, a document's embedded media counting as one
+    sequence however deeply nested. Nothing requires a producer to number anything.
+
+    The count lives on the caller and is cleared at each object's ``open()`` by
+    ``rocketlib``'s ``_avi_reset_lanes``; it also restarts here when the current object's id
+    changes, which covers a producer whose ``open`` is not wrapped.
 
     Args:
-        descriptor: A parsed stream descriptor (:func:`descriptor_from_payload`), or None.
+        owner (Any): The producer to keep the count on, normally the node instance. Its
+            current object is read defensively, so a producer without one still counts.
+        lane (str): ``'image'``, ``'audio'`` or ``'video'``; each counts separately.
 
     Returns:
-        The basename of ``resource_name`` (else ``parent``) with its extension dropped,
-        or ``None`` when no descriptor / name is available.
+        int: The stream's number, 0 for the first of this object on this lane.
     """
-    if descriptor is None or descriptor.metadata is None:
-        return None
-    md = descriptor.metadata
-    base = getattr(md, 'resource_name', None) or getattr(md, 'parent', None)
-    if not base:
-        return None
-    base = base.replace('\\', '/').rsplit('/', 1)[-1]  # basename
-    return base.rsplit('.', 1)[0] or base  # drop extension (keep dotfiles)
+    object_id = getattr(getattr(getattr(owner, 'instance', None), 'currentObject', None), 'objectId', None)
+    counts = getattr(owner, '_stream_counts', None)
+    if counts is None or counts.get('object') != object_id:
+        counts = {'object': object_id}
+        setattr(owner, '_stream_counts', counts)
+    index = int(counts.get(lane, 0))
+    counts[lane] = index + 1
+    return index
 
 
-def _project_source_layer(md) -> dict:
-    """Build one provenance hop layer from a stream/document metadata.
+def index_after_forwarded(owner: Any, lane: str, description: Optional[Dict[str, Any]]) -> int:
+    """
+    The number for a stream emitted onto a lane whose inbound stream was forwarded on.
 
-    The layer is this hop's media detail + ``name`` (the fields in
-    :data:`SOURCE_LAYER_KEYS` that are present) **plus** the prior hop's own ``source``
-    preserved nested underneath — so chains nest to arbitrary depth by recursion of the
-    data itself, with no per-hop bookkeeping.
+    For a node that suppresses the engine's default forwarding on END only: the inbound
+    ``BEGIN`` and its writes are passed through, so two streams leave on that lane and this
+    node's own count cannot see the first. The emitted one takes the number after it.
 
     Args:
-        md: A :class:`DocMetadata` (from a descriptor or a document), or None.
+        owner (Any): The producer, for the fallback count.
+        lane (str): ``'image'``, ``'audio'`` or ``'video'``.
+        description (Optional[Dict[str, Any]]): The inbound stream's description.
 
     Returns:
-        dict: The hop layer, empty when ``md`` is None or carries nothing projectable.
+        int: One past the forwarded stream's number, or this lane's next count when the
+        inbound stream named no number - which it need not.
     """
-    if md is None:
-        return {}
-    layer = {k: getattr(md, k) for k in SOURCE_LAYER_KEYS if getattr(md, k, None) is not None}
-    prior = getattr(md, 'source', None)  # the already-nested chain from the input
-    if prior:
-        layer['source'] = prior
-    return layer
+    index = description.get('stream_index') if isinstance(description, dict) else None
+    if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
+        return index + 1
+    return next_stream_index(owner, lane)
 
 
-def source_media_detail(descriptor: Optional[Doc]) -> dict:
-    """Project a source stream descriptor into one provenance hop layer.
-
-    Media detail + ``name`` + the descriptor's own nested ``source`` (the prior chain).
-    Empty when the descriptor is absent.
-
-    Args:
-        descriptor: A parsed stream descriptor, or None.
-
-    Returns:
-        dict: The hop layer (see :func:`_project_source_layer`).
-    """
-    if descriptor is None or descriptor.metadata is None:
-        return {}
-    return _project_source_layer(descriptor.metadata)
-
-
-def image_source_layer(
-    *,
-    size: Optional[int] = None,
-    width: Optional[int] = None,
-    height: Optional[int] = None,
-    stream_index: Optional[int] = None,
-    name: Optional[str] = None,
-    prior_source: Optional[dict] = None,
-) -> dict:
-    """Synthesize a self-describing image-stream hop layer from known values.
-
-    For a node that has the decoded image but no upstream descriptor to project (e.g.
-    thumbnail's documents lane): builds ``{source_mime: 'image/png', ...present detail...,
-    name, source: <prior chain>}``. Absent fields are omitted.
-
-    Args:
-        size: The image's byte length.
-        width: The image width in pixels.
-        height: The image height in pixels.
-        stream_index: The per-stream index (e.g. the frame ordinal).
-        name: The document's derived name.
-        prior_source: The input's own ``source`` (the prior chain) to nest.
-
-    Returns:
-        dict: The hop layer.
-    """
-    layer = {'source_mime': 'image/png'}
-    for k, v in (('size', size), ('width', width), ('height', height), ('stream_index', stream_index), ('name', name)):
-        if v is not None:
-            layer[k] = v
-    if prior_source:
-        layer['source'] = prior_source
-    return layer
+# ---------------------------------------------------------------------------
+# Naming a derived output after the stream it came from
+# ---------------------------------------------------------------------------
 
 
 def image_dims(image_bytes: Optional[bytes]) -> tuple:
-    """Best-effort ``(width, height)`` of an encoded image, or ``(None, None)`` on failure.
+    """
+    Best-effort ``(width, height)`` of an encoded image, or ``(None, None)``.
 
-    Reads the image header via Pillow (no full pixel decode). Never raises, so a caller can
-    always attempt it before emitting an image ``BEGIN`` enrichment.
+    Reads the header through Pillow, with no full decode, and never raises.
 
     Args:
-        image_bytes: The encoded image bytes.
+        image_bytes (Optional[bytes]): The encoded image.
 
     Returns:
-        tuple: ``(width, height)``, or ``(None, None)`` when the bytes are not a readable image.
+        tuple: ``(width, height)``, or ``(None, None)`` when they cannot be read.
     """
+    if not image_bytes:
+        return (None, None)
     try:
-        import io
+        from io import BytesIO
+
         from PIL import Image
 
-        with Image.open(io.BytesIO(image_bytes)) as img:
-            return img.width, img.height
-    except Exception:
-        return None, None
+        with Image.open(BytesIO(image_bytes)) as image:
+            return image.size
+    except Exception:  # noqa: BLE001 - dimensions are best-effort by contract
+        return (None, None)
 
 
-# Image MIME -> file extension for a derived output name (default 'png').
-_MIME_EXT = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif'}
+def current_object_path(owner: Any) -> Optional[str]:
+    """
+    The path of the object a node is working on, read defensively.
+
+    Either shape is accepted: a node (holding ``instance``) or the binding itself (holding
+    ``currentObject``).
+
+    Args:
+        owner (Any): The node instance or its ``instance``.
+
+    Returns:
+        Optional[str]: The object's path, or None when there is no current object.
+    """
+    for holder in (getattr(owner, 'instance', None), owner):
+        path = getattr(getattr(holder, 'currentObject', None), 'path', None)
+        if path:
+            return path
+    return None
+
+
+def _source_stem(description: Optional[Dict[str, Any]], fallback_path: Optional[str] = None) -> Optional[str]:
+    """
+    The source media's own file name without its extension.
+
+    Reads ``resource_name``, the name a stream had inside its container, and falls back to
+    the object's path, which only the caller has. The stream's own ``name`` is not
+    consulted: that is this hop's output name, and using it as the stem would rename every
+    chained output (``clip.frame0.crop0.jpg`` rather than ``clip.crop0.jpg``).
+
+    Args:
+        description (Optional[Dict[str, Any]]): The inbound description, or None.
+        fallback_path (Optional[str]): The current object's path.
+
+    Returns:
+        Optional[str]: The stem, or None when nothing names the source.
+    """
+    base = description.get('resource_name') if isinstance(description, dict) else None
+    base = base or fallback_path
+    if not base:
+        return None
+    base = str(base).replace('\\', '/').rsplit('/', 1)[-1]
+    return base.rsplit('.', 1)[0] or base
 
 
 def _ext_for_mime(mime: Optional[str]) -> str:
-    """Map an image MIME type to a file extension for a derived name (default ``'png'``)."""
+    """The extension a derived image name gets for a mime type, defaulting to ``'png'``."""
     return _MIME_EXT.get((mime or '').lower(), 'png')
 
 
-def inherited_or_derived_name(descriptor: Optional[Doc], *, ext: str) -> Optional[str]:
-    """The one-to-one output name: keep the input's own ``name`` if present, else derive one.
+def _swap_ext(name: Optional[str], ext: str) -> Optional[str]:
+    """
+    Set a name's extension: ``a.b.png`` to ``a.b.<ext>``, ``clip.frame0`` to
+    ``clip.frame0.<ext>``.
 
-    A one-to-one transform (thumbnail, background removal, an annotated frame, ...) represents
-    the *same* logical image as its input, so it keeps the input's ``name``; a raw, un-named
-    input falls back to ``<source-stem>.<ext>``.
+    The test for whether the trailing dot-part IS an extension carries the weight here. A
+    name derived for one of many outputs ends in its ordinal rather than its type -
+    ``clip.frame0`` - and swapping that away collapses every frame of one video onto the
+    same name. So a trailing part is replaced only where it looks like an extension, short
+    and alphanumeric; otherwise it is kept and the new extension appended.
+
+    Where that rule still cannot tell: a part of five characters or fewer that is a marker
+    rather than a type - ``clip.crop0`` - is read as an extension and replaced. No caller
+    produces such a name today (the crop names carry ``.jpg``), so the rule is left as it
+    is rather than guessing at a longer list of markers.
 
     Args:
-        descriptor: The input stream descriptor, or None.
-        ext: Extension for the derived fallback (used only when the input carries no name).
+        name (Optional[str]): The existing name, or None.
+        ext (str): The extension to set, with no leading dot.
 
     Returns:
-        The name, or None when neither an inherited nor a derivable name exists.
+        Optional[str]: The renamed string, or None when there was no name.
     """
-    md = descriptor.metadata if (descriptor is not None and descriptor.metadata is not None) else None
-    inherited = getattr(md, 'name', None) if md is not None else None
-    return inherited or derived_name(descriptor, ext=ext)
+    if not name:
+        return name
+    stem, dot, last = name.rpartition('.')
+    if dot and last.isalnum() and len(last) <= 5:
+        return f'{stem}.{ext}'
+    return f'{name}.{ext}'
 
 
-def _media_begin_payload(
-    descriptor: Optional[Doc],
+def derived_name(
+    description: Optional[Dict[str, Any]],
     *,
-    size: Optional[int],
-    origin: str,
-    name: Optional[str],
-    **detail: Any,
-) -> bytes:
-    """Assemble a media ``BEGIN`` enrichment payload — the shape shared by all three lanes.
+    index: Optional[int] = None,
+    marker: str = 'frame',
+    ext: Optional[str] = None,
+    fallback_path: Optional[str] = None,
+) -> Optional[str]:
+    """
+    Build a derived output's name from the stream it came from.
 
-    Top level describes the stream being emitted, the input's provenance is projected and
-    nested under ``source`` (so an existing chain nests to any depth), and ``name`` labels
-    this hop's output. Absent fields are omitted, which is what keeps the C++ merge clean:
-    it fills only keys the producer did not supply.
+    ``<stem>.<marker><index>.<ext>`` for one-to-many, ``<stem>.<ext>`` for one-to-one, and
+    no extension at all when ``ext`` is None.
 
     Args:
-        descriptor: The input stream descriptor to project as ``source``, or None.
-        size: The emitted stream's byte length. Omitted when None — a producer that streams
-            its bytes cannot know the total before the first one goes out.
-        origin: How the stream entered this hop.
-        name: The output's name (omitted when None).
-        **detail: Lane-specific media fields (``duration``, ``fps``, ``channels``, ...).
-            None values are skipped.
+        description (Optional[Dict[str, Any]]): The source stream's description, or None.
+        index (Optional[int]): Per-item index for a one-to-many output.
+        marker (str): The item marker for those names, such as ``'frame'``.
+        ext (Optional[str]): The output's extension, without a dot.
+        fallback_path (Optional[str]): The current object's path, for a stream that names
+            nothing.
 
     Returns:
-        bytes: UTF-8 JSON enrichment for the media ``BEGIN``.
+        Optional[str]: The name, or None when nothing names the source.
     """
-    payload: dict = {'origin': origin}
-    if size is not None:
-        payload['size'] = size
-    for key, value in detail.items():
-        if value is not None:
-            payload[key] = value
-    source = source_media_detail(descriptor)
-    if source:
-        payload['source'] = source
+    stem = _source_stem(description, fallback_path)
+    if not stem:
+        return None
+    name = stem if index is None else f'{stem}.{marker}{index}'
+    return f'{name}.{ext}' if ext else name
+
+
+def inherited_or_derived_name(
+    description: Optional[Dict[str, Any]], *, ext: str, fallback_path: Optional[str] = None
+) -> Optional[str]:
+    """
+    A one-to-one output's name: the input's own ``name`` if it has one, else a derived one.
+
+    A one-to-one transform emits the same logical image as its input, so it keeps that name;
+    an input that names nothing falls back to ``<stem>.<ext>``.
+
+    Args:
+        description (Optional[Dict[str, Any]]): The input stream's description, or None.
+        ext (str): The extension for the derived fallback.
+        fallback_path (Optional[str]): The current object's path.
+
+    Returns:
+        Optional[str]: The name, or None when neither is available.
+    """
+    inherited = description.get('name') if isinstance(description, dict) else None
+    return inherited or derived_name(description, ext=ext, fallback_path=fallback_path)
+
+
+# ---------------------------------------------------------------------------
+# A derived DOCUMENT's metadata: the documents lane, not a stream
+# ---------------------------------------------------------------------------
+
+
+def attach_source(metadata: DocMetadata, description: Optional[Dict[str, Any]]) -> DocMetadata:
+    """
+    Stamp the source stream's description onto a document's ``metadata.source``, in place.
+
+    Args:
+        metadata (DocMetadata): The output document's metadata.
+        description (Optional[Dict[str, Any]]): The source stream's description, or None.
+
+    Returns:
+        DocMetadata: The same metadata, for chaining; unchanged when there is nothing to
+        nest, so ``model_dump(exclude_none=True)`` stays clean.
+    """
+    detail = nested_source(description)
+    if detail:
+        metadata.source = detail
+    return metadata
+
+
+def attach_name(
+    metadata: DocMetadata,
+    description: Optional[Dict[str, Any]],
+    *,
+    index: Optional[int] = None,
+    marker: str = 'frame',
+    ext: Optional[str] = None,
+) -> DocMetadata:
+    """
+    Stamp a derived ``metadata.name`` onto a document, in place.
+
+    A no-op when nothing names the source, so a bare ``.frame0.png`` is never emitted. The
+    document's own ``parent`` is the fallback, used only when a description arrived and
+    named nothing: with no description there is no stream to name the output after.
+
+    Args:
+        metadata (DocMetadata): The output document's metadata.
+        description (Optional[Dict[str, Any]]): The source stream's description, or None.
+        index (Optional[int]): Per-item index for a one-to-many node.
+        marker (str): The item marker for those names.
+        ext (Optional[str]): The output's extension.
+
+    Returns:
+        DocMetadata: The same metadata, for chaining.
+    """
+    name = derived_name(
+        description,
+        index=index,
+        marker=marker,
+        ext=ext,
+        fallback_path=getattr(metadata, 'parent', None) if description is not None else None,
+    )
     if name:
-        payload['name'] = name
-    return json.dumps(payload).encode('utf-8')
+        metadata.name = name
+    return metadata
 
 
-def image_begin_payload(
-    descriptor: Optional[Doc],
-    *,
-    size: int,
-    width: Optional[int] = None,
-    height: Optional[int] = None,
-    name: Optional[str] = None,
-    origin: str = 'extracted',
-) -> bytes:
-    """Build the ImageStream ``BEGIN`` enrichment for an image produced from media.
+def rename_ext(metadata: Optional[DocMetadata], ext: str) -> Optional[DocMetadata]:
+    """
+    A copy of ``metadata`` whose ``name`` ends in ``ext`` instead of what it ended in.
 
-    Top level describes the emitted image itself (``origin``, ``size``, optional dims); the
-    input's provenance is projected and nested under ``source`` (via :func:`source_media_detail`,
-    so an existing chain nests to any depth); ``name`` labels this hop's output. Absent optional
-    fields are omitted so ``model_dump(exclude_none=True)`` stays clean.
-
-    Single source of truth for the enrichment shape shared by ``frame_grabber`` (one-to-many,
-    passes an indexed ``name``), ``thumbnail`` and the image->image transform nodes (one-to-one,
-    via :func:`forward_enriched_image`).
+    For a node that changes a document's content type. Copies before mutating, so a shared
+    upstream metadata object is not altered.
 
     Args:
-        descriptor: The input stream descriptor to project as ``source``, or None.
-        size: The emitted image's byte length.
-        width: The emitted image width in pixels (omitted when None).
-        height: The emitted image height in pixels (omitted when None).
-        name: The output's derived name (omitted when None).
-        origin: How the image entered this hop; defaults to ``'extracted'``.
+        metadata (Optional[DocMetadata]): The document metadata, or None.
+        ext (str): The new extension, without a dot.
 
     Returns:
-        bytes: UTF-8 JSON enrichment for the image ``BEGIN``.
+        Optional[DocMetadata]: The renamed copy, or the input when there is nothing to
+        rename.
     """
-    return _media_begin_payload(descriptor, size=size, origin=origin, name=name, width=width, height=height)
+    if metadata is None or not getattr(metadata, 'name', None):
+        return metadata
+    renamed = metadata.model_copy()
+    renamed.name = _swap_ext(renamed.name, ext)
+    return renamed
+
+
+# ---------------------------------------------------------------------------
+# Sending a whole stream, for a producer that holds all of it
+# ---------------------------------------------------------------------------
 
 
 def forward_enriched_image(
     instance: Any,
-    descriptor: Optional[Doc],
+    description: Optional[Dict[str, Any]],
     mime: str,
     image_bytes: bytes,
     *,
     width: Optional[int] = None,
     height: Optional[int] = None,
     origin: str = 'extracted',
+    stream_index: Optional[int] = None,
 ) -> None:
-    """Emit a one-to-one transformed image with nested source provenance.
+    """
+    Send one complete image as a stream, describing it on the way.
 
-    Replaces the bare ``writeImage(BEGIN)/WRITE/END`` triplet in an image->image node: the
-    ``BEGIN`` carries an enrichment payload (:func:`image_begin_payload`) that projects the input
-    ``descriptor`` under ``source`` plus an inherited-or-derived ``name``, so the source chain
-    nests across this hop. Dimensions are best-effort read from ``image_bytes`` when not supplied.
+    It says: the image's mime and byte length, its dimensions (read from the bytes when not
+    given), ``origin``, this hop's name, the stream's number when given, and the input's
+    description under ``source``. A producer wanting to say something else builds its own.
 
     Args:
-        instance: The node's ``self.instance`` (exposes ``writeImage``).
-        descriptor: The input stream descriptor captured on this object's ``BEGIN``, or None.
-        mime: The output image MIME type (e.g. ``'image/png'``, ``'image/jpeg'``).
-        image_bytes: The encoded output image.
-        width: Output width in pixels; best-effort decoded from ``image_bytes`` when None.
-        height: Output height in pixels; best-effort decoded from ``image_bytes`` when None.
-        origin: How the image entered this hop; defaults to ``'extracted'``.
+        instance (Any): The node's ``self.instance``, or anything exposing ``writeImage``.
+        description (Optional[Dict[str, Any]]): The input stream's description, to nest.
+        mime (str): The emitted image's mime type.
+        image_bytes (bytes): The encoded image.
+        width (Optional[int]): Width in pixels; read from the bytes when None.
+        height (Optional[int]): Height in pixels; read from the bytes when None.
+        origin (str): How this image came about.
+        stream_index (Optional[int]): Which stream of this object on this lane.
     """
     if width is None or height is None:
         width, height = image_dims(image_bytes)
-    name = inherited_or_derived_name(descriptor, ext=_ext_for_mime(mime))
-    payload = image_begin_payload(
-        descriptor, size=len(image_bytes), width=width, height=height, name=name, origin=origin
+    payload = description_to_payload(
+        source_mime=mime,
+        size=len(image_bytes),
+        width=width,
+        height=height,
+        origin=origin,
+        stream_index=stream_index,
+        name=inherited_or_derived_name(
+            description, ext=_ext_for_mime(mime), fallback_path=current_object_path(instance)
+        ),
+        source=nested_source(description) or None,
     )
     instance.writeImage(AVI_ACTION.BEGIN, mime, payload)
     instance.writeImage(AVI_ACTION.WRITE, mime, image_bytes)
     instance.writeImage(AVI_ACTION.END, mime)
 
 
-# ---------------------------------------------------------------------------
-# Audio / video producers
-#
-# The image lane has declared its stream size since frame_grabber shipped; the
-# other two never had a helper, so their producers send a bare BEGIN and the C++
-# fills `size` in from the *source object's* Entry.size. For a synthesized stream
-# — text-to-speech, a composed video — that number describes the input, not the
-# output, and a consumer comparing bytes against it concludes the stream was
-# truncated. These give those producers the same way to state what they are
-# about to send.
-#
-# `size` is optional here, unlike on the image lane: a producer that streams its
-# bytes from a provider cannot know the total before the first one goes out, and
-# omitting the key is honest where guessing is not. `origin` defaults to
-# 'generated' rather than 'extracted' — these producers synthesize or ingest,
-# they do not extract from a container.
-# ---------------------------------------------------------------------------
-
-
-def audio_begin_payload(
-    descriptor: Optional[Doc],
-    *,
-    size: Optional[int] = None,
-    duration: Optional[float] = None,
-    sample_rate: Optional[int] = None,
-    channels: Optional[int] = None,
-    format: Optional[str] = None,
-    name: Optional[str] = None,
-    origin: str = 'generated',
-) -> bytes:
-    """Build the AudioStream ``BEGIN`` enrichment for an audio stream this node produces.
-
-    Args:
-        descriptor: The input stream descriptor to project as ``source``, or None.
-        size: The emitted clip's byte length; omit when the bytes are still streaming.
-        duration: Playing time in seconds (omitted when None).
-        sample_rate: Samples per second (omitted when None).
-        channels: Channel count (omitted when None).
-        format: Container/codec short name, e.g. ``'wav'`` (omitted when None).
-        name: The output's name (omitted when None).
-        origin: How the audio entered this hop; defaults to ``'generated'``.
-
-    Returns:
-        bytes: UTF-8 JSON enrichment for the audio ``BEGIN``.
-    """
-    return _media_begin_payload(
-        descriptor,
-        size=size,
-        origin=origin,
-        name=name,
-        duration=duration,
-        sample_rate=sample_rate,
-        channels=channels,
-        format=format,
-    )
-
-
-def video_begin_payload(
-    descriptor: Optional[Doc],
-    *,
-    size: Optional[int] = None,
-    duration: Optional[float] = None,
-    fps: Optional[float] = None,
-    width: Optional[int] = None,
-    height: Optional[int] = None,
-    name: Optional[str] = None,
-    origin: str = 'generated',
-) -> bytes:
-    """Build the VideoStream ``BEGIN`` enrichment for a video stream this node produces.
-
-    Args:
-        descriptor: The input stream descriptor to project as ``source``, or None.
-        size: The emitted video's byte length; omit when the bytes are still streaming.
-        duration: Playing time in seconds (omitted when None).
-        fps: Frames per second (omitted when None).
-        width: Frame width in pixels (omitted when None).
-        height: Frame height in pixels (omitted when None).
-        name: The output's name (omitted when None).
-        origin: How the video entered this hop; defaults to ``'generated'``.
-
-    Returns:
-        bytes: UTF-8 JSON enrichment for the video ``BEGIN``.
-    """
-    return _media_begin_payload(
-        descriptor,
-        size=size,
-        origin=origin,
-        name=name,
-        duration=duration,
-        fps=fps,
-        width=width,
-        height=height,
-    )
-
-
 def forward_enriched_audio(
     instance: Any,
-    descriptor: Optional[Doc],
+    description: Optional[Dict[str, Any]],
     mime: str,
     audio_bytes: bytes,
     *,
     duration: Optional[float] = None,
     sample_rate: Optional[int] = None,
     channels: Optional[int] = None,
-    format: Optional[str] = None,
+    format: Optional[str] = None,  # noqa: A002 - this is the key's name on the wire
     name: Optional[str] = None,
     origin: str = 'generated',
+    stream_index: Optional[int] = None,
 ) -> None:
-    """Emit a whole audio clip as one enriched stream.
+    """
+    Send one complete audio clip as a stream, describing it on the way.
 
-    For a producer holding the complete clip in memory, which is every audio producer
-    today. One that writes in chunks builds the payload with :func:`audio_begin_payload`
-    and drives the triplet itself.
-
-    Unlike the image equivalent this derives no ``name``: these producers have no inbound
-    stream descriptor to derive one from, so a caller that wants a name passes it.
+    Derives no name: a caller that wants one passes it.
 
     Args:
-        instance: Anything exposing ``writeAudio`` — a node's ``self.instance``, or a pipe.
-        descriptor: The input stream descriptor to nest as ``source``, or None.
-        mime: The audio MIME type, e.g. ``'audio/wav'``.
-        audio_bytes: The complete encoded clip.
-        duration: Playing time in seconds.
-        sample_rate: Samples per second.
-        channels: Channel count.
-        format: Container/codec short name.
-        name: The output's name.
-        origin: How the audio entered this hop; defaults to ``'generated'``.
+        instance (Any): Anything exposing ``writeAudio``.
+        description (Optional[Dict[str, Any]]): The input's description, to nest.
+        mime (str): The clip's mime type.
+        audio_bytes (bytes): The complete encoded clip.
+        duration (Optional[float]): Playing time in seconds.
+        sample_rate (Optional[int]): Samples per second.
+        channels (Optional[int]): Channel count.
+        format (Optional[str]): Container or codec short name.
+        name (Optional[str]): The output's name.
+        origin (str): How this clip came about.
+        stream_index (Optional[int]): Which stream of this object on this lane.
     """
-    payload = audio_begin_payload(
-        descriptor,
+    payload = description_to_payload(
+        source_mime=mime,
         size=len(audio_bytes),
         duration=duration,
         sample_rate=sample_rate,
@@ -570,6 +525,8 @@ def forward_enriched_audio(
         format=format,
         name=name,
         origin=origin,
+        stream_index=stream_index,
+        source=nested_source(description) or None,
     )
     instance.writeAudio(AVI_ACTION.BEGIN, mime, payload)
     instance.writeAudio(AVI_ACTION.WRITE, mime, audio_bytes)
@@ -578,7 +535,7 @@ def forward_enriched_audio(
 
 def forward_enriched_video(
     instance: Any,
-    descriptor: Optional[Doc],
+    description: Optional[Dict[str, Any]],
     mime: str,
     video_bytes: bytes,
     *,
@@ -588,26 +545,26 @@ def forward_enriched_video(
     height: Optional[int] = None,
     name: Optional[str] = None,
     origin: str = 'generated',
+    stream_index: Optional[int] = None,
 ) -> None:
-    """Emit a whole video as one enriched stream.
-
-    The counterpart to :func:`forward_enriched_audio`; a producer that writes the video in
-    chunks uses :func:`video_begin_payload` and drives the triplet itself.
+    """
+    Send one complete video as a stream, describing it on the way.
 
     Args:
-        instance: Anything exposing ``writeVideo`` — a node's ``self.instance``, or a pipe.
-        descriptor: The input stream descriptor to nest as ``source``, or None.
-        mime: The video MIME type, e.g. ``'video/mp4'``.
-        video_bytes: The complete encoded video.
-        duration: Playing time in seconds.
-        fps: Frames per second.
-        width: Frame width in pixels.
-        height: Frame height in pixels.
-        name: The output's name.
-        origin: How the video entered this hop; defaults to ``'generated'``.
+        instance (Any): Anything exposing ``writeVideo``.
+        description (Optional[Dict[str, Any]]): The input's description, to nest.
+        mime (str): The video's mime type.
+        video_bytes (bytes): The complete encoded video.
+        duration (Optional[float]): Playing time in seconds.
+        fps (Optional[float]): Frames per second.
+        width (Optional[int]): Frame width in pixels.
+        height (Optional[int]): Frame height in pixels.
+        name (Optional[str]): The output's name.
+        origin (str): How this video came about.
+        stream_index (Optional[int]): Which stream of this object on this lane.
     """
-    payload = video_begin_payload(
-        descriptor,
+    payload = description_to_payload(
+        source_mime=mime,
         size=len(video_bytes),
         duration=duration,
         fps=fps,
@@ -615,127 +572,9 @@ def forward_enriched_video(
         height=height,
         name=name,
         origin=origin,
+        stream_index=stream_index,
+        source=nested_source(description) or None,
     )
     instance.writeVideo(AVI_ACTION.BEGIN, mime, payload)
     instance.writeVideo(AVI_ACTION.WRITE, mime, video_bytes)
     instance.writeVideo(AVI_ACTION.END, mime)
-
-
-def attach_source(metadata: DocMetadata, descriptor: Optional[Doc]) -> DocMetadata:
-    """Stamp the source stream's media detail onto ``metadata.source`` (in place).
-
-    No-op when the descriptor is absent or carries no media detail, so
-    ``model_dump(exclude_none=True)`` stays clean.
-
-    Args:
-        metadata: The output document's metadata to enrich.
-        descriptor: The source stream descriptor, or None.
-
-    Returns:
-        The same ``metadata`` (for chaining).
-    """
-    detail = source_media_detail(descriptor)
-    if detail:
-        metadata.source = detail
-    return metadata
-
-
-def derived_name(
-    descriptor: Optional[Doc],
-    *,
-    index: Optional[int] = None,
-    marker: str = 'frame',
-    ext: Optional[str] = None,
-) -> Optional[str]:
-    """Build the derived-document name string from the source media.
-
-    ``<stem>.<marker><index>.<ext>`` for one-to-many (``index`` given); ``<stem>.<ext>``
-    for one-to-one. The extension is omitted when ``ext`` is None (e.g. embeddings).
-
-    Args:
-        descriptor: The source stream descriptor, or None.
-        index: Per-item index for one-to-many outputs; omit for one-to-one.
-        marker: Item marker for one-to-many names (e.g. ``'frame'``, ``'segment'``).
-        ext: Output extension (e.g. ``'png'``, ``'txt'``); omit for extensionless outputs.
-
-    Returns:
-        The derived name, or ``None`` when the source has no name.
-    """
-    stem = _source_stem(descriptor)
-    if not stem:
-        return None
-    name = stem if index is None else f'{stem}.{marker}{index}'
-    return f'{name}.{ext}' if ext else name
-
-
-def attach_name(
-    metadata: DocMetadata,
-    descriptor: Optional[Doc],
-    *,
-    index: Optional[int] = None,
-    marker: str = 'frame',
-    ext: Optional[str] = None,
-) -> DocMetadata:
-    """Stamp a human-readable ``metadata.name`` derived from the source media (in place).
-
-    Thin wrapper over :func:`derived_name`; no-op when the source has no name, so a bare
-    ``.frame0.png`` is never emitted.
-
-    Args:
-        metadata: The output document's metadata to enrich.
-        descriptor: The source stream descriptor, or None.
-        index: Per-item index for one-to-many nodes; omit for one-to-one.
-        marker: Item marker for one-to-many names (e.g. ``'frame'``, ``'segment'``).
-        ext: Output extension (e.g. ``'png'``, ``'txt'``); omit for extensionless outputs.
-
-    Returns:
-        The same ``metadata`` (for chaining).
-    """
-    name = derived_name(descriptor, index=index, marker=marker, ext=ext)
-    if name:
-        metadata.name = name
-    return metadata
-
-
-def swap_ext(name: Optional[str], ext: str) -> Optional[str]:
-    """Replace a derived name's trailing file extension: ``a.b.png`` -> ``a.b.<ext>``.
-
-    Only swaps a real trailing extension (short alphanumeric after the last dot); when
-    the name has none (e.g. an extensionless embedding name), the new extension is
-    appended instead. ``None`` in -> ``None`` out.
-
-    Args:
-        name: The existing document name, or None.
-        ext: The extension to set (without a leading dot).
-
-    Returns:
-        The renamed string, or None when ``name`` is falsy.
-    """
-    if not name:
-        return None
-    stem, dot, last = name.rpartition('.')
-    if dot and last.isalnum() and len(last) <= 5:
-        return f'{stem}.{ext}'
-    return f'{name}.{ext}'
-
-
-def rename_ext(metadata: Optional[DocMetadata], ext: str) -> Optional[DocMetadata]:
-    """Return ``metadata`` with its ``name``'s extension swapped to ``ext``.
-
-    For a node that changes a document's content type (e.g. image -> text): copies the
-    metadata **before** mutating (so a shared/upstream metadata object is not altered)
-    and swaps the name extension via :func:`swap_ext`. Returns the input unchanged when
-    it is None or carries no name.
-
-    Args:
-        metadata: The document metadata to rename, or None.
-        ext: The new extension (without a leading dot).
-
-    Returns:
-        A renamed copy, or the original ``metadata`` when there is nothing to rename.
-    """
-    if metadata is None or not getattr(metadata, 'name', None):
-        return metadata
-    renamed = metadata.model_copy()
-    renamed.name = swap_ext(renamed.name, ext)
-    return renamed

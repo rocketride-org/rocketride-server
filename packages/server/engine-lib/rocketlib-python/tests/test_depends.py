@@ -6,6 +6,7 @@ without uv, pip, or a network. Every test redirects the "engine executable
 directory" into ``tmp_path`` so nothing touches a real engine cache.
 """
 
+import glob
 import os
 import sys
 from types import SimpleNamespace
@@ -779,6 +780,29 @@ class TestPreinstallHooks:
         assert any('private.example.com' in text for text in progress)
         assert not any('SENTINEL' in text for text in shown), shown
 
+    def test_an_install_copies_its_files_and_never_links_them(self, plan, monkeypatch):
+        """Covered or resolved within the lock, every package install goes through this command: copied, never linked."""
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        plan.pending[:] = ['numpy']
+        calls = []
+
+        class FakeInstall:
+            returncode = 0
+            stdout = iter(())
+
+            def __init__(self, args, **kwargs):
+                calls.append(args)
+
+            def wait(self):
+                return 0
+
+        monkeypatch.setattr(depends.subprocess, 'Popen', FakeInstall)
+
+        depends._install_requirements(str(plan.req), str(plan.constraints))
+
+        (args,) = calls
+        assert args[args.index('--link-mode') + 1] == 'copy' and args.count('--link-mode') == 1
+
     def test_no_hooks_means_no_extra_excludes(self, plan, monkeypatch):
         monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
         plan.pending[:] = ['numpy']
@@ -894,6 +918,8 @@ def uv_runs(monkeypatch):
     monkeypatch.setattr(depends.subprocess, 'run', fake_run)
     monkeypatch.setattr(depends, '_uv_available', lambda: True)
     monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+    # The uv this engine has is the pinned one, unless a test says otherwise
+    monkeypatch.setattr(depends, '_uv_version', lambda: depends._BOOTSTRAP_TOOL_VERSIONS['uv'])
     monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
     monkeypatch.setattr(
         depends, '_compile_constraints', lambda *a, **k: (_ for _ in ()).throw(AssertionError('full compile'))
@@ -1206,6 +1232,191 @@ class TestCheckAndRefreshLock:
         assert lock.bootstrap == set(depends._bootstrap_pins())
         assert depends.check_lock(str(out)) == 0
 
+    def test_refresh_refuses_with_another_uv_before_resolving_anything(self, exe_dir, uv_runs, monkeypatch):
+        """The header names the pinned uv as the resolver: a refresh run by another uv would record a falsehood."""
+        _write(exe_dir / 'ai' / 'requirements.txt', 'PyJWT\n')
+        monkeypatch.setattr(depends, '_uv_version', lambda: '0.9.0')
+        out = exe_dir / 'committed' / 'constraints.lock'
+
+        with pytest.raises(RuntimeError) as refused:
+            depends.refresh_lock(str(out))
+
+        pinned = depends._BOOTSTRAP_TOOL_VERSIONS['uv']
+        assert f'resolved with uv {pinned}, and this engine has uv 0.9.0' in str(refused.value)
+        assert f'uv=={pinned}' in str(refused.value)
+        assert uv_runs == [] and not out.exists()
+
+    def test_check_fails_for_a_local_include_that_is_not_there(self, exe_dir, no_index, capsys):
+        """A missing include cannot be covered: it is kept as its own line, never read as an empty file."""
+        node = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n-r missing.txt\n')
+        lock = _lock(exe_dir, ['pyjwt'])
+
+        assert depends._file_lines(str(node)) == ['pyjwt', '-r missing.txt']
+        assert depends.check_lock(str(lock)) == 1
+        assert 'requirement line not in the lock: -r missing.txt' in capsys.readouterr().out
+
+    def test_an_env_include_pointing_elsewhere_changes_the_verdict_key(self, exe_dir, site, monkeypatch):
+        """
+        A satisfied verdict cannot survive the variable moving to another file.
+
+        Reading an include through ``${VAR}`` makes a requirements file eligible for the
+        satisfied-verdict cache that was not eligible before: the unexpanded path is no
+        file, so the key could not be computed at all and every start resolved. Now that
+        it can be computed, the question a review asked is whether the key NOTICES the
+        variable moving - the key hashes file bytes, not the environment.
+
+        It does, and this case is why: the key is built over the include CLOSURE, which is
+        resolved with the variable in hand, so pointing it at a file with other contents
+        puts other bytes in the key. The two halves below are the two directions that
+        matter - a different file changes the key, and an unset variable refuses it
+        outright rather than keying over a file nobody can read.
+        """
+        node = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n-r ${EXTRA}.txt\n')
+        _write(exe_dir / 'ai' / 'one.txt', 'httpx==0.27\n')
+        _write(exe_dir / 'ai' / 'two.txt', 'httpx==0.28\n')
+        lock = _lock(exe_dir, ['pyjwt'])
+
+        monkeypatch.setenv('EXTRA', 'one')
+        first = depends._verdict_key(str(node), str(lock))
+        monkeypatch.setenv('EXTRA', 'two')
+        second = depends._verdict_key(str(node), str(lock))
+
+        assert first is not None and second is not None
+        assert first != second, 'the verdict key did not notice the include moving'
+
+        # And with nothing to expand it to, the key is refused rather than computed over
+        # a path that names no file - which is what keeps a missing include resolving
+        monkeypatch.delenv('EXTRA')
+        assert depends._verdict_key(str(node), str(lock)) is None
+
+    def test_a_variable_used_inside_an_included_file_changes_the_verdict_key(self, exe_dir, site, monkeypatch):
+        """
+        The scenario the review actually described, which my first case did not cover.
+
+        My earlier case moved the variable that names the INCLUDE, so another file's bytes
+        entered the key and it changed. This one leaves the include where it is and changes
+        a variable the included FILE's own requirement line names:
+
+            requirements.txt    pyjwt
+                                -r ${EXTRA}.txt
+            extra.txt           demo @ ${WHEEL_URL}
+
+        Nothing on disk changes when WHEEL_URL moves from a 1.0 wheel to a 2.0 wheel, so
+        every file digest is identical - and the key is built from digests. If the key does
+        not change, a process that already recorded "satisfied" keeps that verdict and the
+        old install stays in place, which is what the review said.
+
+        No network: the URL is only ever text here, and nothing installs.
+        """
+        node = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n-r ${EXTRA}.txt\n')
+        _write(exe_dir / 'ai' / 'extra.txt', 'demo @ ${WHEEL_URL}\n')
+        lock = _lock(exe_dir, ['pyjwt'])
+        monkeypatch.setenv('EXTRA', 'extra')
+
+        monkeypatch.setenv('WHEEL_URL', 'file:///wheels/demo-1.0-py3-none-any.whl')
+        first = depends._verdict_key(str(node), str(lock))
+        monkeypatch.setenv('WHEEL_URL', 'file:///wheels/demo-2.0-py3-none-any.whl')
+        second = depends._verdict_key(str(node), str(lock))
+
+        assert first is not None and second is not None
+        assert first != second, 'the verdict key did not notice the wheel the lines name moving'
+
+    def test_a_variable_in_a_plain_requirements_file_changes_the_verdict_key(self, exe_dir, site, monkeypatch):
+        """
+        THE CONTROL that says whose bug this is: no include anywhere.
+
+        One requirements file, no `-r` of any kind, holding `demo @ ${WHEEL_URL}`. If the
+        key is stable here too, then keying on file BYTES rather than on what the lines
+        MEAN is older than the include change and independent of it - the include change
+        only widened which files can reach the cached verdict at all, since a file whose
+        include is named by a variable used to make the key impossible to compute (the
+        unexpanded path is no file) and therefore resolved every time.
+
+        This case and the two above it are the same defect seen from three sides, which is
+        why the fix belongs in what the keys cover rather than in the include handling.
+        """
+        node = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\ndemo @ ${WHEEL_URL}\n')
+        lock = _lock(exe_dir, ['pyjwt'])
+
+        monkeypatch.setenv('WHEEL_URL', 'file:///wheels/demo-1.0-py3-none-any.whl')
+        first = depends._verdict_key(str(node), str(lock))
+        monkeypatch.setenv('WHEEL_URL', 'file:///wheels/demo-2.0-py3-none-any.whl')
+        second = depends._verdict_key(str(node), str(lock))
+
+        assert first is not None and second is not None
+        assert first != second, 'the verdict key did not notice the wheel a plain line names moving'
+
+    def test_the_constraints_cache_is_not_shared_by_two_values_of_one_variable(self, exe_dir, uv_runs):
+        """
+        The second cache the review named, keyed on the raw uncovered lines.
+
+        `_constraints_for_uncovered` keys its result on the lock text, the overrides digest
+        and the uncovered LINES as written. Two different values of a variable a line names
+        leave those lines byte-identical, so both resolves would answer with one cached
+        file - and the install that follows would be built against whichever value happened
+        to resolve first.
+
+        No network: the uv runs are stubbed by the fixture, as in the case above this one.
+        """
+        lock_file = _lock(exe_dir, ['pyjwt'])
+        node = _write(exe_dir / 'store' / 'requirements.txt', 'demo @ ${WHEEL_URL}\n')
+        (exe_dir / 'cache').mkdir(exist_ok=True)
+        lock = depends.ConstraintsLock(str(lock_file), '3.12', '0.11.25', {'pyjwt'}, set(), 'pyjwt==2.13.0\n')
+        line = ['demo @ ${WHEEL_URL}']
+
+        import os as _os
+
+        _os.environ['WHEEL_URL'] = 'file:///wheels/demo-1.0-py3-none-any.whl'
+        try:
+            first = depends._constraints_for_uncovered(lock, str(node), line, str(lock_file))
+            _os.environ['WHEEL_URL'] = 'file:///wheels/demo-2.0-py3-none-any.whl'
+            second = depends._constraints_for_uncovered(lock, str(node), line, str(lock_file))
+        finally:
+            _os.environ.pop('WHEEL_URL', None)
+
+        assert first != second, 'both values of the variable were served one cached constraints file'
+
+    def test_only_the_upper_case_form_uv_expands_is_expanded(self, exe_dir, no_index, monkeypatch):
+        """
+        ``${VAR}`` is expanded for the names uv expands, and no others.
+
+        uv and pip expand a requirements file's ``${VAR}`` only where the name is upper
+        case, digits and underscores. A helper that also expanded a lower-case name would
+        read one file while the installer read another - the lock check would cover
+        ``extra.txt`` and the install would look for a file literally called
+        ``${extra}.txt`` - which is the one failure mode worse than not expanding at all.
+        """
+        node = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n-r ${extra}.txt\n')
+        _write(exe_dir / 'ai' / 'extra.txt', 'httpx\n')
+        monkeypatch.setenv('extra', 'extra')
+
+        # Left exactly as written, so it is the missing include it looks like to uv
+        assert depends._file_lines(str(node)) == ['pyjwt', '-r ${extra}.txt']
+
+        # The upper-case form, the same file, is expanded
+        upper = _write(exe_dir / 'ai' / 'upper.txt', 'pyjwt\n-r ${EXTRA}.txt\n')
+        monkeypatch.setenv('EXTRA', 'extra')
+        assert depends._file_lines(str(upper)) == ['pyjwt', 'httpx']
+
+    def test_an_include_naming_an_environment_variable_is_read_when_it_is_set(self, exe_dir, no_index, monkeypatch):
+        """Both pip and uv expand ``${VAR}`` in a requirements file, an include's path included, so
+        ``-r ${EXTRA}.txt`` names a real sibling and ITS lines are what the lock must cover. Kept as a
+        directive instead, it went into the uncovered file in the cache folder and was resolved again
+        from there - ``cache/extra.txt``, which is nowhere - so the install failed on a file that exists.
+        """
+        node = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n-r ${EXTRA}.txt\n')
+        _write(exe_dir / 'ai' / 'extra.txt', 'httpx\n')
+        monkeypatch.setenv('EXTRA', 'extra')
+
+        assert depends._file_lines(str(node)) == ['pyjwt', 'httpx']
+        # The file it names is one of the files whose digest decides a rerun
+        assert str(exe_dir / 'ai' / 'extra.txt') in depends._requirements_closure(str(node))
+
+        # UNSET, it names no file and is kept as its own line, exactly as the
+        # missing include above: nothing can cover it, and the check says so
+        monkeypatch.delenv('EXTRA')
+        assert depends._file_lines(str(node)) == ['pyjwt', '-r ${EXTRA}.txt']
+
 
 @pytest.mark.usefixtures('site')
 class TestConvergeInstalled:
@@ -1414,6 +1625,17 @@ class TestConvergeInstalled:
         assert len(warnings_said) == 1 and 'zstandard' in warnings_said[0]
         assert 'stay at versions the constraints lock does not pin' in warnings_said[0]
 
+    def test_the_move_copies_its_files_and_never_links_them(self, exe_dir, site, uv_runs):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='zstandard==0.26.0\npyjwt==2.13.0\n')
+        _installed(site, 'zstandard', '0.25.0', top_level='zstandard_test_absent')
+        uv_runs.reply.output = ''
+
+        depends.ensure_constraints()
+
+        (args,) = uv_runs
+        assert args[1:3] == ['pip', 'install'] and args[args.index('--link-mode') + 1] == 'copy'
+
     def test_a_version_any_platform_of_the_lock_pins_is_left_alone(self, exe_dir, site, no_index):
         _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
         body = "numpy==2.3.5 ; python_full_version < '3.13'\nnumpy==2.5.5 ; python_full_version >= '3.13'\n"
@@ -1421,3 +1643,264 @@ class TestConvergeInstalled:
         _installed(site, 'numpy', '2.5.5')
 
         depends.ensure_constraints()
+
+
+class TestLinkMode:
+    """Every uv install the engine runs copies a package's files out of uv's cache: no file is ever linked to it."""
+
+    @pytest.mark.parametrize(
+        ('argv', 'expected'),
+        [
+            (['install', 'httpx'], ['--link-mode', 'copy']),
+            (['sync', 'reqs.txt'], ['--link-mode', 'copy']),
+            (['install', 'httpx', '--link-mode', 'symlink'], ['--link-mode', 'symlink']),
+            (['install', 'httpx', '--link-mode=clone'], ['--link-mode=clone']),
+            (['list'], []),
+        ],
+        ids=['install', 'sync', 'callers-own-mode', 'callers-own-mode-joined', 'not-an-install'],
+    )
+    def test_the_command_line_install_copies_unless_the_caller_chose(self, exe_dir, monkeypatch, argv, expected):
+        ran = []
+        monkeypatch.setattr(depends, 'bootstrap', lambda: None)
+        monkeypatch.setattr(depends, 'ensure_constraints', lambda *a, **k: None)
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(
+            depends.subprocess, 'run', lambda args, **kwargs: (ran.append(list(args)), SimpleNamespace(returncode=0))[1]
+        )
+        monkeypatch.setattr(sys, 'argv', ['depends.py', *argv])
+
+        with pytest.raises(SystemExit):
+            depends.main()
+
+        (args,) = ran
+        modes = [a for a in args if a == '--link-mode' or a.startswith('--link-mode=')]
+        if not expected:
+            assert modes == []
+        elif expected[0] == '--link-mode':
+            assert len(modes) == 1 and args[args.index('--link-mode') + 1] == expected[1]
+        else:
+            assert modes == expected
+
+    def test_a_real_install_leaves_no_file_linked_to_the_cache(self, tmp_path):
+        """
+        The real uv, on a wheel built here, into a target of the test's own with a cache of its own: the copy mode
+        leaves every installed file with one name; the link mode, the default, leaves them linked to the cache,
+        which is how this check tells the two apart.
+        """
+        import zipfile
+
+        if not depends._uv_available():
+            pytest.skip('no uv beside this engine')
+        wheels = tmp_path / 'wheels'
+        wheels.mkdir()
+        files = {
+            'linkdemo/__init__.py': 'VALUE = 1\n',
+            'linkdemo-1.0.dist-info/METADATA': 'Metadata-Version: 2.1\nName: linkdemo\nVersion: 1.0\n',
+            'linkdemo-1.0.dist-info/WHEEL': 'Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n',
+        }
+        with zipfile.ZipFile(wheels / 'linkdemo-1.0-py3-none-any.whl', 'w') as wheel:
+            for name, text in files.items():
+                wheel.writestr(name, text)
+            wheel.writestr(
+                'linkdemo-1.0.dist-info/RECORD',
+                ''.join(f'{name},,\n' for name in files) + 'linkdemo-1.0.dist-info/RECORD,,\n',
+            )
+
+        def install(mode):
+            """Install the wheel into a fresh target with the given link mode; return each installed file's link count."""
+            target = tmp_path / f'target-{mode}'
+            result = depends.subprocess.run(
+                [
+                    depends._uv_abs_path(),
+                    'pip',
+                    'install',
+                    'linkdemo',
+                    '--no-index',
+                    '--find-links',
+                    str(wheels),
+                    '--target',
+                    str(target),
+                    '--cache-dir',
+                    str(tmp_path / 'uv-cache'),
+                    '--python',
+                    sys.executable,
+                    *(['--link-mode', mode]),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            assert result.returncode == 0, result.stderr
+            return {
+                os.path.relpath(os.path.join(root, f), target): os.stat(os.path.join(root, f)).st_nlink
+                for root, _, names in os.walk(target)
+                for f in names
+            }
+
+        copied = install(depends._link_mode_args()[1])
+        linked = install('hardlink')
+
+        assert copied and all(count == 1 for count in copied.values()), copied
+        assert any(count > 1 for count in linked.values()), linked
+
+
+class TestRunConstraints:
+    """A run solves the requirements of its published nodes around the server's pins."""
+
+    @pytest.fixture
+    def solver(self, exe_dir, monkeypatch):
+        """A uv compile that refuses two pins of one package, held ones included, and emits its index like uv."""
+        seen = []
+
+        def pins(path):
+            return [
+                line
+                for line in open(path, encoding='utf-8').read().splitlines()
+                if '==' in line and not line.startswith('#')
+            ]
+
+        def fake_compile(constraints_path, combined_path, overrides_path=None, pinned=None):
+            combined = combined_path
+            seen.append(open(combined, encoding='utf-8').read())
+            solved, held = pins(combined), pins(pinned) if pinned else []
+            if len({pin.split('==')[0] for pin in solved + held}) != len(set(solved + held)):
+                raise RuntimeError('Failed to compile constraints: Because shared==1 and shared==2 conflict')
+            with open(constraints_path, 'w', encoding='utf-8') as f:
+                f.write('--index-url https://pypi.org/simple\n' + '\n'.join(solved) + '\n')
+
+        monkeypatch.setattr(depends, '_compile_constraints', fake_compile)
+        monkeypatch.setattr(depends, 'bootstrap', lambda: None)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends, '_run_state', None)
+        # The server's solve is refused without ai's requirements among its files
+        _write(exe_dir / 'ai' / 'requirements.txt', 'base==1\n')
+        return seen
+
+    def _node(self, exe_dir, name, text):
+        # Where place() unpacks a published node; its digest marker keeps it out of the server's own solve
+        _write(exe_dir / 'nodes' / name / '.rrnode.sha256', 'digest\n')
+        _write(exe_dir / 'nodes' / name / 'requirements.txt', text)
+        return str(exe_dir / 'nodes' / name)
+
+    def test_a_run_solves_only_its_nodes_and_keeps_the_servers_pins(self, exe_dir, solver):
+        a = self._node(exe_dir, 'llm_a', 'alpha==1\n')
+
+        constraints = depends.ensure_run_constraints([a])
+
+        assert 'base==1' not in solver[-1]  # the server's files are not solved again
+        assert open(constraints).read() == '--index-url https://pypi.org/simple\nalpha==1\n\nbase==1\n'
+        assert depends._run_state[0] == constraints
+
+    def test_the_same_nodes_are_solved_once(self, exe_dir, solver):
+        a = self._node(exe_dir, 'llm_a', 'alpha==1\n')
+        depends.ensure_run_constraints([a])
+        depends._run_state = None
+
+        depends.ensure_run_constraints([a])
+
+        assert len(solver) == 2  # the server's own, then this run's
+
+    def test_two_nodes_that_pin_one_package_differently_fail_only_together(self, exe_dir, solver):
+        a = self._node(exe_dir, 'store_a', 'shared==1\n')
+        b = self._node(exe_dir, 'store_b', 'shared==2\n')
+
+        depends.ensure_run_constraints([a])
+        depends.ensure_run_constraints([b])
+        with pytest.raises(
+            depends.RequirementsConflict, match='store_a and store_b cannot be installed together: Because'
+        ):
+            depends.ensure_run_constraints([a, b])
+        assert depends._run_state is None
+
+    def test_a_node_that_cannot_be_installed_with_the_server_is_named(self, exe_dir, solver):
+        bad = self._node(exe_dir, 'llm_bad', 'base==2\n')
+
+        with pytest.raises(depends.RequirementsConflict, match='llm_bad cannot be installed with the server'):
+            depends.ensure_run_constraints([bad])
+
+    def test_the_probes_that_name_a_conflict_solve_with_the_runs_overrides(self, exe_dir, solver, monkeypatch):
+        a = self._node(exe_dir, 'store_a', 'shared==1\n')
+        b = self._node(exe_dir, 'store_b', 'shared==2\n')
+        _write(exe_dir / 'nodes' / 'store_a' / 'overrides.txt', 'beta==3\n')
+        depends.ensure_constraints()
+        compile_, applied = depends._compile_constraints, []
+
+        def compile_with(*args, **kwargs):
+            applied.append(depends._active_overrides_path())
+            return compile_(*args, **kwargs)
+
+        monkeypatch.setattr(depends, '_compile_constraints', compile_with)
+        with pytest.raises(depends.RequirementsConflict, match='store_a and store_b'):
+            depends.ensure_run_constraints([a, b])
+
+        # The failed solve and every probe after it apply the run's overrides, which the end clears
+        assert len(applied) > 1 and set(applied) == {applied[0]} != {depends._get_overrides_path()}
+        assert depends._run_state is None
+
+    def test_installs_after_the_solve_use_the_runs_constraints_and_overrides(self, exe_dir, solver, monkeypatch):
+        a = self._node(exe_dir, 'llm_a', 'alpha==1\n')
+        _write(exe_dir / 'nodes' / 'llm_a' / 'overrides.txt', 'beta==3\n')
+        installs = []
+        monkeypatch.setattr(depends, '_install_requirements', lambda path, constraints: installs.append(constraints))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+        constraints = depends.ensure_run_constraints([a])
+
+        depends.depends(str(exe_dir / 'nodes' / 'llm_a' / 'requirements.txt'))
+
+        assert installs == [constraints]
+        assert open(depends._active_overrides_path()).read().endswith('beta==3\n\n')
+
+    def test_a_run_with_no_python_node_files_keeps_the_servers_constraints(self, exe_dir, solver):
+        assert depends.ensure_run_constraints([]) == depends._get_constraints_path()
+        assert depends._run_state is None
+
+    def test_a_run_with_no_node_files_after_one_with_them_installs_with_the_servers_again(self, exe_dir, solver):
+        depends.ensure_run_constraints([self._node(exe_dir, 'llm_a', 'alpha==1\n')])
+
+        assert depends.ensure_run_constraints([]) == depends._get_constraints_path()
+        assert depends._run_state is None
+
+    def test_the_heartbeat_keeps_the_run_starting_while_it_solves(self, exe_dir, solver, monkeypatch):
+        order = []
+        compile_ = depends._compile_constraints
+        monkeypatch.setattr(depends, '_start_heartbeat', lambda: order.append('start'))
+        monkeypatch.setattr(depends, '_stop_heartbeat', lambda: order.append('stop'))
+        monkeypatch.setattr(depends, '_compile_constraints', lambda *a, **k: order.append('solve') or compile_(*a, **k))
+
+        depends.ensure_run_constraints([self._node(exe_dir, 'llm_a', 'alpha==1\n')])
+
+        # The server's own solve is cached already; only the run's runs under the heartbeat
+        assert order[-3:] == ['start', 'solve', 'stop']
+
+    def test_a_solve_cut_short_leaves_no_constraints_a_later_run_would_reuse(self, exe_dir, solver, monkeypatch):
+        a = self._node(exe_dir, 'llm_a', 'alpha==1\n')
+        depends.ensure_constraints()
+
+        def killed(src, dst):
+            raise KeyboardInterrupt  # the process stops between the solve and the move
+
+        monkeypatch.setattr(depends.os, 'replace', killed)
+        with pytest.raises(KeyboardInterrupt):
+            depends.ensure_run_constraints([a])
+
+        assert not glob.glob(str(exe_dir / 'cache' / '**' / 'runs' / '*' / 'constraints.txt'), recursive=True)
+
+
+def test_a_run_solve_holds_the_servers_pins_on_the_uv_command_line(exe_dir, monkeypatch):
+    """The run's compile passes the server's constraints to uv with -c, so no server pin can move."""
+    calls = []
+    monkeypatch.setattr(depends, '_uv_available', lambda: True)
+    monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+    monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+    monkeypatch.setattr(
+        depends.subprocess, 'run', lambda args, **kwargs: calls.append(args) or SimpleNamespace(returncode=0)
+    )
+    baseline = _write(exe_dir / 'cache' / 'constraints.txt', 'base==1\n')
+
+    depends._compile_constraints(
+        str(exe_dir / 'run.txt'), str(exe_dir / 'combined.txt'), str(exe_dir / 'overrides.txt'), pinned=str(baseline)
+    )
+
+    (args,) = calls
+    assert args[args.index('-c') + 1] == os.path.join('cache', 'constraints.txt')
+    assert args[args.index('--output-file') + 1] == str(exe_dir / 'run.txt')

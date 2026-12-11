@@ -16,10 +16,10 @@
 		"pipedrive.apiToken": {
 			"type": "string",
 			"title": "API Token",
-			"description": "Pipedrive API token (Settings -> Personal preferences -> API), or an OAuth access token. Tokens starting with a JWT-style prefix are sent as a Bearer header; everything else is sent as the api_token query parameter.",
+			"description": "Pipedrive API token (Settings -> Personal preferences -> API), or an OAuth access token. Tokens starting with a JWT-style prefix are sent as a Bearer header; everything else is sent as the api_token query parameter. Leave it empty to use a Pipedrive connection (Settings > Agent Connections) instead.",
 			"secret": true,
 			"env": "ROCKETRIDE_PIPEDRIVE_TOKEN",
-			"required": true
+			"optional": true
 		},
 		"pipedrive.companyDomain": {
 			"type": "string",
@@ -27,6 +27,18 @@
 			"description": "Your Pipedrive company domain, i.e. the \"acme\" in https://acme.pipedrive.com. When set, requests go to https://{domain}.pipedrive.com/api/v1; otherwise https://api.pipedrive.com/api/v1 is used.",
 			"default": "",
 			"optional": true
+		},
+		"pipedrive_connection.apiToken": {
+			"type": "string",
+			"title": "API Token",
+			"description": "Pipedrive API token (Settings -> Personal preferences -> API), or an OAuth access token. Tokens starting with a JWT-style prefix are sent as a Bearer header; everything else is sent as the api_token query parameter.",
+			"secret": true,
+			"required": true
+		},
+		"pipedrive_connection.companyDomain": {
+			"type": "string",
+			"title": "Company Domain",
+			"description": "Your Pipedrive company domain, i.e. the \"acme\" in https://acme.pipedrive.com. When set, the token goes to https://{domain}.pipedrive.com/api/v1; otherwise to https://api.pipedrive.com/api/v1."
 		},
 		"pipedrive.readOnly": {
 			"type": "boolean",
@@ -87,5 +99,12 @@
 			]
 		}
 	},
-	"properties": ["type", "pipedrive.apiToken", "pipedrive.companyDomain", "pipedrive.readOnly", "pipedrive.toolGroups", "pipedrive.allowRawRequest"]
+	"properties": ["type", "pipedrive.apiToken", "pipedrive.companyDomain", "pipedrive.readOnly", "pipedrive.toolGroups", "pipedrive.allowRawRequest"],
+	"credentials": {
+		"type": "pipedrive",
+		"label": "Pipedrive",
+		"description": "The Pipedrive CRM API, with an API token (Settings -> Personal preferences -> API) or an OAuth access token, for one company. The node sends the token only to Pipedrive's API for that company.",
+		"properties": ["pipedrive_connection.apiToken", "pipedrive_connection.companyDomain"],
+		"when": { "apiToken": [null] }
+	}
 }

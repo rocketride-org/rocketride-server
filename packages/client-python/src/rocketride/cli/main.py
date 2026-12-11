@@ -614,6 +614,17 @@ def setup_parser() -> argparse.ArgumentParser:
     d_history.add_argument('project', help='Project id')
     d_history.add_argument('--team', help='Scope to one team')
 
+    # The version is positional, as on 'artifact' and 'delete': the TypeScript
+    # CLI's program takes --version anywhere on the line (it prints the CLI's own)
+    d_failures = deploy_subparsers.add_parser(
+        'failures', help="Show why a project's deployed engine failed or its schedule was refused"
+    )
+    _add_deploy_connection_args(d_failures)
+    d_failures.add_argument('project', help='Project id')
+    d_failures.add_argument(
+        'version', nargs='?', type=_registry_version, help='Registry version to read (3 or v3; default: every version)'
+    )
+
     d_publish = deploy_subparsers.add_parser(
         'publish', help='Bind a team to a registry version (first publish, update, promote, rollback)'
     )
@@ -768,7 +779,7 @@ async def _dispatch(args) -> int:
     if args.command == 'deploy':
         if not getattr(args, 'deploy_subcommand', None):
             print(
-                'Error: Deploy subcommand is required (add, list, get, versions, history, publish, run, artifact, enable, disable, remove, delete, log, schedule)',
+                'Error: Deploy subcommand is required (add, list, get, versions, history, failures, publish, run, artifact, enable, disable, remove, delete, log, schedule)',
                 file=sys.stderr,
             )
             return 2

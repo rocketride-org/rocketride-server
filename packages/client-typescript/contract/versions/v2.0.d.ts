@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 195a57b978eafa19c7ccab20bf51d104eb9b94ad
+// Source commit: 8fd71ed9ebb782dc8fc887f3b7e56eea8efba927
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1771,6 +1771,12 @@ export interface CredentialRecord extends CredentialSummary {
      * still listed, and may still be changed or deleted.
      */
     problem?: string;
+    /** On a `get` answer, the names of the secret fields it holds, sorted, never a value; absent otherwise and when `heldUnknown`. */
+    secretFieldsHeld?: string[];
+    /** On a `get` answer, set when the server cannot say which secret fields it holds (not active, or a saved secret that does not open); never beside `secretFieldsHeld`. */
+    heldUnknown?: boolean;
+    /** Why `heldUnknown`, in words a person reads. */
+    heldUnknownReason?: string;
 }
 /** Which of the person's credentials a list answers: each filter is optional. */
 export interface CredentialListFilter {
@@ -1787,10 +1793,24 @@ export interface UpdateCredentialParams {
     name?: string;
     /** New non-secret fields, replacing the old; for a type with scopes, `scopes` among them replaces what it allows. */
     fields?: Record<string, unknown>;
-    /** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
+    /**
+     * Secret fields to set, each non-empty: each replaces the field it names,
+     * and every other secret field the connection holds is kept; the keyring
+     * seals them together. On an update whose `fields` change where the key
+     * goes, they replace the held ones whole instead, every required one
+     * included. `{}` is refused: a field left out is kept, so it would change
+     * nothing (a connection's secret is removed by deleting the connection).
+     */
     secretFields?: Record<string, string>;
     /**
-     * Beside `secretFields` (`{}` included), on a type whose fields decide where
+     * Held optional secret fields to remove, by path, at least one, none of
+     * them in `secretFields`. A required one is refused: it can only be
+     * replaced. One the credential does not hold removes nothing; `get` says
+     * which it holds.
+     */
+    clearSecretFields?: string[];
+    /**
+     * Beside `secretFields`, on a type whose fields decide where
      * its key goes: those sending fields as the person entering the key sees
      * them (as `sendingTo` reports them: a default filled, a blank left out),
      * such as `{ url: 'https://...' }`. The server refuses the key when the
@@ -2449,7 +2469,9 @@ export interface DeployHistoryEntry {
         enable/disable vocabulary (the trail is immutable). App rails also
         carry `delete`, a binding's lifecycle as its state (`enabled`/
         `disabled`/`removed`), the review transitions (`request`/`approved`/
-        `rejected`/`withdrawn`/`failed`) and the human `reply` row at runtime:
+        `rejected`/`withdrawn`/`failed`), the human `reply` row, and a failed
+        engine's `engine_failed` row (shown without its record, which
+        `deploy.failures` reads as a {@link DeployFailure}) at runtime:
         the union names the pipe-rail actions only, because the shell contract
         (append-only) re-exports this type; compare raw strings for the rest,
         widening first: `(entry.action as string | undefined) === 'delete'`
@@ -2486,6 +2508,44 @@ export interface DeployHistoryEntry {
         from?: string;
         to?: string;
     } | null;
+}
+/** The record of one failure row: why a deployment's shared engine ended, or its schedule was refused. */
+export interface DeployFailureData {
+    /** What happened. */
+    kind?: "failed_to_start" | "stopped_unexpectedly" | "exited_with_error" | "schedule_refused";
+    /** The fixed sentence for the kind. */
+    sentence?: string;
+    /** At most 2,048 characters: the engine's own text of a failed start
+        the publishing side started, or the server's own refusal of a
+        scheduled run. Absent on a crash and an error exit. */
+    text?: string;
+    /** On a failed start, in place of `text`, when a caller outside the
+        publishing team started the engine. Absent on every other kind. */
+    startedBy?: string;
+    /** The audience the run resolved through. */
+    audience?: string;
+    /** The schedule's source, on a schedule refusal. */
+    source?: string;
+    /** How many more failures of the same version and kind were held back
+        since the last row (a crash loop writes one row, not one per end). */
+    repeated?: number;
+}
+/** One failure row of a deployment's history (action `engine_failed`) with its record. */
+export interface DeployFailure {
+    /**
+     * Stable append-order key: newest first, never ties. Use as the row
+     * identity when rendering.
+     */
+    seq?: number;
+    /** Unix timestamp (seconds). */
+    at?: number;
+    action?: "engine_failed";
+    teamId?: string;
+    /** The version that failed. */
+    version?: number;
+    /** The engine itself: a failure row has no human actor. */
+    actor?: DeployActor;
+    data?: DeployFailureData;
 }
 /** Body of `deploy.add()` — the generic rail door. */
 export interface PublishResult {
@@ -5729,6 +5789,17 @@ declare class CredentialsApi {
      */
     list(filter?: CredentialListFilter): Promise<CredentialRecord[]>;
     /**
+     * One credential the caller can see, as {@link list} shows it, with which
+     * secret fields it holds: `secretFieldsHeld` (names, sorted, never a
+     * value), or `heldUnknown` with `heldUnknownReason` when the server cannot
+     * say (a credential not active, or a saved secret that does not open),
+     * never both. One the caller cannot see is refused as an id no credential has.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     * @returns The credential; it never carries a secret.
+     */
+    get(credentialId: string): Promise<CredentialRecord>;
+    /**
      * Changes a credential: renames it, seals new secret fields, changes its
      * fields, or enables or disables it. Their own needs no role,
      * a team's `team.admin` on it, the org's an org admin; the server refuses
@@ -6584,6 +6655,36 @@ declare class DeployApi {
     history(projectId: string, params?: DeployListParams & {
         teamId?: string;
     }): Promise<DeployListEnvelope<DeployHistoryEntry>>;
+    /**
+     * A deployment's failure record, newest first, as the standard list
+     * envelope: why its shared engine failed to start, stopped unexpectedly
+     * or exited with an error, or why its schedule was refused.
+     *
+     * Each row is a history row (action `engine_failed`) with its record in
+     * `data`: `kind`, `sentence`, `text` (the engine's own text of a failed
+     * start the publishing side started, or the server's own refusal of a
+     * scheduled run) or `startedBy` (in its place, on a failed start a caller
+     * outside the publishing team started), `audience`, `source` and
+     * `repeated`. A crash or an error exit carries neither `text` nor
+     * `startedBy`. `history` shows the same rows without `data`.
+     *
+     * A version's rows are readable by an org admin. Any other caller needs
+     * `task.monitor` on at least one team, and then reads a version it
+     * published itself, or every version of a deployment that someone else
+     * pointed (a deploy or a rollback) at a team it monitors; a pointer the
+     * caller set does not count. With `version`, a caller who may not read
+     * it is answered as for a version that does not exist; without it, the
+     * rows are those of every version the caller may read.
+     *
+     * @param projectId - The project whose failures to read.
+     * @param params - Optional version + list-API params (`filters.at__gte`
+     *   / `at__lte` take epoch seconds).
+     * @param params.version - Restrict to one registry version.
+     * @returns `{rows, total, page, pageSize}` of {@link DeployFailure} rows.
+     */
+    failures(projectId: string, params?: DeployListParams & {
+        version?: number;
+    }): Promise<DeployListEnvelope<DeployFailure>>;
     /**
      * Disables one team's deployment — the kill switch: NOTHING runs
      * (schedules stop firing and manual runs are refused) until it is
@@ -7650,7 +7751,9 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.params - Per-call parameter values by public name
      * @param options.data - The payload (a string is sent as UTF-8)
      * @param options.objinfo - Object metadata for the payload
-     * @param options.mimetype - The payload's MIME type (default `application/octet-stream`)
+     * @param options.mimetype - The payload's MIME type. Omitted, a string payload is sent as
+     *                 `text/plain` and binary as `application/octet-stream`, whether the payload
+     *                 travels inline or through a pipe
      * @param options.onSSE - Callback for the request's SSE events
      * @param options.threads - Engine threads (spec calls only)
      * @param options.args - Engine arguments (spec calls only)

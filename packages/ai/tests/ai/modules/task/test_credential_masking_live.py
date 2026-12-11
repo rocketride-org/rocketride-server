@@ -159,7 +159,7 @@ def server(tmp_path):
     env = dict(
         os.environ,
         RR_APIKEY=_APIKEY,
-        ROCKETRIDE_CRASHDB_DIR=str(tmp_path / 'crashdb'),
+        RR_CRASHDB_DIR=str(tmp_path / 'crashdb'),
         RR_STORE_URL=f'filesystem://{store}',
         RR_LOG_SPOOL_ROOT=str(spool),
     )

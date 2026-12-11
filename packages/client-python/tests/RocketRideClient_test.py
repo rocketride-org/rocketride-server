@@ -370,8 +370,12 @@ class TestDataOperations:
             assert isinstance(result['objectId'], str)
             assert len(result['objectId']) == 36  # UUID format
 
-            # Without MIME type, should not have processed content
-            assert 'result_types' not in result or result['result_types'] is None
+            # A string with no MIME type IS text, so the reply is the one the explicit
+            # ``text/plain`` case asserts: the text lane is filled and named. This used to read
+            # "without MIME type, should not have processed content" and pin the opposite --
+            # the string arriving as unprocessed bytes, which is the defect that was fixed.
+            assert result['result_types'] == {'text': 'text'}
+            assert isinstance(result['text'], list) and len(result['text']) > 0
         finally:
             if pipeline_token:
                 await ensure_clean_pipeline(client, pipeline_token)

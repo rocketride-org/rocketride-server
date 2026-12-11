@@ -57,6 +57,12 @@ rule:
   secret               a field the committed list (lint-node-forms-secrets.json)
                        holds secret for its type is ``"secret": true`` in the
                        form, with or without the central file.
+  ca-role              a field holding the connection's own CA carries
+                       ``"role": "ca"``, the marker the server finds its CA
+                       fields by (its 64 KB and PEM check, at save and at
+                       use). ``caCertificate`` and ``sslrootcert`` must carry
+                       it; it sits only on a plain text field; and "ca" is the
+                       only role.
   missing-field        while the central file is still there, a field of the
                        type a person enters (its region too, where the type
                        has regions) that the form does not offer.
@@ -146,6 +152,13 @@ PROXY_MEMBERS = (
 #: The name the engine defines for every service file, so no file defines it: a constant holding that
 #: file's own protocol, put into the file's own name space before its properties are expanded.
 ENGINE_DEFINES = ('type',)
+
+#: The marker a form's field carries when it holds the connection's own CA (ai.connections.catalogue.CA_ROLE)
+CA_ROLE = 'ca'
+
+#: The names every CA field so far has: each must carry the marker. A new CA field under another name carries
+#: it too, and the server finds it by the marker, not by this list
+CA_FIELD_NAMES = ('caCertificate', 'sslrootcert')
 
 #: The one member of a field a form is expected to rewrite against the central file's, since the
 #: proxy came out of every sentence that described it. Everything else of a field must still match
@@ -712,6 +725,20 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
         field = by_name.get(one)
         if field is not None and field.get('secret') is not True:
             out.append(Finding('secret', name, f'its {kind} field {one} is not "secret": true'))
+
+    # A CA field carries the marker the server's check finds it by, and the marker sits only on plain text
+    for field in after.values():
+        short, role = field.get('name'), field.get('role')
+        if role is not None and role != CA_ROLE:
+            out.append(
+                Finding('ca-role', name, f'its {kind} field {short} has the role {role!r}: "ca" is the only one')
+            )
+        elif role == CA_ROLE and (field.get('secret') is True or field.get('type') != 'string'):
+            out.append(
+                Finding('ca-role', name, f'its {kind} field {short} is marked "role": "ca" but is not plain text')
+            )
+        elif role is None and short in CA_FIELD_NAMES:
+            out.append(Finding('ca-role', name, f'its {kind} field {short} holds a CA and is not marked "role": "ca"'))
 
     fields = context.central.get(kind)
     if context.types and kind not in context.types:

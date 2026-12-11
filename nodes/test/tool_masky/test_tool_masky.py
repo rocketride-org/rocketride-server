@@ -377,7 +377,7 @@ def _call(http, resp=None, exc=None):
 
 def test_auth_errors_401(http):
     e = _call(http, FakeResp(401, {'error': 'nope'}))
-    assert 'ROCKETRIDE_MASKY_KEY' in str(e) and 'ROCKETRIDE_MASKY_API_KEY' not in str(e)
+    assert "the node's API Key" in str(e) and 'ROCKETRIDE_' not in str(e)
     assert e.status == 401
     assert KEY not in str(e)
 
@@ -390,9 +390,9 @@ def test_auth_errors_403_is_a_refusal_not_a_bad_key(http):
     assert KEY not in str(e)
 
 
-def test_error_for_status_401_mentions_env():
+def test_error_for_status_401_names_the_nodes_field_not_a_variable():
     e = core.error_for_status(401, {}, method='GET', path='/voices')
-    assert 'ROCKETRIDE_MASKY_KEY' in str(e) and e.status == 401
+    assert "the node's API Key" in str(e) and 'ROCKETRIDE_' not in str(e) and e.status == 401
 
 
 def test_error_for_status_403_names_path_and_masky_text_not_the_key():
@@ -800,14 +800,18 @@ def test_begin_global_fetches_pricing_once(stubs, http, monkeypatch):
     assert fetched == ['pricing']
 
 
-def test_begin_global_without_key_is_a_schema_error(stubs, monkeypatch):
-    """The schema requires the key and there is no process-env fallback."""
-    from rocketlib.config import ConfigError
+def test_begin_global_without_key_asks_for_a_connection_never_the_environment(stubs, monkeypatch):
+    """No key in the node: it asks for its Masky connection; there is no process-env fallback."""
 
+    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
+        raise RuntimeError('this node has no connection chosen')
+
+    monkeypatch.setattr(IGlobalMod.IGlobal, 'server', types.SimpleNamespace(credentials=credentials), raising=False)
     monkeypatch.setenv('ROCKETRIDE_MASKY_KEY', KEY)
     ig = _iglobal({})
-    with pytest.raises(ConfigError, match='"apikey" is required'):
+    with pytest.raises(ValueError, match='no Masky connection could be had') as refused:
         ig.beginGlobal()
+    assert KEY not in str(refused.value)
     assert ig.driver is None
 
 
@@ -886,18 +890,30 @@ def test_services_properties_exist_in_definitions():
 
 
 def test_services_every_definition_is_shown():
-    """The agent tools read every render setting whatever the pipeline action, so none hides behind a branch."""
+    """The agent tools read every render setting whatever the pipeline action, so none hides behind a branch.
+
+    The Masky connection's own fields are its form's (the credentials block), never the node's settings.
+    """
     svc = _load_services()
     shown = set(_shape_props(svc))
+    connection = set(svc['credentials']['properties'])
     for name in svc['propertyDefinitions']:
+        if name in connection:
+            assert name not in shown, name
+            continue
         assert name in shown, name
 
 
 def test_services_every_setting_read_settings_reads_has_a_default_or_is_optional():
     svc = _load_services()
+    connection = set(svc['credentials']['properties'])
     for name, field in svc['propertyDefinitions'].items():
+        if name in connection:
+            continue
         if name == 'tool_masky.apikey':
-            assert field['required'] is True and field['env'] == 'ROCKETRIDE_MASKY_KEY'
+            # Optional: left empty, the node runs on its Masky connection; still a secret with its environment name
+            assert field['secret'] is True and field['env'] == 'ROCKETRIDE_MASKY_KEY'
+            assert field.get('optional') is True and 'required' not in field
             continue
         assert 'default' in field or field.get('optional'), name
 
