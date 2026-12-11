@@ -23,7 +23,7 @@ What the SDK throws, when, and how to catch it.
 | `sendFiles` with a non-positive `maxConcurrent` | `RangeError` |
 | `Answer.getJson()` on non-JSON content | throws |
 
-With a `requestTimeout` on the client or a timeout on the call, a request the server does not answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds. With neither (the default), it waits for an answer.
+With a `requestTimeout` on the client or a timeout on the call, a request the server does not answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds. With neither (the default), it waits for an answer. `getTaskStatus()` is the exception: it sets its own 15-second timeout unless you pass `{ timeout: false }`.
 
 `disconnect()` gives up on an unanswered `deauth` after 5 seconds and closes the connection anyway; that timeout does not throw, though a failure while closing the connection still can.
 

@@ -632,7 +632,7 @@ non-zero exit — parse that instead of scraping text).
 
 | Command | What it does | Exit code |
 |---|---|---|
-| `rocketride start --pipeline <file>` | Starts a pipeline, prints its task token, exits | 0 on start, 1 on any error |
+| `rocketride start --pipeline <file>` | Starts a pipeline, prints its task token, exits | 0 / 1 |
 | `rocketride upload <files...> --pipeline <file>` | Starts the pipeline, uploads the files, **terminates the run** | 0 / 1 |
 | `rocketride upload <files...> --token <token>` | Uploads into an already-running task (does not stop it) | 0 / 1 |
 | `rocketride list` | One-shot list of your active tasks | 0 / 1 |
@@ -641,7 +641,7 @@ non-zero exit — parse that instead of scraping text).
 | `rocketride app <create/verify/deploy>` | App scaffold / precheck / registry deploy | 0 / 1 |
 | `rocketride deploy <add/publish/run/schedule/...>` | Deploy lifecycle one-shots (deployment target) | 0 / 1 |
 
-Every command exits 2 for a wrong command line (an unknown flag, a missing or stray argument, a group with no verb); `--help` and `--version` exit 0.
+Every command exits 2 when its command line cannot be parsed (an unknown flag, a flag with no value, a missing or stray argument, a group with no verb). Checks a command makes after parsing, such as `start` with no pipeline, exit 1. `--help` and `--version` exit 0.
 
 `upload --pipeline` is the CI workhorse: one command exercises connect, auth, pipeline
 start, data flow, and teardown, and cleans up after itself. For live monitoring use
