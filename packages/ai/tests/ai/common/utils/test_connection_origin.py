@@ -177,6 +177,11 @@ def test_an_origin_with_no_path_takes_every_path_on_its_server():
         ('https://api.example.com/v2/.%2E/admin', 'dot segment'),
         ('https://api.example.com/v2%2F..%2Fadmin', 'encoded slash'),
         ('https://api.example.com/v2\\..\\admin', 'backslash'),
+        # An authority the parsers read differently: urlsplit takes the host after the @, requests and urllib3 end
+        # the authority at the backslash and connect to the host before it
+        ('https://evil.example\\@api.example.com/v2', 'backslash, a space or a control character'),
+        ('https://evil.example @api.example.com/v2', 'backslash, a space or a control character'),
+        ('https://evil.example\x00@api.example.com/v2', 'backslash, a space or a control character'),
         # A host this check cannot compare
         ('https://[fe80::1%25eth0]/v2', 'cannot compare'),
         ('not a url', 'http or https'),
@@ -267,3 +272,9 @@ def test_an_http_origin_takes_its_own_scheme_only():
     for url in ('https://api.example.com/v2/users', 'http://api.example.com:8080/v2', 'http://other.example.com/v2'):
         with pytest.raises(ConnectionOriginError, match="connection's server"):
             origin.require(url)
+
+
+def test_a_connection_url_whose_authority_the_clients_read_apart_is_refused():
+    """A backslash before the @ makes urlsplit read one host and the HTTP clients another: never an origin."""
+    with pytest.raises(ConnectionOriginError, match='backslash, a space or a control character'):
+        ConnectionOrigin.of('https://evil.example\\@api.example.com/v2')

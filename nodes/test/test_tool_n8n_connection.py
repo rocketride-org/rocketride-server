@@ -416,3 +416,24 @@ def test_a_url_with_a_login_before_its_host_starts_and_no_message_or_link_quotes
     for shown in (unreachable, not_found, link):
         assert _URL_USER not in shown and _URL_PASSWORD not in shown, shown
     glb.endGlobal()
+
+
+def test_a_request_error_naming_a_url_with_a_login_never_shows_the_login(gmod):
+    """Failing first: requests' InvalidSchema quotes the whole URL, and the tool result carried its text."""
+    client = gmod.n8n_client
+    bad = f'htps://{_URL_USER}:{_URL_PASSWORD}@{_REMOTE_HOST}'
+
+    class _Refuses:
+        def request(self, method, url, **kwargs):
+            raise client.requests.exceptions.InvalidSchema(f"No connection adapters were found for '{url}'")
+
+    calls = (
+        lambda: client.call(_Refuses(), bad, 'key', 'POST', '/workflows/1/activate'),
+        lambda: client.trigger_webhook(_Refuses(), bad, 'flow'),
+    )
+    for attempt in calls:
+        with pytest.raises(ValueError) as caught:
+            attempt()
+        shown = str(caught.value)
+        assert _URL_PASSWORD not in shown and _URL_USER not in shown, shown
+        assert 'InvalidSchema' in shown

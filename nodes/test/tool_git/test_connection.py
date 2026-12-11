@@ -292,3 +292,42 @@ def test_the_wrapper_picks_the_connection_callbacks_and_refuses_a_connection_wit
     with pytest.raises(git_repo.GitError, match='no server'):
         with bare._callbacks():
             pass
+
+
+def test_a_remote_whose_authority_holds_a_backslash_is_sent_no_probe_and_no_token(monkeypatch):
+    """Failing first: urlsplit read the host after the @, the probe's client the one before the backslash.
+
+    A local repository's origin remote ``https://evil.example\\@github.com/acme/repo`` passed the origin check,
+    and the redirect probe sent the connection's user name and token to evil.example. Refused before anything is
+    sent.
+    """
+    sent = []
+
+    class _Answer:
+        status_code, headers = 200, {}
+
+        def close(self):
+            pass
+
+    class _Session:
+        def get(self, url, **kwargs):
+            sent.append((url, kwargs.get('auth')))
+            return _Answer()
+
+        def close(self):
+            pass
+
+    no_env_http = ModuleType('ai.common.utils.no_env_http')
+    no_env_http.no_cookie_session = _Session
+    outbound = ModuleType('ai.common.utils.outbound')
+    outbound.outbound_session = lambda session: session
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.no_env_http', no_env_http)
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    origin = ConnectionOrigin.of(CONNECTION['connectionUrl'])
+    repo = git_repo.GitRepo(
+        repo_path='', auth_type='connection', username='bot', token='conn-git-token-9', origin=origin
+    )
+
+    with pytest.raises(git_repo.GitError):
+        repo._check_redirects('https://evil.example\\@github.com/acme/repo', 'git-upload-pack')
+    assert sent == []

@@ -423,6 +423,16 @@ def test_run_code_returns_error_dict_on_daytona_error(monkeypatch):
     assert out['exit_code'] == -1
 
 
+def test_an_sdk_error_quoting_a_url_with_a_login_never_shows_the_login(monkeypatch):
+    """Failing first: an SDK error that quotes the API URL whole (a parse failure) carried its login to the result."""
+    said = 'Failed to parse: https://url-user-not-shown:url-password-not-shown@daytona.example/api'
+    sandbox = _FakeSandbox(raise_error=mod.DaytonaError(said))
+    inst = _instance(_begin(monkeypatch, _FakeClient(sandbox)), _FakeState())
+    out = inst.run_code({'code': 'print(1)'})
+    assert 'url-password-not-shown' not in out['error'] and 'url-user-not-shown' not in out['error'], out['error']
+    assert out['error'] == 'Failed to parse: https://daytona.example/api'
+
+
 def test_run_code_truncates_long_output(monkeypatch):
     sandbox = _FakeSandbox(response=_FakeResponse(result='y' * 5000, exit_code=0))
     inst = _instance(_begin(monkeypatch, _FakeClient(sandbox)), _FakeState(), max_output_chars=1000)

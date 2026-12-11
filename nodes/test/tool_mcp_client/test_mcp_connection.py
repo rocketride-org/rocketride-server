@@ -575,3 +575,15 @@ def test_an_http_connections_token_is_sent_on_its_http_origin_and_never_redirect
         ('http://mcp.internal.example:8080/v1/messages?session=1', 'Bearer conn-token-5678'),
         ('http://mcp.internal.example:8080/v1/mcp', 'Bearer conn-token-5678'),
     ]
+
+
+def test_a_login_in_the_nodes_endpoint_on_a_connection_is_refused_quoting_nothing(monkeypatch):
+    """Failing first: httpx made the login a Basic header that replaced the connection's Bearer token."""
+    server = _server()
+    endpoint = 'https://endpoint-user:endpoint-password-not-shown@mcp.example.com/v1/mcp'
+    with pytest.raises(Exception) as refused:
+        _started(monkeypatch, {'transport': 'streamable-http', 'endpoint': endpoint, 'authMode': 'connection'}, server)
+    said = str(refused.value)
+    assert 'user name or password' in said
+    assert 'endpoint-password-not-shown' not in said and 'endpoint-user' not in said
+    assert _Client.built == []
