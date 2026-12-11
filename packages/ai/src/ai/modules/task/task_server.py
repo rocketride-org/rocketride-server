@@ -258,22 +258,6 @@ CONST_RESTART_OTHERS_MOVED = (
 CONST_RESTART_KEPT_FIELDS = ('env', 'threads', 'args', 'pipelineTraceLevel', 'ttl')
 
 
-def _dropped_env(env: Any) -> List[str]:
-    """
-    The names of a restart request's ``env``, sorted: names, never values.
-
-    No restart applies a request's ``env``: no pipeline holds a ``${...}`` placeholder for one to fill
-    (``pipeline.validate_placeholders``), so every name sent is dropped.
-
-    Args:
-        env: The request's ``env``: a mapping, or None when it sent none.
-
-    Returns:
-        The names sent, sorted; empty when the request sent none.
-    """
-    return sorted(str(name) for name in (env or {}))
-
-
 def _canonical_pipeline(pipeline: Mapping[str, Any]) -> str:
     """
     The canonical text of a normalised pipeline, for comparing two of them as the engine would run them.
@@ -2919,7 +2903,7 @@ class TaskServer(DAPBase):
 
         # Step 2: the new version's spec, checked by the start's own checks on a copy of the control's identity:
         # nothing of the control is touched until they pass. Its run's own threads, arguments and trace level are
-        # kept; its environment and declared roots resolve through the caller, as a start of the version would
+        # kept; its declared roots resolve through the caller, as a start of the version would
         old_version = control.version
         candidate = control.identity_copy()
         candidate.pipeline = pipeline
@@ -2929,7 +2913,6 @@ class TaskServer(DAPBase):
         shape = await self._build_spec(
             candidate,
             self._spec_launch_args(control),
-            overrides={},
             owner_account=account_info,
             told=account_info,
         )
@@ -6798,9 +6781,7 @@ class TaskServer(DAPBase):
             the one its next request starts or joins); ``converged`` is
             ``'none'``: a restart starts no engine. A restart by another
             person adds ``ignored``: the names of the request fields the run
-            kept its own of (``CONST_RESTART_KEPT_FIELDS``). A request that
-            sent an ``env`` gets ``droppedEnv``: its names, sorted, never a
-            value (``_dropped_env``).
+            kept its own of (``CONST_RESTART_KEPT_FIELDS``).
 
         Raises:
             ValueError: A missing control id or pipeline, or a source or
@@ -6905,8 +6886,6 @@ class TaskServer(DAPBase):
                 launch_args = self._spec_launch_args(control)
                 kept_roots = control.roots
                 ignored = [name for name in CONST_RESTART_KEPT_FIELDS if name in args]
-            # No restart applies an env: every name it sent is dropped
-            dropped_env = _dropped_env(args.get('env'))
 
             # Step 3: everything a start resolves for it, the new engine key
             # and global key included. The declared roots resolve through the
@@ -7032,11 +7011,6 @@ class TaskServer(DAPBase):
                     self.debug_message(
                         f'Task "{control.id}" restarted by another person; the run kept its own {", ".join(ignored)}'
                     )
-
-            # The request's env names the restart did not apply, by name only (no value is quoted)
-            if dropped_env:
-                result['droppedEnv'] = dropped_env
-                self.debug_message(f'Task "{control.id}" restarted without the env values of {", ".join(dropped_env)}')
             return result
 
         except Exception as e:

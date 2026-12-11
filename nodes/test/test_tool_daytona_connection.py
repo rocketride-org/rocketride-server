@@ -87,6 +87,7 @@ def _global(monkeypatch, cfg):
     )
     # The real http rule, whatever stands in for ai.common.utils in this session
     monkeypatch.setattr(glb_mod, 'refuse_key_in_clear', real_utils('cleartext').refuse_key_in_clear)
+    monkeypatch.setattr(glb_mod, 'refuse_url_userinfo', real_utils('cleartext').refuse_url_userinfo)
     glb = type('_Global', (glb_mod.IGlobal,), {'config': None})()
     glb.config = SimpleNamespace(**{**_CFG, 'apikey': '', **cfg})
     return glb, built
@@ -339,3 +340,39 @@ def test_a_refused_fetch_never_quotes_the_nodes_settings(monkeypatch):
         glb.beginGlobal()
 
     assert CONNECTION_KEY not in str(refused.value) and _CFG['apikey'] not in str(refused.value)
+
+
+# ==== A login written into the API URL ==================================================
+
+#: A user name and password written into an API URL, which no refusal may quote
+URL_USER, URL_PASSWORD = 'url-user-not-for-the-message', 'url-password-not-for-the-message'
+
+
+@pytest.mark.parametrize(
+    ('fields', 'node', 'words'),
+    [
+        (
+            {**CONNECTION, 'api_url': f'https://{URL_USER}:{URL_PASSWORD}@daytona.corp.example/api'},
+            {},
+            "This Daytona connection's API URL",
+        ),
+        (
+            CONNECTION,
+            {'apikey': _CFG['apikey'], 'api_url': f'https://{URL_USER}:{URL_PASSWORD}@daytona.self.example/api'},
+            "The Daytona node's API URL",
+        ),
+    ],
+    ids=['connection', 'own settings'],
+)
+def test_an_api_url_with_a_login_before_its_host_is_refused_naming_neither(monkeypatch, fields, node, words):
+    """Red on the node before the check: the SDK was handed the API URL, its login included."""
+    _served(monkeypatch, fields)
+    glb, built = _global(monkeypatch, node)
+
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+
+    message = str(refused.value)
+    assert message.startswith(words) and 'user name or password' in message, message
+    assert URL_USER not in message and URL_PASSWORD not in message and 'example' not in message
+    assert built == []

@@ -383,7 +383,7 @@ class TaskCommands(DAPConn):
             request (Dict[str, Any]): Restart request whose arguments carry
                 the control id in ``token``, the ``pipeline`` and optionally
                 ``ttl`` and ``pipelineTraceLevel``; an ``env`` is applied to
-                nothing (the reply names it in ``droppedEnv``)
+                nothing
 
         Returns:
             Dict[str, Any]: The control's identity stamps

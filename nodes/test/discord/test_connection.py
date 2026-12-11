@@ -24,7 +24,7 @@ from unittest import mock
 import pytest
 from rocketlib.testing.credentials import StandInServer
 
-from .test_process_message import IEndpoint, _load_services_json
+from .test_process_message import _ENDPOINT_MODULE, IEndpoint, _load_services_json
 
 #: The connection the server hands the endpoint in these tests
 CONNECTION = {'botToken': 'connection-bot-token-placeholder-abcdef'}
@@ -198,3 +198,46 @@ def test_a_connection_of_the_wrong_shape_names_no_secret(monkeypatch):
     with pytest.raises(RuntimeError) as refused:
         endpoint.beginEndpoint()
     assert CONNECTION['botToken'] not in str(refused.value)
+
+
+def test_the_monitor_shows_no_part_of_the_bot_token(monkeypatch):
+    """Red on the code that showed the token's last 6 characters: the monitor masks whole secret values only."""
+    _serve(monkeypatch)
+    endpoint = _endpoint('connection')
+    endpoint.beginEndpoint()
+    _run_config(endpoint)
+    handlers = {}
+
+    class _Bot:
+        """A Gateway client that records the handlers the endpoint registers and connects to nothing."""
+
+        user = 'bot#0001'
+
+        def __init__(self, **kwargs):
+            pass
+
+        def event(self, handler):
+            handlers[handler.__name__] = handler
+            return handler
+
+    shown = mock.Mock()
+    monkeypatch.setattr(_ENDPOINT_MODULE, 'commands', types.SimpleNamespace(Bot=_Bot))
+    monkeypatch.setattr(_ENDPOINT_MODULE, 'monitorUser', shown)
+    monkeypatch.setattr(_ENDPOINT_MODULE, '_config_warning', mock.Mock())
+    endpoint._bot_runner = mock.AsyncMock()
+    endpoint._backfill_limit = 0
+
+    async def _ready():
+        await endpoint._startup()
+        await handlers['on_ready']()
+
+    try:
+        asyncio.run(_ready())
+    finally:
+        endpoint._pipeline_executor.shutdown(wait=False)
+
+    shown.assert_called_once()
+    text = repr(shown.call_args)
+    token = CONNECTION['botToken']
+    leaked = [token[i : i + 4] for i in range(len(token) - 3) if token[i : i + 4] in text]
+    assert leaked == []

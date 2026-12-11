@@ -275,8 +275,10 @@ class IGlobal(IGlobalBase):
         load_depends(__file__)
 
         # Step 1: the resolved config: the key a secret written in the node's API Key
-        # setting or, left empty, its Masky connection's (no process-env fallback),
-        # the base URL an endpoint (env), the tool namespace the control's
+        # setting or, left empty, its Masky connection's (no process-env fallback);
+        # the base URL the node's hidden API base URL setting (Masky's API unless set)
+        # beside its own key, or the connection's endpoint beside the connection's key;
+        # the tool namespace and the control settings the node's own
         cfg = self.config
 
         # The node's settings, not params: a call cannot widen them. A value the node

@@ -60,13 +60,22 @@ TONE_IN_PROMPT = ENV_PLACEHOLDER_REFUSED.format(where='prompt_1: config.instruct
 # =============================================================================
 
 
-def test_the_sentence_names_the_field_and_the_placeholder_and_where_the_value_goes():
+def test_the_sentence_names_the_field_and_where_the_value_goes():
     assert TONE_IN_PROMPT == (
-        'prompt_1: config.instructions[0] holds ${ROCKETRIDE_TONE}, which would be read from the environment the run '
-        'happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in '
+        'prompt_1: config.instructions[0] holds a ${...} placeholder, which would be read from the environment the '
+        'run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in '
         "the node's setting."
     )
     assert ENV_PLACEHOLDER_REFUSED_VERSION.endswith(", or write the value in the node's setting, and publish it again.")
+
+
+def test_the_refusal_names_the_field_path_and_never_any_of_its_text():
+    """A literal ``p${ss}w0rd`` in a setting is refused by its field path; no part of the value is echoed."""
+    errors = validate_placeholders(_pipeline(instructions=['p${ss}w0rd']))
+
+    assert [entry['id'] for entry in errors] == ['prompt_1']
+    assert 'ss}' not in errors[0]['message'] and '${ss}' not in errors[0]['message']
+    assert errors[0]['message'].startswith('prompt_1: config.instructions[0] holds a ${...} placeholder, ')
 
 
 def test_a_rocketride_placeholder_in_a_config_value_is_refused():
@@ -212,7 +221,7 @@ async def test_a_published_versions_start_is_refused_and_told_to_publish_again(c
     ts = _server()
     with pytest.raises(TaskError) as err:
         await _team_run(ts, _pipeline(instructions=['${ROCKETRIDE_TONE}']))
-    assert str(err.value).startswith('placeholders: prompt_1: config.instructions[0] holds ${ROCKETRIDE_TONE}')
+    assert str(err.value).startswith('placeholders: prompt_1: config.instructions[0] holds a ${...} placeholder')
     assert str(err.value).endswith(', and publish it again.')
     assert starts == [] and engines == []
 
@@ -231,7 +240,7 @@ async def test_a_dormant_control_admitted_before_the_rule_is_refused_before_its_
     control.pipeline['components'][1]['config']['instructions'] = ['${ROCKETRIDE_TONE}']
 
     with pytest.raises(
-        ValueError, match=r'^placeholders: prompt_1: config\.instructions\[0\] holds \$\{ROCKETRIDE_TONE\}'
+        ValueError, match=r'^placeholders: prompt_1: config\.instructions\[0\] holds a \$\{\.\.\.\} placeholder'
     ):
         await ts.ensure_engine(control)
     assert control.dormant and control.task is stopped
@@ -260,3 +269,5 @@ def test_every_engine_refuses_a_pipeline_argument_holding_a_placeholder(arg, saa
 
     assert refusal is not None and 'which would be read from the environment the run happens in' in refusal
     assert 'no pipeline takes one. Remove it from the arguments.' in refusal
+    # The argument is named, never its text
+    assert 'ROCKETRIDE_' not in refusal and '${}' not in refusal

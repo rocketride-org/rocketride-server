@@ -195,6 +195,20 @@ def test_a_bare_ipv6_host_with_no_port_is_bracketed_too(IGlobal, engines, tls, e
     assert engines == [expected]
 
 
+@pytest.mark.parametrize(('tls', 'secure'), [('true', True), (1, True), ('1', True), ('false', False), ('0', False)])
+def test_a_tls_flag_saved_as_a_string_or_a_number_is_read_as_a_flag(IGlobal, engines, tls, secure):
+    """Red on the code that read the flag by identity: "true", 1 and "1" connected in plain text."""
+    served = StandInServer({'clickhouse': {'host': 'ch.example.com', 'user': 'u', 'password': SECRET, 'tls': tls}})
+    _node(IGlobal, {'authMode': 'connection'}, served, engines).beginGlobal()
+
+    expected = (
+        f'clickhouse+native://u:{SECRET}@ch.example.com:9440/default?secure=true'
+        if secure
+        else f'clickhouse+native://u:{SECRET}@ch.example.com/default'
+    )
+    assert engines == [expected]
+
+
 # ==== The node's own settings ================================================================
 
 

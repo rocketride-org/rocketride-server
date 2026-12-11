@@ -195,6 +195,7 @@
 	//
 	"test": {
 		"profiles": ["memory"],
+		"connection": { "fields": { "host": "localhost" } },
 		"cases": [
 			{
 				"name": "Forwards a question with no session_id unchanged",

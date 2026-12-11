@@ -349,3 +349,37 @@ def test_no_error_names_a_secret_value(monkeypatch, opened, fields):
     message = str(refused.value)
     assert PASSWORD not in message and TOKEN not in message
     assert opened == []
+
+
+# ==== A login written into the URI ========================================================
+
+#: A user name and password written into a URI, which no refusal may quote
+URL_USER, URL_PASSWORD = 'url-user-not-for-the-message', 'url-password-not-for-the-message'
+
+#: A Bolt URI that carries a login before its host
+URI_WITH_LOGIN = f'neo4j+s://{URL_USER}:{URL_PASSWORD}@{REMOTE_HOST}:7687'
+
+
+@pytest.mark.parametrize(
+    'served, stored, words',
+    [
+        ({'neo4j': {'uri': URI_WITH_LOGIN, 'password': PASSWORD}}, ON_CONNECTION, "This Neo4j connection's URI"),
+        (
+            {},
+            {'uri': URI_WITH_LOGIN, 'auth_method': 'userpass', 'userpass': {'user': 'me', 'password': OWN_PASSWORD}},
+            "The Neo4j node's Connection URI",
+        ),
+    ],
+    ids=['connection', 'own settings'],
+)
+def test_a_uri_with_a_login_before_its_host_is_refused_naming_neither(monkeypatch, opened, served, stored, words):
+    """Red on the code before the check: the driver was built on the URI, its login included."""
+    node = _node(monkeypatch, StandInServer(served), stored)
+
+    with pytest.raises(ValueError) as refused:
+        node.beginGlobal()
+
+    message = str(refused.value)
+    assert message.startswith(words) and 'user name or password' in message, message
+    assert URL_USER not in message and URL_PASSWORD not in message and REMOTE_HOST not in message
+    assert opened == [] and node.driver is None and node.connection is None

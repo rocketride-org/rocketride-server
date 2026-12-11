@@ -578,6 +578,32 @@ async def test_host_only_variables_stay_out_and_the_cli_keeps_its_own():
     assert create.env['DOCKER_TLS'] == '1'
 
 
+async def test_a_cli_name_in_another_spelling_stays_out_of_the_container():
+    """A name the CLI takes its own value of stays out of the container in any spelling.
+
+    The engine loads its ``.env`` into its own environment and a ``.env``'s names are often written
+    in lower case; the task's environment filter passes such a name on under the spelling it was
+    written in. The CLI reads ``DOCKER_CONFIG`` exactly, so the other spelling is no use to it, and
+    in the container it names a directory of the engine's host: a docker config directory holds
+    registry credentials. The upper-cased spelling has always stayed out.
+    """
+    cli = FakeCli()
+    spec = _spec()
+    spec.env.update({'docker_config': '/home/eas/.docker', 'Docker_Host': 'tcp://10.0.0.2:2375'})
+    environ = {'PATH': '/usr/bin', 'HOME': '/home/eas', 'DOCKER_CONFIG': '/etc/docker-engine'}
+
+    await _launcher(cli, environ=environ).start(spec)
+
+    create = cli.call('create')
+    names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
+    assert 'docker_config' not in names
+    assert 'Docker_Host' not in names
+    # The task's own variables still reach it, so the filter has not widened
+    assert 'LANG' in names
+    # And the CLI still runs with the engine's own value, under the name it reads
+    assert create.env['DOCKER_CONFIG'] == '/etc/docker-engine'
+
+
 async def test_models_volume_and_hf_home_only_when_configured(tmp_path):
     """A models directory is mounted read-only with HF_HOME on it; without one, nothing is mounted.
 
@@ -1302,16 +1328,25 @@ async def test_a_mount_whose_directory_is_missing_stops_the_task(tmp_path):
     assert 'create' not in cli.commands()
 
 
-@pytest.mark.parametrize('name', ['HOME', 'PATH', 'DOCKER_CONFIG', 'USERPROFILE', 'EASYOCR_MODULE_PATH', 'hf_home'])
+@pytest.mark.parametrize(
+    'name',
+    ['HOME', 'PATH', 'DOCKER_CONFIG', 'USERPROFILE', 'EASYOCR_MODULE_PATH', 'hf_home', 'docker_config'],
+)
 async def test_a_mount_cannot_name_a_variable_of_the_engine_host(name):
     """The docker CLI keeps its own value of these, which the task would get instead of the mount.
 
     EASYOCR_MODULE_PATH is no CLI name: it is refused as host-only, a path the image does not have.
 
-    Every one of them is refused from the NAME as configured, before the variable is looked up: four of
-    the six are not in this spec's environment at all (DOCKER_CONFIG, USERPROFILE, EASYOCR_MODULE_PATH
-    and hf_home), and an unset one is refused just the same. That ordering is why the lower-case
-    spelling is refused on every platform, Windows included, where it used to be skipped in silence.
+    Every one of them is refused from the NAME as configured, before the variable is looked up: five of
+    the seven are not in this spec's environment at all (DOCKER_CONFIG, USERPROFILE,
+    EASYOCR_MODULE_PATH, hf_home and docker_config), and an unset one is refused just the same. That
+    ordering is why a lower-case spelling is refused on every platform, Windows included, where it
+    used to be skipped in silence.
+
+    The last one is the same variable as the third, written the way a ``.env`` file often writes it
+    (and it is a VARIABLE name, not this module's ``docker_config()`` config builder). A docker
+    config directory holds registry credentials, which is why naming it here is refused at all, and
+    a refusal that one spelling walks around is no refusal.
     """
     cli = FakeCli()
     with pytest.raises(DockerError, match=f'{name} cannot be mounted'):

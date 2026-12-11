@@ -255,7 +255,8 @@ class IGlobal(IGlobalBase):
                 except Exception as e:
                     # The engine is tearing the pipe down regardless; a failed
                     # close only leaks a connection the process exit reclaims.
-                    warning(f'laserdata: connection close failed: {e}')
+                    # Scrubbed: a close error may quote the connection string, password included
+                    warning(f'laserdata: connection close failed: {_safe_error(self, e)}')
             loop.call_soon_threadsafe(loop.stop)
         if thread is not None:
             thread.join(timeout=_CLOSE_TIMEOUT)
@@ -263,6 +264,35 @@ class IGlobal(IGlobalBase):
             loop.close()
 
         self.connection_string = ''
+
+
+def _safe_error(cfg: Any, exc: BaseException) -> str:
+    """Render an SDK exception without leaking connection-string credentials.
+
+    The connection string is a secure field of the form ``user:password@host``;
+    a native client error could echo the DSN it was given, so both the full
+    string and the bare password are scrubbed before the text reaches tool
+    results or logs. Kept here, beside the connection it scrubs, so the node's
+    own close warning (endGlobal) and IInstance's SDK failures share it.
+
+    Args:
+        cfg: The node (or anything holding its ``connection_string``).
+        exc: The exception to render.
+
+    Returns:
+        The exception's text (its type name when it has none) with the
+        connection string and its password replaced.
+    """
+    msg = str(exc) or type(exc).__name__
+    cs = getattr(cfg, 'connection_string', '') or ''
+    if cs:
+        msg = msg.replace(cs, '<connection-string>')
+        userinfo = cs.split('@', 1)[0]
+        if '@' in cs and ':' in userinfo:
+            password = userinfo.split(':', 1)[1]
+            if password:
+                msg = msg.replace(password, '****')
+    return msg
 
 
 class LaserdataError(RuntimeError):
