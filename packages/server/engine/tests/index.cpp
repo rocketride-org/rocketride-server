@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-#include "../store.h"
+#include "store.h"
 
 namespace {
 auto indexConfig = R"(

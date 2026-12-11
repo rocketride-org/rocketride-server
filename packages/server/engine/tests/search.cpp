@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-#include "../store.h"
+#include "store.h"
 
 namespace {
 // Write out 10,000 words - non-duplicated

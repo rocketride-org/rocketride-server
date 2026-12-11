@@ -103,7 +103,7 @@ public:
         //---------------------------------------------------------
         ///	@details
         ///		The mapped capabilities flags - actual flags are
-        ///		define in Url.hpp
+        ///		define in url.hpp
         //---------------------------------------------------------
         uint32_t capabilities{};
 
