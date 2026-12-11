@@ -683,7 +683,7 @@ async def test_an_end_sent_while_a_snapshot_goes_out_reaches_the_connection_afte
 
 
 # =============================================================================
-# A RUN ENDS WHERE IT BEGAN (R222 c)
+# A RUN ENDS WHERE IT BEGAN
 # =============================================================================
 
 
