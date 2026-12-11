@@ -32,6 +32,7 @@ from ai.common.utils import (
     key_in_clear,
     login_in_clear,
     refuse_key_in_clear,
+    refuse_url_userinfo,
 )
 
 #: Addresses on this machine: a key may go to them over plain http://
@@ -209,3 +210,36 @@ def test_the_refusal_is_a_value_error():
 )
 def test_is_loopback_host(host, local):
     assert is_loopback_host(host) is local
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://urluser:urlsecret@n8n.example.com/',
+        'http://urluser@n8n.example.com:5678',
+        'neo4j+s://urluser:urlsecret@graph.example.com:7687',
+        '//urluser:urlsecret@n8n.example.com',
+        'urluser:urlsecret@graph.example.com:7687',
+        ' https://urluser:urlsecret@n8n.example.com ',
+    ],
+)
+def test_refuse_url_userinfo_refuses_a_login_before_the_host_naming_neither(url):
+    with pytest.raises(ValueError) as refused:
+        refuse_url_userinfo(url, sender='This n8n connection', field='URL')
+    message = str(refused.value)
+    assert message.startswith("This n8n connection's URL holds a user name or password before its host"), message
+    assert 'urluser' not in message and 'urlsecret' not in message and 'example' not in message
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        '',
+        'https://n8n.example.com',
+        'http://localhost:5678/path/@team',
+        'https://n8n.example.com/?to=a@b',
+        'bolt://h:7687',
+    ],
+)
+def test_refuse_url_userinfo_lets_an_address_without_a_login_through(url):
+    refuse_url_userinfo(url, sender='This n8n connection', field='URL')

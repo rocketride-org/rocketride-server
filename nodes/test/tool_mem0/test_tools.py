@@ -81,6 +81,7 @@ def _ensure_ai_common() -> None:
     sys.modules['ai.common.utils'].normalize_tool_input = _passthrough
     sys.modules['ai.common.utils'].no_cookie_session = _stand_in_session
     sys.modules['ai.common.utils'].refuse_key_in_clear = runpy.run_path(str(_CLEARTEXT_PATH))['refuse_key_in_clear']
+    sys.modules['ai.common.utils'].refuse_url_userinfo = runpy.run_path(str(_CLEARTEXT_PATH))['refuse_url_userinfo']
 
 
 def _stand_in_session():

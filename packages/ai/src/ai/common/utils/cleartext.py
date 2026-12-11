@@ -38,6 +38,8 @@ any address when the node has no credential to send. A scheme that is neither pl
 so a change to which addresses may take a credential over plain http is made there alone.
 :func:`is_credential_header` says which of a request's configured headers carry a credential, for a node that
 sends headers a person configures.
+:func:`refuse_url_userinfo` refuses an address that carries a login before its host (``https://user:pass@host``):
+the login belongs in its own field, where it is masked, not in a URL a node prints.
 
 No engine imports: safe to load standalone in node unit tests.
 """
@@ -45,6 +47,7 @@ No engine imports: safe to load standalone in node unit tests.
 from __future__ import annotations
 
 import ipaddress
+import re
 from typing import Iterable
 from urllib.parse import urlsplit
 
@@ -184,4 +187,38 @@ def refuse_key_in_clear(url: str, *, sender: str, secret: str = 'its key', field
         raise CleartextCredentialError(
             f'{sender} would send {secret} in clear text: its {field} is {plain}, not {secure}, to a server that is '
             f'not this machine. Use {secure}, or a server on this machine (localhost, 127.0.0.1 or ::1).'
+        )
+
+
+#: A URL's authority: what follows its scheme's ``//`` (or a bare leading ``//``), up to the first ``/ ? #``
+_AUTHORITY = re.compile(r'^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//([^/?#]*)')
+
+
+def refuse_url_userinfo(url: str, *, sender: str, field: str = 'URL') -> None:
+    """
+    Refuse, in words, a URL that carries a user name or password before its host (``https://user:pass@host``).
+
+    An HTTP client sends such userinfo as a login (requests as Basic auth), and every place a node prints its URL (a
+    log line, an error, a link it returns) prints the credential with it: a secret is masked where its whole value
+    appears, never inside a URL. A credential belongs in its own field. Call it at start on each address the node
+    will use, whether a connection or the node's own settings gave it, before the address is printed or sent to.
+
+    Args:
+        url: The address as configured. One written without a scheme (``user:pass@host:7687``) is read from its
+            start up to the first ``/ ? #``.
+        sender: Whose setting it is, as the sentence starts: ``'This n8n connection'``, ``'The n8n node'``.
+        field: The setting that holds the address, as the person sees it: ``'URL'``, ``'base URL'``.
+
+    Raises:
+        ValueError: The URL's authority holds an ``@``. The sentence names the setting and the node, never the URL,
+            the user name or the password.
+    """
+    text = str(url or '').strip()
+    match = _AUTHORITY.match(text)
+    # No //: the whole address up to its path is the authority, so a login written without a scheme is caught too
+    authority = match.group(1) if match else re.split(r'[/?#]', text, maxsplit=1)[0]
+    if '@' in authority:
+        raise ValueError(
+            f"{sender}'s {field} holds a user name or password before its host; put the credential in its own field, "
+            'not in the URL'
         )

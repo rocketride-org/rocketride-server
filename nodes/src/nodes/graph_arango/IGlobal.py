@@ -47,7 +47,7 @@ from arango import ArangoClient
 from arango.exceptions import ArangoError, JWTExpiredError, JWTRefreshError
 from arango.http import DefaultHTTPClient
 
-from ai.common.utils import no_cookie_session, refuse_key_in_clear
+from ai.common.utils import no_cookie_session, refuse_key_in_clear, refuse_url_userinfo
 from rocketlib import IGlobalBase, debug, error, warning
 
 from .IValidator import open_database
@@ -240,6 +240,15 @@ class IGlobal(IGlobalBase):
         else:
             endpoint, login = config.endpoint.strip(), config
             endpoint_field = "the node's Endpoint"
+
+        # A login written into an endpoint (https://user:pass@host) would be sent and printed with it (the start's
+        # debug line names the endpoint): refused on every host of the list, whether or not a login is set
+        for host in endpoint.split(','):
+            refuse_url_userinfo(
+                host.strip(),
+                sender='This ArangoDB connection' if on_connection else 'The ArangoDB node',
+                field='endpoint' if on_connection else 'connection endpoint',
+            )
 
         # Every request carries the password (Basic auth) or the token (a bearer header), readable in transit on
         # plain http://: refused before a client holding it is built, an ArangoDB on this machine (the default
