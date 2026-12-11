@@ -122,7 +122,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # -----------------------------------------------------------------------------
 list(APPEND CMAKE_MODULE_PATH
     ${CMAKE_CURRENT_LIST_DIR}/cmake
-    ${CMAKE_CURRENT_LIST_DIR}/engine-core/cmake
 )
 
 # -----------------------------------------------------------------------------
@@ -158,22 +157,41 @@ message(STATUS "========================================")
 
 # -----------------------------------------------------------------------------
 # Add subdirectories for each component
-# Order matters - core must be built before engine-lib, which must be
-# built before the engine executable
+# Order matters - core must be built before infra, which must be built
+# before the engine
 # -----------------------------------------------------------------------------
 # Note: Java/Tika is built separately via: node scripts/build.js build:tika
 
-# Core library (apLib) - fundamental utilities and abstractions
-add_subdirectory(engine-core)
+# Core library - fundamental utilities and abstractions
+add_subdirectory(core)
 
-# Engine library (engLib) - engine-specific functionality
-add_subdirectory(engine-lib)
+# Infra library - engine-specific functionality
+add_subdirectory(infra)
 
-# Shared engine module (engineMod) - engine-lib provides its engLib target
-add_subdirectory(engine-mod)
-
-# Main engine executable
+# The engine: the shared module that carries it and the executable
 add_subdirectory(engine)
+
+# C++ nodes, for the VSCode kits; the builder builds each node as a project of its own
+if(ROCKETRIDE_CMAKE_KITS)
+    set(ROCKETRIDE_SERVER_BUILD_DIR ${CMAKE_BINARY_DIR})
+    set(nodeNamesSeen "")
+
+    # An overlay node replaces the project's node of the same name
+    foreach(nodesRoot ${ROCKETRIDE_OVERLAY_ROOT} ${ROCKETRIDE_PROJECT_ROOT})
+        file(GLOB nodeLists "${nodesRoot}/nodes/src/nodes/*/CMakeLists.txt")
+
+        foreach(nodeList ${nodeLists})
+            get_filename_component(nodeDir ${nodeList} DIRECTORY)
+            get_filename_component(nodeName ${nodeDir} NAME)
+
+            if(NOT nodeName IN_LIST nodeNamesSeen)
+                list(APPEND nodeNamesSeen ${nodeName})
+                # Not build/nodes/<name>, the builder's own build of the node
+                add_subdirectory(${nodeDir} ${CMAKE_BINARY_DIR}/kits/nodes/${nodeName})
+            endif()
+        endforeach()
+    endforeach()
+endif()
 
 # -----------------------------------------------------------------------------
 # Testing configuration
