@@ -1672,7 +1672,7 @@ class GraphBackend:
                 # a message past DROP_CONNECTION_AFTER_ROW_BYTES, answered, refused or never read: libpq's input
                 # buffer kept that size, uncounted, until the connection closes; the graph door has no
                 # transaction across calls, so the next operation reconnects as a first one does. The gate's exact
-                # count decides (rows past a cut, a flagged batch's, a sample's), the door's own note beside it
+                # count decides (rows past a cut, a flagged statement's, a sample's), the door's own note beside it
                 if cancelled or self._received_largest() >= DROP_CONNECTION_AFTER_ROW_BYTES:
                     self._drop_connection()
 

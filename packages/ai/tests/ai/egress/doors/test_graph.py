@@ -540,20 +540,19 @@ def test_a_pool_wait_before_any_row_of_the_operation_moved_is_busy(connect):
 
 
 def test_a_plans_rows_settle_its_gate_to_the_reply_bytes_kept(connect):
-    # After each batch of a plan's rows is read and kept the gate's reservation is set down to what the
-    # rows the operation keeps cost (cumulative from its start): their reply bytes with each row's
-    # overhead and the slice the listener joins to write them (_cost)
+    # Once a plan's result is let go the gate's reservation is set down to what the rows the operation keeps
+    # cost: their reply bytes with each row's overhead and the slice the listener joins to write them (_cost)
     made = connect(('cypher(', [('"Ann"',), ('"Bob"',)]))
     backend = GraphBackend(TARGET)
     body, _ = backend.call('query', {'cypher': 'MATCH (n:Person) RETURN n.name AS name'}, None)
     settles = made[0].gate.settles
     kept = _cost(body['rows'])
     assert kept > sum(len(row) + 1 for row in body['rows'])
-    assert settles and settles == sorted(settles) and settles[-1] == kept > 0
+    assert settles == [kept] and kept > 0
     # The mutation pair: the next operation starts from nothing kept, never from the last one's bytes
     del settles[:]
     backend.call('query', {'cypher': 'MATCH (n:Person) RETURN n.name AS name'}, None)
-    assert settles and settles[-1] == kept
+    assert settles == [kept]
 
 
 # ==== A reply's bytes, counted until its frame is written ==========
@@ -660,8 +659,8 @@ def test_a_graph_reply_keeps_its_rows_cost_counted_after_its_operation_ends(monk
 
 
 def test_a_graph_reply_through_the_plain_cursor_is_counted_the_same(monkeypatch):
-    # A plan with $params reads through the plain cursor (libpq holds the whole result): reserved as its rows are
-    # kept, the reservation set down only once the result is let go, then handed to the reply
+    # A plan with $params (its EXECUTE) is counted as one without: libpq holds the whole result, reserved as its
+    # rows are kept, the reservation set down only once the result is let go, then handed to the reply
     pool = DoorMemory(256 * 1024 * 1024, 1.0)
     made = _pooled(monkeypatch, pool, ('EXECUTE ', _LARGE))
     backend = GraphBackend(TARGET)
@@ -2949,7 +2948,7 @@ def test_live_age_a_large_write_over_the_cap_answers_overflow_at_once_not_timeou
     # cursor, so the server computes 1001 rows of the billion-row UNWIND, never the rest. Each row is [0, 0, ..., 0]
     # (ten zeros): 30 bytes as agtype text, 28 as the door's JSON, so the server's running total crosses the
     # 1000-byte cap at row 34, before the door's own measure would (row 36); that row and every one after it come as
-    # NULLs and the flag, and the reader refuses at row 34: an overflow well inside the 5 s timeout
+    # NULLs and the flag, and the call answers overflow well inside the 5 s timeout
     backend, _, name, _ = live_age
     monkeypatch.setattr(graph, 'MAX_RESULT_BYTES', 1000)
     cypher = (
@@ -3027,24 +3026,26 @@ def test_a_row_past_the_cut_that_the_door_never_read_drops_the_connection_by_the
     assert len(made) == 2 and not made[1].closed and backend._conn is made[1]
 
 
-def test_a_flagged_batch_whose_forwarded_row_the_door_never_noted_drops_the_connection_by_the_gates_count(
-    connect, monkeypatch
+@pytest.mark.parametrize('size, dropped', [(_LARGE_MESSAGE, True), (1000, False)], ids=['large', 'small'])
+def test_a_flagged_select_whose_forwarded_row_the_door_never_noted_drops_the_connection_by_the_gates_count(
+    connect, monkeypatch, size, dropped
 ):
-    # Failing first: _fetch refused the flagged batch before _collect_rows noted its rows, though the gate had
-    # forwarded one whole to libpq before its flag
-    made = connect(('cypher(', [('"a"',)]))
+    # The gate forwarded one row whole to libpq before it flagged the select for memory: the call is refused before
+    # the reader notes a row, so only the gate's count can drop the connection. The mutation pair: a small row keeps it
     largest = [0]
+
+    def flagged(conn):
+        backend._gate.flag, backend._gate.rows = FLAG_MEMORY, 1
+        largest[0] = size
+        return [('"a"',)]
+
+    made = connect(('cypher(', flagged))
     _counted(monkeypatch, largest)
     backend = GraphBackend(TARGET)
-    backend.call('info', {}, None)
-    assert backend._conn is made[0]
-    # The next batch: one row forwarded whole (past the drop size) before the gate flagged the cycle for memory
-    gate = backend._gate
-    gate.flag, gate.rows = FLAG_MEMORY, 1
-    largest[0] = _LARGE_MESSAGE
     with pytest.raises(graph.PoolWaitFailure):
         backend.call('query', dict(_READ), None)
-    assert made[0].closed and backend._conn is None
+    assert made[0].taken == 0
+    assert bool(made[0].closed) is dropped and (backend._conn is None) is dropped
 
 
 def _rows_of(body):
