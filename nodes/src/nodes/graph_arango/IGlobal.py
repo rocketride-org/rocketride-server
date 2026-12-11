@@ -168,6 +168,19 @@ class _NoEnvironmentHTTPClient(DefaultHTTPClient):
         return session
 
 
+def _without_login(url: str) -> str:
+    """*url* with any user name and password before its host left out: the node's own credential signs each request.
+
+    requests turns a login in a URL into a Basic header, which would take the place of the token the node sends
+    itself. Split by hand, so an address urlsplit could not read is passed on as it is, never raised on here.
+    """
+    scheme, sep, rest = url.partition('://')
+    if not sep:
+        return url
+    end = min((i for i in (rest.find(c) for c in '/?#') if i >= 0), default=len(rest))
+    return f'{scheme}{sep}{rest[:end].rpartition("@")[2]}{rest[end:]}'
+
+
 class IGlobal(IGlobalBase):
     """ArangoDB-specific global connection state."""
 
@@ -244,7 +257,10 @@ class IGlobal(IGlobalBase):
         self.connection = login if on_connection else None
 
         try:
-            self.client = ArangoClient(hosts=self.endpoint, http_client=_NoEnvironmentHTTPClient())
+            # A login written into a host is not the node's: requests would make it a Basic header in place of
+            # the token, so each host reaches the client without one
+            hosts = ','.join(_without_login(host.strip()) for host in self.endpoint.split(','))
+            self.client = ArangoClient(hosts=hosts, http_client=_NoEnvironmentHTTPClient())
             try:
                 # verify=True pings the server and authenticates, raising on failure.
                 self.db = open_database(self.client, login, verify=True)

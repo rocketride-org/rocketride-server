@@ -135,8 +135,8 @@ connection's server and port, over the same scheme (a token saved for an `https`
 and one saved for an `http` server goes over `http` only), and under its path, segment by segment:
 `https://github.com/acme-evil/...` or another organisation's repository on the same server gets nothing, where the
 token mode's host check would give it. A user name and password written before the host in the connection's URL are
-not used: they are no part of that comparison, and are never sent or shown; the user name and token go in the
-connection's own fields. A remote URL in **Repository Path** must be there, or the start is
+not used: they are no part of that comparison, and are never sent. The connection keeps its URL as written, and whoever may see the connection sees it, a login in it included: put the user name and
+token in the connection's own fields. A remote URL in **Repository Path** must be there, or the start is
 refused; a local path is opened in place, and its
 remotes get the credentials only where they are on the connection. SSH is not used on a connection, and a
 redirect to another host is refused as in every mode. A redirect to another path on the same host is one libgit2

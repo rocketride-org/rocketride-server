@@ -89,6 +89,19 @@ class _SystemTrustAdapter(HTTPAdapter):
             conn.ca_cert_dir = None
 
 
+def _without_login(url: str) -> str:
+    """*url* with any user name and password before its host left out: the node's own credential signs each request.
+
+    requests turns a login in a URL into a Basic header, which would take the place of the token the node sends
+    itself. Split by hand, so an address urlsplit could not read is passed on as it is, never raised on here.
+    """
+    scheme, sep, rest = url.partition('://')
+    if not sep:
+        return url
+    end = min((i for i in (rest.find(c) for c in '/?#') if i >= 0), default=len(rest))
+    return f'{scheme}{sep}{rest[:end].rpartition("@")[2]}{rest[end:]}'
+
+
 class IGlobal(IGlobalBase):
     """Global state for tool_mem0: the account key, the endpoint and the HTTP session."""
 
@@ -115,7 +128,9 @@ class IGlobal(IGlobalBase):
         self.api_key = api_key
         # Optional override for self-hosted / enterprise deployments; the
         # default is the hosted endpoint (https://api.mem0.ai). On a connection it is the connection's.
-        self.base_url = base_url.strip().rstrip('/')
+        # A login written into it is not the node's: requests would make it a Basic header in place of the
+        # 'Authorization: Token' the node sends, so the requests are built on the URL without one
+        self.base_url = _without_login(base_url.strip().rstrip('/'))
 
         # The one HTTP session every request of this configuration goes through;
         # the engine's environment never decides where the key is sent
