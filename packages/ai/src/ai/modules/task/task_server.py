@@ -146,6 +146,7 @@ from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PU
 from ai.account.file_store import declared_roots
 from ai.account.store import Store
 from ai.account.server_bus import (
+    TOPIC_CREDENTIALS_CHANGED,
     TOPIC_DOORS_RETIRE_TARGET,
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
@@ -597,6 +598,16 @@ CONST_DELETED_REASON = 'deleted'
 #: ttl; only the engine's own inactivity timer skips it.
 CONST_KEPT_HOLD = (
     'until its run completes, it is stopped, or its control idles past its own ttl (a ttl-0 control never does)'
+)
+
+#: How long a control another process runs on a written connection keeps what it built from the old row when
+#: that process never hears of the write (a lost or unsent bus message). A new IGlobal always fetches the row as it
+#: is (refused once it is disabled or deleted); an idle one ends at the engine's idle sweep
+#: (CONST_IGLOBAL_IDLE_SECONDS, 900 s with no open binding); one whose work keeps running (a busy caller, a
+#: self-driven source's default slot) only when its control ends.
+CONST_KEPT_CONNECTION = (
+    'a new slot reads the row as it is now; an idle slot ends within 900 s; a busy slot, and a self-driven '
+    'source, keep the old secret until the control ends (a stop, its ttl or a restart)'
 )
 
 
@@ -4632,9 +4643,10 @@ class TaskServer(DAPBase):
         channel failed) has the control stopped instead: nothing else would retire the revoked secret's slots. An
         edit's failed release is logged, and the slots go at the engine's idle sweep or the control's end.
 
-        Only this server's controls are reached: a control another server process runs learns of the write at its
-        next start, through the revision in its resolved value (a keyring that keeps none gives it no revision, and
-        such a control then keeps the old value until it restarts).
+        Only this process's controls are reached here. The process that took the write then tells every other
+        server process on the server bus (:meth:`publish_connection_changed`), and each runs this for its own
+        controls (:meth:`_on_bus_connection_changed`). A process that never hears of it keeps what it built
+        ``CONST_KEPT_CONNECTION``.
 
         Args:
             row_id: The keyring row that was written.
@@ -4832,14 +4844,16 @@ class TaskServer(DAPBase):
         command is served, so the subscriptions are on the bus every process
         shares. On OSS the bus is the in-process one: a single process hears
         only its own messages, and skips them. A second call replaces the
-        first. All four subscriptions or none: when one cannot be taken,
+        first. All five subscriptions or none: when one cannot be taken,
         those already taken are ended, so the log's "not subscribed" is
         exactly true. A bus that cannot subscribe is a loud error, never a
         stopped boot: this process then keeps a run another process
         unpublishes or deletes as before the bus carried releases
         (``CONST_KEPT_HOLD``). The fourth subscription carries a database's
         retirement (``TOPIC_DOORS_RETIRE_TARGET``), whose handles this
-        process's doors end (``_on_bus_retire_target``).
+        process's doors end (``_on_bus_retire_target``). The fifth carries a
+        connection's write (``TOPIC_CREDENTIALS_CHANGED``), which reaches this
+        process's controls on the row (``_on_bus_connection_changed``).
 
         Raises:
             RuntimeError: Not called on a running event loop.
@@ -4859,6 +4873,13 @@ class TaskServer(DAPBase):
             subscribed.append(
                 bus.subscribe(TOPIC_DOORS_RETIRE_TARGET, self._on_bus_retire_target, on_gap=self._on_bus_retire_gap)
             )
+            subscribed.append(
+                bus.subscribe(
+                    TOPIC_CREDENTIALS_CHANGED,
+                    self._on_bus_connection_changed,
+                    on_gap=self._on_bus_connection_gap,
+                )
+            )
         except Exception as e:
             # Step 3: none, then: the ones taken end (a partial set would release some kinds and not others)
             self._bus_unsubscribes = tuple(subscribed)
@@ -4867,8 +4888,9 @@ class TaskServer(DAPBase):
             error(
                 'The task server is not subscribed to the hold releases of the other server processes: '
                 f'{type(e).__name__}; a run they unpublish or delete keeps its hold here {CONST_KEPT_HOLD}, '
-                'and a door handle open here on a database they retire stays open until it meets the '
-                'retirement at the provisioner'
+                'a door handle open here on a database they retire stays open until it meets the '
+                'retirement at the provisioner; on a connection they write, '
+                f'{CONST_KEPT_CONNECTION}'
             )
             return
         self._bus_unsubscribes = tuple(subscribed)
@@ -5105,6 +5127,129 @@ class TaskServer(DAPBase):
             'open here on a database retired on another server process stays open until it meets the retirement '
             'at the provisioner'
         )
+
+    def publish_connection_changed(self, row_id: str, *, revoked: bool) -> None:
+        """
+        Tell every other server process that a connection was written, so each reaches its controls on the row.
+
+        Called on the server's loop once this process has reached its own (:meth:`connection_changed`). The send
+        runs in the background on a worker thread (``publish`` may wait on the network), so the reply is not held,
+        and is sent once. A send that fails is logged by its error type only, and each other process then keeps
+        what it built ``CONST_KEPT_CONNECTION``, the same bound as for a message the bus loses. Never raises.
+
+        Args:
+            row_id: The keyring row that was written.
+            revoked: True for a disable or a delete.
+        """
+        payload = {'row_id': row_id, 'revoked': '1' if revoked else '0'}
+
+        async def send() -> None:
+            """The one send; its failure said by type."""
+            try:
+                await asyncio.to_thread(
+                    server_bus().publish, TOPIC_CREDENTIALS_CHANGED, payload, sender=self.bus_sender_id()
+                )
+            except Exception as e:  # noqa: BLE001 - the write stands; its reach elsewhere is said
+                error(
+                    "The server bus did not carry a connection's change to the other server processes: "
+                    f'{type(e).__name__}; their controls on it: {CONST_KEPT_CONNECTION}'
+                )
+
+        self._in_background(send(), 'Telling the other server processes of a connection change')
+
+    def _on_bus_connection_changed(self, message: BusMessage) -> None:
+        """
+        A server process took a connection's write: this process reaches its own controls on the row.
+
+        Runs on the bus's thread, never on the server's loop: the reach is handed to the loop
+        (``_apply_bus_connection_changed``) and not waited for. The message was validated by the bus (a bounded
+        row id and a one-character flag). One this process sent itself is skipped: its controls were reached
+        before it was published. Never raises.
+
+        Args:
+            message: The bus's message on ``TOPIC_CREDENTIALS_CHANGED``.
+        """
+        # Step 1: our own message; this process's controls were reached before it went out
+        if message.sender == self._bus_sender:
+            return
+
+        # Step 2: onto the server's loop
+        loop = self._bus_loop
+        if loop is None:
+            return
+        row_id, revoked = message.payload['row_id'], message.payload['revoked'] == '1'
+        try:
+            loop.call_soon_threadsafe(self._apply_bus_connection_changed, row_id, revoked)
+        except RuntimeError as e:
+            # The loop closed: the server is stopping, and its controls with it
+            warning(f'A connection change from another server process arrived after the stop: {e}')
+
+    def _apply_bus_connection_changed(self, row_id: str, revoked: bool) -> None:
+        """
+        Reach, on the server's loop, this process's controls on a row another process wrote.
+
+        The same reach as the writing process's (:meth:`connection_changed`): every slot of a control on the row
+        is released, and on a disable or a delete a control whose work still holds the old secret is stopped.
+        No caller is shown anything here (the reply went from the writing process), so no control is named.
+
+        Args:
+            row_id: The keyring row that was written.
+            revoked: True for a disable or a delete.
+        """
+        try:
+            self.connection_changed(row_id, revoked=revoked, may_see=lambda control: False)
+        except Exception as e:  # noqa: BLE001 - a bus message never raises into the loop
+            # The type only: what failed could quote what the row holds
+            warning(
+                f'A connection change from another server process could not reach the controls here: {type(e).__name__}'
+            )
+
+    def _on_bus_connection_gap(self, topic: str) -> None:
+        """
+        The server bus reconnected after a gap: a connection written meanwhile may never have been heard here.
+
+        Nothing can be replayed, and which rows were written is not known, so every control here that holds a
+        connection is released (``_release_connection_controls``): its next request fetches each row as it is
+        now. Nothing is stopped, since no revocation is known; a revoked row's next fetch is refused. The cost is
+        a refetch. Runs on the bus's thread; never raises.
+
+        Args:
+            topic: The subscription's topic.
+        """
+        loop = self._bus_loop
+        if loop is None:
+            return
+        try:
+            loop.call_soon_threadsafe(self._release_connection_controls)
+        except RuntimeError as e:
+            warning(f'The server bus reconnected after the stop; no control holding a connection is released: {e}')
+
+    def _release_connection_controls(self) -> int:
+        """
+        Release, on the server's loop, every IGlobal of every control here that holds a connection.
+
+        A control holds one when its start resolved a credential onto a keyring row, or another caller's fetch
+        chose one of theirs (``caller_rows``). Only a running engine holds IGlobals, so a control on any other is
+        left alone, as :meth:`connection_changed` leaves it.
+
+        Returns:
+            The number of controls released.
+        """
+        released = 0
+        for control in list(self._task_control.values()):
+            if not control.credentials and not control.caller_rows:
+                continue
+            engine = control.task
+            if control.moved or engine is None or engine.state is not EngineState.RUNNING:
+                continue
+            self._release_control_globals(engine, control)
+            released += 1
+        if released:
+            warning(
+                f'The server bus reconnected after a gap: connections written meanwhile may not have been heard '
+                f'here, so {released} control(s) holding one release their IGlobals and fetch again'
+            )
+        return released
 
     def _start_gap_recheck(self) -> None:
         """Start, on the server's loop, the re-check of the held deployments after a bus gap, in the background."""

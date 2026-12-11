@@ -26,9 +26,9 @@ ServerBus: one server process's word to every other process of the same server.
 
 Most of what a server process knows is its own: its connections, its engines.
 A few changes must reach every process, because each keeps its own copy of
-something the change makes wrong. The one topic so far, a keyring row's
-forget, was made for the removed egress proxy's per-process cache; nothing in
-this package publishes or subscribes to it now.
+something the change makes wrong: the runs it holds of a deployment, team
+or org, the door handles it keeps open on a database, the IGlobals its
+controls built from a connection.
 
 The bus carries a NAMED, CLOSED set of topics (``TOPICS``), each with one
 payload shape of a few short string fields. A payload names what changed
@@ -47,8 +47,8 @@ One primitive, two backends, as the state store has:
 THE CONTRACT a backend keeps. ``publish(topic, payload, sender=...)`` and
 ``subscribe(topic, handler, on_gap=...)`` are plain synchronous methods,
 safe to call from any thread; ``publish`` may block for a network round
-trip, so callers run it off the server's event loop (the egress forget runs
-on a worker thread). ``publish`` refuses a topic outside ``TOPICS`` or a
+trip, so callers run it off the server's event loop (every publisher here
+sends from a worker thread). ``publish`` refuses a topic outside ``TOPICS`` or a
 payload of the wrong shape with ``ServerBusError`` before sending anything,
 and raises whatever its transport raises when it cannot send; it never
 retries on its own. Delivery is AT MOST ONCE and best effort: a message may
@@ -76,8 +76,11 @@ to every process, so each releases the runs it holds of them
 (``TaskServer.subscribe_server_bus``); ``deploy_events`` publishes them. The
 ``doors.retire_target`` topic carries a database's retirement the same way,
 so every process ends the door handles open on it
-(``deploy_events.retire_door_targets``). The Stripe webhook broadcast and the permission-change publication are
-the expected next topics.
+(``deploy_events.retire_door_targets``). The ``credentials.changed`` topic
+carries a keyring write, so every process reaches the controls it runs on
+the row (``TaskServer.publish_connection_changed``). The Stripe webhook
+broadcast and the permission-change publication are the expected next
+topics.
 """
 
 import itertools
@@ -98,10 +101,10 @@ from ai.constants import (
 
 # ==== Topics =====================================================================
 
-#: A keyring row was deleted, or its secret, fields, scopes or status changed. Payload:
-#: ``{'row_id': <the row's id>}``. Nothing publishes or subscribes to it now: it is kept as the
-#: bus's one topic, which its backends and their tests carry.
-TOPIC_EGRESS_FORGET_ROW = 'egress.forget_row'
+#: A keyring row was written (its secret, fields, scopes, name or status changed, or it was deleted): every
+#: process reaches the controls it runs on the row, as the writing process did. Payload: ``{'row_id': <the
+#: row's id>, 'revoked': '1' for a disable or a delete, else '0'}``. Never a value of the row.
+TOPIC_CREDENTIALS_CHANGED = 'credentials.changed'
 
 #: A deployment was disabled or removed: every process releases the holds of the runs
 #: resolved through it. Payload: ``{'org_id': <its org>, 'team_id': <its audience, the wire's
@@ -133,7 +136,7 @@ TARGET_KEY_LENGTH = 2 * CONST_SERVER_BUS_MAX_FIELD_LENGTH + len('user::')
 #: missing one, or a value that is not such a string, is never delivered.
 TOPICS: Mapping[str, Mapping[str, int]] = MappingProxyType(
     {
-        TOPIC_EGRESS_FORGET_ROW: MappingProxyType({'row_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}),
+        TOPIC_CREDENTIALS_CHANGED: MappingProxyType({'row_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH, 'revoked': 1}),
         TOPIC_HOLDS_RELEASE_DEPLOYMENT: MappingProxyType(
             {
                 'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
