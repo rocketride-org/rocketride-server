@@ -287,7 +287,7 @@ def test_map_that_is_not_an_object_fails_at_start(raw):
 
 
 #: What every placeholder in a credentialMap is refused with, after the entry it sits in
-HOLDS = "holds a placeholder no pipeline takes; write the credential itself in the node's Credential map setting"
+HOLDS = "holds a placeholder nothing fills; write the credential itself in the node's Credential map setting"
 
 
 @pytest.mark.parametrize(
@@ -309,10 +309,10 @@ def test_placeholders_fail_at_start_naming_the_entry_and_the_setting(raw, where)
 
 
 def test_a_placeholder_in_the_credential_map_names_the_setting_never_a_variable():
-    # No pipeline takes a placeholder: the message says where the credential is written, not what to set
+    # Nothing fills a placeholder: the message says where the credential is written, not what to set
     message, warnings = _begin_and_warning({'credentialMap': {'acme/*': '${ROCKETRIDE_ACME_TOKEN}'}})
     assert "the node's Credential map setting" in message
-    assert 'no pipeline takes' in message
+    assert 'nothing fills' in message
     assert 'ROCKETRIDE_' not in message and 'variable' not in message
     assert warnings == [message]
 

@@ -46,7 +46,7 @@ _METHOD_FLAGS = {
     'OPTIONS': 'allowOPTIONS',
 }
 
-# A ${...} in a config value is a placeholder, which no pipeline takes: never sent as a value.
+# A ${...} in a config value is a placeholder nothing fills: never sent as a value.
 _UNRESOLVED_PLACEHOLDER = re.compile(r'\$\{[^}]*\}')
 # Where a connection's value is written, for a message that refuses it
 _CONNECTION = 'the HTTP API connection (Settings > Agent Connections)'
@@ -195,10 +195,10 @@ def _check_wire_value(label: str, value: str, setting: str) -> None:
         label: The value's name, first in every message.
         value: The value to be sent.
         setting: Where the value is written, as the form shows it: one of the node's settings by its title,
-            or the HTTP API connection. Named when the value holds a placeholder, which no pipeline takes.
+            or the HTTP API connection. Named when the value holds a placeholder, which nothing fills.
     """
     if _UNRESOLVED_PLACEHOLDER.search(value) or '<REDACTED>' in value:
-        raise ValueError(f'{label} holds a placeholder no pipeline takes; write the value itself in {setting}')
+        raise ValueError(f'{label} holds a placeholder nothing fills; write the value itself in {setting}')
     if '\r' in value or '\n' in value:
         raise ValueError(f'{label} must not contain line breaks')
 
@@ -463,7 +463,7 @@ class IGlobal(IGlobalBase):
         """Read the configured credential into the same shape as a per-call ``auth`` object.
 
         Returns ``None`` when ``auth_type`` is ``none``. Every other type must be
-        complete and must not carry a ``${...}`` placeholder, which no pipeline takes: a
+        complete and must not carry a ``${...}`` placeholder, which nothing fills: a
         credential that is configured but silently dropped is the failure this
         node exists to avoid. The schema pins ``authType`` to its options and
         requires the branch's fields; the checks here cover the wire grammar.

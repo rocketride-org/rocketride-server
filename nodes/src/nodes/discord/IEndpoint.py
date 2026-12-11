@@ -167,7 +167,7 @@ class ShuttingDown(Exception):
 # A ``${NAME}`` the engine could not resolve reaches the node as literal text.
 _UNRESOLVED_VARIABLE = re.compile(r'^\$\{([A-Za-z0-9_]+)\}$')
 
-# What the engine once wrote in place of a ``${NAME}`` it did not fill; no pipeline takes a placeholder now, but a
+# What the engine once wrote in place of a ``${NAME}`` it did not fill; nothing writes it now, but a
 # stored value may still hold it.
 _REDACTED_VARIABLE = '<REDACTED>'
 

@@ -281,7 +281,7 @@ export function withoutLogin(config: Record<string, unknown>): Record<string, un
 /**
  * Whether a value is an environment reference (`${ROCKETRIDE_PG_PASSWORD}`),
  * as an older record may hold: a name, not a password stored in the record
- * (no pipeline takes one now, so it is never carried into the keyring).
+ * (nothing fills one now, so it is never carried into the keyring).
  *
  * @param value - A config value.
  * @returns True for a reference.

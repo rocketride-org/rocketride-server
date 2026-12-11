@@ -24,9 +24,9 @@
 """
 No shipped pipeline, and no recorded value of one, holds a ``${...}`` placeholder.
 
-No pipeline takes a placeholder any more: one is refused at validate and at every start. A shipped pipeline that
-held one would be refused for everyone who opens it, so each value is written in the node's setting, or comes from
-the node's connection. The contract fixture that records what each shipped pipeline runs with follows the files.
+Nothing fills a placeholder: a ``${...}`` reaches the node as the text itself. A shipped pipeline that held one
+would hand that text to its node for everyone who opens it, so each value is written in the node's setting, or
+comes from the node's connection. The contract fixture that records what each shipped pipeline runs with follows the files.
 """
 
 import json

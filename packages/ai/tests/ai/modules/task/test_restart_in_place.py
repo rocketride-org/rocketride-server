@@ -35,8 +35,8 @@ key, and the engine it left keeps the control's hold only while requests
 through it are still open there. Nothing is started by the restart, a ttl-0
 control included.
 
-No call applies an ``env``: no pipeline holds a ``${...}`` placeholder for
-one to fill. A start or a submit that sends one lists it in ``ignored``; a
+No call applies an ``env``: nothing fills a ``${...}`` in a pipeline. A
+start or a submit that sends one lists it in ``ignored``; a
 restart applies none.
 
 A run that belongs to a person is restarted with a changed pipeline by that
@@ -65,7 +65,6 @@ from ai.modules.task.commands import cmd_submit
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_monitor import MonitorCommands
 from ai.modules.task.commands.cmd_task import TaskCommands
-from ai.modules.task.pipeline import ENV_PLACEHOLDER_REFUSED
 from ai.modules.task.task_control import DeploymentRef
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState, TaskError
@@ -876,23 +875,16 @@ async def test_a_restart_that_fails_a_check_leaves_the_control_as_it_was(catalog
 
 
 @pytest.mark.asyncio
-async def test_a_restart_whose_pipeline_holds_a_placeholder_is_refused_and_touches_nothing(
-    catalog, engines, deployments
-):
-    """The placeholder refusal runs before anything moves, an env sent beside it or not: its sentence names the field."""
+async def test_a_restart_whose_pipeline_holds_dollar_brace_text_applies_it_as_written(catalog, engines, deployments):
+    """Nothing fills a ${...}, an env sent beside it or not: the restarted control carries the text unchanged."""
     ts = _server()
-    placeholder = _pipeline()
-    placeholder['components'][1]['config'] = {'maxTokens': '${ROCKETRIDE_LIMIT}'}
+    written = _pipeline(instructions=['Answer in a ${ROCKETRIDE_TONE} tone.'])
     control = await _start(ts, _pipeline())
-    before = _snapshot(control)
 
-    with pytest.raises(TaskError) as err:
-        await _restart(ts, control, placeholder, env={'ROCKETRIDE_LIMIT': '5'})
+    await _restart(ts, control, written, env={'ROCKETRIDE_TONE': 'dry'})
 
-    sentence = ENV_PLACEHOLDER_REFUSED.format(where='prompt_1: config.maxTokens', name='ROCKETRIDE_LIMIT')
-    assert (err.value.code, err.value.field) == (TaskError.INVALID_ARGUMENT, 'pipeline')
-    assert str(err.value) == f'placeholders: {sentence}'
-    assert _snapshot(control) == before and engines == []
+    assert control.pipeline['components'][1]['config'] == {'instructions': ['Answer in a ${ROCKETRIDE_TONE} tone.']}
+    assert {'instructions': ['Answer in a ${ROCKETRIDE_TONE} tone.']} in control.caller_config()
 
 
 @pytest.mark.asyncio

@@ -91,7 +91,7 @@ test('validateLeafValue mirrors the server rules', () => {
 	assert.equal(validateLeafValue({ type: 'string', enum: [['a', 'A'], ['b', 'B']] }, 'c'), 'must be one of a, b');
 	assert.equal(validateLeafValue({ type: 'array', minItems: 1 }, []), 'must have at least 1 items');
 	assert.equal(validateLeafValue({ type: 'array', item: { type: 'integer', minimum: 0 } }, [1, -1]), 'item 2 must be >= 0');
-	// A ${...} value is checked as written, like any other (no pipeline takes a placeholder); unchecked types pass
+	// A ${...} value is checked as written, like any other (nothing fills it); unchecked types pass
 	assert.notEqual(validateLeafValue({ type: 'integer' }, '${ROCKETRIDE_PORT}'), null);
 	assert.equal(validateLeafValue({ type: 'oauth2', required: true }, undefined), null);
 });

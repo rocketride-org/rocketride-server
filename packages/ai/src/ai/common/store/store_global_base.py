@@ -206,9 +206,9 @@ class StoreGlobalBase(IGlobalBase, ABC):
         return [(field, config.get(field)) for field in self.credential_fields]
 
     def _check_credentials(self, config: Mapping) -> None:
-        """Raise when a credential is still a ${...} that no saved variable filled.
+        """Raise when a credential holds a ${...}, text that nothing fills.
 
-        Sent as is, the server's "unauthorized" reply would not say which variable is missing.
+        Sent as is, the server's "unauthorized" reply would not say what is wrong.
         """
         for field, value in self._credentials(config):
             check_credential_resolved(self.config.node.provider, field, value)

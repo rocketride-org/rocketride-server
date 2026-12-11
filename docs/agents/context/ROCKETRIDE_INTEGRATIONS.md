@@ -396,8 +396,8 @@ The same physics applies in reverse: n8n in Docker calling a native RocketRide m
 proxy, set n8n's `WEBHOOK_URL` env var to its externally reachable URL, or it advertises
 webhook URLs nobody can reach. With `authMode: "connection"` the node signs in with an n8n
 connection (`n8n`) chosen for it in Settings > Agent Connections, which holds the URL above,
-the public API key and the webhook credential. No `${...}` placeholder: validate and every
-start refuse one.
+the public API key and the webhook credential. No `${...}` placeholder: nothing fills
+one.
 
 **Round-trips** (RocketRide -> n8n -> RocketRide) chain both directions: pipeline A's
 `tool_n8n` step triggers a workflow whose HTTP Request node calls pipeline B's webhook;
@@ -415,7 +415,7 @@ in on typed lanes, and the pipeline's first answer is automatically sent back to
 1. Message `@BotFather` on Telegram, run `/newbot`, and copy the bot token it issues.
 2. Add a Telegram connection (`telegram`) holding that token in Settings > Agent
    Connections, set the node's `authMode` to `connection` and choose the connection for
-   it. The node's own `botToken` stays empty; no pipeline takes a `${...}` placeholder
+   it. The node's own `botToken` stays empty; nothing fills a `${...}` placeholder
    (ROCKETRIDE_PIPELINES.md §No placeholders: where values go). Telegram lets one listener
    at a time take a bot's updates, so use one connection per pipeline that listens.
 3. Author the pipeline with a `telegram` source.
@@ -693,8 +693,8 @@ Notes for reliable CI runs:
 - **Secrets stay in env vars.** The CLI reads `ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`,
   `ROCKETRIDE_PIPELINE`, and `ROCKETRIDE_TOKEN` from the environment, so no key needs to
   appear on the command line. Nothing the pipeline needs goes in the job env: its nodes'
-  keys are the connections chosen for them in Settings > Agent Connections, and a pipeline
-  holding a `${ROCKETRIDE_...}` placeholder is refused at validate and start.
+  keys are the connections chosen for them in Settings > Agent Connections, and nothing
+  fills a `${ROCKETRIDE_...}` placeholder in a pipeline from the job env.
 - **Exit-code semantics.** The exit code covers connection, auth, pipeline start, and
   teardown failures. Per-file upload failures are reported in the output summary
   (`Failed uploads: N`) but do **not** flip the exit code — keep the fixture small and

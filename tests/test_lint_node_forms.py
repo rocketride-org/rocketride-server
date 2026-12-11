@@ -927,7 +927,7 @@ def test_the_finding_says_where_a_secret_goes_with_and_without_a_connection(tmp_
 
 
 def test_no_service_file_in_the_tree_declares_a_variable():
-    """Before: 59 declarations in 31 files. A pipeline takes no ${ROCKETRIDE_...}, so no field offers one."""
+    """Before: 59 declarations in 31 files. Nothing fills a ${ROCKETRIDE_...}, so no field offers one."""
     found = sorted(
         f'{finding.file}: {finding.detail.split(" declares ")[0]}'
         for finding in LINT.env_declarations(LINT.parse_all(ROOT))

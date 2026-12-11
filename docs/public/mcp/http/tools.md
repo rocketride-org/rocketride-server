@@ -122,7 +122,7 @@ node on the connected engine are listed.
   your usable connections by `id`, `name` and `level` only.
 - **Notable:** only connection ids, names and levels and secret setting
   titles and paths are reported. Values never transit MCP, and no reply
-  proposes a placeholder: a pipeline takes no `${...}`.
+  proposes a placeholder: nothing fills a `${...}` in a pipeline.
 
 ## Author pipelines
 

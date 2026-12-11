@@ -140,7 +140,7 @@ def test_no_connection_is_refused_naming_the_remedy(stubs, http, monkeypatch):  
     'fields, refused',
     [
         ({'apikey': ' '}, 'not configured'),
-        ({'apikey': '${ROCKETRIDE_MASKY_KEY}'}, "the Masky connection's API key holds a placeholder no pipeline takes"),
+        ({'apikey': '${ROCKETRIDE_MASKY_KEY}'}, "the Masky connection's API key holds a placeholder nothing fills"),
         ({**CONNECTION, 'endpoint': 'http://masky.example/api'}, 'https://'),
     ],
 )

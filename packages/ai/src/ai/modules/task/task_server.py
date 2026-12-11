@@ -119,10 +119,7 @@ from ai.constants import (
 )
 from ai.common.parameters import validate_parameters
 from ai.common.utils.outbound import Outbound, OutboundSettingError, launch_members, read_settings
-from .pipeline import (
-    format_marker_problem,
-    validate_placeholders,
-)
+from .pipeline import format_marker_problem
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
 from ai.web import WebServer
@@ -550,41 +547,6 @@ def _require_valid_parameters(pipeline: Dict[str, Any]) -> None:
             'parameters: ' + '; '.join(e['message'] for e in errors),
             field='parameters',
         )
-
-
-def _require_valid_placeholders(pipeline: Dict[str, Any], version: bool = False) -> None:
-    """
-    Refuse a pipeline holding a ``${...}`` placeholder anywhere, whatever its name (``validate_placeholders``).
-
-    Args:
-        pipeline: The pipeline about to start, as written.
-        version: The pipeline is a registry version (a deployed rung's start), whose refusal says to publish again.
-
-    Raises:
-        TaskError: TASK_INVALID_ARGUMENT on ``pipeline`` naming every field that holds one.
-    """
-    refusal = _placeholders_refusal(pipeline, version)
-    if refusal:
-        raise TaskError(TaskError.INVALID_ARGUMENT, refusal, field='pipeline')
-
-
-def _placeholders_refusal(pipeline: Dict[str, Any], version: bool) -> Optional[str]:
-    """
-    The start door's refusal of a pipeline holding a ``${...}`` placeholder, in its words, or None.
-
-    Asked of the pipeline AS WRITTEN: a placeholder the server fills would no longer show once filled. The start
-    door asks it, and so do the pre-launch checks of every control, a dormant one's included, whose pipeline may
-    have been admitted before placeholders were refused.
-
-    Args:
-        pipeline: The pipeline as written.
-        version: The pipeline is a registry version, whose refusal says to publish again.
-
-    Returns:
-        ``placeholders: `` and every field's sentence, or None.
-    """
-    errors = validate_placeholders(pipeline, version=version)
-    return 'placeholders: ' + '; '.join(e['message'] for e in errors) if errors else None
 
 
 #: The kinds of scope a deletion releases: a team's runs and an org's runs.
@@ -5402,8 +5364,8 @@ class TaskServer(DAPBase):
         # project_id whatever its configuration (the running spec is kept)
         use_existing = bool(args.get('useExisting', False))
 
-        # An env an older client still sends fills nothing (no pipeline holds
-        # a ${...} placeholder) and refuses nothing: the reply names it
+        # An env an older client still sends fills nothing (the server fills
+        # no ${...} text) and refuses nothing: the reply names it
         if args.get('env'):
             ignored.append('env')
 
@@ -5516,7 +5478,7 @@ class TaskServer(DAPBase):
 
         # The checks every spec passes, a restart's included: the source
         # stamped, the project id required, the address grammar, the
-        # format marker, the parameters map and the placeholders; the address
+        # format marker and the parameters map; the address
         # and the source's provider come from the pipeline that passed
         self._admit_spec(control)
 
@@ -5774,8 +5736,8 @@ class TaskServer(DAPBase):
         stored copy and a started one compare equal; its ``project_id`` is
         required; the project id, the source and every component id are held
         to the address grammar; the pipeline must carry its format marker
-        (the root ``schema: 2``); the ``parameters`` map and the ``${...}``
-        placeholders are checked. The address and the source component's
+        (the root ``schema: 2``); the ``parameters`` map is checked. A
+        ``${...}`` in the pipeline is text, passed on as written. The address and the source component's
         provider are set from the pipeline that passed.
 
         Args:
@@ -5785,8 +5747,7 @@ class TaskServer(DAPBase):
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a missing ``project_id``
                 (``field='project_id'``), a broken address grammar, a
-                pipeline without its format marker, a malformed parameters map or
-                any ``${...}`` placeholder.
+                pipeline without its format marker or a malformed parameters map.
             ValueError: The source component is not in the pipeline.
         """
         # Step 1: the resolved source stamped, and a config for the source
@@ -5807,12 +5768,10 @@ class TaskServer(DAPBase):
         # Step 3: the address grammar (single dot-free segments), then the
         # format marker (a deployment run and a run of an app's own pipe run
         # a registry version, as validate of that pipe says), then the
-        # parameters map and the placeholders
+        # parameters map
         validate_component_ids(control.pipeline)
-        version = _runs_a_version(control)
-        _require_format(control.pipeline, version=version)
+        _require_format(control.pipeline, version=_runs_a_version(control))
         _require_valid_parameters(control.pipeline)
-        _require_valid_placeholders(control.pipeline, version=version)
 
         # Step 4: the address, and the provider of the source component
         control.address = build_address(control.developer_id, control.project_id, control.source)
@@ -5874,7 +5833,7 @@ class TaskServer(DAPBase):
                 TASK_AUTH_REQUIRED naming every node no keyring row can be
                 chosen for.
             OutOfCreditsError: A dev run whose org may not spend.
-            ValueError: A pre-launch refusal (a placeholder, a node's variable
+            ValueError: A pre-launch refusal (a node's variable
                 still set on the engine, the hosted policy, or on a hosted
                 engine a pipeline argument its launch would refuse) refuses the
                 spec, or a node's credential cannot be served (a type the
@@ -5952,9 +5911,8 @@ class TaskServer(DAPBase):
         # an engine, a warm one included (an engine's own start checked its first
         # control only): on every engine, a node whose engine environment still
         # sets a variable it once read (R427); on a hosted one, the hosted policy
-        # (nosaas nodes, the stdio MCP transport). First, on the spec as written, a placeholder
-        refusal = _placeholders_refusal(control.pipeline, _runs_a_version(control))
-        refusal = refusal or hosted_refusal(control.pipeline)
+        # (nosaas nodes, the stdio MCP transport)
+        refusal = hosted_refusal(control.pipeline)
         if refusal:
             raise ValueError(refusal)
 
@@ -6684,10 +6642,8 @@ class TaskServer(DAPBase):
         # about to start with. A shared engine's own start sees only its shape, so this is the check between a
         # dormant control and its new engine; the rules are read now (the engine's environment, the node
         # definitions, whether it is hosted), not when the control was first admitted. No await since the wait
-        # above, so the spec checked is the one captured below. A dormant control admitted before placeholders
-        # were refused may still hold one: asked first, on the spec as written
-        refusal = _placeholders_refusal(control.pipeline, _runs_a_version(control))
-        refusal = refusal or hosted_refusal(control.pipeline)
+        # above, so the spec checked is the one captured below
+        refusal = hosted_refusal(control.pipeline)
         if refusal:
             raise ValueError(refusal)
 
@@ -6926,12 +6882,12 @@ class TaskServer(DAPBase):
         There is ONE restart path, the IDE's Restart on an existing run.
         Everything a start checks is checked first on a copy of the
         control's identity (``identity_copy``): the format marker, the address
-        grammar, the parameters map, the placeholders, the source defaults,
+        grammar, the parameters map, the source defaults,
         the unchanged ``project_id`` and source, the engine shape, the stored
         config and its identity, the global key, the hosted policy and a dev
         run's start credit. A failure raises and leaves the control exactly
-        as it was. No restart applies the request's ``env``: no pipeline
-        holds a ``${...}`` placeholder for it to fill.
+        as it was. No restart applies the request's ``env``: the server
+        fills no ``${...}`` text.
         A run that belongs to a person is restarted with a changed pipeline
         by that person only: anyone else restarts it with the pipeline it
         runs (``_canonical_pipeline`` equal), checked before anything is
