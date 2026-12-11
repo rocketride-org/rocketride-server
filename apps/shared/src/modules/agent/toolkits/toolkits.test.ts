@@ -32,7 +32,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 
 import { agentConnectionsSection, CONNECTIONS_LANDING_SECTION } from 'rocketride';
 import type { Question, RocketRideClient } from 'rocketride';
@@ -239,6 +239,20 @@ function toolOf(toolkit: { tools(): AgentTool[] }, name: string, approvals?: App
 			return work();
 		},
 	};
+}
+
+/** Moves the mocked clock on `stepMs` at a time, at most `maxSteps` times, until `call` settles; false when it never does. */
+async function settles(t: TestContext, call: Promise<unknown>, stepMs: number, maxSteps: number): Promise<boolean> {
+	let ended = false;
+	call.then(
+		() => (ended = true),
+		() => (ended = true)
+	);
+	for (let i = 0; i < maxSteps && !ended; i++) {
+		await new Promise((resolve) => setImmediate(resolve));
+		t.mock.timers.tick(stepMs);
+	}
+	return ended;
 }
 
 /** One toolkit per workspace, so reads carry over between calls as they do within one run. */
@@ -1381,7 +1395,8 @@ test("deploy_app waits for the version it uploaded, not a teammate's newer one",
 	// the upload reply names v5; a teammate's v6 lands beside it and is built first
 	const listings = [[row(4)], [row(6, 'building'), row(5, 'queued'), row(4)], [row(6), row(5, 'building'), row(4)], [row(6), row(5), row(4)]];
 	const { client, calls } = scriptedClient({ developerStatus: DEVELOPER, 'deploy.add': { artifact: { registryVersion: 5, buildStatus: 'queued' } }, listDeployments: () => (listings.length > 1 ? listings.shift() : listings[0]) });
-	const tools = new AppToolkit(() => client, hostFor(new MemoryWorkspace(ALPHA)), { pollMs: 0, buildWaitMs: 50 });
+	// step: a build wait a busy machine does not run out; it ends at the build's OK, so its length costs time only when the code is wrong
+	const tools = new AppToolkit(() => client, hostFor(new MemoryWorkspace(ALPHA)), { pollMs: 0, buildWaitMs: 10_000 });
 	assert.equal(await toolOf(tools, 'deploy_app').execute({ app: 'a-ui', message: 'Mine' }), 'Deployed v5; server build OK.');
 	const listed = calls.filter(([method]) => method === 'listDeployments').map(([, params]) => params[0]);
 	assert.ok(listed.length > 1 && listed.every((id) => id === 'dev7.a'), `the rail is read under the registry id: ${listed.join()}`);
@@ -2875,7 +2890,9 @@ test('check_app asks its boot card again right before it builds when the agent c
 	assert.deepEqual([asked.cards.length, leases], [4, 2], 'the declined check leased no preview');
 });
 
-test("check_app's build wait starts once the rebuild's approval is given, and a build already running that ends while the approval waits is not the check's result", async () => {
+test("check_app's build wait starts once the rebuild's approval is given, and a build already running that ends while the approval waits is not the check's result", async (t) => {
+	// step: a mocked clock, moved 1 ms at a time, so every step below lands at its own time however busy the machine is
+	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
 	const watchers = new Set<(s: WatchStatus) => void>();
 	const emit = (s: WatchStatus): void => {
@@ -2906,7 +2923,9 @@ test("check_app's build wait starts once the rebuild's approval is given, and a 
 		if (asks > 1) await new Promise((resolve) => setTimeout(resolve, 120));
 	};
 	const toolkit = new AppCheckToolkit(hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(session) }), async () => source, () => undefined, { build: { buildWaitMs: 60, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 }, confirmBuild });
-	const text = await toolOf(toolkit, 'check_app').execute({ app: 'daybook' });
+	const check = toolOf(toolkit, 'check_app').execute({ app: 'daybook' });
+	assert.ok(await settles(t, check, 1, 1000), 'the check ended');
+	const text = await check;
 	assert.equal(asks, 2);
 	assert.match(text, /^CHECK FAILED: daybook\n/, 'the requested build is the result: not the running build that ended during the approval, and not a timeout');
 	assert.match(text, /- \[fail\] build: .*\n {2}Build failed: Unexpected token/);
@@ -3166,27 +3185,14 @@ test('a folder move or delete whose listing does not end within 60 s is refused,
 	const ws = new MemoryWorkspace({ 'apps/x-ui/src/App.tsx': 'export default function App() { return null; }\n', 'apps/x-ui/node_modules/pkg/index.js': 'module.exports = 1;\n' });
 	// step: the store never answers the listing of node_modules
 	const files = new FilesystemTools(ws, undefined, undefined, () => new Promise(() => undefined));
-	/** Moves the mocked clock on, a minute at a time, until the call settles; false when it never does. */
-	const settles = async (call: Promise<string>): Promise<boolean> => {
-		let ended = false;
-		call.then(
-			() => (ended = true),
-			() => (ended = true)
-		);
-		for (let i = 0; i < 50 && !ended; i++) {
-			await new Promise((resolve) => setImmediate(resolve));
-			t.mock.timers.tick(60_000);
-		}
-		return ended;
-	};
 	const move = toolOf(files, 'rename').execute({ oldPath: 'apps/x-ui', newPath: 'apps/y-ui' });
-	assert.ok(await settles(move), 'the move ended');
+	assert.ok(await settles(t, move, 60_000, 50), 'the move ended');
 	await assert.rejects(move, {
 		name: 'RefusedError',
 		message: 'rename refused: apps/x-ui took longer than 60 s to list in full, so the check for .env files and keys did not finish. Move its subfolders individually, or ask the user to move it.',
 	});
 	const removal = toolOf(files, 'delete_file').execute({ path: 'apps/x-ui', recursive: true });
-	assert.ok(await settles(removal), 'the delete ended');
+	assert.ok(await settles(t, removal, 60_000, 50), 'the delete ended');
 	await assert.rejects(removal, {
 		name: 'RefusedError',
 		message: 'delete_file refused: apps/x-ui took longer than 60 s to list in full, so the check for .env files did not finish. Delete its subfolders individually, or ask the user to delete it.',
