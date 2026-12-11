@@ -739,15 +739,16 @@ class WatchedPod:
             self.lost()
         self._changed.set()
 
-    def exited(self, exit_code: int) -> None:
+    def exited(self, exit_code: int, end_reason: str) -> None:
         """
         Take the exit code a look at the pod showed before the watch did.
 
         Args:
             exit_code: Its container's exit code.
+            end_reason: Why its container ended, or ''; it comes with the exit code.
         """
         if self.exit_code is None:
-            self.exit_code = exit_code
+            self.exit_code, self.end_reason = exit_code, end_reason
         self._changed.set()
 
     def lost(self) -> None:
@@ -1237,7 +1238,7 @@ class K8sLaunch(Launch):
         pod = self._pod
         try:
             shown = await self._cli.run(
-                ['get', 'pod', pod.name, '-o', f'jsonpath={{{EXIT_CODE_PATH}}}'],
+                ['get', 'pod', pod.name, '-o', f'jsonpath={{{EXIT_CODE_PATH}}}|{{{END_REASON_PATH}}}'],
                 check=False,
                 timeout=CONST_LOOK_TIMEOUT,
             )
@@ -1246,8 +1247,9 @@ class K8sLaunch(Launch):
         if pod.exit_code is not None:
             # The watch showed the end while the look was on its way
             return
-        if shown is not None and shown.returncode == 0 and shown.stdout.strip().lstrip('-').isdigit():
-            pod.exited(int(shown.stdout))
+        code, _, reason = shown.stdout.strip().partition('|') if shown is not None else ('', '', '')
+        if shown is not None and shown.returncode == 0 and code.lstrip('-').isdigit():
+            pod.exited(int(code), reason)
             return
         if shown is not None and shown.returncode != 0 and '(NotFound)' in shown.stderr:
             pod.lost()

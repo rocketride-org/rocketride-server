@@ -202,10 +202,11 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   the negative number (-9). A node whose own code ends the process with such a
   code, `os._exit(137)` for example, reads as that signal
   ([above](#when-a-task-ends-without-reporting-it)).
-- Docker's `oom` event is looked up by the engine's clock. A daemon whose clock
-  is off from the engine's, as a VM's can be after its host slept, can leave the
-  out-of-memory words out of the console; the task still ends as
-  `Stopped unexpectedly` with `SIGKILL (code 9)`.
+- Under docker the out-of-memory words are best-effort: the engine asks for the
+  container's `oom` event once, for at most 2 seconds, by its own clock. A query
+  that fails or times out, or a daemon whose clock is off from the engine's (as
+  a VM's can be after its host slept), leaves them out of the console; the task
+  still ends as `Stopped unexpectedly` with `SIGKILL (code 9)`.
 - A task whose input closes stops at once (`--autoterm`): its input is the
   `docker start -a -i` or `kubectl attach -i` process, which ends when the
   engine ends, and the task does not run on without the engine. It ends as

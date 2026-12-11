@@ -1739,12 +1739,12 @@ async def test_terminate_and_kill_delete_the_pod():
 
 async def test_kill_keeps_the_exit_code_of_a_pod_that_has_ended():
     """The watch can be late: a pod that has ended is not deleted by force, and its own exit code stays."""
-    cli = FakeKubectl(get=CliResult(0, '3', ''))
+    cli = FakeKubectl(get=CliResult(0, '3|Error', ''))
     launch = await _launcher(cli).start(_spec())
     launch.kill()
     assert await launch.wait() == 3
     look = cli.call('get')
-    assert look.args[:3] == ['get', 'pod', cli.pod]
+    assert look.args == ['get', 'pod', cli.pod, '-o', f'jsonpath={{{k8.EXIT_CODE_PATH}}}|{{{k8.END_REASON_PATH}}}']
     # The engine waits five seconds for the end after a kill: the look must be shorter
     assert look.timeout == 3.0
     assert cli.deletes('pod') == []
@@ -1765,6 +1765,26 @@ async def test_kill_leaves_a_pod_whose_end_the_watch_showed_during_the_look():
     assert await launch.wait() == 7
     assert cli.deletes('pod') == []
     assert launch.lost is None
+
+
+@pytest.mark.parametrize(
+    'reason, oom_killed, lost',
+    [
+        ('OOMKilled', True, None),
+        ('ContainerStatusUnknown', False, "the cluster could not locate the task's container (ContainerStatusUnknown)"),
+    ],
+    ids=['oom-killed', 'not-located'],
+)
+async def test_kill_keeps_the_reason_a_pod_that_has_ended_shows(reason, oom_killed, lost):
+    """A late watch leaves the look to find the end: the reason comes with the code, and a later watch event changes neither."""
+    cli = FakeKubectl(get=CliResult(0, f'137|{reason}', ''))
+    launch = await _launcher(cli).start(_spec())
+    launch.kill()
+    assert await launch.wait() == 137
+    launch._pod.seen(cli.pod, 'Failed', '', '', 137, 'Error', False)
+    assert await launch.oom_killed() is oom_killed
+    assert launch.lost == lost
+    assert cli.deletes('pod') == []
 
 
 def _timed_out(args, stdin):
