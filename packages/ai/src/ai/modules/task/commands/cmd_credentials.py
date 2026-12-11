@@ -2243,7 +2243,9 @@ class CredentialsCommands(DAPConn):
 
         Their IGlobals are ended and their next request fetches the row again; on a disable or a delete, a control
         whose work still holds the old secret is stopped too (``TaskServer.connection_changed``). The row is not
-        read again: the write that committed says whether it was revoked.
+        read again: the write that committed says whether it was revoked. Then every other server process is told
+        (``TaskServer.publish_connection_changed``), so its controls on the row are reached the same way; the counts
+        returned are this process's own.
 
         Args:
             row_id: The row written.
@@ -2274,6 +2276,16 @@ class CredentialsCommands(DAPConn):
             # The exception's type only: its text could carry what the row holds
             warning(f'The connection change could not reach its live controls ({type(error).__name__})')
             return None
+        finally:
+            # The other processes' controls on the row, whatever this process's reach came to
+            publish = getattr(server, 'publish_connection_changed', None)
+            if callable(publish):
+                try:
+                    publish(row_id, revoked=revoked)
+                except Exception as error:  # noqa: BLE001 - the write stands; its reach is reported in the log
+                    warning(
+                        f'The connection change could not be sent to the other server processes ({type(error).__name__})'
+                    )
 
     async def _credentials_update(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """

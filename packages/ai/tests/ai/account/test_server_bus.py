@@ -31,7 +31,7 @@ import pytest
 from ai.account import server_bus
 from ai.account.server_bus import (
     TOPIC_DOORS_RETIRE_TARGET,
-    TOPIC_EGRESS_FORGET_ROW,
+    TOPIC_CREDENTIALS_CHANGED,
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_TEAM,
@@ -61,26 +61,36 @@ SECRET = 'sk-SECRET-in-a-payload'  # gitleaks:allow (a fixture)
 
 #: The messages the bus never delivers, as (topic, payload, sender), each carrying SECRET where it can.
 MALFORMED = [
-    pytest.param(SECRET, {'row_id': 'row-1'}, SENDER, id='unknown-topic'),
-    pytest.param(None, {'row_id': 'row-1'}, SENDER, id='no-topic'),
-    pytest.param(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1', 'secret': SECRET}, SENDER, id='extra-field'),
-    pytest.param(TOPIC_EGRESS_FORGET_ROW, {'id': SECRET}, SENDER, id='other-field'),
-    pytest.param(TOPIC_EGRESS_FORGET_ROW, {}, SENDER, id='no-field'),
-    pytest.param(TOPIC_EGRESS_FORGET_ROW, {'row_id': 7}, SENDER, id='not-a-string'),
-    pytest.param(TOPIC_EGRESS_FORGET_ROW, {'row_id': [SECRET]}, SENDER, id='a-list'),
-    pytest.param(TOPIC_EGRESS_FORGET_ROW, {'row_id': ''}, SENDER, id='empty'),
+    pytest.param(SECRET, {'revoked': '0', 'row_id': 'row-1'}, SENDER, id='unknown-topic'),
+    pytest.param(None, {'revoked': '0', 'row_id': 'row-1'}, SENDER, id='no-topic'),
     pytest.param(
-        TOPIC_EGRESS_FORGET_ROW,
-        {'row_id': (SECRET * CONST_SERVER_BUS_MAX_FIELD_LENGTH)[: CONST_SERVER_BUS_MAX_FIELD_LENGTH + 1]},
+        TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1', 'secret': SECRET}, SENDER, id='extra-field'
+    ),
+    pytest.param(TOPIC_CREDENTIALS_CHANGED, {'id': SECRET}, SENDER, id='other-field'),
+    pytest.param(TOPIC_CREDENTIALS_CHANGED, {}, SENDER, id='no-field'),
+    pytest.param(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 7}, SENDER, id='not-a-string'),
+    pytest.param(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': [SECRET]}, SENDER, id='a-list'),
+    pytest.param(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': ''}, SENDER, id='empty'),
+    pytest.param(TOPIC_CREDENTIALS_CHANGED, {'revoked': 'yes', 'row_id': 'row-1'}, SENDER, id='flag-too-long'),
+    pytest.param(TOPIC_CREDENTIALS_CHANGED, {'row_id': 'row-1'}, SENDER, id='no-flag'),
+    pytest.param(
+        TOPIC_CREDENTIALS_CHANGED,
+        {
+            'revoked': '0',
+            'row_id': (SECRET * CONST_SERVER_BUS_MAX_FIELD_LENGTH)[: CONST_SERVER_BUS_MAX_FIELD_LENGTH + 1],
+        },
         SENDER,
         id='too-long',
     ),
-    pytest.param(TOPIC_EGRESS_FORGET_ROW, [SECRET], SENDER, id='payload-not-a-dict'),
-    pytest.param(TOPIC_EGRESS_FORGET_ROW, SECRET, SENDER, id='payload-a-string'),
-    pytest.param(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, '', id='empty-sender'),
-    pytest.param(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, None, id='no-sender'),
+    pytest.param(TOPIC_CREDENTIALS_CHANGED, [SECRET], SENDER, id='payload-not-a-dict'),
+    pytest.param(TOPIC_CREDENTIALS_CHANGED, SECRET, SENDER, id='payload-a-string'),
+    pytest.param(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, '', id='empty-sender'),
+    pytest.param(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, None, id='no-sender'),
     pytest.param(
-        TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, 's' * (CONST_SERVER_BUS_MAX_SENDER_LENGTH + 1), id='long-sender'
+        TOPIC_CREDENTIALS_CHANGED,
+        {'revoked': '0', 'row_id': 'row-1'},
+        's' * (CONST_SERVER_BUS_MAX_SENDER_LENGTH + 1),
+        id='long-sender',
     ),
 ]
 
@@ -103,14 +113,14 @@ def _recorder():
 
 
 def test_the_topics_are_a_closed_set_each_carrying_its_ids_only():
-    assert TOPIC_EGRESS_FORGET_ROW == 'egress.forget_row'
+    assert TOPIC_CREDENTIALS_CHANGED == 'credentials.changed'
     assert TOPIC_HOLDS_RELEASE_DEPLOYMENT == 'holds.release_deployment'
     assert TOPIC_HOLDS_RELEASE_TEAM == 'holds.release_team'
     assert TOPIC_HOLDS_RELEASE_ORG == 'holds.release_org'
     assert TOPIC_DOORS_RETIRE_TARGET == 'doors.retire_target'
     bound = CONST_SERVER_BUS_MAX_FIELD_LENGTH
     assert {topic: dict(fields) for topic, fields in TOPICS.items()} == {
-        TOPIC_EGRESS_FORGET_ROW: {'row_id': bound},
+        TOPIC_CREDENTIALS_CHANGED: {'row_id': bound, 'revoked': 1},
         TOPIC_HOLDS_RELEASE_DEPLOYMENT: {'org_id': bound, 'team_id': bound, 'project_id': bound},
         TOPIC_HOLDS_RELEASE_TEAM: {'org_id': bound, 'team_id': bound},
         TOPIC_HOLDS_RELEASE_ORG: {'org_id': bound},
@@ -124,8 +134,13 @@ def test_the_topics_are_a_closed_set_each_carrying_its_ids_only():
 
 
 def test_a_valid_message_passes_the_check():
-    assert check_message(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, SENDER) is None
-    assert check_message(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'r' * CONST_SERVER_BUS_MAX_FIELD_LENGTH}, SENDER) is None
+    assert check_message(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, SENDER) is None
+    assert (
+        check_message(
+            TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'r' * CONST_SERVER_BUS_MAX_FIELD_LENGTH}, SENDER
+        )
+        is None
+    )
 
 
 #: One valid payload of each hold-release topic.
@@ -252,17 +267,17 @@ def test_a_publish_reaches_every_subscriber_of_its_topic_with_its_sender():
     bus = MemoryServerBus()
     first, handler_1 = _recorder()
     second, handler_2 = _recorder()
-    bus.subscribe(TOPIC_EGRESS_FORGET_ROW, handler_1)
-    bus.subscribe(TOPIC_EGRESS_FORGET_ROW, handler_2)
+    bus.subscribe(TOPIC_CREDENTIALS_CHANGED, handler_1)
+    bus.subscribe(TOPIC_CREDENTIALS_CHANGED, handler_2)
 
-    bus.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, sender=SENDER)
+    bus.publish(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, sender=SENDER)
 
     for heard in (first, second):
         assert len(heard) == 1
         message = heard[0]
         assert (message.topic, dict(message.payload), message.sender) == (
-            TOPIC_EGRESS_FORGET_ROW,
-            {'row_id': 'row-1'},
+            TOPIC_CREDENTIALS_CHANGED,
+            {'revoked': '0', 'row_id': 'row-1'},
             SENDER,
         )
 
@@ -270,10 +285,10 @@ def test_a_publish_reaches_every_subscriber_of_its_topic_with_its_sender():
 def test_the_payload_a_handler_receives_is_its_own_read_only_copy():
     bus = MemoryServerBus()
     heard, handler = _recorder()
-    bus.subscribe(TOPIC_EGRESS_FORGET_ROW, handler)
-    sent = {'row_id': 'row-1'}
+    bus.subscribe(TOPIC_CREDENTIALS_CHANGED, handler)
+    sent = {'revoked': '0', 'row_id': 'row-1'}
 
-    bus.publish(TOPIC_EGRESS_FORGET_ROW, sent, sender=SENDER)
+    bus.publish(TOPIC_CREDENTIALS_CHANGED, sent, sender=SENDER)
     sent['row_id'] = 'changed-after'
 
     assert heard[0].payload['row_id'] == 'row-1'
@@ -284,11 +299,11 @@ def test_the_payload_a_handler_receives_is_its_own_read_only_copy():
 def test_an_ended_subscription_hears_nothing_and_ending_it_twice_does_nothing():
     bus = MemoryServerBus()
     heard, handler = _recorder()
-    unsubscribe = bus.subscribe(TOPIC_EGRESS_FORGET_ROW, handler)
+    unsubscribe = bus.subscribe(TOPIC_CREDENTIALS_CHANGED, handler)
 
     unsubscribe()
     unsubscribe()
-    bus.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, sender=SENDER)
+    bus.publish(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, sender=SENDER)
 
     assert heard == []
 
@@ -302,7 +317,7 @@ def test_a_subscription_to_a_topic_outside_the_set_is_refused():
 def test_a_publish_of_an_unknown_topic_or_a_bad_shape_is_refused_and_reaches_no_one(topic, payload, sender):
     bus = MemoryServerBus()
     heard, handler = _recorder()
-    bus.subscribe(TOPIC_EGRESS_FORGET_ROW, handler)
+    bus.subscribe(TOPIC_CREDENTIALS_CHANGED, handler)
 
     with pytest.raises(ServerBusError) as refused:
         bus.publish(topic, payload, sender=sender)
@@ -318,7 +333,7 @@ def test_a_received_message_of_an_unknown_topic_or_a_bad_shape_is_dropped_with_a
     """What arrives from the bus is data: checked, and a bad one dropped naming at most its topic."""
     subscribers = Subscribers()
     heard, handler = _recorder()
-    subscribers.add(TOPIC_EGRESS_FORGET_ROW, handler)
+    subscribers.add(TOPIC_CREDENTIALS_CHANGED, handler)
 
     assert subscribers.deliver(topic, payload, sender) == 0
 
@@ -334,13 +349,13 @@ def test_a_subscriber_that_raises_never_stops_the_next_and_is_logged_by_its_type
     def failing(message):
         raise RuntimeError(f'could not forget {message.payload["row_id"]}: {SECRET}')
 
-    bus.subscribe(TOPIC_EGRESS_FORGET_ROW, failing)
-    bus.subscribe(TOPIC_EGRESS_FORGET_ROW, handler)
+    bus.subscribe(TOPIC_CREDENTIALS_CHANGED, failing)
+    bus.subscribe(TOPIC_CREDENTIALS_CHANGED, handler)
 
-    bus.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, sender=SENDER)
+    bus.publish(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, sender=SENDER)
 
-    assert [dict(message.payload) for message in heard] == [{'row_id': 'row-1'}]
-    assert len(said) == 1 and 'RuntimeError' in said[0] and TOPIC_EGRESS_FORGET_ROW in said[0]
+    assert [dict(message.payload) for message in heard] == [{'revoked': '0', 'row_id': 'row-1'}]
+    assert len(said) == 1 and 'RuntimeError' in said[0] and TOPIC_CREDENTIALS_CHANGED in said[0]
     assert SECRET not in said[0] and 'row-1' not in said[0]
 
 
@@ -350,15 +365,19 @@ def test_a_subscriber_that_raises_never_stops_the_next_and_is_logged_by_its_type
 def test_an_envelope_is_encoded_checked_and_delivered_as_it_was_sent():
     subscribers = Subscribers()
     heard, handler = _recorder()
-    subscribers.add(TOPIC_EGRESS_FORGET_ROW, handler)
+    subscribers.add(TOPIC_CREDENTIALS_CHANGED, handler)
 
-    text = encode_message(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, SENDER)
+    text = encode_message(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, SENDER)
 
-    assert json.loads(text) == {'topic': TOPIC_EGRESS_FORGET_ROW, 'sender': SENDER, 'payload': {'row_id': 'row-1'}}
+    assert json.loads(text) == {
+        'topic': TOPIC_CREDENTIALS_CHANGED,
+        'sender': SENDER,
+        'payload': {'revoked': '0', 'row_id': 'row-1'},
+    }
     assert subscribers.deliver_encoded(text) == 1
     assert subscribers.deliver_encoded(text.encode('utf-8')) == 1
     assert [(m.topic, dict(m.payload), m.sender) for m in heard] == [
-        (TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, SENDER)
+        (TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, SENDER)
     ] * 2
 
 
@@ -375,23 +394,37 @@ def test_an_envelope_of_a_bad_message_is_never_encoded(topic, payload, sender):
         pytest.param(f'not json {SECRET}', id='not-json'),
         pytest.param(b'\xff\xfe' + SECRET.encode(), id='not-utf8'),
         pytest.param(json.dumps([SECRET]), id='a-list'),
-        pytest.param(json.dumps({'topic': TOPIC_EGRESS_FORGET_ROW, 'payload': {'row_id': SECRET}}), id='no-sender'),
+        pytest.param(
+            json.dumps({'topic': TOPIC_CREDENTIALS_CHANGED, 'payload': {'revoked': '0', 'row_id': SECRET}}),
+            id='no-sender',
+        ),
         pytest.param(
             json.dumps(
-                {'topic': TOPIC_EGRESS_FORGET_ROW, 'sender': SENDER, 'payload': {'row_id': 'r'}, 'extra': SECRET}
+                {
+                    'topic': TOPIC_CREDENTIALS_CHANGED,
+                    'sender': SENDER,
+                    'payload': {'revoked': '0', 'row_id': 'r'},
+                    'extra': SECRET,
+                }
             ),
             id='extra-key',
         ),
         pytest.param(
-            json.dumps({'topic': TOPIC_EGRESS_FORGET_ROW, 'sender': SENDER, 'payload': {'row_id': 'r', 'x': SECRET}}),
+            json.dumps(
+                {
+                    'topic': TOPIC_CREDENTIALS_CHANGED,
+                    'sender': SENDER,
+                    'payload': {'revoked': '0', 'row_id': 'r', 'x': SECRET},
+                }
+            ),
             id='bad-payload',
         ),
         pytest.param(
             json.dumps(
                 {
-                    'topic': TOPIC_EGRESS_FORGET_ROW,
+                    'topic': TOPIC_CREDENTIALS_CHANGED,
                     'sender': SENDER,
-                    'payload': {'row_id': SECRET * CONST_SERVER_BUS_MAX_MESSAGE_BYTES},
+                    'payload': {'revoked': '0', 'row_id': SECRET * CONST_SERVER_BUS_MAX_MESSAGE_BYTES},
                 }
             ),
             id='oversize',
@@ -401,7 +434,7 @@ def test_an_envelope_of_a_bad_message_is_never_encoded(topic, payload, sender):
 def test_a_received_envelope_that_is_not_one_is_dropped_with_a_warning_quoting_none_of_it(said, data):
     subscribers = Subscribers()
     heard, handler = _recorder()
-    subscribers.add(TOPIC_EGRESS_FORGET_ROW, handler)
+    subscribers.add(TOPIC_CREDENTIALS_CHANGED, handler)
 
     assert subscribers.deliver_encoded(data) == 0
 
@@ -420,7 +453,7 @@ def test_a_received_envelope_nested_past_the_decoders_depth_is_dropped_never_rai
     """
     subscribers = Subscribers()
     heard, handler = _recorder()
-    subscribers.add(TOPIC_EGRESS_FORGET_ROW, handler)
+    subscribers.add(TOPIC_CREDENTIALS_CHANGED, handler)
     depth = (CONST_SERVER_BUS_MAX_MESSAGE_BYTES - 1) // 2
 
     assert subscribers.deliver_encoded('[' * depth + ']' * depth) == 0
@@ -441,19 +474,19 @@ def test_a_received_envelope_nested_past_the_decoders_depth_is_dropped_never_rai
 def test_a_gap_reaches_each_subscription_that_set_a_hook_with_its_topic(said):
     subscribers = Subscribers()
     gaps = []
-    subscribers.add(TOPIC_EGRESS_FORGET_ROW, lambda message: None, gaps.append)
-    subscribers.add(TOPIC_EGRESS_FORGET_ROW, lambda message: None)
-    ended = subscribers.add(TOPIC_EGRESS_FORGET_ROW, lambda message: None, gaps.append)
+    subscribers.add(TOPIC_CREDENTIALS_CHANGED, lambda message: None, gaps.append)
+    subscribers.add(TOPIC_CREDENTIALS_CHANGED, lambda message: None)
+    ended = subscribers.add(TOPIC_CREDENTIALS_CHANGED, lambda message: None, gaps.append)
     ended()
 
     def failing(topic):
         raise RuntimeError(SECRET)
 
-    subscribers.add(TOPIC_EGRESS_FORGET_ROW, lambda message: None, failing)
+    subscribers.add(TOPIC_CREDENTIALS_CHANGED, lambda message: None, failing)
 
     subscribers.gap()
 
-    assert gaps == [TOPIC_EGRESS_FORGET_ROW]
+    assert gaps == [TOPIC_CREDENTIALS_CHANGED]
     # a hook that raises is logged by its type and never stops another
     assert len(said) == 1 and 'RuntimeError' in said[0] and SECRET not in said[0]
 
@@ -461,9 +494,9 @@ def test_a_gap_reaches_each_subscription_that_set_a_hook_with_its_topic(said):
 def test_the_in_process_bus_never_reports_a_gap():
     bus = MemoryServerBus()
     gaps = []
-    bus.subscribe(TOPIC_EGRESS_FORGET_ROW, lambda message: None, on_gap=gaps.append)
+    bus.subscribe(TOPIC_CREDENTIALS_CHANGED, lambda message: None, on_gap=gaps.append)
 
-    bus.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, sender=SENDER)
+    bus.publish(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, sender=SENDER)
 
     assert gaps == []
 
