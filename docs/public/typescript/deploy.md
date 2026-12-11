@@ -12,9 +12,9 @@ Persist pipelines server-side and run them on a schedule. Accessed via
 ## Teams as environments
 
 `deploy.add` snapshots a pipeline as an **immutable, sha256-locked artifact
-version** in the org registry; `deploy.deploy` points a **team** (the environment —
+version** in the org registry; `deploy.deploy` points a **team** (the environment:
 Staging, Production, …) at a version. Promotion and rollback are the same pointer
-move. Deploy targets are always explicit — there is no default-team fallback. Every
+move. Deploy targets are always explicit; there is no default-team fallback. Every
 registry add and pointer change lands in an immutable audit history (`deploy.history`,
 rows carry `seq` as the stable append-order identity).
 
@@ -45,13 +45,13 @@ JSON, sha256-verified server-side.
 clears with `null`/`'manual'`) one source's 5-field cron schedule.
 `pauseSchedule`/`resumeSchedule` stop and restart a single source's firing without
 touching its cron. `deploy.preview(schedule, count?)` is **the** single cron
-evaluator — validity plus next occurrences; never parse cron client-side.
+evaluator, validity plus next occurrences; never parse cron client-side.
 
 Scheduled runs execute **as the team** (no stored user credential); their logs
 land in the team's [run-log continuum](/clients/typescript/logs), readable by
 teammates via `client.log` with `teamId`. `deploy.run(projectId, sourceId, teamId)`
-triggers one deployed source **now** — the same trusted, actor-free team dispatch
-the scheduler uses — returning `{ token, version }`, and
+triggers one deployed source **now** (the same trusted, actor-free team dispatch
+the scheduler uses) returning `{ token, version }`, and
 `deploy.setSourceConfig` sets per-source execution settings for deploy runs
 (`traceLevel`, `debugOut`). A manual run has no run window (the schedule's
 `ttl` applies to scheduled fires only): it runs until the pipeline finishes or
@@ -62,8 +62,8 @@ its token is terminated.
 | State | Meaning |
 | --- | --- |
 | `enabled` | Schedules fire per cron. |
-| `disabled` | The kill switch (`deploy.disable`) — nothing runs until enabled again. |
-| `errored` | A scheduled dispatch failed — on permissions, or on an unusable artifact (missing or sha256-tampered) — and the scheduler stopped retrying. |
+| `disabled` | The kill switch (`deploy.disable`): nothing runs until enabled again. |
+| `errored` | A scheduled dispatch failed, on permissions or on an unusable artifact (missing or sha256-tampered), and the scheduler stopped retrying. |
 | `removed` | Soft delete (`deploy.remove`): hidden from listings, history and artifacts survive; re-deploying revives it. |
 
 ## Permissions
@@ -72,7 +72,7 @@ Mutations require `task.control` on the TARGET team. Reads follow the visibility
 
 ## App publish ladder
 
-Typed wrappers over `rrext_deploy_app` — the publish ladder for RocketRide apps.
+Typed wrappers over `rrext_deploy_app`: the publish ladder for RocketRide apps.
 **Deploy** copies code to the server as the next immutable registry version
 (`deploy.add`); a deployment carries the review lifecycle in its own `state`
 (`private` → `submit` → `ready` | `rejected`). **Publish** binds a deployment
@@ -83,7 +83,7 @@ The review state lives on the **deployment**, not the binding: an app deploys
 `private` (internal-eligible), the developer `submit`s it for review, an admin
 approves (`ready`) or rejects (`rejected`). A `@public` binding may only point
 at a `ready` deployment; `@me`/`@team` bindings accept any internal-eligible
-(not `failed`) deployment. So there is no separate "publish-and-wait" — public
+(not `failed`) deployment. So there is no separate "publish-and-wait". Public
 listing is: submit → approve → repoint the public pointer.
 
 App ids are partitioned by the caller org's **developer id**: every app is
@@ -113,7 +113,7 @@ method on the client itself (`client.listDeployments(...)`,
 Serving needs no verb: a version's bundle loads from the stable
 `/apps/<appId>/v<N>/remoteEntry.js` URL constructed from its registry
 version number, with entitlement enforced by the serve route on every
-request (registry ints ONLY — semver is display).
+request (registry ints ONLY, semver is display).
 
 Full signatures: [API reference](/clients/typescript/reference#app-publish-ladder).
 

@@ -9,7 +9,7 @@ import { SiPython, SiTypescript } from 'react-icons/si';
 
 The `rocketride` command-line tool sets up a workspace, starts pipelines,
 streams files through them, manages the engine's file store, profiles running
-pipelines, and deploys pipelines and apps — the same operations the
+pipelines, and deploys pipelines and apps: the same operations the
 [SDKs](/clients/typescript) expose, from a terminal. It ships with both the
 [TypeScript](/clients/typescript) and [Python](/clients/python) clients, so
 installing the Python package puts `rocketride` on your path, and the Node
@@ -26,7 +26,7 @@ package runs with `npx rocketride`.
 > (`create`, `verify`, and `deploy`) and no `deploy source-config`. The
 > [Commands](#commands) table notes each difference. Output is plain,
 > line-oriented text; continuous live monitoring is deliberately not part of
-> the CLI (the platform's monitor apps own that job) — `otel` forwards the
+> the CLI (the platform's monitor apps own that job): `otel` forwards the
 > engine's monitor stream to your own observability backend rather than
 > rendering it in a terminal.
 
@@ -45,7 +45,7 @@ environment, while it is active). For Node, run it with `npx rocketride`;
 
 <a className="rr-side-card" href="/clients/typescript/">
   <span className="rr-side-card__head"><SiTypescript className="rr-card-icon" /><span className="rr-side-card__title">TypeScript SDK</span></span>
-  <span className="rr-side-card__body"><code>npm install rocketride</code> — installs the CLI alongside the Node.js client; run it with <code>npx rocketride</code>.</span>
+  <span className="rr-side-card__body"><code>npm install rocketride</code>: installs the CLI alongside the Node.js client; run it with <code>npx rocketride</code>.</span>
 </a>
 
 </div>
@@ -55,8 +55,8 @@ to a running pipeline in five steps; this page is the command reference.
 
 ## Connecting
 
-Every command _except_ [`diff`](#diff) and [`app verify`](#app) — which run
-entirely locally and never contact an engine — accepts connection options,
+Every command _except_ [`diff`](#diff) and [`app verify`](#app), which run
+entirely locally and never contact an engine, accepts connection options,
 which also read from the environment so you can set them once:
 
 | Option           | Env var                | Default               | Description                                                            |
@@ -203,13 +203,13 @@ pipeline later.
 ### validate
 
 Use `validate` to check one or more `.pipe` files against the engine without
-executing them — before deploying a pipeline, or as a CI gate on every pull
+executing them, whether before deploying a pipeline or as a CI gate on every pull
 request. Glob patterns are expanded by the CLI itself, so wildcards behave the
-same on Windows shells. Files must contain a JSON object — either the pipeline
+same on Windows shells. Files must contain a JSON object, either the pipeline
 config itself or the `{ "pipeline": { ... } }` wrapper that `.pipe` files use;
 a file that cannot be read or parsed is reported as invalid.
 
-The engine checks structure and component references only — duplicate ids,
+The engine checks structure and component references only: duplicate ids,
 unknown `input`/`control` lanes, dangling `from` references, a `source` that
 names no component. Provider availability and lane compatibility are runtime
 concerns and are not reported here.
@@ -233,8 +233,8 @@ Key flags:
 | `--source <id>` | Override the source component ID used for validation. |
 | `--json` | Print a machine-readable JSON report (`files` + `summary`) to stdout. |
 
-Exit codes: `0` — all files valid; `1` — at least one file failed validation
-(a file that cannot be read or parsed counts as invalid); `2` — usage error,
+Exit codes: `0`: all files valid; `1`: at least one file failed validation
+(a file that cannot be read or parsed counts as invalid); `2`: usage error,
 connection failure, or no file could be processed at all (no file received a
 server validation verdict).
 
@@ -246,16 +246,16 @@ server validation verdict).
 ### diff
 
 Use `diff` to see what actually changed between two versions of a `.pipe` file.
-A raw `git diff` of a pipeline is dominated by **canvas coordinate churn** —
+A raw `git diff` of a pipeline is dominated by **canvas coordinate churn**;
 every time you nudge a node, its `ui.position` `x`/`y` values change, and the
 top-level `viewport` shifts when you pan or zoom. Those lines say nothing about
 behavior, yet they bury the changes that do: a swapped LLM provider, a re-tuned
 chunk size, a rewired retrieval step. `diff` computes a **semantic** diff
-instead — it groups changes into **Nodes** (added / removed / re-provisioned),
+instead. It groups changes into **Nodes** (added / removed / re-provisioned),
 **Edges** (the wiring between components), and **Config** (per-field changes as
-readable dotted paths) — and collapses all layout churn into a single line.
+readable dotted paths), and collapses all layout churn into a single line.
 
-> **Local only — no engine, no auth.** Unlike every other command, `diff` never
+> **Local only: no engine, no auth.** Unlike every other command, `diff` never
 > connects to an engine or the network: it reads files (or a git ref) and
 > compares parsed JSON entirely on your machine. It therefore takes **none** of
 > the `--uri` / `--apikey` / `--token` connection options the other commands
@@ -285,14 +285,14 @@ Key flags:
 | Flag | Description |
 | --- | --- |
 | `<old.pipe> <new.pipe>` | The two files to compare (positional). Omit one and pass `--git` instead. |
-| `--git <ref>` | Diff the single working-tree `FILE` against `<ref>` via `git show <ref>:<FILE>`, looking the file up under the path given. `<ref>` must not be empty. If the file does not exist in `<ref>`, everything is reported as added, plus a version change from `null` when the file has a `version`, and `layout changed` when its `viewport` is non-empty. A symlink committed as a symlink — the file itself or any directory on its path — is compared through the target it had at `<ref>`, wherever it points today. An absolute target inside the checkout, or one that climbs out of the repository and back in through its root (`../<repo>/x.pipe`), is read at `<ref>` like any other link; a target that ends outside the repository, or a loop of links, is an error. On POSIX systems `lnk/../x` follows `lnk` as it was committed at `<ref>`, and a relative `FILE` typed inside a directory link is looked up under the link as the shell spells it (`$PWD`). On a case-insensitive filesystem, a differently cased spelling of a tracked file or of any directory on its path is compared against that file. |
-| `--include-layout` | Enumerate the layout churn that is hidden by default — each node's `ui` block as `ui.*` changes on that node, and the top-level `viewport` as `viewport.*` changes — and count it, so a layout-only edit then exits `1`. |
+| `--git <ref>` | Diff the single working-tree `FILE` against `<ref>` via `git show <ref>:<FILE>`, looking the file up under the path given. `<ref>` must not be empty. If the file does not exist in `<ref>`, everything is reported as added, plus a version change from `null` when the file has a `version`, and `layout changed` when its `viewport` is non-empty. A symlink committed as a symlink, the file itself or any directory on its path, is compared through the target it had at `<ref>`, wherever it points today. An absolute target inside the checkout, or one that climbs out of the repository and back in through its root (`../<repo>/x.pipe`), is read at `<ref>` like any other link; a target that ends outside the repository, or a loop of links, is an error. On POSIX systems `lnk/../x` follows `lnk` as it was committed at `<ref>`, and a relative `FILE` typed inside a directory link is looked up under the link as the shell spells it (`$PWD`). On a case-insensitive filesystem, a differently cased spelling of a tracked file or of any directory on its path is compared against that file. |
+| `--include-layout` | Enumerate the layout churn that is hidden by default (each node's `ui` block as `ui.*` changes on that node, and the top-level `viewport` as `viewport.*` changes) and count it, so a layout-only edit then exits `1`. |
 | `--json` | Emit a single JSON document to stdout (mutually exclusive with `--markdown`). |
 | `--markdown` | Emit compact, PR-comment-friendly Markdown to stdout (mutually exclusive with `--json`). |
 | `--exit-zero` | Always exit `0` on a successful run, even when changes are found. Use for informational, non-gating runs. |
 
-Exit codes: `0` — no semantic changes (or any successful run when `--exit-zero`
-is set); `1` — semantic changes were found; `2` — usage error, or an unreadable
+Exit codes: `0`: no semantic changes (or any successful run when `--exit-zero`
+is set); `1`: semantic changes were found; `2`: usage error, or an unreadable
 / unparseable file or bad git ref. `diff` reads no configuration and does not
 load the workspace `.env`, so a `NO_COLOR` set only there is ignored; one in the
 shell environment still disables color.
@@ -315,16 +315,16 @@ line-separator characters taken from the inputs written as `\xNN`/`\uNNNN` escap
   equals a number and a string never equals either, so `0` → `false` is a
   change, while numerically equal literals such as `512` and `512.0` compare
   equal.
-- **Config** is deep-diffed into dotted paths — nested objects become
-  `config.default.strlen`, list items become `config.instructions[0]` — and each
+- **Config** is deep-diffed into dotted paths (nested objects become
+  `config.default.strlen`, list items become `config.instructions[0]`) and each
   leaf is reported as added, removed, or changed with its old → new value.
 - **Edges** are the directed wires between components, reconstructed from every
   component's `input[]` (data lanes) and `control[]` (agent orchestration lanes,
   such as an agent's `llm`, `tool`, or `memory`). Rewiring a step shows up as a
   removed edge plus an added edge.
 - **Version** changes (the top-level `version` field) are always reported and
-  always count as a change — they are never hidden.
-- **Layout** — each node's `ui` block and the `viewport` — is ignored by default
+  always count as a change; they are never hidden.
+- **Layout**, each node's `ui` block and the `viewport`, is ignored by default
   and summarized as a single `Layout: changed` line. A pure canvas move is **not**
   a semantic change, so `diff` exits `0` on it. Pass `--include-layout` to
   enumerate the individual `ui.*` coordinates and `viewport.*` fields; with the
@@ -354,9 +354,9 @@ Config
 Layout: changed (ui/viewport)
 ```
 
-`--json` emits one stable document with sorted keys — `edges`, `nodes`, a
+`--json` emits one stable document with sorted keys (`edges`, `nodes`, a
 `summary` block with counts and the overall `has_semantic_changes` flag, and
-`viewport` — ideal for feeding another tool:
+`viewport`), ideal for feeding another tool:
 
 ```json
 {
@@ -395,7 +395,7 @@ The top-level `viewport` array carries the same
 `{"path", "kind", "old", "new"}` shape as a config change and is populated only
 under `--include-layout`; `summary.viewport_changes` is its length.
 
-`--markdown` emits a compact, PR-comment-friendly report — a one-line summary,
+`--markdown` emits a compact, PR-comment-friendly report: a one-line summary,
 bullet lists for nodes and edges, and a table for config changes (with `|`,
 backticks, and control, bidi, zero-width and non-ASCII space characters escaped so
 untrusted values can't break, reorder or hide anything in the comment):
@@ -439,7 +439,7 @@ jobs:
 ```
 
 Every `uses:` runs with the job's token, so pin each one to a full commit SHA
-(the `# v4` comment keeps it readable) instead of a mutable tag or branch — a
+(the `# v4` comment keeps it readable) instead of a mutable tag or branch, because a
 retagged action changes what your job executes. Pin `@develop` to a tag or commit
 SHA the same way once the action is released. The `./`-relative
 form (`uses: ./.github/actions/pipe-diff`) works only inside the
@@ -454,24 +454,19 @@ inputs.
 > **Fork pull requests:** on a `pull_request` event from a fork, GitHub hands the
 > job a read-only `GITHUB_TOKEN` no matter what `permissions:` says, so the
 > comment API returns `403`. The action warns rather than failing, and every run
-> also writes the full report to the job summary — so the diff stays visible. Set
+> also writes the full report to the job summary, so the diff stays visible. Set
 > `comment: false` to skip the API call entirely, or use `pull_request_target`
-> for a writable token — the action comments on that event too, but never check
+> for a writable token; the action comments on that event too, but never check
 > out or run the PR head's code from that workflow: the action then diffs the
 > base branch against itself, reports no changes and warns. To comment on fork
 > PRs, compute on `pull_request` and post from a `workflow_run` workflow.
 
-> **Before the CLI release:** `rocketride diff` is not in a PyPI release yet —
-> 1.4.0 and earlier do not include it; the first release with it will be 1.5.0
-> or later. Until then, set `install-from` to a pip source
-> that does provide the subcommand. Inside `rocketride-server` that is the
-> checkout itself (`install-from: ./packages/client-python`); from any other
-> repository it is this repository's client package at a pinned commit:
-> `install-from: 'git+https://github.com/rocketride-org/rocketride-server@<full-commit-sha>#subdirectory=packages/client-python'`.
-> pip executes the source's build code, so pin a full SHA rather than a branch.
+> `rocketride diff` ships in `rocketride` 1.5.0 and later, so the action's default
+> `pip install rocketride` works. Earlier releases answer `invalid choice: 'diff'`;
+> run `pip install --upgrade rocketride` (Python 3.10 or later).
 
 If you would rather not vendor the composite action, the same result can be
-assembled inline — check out with `fetch-depth: 0` so the base branch is present
+assembled inline: check out with `fetch-depth: 0` so the base branch is present
 for `--git`, then diff and post the Markdown yourself:
 
 ```yaml
@@ -482,16 +477,8 @@ for `--git`, then diff and post the Markdown yourself:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      # `rocketride diff` is not in a PyPI release yet (1.4.0 and earlier lack
-      # it), so `pip install rocketride` would install a CLI without the
-      # subcommand and the next step
-      # would fail with "invalid choice: 'diff'". Until that release, install the
-      # client package straight from this repository at a pinned commit; pip runs
-      # the source's build code, so pin a full SHA, never a branch. Afterwards
-      # switch to the published release: pip install "rocketride==<release>".
-      - run: >-
-          pip install
-          "rocketride @ git+https://github.com/rocketride-org/rocketride-server@<full-commit-sha>#subdirectory=packages/client-python"
+      # `rocketride diff` ships in rocketride 1.5.0 and later.
+      - run: pip install "rocketride>=1.5.0"
       - name: Semantic diff of the pipeline
         run: |
           set -o pipefail  # keep an exit-2 input error from being masked by tee
@@ -505,14 +492,14 @@ for `--git`, then diff and post the Markdown yourself:
 
 This is the review half of the "pipelines as code" story: [`validate`](#validate)
 a `.pipe` to confirm it is well-formed before it runs, and `diff` it to review
-exactly what changed between revisions — the same lint / review loop teams
+exactly what changed between revisions. This is the same lint / review loop teams
 already run on their source, now applied to their pipelines. See the
 [side-by-side example](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/pipe-diff-example.md)
 for the full before/after contrast and the PR-comment recipe.
 
 ### list
 
-Use `list` to display all active tasks for your account — handy when you have
+Use `list` to display all active tasks for your account, handy when you have
 multiple pipelines running and need to find a task token.
 
 ```bash
@@ -529,8 +516,8 @@ Key flags:
 ### otel
 
 Use `otel` to export live pipeline traces and metrics to any OpenTelemetry
-collector over OTLP — Jaeger, Grafana Tempo, Datadog, Langfuse, LangSmith, or
-anything else that speaks OTLP. The command is a pure consumer of the engine's
+collector over OTLP (Jaeger, Grafana Tempo, Datadog, Langfuse, LangSmith, or
+anything else that speaks OTLP). The command is a pure consumer of the engine's
 [monitor event stream](/connect/websocket/observability): it subscribes to all
 tasks your API key owns and maps lifecycle, flow, and status events to OTel
 spans and metrics. It runs until interrupted (Ctrl+C), closing open spans and
@@ -559,13 +546,13 @@ Key flags:
 | `--endpoint <url>` | OTLP base URL; `/v1/traces` and `/v1/metrics` are appended automatically. Defaults to `OTEL_EXPORTER_OTLP_ENDPOINT`, honoring the signal-specific `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` variables when neither is set, else the exporter default (`http://localhost:4318` for http, `localhost:4317` for grpc). |
 | `--protocol <http\|grpc>` | OTLP transport. Default `http` (http/protobuf); `grpc` needs the separate gRPC exporter package. |
 | `--service-name <name>` | `service.name` resource attribute. Defaults to `OTEL_SERVICE_NAME` or `rocketride-engine`. |
-| `--headers <k=v,k=v>` | Headers sent with every OTLP request. Prefer `OTEL_EXPORTER_OTLP_HEADERS` for secrets — command-line arguments are visible in shell history and `ps` output. |
+| `--headers <k=v,k=v>` | Headers sent with every OTLP request. Prefer `OTEL_EXPORTER_OTLP_HEADERS` for secrets; command-line arguments are visible in shell history and `ps` output. |
 | `--include-content` | Include pipeline payload content in spans, size-capped. By default no payload content is exported. |
 | `--no-metrics` | Export traces only. |
 | `--insecure` | Allow credential-bearing OTLP headers over cleartext transport to a non-loopback collector. Without it the bridge exits `2` rather than putting an `Authorization` / `x-api-key` value on the wire in the clear. Also settable with `ROCKETRIDE_OTEL_ALLOW_INSECURE=1`. |
 
 Per-component flow spans appear only for runs started with a
-`pipelineTraceLevel` (e.g. `client.use(..., pipelineTraceLevel='summary')`) —
+`pipelineTraceLevel` (e.g. `client.use(..., pipelineTraceLevel='summary')`):
 the bridge cannot change the trace level of runs it did not start. Task
 lifecycle spans and metrics are exported regardless.
 
