@@ -7,8 +7,10 @@
 A Chroma connection's token goes over plain http:// only to a server on this machine.
 
 ``connect`` refuses a connection that holds a token (its API key or its bearer token) and names an ``http://``
-server that is not this machine, in words, before a CA file is written or a client is built. A server on this
-machine, an ``https://`` server, and any server for a connection holding no token are opened as before. chromadb's
+server that is not this machine, in words, before a CA file is written or a client is built. It refuses a token
+on a URL that names no ``http://`` or ``https://`` scheme the same way: chromadb sends such a URL over plain http.
+A server on this machine, an ``https://`` server, and any server for a connection holding no token are opened as
+before. chromadb's
 ``Client`` is stood in, so nothing is sent.
 """
 
@@ -64,6 +66,29 @@ def test_a_token_over_http_to_another_machine_is_refused_before_a_client_is_buil
     assert _REMOTE_HOST not in message, 'the sentence never carries the address'
     assert 'Failed to connect' not in message, 'a refusal is not a failure to connect'
     assert client.built == []
+
+
+@pytest.mark.parametrize('field', ['apikey', 'bearerToken'])
+@pytest.mark.parametrize('url', [_REMOTE_HOST, f'{_REMOTE_HOST}:8000', f'//{_REMOTE_HOST}:8000', 'localhost:8000'])
+def test_a_token_on_a_url_with_no_scheme_is_refused_before_a_client_is_built(client, field, url):
+    """A URL with no scheme goes out over plain http (chromadb's reading): with a token it must say its scheme."""
+    with pytest.raises(ValueError) as refused:
+        chroma_client.connect(_Creds(url=url, **{field: _TOKEN}), 't1', 'db1')
+
+    message = str(refused.value)
+    assert message.startswith('This Chroma connection would send its token in clear text: its URL does not start')
+    assert _TOKEN not in message, 'the sentence never carries the token'
+    assert _REMOTE_HOST not in message and 'localhost:8000' not in message, 'the sentence never carries the URL'
+    assert client.built == []
+
+
+def test_a_connection_holding_no_token_may_name_a_url_with_no_scheme(client):
+    """With no token there is nothing to read on the wire: the URL is chromadb's to interpret, as before."""
+    chroma_client.connect(_Creds(url=_REMOTE_HOST), 't1', 'db1')
+
+    [built] = client.built
+    assert built['url'] == _REMOTE_HOST
+    assert not built['headers']
 
 
 @pytest.mark.parametrize('url', ['http://localhost:8000', 'http://127.0.0.1:8000'])

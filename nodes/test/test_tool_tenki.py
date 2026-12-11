@@ -722,8 +722,13 @@ _CUT = 'session_terminated:terminate_requested: termination requested'
 
 
 def test_a_missing_key_stops_startup_before_a_client_exists(monkeypatch, logs):
+    # A blank key is the connection mode, as the server's "when" reads it: with no connection to be had the start
+    # stops naming the key setting, before the SDK is given an empty key (it would read one from the environment)
+    from rocketlib.testing.credentials import StandInServer
+
+    monkeypatch.setattr(mod.IGlobal, 'server', StandInServer())
     glb, built = _global(monkeypatch, {'apikey': '  '})
-    with pytest.raises(Exception, match='apikey is required'):
+    with pytest.raises(ValueError, match='no Luxor Sandbox connection could be had'):
         glb.beginGlobal()
     assert built == []
 

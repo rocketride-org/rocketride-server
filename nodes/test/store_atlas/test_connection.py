@@ -216,6 +216,11 @@ def test_a_connections_string_that_signs_in_as_the_engine_is_refused_at_the_star
         pytest.param('mongodb://conn-user:conn-PASSWORD-secret@db.example.com/?retryWrites=true', id='no-tls-option'),
         pytest.param('mongodb://conn-user:conn-PASSWORD-secret@localhost:27017,db.example.com:27017/', id='one-remote'),
         pytest.param('MONGODB://conn-user:conn-PASSWORD-secret@db.example.com/', id='scheme-upper-case'),
+        # An empty value is no value to pymongo: it turns no TLS on
+        pytest.param(
+            'mongodb://conn-user:conn-PASSWORD-secret@db.example.com/?tlsCertificateKeyFilePassword=',
+            id='empty-tls-option',
+        ),
     ],
 )
 def test_a_connections_string_without_tls_to_another_machine_is_refused_in_words(monkeypatch, uri):
@@ -248,6 +253,47 @@ def test_a_connections_string_with_tls_or_to_this_machine_builds_the_client(monk
     glb.beginGlobal()
     assert served.fetches == [('atlas', ())]
     mongo_client.assert_called_once_with(uri)
+
+
+def _refusal_of(glb) -> str | None:
+    """Build the node's client as its start does; return the refusal's words, or None when the client was built."""
+    try:
+        glb.client = glb._build_client(None)
+    except ValueError as refused:
+        return str(refused)
+    return None
+
+
+@pytest.mark.parametrize(
+    'option',
+    ['tlsAllowInvalidCertificates', 'tlsAllowInvalidHostnames', 'tlsInsecure', 'tlsDisableOCSPEndpointCheck'],
+)
+def test_a_remote_mongodb_string_whose_tls_option_is_false_has_tls_on_and_builds_the_client(monkeypatch, option):
+    """Red on the code that read only tls and ssl: pymongo turns TLS on for each of these options set to false."""
+    uri = f'mongodb://conn-user:conn-PASSWORD-secret@db.example.com:27017/?{option}=false'
+    _served(monkeypatch, {'host': uri})
+    glb, mongo_client = _start(monkeypatch, {})
+
+    assert _refusal_of(glb) is None
+    mongo_client.assert_called_once_with(uri)
+
+
+def test_a_remote_mongodb_string_with_the_nodes_ca_certificate_has_tls_on_and_builds_the_client(monkeypatch):
+    """Red on the code that refused before reading the CA setting, which pymongo takes as tlsCAFile (TLS on)."""
+    from .._operator_ca import private_ca
+
+    uri = 'mongodb://conn-user:conn-PASSWORD-secret@db.example.com:27017/'
+    served = _served(monkeypatch, {'host': uri})
+    glb, mongo_client = _start(monkeypatch, {})
+    # The resolved config as the node reads it, as test_client_lifecycle sets it: no string of its own, a CA
+    glb._config_restricted = {'host': '', 'caCertificate': private_ca('MongoDB Atlas connection test CA')}
+    try:
+        assert _refusal_of(glb) is None
+        assert served.fetches == [('atlas', ())]
+        assert mongo_client.call_args.args == (uri,)
+        assert mongo_client.call_args.kwargs['tlsCAFile']
+    finally:
+        glb._remove_ca_file()
 
 
 # ==== The save ==========================================================================

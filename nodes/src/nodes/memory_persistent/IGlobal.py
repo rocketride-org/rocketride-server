@@ -35,6 +35,39 @@ CONNECTION_BACKEND = 'connection'
 DEFAULT_PORT = 6379
 
 
+def _connection_port(value: Any) -> int:
+    """Read the Redis connection's port: the default only when it names none, else a whole number in range.
+
+    An explicit 0 is a value, not an absence, so it is refused rather than replaced by the default; a fractional
+    number is refused rather than truncated to a port the person did not give.
+
+    Args:
+        value: The connection's ``port`` field as served: None, a number, or a string.
+
+    Returns:
+        The port, ``DEFAULT_PORT`` when the field is None or an empty string.
+
+    Raises:
+        ValueError: The port is not a whole number from 1 to 65535. Never quotes the value.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return DEFAULT_PORT
+    port = None
+    # bool is an int to Python, but a switch is no port
+    if isinstance(value, int) and not isinstance(value, bool):
+        port = value
+    elif isinstance(value, float) and value.is_integer():
+        port = int(value)
+    elif isinstance(value, str):
+        try:
+            port = int(value.strip())
+        except ValueError:
+            port = None
+    if port is None or not 1 <= port <= 65535:
+        raise ValueError("memory_persistent: the Redis connection's port is not a port number (1 to 65535)")
+    return port
+
+
 class IGlobal(IGlobalBase):
     """Global state for memory_persistent: the Redis pool on either Redis branch, else nothing."""
 
@@ -100,12 +133,7 @@ class IGlobal(IGlobalBase):
         host = str(fields.get('host') or '').strip()
         if not host:
             raise ValueError('memory_persistent: the Redis connection holds no host')
-        try:
-            port = int(fields.get('port') or DEFAULT_PORT)
-        except (TypeError, ValueError):
-            port = 0
-        if not 1 <= port <= 65535:
-            raise ValueError("memory_persistent: the Redis connection's port is not a port number (1 to 65535)")
+        port = _connection_port(fields.get('port'))
         # Do NOT strip the password: whitespace is valid in passwords
         return {
             'host': host,

@@ -215,9 +215,9 @@ NOT_CREATED = 'not created yet: the first run that uses this door creates it'
 
 #: The passing row of a broker target whose DSN is not cached and that the provisioner could not look up.
 NOT_CHECKED = (
-    'not reached: the provisioner could not say whether this database exists (it did not answer, or it has no '
-    'look-only call), and a connection test never asks it to create one; the first run that uses this door opens '
-    'it (creating it if it is new), and a test after that run checks it'
+    'not reached: the provisioner could not say whether this database exists (it refused or did not answer, or it '
+    'has no look-only call), and a connection test never asks it to create one; the first run that uses this door '
+    'opens it (creating it if it is new), and a test after that run checks it'
 )
 
 #: The name of the thread a probe runs on once the doors' worker pool has stopped.

@@ -245,7 +245,12 @@ class IGlobal(IGlobalBase):
         # plain http://: refused before a client holding it is built, an ArangoDB on this machine (the default
         # endpoint) excepted. python-arango reads a comma-separated endpoint as several hosts, each sent the login
         token_login = login.get('auth_method') == 'token'
-        if str(login.get('token' if token_login else 'password') or '').strip():
+        secret = login.get('token' if token_login else 'password')
+        # Judged on the value as stored, not stripped, on either path: open_database sends it as it is, so a
+        # whitespace password (the connection's declares trim: false) is still a password on the wire; only an
+        # empty or absent one sends nothing
+        has_secret = secret not in (None, '')
+        if has_secret:
             for host in endpoint.split(','):
                 refuse_key_in_clear(
                     host.strip(),
