@@ -59,7 +59,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from rocketride.types.task import TASK_METRICS, TASK_STATE, TASK_STATUS, TASK_STATUS_FLOW, TASK_TOKENS
 
@@ -1155,6 +1155,10 @@ class TaskControl:
 
     # The published nodes the spec names, as the caller's rungs served them at its start (node_store.resolve)
     nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+    # The keyring rows a node's fetch served to a caller other than the control's own (their own row, chosen at
+    # fetch time): a write of one reaches this control's IGlobals too (TaskServer.connection_changed)
+    caller_rows: Set[str] = field(default_factory=set, repr=False)
 
     # The declared roots, resolved through the owner when the control started
     # (plan 2.5): ``self.files`` reaches them and nothing else beyond its anchor

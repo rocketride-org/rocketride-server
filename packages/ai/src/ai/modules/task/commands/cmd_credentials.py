@@ -158,8 +158,10 @@ from typing import (
     cast,
 )
 
+from rocketlib import warning
+
 from ai.account import account
-from ai.account.models import home_team, team_order
+from ai.account.models import home_team, resolve_run_permissions, team_order
 from ai.common.dap import DAPConn, TransportBase
 from ai.common.utils.outbound import ca_problem
 from ai.connections.catalogue import ca_field_paths, catalogue_types, field_paths, listing_entry
@@ -185,7 +187,7 @@ from ai.egress.login.lane import client_cert_problem, options_problem
 from ai.egress.origins import KEY_AGAIN, KeyElsewhere, KeyGuard, KeyNotCarried, effective_fields
 from ai.common.scopes import is_scope_pattern, scope_pattern_problem, target_refusal, usable_target
 
-from ..address import validate_segment
+from ..address import in_endpoint_scope, validate_segment
 from ..task_credentials import (
     MAX_PIPELINE_KEY,
     SHORT_NAME,
@@ -1923,9 +1925,14 @@ class CredentialsCommands(DAPConn):
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
         except ValueError as error:
             raise _keyring_refusal(error) from None
+        # Every write of a row reaches the live controls on it, as an update's does, before anything that can fail
+        live = self._reach_live_controls(row.id, revoked=False)
         # The scopes given are the caller's own words, now on a connection they may change
         await _audit(caller, 'allow', {'credentialId': row.id, 'type': row.provider, 'scopes': list(scopes)})
-        return self.build_response(request, body=_listed(updated, reach))
+        body = _listed(updated, reach)
+        if live is not None:
+            body.update(live)
+        return self.build_response(request, body=body)
 
     async def _credentials_test(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -2218,6 +2225,44 @@ class CredentialsCommands(DAPConn):
         if not self._credentials_acts_for(caller):
             raise PermissionError(NOT_YOURS)
         return self.build_response(request, body=body)
+
+    def _reach_live_controls(self, row_id: str, *, revoked: bool) -> Optional[Dict[str, Any]]:
+        """
+        After a connection's write has committed, make it reach the live controls that run on it.
+
+        Their IGlobals are ended and their next request fetches the row again; on a disable or a delete, a control
+        whose work still holds the old secret is stopped too (``TaskServer.connection_changed``). The row is not
+        read again: the write that committed says whether it was revoked.
+
+        Args:
+            row_id: The row written.
+            revoked: The write disabled or deleted the row.
+
+        Returns:
+            ``released``, ``stillHeld``, ``ended`` and the ``controls`` the caller may see, or None when no task
+            server is attached (a reply then carries none of them). Never raises: the write stands either way, and a
+            failure here is logged.
+        """
+        server = getattr(self, '_server', None)
+        if server is None or not hasattr(server, 'connection_changed'):
+            return None
+        info = getattr(self, '_account_info', None)
+        endpoints = getattr(info, 'endpoints', None)
+
+        def may_see(control: Any) -> bool:
+            try:
+                return 'task.monitor' in resolve_run_permissions(info, control) and in_endpoint_scope(
+                    endpoints, control.address
+                )
+            except Exception:  # noqa: BLE001 - a control the check cannot read is one the caller is not shown
+                return False
+
+        try:
+            return server.connection_changed(row_id, revoked=revoked, may_see=may_see)
+        except Exception as error:  # noqa: BLE001 - the write stands; its reach is reported in the log
+            # The exception's type only: its text could carry what the row holds
+            warning(f'The connection change could not reach its live controls ({type(error).__name__})')
+            return None
 
     async def _credentials_update(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -2563,9 +2608,15 @@ class CredentialsCommands(DAPConn):
             receipt['scopesAdded'], receipt['scopesRemoved'] = list(edit.added), list(edit.removed)
         elif changes.get('scopes') is not None:
             receipt['scopes'] = list(changes['scopes'])
+
+        # The live controls on it pick the change up before anything that can fail (the audit write included): by
+        # count, and by id only where the caller may see them
+        live = self._reach_live_controls(row.id, revoked=updated.status != 'active')
         await _audit(caller, 'update', receipt)
 
         body = _listed(updated, reach)
+        if live is not None:
+            body.update(live)
         # A new key goes where the connection's sending fields say: the answer
         # says where, so the person entering it sees where it goes (a place
         # another member set, before the key, included)
@@ -2610,6 +2661,13 @@ class CredentialsCommands(DAPConn):
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
 
-        # Step 4: the receipt as soon as the row is gone
+        # Step 4: no live control keeps using it, before anything that can fail: their IGlobals are ended, and
+        # work still holding it is stopped
+        live = self._reach_live_controls(row.id, revoked=True)
+
+        # Step 5: the receipt as soon as the row is gone
         await _audit(caller, 'delete', {'credentialId': row.id, 'type': row.provider, 'scope': row.scope_kind})
-        return self.build_response(request, body={'id': row.id})
+        body: Dict[str, Any] = {'id': row.id}
+        if live is not None:
+            body.update(live)
+        return self.build_response(request, body=body)

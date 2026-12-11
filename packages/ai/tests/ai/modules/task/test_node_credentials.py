@@ -574,6 +574,27 @@ async def test_two_callers_of_one_control_each_get_their_own_row(keyring):
     assert second['fields']['apikey'] == 'placeholder-b-personal-key'
 
 
+@pytest.mark.asyncio
+async def test_another_callers_own_row_is_recorded_on_the_control_and_the_controls_own_is_not(keyring):
+    """The row a fetch chose for another caller is kept on the control, so a write of it can reach the IGlobal.
+
+    The control's own row is in its credentials already; only the rows its other callers' fetches chose are not.
+    """
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    control = _control('row-a')
+    control.caller_rows = set()
+    engine = _engine(control)
+    engine.admit_binding('cid-a', control.key, _caller('user-a'))
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+
+    await _fetch(engine, 'cid-a')
+    assert control.caller_rows == set()
+
+    await _fetch(engine, 'cid-b')
+    assert control.caller_rows == {'row-b'}
+
+
 # ==== Another caller's row is held to the checks the start made of the control's own ===================
 
 
