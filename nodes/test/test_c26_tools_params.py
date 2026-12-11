@@ -122,8 +122,20 @@ SCHEMAS = {
         {},
     ),
     'memory_persistent': (
-        ['max_history', 'auto_summarize', 'memory.session_ttl_hours', 'redis.session_ttl_hours'],
-        ['max_history', 'auto_summarize', 'memory.session_ttl_hours', 'redis.session_ttl_hours'],
+        [
+            'max_history',
+            'auto_summarize',
+            'memory.session_ttl_hours',
+            'redis.session_ttl_hours',
+            'connection.session_ttl_hours',
+        ],
+        [
+            'max_history',
+            'auto_summarize',
+            'memory.session_ttl_hours',
+            'redis.session_ttl_hours',
+            'connection.session_ttl_hours',
+        ],
         {},
     ),
     'local-text-output': (['exclude'], ['exclude'], {}),

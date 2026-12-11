@@ -204,7 +204,9 @@ def probe_connection(config: Mapping) -> None:
     ``mongodb+srv`` URI shape and that the database and collection names
     respect MongoDB naming restrictions. Reports problems with ``warning()``
     and never raises: the user is still editing the node. The start refuses
-    the same strings (``IGlobal._build_client``).
+    the same strings (``IGlobal._build_client``). An empty connection string
+    is the connection mode: its string is the connection's, checked at the
+    start, so only the names are checked here.
 
     Args:
         config: The resolved node config (host, database, collection).
@@ -213,18 +215,21 @@ def probe_connection(config: Mapping) -> None:
     database = (config['database'] or '').strip()
     collection = (config['collection'] or '').strip()
 
-    # Before the shape: a string that would sign in as the engine is named for that, whatever its shape
-    refusal = auth_refusal(host)
-    if refusal:
-        warning(refusal)
-        return
+    # No string of the node's own is the connection mode (services.json "when"): the string is the MongoDB Atlas
+    # connection's, which only a start fetches, and the start checks it. The names below are still the node's
+    if host:
+        # Before the shape: a string that would sign in as the engine is named for that, whatever its shape
+        refusal = auth_refusal(host)
+        if refusal:
+            warning(refusal)
+            return
 
-    if not MONGODB_SRV_RE.match(host):
-        warning(
-            'Host must be a valid MongoDB SRV URI '
-            "(e.g., 'mongodb+srv://user:pass@cluster.abc12.mongodb.net/?retryWrites=true')"
-        )
-        return
+        if not MONGODB_SRV_RE.match(host):
+            warning(
+                'Host must be a valid MongoDB SRV URI '
+                "(e.g., 'mongodb+srv://user:pass@cluster.abc12.mongodb.net/?retryWrites=true')"
+            )
+            return
 
     if not database:
         warning('Database name is required and cannot be empty')

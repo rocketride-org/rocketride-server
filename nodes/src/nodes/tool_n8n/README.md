@@ -18,7 +18,7 @@ Connects a RocketRide pipeline to [n8n](https://n8n.io) workflow automation. It'
 - **Pipeline step** — lane input is POSTed to a workflow's webhook and the workflow's response flows out to the next node.
 - **Agent tool** — an agent can trigger workflows and inspect workflows/executions at runtime.
 
-n8n is self-hosted, so you configure your instance's **Base URL** and (for listing/polling) a **public API key**.
+n8n is self-hosted, so you configure your instance's **Base URL** and (for listing/polling) a **public API key**, on the node or in an n8n connection.
 
 ## Lanes
 
@@ -91,10 +91,22 @@ or 120-second async defaults.
 
 ### Authentication and write access
 
+**Sign in with** chooses where the URL and credentials come from. With **these
+settings** (the default, and what a pipeline that names no mode gets) the node
+runs on its own Base URL, API key and webhook credential, as it always has.
+With **an n8n connection**, chosen in **Settings > Agent Connections**, it uses
+the connection: the instance's URL, an optional public API key, and the
+webhook credential (basic username and password, header value, or bearer/JWT
+token), sent only to the connection's URL. The node's own Base URL is not used
+then, and its own API key and webhook credential must be left empty: one set
+beside the connection is refused rather than either one silently winning. The
+webhook auth mode, its header name, TLS verification and the workflow stay the
+node's settings in both modes.
+
 Webhook authentication is independent of the public API key. Match it to the
 target Webhook node, supplying the relevant header, basic credentials, or
 bearer/JWT token only for its selected mode. When an API key or a webhook
-credential is set, an `http://` Base URL is accepted only for an n8n on this
+credential is set, an `http://` Base URL (or connection URL) is accepted only for an n8n on this
 machine (`localhost`, `127.0.0.1` or `::1`); any other instance needs
 `https://`. Keep TLS verification enabled
 unless a self-signed local HTTPS instance requires otherwise: the node verifies
@@ -122,12 +134,7 @@ The reverse direction needs no special node: any RocketRide pipeline with a `web
 
 ### Environment variables
 
-The node reads no environment variable: set **n8n Base URL** and **API Key (X-N8N-API-KEY)** in the node config. A field can hold a `${ROCKETRIDE_*}` reference instead of the value, which the server fills in from your stored values (and, on a self-hosted install, the server's own `ROCKETRIDE_*` environment):
-
-```json
-"baseUrl": "${ROCKETRIDE_N8N_URL}",
-"apiKey": "${ROCKETRIDE_N8N_KEY}"
-```
+The node reads no environment variable: its base URL and credentials are its own settings, or its n8n connection's (see [Authentication and write access](#authentication-and-write-access)).
 
 ### What it says about a stream it sends
 
@@ -153,21 +160,23 @@ On whichever of `image`, `audio` or `video` the returned mime names:
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_n8n.apiKey` | `string` | **API Key (X-N8N-API-KEY)**<br/>n8n public API key. Needed only to list/inspect workflows and poll executions — not for triggering webhooks. | `""` |
-| `tool_n8n.asyncTimeout` | `integer` | **Execution timeout (seconds)**<br/>Max seconds to wait for an async execution to finish before raising an error. | `120` |
-| `tool_n8n.baseUrl` | `string` | **n8n Base URL**<br/>Base URL of your n8n instance, e.g. http://localhost:5678 or https://n8n.example.com. With an API key or a webhook credential set, http:// is accepted only for an n8n on this machine; any other address needs https://. If RocketRide runs in Docker, 'localhost' points at the container: reach n8n at https://host.docker.internal:5678 or by its container name over https://. | `"http://localhost:5678"` |
-| `tool_n8n.mode` | `string` | **Result mode**<br/>Sync requires the workflow to end in a 'Respond to Webhook' node. Async polls the execution via the public API (API key required). | `"sync"` |
-| `tool_n8n.payloadMode` | `string` | **Payload shape (pipeline step)**<br/>How lane input is sent to the workflow. 'structured' preserves document boundaries + metadata; 'simple' (default) flattens to a single string for back-compat. | `"simple"` |
-| `tool_n8n.readOnly` | `boolean` | **Read-only mode**<br/>When ON, write operations (activate/deactivate workflow) are blocked. | `true` |
-| `tool_n8n.syncTimeout` | `integer` | **Response timeout (seconds)**<br/>Max seconds to wait for the webhook response in sync mode (raise for slow workflows). | `30` |
-| `tool_n8n.verifyTls` | `boolean` | **Verify TLS certificate**<br/>Leave ON. Disable only for a self-signed local n8n served over HTTPS. | `true` |
-| `tool_n8n.webhookAuth` | `string` | **Webhook auth**<br/>Authentication on the workflow's Webhook node. Separate from the API key above. | `"none"` |
-| `tool_n8n.webhookHeaderName` | `string` | **Header name**<br/>Header name (when Webhook auth = Header auth). | `""` |
-| `tool_n8n.webhookHeaderValue` | `string` | **Header value**<br/>Header value (when Webhook auth = Header auth). | `""` |
-| `tool_n8n.webhookPassword` | `string` | **Password**<br/>Password (when Webhook auth = Basic auth). | `""` |
-| `tool_n8n.webhookToken` | `string` | **Token**<br/>Token sent as 'Authorization: Bearer <token>' (when Webhook auth = Bearer token or JWT). | `""` |
-| `tool_n8n.webhookUser` | `string` | **Username**<br/>Username (when Webhook auth = Basic auth). | `""` |
-| `tool_n8n.workflow` | `string` | **Workflow (webhook path)**<br/>The webhook path the target workflow listens on (set on its Webhook node). Used by the pipeline step and as the default for the trigger tool. | `""` |
+| `authMode` | `string` | **Sign in with**<br/>Where the n8n URL, API key and webhook credential come from: the settings below, or an n8n connection (Settings > Agent Connections). On a connection the node's own API key and webhook credential must be left empty, and its Base URL is not used. | `"settings"` |
+| `baseUrl` | `string` | **n8n Base URL**<br/>Base URL of your n8n instance, e.g. http://localhost:5678 or https://n8n.example.com. With an API key or a webhook credential set, http:// is accepted only for an n8n on this machine; any other address needs https://. If RocketRide runs in Docker, 'localhost' points at the container: reach n8n at https://host.docker.internal:5678 or by its container name over https://. Not used when signing in with an n8n connection: the connection's URL is. | `"http://localhost:5678"` |
+| `apiKey` | `string` | **API Key (X-N8N-API-KEY)**<br/>n8n public API key. Needed only to list/inspect workflows and poll executions (async result mode), not for triggering webhooks. Leave it empty when signing in with an n8n connection. |  |
+| `workflow` | `string` | **Workflow (webhook path)**<br/>The webhook path the target workflow listens on (set on its Webhook node). Used by the pipeline step and as the default for the trigger tool. | `""` |
+| `payloadMode` | `string` | **Payload shape (pipeline step)**<br/>How lane input is sent to the workflow. 'structured' preserves document boundaries + metadata; 'simple' (default) flattens to a single string for back-compat. | `"simple"` |
+| `mode` | `string (selector)` | **Result mode**<br/>Sync requires the workflow to end in a 'Respond to Webhook' node. Async polls the execution via the public API (API key required).<br/>One of: `sync`, `async` | `"sync"` |
+| `sync.syncTimeout` | `integer` | **Response timeout (seconds)**<br/>Max seconds to wait for the webhook response in sync mode (raise for slow workflows). | `30` |
+| `async.asyncTimeout` | `integer` | **Execution timeout (seconds)**<br/>Max seconds to wait for an async execution to finish before raising an error. | `120` |
+| `webhookAuth` | `string (selector)` | **Webhook auth**<br/>Authentication on the workflow's Webhook node. Separate from the API key above.<br/>One of: `none`, `header`, `basic`, `bearer`, `jwt` | `"none"` |
+| `header.webhookHeaderName` | `string` | **Header name**<br/>Header name (when Webhook auth = Header auth). |  |
+| `header.webhookHeaderValue` | `string` | **Header value**<br/>Header value (when Webhook auth = Header auth). Required when signing in with these settings; leave it empty when signing in with an n8n connection. |  |
+| `basic.webhookUser` | `string` | **Username**<br/>Username (when Webhook auth = Basic auth). Required when signing in with these settings; leave it empty when signing in with an n8n connection. |  |
+| `basic.webhookPassword` | `string` | **Password**<br/>Password (when Webhook auth = Basic auth). Leave it empty when signing in with an n8n connection. |  |
+| `bearer.webhookToken` | `string` | **Token**<br/>Token sent as 'Authorization: Bearer <token>' (when Webhook auth = Bearer token or JWT). Required when signing in with these settings; leave it empty when signing in with an n8n connection. |  |
+| `jwt.webhookToken` | `string` | **Token**<br/>Token sent as 'Authorization: Bearer <token>' (when Webhook auth = Bearer token or JWT). Required when signing in with these settings; leave it empty when signing in with an n8n connection. |  |
+| `verifyTls` | `boolean` | **Verify TLS certificate**<br/>Leave ON. Disable only for a self-signed local n8n served over HTTPS. | `true` |
+| `readOnly` | `boolean` | **Read-only mode**<br/>When ON, write operations (activate/deactivate workflow) are blocked. | `true` |
 
 ## Dependencies
 

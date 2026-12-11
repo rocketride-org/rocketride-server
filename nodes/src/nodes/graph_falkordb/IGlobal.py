@@ -28,7 +28,8 @@
 Thin driver over ``GraphGlobalBase``: it owns the FalkorDB client and the
 Redis-protocol specifics (multi-graph selection, ``GRAPH.RO_QUERY``), and
 inherits the lifecycle, config parsing, schema caching and LLM query loop
-from the base class.
+from the base class. A node on the "connection" profile connects with its
+FalkorDB connection's values instead, held on the instance.
 """
 
 from __future__ import annotations
@@ -55,10 +56,22 @@ from ai.common.utils.outbound import roots_pem
 
 from falkordb import FalkorDB
 
+#: The credential type the connection profile asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'falkordb'
+
+#: The profile whose address and login are the node's FalkorDB connection (services.json "when")
+CONNECTION_PROFILE = 'connection'
+
 DEFAULT_PORT = 6379
 DEFAULT_GRAPH = 'agent'
 # Schemes falkordb-py accepts: falkor(s):// are its own aliases for redis(s)://.
 URL_SCHEMES = ('falkor://', 'falkors://', 'redis://', 'rediss://', 'unix://')
+#: What a caller is told when the URL cannot be parsed: the parser's own words could quote part of the password (one
+#: holding an unescaped /, ? or # ends the host inside it, and the rest is read as a port), and the server masks
+#: only whole values
+URL_UNREADABLE = (
+    'FalkorDB: the connection URL could not be read; check that a password holding /, ?, #, @ or : is percent-encoded'
+)
 DEFAULT_TIMEOUT_MS = 30000
 DEFAULT_ROW_CAP = 250
 # Statistics lines that describe how a statement ran, not what it changed.
@@ -111,6 +124,88 @@ class IGlobal(GraphGlobalBase):
     # exists is never looked up again; a missing one is looked up on every
     # read-only call, since a write-capable call may have created it meanwhile.
     graph_known: bool = False
+    # The FalkorDB connection's values, as the settings _connect reads, for a
+    # node that runs on one; None for a node on its own settings
+    connection: Optional[Dict[str, Any]] = None
+
+    # ------------------------------------------------------------------
+    # Lifecycle: the connection, fetched before the base opens the driver
+    # ------------------------------------------------------------------
+
+    def beginGlobal(self) -> None:
+        """Fetch the FalkorDB connection when the node needs one, then open the driver as the base does.
+
+        Raises:
+            ValueError: On the connection profile, a password of the node's own is set beside the connection, or
+                no usable connection could be had. Never quotes a password.
+        """
+        # The same rule as the services.json "when": the connection profile
+        if _wants_connection(self.config):
+            # Refused before anything is fetched: the node's own password would be silently dropped for the
+            # connection's, so neither one wins unseen; an empty one (the field is listed in every branch) is fine
+            if self.config.get('password') not in (None, ''):
+                raise ValueError(
+                    'graph_falkordb connects with a FalkorDB connection, so its own Password must be empty; clear '
+                    'it, or choose another connection profile'
+                )
+            self.connection = self._fetch_connection()
+        try:
+            super().beginGlobal()
+        except BaseException:
+            # The engine calls no endGlobal for a start that fails: a client opened before a later step (the graph
+            # list) failed is closed here, and the connection's login let go
+            self.endGlobal()
+            raise
+
+    def endGlobal(self) -> None:
+        """Close the driver as the base does, and let the connection go."""
+        try:
+            super().endGlobal()
+        finally:
+            self.connection = None
+
+    def _fetch_connection(self) -> Dict[str, Any]:
+        """
+        The FalkorDB connection, fetched from the server for this control, as the settings ``_connect`` reads.
+
+        The login goes only to the connection's server: its host and port, or
+        its URL. The node's own host, port, username and TLS are not read
+        beside it; the graph stays the node's.
+
+        Returns:
+            ``{'mode': 'url', 'url', 'password'}`` for a connection that holds
+            a URL, else ``{'mode': 'manual', 'host', 'port', 'username',
+            'password', 'tls'}``.
+
+        Raises:
+            ValueError: No connection could be had (the server's words, and
+                what to do), or one holding neither or both of a host and a
+                URL. Never quotes a secret.
+        """
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'graph_falkordb connects with a FalkorDB connection, but none could be had ({e}); choose a '
+                'connection for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        url = str(fields.get('url') or '').strip()
+        host = str(fields.get('host') or '').strip()
+        if bool(url) == bool(host):
+            held = 'both a host and a URL' if url else 'neither a host nor a URL'
+            raise ValueError(f'graph_falkordb: the FalkorDB connection holds {held}; it holds exactly one of them')
+        # Do NOT strip the password: whitespace is valid in passwords
+        password = str(fields.get('password') or '')
+        if url:
+            return {'mode': 'url', 'url': url, 'password': password}
+        return {
+            'mode': 'manual',
+            'host': host,
+            'port': fields.get('port'),
+            'username': fields.get('username'),
+            'password': password,
+            'tls': fields.get('tls'),
+        }
 
     # ------------------------------------------------------------------
     # Driver hooks
@@ -120,7 +215,8 @@ class IGlobal(GraphGlobalBase):
         """Create the FalkorDB client and fail fast on a bad host or credentials."""
         self.graph_name = _resolve_graph_name(config)
 
-        self.client = self._connect(config)
+        # A node on a connection connects with the connection's values only
+        self.client = self._connect(self.connection or config)
 
         # Round-trip now so a wrong host or password fails at pipeline start
         # rather than on the first tool call, and note whether the default
@@ -179,7 +275,12 @@ class IGlobal(GraphGlobalBase):
         create one, so this is the save-time half of the same check
         require_graph raises on -- catching the silent fallback to the
         unrelated default graph "agent" (#2155) before the pipeline runs.
+
+        The connection profile is not probed: its address and login are the
+        connection's, which only a start fetches, and a start checks it.
         """
+        if _wants_connection(config):
+            return
         try:
             target = _connection_url(config)
         except ValueError as e:
@@ -405,12 +506,16 @@ class IGlobal(GraphGlobalBase):
 
         # Do NOT strip the password — whitespace is valid in passwords.
         password = str(config.get('password') or '')
-        if not password:
-            return FalkorDB.from_url(url, **trust)
+        # A URL the parser cannot read is refused in fixed words: its own could quote part of the password
+        try:
+            if not password:
+                return FalkorDB.from_url(url, **trust)
 
-        # A filled-in password field is the one that counts, so drop whatever the
-        # URL embeds: redis-py would otherwise prefer the URL and ignore the field.
-        return FalkorDB.from_url(_url_without_password(url), password=password, **trust)
+            # A filled-in password field is the one that counts, so drop whatever the
+            # URL embeds: redis-py would otherwise prefer the URL and ignore the field.
+            return FalkorDB.from_url(_url_without_password(url), password=password, **trust)
+        except ValueError:
+            raise ValueError(URL_UNREADABLE) from None
 
     @staticmethod
     def _client_kwargs(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -468,6 +573,22 @@ def _operator_ca() -> Dict[str, Any]:
     """
     operator_ca = roots_pem(public=False).strip()
     return {'ssl_ca_data': operator_ca} if operator_ca else {}
+
+
+def _wants_connection(config: Mapping) -> bool:
+    """Tell whether a node runs on its FalkorDB connection: the "connection" profile, and nothing else.
+
+    The services.json "when" says the same, so the server holds a connection
+    for exactly the nodes that ask for one. The host and port and the URL
+    profiles never ask, an empty password included (a server with no auth).
+
+    Args:
+        config: The control's resolved config.
+
+    Returns:
+        bool: True on the connection profile.
+    """
+    return config.get('profile') == CONNECTION_PROFILE
 
 
 def _connection_url(config: Dict[str, Any]) -> str:

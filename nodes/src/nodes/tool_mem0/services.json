@@ -14,16 +14,31 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The API key is a required secret the account
-	//		variable supplies; the advanced settings keep their defaults when unset.
+	//		Local property definitions. The API key is a secret, empty when the node
+	//		runs on a Mem0 connection; the advanced settings keep their defaults when
+	//		unset.
 	//
 	"propertyDefinitions": {
 		"mem0.api_key": {
 			"type": "string",
 			"title": "API Key",
-			"description": "Mem0 Platform API key (m0-...). Get it from the <b>Mem0 dashboard</b>: <a href='https://app.mem0.ai' target='_blank'>app.mem0.ai</a> -> API Keys.",
+			"description": "Mem0 Platform API key (m0-...). Get it from the <b>Mem0 dashboard</b>: <a href='https://app.mem0.ai' target='_blank'>app.mem0.ai</a> -> API Keys. Leave it empty to use a Mem0 connection (Settings > Agent Connections) instead.",
+			"secret": true,
+			"optional": true
+		},
+		"mem0_connection.api_key": {
+			"type": "string",
+			"title": "API Key",
+			"description": "Mem0 Platform API key (m0-...), from the Mem0 dashboard (app.mem0.ai) -> API Keys.",
 			"secret": true,
 			"required": true
+		},
+		"mem0_connection.base_url": {
+			"type": "string",
+			"title": "Base URL",
+			"description": "The Mem0 REST API: its https URL. Empty, the hosted Mem0 Platform (https://api.mem0.ai); set it for a self-hosted or enterprise deployment. The node sends the key only to this API.",
+			"format": "url",
+			"default": "https://api.mem0.ai"
 		},
 		"mem0.user_id": {
 			"param": true,
@@ -119,5 +134,23 @@
 				"text": "test"
 			}
 		]
+	},
+	//
+	// Optional:
+	//		The connection mode (no API key in the node): a Mem0 connection the
+	//		server holds, its key and, optionally, its base URL. The node fetches
+	//		it when it starts, with self.server.credentials('mem0'), and sends
+	//		the key only to the connection's base URL (the hosted Mem0 Platform
+	//		when it names none); a base URL of the node's own beside it is
+	//		refused. A node with its own key asks for no connection and runs as
+	//		before. "when": only a node whose key is absent, or empty once
+	//		resolved (null), asks.
+	//
+	"credentials": {
+		"type": "mem0",
+		"label": "Mem0",
+		"description": "The Mem0 Platform (api.mem0.ai), with a Mem0 API key (m0-...): the hosted API, or a self-hosted or enterprise Mem0 at the connection's base URL. The node sends the key only to that base URL.",
+		"properties": ["mem0_connection.api_key", "mem0_connection.base_url"],
+		"when": { "api_key": [null] }
 	}
 }

@@ -12,7 +12,8 @@ thread with a running event loop, so this module starts one persistent loop
 in a daemon thread and submits every SDK call to it via
 ``run_coroutine_threadsafe``. The connection itself is opened lazily on the
 first tool call (a pipeline may never invoke the tool) and closed in
-``endGlobal``.
+``endGlobal``. A node on the "connection" profile connects with its LaserData
+connection's connection string instead, held on the instance.
 """
 
 from __future__ import annotations
@@ -20,17 +21,29 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import os
+import re
 import threading
 import time
 from typing import Any, Coroutine
 
+from ai.common.utils import refuse_key_in_clear
 from rocketlib import IGlobalBase, debug, error, warning
+
+#: The credential type the connection profile asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'laserdata'
+
+#: The profile whose connection string is the node's LaserData connection's (services.json "when")
+CONNECTION_PROFILE = 'connection'
 
 # Bound the instance applies to the agent's per-call recall limit (the schema
 # bounds the configured default the same way).
 MAX_RECALL_LIMIT = 200
 # endGlobal must not hang a pipe teardown on a wedged connection close.
 _CLOSE_TIMEOUT = 5
+
+#: A connection string written as a URL: an RFC 3986 scheme followed by ``://``. The native DSN
+#: (``user:password@host:port``) has no ``//`` after its first colon, whatever its user is named
+_URL_PREFIX = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*://')
 
 
 class IGlobal(IGlobalBase):
@@ -58,7 +71,15 @@ class IGlobal(IGlobalBase):
     _pending_lock: threading.Lock = threading.Lock()
 
     def beginGlobal(self) -> None:
-        """Read the resolved config and start the bridge loop (once per pipe)."""
+        """Read the resolved config and start the bridge loop (once per pipe).
+
+        Raises:
+            ValueError: On the connection profile, no LaserData connection could
+                be had (the server's words) or it holds no connection string; on
+                the local and cloud profiles, the node's own is empty.
+            CleartextCredentialError: The connection string is http:// to a
+                server that is not this machine; the instance holds nothing.
+        """
         # Install the node-local laser-sdk dependency before it is imported
         # (lazily, on the first connect).
         from depends import depends  # type: ignore
@@ -69,12 +90,31 @@ class IGlobal(IGlobalBase):
         # flattened beside the shared leaves, bounds and types validated
         cfg = self.config
 
-        # The connection string reaches the node through its config (written in
-        # its Connection string setting); there is no process-env fallback
-        connection_string = str(cfg.connection_string or '').strip()
-        if not connection_string:
-            error('laserdata: connection_string is required (user:password@host:port)')
-            raise ValueError('laserdata: connection_string is required')
+        # The same rule as the services.json "when": only the connection profile
+        # asks the server; the local and cloud profiles read the node's own
+        # connection string, as before, and there is no process-env fallback
+        on_connection = cfg.get('profile') == CONNECTION_PROFILE
+        if on_connection:
+            connection_string = self._fetch_connection()
+        else:
+            connection_string = str(cfg.connection_string or '').strip()
+            if not connection_string:
+                error('laserdata: connection_string is required (user:password@host:port)')
+                raise ValueError('laserdata: connection_string is required')
+
+        # The string carries the login: over plain http:// it may go only to this
+        # machine, refused before the instance holds it (the SDK's own TCP and
+        # TLS transports are not judged here). Only a scheme-prefixed URL is
+        # judged: the native user:password@host:port is no URL, and a user named
+        # http or ws would read as a scheme with no host, refused even on loopback
+        if _URL_PREFIX.match(connection_string):
+            refuse_key_in_clear(
+                connection_string,
+                sender='This LaserData connection' if on_connection else 'The LaserData memory node',
+                secret='its password',
+                field='connection string',
+            )
+        # Held on the instance only once its address may take it; endGlobal lets it go
         self.connection_string = connection_string
 
         # The Iggy stream the memory topics live in; the SDK requires a default
@@ -87,6 +127,33 @@ class IGlobal(IGlobalBase):
         self._connect_lock = threading.Lock()
         self._loop = self.process.new_event_loop()
         self._loop_thread = self.process.thread(self._run_loop, name='tool_laserdata_memory-loop', daemon=True)
+
+    def _fetch_connection(self) -> str:
+        """
+        The node's LaserData connection, fetched from the server for this control: its connection string.
+
+        The node's own local and cloud connection strings are not read beside
+        it; the namespace, stream and recall settings stay the node's.
+
+        Returns:
+            The connection's connection string (``user:password@host:port``), stripped.
+
+        Raises:
+            ValueError: No connection could be had (the server's words, and what
+                to do), or the connection's connection string is empty. Never
+                quotes the connection string.
+        """
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'laserdata connects with a LaserData connection, but none could be had ({e}); choose a '
+                'connection for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        connection_string = str(fields.get('connection_string') or '').strip()
+        if not connection_string:
+            raise ValueError("laserdata: the LaserData connection's connection string is empty")
+        return connection_string
 
     def _run_loop(self) -> None:
         """Thread body: pin the bridge loop to this thread and run it forever."""
@@ -108,7 +175,7 @@ class IGlobal(IGlobalBase):
         # cancelling it, so the caller would see a timeout for a write that ran
         if timeout <= 0:
             coro.close()
-            raise RuntimeError("laserdata: operation timed out (the call's op_timeout was spent before it started)")
+            raise LaserdataError("laserdata: operation timed out (the call's op_timeout was spent before it started)")
         budget = timeout
         # The open-state check, the scheduling and the registration are one
         # step under the lock teardown takes to close and snapshot the set,
@@ -118,16 +185,16 @@ class IGlobal(IGlobalBase):
             pending = self._pending
             if self._closing or loop is None or pending is None or not loop.is_running():
                 coro.close()
-                raise RuntimeError('laserdata: node is not open')
+                raise LaserdataError('laserdata: node is not open')
             future = asyncio.run_coroutine_threadsafe(coro, loop)
             pending.add(future)
         try:
             return future.result(budget)
         except concurrent.futures.CancelledError:
-            raise RuntimeError('laserdata: node is closing') from None
+            raise LaserdataError('laserdata: node is closing') from None
         except concurrent.futures.TimeoutError:
             future.cancel()
-            raise RuntimeError(f'laserdata: operation timed out after {budget:.3g}s') from None
+            raise LaserdataError(f'laserdata: operation timed out after {budget:.3g}s') from None
         finally:
             with self._pending_lock:
                 pending.discard(future)
@@ -151,7 +218,7 @@ class IGlobal(IGlobalBase):
             # Step 1: wait for the connect lock no longer than the caller's budget
             deadline = time.monotonic() + timeout
             if not self._connect_lock.acquire(timeout=max(timeout, 0)):
-                raise RuntimeError(f'laserdata: connect timed out after {max(timeout, 0):.3g}s')
+                raise LaserdataError(f'laserdata: connect timed out after {max(timeout, 0):.3g}s')
             try:
                 # Step 2: connect in what is left of it, unless the call ahead of us already did
                 if self._laser is None:
@@ -188,7 +255,8 @@ class IGlobal(IGlobalBase):
                 except Exception as e:
                     # The engine is tearing the pipe down regardless; a failed
                     # close only leaks a connection the process exit reclaims.
-                    warning(f'laserdata: connection close failed: {e}')
+                    # Scrubbed: a close error may quote the connection string, password included
+                    warning(f'laserdata: connection close failed: {_safe_error(self, e)}')
             loop.call_soon_threadsafe(loop.stop)
         if thread is not None:
             thread.join(timeout=_CLOSE_TIMEOUT)
@@ -196,6 +264,43 @@ class IGlobal(IGlobalBase):
             loop.close()
 
         self.connection_string = ''
+
+
+def _safe_error(cfg: Any, exc: BaseException) -> str:
+    """Render an SDK exception without leaking connection-string credentials.
+
+    The connection string is a secure field of the form ``user:password@host``;
+    a native client error could echo the DSN it was given, so both the full
+    string and the bare password are scrubbed before the text reaches tool
+    results or logs. Kept here, beside the connection it scrubs, so the node's
+    own close warning (endGlobal) and IInstance's SDK failures share it.
+
+    Args:
+        cfg: The node (or anything holding its ``connection_string``).
+        exc: The exception to render.
+
+    Returns:
+        The exception's text (its type name when it has none) with the
+        connection string and its password replaced.
+    """
+    msg = str(exc) or type(exc).__name__
+    cs = getattr(cfg, 'connection_string', '') or ''
+    if cs:
+        msg = msg.replace(cs, '<connection-string>')
+        userinfo = cs.split('@', 1)[0]
+        if '@' in cs and ':' in userinfo:
+            password = userinfo.split(':', 1)[1]
+            if password:
+                msg = msg.replace(password, '****')
+    return msg
+
+
+class LaserdataError(RuntimeError):
+    """A failure the node itself raises, worded for the caller (a timeout, a node not open): passed on as it is.
+
+    Any other exception out of the SDK is not: its text may quote the connection string, so the caller gets a
+    fixed sentence instead (``IInstance._laser``, ``IInstance._run``).
+    """
 
 
 async def _connect(connection_string: str, stream: str) -> Any:

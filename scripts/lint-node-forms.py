@@ -47,6 +47,11 @@ rule:
                        engine refuses it.
   base-cycle           a listed field whose ``base`` leads back to itself.
   duplicate-field      two listed names that resolve to the same field.
+  one-of               a ``oneOf`` the server would refuse
+                       (credential_types.read_one_of): not a list of two or
+                       more non-empty groups of the form's short field names,
+                       a name in two groups (or twice in one), a name the form
+                       has no field for, or a field the form requires.
   type-agrees          two files of one credential type must offer the same
                        form: the same label and description, the same fields
                        in the same order (the engine refuses two forms of
@@ -128,8 +133,9 @@ CENTRAL = 'core/services.credentials.json'
 #: Every member a node's own ``credentials`` block may carry. ``type`` names the credential type,
 #: ``label`` and ``description`` name it for a person, ``properties`` are the form's fields, and
 #: ``scopes``, ``when``, ``needs`` and ``matches`` are read by the engine and by the server when it
-#: decides which connection a control is served and what it may reach.
-BLOCK_MEMBERS = ('type', 'label', 'description', 'properties', 'scopes', 'when', 'needs', 'matches')
+#: decides which connection a control is served and what it may reach. ``oneOf`` names the field
+#: groups of which a connection holds exactly one (a password or a token, a host or a URL).
+BLOCK_MEMBERS = ('type', 'label', 'description', 'properties', 'scopes', 'when', 'needs', 'matches', 'oneOf')
 
 #: Members the egress proxy read: where a request went, what it was signed with, what it was allowed
 #: to reach and how it was metered. The proxy is gone, and a node's form carries none of them.
@@ -620,6 +626,39 @@ def _differs(one: dict, other: dict) -> list[str]:
     return sorted(key for key in set(one) | set(other) if one.get(key) != other.get(key))
 
 
+def one_of_problem(raw, fields: dict) -> str | None:
+    """
+    What the server would refuse in a block's ``oneOf``, as ``credential_types.read_one_of`` reads it, or None.
+
+    Args:
+        raw: The block's ``oneOf`` as written.
+        fields: The form's resolved fields by short name.
+
+    Returns:
+        The sentence a person reads, or None when the groups are ones the server takes.
+    """
+    if not isinstance(raw, list) or len(raw) < 2:
+        return '"oneOf" is not a list of two or more groups of field names'
+    seen: set = set()
+    for group in raw:
+        if not isinstance(group, list) or not group:
+            return '"oneOf" holds a group that is not a non-empty list of field names'
+        for one in group:
+            if not isinstance(one, str) or not one:
+                return '"oneOf" holds a group that is not a non-empty list of field names'
+            if one in seen:
+                return f'"oneOf" names {one} twice'
+            seen.add(one)
+    # Short names, as the server matches them: a dotted definition name is no field of the type
+    unknown = [one for group in raw for one in group if one not in fields]
+    if unknown:
+        return f'"oneOf" names {", ".join(unknown)}, which the form has no field for'
+    required = [one for group in raw for one in group if fields[one].get('required') is True]
+    if required:
+        return f'"oneOf" names {", ".join(required)}, which the form requires: a connection holds one group or another'
+    return None
+
+
 def check_form(name: str, service: dict, context: Context, forms: dict) -> list[Finding]:
     """
     Check one node's connection form: its block, its two sentences, and its fields.
@@ -724,6 +763,12 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
     after = resolve_form(listed, own, context.survives)
     by_name = {field.get('name'): field for field in after.values()}
 
+    # The server refuses a oneOf it cannot read when the node loads: reported here, so a form is not taken unread
+    if 'oneOf' in block:
+        problem = one_of_problem(block['oneOf'], by_name)
+        if problem:
+            out.append(Finding('one-of', name, f'its {kind} block {problem}'))
+
     # A field the committed list holds secret must say so, with or without the central file
     for one in context.secrets.get(kind, []):
         field = by_name.get(one)
@@ -786,11 +831,14 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
     form = {
         'label': block.get('label'),
         'description': block.get('description'),
+        'oneOf': block.get('oneOf'),
         'fields': (after, resolve_form(listed, own, context.whole)),
     }
     first, earlier = forms.setdefault(kind, (name, form))
     if earlier is not form:
         differs = [member for member in ('label', 'description') if earlier[member] != form[member]]
+        if earlier['oneOf'] != form['oneOf']:
+            differs.append('its oneOf groups')
         if set(earlier['fields'][0]) != set(after):
             differs.append('the fields it offers')
         elif list(earlier['fields'][0]) != list(after):

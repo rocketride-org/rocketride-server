@@ -85,11 +85,13 @@
 	// Optional:
 	//		Local property definitions. The connection method is the
 	//		selector: "default" (host and port, kept under that name so
-	//		pipelines saved before the URL profile existed still resolve) and
-	//		"url". Each branch pins its mode as a constant. The password and
-	//		every query setting are referenced by the identical definition in
-	//		both branches, so they hoist beside the selector; host, port,
-	//		username, tls and url stay with their branch.
+	//		pipelines saved before the URL profile existed still resolve),
+	//		"url" and "connection" (the address and login are the node's
+	//		FalkorDB connection's: the graph_falkordb_connection.* fields, which
+	//		only the credentials block below uses). Each branch pins its mode as
+	//		a constant. The password and every query setting are referenced by
+	//		the identical definition in every branch, so they hoist beside the
+	//		selector; host, port, username, tls and url stay with their branch.
 	//
 	"propertyDefinitions": {
 		"graph_falkordb.host": {
@@ -97,7 +99,6 @@
 			"title": "Host",
 			"default": "localhost",
 			"minLength": 1,
-			"env": "ROCKETRIDE_GRAPH_FALKORDB_HOST",
 			"description": "FalkorDB host, e.g. localhost or your-instance.falkordb.cloud."
 		},
 		"graph_falkordb.port": {
@@ -106,14 +107,12 @@
 			"default": 6379,
 			"minimum": 1,
 			"maximum": 65535,
-			"env": "ROCKETRIDE_GRAPH_FALKORDB_PORT",
 			"description": "FalkorDB port (Redis protocol). FalkorDB Cloud assigns a per-instance port."
 		},
 		"graph_falkordb.username": {
 			"type": "string",
 			"title": "Username",
 			"default": "",
-			"env": "ROCKETRIDE_GRAPH_FALKORDB_USERNAME",
 			"description": "Username, e.g. \"default\" for FalkorDB Cloud. Leave empty for no auth."
 		},
 		"graph_falkordb.password": {
@@ -121,14 +120,12 @@
 			"title": "Password",
 			"default": "",
 			"secret": true,
-			"env": "ROCKETRIDE_GRAPH_FALKORDB_PASSWORD",
-			"description": "Password for the FalkorDB instance. Stored encrypted. When set it is the one used, replacing any password embedded in the FalkorDB URL. Leave empty for no auth, or to use the one the URL already carries."
+			"description": "Password for the FalkorDB instance. Stored encrypted. When set it is the one used, replacing any password embedded in the FalkorDB URL. Leave empty for no auth, or to use the one the URL already carries. Not used on the FalkorDB connection profile, where the login is the connection's."
 		},
 		"graph_falkordb.url": {
 			"type": "string",
 			"title": "FalkorDB URL",
 			"secret": true,
-			"env": "ROCKETRIDE_GRAPH_FALKORDB_URL",
 			"required": true,
 			"description": "Connection string as shown in the FalkorDB Cloud console, e.g. falkor://falkordb@r-xxxx.instance-yyyy.cloud:53939. Use falkors:// for TLS. The URL may carry credentials, so it is stored encrypted; the password can also be left out of it and typed in the Password field below, which then replaces whatever the URL embeds."
 		},
@@ -138,12 +135,48 @@
 			"default": false,
 			"description": "Connect with TLS. Required by FalkorDB Cloud TLS endpoints."
 		},
+		"graph_falkordb_connection.host": {
+			"type": "string",
+			"title": "Host",
+			"description": "The FalkorDB server's host name or address, such as db.example.com or r-xxxx.instance-yyyy.cloud. Give a host and port, or a URL, not both. The node sends the login only to this server."
+		},
+		"graph_falkordb_connection.port": {
+			"type": "integer",
+			"title": "Port",
+			"minimum": 1,
+			"maximum": 65535,
+			"description": "The port the FalkorDB server answers the Redis protocol on: 6379 unless the server says otherwise (FalkorDB Cloud assigns one per instance)."
+		},
+		"graph_falkordb_connection.username": {
+			"type": "string",
+			"title": "Username (optional)",
+			"description": "The user the node logs in as with a host and port, such as default for FalkorDB Cloud. Leave it empty for a server with no users. A URL carries its own."
+		},
+		"graph_falkordb_connection.password": {
+			"type": "string",
+			"title": "Password (optional)",
+			"secret": true,
+			"trim": false,
+			"description": "The password the node logs in with. Leave it empty for a server with no password. With a URL, it replaces any password the URL carries."
+		},
+		"graph_falkordb_connection.tls": {
+			"type": "boolean",
+			"title": "TLS",
+			"default": false,
+			"description": "Connect to the host and port with TLS, as FalkorDB Cloud's TLS endpoints require. A URL says so itself (rediss:// or falkors://)."
+		},
+		"graph_falkordb_connection.url": {
+			"type": "string",
+			"title": "FalkorDB URL",
+			"secret": true,
+			"format": "url",
+			"description": "A connection string in place of a host and port: redis://, rediss://, falkor:// or falkors:// (rediss:// and falkors:// use TLS), as the FalkorDB Cloud console shows it, such as falkor://default:password@r-xxxx.instance-yyyy.cloud:53939. It may carry the login, so it is kept secret. The node sends the login only to this server."
+		},
 		"graph_falkordb.graph": {
 			"type": "string",
 			"title": "Default Graph",
 			"default": "agent",
 			"minLength": 1,
-			"env": "ROCKETRIDE_GRAPH_FALKORDB_GRAPH",
 			"description": "A FalkorDB server hosts many graphs. This is the one queried when the caller does not name another."
 		},
 		"graph_falkordb.db_description": {
@@ -226,7 +259,7 @@
 			"name": "profile",
 			"type": "string",
 			"title": "Connection",
-			"description": "How this node connects to FalkorDB",
+			"description": "How this node connects to FalkorDB. With a FalkorDB connection the address and the login are the connection's (Settings > Agent Connections); the graph and the query settings are still the node's own.",
 			"default": "default",
 			"enum": {
 				"default": {
@@ -263,8 +296,47 @@
 						"graph_falkordb.max_execute_rows",
 						"graph_falkordb.query_timeout_ms"
 					]
+				},
+				// The login and the address are the node's FalkorDB connection's.
+				// The password stays listed, unused here, only so it is still in
+				// every branch and keeps its stored path (hoisted beside the
+				// selector): a pipeline saved before this branch existed keeps
+				// its password where it was.
+				"connection": {
+					"title": "FalkorDB connection (Settings > Agent Connections)",
+					"properties": [
+						{ "name": "mode", "type": "constant", "default": "connection" },
+						"graph_falkordb.password",
+						"graph_falkordb.graph",
+						"graph_falkordb.db_description",
+						"graph_falkordb.allow_writes",
+						"graph_falkordb.allow_execute",
+						"graph_falkordb.max_attempts",
+						"graph_falkordb.max_rows",
+						"graph_falkordb.max_execute_rows",
+						"graph_falkordb.query_timeout_ms"
+					]
 				}
 			}
 		}
-	]
+	],
+	//
+	// Optional:
+	//		The connection mode (profile "connection"): a FalkorDB connection the
+	//		server holds, either its host, port, username, password and TLS or its
+	//		URL ("oneOf": a connection holds exactly one of the two). The node
+	//		fetches it when it starts, with self.server.credentials('falkordb'),
+	//		and connects with the connection's values only; the graph stays the
+	//		node's. The host and port profile (an empty password included: a
+	//		server with no auth) and the URL profile ask for no connection and run
+	//		as before. "when" names the selector only.
+	//
+	"credentials": {
+		"type": "falkordb",
+		"label": "FalkorDB",
+		"description": "A FalkorDB server over the Redis protocol: its host and port, with a username, password and TLS where it takes them, or a redis://, rediss://, falkor:// or falkors:// URL that may carry the login. The node sends the login only to that server.",
+		"properties": ["graph_falkordb_connection.host", "graph_falkordb_connection.port", "graph_falkordb_connection.username", "graph_falkordb_connection.password", "graph_falkordb_connection.tls", "graph_falkordb_connection.url"],
+		"oneOf": [["host", "port"], ["url"]],
+		"when": { "profile": ["connection"] }
+	}
 }

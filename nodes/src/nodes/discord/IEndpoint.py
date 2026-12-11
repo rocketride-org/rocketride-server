@@ -199,6 +199,12 @@ def _unresolved_variable(value: Any) -> Optional[str]:
 # 20 digits: two ids pasted together are not one.
 _NUMERIC_ID = re.compile(r'[0-9]{1,20}')
 
+#: The credential type the connection mode asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'discord'
+
+#: Where the bot token comes from (the root setting authMode); absent or anything else is the node's own settings
+AUTH_MODES = ('settings', 'connection')
+
 # The mention kinds ``_MENTION_WRAPPER`` (text_utils) matches.
 _MENTION_KIND = {'#': 'channel', '@&': 'role', '@': 'user', '@!': 'user'}
 
@@ -318,6 +324,8 @@ class IEndpoint(IEndpointBase):
     _bot: Optional[commands.Bot] = None
     _bot_task: Optional[asyncio.Task] = None
     _bot_token: str = ''
+    #: The Discord connection's bot token, in the connection mode only (set on the instance in beginEndpoint)
+    _connection_token: str = ''
     # _guild_ids / _channel_ids are populated per-instance in _run(); declared
     # as annotations only to avoid a mutable list shared across instances.
     _guild_ids: List[str]
@@ -389,6 +397,54 @@ class IEndpoint(IEndpointBase):
     # True once _shutdown has begun, so _bot_runner does not mistake an
     # intentional close for a terminal failure.
     _closing: bool = False
+
+    def _auth_mode(self) -> str:
+        """Where the bot token comes from: the root setting ``authMode``; absent or unknown is the node's settings."""
+        try:
+            mode = self.endpoint.serviceConfig['authMode']
+        except Exception:
+            return 'settings'
+        return mode if isinstance(mode, str) and mode in AUTH_MODES else 'settings'
+
+    def beginEndpoint(self) -> None:
+        """
+        In the connection mode, fetch the node's Discord connection for this control and hold its token here.
+
+        A self-driven source asks in beginEndpoint: the control's own work, which the server answers as such
+        (``rocketlib.credentials``). The token stays on this instance until endEndpoint and goes only to Discord's
+        API and Gateway, whose addresses discord.py fixes (https and wss), so no address of the node's can carry it
+        in the clear. A bot token in the node's own settings beside a connection is refused rather than either one
+        silently winning.
+
+        Raises:
+            RuntimeError: A bot token of the node's own beside the connection, no connection to be had (the server's
+                words, and what to do), or a connection whose token is empty. Never quotes a token.
+        """
+        super().beginEndpoint()
+        if self._auth_mode() != 'connection':
+            return
+        if str(self._get_discord_config().get('botToken') or '').strip():
+            raise RuntimeError(
+                'Discord Bot signs in with a Discord connection, so its own Bot Token must be empty; clear it, or '
+                'set Sign in with to these settings'
+            )
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise RuntimeError(
+                f'Discord Bot signs in with a Discord connection, but none could be had ({e}); choose a connection '
+                'for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        token = str(fields.get('botToken') or '').strip()
+        if not token:
+            raise RuntimeError("Discord Bot: the Discord connection's bot token is empty")
+        self._connection_token = token
+
+    def endEndpoint(self) -> None:
+        """The control is done with the endpoint: the bot token it held (the connection's, or its own) goes with it."""
+        for name in ('_connection_token', '_bot_token'):
+            self.__dict__.pop(name, None)
+        super().endEndpoint()
 
     def _get_discord_config(self) -> Dict[str, Any]:
         """Read the Discord config block from serviceConfig parameters.
@@ -614,7 +670,8 @@ class IEndpoint(IEndpointBase):
             None
         """
         config = self._get_discord_config()
-        self._bot_token = config.get('botToken', '')
+        # The bot token: the connection's, fetched in beginEndpoint, in the connection mode; else the node's own
+        self._bot_token = self._connection_token if self._auth_mode() == 'connection' else config.get('botToken', '')
         self._guild_ids = self._as_str_list(config.get('guildIds'), field='guildIds')
         self._channel_ids = self._as_str_list(config.get('channelIds'), field='channelIds')
         self._require_mention_channel_ids = self._as_str_list(
@@ -850,8 +907,10 @@ class IEndpoint(IEndpointBase):
             info = {
                 'url-text': 'Discord Bot',
                 'url-link': 'https://discord.com/',
-                'auth-text': 'Bot Token (last 6 chars)',
-                'auth-key': f'...{self._bot_token[-6:]}' if len(self._bot_token) >= 6 else '(set)',
+                'auth-text': 'Bot Token',
+                # None of the token is shown: the monitor masks whole secret values only, so a slice of one is
+                # shown as written
+                'auth-key': '(set)',
             }
             monitorUser([info])
             monitorStatus(f'Discord Bot ready - logged in as {self._bot.user}')

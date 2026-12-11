@@ -38,6 +38,8 @@ any address when the node has no credential to send. A scheme that is neither pl
 so a change to which addresses may take a credential over plain http is made there alone.
 :func:`is_credential_header` says which of a request's configured headers carry a credential, for a node that
 sends headers a person configures.
+:func:`refuse_url_userinfo` refuses an address that carries a login before its host (``https://user:pass@host``):
+the login belongs in its own field, where it is masked, not in a URL a node prints.
 
 No engine imports: safe to load standalone in node unit tests.
 """
@@ -46,7 +48,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-
+from typing import Iterable
 from urllib.parse import urlsplit
 
 #: The schemes that carry a request unencrypted
@@ -131,14 +133,39 @@ def key_in_clear(url: str) -> bool:
     except ValueError:
         # Not a URL the client could send to either; the client's own check refuses it
         return False
-    if parts.scheme.lower() not in CLEAR_SCHEMES:
-        return False
     # urlsplit and the clients disagree on a backslash: in http://example.com\@localhost/ urlsplit reads the host
     # as localhost, while urllib3 (and a browser's URL rules) end the authority at the backslash and send to
     # example.com. The host cannot be read the way every client reads it, so it is never taken for this machine
-    if '\\' in parts.netloc:
+    if parts.scheme.lower() in CLEAR_SCHEMES and '\\' in parts.netloc:
         return True
-    return not is_loopback_host(host)
+    return login_in_clear(encrypted=parts.scheme.lower() not in CLEAR_SCHEMES, hosts=[host])
+
+
+def login_in_clear(*, encrypted: bool, hosts: Iterable[str]) -> bool:
+    """
+    The one decision: whether a credential sent to *hosts* would cross a network unencrypted.
+
+    Every check of the rule comes here, a URL's (:func:`key_in_clear`) and a protocol's own (a database's connection
+    string, which says itself whether it uses TLS), so a change to which hosts may take a credential in the clear is
+    made in this one place.
+
+    Args:
+        encrypted: Whether the connection is encrypted (or, for a scheme this rule does not judge, not in the clear).
+        hosts: The hosts the credential would be sent to, as written; a Unix socket path counts as this machine.
+
+    Returns:
+        True when the connection is not encrypted and any host is not this machine, or no host is named.
+    """
+    if encrypted:
+        return False
+    named = [str(host or '') for host in hosts]
+    return not named or not all(_is_this_machine(host) for host in named)
+
+
+def _is_this_machine(host: str) -> bool:
+    """A loopback host, or a Unix socket path (an absolute path to a ``.sock`` file, which no host name can be)."""
+    path = host.strip()
+    return is_loopback_host(path) or (path.startswith('/') and path.lower().endswith('.sock'))
 
 
 def is_credential_header(name: str) -> bool:
@@ -187,4 +214,46 @@ def refuse_key_in_clear(url: str, *, sender: str, secret: str = 'its key', field
         raise CleartextCredentialError(
             f'{sender} would send {secret} in clear text: its {field} is {plain}, not {secure}, to a server that is '
             f'not this machine. Use {secure}, or a server on this machine (localhost, 127.0.0.1 or ::1).'
+        )
+
+
+#: What a URL parser drops anywhere in an address before it reads it (the WHATWG URL rules, and urlsplit): a tab
+#: or a line break
+_DROPPED_FROM_URL = str.maketrans('', '', '\t\r\n')
+
+#: A URL's scheme and its colon
+_SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
+
+
+def refuse_url_userinfo(url: str, *, sender: str, field: str = 'URL') -> None:
+    """
+    Refuse, in words, a URL that carries a user name or password before its host (``https://user:pass@host``).
+
+    An HTTP client sends such userinfo as a login (requests as Basic auth), and every place a node prints its URL (a
+    log line, an error, a link it returns) prints the credential with it: a secret is masked where its whole value
+    appears, never inside a URL. A credential belongs in its own field. Call it at start on each address the node
+    will use, whether a connection or the node's own settings gave it, before the address is printed or sent to.
+
+    Args:
+        url: The address as configured, read as a URL parser reads it: a tab or a line break anywhere is
+            dropped, and after the scheme any run of slashes or backslashes (``https:/``, ``https:``,
+            ``https:\\``, as a parser takes for ``https://``) leads to the authority, which ends at the first
+            ``/ ? #``. One written without a scheme (``user:pass@host:7687``) is read the same way from its start.
+        sender: Whose setting it is, as the sentence starts: ``'This n8n connection'``, ``'The n8n node'``.
+        field: The setting that holds the address, as the person sees it: ``'URL'``, ``'base URL'``.
+
+    Raises:
+        ValueError: The URL's authority holds an ``@``. The sentence names the setting and the node, never the URL,
+            the user name or the password.
+    """
+    text = str(url or '').translate(_DROPPED_FROM_URL).strip()
+    scheme = _SCHEME.match(text)
+    rest = text[scheme.end() :] if scheme else text
+    # The slashes (or backslashes) after the scheme, however many, lead to the authority; a backslash inside it is
+    # read as part of it, since clients disagree on where it ends there, so an @ before the first / ? # refuses
+    authority = re.split(r'[/?#]', rest.lstrip('/\\'), maxsplit=1)[0]
+    if '@' in authority:
+        raise ValueError(
+            f"{sender}'s {field} holds a user name or password before its host; put the credential in its own field, "
+            'not in the URL'
         )

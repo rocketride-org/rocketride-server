@@ -182,6 +182,16 @@ def test_the_members_the_engine_reads_are_a_nodes_own_and_are_kept(tmp_path):
     assert rules(root) == []
 
 
+def test_a_block_naming_one_of_its_field_groups_is_a_form(tmp_path):
+    """A block's oneOf (a password or a token) is read by the engine and the server, so a form carries it."""
+    service = form(oneOf=[['key'], ['token']])
+    service['credentials']['properties'] = ['thing.key', 'thing.token']
+    service['propertyDefinitions']['thing.token'] = {'type': 'string', 'title': 'Token', 'secret': True}
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    assert rules(root) == []
+
+
 def test_a_block_with_no_properties_is_still_the_proxys(tmp_path):
     """It names a type it does not carry, which is what the cut removes."""
     service = form()
@@ -299,17 +309,86 @@ def test_two_files_of_one_type_that_list_its_fields_in_another_order_are_refused
     assert 'the order of its fields' in finding.detail
 
 
-def test_a_form_with_one_of_groups_is_refused_so_no_two_forms_of_a_type_can_differ_in_them(tmp_path):
-    """No node's form carries oneOf: the lint refuses the member, so two forms of one type always agree on it."""
+def two_ways(**over):
+    """A form a connection fills one of two ways, a key or a token, with ``over`` written over its block."""
+    service = form(properties=['thing.key', 'thing.token'], **over)
+    service['propertyDefinitions']['thing.token'] = {'type': 'string', 'title': 'Token', 'secret': True}
+    return service
+
+
+#: Groups the server takes: two, each of the form's short field names
+KEY_OR_TOKEN = [['key'], ['token']]
+
+
+def test_two_files_of_one_type_whose_one_of_groups_differ_are_refused(tmp_path):
+    """The engine compares the oneOf groups with the rest of the form and refuses the pair at start."""
     root = write_tree(
         tmp_path,
         {
-            'a_node/services.json': form(oneOf=[['thing.key']]),
-            'b_node/services.json': form(),
+            'a_node/services.json': two_ways(oneOf=KEY_OR_TOKEN),
+            'b_node/services.json': two_ways(),
         },
     )
 
-    assert rules(root) == ['block-member']
+    assert rules(root) == ['type-agrees']
+    (finding,) = LINT.lint(root, secrets={})
+    assert 'its oneOf groups' in finding.detail
+
+
+def test_two_files_of_one_type_with_the_same_one_of_groups_agree(tmp_path):
+    root = write_tree(
+        tmp_path,
+        {
+            'a_node/services.json': two_ways(oneOf=KEY_OR_TOKEN),
+            'b_node/services.json': two_ways(oneOf=KEY_OR_TOKEN),
+        },
+    )
+
+    assert rules(root) == []
+
+
+@pytest.mark.parametrize(
+    ('one_of', 'said'),
+    [
+        ([['thing.key']], 'two or more groups'),
+        ([['key']], 'two or more groups'),
+        ('key', 'two or more groups'),
+        ([['key'], []], 'not a non-empty list'),
+        ([['key'], 'token'], 'not a non-empty list'),
+        ([['key'], ['']], 'not a non-empty list'),
+        ([['key'], ['key', 'token']], 'names key twice'),
+        ([['thing.key'], ['thing.token']], 'which the form has no field for'),
+        ([['key'], ['nothing']], 'which the form has no field for'),
+    ],
+    ids=[
+        'one-dotted-group',
+        'one-group',
+        'not-a-list',
+        'empty-group',
+        'group-not-a-list',
+        'empty-name',
+        'twice',
+        'dotted-names',
+        'unknown-name',
+    ],
+)
+def test_a_one_of_the_server_would_refuse_is_reported(tmp_path, one_of, said):
+    """Red on the lint that took any oneOf unread: the server refuses each of these when the node loads."""
+    root = write_tree(tmp_path, {'a_node/services.json': two_ways(oneOf=one_of)})
+
+    found = LINT.lint(root, secrets={})
+    assert [finding.rule for finding in found] == ['one-of']
+    assert said in found[0].detail
+
+
+def test_a_one_of_naming_a_field_the_form_requires_is_reported(tmp_path):
+    service = two_ways(oneOf=KEY_OR_TOKEN)
+    service['propertyDefinitions']['thing.token']['required'] = True
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    found = LINT.lint(root, secrets={})
+    assert [finding.rule for finding in found] == ['one-of']
+    assert 'token' in found[0].detail and 'requires' in found[0].detail
 
 
 def test_two_files_of_one_type_whose_field_differs_only_in_its_description_are_refused(tmp_path):

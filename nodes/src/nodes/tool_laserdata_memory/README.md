@@ -73,6 +73,7 @@ Default: **Your own Apache Iggy server** (`local`).
 |---|---|---|
 | `local` **(default)** | Your own Apache Iggy server | Uses the local connection-string field |
 | `cloud` | LaserData Cloud | Uses the cloud connection-string field |
+| `connection` | LaserData connection | Uses the connection string of a LaserData memory connection chosen in Settings > Agent Connections |
 
 ### SDK contract provenance
 
@@ -120,7 +121,19 @@ pattern as the Qdrant node) and switches the visible fields and defaults:
 - `folded` defaults to `true` — the folded (in-process) recall path is the one verified live
   against Cloud; turn it off only on a deployment serving a managed KV view.
 
-Shared by both modes:
+**LaserData connection** (`connection`):
+
+- The connection string is a **LaserData memory** connection's, chosen in Settings > Agent
+  Connections: one secret field holding `user:password@host:port` for a LaserData Cloud deployment
+  or an Apache Iggy server of your own (the same string the other two modes take, with the same
+  VSR requirement). The node fetches it when the pipeline starts and connects with it only, sending
+  the login only to the server that string names; the namespace, stream and recall settings below
+  stay the node's own. A connection string over plain `http://` goes only to a server on this
+  machine.
+- The `local` and `cloud` modes never use a connection: a node keeps its own connection string and
+  runs as before, and an empty one there is refused as before.
+
+Shared by every mode:
 
 - `namespace`: default memory scope for all connected agents; required here or per call.
 - `stream`: the Iggy stream the memory topics live in, pinned as the connection's

@@ -137,6 +137,22 @@ probe reports authentication, connectivity, and Neo4j errors as warnings;
 pipeline startup then fails fast if the configured server or database cannot
 be verified.
 
+Choose **Neo4j connection** to sign in with a Neo4j connection, chosen in
+Settings > Agent Connections. The connection holds the server's Bolt URI, a
+user (empty is `neo4j`), and exactly one of a password or a bearer token. The
+node fetches it once when it starts and sends the login only to the
+connection's URI; the node's own **Connection URI** is not used, and its
+**Database name** still is. The save-time probe skips this method, since only a
+start fetches the connection. Only this method asks for a connection: a node on
+**Username & Password** (an empty password included, as on a server with
+authentication off) or **Bearer Token** uses its own settings and runs as
+before.
+
+With a password or token set, whether the node's own or its connection's, an
+`http://` URI is accepted only for a server on this machine (`localhost`,
+`127.0.0.1` or `::1`); Bolt URIs (`neo4j://`, `bolt://` and their `+s` forms)
+are passed to the driver as before.
+
 ## Limitations
 
 The `noremote` capability pins this node to the local worker because it holds a

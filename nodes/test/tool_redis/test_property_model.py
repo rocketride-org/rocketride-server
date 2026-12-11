@@ -30,7 +30,7 @@ from test.framework.controls import (
 from test.mocks.redis_fake import FakeRedis
 from nodes.tool_redis.IGlobal import IGlobal
 from nodes.tool_redis.IInstance import IInstance
-from nodes.tool_redis.IValidator import CALL_KEYS, CONNECTION_KEYS, CONTROL_KEYS, IValidator
+from nodes.tool_redis.IValidator import AUTH_MODE, CALL_KEYS, CONNECTION_KEYS, CONTROL_KEYS, IValidator
 from nodes.tool_redis.redis_client import RedisNodeError
 
 global_module = importlib.import_module('nodes.tool_redis.IGlobal')
@@ -39,7 +39,9 @@ SERVICE = Path(__file__).parents[2] / 'src' / 'nodes' / 'tool_redis' / 'services
 
 
 def load_definition():
-    return json.loads(SERVICE.read_text(encoding='utf-8'))
+    """The node's services.json, without its // comment lines."""
+    text = SERVICE.read_text(encoding='utf-8')
+    return json.loads('\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//')))
 
 
 def control_for(monkeypatch, config, client=None):
@@ -73,11 +75,13 @@ def test_definition_uses_the_current_format():
 
 
 def test_the_call_settings_are_parameters_an_agent_cannot_set():
-    leaves = load_definition()['propertyDefinitions']
+    # The node's own settings: the tool_redis_connection.* fields are its Redis connection's, not settings
+    definitions = load_definition()['propertyDefinitions']
+    leaves = {name: leaf for name, leaf in definitions.items() if name.startswith('tool_redis.')}
     params = {name.split('.', 1)[1] for name, leaf in leaves.items() if leaf.get('param')}
     assert params == set(CALL_KEYS)
     assert all(leaves[f'tool_redis.{key}']['tool'] is False for key in CALL_KEYS)
-    assert {name.split('.', 1)[1] for name in leaves} - params == set(CONNECTION_KEYS + CONTROL_KEYS)
+    assert {name.split('.', 1)[1] for name in leaves} - params == set(CONNECTION_KEYS + CONTROL_KEYS + (AUTH_MODE,))
 
 
 def test_the_namespace_and_the_write_gate_are_the_controls_config():

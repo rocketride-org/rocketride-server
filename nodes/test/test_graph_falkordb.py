@@ -1172,6 +1172,35 @@ def test_manual_profile_connects_with_host_and_port(recording_client):
     }
 
 
+class _ParsingFalkorDB:
+    """A client whose from_url reads the URL's port as redis-py does (urllib), so a bad port raises its own words."""
+
+    @classmethod
+    def from_url(cls, url, **kwargs):
+        from urllib.parse import urlsplit
+
+        urlsplit(url).port  # noqa: B018 - read for its ValueError, as redis-py's parse_url does
+        return cls.__new__(cls)
+
+
+@pytest.mark.parametrize('password', ['', 'current'], ids=['url-only', 'password-field'])
+def test_a_url_the_parser_cannot_read_is_refused_in_fixed_words_never_its_own(monkeypatch, password):
+    """A password holding an unescaped / ends the host inside it, and the parser's words quote that part of it.
+
+    The server masks whole values only, so a fragment would reach the caller; the node says, in fixed words, that the
+    URL could not be read and what to check.
+    """
+    monkeypatch.setattr(_glb_mod, 'FalkorDB', _ParsingFalkorDB)
+    url = 'falkor://falkordb:pw-start/rest-of-it@falkor.example.com:6379'
+
+    with pytest.raises(ValueError) as refused:
+        _glb_mod.IGlobal._connect({'mode': 'url', 'url': url, 'password': password})
+
+    message = str(refused.value)
+    assert message.startswith('FalkorDB: ') and 'could not be read' in message
+    assert 'pw-start' not in message and 'rest-of-it' not in message and 'falkor.example.com' not in message
+
+
 def test_url_profile_connects_from_url(recording_client):
     url = 'falkor://falkordb:s3cret@r-6jissuruar.instance-ytljliglb.us-east-1.aws.cloud:53939'
     _glb_mod.IGlobal._connect({'mode': 'url', 'url': f'  {url}  '})

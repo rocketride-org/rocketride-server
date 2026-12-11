@@ -30,7 +30,9 @@ from ai.common.utils import (
     is_credential_header,
     is_loopback_host,
     key_in_clear,
+    login_in_clear,
     refuse_key_in_clear,
+    refuse_url_userinfo,
 )
 
 #: Addresses on this machine: a key may go to them over plain http://
@@ -181,6 +183,31 @@ def test_a_header_carries_a_credential_by_its_name(name, credential):
     assert is_credential_header(name) is credential
 
 
+@pytest.mark.parametrize(
+    ('encrypted', 'hosts', 'in_clear'),
+    [
+        (True, ['db.example.com'], False),
+        (False, ['localhost'], False),
+        (False, ['127.0.0.1', '::1'], False),
+        (False, ['/tmp/mongodb-27017.sock'], False),
+        (False, ['localhost', 'db.example.com'], True),
+        (False, ['10.0.0.5'], True),
+        (False, ['db.sock'], True),
+        (False, [], True),
+    ],
+)
+def test_one_decision_for_every_protocol_says_which_hosts_may_take_a_login_in_the_clear(encrypted, hosts, in_clear):
+    """A protocol's own check (a connection string that says whether it uses TLS) asks the same decision a URL's does."""
+    assert login_in_clear(encrypted=encrypted, hosts=hosts) is in_clear
+
+
+def test_the_url_rule_is_the_shared_decision():
+    """key_in_clear asks login_in_clear: plain http to this machine passes, to another machine does not."""
+    assert key_in_clear('http://localhost:8080') is login_in_clear(encrypted=False, hosts=['localhost'])
+    assert key_in_clear('http://db.example.com') is login_in_clear(encrypted=False, hosts=['db.example.com'])
+    assert key_in_clear('https://db.example.com') is login_in_clear(encrypted=True, hosts=['db.example.com'])
+
+
 def test_the_refusal_is_a_value_error():
     # A node's existing ``except ValueError`` around its address checks catches it as it catches theirs
     assert issubclass(CleartextCredentialError, ValueError)
@@ -202,3 +229,45 @@ def test_the_refusal_is_a_value_error():
 )
 def test_is_loopback_host(host, local):
     assert is_loopback_host(host) is local
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://urluser:urlsecret@n8n.example.com/',
+        'http://urluser@n8n.example.com:5678',
+        'neo4j+s://urluser:urlsecret@graph.example.com:7687',
+        '//urluser:urlsecret@n8n.example.com',
+        'urluser:urlsecret@graph.example.com:7687',
+        ' https://urluser:urlsecret@n8n.example.com ',
+        # A URL parser drops a tab or a line break anywhere, and reads one slash, none or a backslash after a web
+        # scheme as the two: each of these sends the login as https://urluser:urlsecret@n8n.example.com would
+        'https:\t//urluser:urlsecret@n8n.example.com',
+        'ht\ntps://urluser:urlsecret@n8n.example.com',
+        'https:/urluser:urlsecret@n8n.example.com',
+        'https:urluser:urlsecret@n8n.example.com',
+        'https:\\\\urluser:urlsecret@n8n.example.com',
+    ],
+)
+def test_refuse_url_userinfo_refuses_a_login_before_the_host_naming_neither(url):
+    with pytest.raises(ValueError) as refused:
+        refuse_url_userinfo(url, sender='This n8n connection', field='URL')
+    message = str(refused.value)
+    assert message.startswith("This n8n connection's URL holds a user name or password before its host"), message
+    assert 'urluser' not in message and 'urlsecret' not in message and 'example' not in message
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        '',
+        'https://n8n.example.com',
+        'http://localhost:5678/path/@team',
+        'https://n8n.example.com/?to=a@b',
+        'bolt://h:7687',
+        'graph.example.com:7687',
+        'https:/n8n.example.com/path/@team',
+    ],
+)
+def test_refuse_url_userinfo_lets_an_address_without_a_login_through(url):
+    refuse_url_userinfo(url, sender='This n8n connection', field='URL')

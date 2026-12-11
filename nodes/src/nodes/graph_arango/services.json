@@ -78,8 +78,10 @@
 	// Optional:
 	//		Local property definitions. Everything is stored flat except the
 	//		credentials: the authentication method is a selector whose
-	//		branches carry the password or the bearer token, both secrets an
-	//		account variable can supply.
+	//		branches carry the password or the bearer token, or, on its
+	//		connection branch, nothing: the login is the ArangoDB connection's
+	//		(the arangodb_connection.* fields, which only the credentials block
+	//		below uses).
 	//
 	"propertyDefinitions": {
 		"arangodb.db_description": {
@@ -96,29 +98,25 @@
 			"title": "Connection endpoint",
 			"default": "http://localhost:8529",
 			"minLength": 1,
-			"description": "HTTP(S) endpoint for the ArangoDB server: http://localhost:8529 for a server on this machine, https://<host>:8529 for a self-hosted server elsewhere (a password or token is never sent over plain http:// to another machine), or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud.",
-			"env": "ROCKETRIDE_GRAPH_ARANGO_ENDPOINT"
+			"description": "HTTP(S) endpoint for the ArangoDB server: http://localhost:8529 for a server on this machine, https://<host>:8529 for a self-hosted server elsewhere (a password or token is never sent over plain http:// to another machine), or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud."
 		},
 		"arangodb.user": {
 			"type": "string",
 			"title": "User",
 			"default": "root",
-			"description": "Username to authenticate with ArangoDB. Defaults to 'root'.",
-			"env": "ROCKETRIDE_GRAPH_ARANGO_USER"
+			"description": "Username to authenticate with ArangoDB. Defaults to 'root'."
 		},
 		"arangodb.password": {
 			"type": "string",
 			"title": "Password",
 			"description": "Password to authenticate with the ArangoDB instance.",
-			"secret": true,
-			"env": "ROCKETRIDE_GRAPH_ARANGO_PASSWORD"
+			"secret": true
 		},
 		"arangodb.token": {
 			"type": "string",
 			"title": "Bearer token",
 			"description": "JWT bearer token for token-based authentication (e.g. ArangoGraph cloud).",
 			"secret": true,
-			"env": "ROCKETRIDE_GRAPH_ARANGO_TOKEN",
 			"required": true
 		},
 		"arangodb.database": {
@@ -126,8 +124,33 @@
 			"title": "Database name",
 			"default": "_system",
 			"minLength": 1,
-			"description": "Name of the ArangoDB database to query. '_system' is the built-in default - point this at your application database.",
-			"env": "ROCKETRIDE_GRAPH_ARANGO_DATABASE"
+			"description": "Name of the ArangoDB database to query. '_system' is the built-in default - point this at your application database."
+		},
+		"arangodb_connection.endpoint": {
+			"type": "string",
+			"title": "Endpoint",
+			"description": "HTTP(S) endpoint of the ArangoDB server, e.g. https://<host>:8529, or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud. Several servers of one cluster are separated by commas. The node sends the password or token only to this endpoint, and over plain http:// only to a server on this machine.",
+			"format": "url",
+			"required": true
+		},
+		"arangodb_connection.user": {
+			"type": "string",
+			"title": "User",
+			"default": "root",
+			"description": "Username the password signs in as. Empty is 'root'. A token login does not use it."
+		},
+		"arangodb_connection.password": {
+			"type": "string",
+			"title": "Password",
+			"description": "That user's password. Set the password or the token, not both.",
+			"secret": true,
+			"trim": false
+		},
+		"arangodb_connection.token": {
+			"type": "string",
+			"title": "Bearer token",
+			"description": "JWT bearer token for token-based authentication (e.g. ArangoGraph cloud). Set the password or the token, not both.",
+			"secret": true
 		},
 		"arangodb.max_attempts": {
 			"type": "integer",
@@ -167,6 +190,7 @@
 			"name": "auth_method",
 			"type": "string",
 			"title": "Authentication",
+			"description": "How the node signs in. With an ArangoDB connection the endpoint and the login are the connection's (Settings > Agent Connections); the Connection endpoint above is not used, and the Database name below still is.",
 			"default": "userpass",
 			"enum": {
 				"userpass": {
@@ -176,6 +200,9 @@
 				"token": {
 					"title": "Bearer / JWT Token",
 					"properties": ["arangodb.token"]
+				},
+				"connection": {
+					"title": "ArangoDB connection (Settings > Agent Connections)"
 				}
 			}
 		},
@@ -183,5 +210,25 @@
 		"arangodb.max_attempts",
 		"arangodb.max_execute_rows",
 		"arangodb.allow_execute"
-	]
+	],
+	//
+	// Optional:
+	//		The connection mode (auth_method "connection"): an ArangoDB connection
+	//		the server holds, its endpoint and a login, a user's password or a
+	//		token ("oneOf": exactly one of the two). The node fetches it when it
+	//		starts, with self.server.credentials('arangodb'), and sends the login
+	//		only to the connection's endpoint; the node's Database name is still
+	//		its own. The user/password and token modes, and every stored pipeline,
+	//		ask for no connection and run as before. "when" names the selector,
+	//		not the password and token: those sit in its branches, and "when"
+	//		reads root settings only.
+	//
+	"credentials": {
+		"type": "arangodb",
+		"label": "ArangoDB",
+		"description": "An ArangoDB server (self-hosted or ArangoGraph cloud) at its HTTP(S) endpoint, with a user's password or a JWT bearer token. The node sends the login only to that endpoint.",
+		"properties": ["arangodb_connection.endpoint", "arangodb_connection.user", "arangodb_connection.password", "arangodb_connection.token"],
+		"oneOf": [["password"], ["token"]],
+		"when": { "auth_method": ["connection"] }
+	}
 }

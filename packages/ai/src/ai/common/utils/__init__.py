@@ -53,6 +53,8 @@ Public surface:
 - ``refuse_key_in_clear``, ``key_in_clear``, ``is_loopback_host``, ``is_credential_header``,
   ``CleartextCredentialError`` — one rule for every node: a key or password
   goes over plain http:// only to this machine (``cleartext``).
+- ``refuse_url_userinfo`` — refuse an address that carries a user name or password before its host;
+  the credential belongs in its own field (``cleartext``).
 
 Implementations live in submodules (``string_utils``, ``content_blocks``,
 ``tool_args``,
@@ -71,7 +73,9 @@ from .cleartext import (
     is_credential_header,
     is_loopback_host,
     key_in_clear,
+    login_in_clear,
     refuse_key_in_clear,
+    refuse_url_userinfo,
 )
 from .config_utils import config_int, parse_bool
 from .connection_origin import ConnectionOrigin, ConnectionOriginError
@@ -133,6 +137,7 @@ __all__ = [
     'is_loopback_host',
     'json_number',
     'key_in_clear',
+    'login_in_clear',
     'decode_ndarray',
     'encode_ndarray',
     'image_to_bytes',
@@ -155,6 +160,7 @@ __all__ = [
     'pick_torch_dtype',
     'pinned_session',
     'refuse_key_in_clear',
+    'refuse_url_userinfo',
     'register_debugger_thread',
     'require_bool',
     'require_dict',

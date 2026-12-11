@@ -1243,11 +1243,12 @@ class TestServicesJsonSchema:
         """0 means no limit; a negative cap has no meaning."""
         assert schema['propertyDefinitions']['discord.textAttachmentMaxChars']['minimum'] == 0
 
-    def test_bot_token_is_a_required_secret_from_an_account_variable(self, schema):
+    def test_bot_token_is_an_optional_secret_a_connection_can_stand_in_for(self, schema):
+        # Optional: with Sign in with set to a Discord connection the node's own token stays empty
         token = schema['propertyDefinitions']['discord.botToken']
         assert token['secret'] is True
-        assert token['required'] is True
-        assert token['env'] == 'ROCKETRIDE_DISCORD_BOTTOKEN'
+        assert token.get('optional') is True and 'required' not in token
+        assert 'env' not in token
 
     def test_source_lanes(self, schema):
         lanes = schema['lanes']['_source']
