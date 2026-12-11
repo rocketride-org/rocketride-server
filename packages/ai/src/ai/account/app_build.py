@@ -158,6 +158,10 @@ _TOOLCHAIN_PINS = {
 _SHELL_REL = '.rocketride/shell/shell.tgz'
 _ROCKETRIDE_REL = '.rocketride/client/rocketride.tgz'
 
+# The platform's css-loader inside the job's node_modules: the one loader file
+# a request string may name (see _RESOLVED_GUARD_JS).
+_CSS_LOADER_REL = ('@rsbuild', 'core', 'compiled', 'css-loader', 'index.js')
+
 # Auto-loaded config files rsbuild would execute from the project tree —
 # neutralized at materialize (user JS must never run). Content by extension.
 _NEUTRALIZED_CONFIGS = (
@@ -990,14 +994,13 @@ def _under(path: str, roots: Tuple[str, ...]) -> bool:
 
 
 # The resolved-module guard emitted into the canonical rsbuild config. After
-# the bundler resolves a module, every loader in its chain must be a builtin
-# or live in the platform toolchain env, and the module itself must live in
-# the job directory or the toolchain env. A loader file from the developer
-# tree (named inline in an import string, or installed by the app) is never
-# run, and a file elsewhere on the pod is never pulled into the bundle.
+# the bundler resolves a module, each loader in its chain must be a builtin,
+# the platform css-loader file, or a loader file the generated rules name;
+# rule loaders are accepted only for a request that names no loader. The
+# module itself must live in the job directory or the toolchain env.
 _RESOLVED_GUARD_JS = """// <rr-resolved-module-guard>
 const RR_MODULE_ROOTS = __MODULE_ROOTS__;
-const RR_LOADER_ROOTS = __LOADER_ROOTS__;
+const RR_REQUEST_LOADER = rrReal(__REQUEST_LOADER__);
 const RR_BUILTIN_PREFIXES = ['builtin:', 'data:', 'node:'];
 function rrStripQuery(segment) {
   for (const mark of ['?', '#']) {
@@ -1006,13 +1009,15 @@ function rrStripQuery(segment) {
   }
   return segment;
 }
+function rrReal(file) {
+  try { return fs.realpathSync(file); } catch (e) { return path.resolve(file); }
+}
 function rrUnder(file, roots) {
   if (!path.isAbsolute(file)) return false;
-  let real;
-  try { real = fs.realpathSync(file); } catch (e) { real = path.resolve(file); }
+  const real = rrReal(file);
   return roots.some((root) => real === root || real.startsWith(root + path.sep));
 }
-function rrRequestAllowed(request) {
+function rrRequestAllowed(request, written, ruleLoaders) {
   if (typeof request !== 'string' || !request) return false;
   let rest = request;
   const mr = /^[^!]+!=!/.exec(rest);
@@ -1035,30 +1040,48 @@ function rrRequestAllowed(request) {
     const q = loader.indexOf('?');
     if (q !== -1 && !(loader.startsWith('??', q) && loader.indexOf('#', q) === -1)) return false;
     if (loader.startsWith('builtin:')) continue;
-    if (!rrUnder(rrStripQuery(loader), RR_LOADER_ROOTS)) return false;
+    const file = rrStripQuery(loader);
+    if (!path.isAbsolute(file)) return false;
+    const real = rrReal(file);
+    if (real === RR_REQUEST_LOADER) continue;
+    if (written.includes('!') || !ruleLoaders.has(real)) return false;
   }
   if (RR_BUILTIN_PREFIXES.some((prefix) => resource.startsWith(prefix))) return true;
   return rrUnder(rrStripQuery(resource), RR_MODULE_ROOTS);
 }
-function rrCheck(request) {
-  if (!rrRequestAllowed(request)) {
-    throw new Error('module or loader outside the app build tree is not allowed in server app builds');
+function rrCheck(request, written, ruleLoaders) {
+  if (!rrRequestAllowed(request, written, ruleLoaders)) {
+    throw new Error('this module or loader is not allowed in server app builds');
   }
 }
 class RocketRideResolvedModuleGuard {
   apply(compiler) {
+    const ruleLoaders = new Set();
+    const collect = (rules) => {
+      for (const rule of rules || []) {
+        if (!rule || typeof rule !== 'object') continue;
+        for (const use of [rule].concat(rule.use || [])) {
+          const file = typeof use === 'string' ? use : use && use.loader;
+          if (typeof file === 'string' && path.isAbsolute(file)) ruleLoaders.add(rrReal(file));
+        }
+        collect(rule.oneOf);
+        collect(rule.rules);
+      }
+    };
+    collect(compiler.options.module.rules);
     compiler.hooks.normalModuleFactory.tap('rr-resolved-module-guard', (factory) => {
       factory.hooks.afterResolve.tap('rr-resolved-module-guard', (data) => {
         const created = (data && data.createData) || {};
         // No request means the loader chain cannot be checked: refuse.
-        rrCheck(typeof created.request === 'string' ? created.request : '');
+        const written = data && typeof data.request === 'string' ? data.request : '!';
+        rrCheck(typeof created.request === 'string' ? created.request : '', written, ruleLoaders);
       });
     });
     compiler.hooks.contextModuleFactory.tap('rr-resolved-module-guard', (factory) => {
       factory.hooks.afterResolve.tap('rr-resolved-module-guard', (data) => {
-        // No resource means the context cannot be checked: refuse.
-        const resource = String((data && data.resource) || '');
-        rrCheck(resource);
+        // No resource, or a request that names a loader, cannot be accepted: refuse.
+        const named = !data || typeof data.request !== 'string' || data.request.includes('!');
+        rrCheck(named ? '' : String(data.resource || ''), '', ruleLoaders);
         return data;
       });
     });
@@ -1081,15 +1104,14 @@ def _emit_config(
     baked toolchain layer and can never be captured by installed user
     devDep toolchains. It also installs the resolved-module guard: modules
     must resolve inside the job directory (the parent of ``build_dir``) or
-    the toolchain env, and loaders only inside the toolchain env.
+    the toolchain env; a loader must be a builtin, the platform css-loader or
+    a loader file the generated rules name.
     """
     os.makedirs(build_dir, exist_ok=True)
     config_path = os.path.join(build_dir, 'rsbuild.config.mjs')
     tsconfig = os.path.join(app_dir, 'tsconfig.json')
     job_root = os.path.realpath(os.path.dirname(os.path.abspath(build_dir)))
-    # The job's node_modules IS the toolchain (a link, or a copy where links
-    # are unavailable), so loaders resolved through it are platform loaders.
-    loader_roots = sorted({os.path.realpath(toolchain_dir or _env_dir()), os.path.join(job_root, 'node_modules')})
+    request_loader = os.path.join(job_root, 'node_modules', *_CSS_LOADER_REL)
     module_roots = [job_root, os.path.realpath(toolchain_dir or _env_dir())]
     lines = [
         '// Server-canonical app build config — generated per build by app_build.py.',
@@ -1101,7 +1123,7 @@ def _emit_config(
         "import fs from 'node:fs';",
         '',
         _RESOLVED_GUARD_JS.replace('__MODULE_ROOTS__', json.dumps(module_roots)).replace(
-            '__LOADER_ROOTS__', json.dumps(loader_roots)
+            '__REQUEST_LOADER__', json.dumps(request_loader)
         ),
         '',
         'export default defineConfig({',

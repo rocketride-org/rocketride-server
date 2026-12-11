@@ -1279,38 +1279,47 @@ async def test_every_postcss_config_and_package_json_key_is_neutralized(monkeypa
 
 
 def _guard_cases(job, env):
-    """(request, allowed) pairs for the emitted JS guard.
+    """(request as written, resolved request, allowed) rows for the emitted JS guard.
 
     Strings only: nothing is resolved, loaded or built.
     """
-    loader = os.path.join(env, 'node_modules', 'css-loader', 'dist', 'cjs.js')
+    css = os.path.join(job, 'node_modules', *app_build._CSS_LOADER_REL)
+    extract = os.path.join(env, 'node_modules', '@rspack', 'core', 'dist', 'cssExtractLoader.js')
+    other = os.path.join(env, 'node_modules', 'postcss-loader', 'index.js')
     app_css = os.path.join(job, 'ws', 'apps', 'x', 'src', 'b.css')
     app_ts = os.path.join(job, 'ws', 'apps', 'x', 'src', 'index.ts')
     tree_loader = os.path.join(job, 'ws', 'apps', 'x', 'x.cjs')
     app_dep_loader = os.path.join(job, 'ws', 'node_modules', 'some-loader', 'index.js')
     outside = os.path.join(os.path.dirname(job), 'elsewhere', 'file.txt')
-    return [
+    rows = [
         (app_ts, True),  # a plain module in the job tree
-        (f'{loader}??ruleSet[1].rules[0]!{app_css}', True),  # platform loader chain
-        (f'-!{loader}!{app_css}?module', True),  # css-loader @import shape
-        (f'{app_css}.webpack[javascript/auto]!=!{loader}!{app_css}', True),  # matchResource shape
+        (f'{css}??ruleSet[1].rules[0]!{app_css}', True),  # platform loader chain
+        (f'-!{css}!{app_css}?module', True),  # css-loader @import shape
+        (f'{app_css}.webpack[javascript/auto]!=!{css}!{app_css}', True),  # matchResource shape
         ('builtin:swc-loader??x!' + app_ts, True),  # builtin loader
         ('data:text/javascript,export default 1', True),
         ('data:text/javascript,if(!a){b()}', True),  # an inline runtime module whose body has '!'
         ('builtin:swc-loader??ruleSet[1].rules[2].use[0]!data:text/javascript,if(!a){b()}', True),  # MF runtime
         (f'{tree_loader}!data:text/javascript,if(!a){{b()}}', False),  # a tree loader over a data: module
-        (os.path.join(job, 'node_modules', 'x-loader', 'i.js') + '!' + app_ts, True),  # toolchain copy fallback
         (f'!!{tree_loader}!{app_ts}', False),  # a loader file from the developer tree
         (f'{app_dep_loader}!{app_ts}', False),  # a loader the app installed itself
         (outside, False),  # a module outside the job and toolchain
-        (f'{loader}!{outside}', False),
+        (f'{css}!{outside}', False),
         ('relative/loader!' + app_ts, False),  # unresolved segment: fail closed
         ('', False),
-        (f'{loader}!!{app_ts}', False),  # empty segment: fail closed
-        (f'{loader}?{{"x":1}}!{app_css}', False),  # inline loader options from an import
-        (f'{loader}?x=1!{app_css}', False),
+        (f'{css}!!{app_ts}', False),  # empty segment: fail closed
+        (f'{css}?{{"x":1}}!{app_css}', False),  # inline loader options from an import
+        (f'{css}?x=1!{app_css}', False),
         (f'builtin:swc-loader?{{"x":1}}!{app_ts}', False),  # builtin with inline options
         (f'{os.path.join(job, "ws", "evil.cjs")}!{os.path.join(job, "ws", "x")}!=!data:/a.js', False),  # forged path
+    ]
+    cases = [('./m', resolved, allowed) for resolved, allowed in rows]
+    return cases + [
+        ('./b.css', f'{extract}!{css}??ruleSet[1].rules[0]!{app_css}', True),  # the rules' own chain on a plain request
+        (f'-!{css}!./b.css', f'{css}!{app_css}?module', True),  # a request may name the platform css-loader
+        (f'!!{extract}!./p.js', f'{extract}!{app_ts}', False),  # a request may not name a rule loader
+        ('./zz.css!=!./p.js', f'{extract}!{css}!{app_ts}', False),  # nor reach one through a '!=!' request
+        ('./b.css', f'{other}!{app_css}', False),  # a toolchain file no rule names
     ]
 
 
@@ -1324,10 +1333,11 @@ def _guard_roots(tmp_path):
 
 def test_emitted_config_carries_the_resolved_module_guard(tmp_path):
     """The canonical rsbuild config installs the resolved-module guard with
-    the job and toolchain roots, and decides each case. The guard function is
-    extracted from the emitted text and called on plain strings under node;
-    no build runs. A path inside the tree that is a symlink to a file
-    elsewhere is judged by where it really points.
+    the job and toolchain roots, and decides each case. The guard is extracted
+    from the emitted text and its plugin applied, under node, to a stand-in
+    compiler whose rules name the two platform loader files; each tap is then
+    called with plain strings. No build runs. A path inside the tree that is a
+    symlink to a file elsewhere is judged by where it really points.
     """
     import shutil
     import subprocess
@@ -1341,7 +1351,8 @@ def test_emitted_config_carries_the_resolved_module_guard(tmp_path):
     assert 'new RocketRideResolvedModuleGuard()' in text
     assert 'afterResolve' in text and 'contextModuleFactory' in text
     assert json.dumps([job, env]) in text
-    assert json.dumps(sorted({env, os.path.join(job, 'node_modules')})) in text
+    css = os.path.join(job, 'node_modules', *app_build._CSS_LOADER_REL)
+    assert json.dumps(css) in text
     guard = text[text.index(start) : text.index(end)]
 
     node = shutil.which('node')
@@ -1355,24 +1366,33 @@ def test_emitted_config_carries_the_resolved_module_guard(tmp_path):
     cases = _guard_cases(job, env)
     try:
         os.symlink(str(target), link)
-        cases.append((link, False))
+        cases.append(('./link.txt', link, False))
     except OSError:
         if os.name != 'nt':
             raise  # only Windows may refuse a file symlink (no privilege)
+    extract = os.path.join(env, 'node_modules', '@rspack', 'core', 'dist', 'cssExtractLoader.js')
+    rules = [{'oneOf': [{'use': [{'loader': extract}, {'loader': css}, 'builtin:lightningcss-loader']}]}]
+    contexts = [('./d', app, True), (f'!!{extract}!./d', app, False), ('./d', '', False)]
     probe = tmp_path / 'probe.mjs'
     probe.write_text(
         "import path from 'node:path';\nimport fs from 'node:fs';\n"
         + guard
-        + '\nconst out = [];\n'
-        + 'for (const request of '
-        + json.dumps([request for request, _ in cases])
-        + ') { out.push(rrRequestAllowed(request)); }\n'
-        + 'console.log(JSON.stringify(out));\n',
+        + '\nconst taps = {};\n'
+        + 'const hook = (name) => ({ tap: (_n, fn) => fn({ hooks: { afterResolve: { tap: (_m, f) => { taps[name] = f; } } } }) });\n'
+        + f'const compiler = {{ options: {{ module: {{ rules: {json.dumps(rules)} }} }},\n'
+        + "  hooks: { normalModuleFactory: hook('normal'), contextModuleFactory: hook('context') } };\n"
+        + 'new RocketRideResolvedModuleGuard().apply(compiler);\n'
+        + 'const ok = (fn) => { try { fn(); return true; } catch (e) { return false; } };\n'
+        + f'const normal = {json.dumps([row[:2] for row in cases])}.map(([request, resolved]) =>\n'
+        + '  ok(() => taps.normal({ request, createData: { request: resolved } })));\n'
+        + f'const context = {json.dumps([row[:2] for row in contexts])}.map(([request, resource]) =>\n'
+        + '  ok(() => taps.context({ request, resource })));\n'
+        + 'console.log(JSON.stringify([normal, context]));\n',
         encoding='utf-8',
     )
     result = subprocess.run([node, str(probe)], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == [allowed for _, allowed in cases]
+    assert json.loads(result.stdout) == [[row[2] for row in cases], [row[2] for row in contexts]]
     # The whole emitted config must still parse (syntax only, nothing runs).
     check = subprocess.run([node, '--check', config_path], capture_output=True, text=True, timeout=60)
     assert check.returncode == 0, check.stderr
