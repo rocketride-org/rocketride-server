@@ -560,12 +560,17 @@ class TaskCommands(DAPConn):
 
         Seeing a run (``run_view``) is not reading its source: the caller of a
         team or org run sees its events and status, and reads its pipeline
-        only when they hold ``task.monitor`` on the run itself.
+        only when they hold ``task.monitor`` on the run itself, and the key
+        they connect with holds it too, its owner's own run included.
 
         Returns:
             True for the caller's own spec, or a publication of the caller's own organization, on a run they monitor.
         """
         if 'task.monitor' not in resolve_run_permissions(self._account_info, control):
+            return False
+        try:
+            self.verify_permission('task.monitor')
+        except PermissionError:
             return False
         if control.deployment is None:
             return True
@@ -603,6 +608,8 @@ class TaskCommands(DAPConn):
             # task.monitor on it watches its events and status, never its pipeline
             if 'task.monitor' not in resolve_run_permissions(self._account_info, control):
                 raise PermissionError(f"Permission 'task.monitor' denied for the pipeline of {control.address!r}")
+            # And the key keeps to its own scope, its owner's own run included
+            self.verify_permission('task.monitor')
 
             # Step 3: a published pipeline's source is its publisher's (R176)
             if not self._reads_source(control):

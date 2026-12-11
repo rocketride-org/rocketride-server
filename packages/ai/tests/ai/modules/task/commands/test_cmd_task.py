@@ -954,6 +954,31 @@ async def test_a_key_holding_neither_monitor_nor_data_gets_no_status_or_row_of_i
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('held', [(), ('task.data',)], ids=['neither', 'data-only'])
+async def test_a_key_without_monitor_reads_no_pipeline_of_its_owners_own_run(held):
+    """
+    The pipeline source needs task.monitor on the key too: the owner's own dev run included, which grants its
+    owner everything by identity.
+    """
+    # Failing first: the source gates asked the run's permissions only, which the owner holds in full
+    control = _published_control(None)
+    server = MagicMock()
+    server._task_control = {'own': control}
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG), server=server)
+    conn.get_control = MagicMock(return_value=control)
+
+    def scoped(perm):
+        if perm not in held:
+            raise PermissionError(f'Permission {perm!r} denied')
+
+    conn.verify_permission = MagicMock(side_effect=scoped)
+    with pytest.raises(PermissionError):
+        await TaskCommands.on_rrext_get_pipeline(conn, {'arguments': {'token': CONTROL_ID}})
+    rows = (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks']
+    assert all(row['pipeline'] is None for row in rows)
+
+
+@pytest.mark.asyncio
 async def test_the_task_list_withholds_the_source_of_another_orgs_published_pipeline():
     """The row of a run of another org's agent lists the run, with no pipeline; the caller's own rows keep theirs."""
     server = MagicMock()
