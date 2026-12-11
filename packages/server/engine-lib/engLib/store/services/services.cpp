@@ -23,7 +23,7 @@
 
 #include <engLib/eng.h>
 
-// The layout stamp node modules are checked against at load (R394); only here
+// The layout stamp node modules are checked against at load; only here
 // and in each module's node_abi.cpp, so a change of the headers' content hash
 // rebuilds those alone
 #include <engLib/store/headers/abi.hpp>
@@ -1605,7 +1605,7 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
     if (!isGroup && field.isMember("name"))
         field["path"] = joinPath(context.pathPrefix, field.lookup<Text>("name"));
 
-    // "trim" says only false: a secret that keeps its whitespace (R376); any
+    // "trim" says only false: a secret that keeps its whitespace; any
     // other value would read as a rule it is not, so it is a load error
     if (field.isMember("trim") &&
         !(field["trim"].isBool() && !field["trim"].asBool()))
@@ -2026,7 +2026,7 @@ Error IServices::declareNode(const ServiceDefinition &def) noexcept {
     LOG(Services, "    Node library  :", libPath);
 
     // The layout the module must have been built against: this engine's,
-    // checked when it is loaded (R394)
+    // checked when it is loaded
     Factory::nodeAbi() = abiStamp();
 
     // Declared under the logical type its factories register with

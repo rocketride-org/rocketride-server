@@ -232,7 +232,7 @@ class Parser:
             return text_content, table_content
 
         except Exception as e:
-            # Never swallowed (R344): an empty parse used to hide a refusal, a
+            # Never swallowed: an empty parse used to hide a refusal, a
             # timeout or a wrong key as a document with no text. The object
             # fails, naming why (IInstance marks its completion code with it)
             debug(f'Reducto Parser: the parse failed ({type(e).__name__})')

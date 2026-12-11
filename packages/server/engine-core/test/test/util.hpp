@@ -46,7 +46,7 @@ using Catch::Matchers::StartsWith;
 // Each records one Catch assertion when it passes (a SUCCEED naming the
 // check), as REQUIRE does: without it a case written with these moves no
 // assertion count and prints nothing under -s, so a count cannot show that
-// the case ran (R341)
+// the case ran
 //-----------------------------------------------------------------------------
 
 inline const Error &__toError(const Error &err) { return err; }

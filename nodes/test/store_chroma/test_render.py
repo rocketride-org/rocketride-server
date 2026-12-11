@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""store_chroma render: a document's chunks joined back in order (R350).
+"""store_chroma render: a document's chunks joined back in order.
 
 render asked ``get`` for the documents only, then read each chunk's place
 from ``results['metadatas']``, which Chroma leaves None when ``include`` does

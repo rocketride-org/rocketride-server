@@ -1197,7 +1197,7 @@ function makeSyncImageAction(options = {}) {
 }
 
 // container:build-on-wsl — the full build in a WSL checkout, from Windows, where
-// dist/server is a Windows engine (D5). Touches neither tree: no pull, no checkout.
+// dist/server is a Windows engine. Touches neither tree: no pull, no checkout.
 function makeBuildOnWslAction(options = {}) {
 	return {
 		locks: ['node-image'],

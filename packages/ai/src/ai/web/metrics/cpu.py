@@ -40,7 +40,7 @@ own counters, which only advance while a thread is on a CPU:
   until the engine provides the counter.
 - ``unheld_busy_ms``: the part of ``busy_cpu_ms`` counted while the engine
   held no pipe for a request (``_REQUEST_PIPES``), with the busy counter. A
-  diagnostic, never billed apart (R106): where every pipe is a request's, a
+  diagnostic, never billed apart: where every pipe is a request's, a
   busy window that stays open longer than any pipe the engine holds is a
   pipe nobody put back, and the engine's idle CPU then counts as busy.
 
@@ -115,7 +115,7 @@ def busy_cpu_ms() -> Optional[float]:
 
 class RequestPipes:
     """
-    The pipes the engine holds for requests, and the busy CPU it counted while it held none (R106).
+    The pipes the engine holds for requests, and the busy CPU it counted while it held none.
 
     data_conn counts a request's pipe held from just before its ``getPipe``
     to just after its ``putPipe`` (``taking``, ``returned``), so whenever the
@@ -186,7 +186,7 @@ class RequestPipes:
 
 
 #: The node engine's one record of its requests' pipes: data_conn's alone
-#: (R389), as node code that took or returned one would falsify the engine's
+#:, as node code that took or returned one would falsify the engine's
 #: busy-window health line
 _REQUEST_PIPES = RequestPipes()
 

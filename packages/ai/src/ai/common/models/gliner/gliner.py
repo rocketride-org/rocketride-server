@@ -13,7 +13,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name
 from ai.common.utils.cuda_utils import model_gpu_gb as _model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
 from ..shared import NO_LOCK, SharedModel, acquire
@@ -534,7 +534,7 @@ class GLiNER:
             self for chaining
         """
         if not self._proxy_mode and self._model is not None:
-            # The weights are one copy per model and device, used by every facade naming them (R27): this facade
+            # The weights are one copy per model and device, used by every facade naming them: this facade
             # moves to the copy on ``device`` (loading it if nobody holds one), never moving the copy others use
             moved = acquire(GLiNERLoader, self.model_name, device=device, **self.kwargs, owner=self)
             if self._shared is not None:

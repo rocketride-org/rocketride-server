@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-``self.database``, ``self.vector`` and ``self.graph`` from the node's side (R7): one handle per door, opened on first use, over the gateway's doors listener.
+``self.database``, ``self.vector`` and ``self.graph`` from the node's side: one handle per door, opened on first use, over the gateway's doors listener.
 
 Two gateways: a recording one, whose answers each test scripts, for the
 transport's behaviour (handles, retries, lost answers, the transaction

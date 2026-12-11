@@ -449,7 +449,7 @@ function storeClient(): RocketRideClient {
 			if (text === undefined) throw new Error(`File not found: ${path}`);
 			return text;
 		},
-		// step: the staging manifest, missing as the server says it (R450: a load proves absence, never infers it)
+		// step: the staging manifest, missing as the server says it (a load proves absence, never infers it)
 		fsReadJson: async (path: string) => {
 			const text = files.get(path);
 			if (text === undefined) throw new Error(`File not found: ${path}`);

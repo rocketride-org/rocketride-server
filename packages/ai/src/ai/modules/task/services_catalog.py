@@ -90,7 +90,7 @@ SUMMARY_FIELDS = (
     'tile',
     'documentation',
     'sourceKind',
-    # The on-demand door Test a node declares (R7 B17): the canvas offers it from the summary
+    # The on-demand door Test a node declares: the canvas offers it from the summary
     'probe',
 )
 

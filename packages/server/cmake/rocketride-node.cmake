@@ -155,7 +155,7 @@ function(rocketride_add_node targetName)
     rocketride_load_sources(targetDeps ${sourceGlobs})
 
     # Every module exports the layout stamp of the engine headers it is built
-    # against; the loader refuses one that differs from the engine's (R394)
+    # against; the loader refuses one that differs from the engine's
     list(APPEND targetDeps ${ROCKETRIDE_SERVER_DIR}/cmake/node_abi.cpp)
 
     add_library(${targetName} SHARED ${targetDeps})
