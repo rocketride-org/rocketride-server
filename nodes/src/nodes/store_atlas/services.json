@@ -87,7 +87,7 @@
 		"atlas.caCertificate": {
 			"type": "string",
 			"title": "CA certificate (optional)",
-			"description": "The PEM certificate of the CA that issued your MongoDB server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. Giving one turns TLS on for a connection string that does not already. At most 64 KB.",
+			"description": "The PEM certificate of the CA that issued your MongoDB server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. Giving one turns TLS on for a connection string that does not already; remove a tls=false (or ssl=false) from the string, or set tls=true, before adding one. At most 64 KB.",
 			"format": "textarea"
 		},
 		"atlas.database": {

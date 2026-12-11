@@ -29,7 +29,7 @@ from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
 
-from .IValidator import auth_refusal
+from .IValidator import _uri_options, auth_refusal
 
 
 class IGlobal(StoreGlobalBase):
@@ -42,7 +42,8 @@ class IGlobal(StoreGlobalBase):
         Build the caller's one MongoClient from the node's connection string; the base closes it at the end.
 
         The server's outbound CA (``RR_OUTBOUND_CA_FILE``) and the node's CA certificate, when either is set, are
-        trusted beside the machine's roots, never instead of them.
+        trusted beside the machine's roots, never instead of them. The outbound CA alone never turns TLS on: a
+        string that turns it off (``tls=false``) is connected as it says.
 
         Raises:
             ValueError: The string names a sign-in that would use the engine's own identity or files
@@ -61,9 +62,12 @@ class IGlobal(StoreGlobalBase):
         from ai.common.database.tls import pem_file
         from ai.common.utils.outbound import connection_roots_pem, roots_pem
 
-        # Neither the node's CA nor the server's outbound CA: pymongo's own roots stand
+        # Neither the node's CA nor the server's outbound CA, or only the outbound CA on a string that turns TLS off
+        # (pymongo refuses a tlsCAFile beside tls=false, and keeps the last of a repeated option): pymongo's own
+        # roots stand
         ca = str(self.config.get('caCertificate') or '').strip()
-        if not ca and not roots_pem(public=False).strip():
+        tls = [value.strip().lower() for name, value in _uri_options(uri) if name in ('tls', 'ssl')]
+        if not ca and (tls[-1:] == ['false'] or not roots_pem(public=False).strip()):
             return MongoClient(uri)
 
         # pymongo trusts what tlsCAFile holds INSTEAD of the machine's roots, which it verifies with otherwise: the
