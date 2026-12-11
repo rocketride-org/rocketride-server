@@ -36,7 +36,7 @@ import * as path from 'path';
 import * as glob from 'glob';
 import { Command } from 'commander';
 import { DAPMessage, UPLOAD_RESULT } from '../../client/types';
-import { addConnectionOptions, connectClient, loadPipelineConfig, runCliCommand, formatSize } from '../common';
+import { addConnectionOptions, connectClient, loadPipelineConfig, runCliCommand, formatSize, parsePositiveCount } from '../common';
 
 /**
  * glob options for every lookup below. On Windows the backslash is the
@@ -111,7 +111,7 @@ export function registerTaskCommands(program: Command): void {
 		.description('Start a new pipeline')
 		.option('--pipeline <file>', 'Path to pipeline configuration file (can use ROCKETRIDE_PIPELINE in .env or env var)', process.env.ROCKETRIDE_PIPELINE)
 		.option('--token <token>', "Override the pipeline-id segment of the run's address (the pipeline's project_id): the run is addressed developerId.<token>.source; not a credential")
-		.option('--threads <num>', 'Number of threads to use for pipeline execution', '4')
+		.option('--threads <num>', 'Number of threads to use for pipeline execution', parsePositiveCount, 4)
 		.option('--args <args...>', 'Additional arguments to pass to pipeline execution')
 		.action(async (options) => {
 			await runCliCommand(options, async (out) => {
@@ -123,7 +123,7 @@ export function registerTaskCommands(program: Command): void {
 				const client = await connectClient(options);
 				const result = await client.use({
 					pipeline: pipelineData,
-					threads: parseInt(options.threads, 10),
+					threads: options.threads,
 					token: options.token,
 					args: options.args || [],
 				});
@@ -195,18 +195,15 @@ export function registerTaskCommands(program: Command): void {
 		.argument('<files...>', 'Files, wildcards, or directories to upload')
 		.option('--pipeline <file>', 'Pipeline file to start new task (can use ROCKETRIDE_PIPELINE in .env or env var)', process.env.ROCKETRIDE_PIPELINE)
 		.option('--token <token>', 'Existing task token to use for uploads (can use ROCKETRIDE_TOKEN in .env or env var)', process.env.ROCKETRIDE_TOKEN)
-		.option('--threads <num>', 'Number of threads to use for pipeline execution', '4')
-		.option('--max-concurrent <num>', 'Maximum number of concurrent file uploads', '5')
+		.option('--threads <num>', 'Number of threads to use for pipeline execution', parsePositiveCount, 4)
+		.option('--max-concurrent <num>', 'Maximum number of concurrent file uploads', parsePositiveCount, 5)
 		.option('--args <args...>', 'Additional arguments to pass to pipeline execution')
 		.action(async (files, options) => {
 			await runCliCommand(options, async (out) => {
 				if (!options.pipeline && !options.token) {
 					return out.fail('Either --pipeline or --token must be specified for the upload command', 'pass one of them or set ROCKETRIDE_PIPELINE/ROCKETRIDE_TOKEN in .env');
 				}
-				const maxConcurrent = Number(options.maxConcurrent || '5');
-				if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1) {
-					return out.fail('--max-concurrent must be a positive integer');
-				}
+				const maxConcurrent: number = options.maxConcurrent;
 
 				// step: expand and validate the file arguments
 				const allFiles = findFiles(files);
@@ -245,7 +242,7 @@ export function registerTaskCommands(program: Command): void {
 					// collides with another run of the same pipe; terminated below.
 					const useResult = await client.use({
 						pipeline: pipelineConfig,
-						threads: parseInt(options.threads, 10),
+						threads: options.threads,
 						token: `upload-${randomUUID()}`,
 						args: options.args || [],
 					});

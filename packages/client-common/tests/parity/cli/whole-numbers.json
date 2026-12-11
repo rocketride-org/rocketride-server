@@ -1,0 +1,37 @@
+[
+	{
+		"name": "start-threads-abc-refused",
+		"why": "start --threads takes a positive whole number: abc is refused, not sent as no thread count.",
+		"argv": ["start", "--pipeline", "p.pipe", "--threads", "abc"],
+		"no_connect": true,
+		"expect": { "exit": 2 }
+	},
+	{
+		"name": "upload-threads-2x-refused",
+		"why": "upload --threads takes a positive whole number: 2x is refused, not cut to 2.",
+		"argv": ["upload", "a.txt", "--pipeline", "p.pipe", "--threads", "2x"],
+		"no_connect": true,
+		"expect": { "exit": 2 }
+	},
+	{
+		"name": "upload-max-concurrent-0-refused",
+		"why": "upload --max-concurrent 0 is a wrong command line in both CLIs.",
+		"argv": ["upload", "a.txt", "--token", "T1", "--max-concurrent", "0"],
+		"no_connect": true,
+		"expect": { "exit": 2 }
+	},
+	{
+		"name": "preview-count-2x-refused",
+		"why": "deploy schedule preview --count takes a positive whole number: 2x is refused, not cut to 2.",
+		"argv": ["deploy", "schedule", "preview", "0 9 * * *", "--count", "2x"],
+		"no_connect": true,
+		"expect": { "exit": 2 }
+	},
+	{
+		"name": "ttl-digits-with-underscores-refused",
+		"why": "--ttl 1_000 is refused: Python's int() read it as 1000 and parseInt as 1.",
+		"argv": ["deploy", "schedule", "set", "p1", "s1", "0 9 * * *", "--ttl", "1_000"],
+		"no_connect": true,
+		"expect": { "exit": 2 }
+	}
+]

@@ -34,7 +34,7 @@
 
 import * as fs from 'fs';
 import * as readline from 'readline';
-import { Command } from 'commander';
+import { Command, InvalidArgumentError } from 'commander';
 import { RocketRideClient } from '../client/client';
 import { DAPMessage, PipelineConfig, RocketRideClientConfig } from '../client/types';
 import { CONST_DEFAULT_WEB_LOCAL } from '../client/constants';
@@ -334,4 +334,37 @@ export function formatSize(sizeBytes: number): string {
 export function formatWhen(seconds?: number | null): string {
 	if (!seconds) return '-';
 	return new Date(seconds * 1000).toLocaleString();
+}
+
+/**
+ * Parse a non-negative integer exactly as typed; one grammar in both CLIs.
+ *
+ * Past 2^53 a JavaScript number no longer holds the digits it was given,
+ * so such a count is refused rather than silently rounded; the Python CLI
+ * refuses the same range to keep the two answering alike.
+ *
+ * @param text - The option value.
+ * @returns The number, or null when the text is not an exact one.
+ */
+export function parseCount(text: string | undefined): number | null {
+	if (text === undefined || !/^[0-9]+$/.test(text)) {
+		return null;
+	}
+	const value = Number(text);
+	return Number.isSafeInteger(value) ? value : null;
+}
+
+/**
+ * The option parser of a count option such as `--threads`: {@link parseCount}, and at least 1.
+ * Anything else is a wrong command line (exit 2).
+ *
+ * @param value - The option value as typed.
+ * @returns The number.
+ */
+export function parsePositiveCount(value: string): number {
+	const count = parseCount(value);
+	if (count === null || count < 1) {
+		throw new InvalidArgumentError('not a positive whole number');
+	}
+	return count;
 }

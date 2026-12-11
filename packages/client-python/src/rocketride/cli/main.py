@@ -55,6 +55,7 @@ import os
 import re
 import sys
 
+from .utils.common import positive_count
 from .utils.env import (
     ENV_DEPLOY_APIKEY,
     ENV_DEPLOY_URI,
@@ -229,7 +230,9 @@ def setup_parser() -> argparse.ArgumentParser:
             'the run is addressed developerId.<token>.source; not a credential'
         ),
     )
-    start_parser.add_argument('--threads', type=int, default=4, help='Number of threads (default: %(default)s)')
+    start_parser.add_argument(
+        '--threads', type=positive_count, default=4, help='Number of threads (default: %(default)s)'
+    )
     start_parser.add_argument(
         '--args', dest='pipeline_args', nargs=argparse.REMAINDER, help='Additional pipeline arguments'
     )
@@ -257,11 +260,13 @@ def setup_parser() -> argparse.ArgumentParser:
         default=os.getenv('ROCKETRIDE_TOKEN'),
         help='Existing task token to use for uploads (can use ROCKETRIDE_TOKEN in .env or env var)',
     )
-    upload_parser.add_argument('--threads', type=int, default=4, help='Number of threads (default: %(default)s)')
+    upload_parser.add_argument(
+        '--threads', type=positive_count, default=4, help='Number of threads (default: %(default)s)'
+    )
     upload_parser.add_argument(
         '--max-concurrent',
         dest='max_concurrent',
-        type=int,
+        type=positive_count,
         default=5,
         help='Maximum concurrent uploads (accepted for parity; the Python client parallelizes automatically)',
     )
@@ -673,7 +678,7 @@ def setup_parser() -> argparse.ArgumentParser:
     s_set.add_argument('source', help='Source component id')
     s_set.add_argument('cron', help="5-field cron expression, or 'none'")
     s_set.add_argument('--team', default='', help='Team the deployment belongs to')
-    s_set.add_argument('--ttl', type=int, help='Run window in seconds (fixed window)')
+    s_set.add_argument('--ttl', type=positive_count, help='Run window in seconds (fixed window)')
 
     for verb, help_text in (
         ('pause', "Pause a source's schedule (cron/ttl kept, never fires)"),
@@ -690,7 +695,9 @@ def setup_parser() -> argparse.ArgumentParser:
     )
     _add_deploy_connection_args(s_preview)
     s_preview.add_argument('cron', help='5-field cron expression')
-    s_preview.add_argument('--count', type=int, default=5, help='Number of occurrences to show (default: %(default)s)')
+    s_preview.add_argument(
+        '--count', type=positive_count, default=5, help='Number of occurrences to show (default: %(default)s)'
+    )
 
     return parser
 

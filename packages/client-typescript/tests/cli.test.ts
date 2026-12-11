@@ -308,8 +308,8 @@ describe('CLI upload Integration Tests', () => {
 		// Refused before connecting, so the token names no task
 		const { code, output } = await runCli(['upload', ...files, '--token', 'local.no-such-pipe', ...serverArgs(), '--max-concurrent', '0']);
 
-		expect(code).toBe(1);
-		expect(output).toContain('--max-concurrent must be a positive integer');
+		expect(code).toBe(2);
+		expect(output).toContain('not a positive whole number');
 	});
 });
 
