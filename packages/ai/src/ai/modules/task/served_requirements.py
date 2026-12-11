@@ -99,7 +99,7 @@ _run_withheld: Set[Tuple[str, str, str]] = set()
 _serve_gens: Dict[Tuple[str, str], int] = {}
 _tasks: Set['asyncio.Task[Any]'] = set()
 
-#: Every key of an app: one of its served versions names no pipes (deployed before R303)
+#: Every key of an app: one of its served versions names no pipes (deployed by an older server)
 _EVERY_KEY = '*'
 
 
