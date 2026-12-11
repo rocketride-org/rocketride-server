@@ -123,10 +123,9 @@ async def run_list(args) -> int:
             out.line('')
             for i, task in enumerate(tasks, 1):
                 out.line(f'Task {i}:')
-                out.line(f'  Name: {task.get("name", "N/A")}')
-                out.line(f'  Token: {task.get("token", "N/A")}')
-                out.line(f'  Source: {task.get("source", "N/A")}')
-                out.line(f'  Status: {task.get("status", "N/A")}')
+                for label in ('Name', 'Token', 'Source', 'Status'):
+                    value = task.get(label.lower())
+                    out.line(f'  {label}: {"N/A" if value is None else value}')
                 description = task.get('description', '')
                 if description and description != 'N/A':
                     out.line(f'  Description: {description}')
