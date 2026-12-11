@@ -240,6 +240,13 @@ def test_is_loopback_host(host, local):
         '//urluser:urlsecret@n8n.example.com',
         'urluser:urlsecret@graph.example.com:7687',
         ' https://urluser:urlsecret@n8n.example.com ',
+        # A URL parser drops a tab or a line break anywhere, and reads one slash, none or a backslash after a web
+        # scheme as the two: each of these sends the login as https://urluser:urlsecret@n8n.example.com would
+        'https:\t//urluser:urlsecret@n8n.example.com',
+        'ht\ntps://urluser:urlsecret@n8n.example.com',
+        'https:/urluser:urlsecret@n8n.example.com',
+        'https:urluser:urlsecret@n8n.example.com',
+        'https:\\\\urluser:urlsecret@n8n.example.com',
     ],
 )
 def test_refuse_url_userinfo_refuses_a_login_before_the_host_naming_neither(url):
@@ -258,6 +265,8 @@ def test_refuse_url_userinfo_refuses_a_login_before_the_host_naming_neither(url)
         'http://localhost:5678/path/@team',
         'https://n8n.example.com/?to=a@b',
         'bolt://h:7687',
+        'graph.example.com:7687',
+        'https:/n8n.example.com/path/@team',
     ],
 )
 def test_refuse_url_userinfo_lets_an_address_without_a_login_through(url):
