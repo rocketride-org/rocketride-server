@@ -1065,7 +1065,7 @@ def test_a_first_use_whose_op_timeout_is_spent_proposes_nothing():
 def _warnings(monkeypatch):
     """Every warning the node's instance logs, recorded in place of the stubbed log."""
     logged = []
-    monkeypatch.setattr(sys.modules['tool_laserdata_memory.IInstance'], 'warning', logged.append)
+    monkeypatch.setattr(IInstanceMod, 'warning', logged.append)
     return logged
 
 
