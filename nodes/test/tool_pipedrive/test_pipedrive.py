@@ -3,8 +3,7 @@ Unit tests for tool_pipedrive.
 
 Covers the HTTP client (auth, envelope handling, error mapping, rate-limit
 retries), the tool-group publication filter, and read-only enforcement. No
-credentials and no network access are needed — see test_tools.py for the
-env-gated live suite.
+credentials and no network access are needed.
 """
 
 from __future__ import annotations

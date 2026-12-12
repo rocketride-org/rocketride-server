@@ -32,7 +32,8 @@ def _egress_imports(path):
 
 
 def test_no_node_imports_the_egress_proxy():
-    found = [
-        f'{path.relative_to(NODES)}: {name}' for path in sorted(NODES.rglob('*.py')) for name in _egress_imports(path)
-    ]
+    found = []
+    for path in sorted(NODES.rglob('*.py')):
+        for name in _egress_imports(path):
+            found.append(f'{path.relative_to(NODES)}: {name}')
     assert found == []
