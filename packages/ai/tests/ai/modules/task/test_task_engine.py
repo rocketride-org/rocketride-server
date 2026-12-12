@@ -3215,6 +3215,53 @@ async def test_a_start_cancelled_while_a_stop_has_the_runtime_remove_what_it_mad
     t._terminated.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('brings_the_task', [False, True], ids=['removes what it made', 'brings the task'])
+async def test_a_start_cancelled_twice_waits_for_the_runtime_start_it_cancelled(brings_the_task):
+    """The server's shutdown cancels a listener restart's start twice: stop_listener_restarts, then the cancel of
+    every pending task (#3503).
+
+    The second cancel does not cut short the wait for the runtime's start, which still removes what it made: the run
+    ends only once that start has ended, and a launch it brings then is killed instead of dropped.
+    """
+    reached, let_end = asyncio.Event(), asyncio.Event()
+    launch = MagicMock(returncode=None)
+
+    async def start_that_ends_when_let(spec):
+        """The runtime starting the task; once cancelled, it ends when the test lets it, with the task or without."""
+        try:
+            reached.set()
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await let_end.wait()
+            if brings_the_task:
+                return launch
+            raise
+
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=start_that_ends_when_let))
+    start = asyncio.ensure_future(TaskEngine.start_task(t))
+    try:
+        await _reach_or_join(reached, start)
+        for _ in range(2):
+            start.cancel()
+            for _ in range(5):
+                await asyncio.sleep(0)
+        # Still waiting for the runtime's start: the run has not ended
+        assert not start.done() and t._launching is not None
+        t._terminated.assert_not_awaited()
+        let_end.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(start, timeout=5)
+    finally:
+        let_end.set()
+        start.cancel()
+        await asyncio.gather(start, return_exceptions=True)
+    t._terminated.assert_awaited_once()
+    if brings_the_task:
+        assert t._launch is launch and t._process_killed
+        launch.kill.assert_called_once_with()
+
+
 async def _stop_while_starting(launcher, reached, monkeypatch):
     """
     Start an engine on ``launcher`` and stop it once ``reached`` says the runtime is starting the task (#3503).

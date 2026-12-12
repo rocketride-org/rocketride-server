@@ -6436,7 +6436,13 @@ class TaskEngine(DAPBase):
                     raise RuntimeError('the task was stopped before it started') from None
                 # This start itself was cancelled (the server stopping): so is the runtime's; a launch it made is ended
                 self._cancel_launching()
-                await asyncio.wait([self._launching])
+                # Waited for through further cancels (a server stop cancels a listener restart twice): the run ends,
+                # and a launch it brings is killed, only once the runtime's start has ended
+                while not self._launching.done():
+                    try:
+                        await asyncio.wait([self._launching])
+                    except asyncio.CancelledError:
+                        pass
                 if not self._launching.cancelled() and self._launching.exception() is None:
                     self._launch = self._launching.result()
                     self._process_killed = True
