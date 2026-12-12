@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -428,6 +429,64 @@ def test_run_executes_on_bridge_loop(bridge):
         return threading.current_thread().name
 
     assert glb.run(where()) == 'tool_laserdata_memory-loop'
+
+
+@pytest.fixture
+def delayed_bridge(bridge, monkeypatch):
+    allow_start = threading.Event()
+    original_run_loop = IGlobal._run_loop
+
+    def delayed_run_loop(glb):
+        if allow_start.wait(timeout=5):
+            original_run_loop(glb)
+
+    monkeypatch.setattr(IGlobal, '_run_loop', delayed_run_loop)
+    glb = bridge()
+    running = threading.Event()
+    glb._loop.call_soon_threadsafe(running.set)
+    yield glb, allow_start
+    allow_start.set()
+    assert running.wait(timeout=2)
+
+
+def test_first_dispatch_waits_for_bridge_loop(delayed_bridge, monkeypatch):
+    glb, allow_start = delayed_bridge
+    checked_before_start = threading.Event()
+    real_is_running = glb._loop.is_running
+
+    def observed_is_running():
+        running = real_is_running()
+        if not running:
+            checked_before_start.set()
+        return running
+
+    monkeypatch.setattr(glb._loop, 'is_running', observed_is_running)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        call = pool.submit(glb.run, _immediate('served'), timeout=5)
+        try:
+            assert checked_before_start.wait(timeout=2)
+        finally:
+            allow_start.set()
+        assert call.result(timeout=3) == 'served'
+
+
+def test_startup_timeout_never_dispatches_the_coroutine(delayed_bridge):
+    glb, allow_start = delayed_bridge
+    dispatched = []
+
+    async def record():
+        dispatched.append(True)
+
+    coro = record()
+    try:
+        with pytest.raises(RuntimeError, match='timed out'):
+            glb.run(coro, timeout=0.01)
+        assert coro.cr_frame is None
+        allow_start.set()
+        assert glb.run(_immediate('served'), timeout=5) == 'served'
+        assert dispatched == []
+    finally:
+        coro.close()
 
 
 def test_run_timeout_maps_to_runtime_error(bridge):

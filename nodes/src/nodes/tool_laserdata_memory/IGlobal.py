@@ -21,6 +21,7 @@ import asyncio
 import concurrent.futures
 import os
 import threading
+import time
 from typing import Any, Coroutine
 
 from ai.common.config import Config
@@ -51,6 +52,7 @@ class IGlobal(IGlobalBase):
 
     _loop: asyncio.AbstractEventLoop | None = None
     _loop_thread: threading.Thread | None = None
+    _loop_started: threading.Event | None = None
     # Guards lazy connect: agents issue parallel tool calls, and an
     # unsynchronized check-then-act would open two connections and leak one.
     _connect_lock: threading.Lock | None = None
@@ -109,6 +111,8 @@ class IGlobal(IGlobalBase):
         self._pending = set()
         self._connect_lock = threading.Lock()
         self._loop = asyncio.new_event_loop()
+        self._loop_started = threading.Event()
+        self._loop.call_soon(self._loop_started.set)
         self._loop_thread = threading.Thread(target=self._run_loop, name='tool_laserdata_memory-loop', daemon=True)
         self._loop_thread.start()
 
@@ -124,17 +128,30 @@ class IGlobal(IGlobalBase):
         the bridge loop itself (that would deadlock). Timeout defaults to the
         configured ``op_timeout``.
         """
-        loop = self._loop
-        if self._closing or loop is None or not loop.is_running():
+        loop, started = self._loop, self._loop_started
+        if self._closing or loop is None or started is None:
             coro.close()
             raise RuntimeError('laserdata: node is not open')
         budget = self.op_timeout if timeout is None else timeout
+        remaining = budget
+        if not loop.is_running():
+            # The first call can arrive before the bridge thread runs. Wait before
+            # submitting so a timed-out operation cannot start later.
+            start = time.monotonic()
+            ready = started.wait(budget)
+            remaining -= time.monotonic() - start
+            if not ready or remaining <= 0:
+                coro.close()
+                raise RuntimeError(f'laserdata: operation timed out after {budget}s')
+            if self._closing or loop is not self._loop or not loop.is_running():
+                coro.close()
+                raise RuntimeError('laserdata: node is not open')
         future = asyncio.run_coroutine_threadsafe(coro, loop)
         pending = self._pending
         if pending is not None:
             pending.add(future)
         try:
-            return future.result(budget)
+            return future.result(remaining)
         except concurrent.futures.CancelledError:
             raise RuntimeError('laserdata: node is closing') from None
         except concurrent.futures.TimeoutError:
@@ -174,6 +191,9 @@ class IGlobal(IGlobalBase):
         loop, self._loop = self._loop, None
         thread, self._loop_thread = self._loop_thread, None
         pending, self._pending = self._pending, None
+        started, self._loop_started = self._loop_started, None
+        if started is not None:
+            started.set()  # Wake a call still waiting for startup.
 
         # Fail concurrent in-flight tool calls fast: a cancelled future raises
         # in its waiting thread immediately instead of sitting out op_timeout
