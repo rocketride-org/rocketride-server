@@ -91,8 +91,8 @@ def test_an_icon_the_index_does_not_hold_is_dropped(server, monkeypatch):
     assert node_store.custom() == [{'protocol': 'provider_x://', 'maximum': 1.0}]
 
 
-@pytest.mark.parametrize('broken', ['contract', 'unavailable', 'malformed', 'refused', 'no-sha256'])
-def test_an_index_it_cannot_use_serves_nothing(server, monkeypatch, broken):
+def _break_index(server, monkeypatch, broken):
+    """Make the index the store reads unusable in the way ``broken`` names."""
     if broken == 'contract':
         monkeypatch.setattr(node_store.account, 'node_index', lambda: _index(CONST_NODES_CONTRACT + 1))
     elif broken == 'unavailable':
@@ -118,12 +118,34 @@ def test_an_index_it_cannot_use_serves_nothing(server, monkeypatch, broken):
 
         monkeypatch.setattr(node_store, 'getServiceDefinitions', refuse)
 
+
+@pytest.mark.parametrize('broken', ['contract', 'unavailable', 'malformed', 'refused', 'no-sha256'])
+def test_an_index_it_cannot_use_serves_nothing(server, monkeypatch, broken):
+    _break_index(server, monkeypatch, broken)
     node_store.start()
 
     assert (
         node_store.custom() == [] and node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == []
     )
     assert len(server['warnings']) == 1
+
+
+@pytest.mark.parametrize('broken', ['contract', 'unavailable', 'malformed', 'no-sha256'])
+def test_an_isolated_run_is_refused_with_the_index_error_while_the_index_cannot_be_read(server, monkeypatch, broken):
+    # Without the index nothing says which of the engine's nodes a task's image lacks (#3508); a child process
+    # still loads them from disk at its start-up scan
+    _break_index(server, monkeypatch, broken)
+    node_store.start()
+    pipeline = {'schema': 2, 'components': [{'provider': 'webhook'}]}
+
+    with pytest.raises(RuntimeError) as refused:
+        node_store.place(pipeline, isolated=True)
+
+    # The caller's fixed sentence, never the logged text
+    assert str(refused.value) == node_store.unavailable()
+    assert str(refused.value) in (node_store.VERSION_MISMATCH, node_store.INDEX_UNREADABLE)
+    assert node_store.place(pipeline) == []
+    assert server['unpacked'] == []
 
 
 @pytest.mark.asyncio
@@ -425,9 +447,10 @@ def test_a_read_only_install_still_names_the_copies_on_disk(server, monkeypatch)
     monkeypatch.setattr(node_store.tempfile, 'NamedTemporaryFile', read_only)
     node_store.start()
 
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}) == [
-        'webhook'
-    ]
+    pipeline = {'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}
+    assert node_store.place(pipeline) == ['webhook']
+    # The index was read: a task in a container or a pod gets the copies too
+    assert node_store.place(pipeline, isolated=True) == ['webhook']
 
 
 def _unpacked_before(server, name, digest):

@@ -478,20 +478,38 @@ def remote_daemon(endpoint: str) -> bool:
     return not is_loopback(parts.hostname or '')
 
 
+#: The characters of an IPv4 address in the spellings inet_aton reads besides the dotted four (127.1, 0x7f000001)
+_INET_ATON_SPELLING = re.compile(r'[0-9a-fA-FxX.]+')
+
+
 def is_loopback(host: str) -> bool:
     """
-    Whether a host names this machine's loopback: ``localhost``, 127/8 or ``::1``.
+    Whether a host names the machine that dials it, read as a task's C library reads it.
+
+    ``localhost`` and the names under it, 127/8 in any spelling ``inet_aton`` reads (``127.1``, ``0x7f000001``,
+    ``2130706433``), ``::1``, the unspecified ``0.0.0.0`` and ``::``, and each of these IPv4 ones written as IPv6
+    (``::ffff:127.0.0.1``); one trailing dot (the DNS root) is dropped first. Any other name is not resolved.
 
     Args:
         host: A host name or address, without brackets or port.
 
     Returns:
-        True for a loopback address or ``localhost``.
+        True for such a host.
     """
+    name = host[:-1] if host.endswith('.') else host
+    if name.lower() == 'localhost' or name.lower().endswith('.localhost'):
+        return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        address = ipaddress.ip_address(name)
     except ValueError:
-        return host.lower() == 'localhost'
+        if not _INET_ATON_SPELLING.fullmatch(name):
+            return False
+        try:
+            address = ipaddress.IPv4Address(socket.inet_aton(name))
+        except OSError:
+            return False
+    address = getattr(address, 'ipv4_mapped', None) or address
+    return address.is_loopback or address.is_unspecified
 
 
 def _swap_loopback_host(netloc: str, gateway: str = HOST_GATEWAY) -> str:

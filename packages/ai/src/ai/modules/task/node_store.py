@@ -527,7 +527,13 @@ def place(pipeline: Dict[str, Any], isolated: bool = False) -> List[str]:
         The index's nodes the run loads from nodes/: the nodes placed, then the copies an earlier run
         unpacked that the pipeline names or a placed node imports. A folder with no digest is the
         server's own and is not named.
+
+    Raises:
+        RuntimeError: For an isolated run while start() could not use the index, with the caller's
+            sentence (:func:`unavailable`): nothing then says which nodes the task's image lacks.
     """
+    if isolated and _unavailable in (VERSION_MISMATCH, INDEX_UNREADABLE):
+        raise RuntimeError(_unavailable)
     providers = _providers_of(pipeline.get('components', []))
     names = _with_requires({_providers[p] for p in providers if p in _providers})
     loaded = _with_requires(set(names) | {_on_disk[p] for p in providers if p in _on_disk}, _index)
