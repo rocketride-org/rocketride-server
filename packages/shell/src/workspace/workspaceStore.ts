@@ -96,6 +96,22 @@ function hasStoreApi(client: RocketRideClient): boolean {
 	return typeof (client as unknown as { fsReadJson?: unknown }).fsReadJson === 'function';
 }
 
+/** Stable public routing and account metadata, excluding URL credentials and query parameters. */
+function workspaceIdentity(client: RocketRideClient): string {
+	const account = client.getAccountInfo?.();
+	const uri = client.getConnectionInfo?.().uri;
+	let route: string | undefined;
+	if (uri) {
+		try {
+			const url = new URL(uri);
+			route = url.origin + url.pathname;
+		} catch {
+			// An unavailable route is not an identity signal.
+		}
+	}
+	return JSON.stringify([route, account?.userId, account?.organization?.id]);
+}
+
 // =============================================================================
 // PARTITIONS
 // =============================================================================
@@ -185,10 +201,16 @@ export class WorkspaceStore {
 	private readonly headless: boolean;
 
 	private client: RocketRideClient | null = null;
+	private lastClient: RocketRideClient | null = null;
+	private lastWorkspace: string | undefined;
 	private isConnected = false;
+	private connectionRevision = 0;
+	private workspaceRevision = 0;
 
 	/** In-memory state, keyed by PARTITION (not by app id). */
 	private partitions: Record<Partition, AppWorkspaceState> = {};
+	/** Changes to provisional slices, replayed only once a disk baseline is known. */
+	private provisional = new Map<Partition, Array<(state: AppWorkspaceState) => AppWorkspaceState>>();
 	private activeAppId: string;
 	/** The shell partition's setting overrides (persisted in global.json). */
 	private shellSettings: Record<string, SettingValue> = {};
@@ -200,11 +222,10 @@ export class WorkspaceStore {
 	private preAuthSeeded = false;
 	private diskLoaded = false;
 
-	/** ONE debounce timer PER PARTITION. A single shared timer would drop a
-	 *  write to partition A when B changed inside the same window — which the
-	 *  mirror makes routine (a realm writing its tool's bag while the shell
-	 *  writes its own). */
+	/** Each edit is dirty until the write of that version succeeds. */
+	private dirtyAppPartitions = new Map<Partition, symbol>();
 	private appSaveTimers = new Map<Partition, ReturnType<typeof setTimeout>>();
+	private appWrites = new Map<Partition, Promise<void>>();
 	private globalSaveTimer: ReturnType<typeof setTimeout> | undefined;
 
 	private listeners = new Set<() => void>();
@@ -219,7 +240,7 @@ export class WorkspaceStore {
 		this.startupAppId = options.startupAppId;
 		this.preview = options.preview === true;
 		this.headless = options.headless === true;
-		this.activeAppId = options.defaultAppId;
+		this.activeAppId = options.startupAppId ?? options.defaultAppId;
 		this.snapshot = this.buildSnapshot();
 	}
 
@@ -237,11 +258,7 @@ export class WorkspaceStore {
 	 * survives unload (a keepalive beacon), not this one.
 	 */
 	public flushNow = (): void => {
-		for (const [partition, timer] of this.appSaveTimers) {
-			clearTimeout(timer);
-			this.writeAppNow(partition);
-		}
-		this.appSaveTimers.clear();
+		for (const partition of this.dirtyAppPartitions.keys()) this.flushAppWrite(partition);
 
 		if (this.globalSaveTimer !== undefined) {
 			clearTimeout(this.globalSaveTimer);
@@ -314,24 +331,65 @@ export class WorkspaceStore {
 	 * @param isConnected - Whether the socket is open.
 	 */
 	public setConnection(client: RocketRideClient | null, isConnected: boolean): void {
+		// The hosts reuse their SDK client across reconnects. Compare only the
+		// last authenticated scope, not the empty handshake state while offline.
+		const workspace = client && isConnected ? workspaceIdentity(client) : undefined;
+		const scopeChanged = workspace !== undefined && this.lastWorkspace !== undefined && workspace !== this.lastWorkspace;
+		const replaced = !!client && ((this.lastClient !== null && client !== this.lastClient) || scopeChanged);
+		const changed = client !== this.client || isConnected !== this.isConnected || replaced;
+		if (changed) {
+			this.connectionRevision++;
+			this.partitionLoads.clear();
+			for (const timer of this.appSaveTimers.values()) clearTimeout(timer);
+			this.appSaveTimers.clear();
+			if (!this.loaded) this.diskLoaded = false;
+		}
+		if (replaced) {
+			this.workspaceRevision++;
+			this.lastWorkspace = undefined;
+			this.partitions = {};
+			this.provisional.clear();
+			this.dirtyAppPartitions.clear();
+			this.appWrites.clear();
+			clearTimeout(this.globalSaveTimer);
+			this.globalSaveTimer = undefined;
+			this.shellPrefs = {};
+			this.shellSettings = {};
+			this.activeAppId = this.startupAppId ?? this.defaultAppId;
+			this.preAuthSeeded = false;
+			this.diskLoaded = this.loaded = false;
+		}
+		if (client) this.lastClient = client;
+		if (workspace !== undefined) this.lastWorkspace = workspace;
 		this.client = client;
 		this.isConnected = isConnected;
+		if (replaced) this.commit();
 		if (!client) return;
 
 		if (!isConnected) {
 			// Pre-auth seed — does NOT set `loaded`, which means "read from disk".
-			if (this.preAuthSeeded) return;
+			if (this.preAuthSeeded || this.diskLoaded || this.loaded) return;
 			this.preAuthSeeded = true;
-			this.activeAppId = this.startupAppId ?? this.defaultAppId;
-			this.partitions = { [this.activePartition]: makeDefaultAppState() };
+			if (!this.partitions[this.activePartition]) {
+				if (!this.headless) this.provisional.set(this.activePartition, []);
+				this.partitions = { ...this.partitions, [this.activePartition]: makeDefaultAppState() };
+			}
 			this.seeded = true;
 			this.commit();
 			return;
 		}
 
-		if (this.diskLoaded) return;
-		this.diskLoaded = true;
-		void this.load();
+		if (!this.diskLoaded) {
+			this.diskLoaded = true;
+			void this.load(this.connectionRevision);
+		}
+		if (changed) {
+			// Old socket reads cannot settle a partition in the new revision.
+			for (const partition of this.provisional.keys()) void this.ensurePartition(partition);
+			for (const partition of this.dirtyAppPartitions.keys()) {
+				if (!this.provisional.has(partition)) this.scheduleAppWrite(partition);
+			}
+		}
 	}
 
 	/** Whether writes are safe: a live client that exposes the store API. */
@@ -343,62 +401,28 @@ export class WorkspaceStore {
 	// LOAD
 	// =========================================================================
 
-	private async load(): Promise<void> {
+	private async load(revision: number): Promise<void> {
 		const client = this.client;
 		if (!client) return;
 
-		// Graceful degradation: a client with no filesystem API.
-		if (!hasStoreApi(client)) {
-			if (!this.loaded) {
-				this.activeAppId = this.startupAppId ?? this.defaultAppId;
-				this.partitions = { [this.activePartition]: makeDefaultAppState() };
-				this.seeded = true;
-				this.loaded = true;
-				this.commit();
-			}
-			return;
-		}
-
-		try {
+		if (hasStoreApi(client)) {
 			const globalFile = await client.fsReadJson<GlobalFile>(partitionPath(this.workspaceDir, SHELL_PARTITION)).catch(() => null);
-
-			// Active app: URL deep-link or built-in default.
-			this.activeAppId = this.startupAppId ?? this.defaultAppId;
+			if (revision !== this.connectionRevision) return;
 			if (globalFile?.shellPrefs) this.shellPrefs = globalFile.shellPrefs;
 			if (globalFile?.settings && typeof globalFile.settings === 'object') this.shellSettings = globalFile.settings;
 
-			let slice: AppWorkspaceState | undefined;
-			// A headless host's "active" partition is a placeholder, not an app —
-			// probing the store for its file would be a read that can never find
-			// anything legitimate (and logs a miss server-side on every connect).
-			if (!this.headless) {
-				try {
-					const raw = await client.fsReadJson<AppWorkspaceState>(partitionPath(this.workspaceDir, this.activePartition));
-					// Accept the file only with the minimum required shape.
-					if (raw?.prefs) slice = raw;
-				} catch {
-					/* no saved state */
-				}
-			}
-
-			// step: merge, never replace — a partition that entered memory
-			// during the awaits above (a realm's attach, an early write) must
-			// survive the load; the disk slice still wins for the active
-			// partition, because an in-memory active slice is the pre-auth seed
-			this.partitions = { ...this.partitions, [this.activePartition]: this.withShellPrefs(slice ?? this.partitions[this.activePartition] ?? makeDefaultAppState()) };
-			this.notifyPrefs(SHELL_PARTITION);
-			this.notifyPrefs(this.activePartition);
-			this.seeded = true;
-			this.loaded = true;
-			this.commit();
-		} catch {
-			// Best-effort: a missing or corrupt workspace must not block the shell.
-			this.activeAppId = this.defaultAppId;
-			this.partitions = { ...this.partitions, [this.activePartition]: this.partitions[this.activePartition] ?? makeDefaultAppState() };
-			this.seeded = true;
-			this.loaded = true;
-			this.commit();
+			// A headless host's "active" partition is only a placeholder.
+			if (!this.headless) await this.ensurePartition(this.activePartition);
 		}
+
+		if (revision !== this.connectionRevision) return;
+		const partition = this.activePartition;
+		this.partitions = { ...this.partitions, [partition]: this.withShellPrefs(this.partitions[partition] ?? makeDefaultAppState()) };
+		this.notifyPrefs(SHELL_PARTITION);
+		this.notifyPrefs(partition);
+		this.seeded = true;
+		this.loaded = true;
+		this.commit();
 	}
 
 	/** Overlays the shell-wide prefs onto a slice, for visual consistency. */
@@ -421,21 +445,51 @@ export class WorkspaceStore {
 
 	private scheduleAppWrite(partition: Partition): void {
 		if (!this.canSave()) return;
+		if (this.provisional.has(partition)) {
+			void this.ensurePartition(partition);
+			return;
+		}
 		clearTimeout(this.appSaveTimers.get(partition));
-		this.appSaveTimers.set(
-			partition,
-			setTimeout(() => {
-				this.appSaveTimers.delete(partition);
-				const slice = this.partitions[partition];
-				if (slice) this.client!.fsWriteJson(partitionPath(this.workspaceDir, partition), slice).catch(() => {});
-			}, SAVE_DEBOUNCE_MS),
-		);
+		const revision = this.connectionRevision;
+		const timer = setTimeout(() => {
+			if (revision === this.connectionRevision) this.flushAppWrite(partition);
+		}, SAVE_DEBOUNCE_MS);
+		this.appSaveTimers.set(partition, timer);
 	}
 
-	private writeAppNow(partition: Partition): void {
-		if (!this.canSave()) return;
+	private flushAppWrite(partition: Partition): void {
+		clearTimeout(this.appSaveTimers.get(partition));
+		this.appSaveTimers.delete(partition);
+		if (!this.canSave() || this.provisional.has(partition) || this.appWrites.has(partition)) return;
+		this.writeAppPartition(partition, this.client!);
+	}
+
+	/**
+	 * Starts one write of the partition's latest snapshot and keeps it in
+	 * `appWrites` until it settles, so no other write to the same file can
+	 * overlap it — including one queued from `dispose()`.
+	 */
+	private writeAppPartition(partition: Partition, client: RocketRideClient): void {
+		const pending = this.dirtyAppPartitions.get(partition);
 		const slice = this.partitions[partition];
-		if (slice) this.client!.fsWriteJson(partitionPath(this.workspaceDir, partition), slice).catch(() => {});
+		if (pending === undefined || !slice) return;
+
+		const revision = this.connectionRevision;
+		const write = client.fsWriteJson(partitionPath(this.workspaceDir, partition), slice);
+		this.appWrites.set(partition, write);
+		const finish = (succeeded: boolean) => {
+			if (this.appWrites.get(partition) !== write) return; // workspace replaced
+			this.appWrites.delete(partition);
+			const latest = this.dirtyAppPartitions.get(partition);
+			if (succeeded && latest === pending) {
+				this.dirtyAppPartitions.delete(partition);
+			} else if (latest !== undefined && !this.appSaveTimers.has(partition) && (latest !== pending || revision !== this.connectionRevision)) {
+				// A newer edit or socket may have tried to flush while this write
+				// was in flight. Failures on the same socket alone must not spin.
+				this.scheduleAppWrite(partition);
+			}
+		};
+		void write.then(() => finish(true), () => finish(false));
 	}
 
 	/** The global.json body: active app + shell prefs + shell-owned settings. */
@@ -470,47 +524,49 @@ export class WorkspaceStore {
 	public switchApp = async (newAppId: string): Promise<void> => {
 		if (newAppId === this.activeAppId) return;
 
-		// 1. Flush the outgoing partition now — no in-flight debounce is lost.
-		clearTimeout(this.appSaveTimers.get(this.activePartition));
-		this.appSaveTimers.delete(this.activePartition);
-		this.writeAppNow(this.activePartition);
+		// 1. Flush the outgoing partition, whether or not it had a live timer.
+		this.flushAppWrite(this.activePartition);
 
 		// 2. Clear the outgoing app's server monitors and re-identify.
-		if (this.client) {
+		const client = this.client;
+		const revision = this.connectionRevision;
+		const workspaceRevision = this.workspaceRevision;
+		if (client) {
 			try {
-				await this.client.clearAllMonitors();
+				await client.clearAllMonitors();
 			} catch (err) {
 				console.error('[Workspace] Failed to clear monitors on app switch:', err);
 			}
-			this.client.identify(`Cloud Shell-UI — ${newAppId}`).catch(() => {});
+			if (workspaceRevision !== this.workspaceRevision) return;
+			if (revision === this.connectionRevision) client.identify(`Cloud Shell-UI — ${newAppId}`).catch(() => {});
 		}
 
-		// 3. Load the incoming partition if it is not already in memory.
+		// 3. Load the incoming partition if it is not already authoritative.
 		const nextPartition = appPartition(newAppId, this.preview);
-		let slice = this.partitions[nextPartition];
-		if (!slice && this.canSave()) {
-			try {
-				const raw = await this.client!.fsReadJson<AppWorkspaceState>(partitionPath(this.workspaceDir, nextPartition));
-				if (raw?.prefs) slice = raw;
-			} catch {
-				/* no saved state for this app */
-			}
-		}
-
-		this.partitions = { ...this.partitions, [nextPartition]: this.withShellPrefs(slice ?? makeDefaultAppState()) };
+		await this.ensurePartition(nextPartition);
+		if (workspaceRevision !== this.workspaceRevision) return;
+		this.partitions = { ...this.partitions, [nextPartition]: this.withShellPrefs(this.partitions[nextPartition] ?? makeDefaultAppState()) };
 		this.activeAppId = newAppId;
 		this.notifyPrefs(nextPartition);
 		this.commit();
 		this.scheduleGlobalWrite();
 	};
 
-	/** Applies an updater to the active partition's slice and schedules a write. */
-	private updateActive(updater: (prev: AppWorkspaceState) => AppWorkspaceState): void {
-		const partition = this.activePartition;
+	/** Keep explicit mutations, not the default values used to render an unloaded slice. */
+	private updatePartition(partition: Partition, update: (prev: AppWorkspaceState) => AppWorkspaceState, replay = update): void {
+		if (!this.partitions[partition] && !this.provisional.has(partition)) this.provisional.set(partition, []);
 		const current = this.partitions[partition] ?? makeDefaultAppState();
-		this.partitions = { ...this.partitions, [partition]: updater(current) };
-		this.commit();
+		this.partitions = { ...this.partitions, [partition]: update(current) };
+		this.provisional.get(partition)?.push(replay);
+		this.dirtyAppPartitions.set(partition, Symbol());
 		this.scheduleAppWrite(partition);
+	}
+
+	/** Applies an updater to the active partition's slice and schedules a write. */
+	private updateActive(updater: (prev: AppWorkspaceState) => AppWorkspaceState, replay = updater): void {
+		const partition = this.activePartition;
+		this.updatePartition(partition, updater, replay);
+		this.commit();
 		// The mirror must see shell-driven changes too (a theme toggle in the
 		// chrome is the same fact as a realm's setPref).
 		this.notifyPrefs(partition);
@@ -522,7 +578,8 @@ export class WorkspaceStore {
 	 * @param patch - Partial prefs to merge.
 	 */
 	public updatePrefs = (patch: Partial<WorkspacePrefs>): void => {
-		this.updateActive((s) => ({ ...s, prefs: { ...s.prefs, ...patch } }));
+		const prefs = { ...patch };
+		this.updateActive((s) => ({ ...s, prefs: { ...s.prefs, ...prefs } }));
 		// theme and sidePanelOpen ALSO live in the shell partition so they
 		// survive app switches — mirror them there.
 		const shellPatch: Record<string, unknown> = {};
@@ -541,7 +598,26 @@ export class WorkspaceStore {
 	 * @param updater - Functional updater over the current appState.
 	 */
 	public updateAppState = (updater: (prev: Record<string, unknown>) => Record<string, unknown>): void => {
-		this.updateActive((s) => ({ ...s, appState: updater(s.appState) }));
+		const partition = this.activePartition;
+		if (this.partitions[partition] && !this.provisional.has(partition)) {
+			this.updateActive((s) => ({ ...s, appState: updater(s.appState) }));
+			return;
+		}
+
+		// A caller's updater runs once. On hydration only keys changed in the
+		// provisional view are applied, so unknown saved keys are not removed.
+		const before = { ...this.appStateFor(partition) };
+		const after = updater(this.appStateFor(partition));
+		const changed = Object.fromEntries(Object.entries(after).filter(([key, value]) => !Object.prototype.hasOwnProperty.call(before, key) || !Object.is(before[key], value)));
+		const deleted = Object.keys(before).filter((key) => !Object.prototype.hasOwnProperty.call(after, key));
+		this.updateActive(
+			(s) => ({ ...s, appState: after }),
+			(s) => {
+				const appState = { ...s.appState, ...changed };
+				for (const key of deleted) delete appState[key];
+				return { ...s, appState };
+			},
+		);
 	};
 
 	/**
@@ -565,12 +641,12 @@ export class WorkspaceStore {
 			this.shellSettings = next;
 			this.scheduleGlobalWrite();
 		} else {
-			const current = this.partitions[partition] ?? makeDefaultAppState();
-			const next = { ...(current.settings ?? {}) };
-			if (value === undefined) delete next[key];
-			else next[key] = value;
-			this.partitions = { ...this.partitions, [partition]: { ...current, settings: next } };
-			this.scheduleAppWrite(partition);
+			this.updatePartition(partition, (current) => {
+				const settings = { ...(current.settings ?? {}) };
+				if (value === undefined) delete settings[key];
+				else settings[key] = value;
+				return { ...current, settings };
+			});
 		}
 		this.commit();
 		this.notifyPrefs(partition);
@@ -637,9 +713,7 @@ export class WorkspaceStore {
 			// so the React view re-renders with them.
 			if (key === 'theme' || key === 'sidePanelOpen') this.commit();
 		} else {
-			const current = this.partitions[partition] ?? makeDefaultAppState();
-			this.partitions = { ...this.partitions, [partition]: { ...current, prefs: { ...current.prefs, [key]: value } } };
-			this.scheduleAppWrite(partition);
+			this.updatePartition(partition, (current) => ({ ...current, prefs: { ...current.prefs, [key]: value } }));
 			if (partition === this.activePartition) this.commit();
 		}
 		this.notifyPrefs(partition);
@@ -670,12 +744,12 @@ export class WorkspaceStore {
 	 * @param value - The value, stored verbatim. `undefined` DELETES it.
 	 */
 	public setAppStateKey(partition: Partition, key: string, value: unknown): void {
-		const current = this.partitions[partition] ?? makeDefaultAppState();
-		const appState = { ...current.appState };
-		if (value === undefined) delete appState[key];
-		else appState[key] = value;
-		this.partitions = { ...this.partitions, [partition]: { ...current, appState } };
-		this.scheduleAppWrite(partition);
+		this.updatePartition(partition, (current) => {
+			const appState = { ...current.appState };
+			if (value === undefined) delete appState[key];
+			else appState[key] = value;
+			return { ...current, appState };
+		});
 		if (partition === this.activePartition) this.commit();
 	}
 
@@ -687,42 +761,68 @@ export class WorkspaceStore {
 	 * @param partition - The partition to load.
 	 */
 	public ensurePartition(partition: Partition): Promise<void> {
-		if (partition === SHELL_PARTITION || this.partitions[partition]) return Promise.resolve();
-		// step: concurrent callers share ONE in-flight read — two reads of the
-		// same file race, and the later assignment would drop a write that
-		// landed between them
-		let pending = this.partitionLoads.get(partition);
-		if (!pending) {
-			pending = this.loadPartition(partition).finally(() => {
-				this.partitionLoads.delete(partition);
-			});
-			this.partitionLoads.set(partition, pending);
+		if (partition === SHELL_PARTITION || (this.partitions[partition] && !this.provisional.has(partition))) return Promise.resolve();
+		if (!this.provisional.has(partition)) this.provisional.set(partition, []);
+		if (!this.canSave()) {
+			this.seedPartition(partition);
+			return Promise.resolve();
 		}
+		const existing = this.partitionLoads.get(partition);
+		if (existing) return existing;
+		const pending = this.loadPartition(partition, this.client!, this.connectionRevision).finally(() => {
+			if (this.partitionLoads.get(partition) === pending) this.partitionLoads.delete(partition);
+		});
+		this.partitionLoads.set(partition, pending);
 		return pending;
 	}
 
 	/** In-flight {@link ensurePartition} reads, one per partition. */
 	private partitionLoads = new Map<Partition, Promise<void>>();
 
-	private async loadPartition(partition: Partition): Promise<void> {
+	private seedPartition(partition: Partition): void {
+		if (this.partitions[partition]) return;
+		this.partitions = { ...this.partitions, [partition]: makeDefaultAppState() };
+		this.commit();
+		this.notifyPrefs(partition);
+	}
+
+	private async loadPartition(partition: Partition, client: RocketRideClient, revision: number): Promise<void> {
+		const path = partitionPath(this.workspaceDir, partition);
 		let slice: AppWorkspaceState | undefined;
-		if (this.canSave()) {
+		try {
+			const raw = await client.fsReadJson<AppWorkspaceState>(path);
+			if (raw?.prefs && typeof raw.prefs === 'object' && !Array.isArray(raw.prefs)) slice = { ...raw, appState: raw.appState ?? {} };
+		} catch {
+			if (revision !== this.connectionRevision) return;
 			try {
-				const raw = await this.client!.fsReadJson<AppWorkspaceState>(partitionPath(this.workspaceDir, partition));
-				if (raw?.prefs) slice = raw;
+				// A failed read does not mean the file is missing. Only a complete
+				// parent listing with no matching entry establishes an empty baseline.
+				const slash = path.lastIndexOf('/');
+				const basename = path.slice(slash + 1).toLowerCase();
+				const { entries, count } = await client.fsListDir(path.slice(0, slash));
+				if (
+					Array.isArray(entries) &&
+					entries.length === count &&
+					entries.every((entry) => typeof entry?.name === 'string' && entry.name.length > 0 && (entry.type === 'file' || entry.type === 'dir')) &&
+					// A case variant may name the same file on the server's filesystem.
+					!entries.some(({ name }) => name.toLowerCase() === basename)
+				) {
+					slice = makeDefaultAppState();
+				}
 			} catch {
-				/* no saved state for this partition */
+				// Keep the provisional slice and retry on the next attach or edit.
 			}
 		}
-		// A partition that appeared during the read holds a NEWER write than
-		// the file — keep it.
-		if (this.partitions[partition]) return;
-		// Seed even on failure: an in-memory bag is what makes later writes
-		// land somewhere, and re-reading on every attach would be a round-trip
-		// per realm.
-		this.partitions = { ...this.partitions, [partition]: slice ?? makeDefaultAppState() };
-		// Commit too: the loaded slice may carry a `settings` section, and the
-		// merged snapshot view must reflect it.
+		if (revision !== this.connectionRevision) return;
+		if (!slice) {
+			this.seedPartition(partition);
+			return;
+		}
+		const updates = this.provisional.get(partition) ?? [];
+		this.provisional.delete(partition);
+		const hydrated = updates.reduce((state, update) => update(state), slice);
+		this.partitions = { ...this.partitions, [partition]: partition === this.activePartition ? this.withShellPrefs(hydrated) : hydrated };
+		if (updates.length) this.scheduleAppWrite(partition);
 		this.commit();
 		this.notifyPrefs(partition);
 	}
@@ -754,6 +854,30 @@ export class WorkspaceStore {
 	 * partition writes.
 	 */
 	public dispose(): void {
+		// flushAppWrite skips a partition whose earlier write is still in
+		// flight, and detaching would strand the newer edit. Queue one more
+		// write per such partition behind the in-flight one — whether that one
+		// succeeds or fails. The queued write is tracked in `appWrites` like
+		// any other, so a reconnect serializes behind it instead of writing
+		// the same file concurrently; the revision guard leaves a replacement
+		// workspace untouched.
+		const client = this.client;
+		const revision = this.workspaceRevision;
+		const stranded = [...this.dirtyAppPartitions.keys()]
+			.filter((partition) => this.appWrites.has(partition))
+			.map((partition) => [partition, this.appWrites.get(partition)!] as const);
 		this.flushNow();
+		for (const [partition, inFlight] of stranded) {
+			if (!client) continue;
+			const drain = () => {
+				if (revision !== this.workspaceRevision) return;
+				if (this.appWrites.has(partition)) return; // a reconnect already queued it
+				this.writeAppPartition(partition, client);
+			};
+			void inFlight.then(drain, drain);
+		}
+		// Invalidate old reads, but allow the same store to be reattached after
+		// a StrictMode effect replay.
+		this.setConnection(null, false);
 	}
 }
