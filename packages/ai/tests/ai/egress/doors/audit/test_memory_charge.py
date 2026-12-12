@@ -94,6 +94,22 @@ async def _write_reply(holder):
     return received[0]
 
 
+def _return_large_blocks_at_once():
+    """
+    Make glibc map every block over 1 MiB, so a freed one goes back to the system at once.
+
+    The bytea chunks (25 and 33 MB) can sit under glibc's dynamic mapping threshold (it rises to 32 MiB) once a first block
+    has been freed; glibc then keeps them in the process after the free, and the working set reads as held. The text and
+    json chunks (50 MB) are over it and come back. Nothing happens off glibc (macOS, Windows).
+    """
+    try:
+        import ctypes
+
+        ctypes.CDLL('libc.so.6').mallopt(-3, 1 << 20)  # M_MMAP_THRESHOLD
+    except (OSError, AttributeError):
+        pass  # not glibc: its allocator gives large blocks back itself
+
+
 @pytest.mark.parametrize('shape', sorted(_SHAPES))
 def test_a_large_rows_working_set_never_passes_what_the_pool_counts(shape):
     """Text, bytea and json: the working set's growth stays within the pool's count, from first part to the write."""
@@ -101,6 +117,7 @@ def test_a_large_rows_working_set_never_passes_what_the_pool_counts(shape):
     if not dsn:
         pytest.skip('Set RR_TEST_PG_DSN')
     psutil = pytest.importorskip('psutil')
+    _return_large_blocks_at_once()
     from ai.egress.doors.database import DatabaseBackend
     from ai.egress.doors.memory import MEMORY
     from ai.egress.doors.targets import Target
