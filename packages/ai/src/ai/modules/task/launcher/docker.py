@@ -814,13 +814,14 @@ class DockerStatsSampler:
         """
         self._cli = cli
         self._container_id = container_id
+        self._said = False
 
     async def sample(self) -> Optional[Tuple[float, int]]:
         """
         One reading.
 
         Returns:
-            ``(cpu_percent, memory_bytes)``, or None when stats are unavailable.
+            ``(cpu_percent, memory_bytes)``, or None when stats are unavailable; the first time, the log says why.
         """
         try:
             result = await self._cli.run(
@@ -828,15 +829,34 @@ class DockerStatsSampler:
                 check=False,
             )
             if result.returncode != 0:
+                # --rm: the last sample comes after the task ended, and the container is gone
+                if 'no such container' not in result.stderr.lower():
+                    self._unavailable(result.stderr.strip())
                 return None
             row = json.loads(result.stdout.strip().splitlines()[0])
-        except (OSError, ValueError, IndexError, DockerError):
+        except (OSError, ValueError, IndexError, DockerError) as e:
+            self._unavailable(f'{type(e).__name__}: {e}')
             return None
         cpu = parse_percent(row.get('CPUPerc', ''))
         memory = parse_size(str(row.get('MemUsage', '')).split('/')[0])
         if cpu is None or memory is None:
+            self._unavailable(f'CPU {row.get("CPUPerc")!r}, memory {row.get("MemUsage")!r}')
             return None
         return cpu, memory
+
+    def _unavailable(self, reason: str) -> None:
+        """
+        Say once why the task reads no CPU or memory: a daemon that cannot serve stats answers the same every time.
+
+        Args:
+            reason: What the daemon said, or what could not be read.
+        """
+        if not self._said:
+            self._said = True
+            debug(
+                f'[docker] the stats of {self._container_id[:12]} cannot be read, '
+                f'the task reads no CPU or memory: {reason}'
+            )
 
 
 class DockerLaunch(Launch):
@@ -1383,18 +1403,27 @@ class DockerLauncher(Launcher):
             process: The attached CLI, to stop polling if it already died.
 
         Raises:
-            DockerError: If the container does not start.
+            DockerError: If the container does not start; with the daemon's reason when the CLI gave up.
         """
         for _ in range(200):
             result = await self._cli.run(['inspect', '--format', '{{.State.Status}}', container_id], check=False)
             status = result.stdout.strip()
+            # --rm removes a task that ran and ended and a start the daemon refused alike: the CLI's exit tells which
+            if (result.returncode == 0 and status == 'removing') or (
+                result.returncode != 0 and 'no such' in (result.stderr + result.stdout).lower()
+            ):
+                await process.wait()
+                refusal = await _start_refusal(process)
+                if refusal:
+                    raise DockerError(f'Container {container_id[:12]} did not start: {refusal}')
+                return
             if result.returncode == 0 and status and status != 'created':
                 return
-            # Already run and removed (--rm): the CLI carries its exit code
-            if result.returncode != 0 and 'no such' in (result.stderr + result.stdout).lower():
-                return
             if process.returncode is not None:
-                break
+                # The daemon's reason, a port already allocated for one, is on the CLI's stderr
+                _, said = await process.communicate()
+                detail = said.decode(errors='replace').strip()[-4000:]
+                raise DockerError(f'Container {container_id[:12]} did not start: {detail or "no message"}')
             await asyncio.sleep(0.05)
         raise DockerError(f'Container {container_id[:12]} did not start')
 
@@ -1541,6 +1570,29 @@ class DockerLauncher(Launcher):
         except Exception as e:
             debug(f'[docker] could not remove {container_id[:12]} after a failed start: {e}')
         return False
+
+
+async def _start_refusal(process: asyncio.subprocess.Process) -> str:
+    """
+    The daemon's refusal to start the container, read from the CLI that has exited; '' when the task ran.
+
+    A refused start leaves only the CLI's own error on its stderr, with exit
+    code 1. Otherwise that stderr is the task's, which the engine reads next,
+    so it is put back as it was.
+
+    Args:
+        process: The attached CLI, exited.
+
+    Returns:
+        The refusal's last 4000 characters, or ''.
+    """
+    said = await process.stderr.read()
+    if process.returncode == 1 and said.startswith(b'Error response from daemon:'):
+        return said.decode(errors='replace').strip()[-4000:]
+    process.stderr = asyncio.StreamReader(limit=CONST_SUBPROCESS_BUFFER_LIMIT)
+    process.stderr.feed_data(said)
+    process.stderr.feed_eof()
+    return ''
 
 
 def _network_ip(networks_json: str, network: str) -> str:

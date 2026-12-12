@@ -116,17 +116,33 @@ class FakeStream:
     def close(self):
         self._chunks.put_nowait(b'')
 
-    async def readline(self):
-        return await self._chunks.get()
+    def fail(self, error):
+        """The next read raises ``error``, as a pipe whose transport failed."""
+        self._chunks.put_nowait(error)
 
-    async def read(self, _size=-1):
-        return await self._chunks.get()
+    async def _next(self):
+        chunk = await self._chunks.get()
+        if isinstance(chunk, BaseException):
+            raise chunk
+        return chunk
+
+    async def readline(self):
+        return await self._next()
+
+    async def read(self, size=-1):
+        if size >= 0:
+            return await self._next()
+        # To its end, as asyncio's StreamReader: a read cut short keeps nothing
+        chunks = []
+        while chunk := await self._next():
+            chunks.append(chunk)
+        return b''.join(chunks)
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
-        line = await self._chunks.get()
+        line = await self._next()
         if not line:
             raise StopAsyncIteration
         return line
@@ -160,12 +176,14 @@ class FakeProcess:
         self.killed = False
         self.stdin = FakeStdin(log if log is not None else [])
         self.stdout = FakeStream()
+        self.stderr = FakeStream()
         self._exited = asyncio.Event()
 
     def exit(self, code=0):
         """End by itself, as a watch the API server closed does."""
         self.returncode = code
         self.stdout.close()
+        self.stderr.close()
         self._exited.set()
 
     def kill(self):
@@ -1515,13 +1533,19 @@ async def test_a_forward_that_does_not_come_up_fails_the_start_and_gives_the_por
     server.release_port.assert_called_once_with(20009)
 
 
-async def test_a_forward_that_stays_silent_is_given_up(monkeypatch):
+@pytest.mark.parametrize(
+    'says, expected',
+    [([], 'no message'), (['error: lost connection to pod\n'], 'error: lost connection to pod')],
+    ids=['silent', 'said'],
+)
+async def test_a_forward_that_does_not_listen_in_time_is_given_up_with_what_it_said(monkeypatch, says, expected):
     monkeypatch.setattr(k8, 'CONST_FORWARD_TIMEOUT', 0.05)
     server = _server()
     cli = FakeKubectl()
-    cli.forward_says = []
-    with pytest.raises(K8sError, match='did not listen within 0.05 s'):
+    cli.forward_says = says
+    with pytest.raises(K8sError) as raised:
         await _launcher(cli, server=server).start(_spec())
+    assert str(raised.value) == f'kubectl port-forward to pod {cli.pod} did not listen within 0.05 s: {expected}'
     assert cli.forwards[0].killed
     server.release_port.assert_called_once_with(20009)
 
@@ -1688,8 +1712,8 @@ async def test_terminate_and_kill_delete_the_pod():
     launch.kill()
     await _settle()
     assert cli.deletes('pod') == [
-        ['delete', 'pod', cli.pod, '--grace-period=5', '--wait=false'],
-        ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--wait=false'],
+        ['delete', 'pod', cli.pod, '--grace-period=5', '--ignore-not-found', '--wait=false'],
+        ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--ignore-not-found', '--wait=false'],
     ]
     # Its stream is still up: the engine ended it, nothing was lost
     assert launch.lost is None
@@ -1745,7 +1769,9 @@ async def test_kill_deletes_a_pod_that_shows_no_exit_code(look):
     launch = await _launcher(cli).start(_spec())
     launch.kill()
     await asyncio.gather(*launch._signals)
-    assert cli.deletes('pod') == [['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--wait=false']]
+    assert cli.deletes('pod') == [
+        ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--ignore-not-found', '--wait=false']
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1776,7 +1802,9 @@ async def test_a_pod_that_shows_no_exit_code_after_its_stream_ended_is_lost(phas
     launch.process.exit(1)
     launch.kill()
     await asyncio.gather(*launch._signals)
-    assert cli.deletes('pod') == [['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--wait=false']]
+    assert cli.deletes('pod') == [
+        ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--ignore-not-found', '--wait=false']
+    ]
     assert launch.lost == lost
 
 
@@ -1807,7 +1835,15 @@ async def test_kill_closes_the_attach_stdin_and_terminate_does_not():
     await asyncio.gather(*launch._signals)
     assert cli.attach_process.stdin.closed is True
     # The delete is still asked for: the right may be there
-    assert cli.deletes('pod')[-1] == ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--wait=false']
+    assert cli.deletes('pod')[-1] == [
+        'delete',
+        'pod',
+        cli.pod,
+        '--grace-period=0',
+        '--force',
+        '--ignore-not-found',
+        '--wait=false',
+    ]
 
 
 async def test_a_stop_whose_deletes_the_cluster_refuses_lets_go_and_a_later_stop_signals_again(monkeypatch):
@@ -1832,8 +1868,8 @@ async def test_a_stop_whose_deletes_the_cluster_refuses_lets_go_and_a_later_stop
 
     await asyncio.wait_for(TaskEngine.stop_task(engine, reason='user'), timeout=5)
     signals = [
-        ['delete', 'pod', cli.pod, '--grace-period=5', '--wait=false'],
-        ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--wait=false'],
+        ['delete', 'pod', cli.pod, '--grace-period=5', '--ignore-not-found', '--wait=false'],
+        ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--ignore-not-found', '--wait=false'],
     ]
     assert cli.deletes('pod') == signals * 2
     assert engine.left_running
@@ -1916,6 +1952,17 @@ async def test_a_job_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypat
     assert [line for line in said if f'could not delete job {cli.job}' in line and 'Forbidden' in line]
 
 
+async def test_a_pod_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypatch):
+    """A stop's delete runs in the background, and nobody waits for its answer: the log must say it was refused."""
+    said = []
+    monkeypatch.setattr(k8, 'debug', said.append)
+    cli = FakeKubectl(**{'delete pod': FORBIDDEN})
+    launch = await _launcher(cli).start(_spec())
+    launch.terminate()
+    await asyncio.gather(*launch._signals)
+    assert [line for line in said if f'could not delete pod {cli.pod}' in line and 'Forbidden' in line]
+
+
 # ---------------------------------------------------------------------------
 # The Job goes on a failure at any step
 # ---------------------------------------------------------------------------
@@ -1973,6 +2020,75 @@ async def test_an_attach_that_does_not_take_the_start_stream_is_given_up():
     with pytest.raises(K8sError, match='kubectl attach did not take the task within 0.05 s'):
         await _launcher(cli, start_timeout='0.05').start(_spec())
     assert cli.attach_process.killed
+    assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+
+
+ATTACH_REFUSAL = 'error: unable to upgrade connection: pods "rr-x" is forbidden: cannot create resource "pods/attach"'
+
+
+def _attach_that_breaks(cli, chunks=(), end='exit'):
+    """
+    An attach whose kubectl exits while it takes the start stream, after writing ``chunks`` to its stderr.
+
+    ``end`` is what its stderr does then: 'exit' ends with kubectl, 'held' stays open (as when something
+    kubectl left behind holds it), 'error' fails the next read.
+    """
+    original = cli.attach
+
+    async def broken_attach(args):
+        process = await original(args)
+
+        async def drain():
+            for chunk in chunks:
+                process.stderr.feed(chunk)
+            if end == 'exit':
+                process.exit(1)
+            else:
+                if end == 'error':
+                    process.stderr.fail(ConnectionResetError(104, 'Connection reset by peer'))
+                process.returncode = 1
+                process._exited.set()
+            raise BrokenPipeError
+
+        process.stdin.drain = drain
+        return process
+
+    cli.attach = broken_attach
+
+
+@pytest.mark.parametrize(
+    'chunks, expected',
+    [
+        ([f'{ATTACH_REFUSAL}\n'], ATTACH_REFUSAL),
+        ([f'{"x" * 5000}\n{ATTACH_REFUSAL}\n'], f'{"x" * 5000}\n{ATTACH_REFUSAL}'[-4000:]),
+        (['y' * 3000] * 10 + [f'\n{ATTACH_REFUSAL}\n'], f'{"y" * 30000}\n{ATTACH_REFUSAL}'[-4000:]),
+    ],
+    ids=['refusal', 'long', 'many-chunks'],
+)
+async def test_an_attach_that_ends_while_it_takes_the_start_stream_says_why(chunks, expected):
+    """A role without pods/attach: kubectl says so on stderr and exits, and the write only sees a broken pipe."""
+    cli = FakeKubectl()
+    _attach_that_breaks(cli, chunks)
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec())
+    assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
+    assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+
+
+@pytest.mark.parametrize('end', ['held', 'error'])
+@pytest.mark.parametrize(
+    'chunks, expected', [([], 'no message'), ([f'{ATTACH_REFUSAL}\n'], ATTACH_REFUSAL)], ids=['silent', 'refusal']
+)
+async def test_an_attach_whose_stderr_does_not_end_still_ends_the_start_with_what_it_said(
+    monkeypatch, chunks, expected, end
+):
+    """Something kubectl left behind may hold its stderr open, or the read fails: what came before is kept."""
+    monkeypatch.setattr(k8, 'CONST_LOOK_TIMEOUT', 0.05)
+    cli = FakeKubectl()
+    _attach_that_breaks(cli, chunks, end)
+    with pytest.raises(K8sError) as raised:
+        await asyncio.wait_for(_launcher(cli).start(_spec()), 5)
+    assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
 
 

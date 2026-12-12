@@ -83,28 +83,32 @@ def _engine_on_linux(monkeypatch):
 
 
 class FakeProcess:
-    """The attached ``docker start -a -i``: a pid, a code and the container's stdin."""
+    """The attached ``docker start -a -i``: a pid, a code, the container's stdin and the CLI's stderr."""
 
-    def __init__(self, returncode=None, stdin=None):
-        """A running container's CLI, or one that already exited with ``returncode``."""
+    def __init__(self, returncode=None, stdin=None, stderr=b'', exit_code=-9):
+        """A running container's CLI, which exits with ``exit_code`` once waited for, or one that exited with ``returncode``."""
         self.pid = 777
         self.returncode = returncode
+        self.exit_code = exit_code
         self.killed = False
         self.stdin = stdin
+        self.stderr = asyncio.StreamReader()
+        self.stderr.feed_data(stderr)
+        self.stderr.feed_eof()
 
     def kill(self):
         """SIGKILL: the next wait() reaps it."""
         self.killed = True
 
     async def communicate(self, input=None):
-        """Nothing more to read: reap it as wait() does."""
+        """Reap it as wait() does, and read its stderr to the end."""
         await self.wait()
-        return b'', b''
+        return b'', await self.stderr.read()
 
     async def wait(self):
-        """Exit with the code given, or as killed (-9) when there is none."""
+        """Exit with the code given, or with ``exit_code`` (as killed, -9, unless a test says otherwise)."""
         if self.returncode is None:
-            self.returncode = -9
+            self.returncode = self.exit_code
         return self.returncode
 
 
@@ -131,14 +135,18 @@ class FakeCli:
         self.attach_error = None
         # The attached CLI's stdin: takes everything, unless a test gives one that waits or fails
         self.stdin = _Stdin()
-        # What `inspect --format {{.State.Status}}` answers, in turn; the last one sticks
+        # What `inspect --format {{.State.Status}}` answers, in turn; the last one sticks; 'gone' is no container
         self.states = ['running']
         self.networks = json.dumps({'bridge': {'IPAddress': '172.17.0.5'}})
+        # How the attached CLI ends: FakeProcess's returncode, exit_code and stderr
+        self.start_cli = {}
 
     def _inspect(self, args):
         """Answer the two inspect queries the launcher makes."""
         if '{{.State.Status}}' in args:
             state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+            if state == 'gone':
+                return CliResult(1, '\n', f'Error: No such object: {args[-1]}\n')
             return CliResult(0, state + '\n', '')
         return CliResult(0, self.networks, '')
 
@@ -158,7 +166,7 @@ class FakeCli:
         self.order.append(args[0])
         if self.attach_error:
             raise self.attach_error
-        return FakeProcess(stdin=self.stdin)
+        return FakeProcess(stdin=self.stdin, **self.start_cli)
 
     def commands(self):
         """The subcommands run so far, in order."""
@@ -487,17 +495,24 @@ async def test_create_removes_itself_when_it_exits():
     assert '--rm' in cli.call('create').args
 
 
-async def test_a_container_already_run_and_removed_counts_as_started(monkeypatch):
-    """It exited and --rm removed it before the poll: the CLI's own code is the container's."""
+@pytest.mark.parametrize(
+    'state, code, said',
+    [
+        ('removing', 1, b'task says boom\n'),
+        ('gone', 1, b'task says boom\n'),
+        ('gone', 3, b'Error response from daemon: a docker the task itself ran\n'),
+    ],
+    ids=['removing', 'gone', 'gone-other-code'],
+)
+async def test_a_container_already_run_and_removed_counts_as_started(monkeypatch, state, code, said):
+    """It exited and --rm is removing it, or has: the CLI's own code is the container's, its stderr the task's."""
     monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
     cli = FakeCli(wait=CliResult(1, '', 'Error: No such container: c0ffee'))
-    original = cli._inspect
-    cli.responses['inspect'] = lambda args: (
-        CliResult(1, '', 'Error: No such object: c0ffee') if '{{.State.Status}}' in args else original(args)
-    )
+    cli.states = ['created', state]
+    cli.start_cli = {'exit_code': code, 'stderr': said}
     launch = await _launcher(cli, publish='true').start(_spec())
-    launch.process.returncode = 3
-    assert await launch.wait() == 3
+    assert await launch.process.stderr.read() == said
+    assert await launch.wait() == code
 
 
 async def test_create_carries_the_isolation_and_limits():
@@ -948,22 +963,30 @@ async def test_exit_is_watched_only_once_the_container_has_started(monkeypatch):
     assert await launch.wait() == 42
 
 
-async def test_a_container_that_never_starts_is_removed(monkeypatch):
-    """The CLI died while the container was still only created: an error, and the container goes."""
+START_REFUSAL = 'Error response from daemon: Bind for 127.0.0.1:20009 failed: port is already allocated'
+LONG_START_REFUSAL = f'Error response from daemon: {"x" * 5000} port is already allocated'
+
+
+@pytest.mark.parametrize(
+    'states, end, said',
+    [
+        (['created'], {'returncode': 1}, START_REFUSAL),
+        (['created'], {'returncode': 1}, LONG_START_REFUSAL),
+        (['created', 'removing'], {'exit_code': 1}, START_REFUSAL),
+        (['created', 'gone'], {'exit_code': 1}, START_REFUSAL),
+        (['created', 'gone'], {'exit_code': 1}, LONG_START_REFUSAL),
+    ],
+    ids=['created', 'created-long', 'removing', 'gone', 'gone-long'],
+)
+async def test_a_container_that_never_starts_is_removed(monkeypatch, states, end, said):
+    """The daemon refused the start, seen while it is still created or as --rm removes it: its reason, and it goes."""
     monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
     cli = FakeCli()
-    cli.states = ['created']
-    original_attach = cli.attach
-
-    async def dead_attach(args):
-        """Attach, and find the CLI already dead."""
-        process = await original_attach(args)
-        process.returncode = 1
-        return process
-
-    cli.attach = dead_attach
-    with pytest.raises(DockerError, match='did not start'):
+    cli.states = states
+    cli.start_cli = dict(end, stderr=f'{said}\n'.encode())
+    with pytest.raises(DockerError) as raised:
         await _launcher(cli).start(_spec())
+    assert str(raised.value) == f'Container c0ffee did not start: {said[-4000:]}'
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
     assert 'wait' not in cli.commands()
 
@@ -1714,11 +1737,36 @@ async def test_stats_sampler_reads_cpu_and_memory():
     assert cli.calls[0].args == ['stats', '--no-stream', '--format', '{{json .}}', 'c0ffee']
 
 
-@pytest.mark.parametrize('result', [CliResult(1, '', 'gone'), CliResult(0, 'not json', ''), CliResult(0, '', '')])
-async def test_stats_sampler_returns_none_when_it_cannot_read(result):
-    """A failed or unreadable docker stats is no reading."""
-    cli = FakeCli(stats=result)
+@pytest.mark.parametrize(
+    'result, why',
+    [
+        (
+            CliResult(1, '', 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is it running?'),
+            'Cannot connect to the Docker daemon',
+        ),
+        (CliResult(0, 'not json', ''), 'JSONDecodeError'),
+        (CliResult(0, '', ''), 'IndexError'),
+        (CliResult(0, json.dumps({'CPUPerc': '--', 'MemUsage': '-- / --'}), ''), "CPU '--', memory '-- / --'"),
+    ],
+    ids=['refused', 'not-json', 'empty', 'no-values'],
+)
+async def test_stats_sampler_returns_none_when_it_cannot_read_and_says_why_once(monkeypatch, result, why):
+    """A failed or unreadable docker stats is no reading; the log says why, once per task, not at every sample."""
+    said = []
+    monkeypatch.setattr(dk, 'debug', said.append)
+    sampler = DockerStatsSampler(FakeCli(stats=result), 'c0ffee')
+    assert await sampler.sample() is None
+    assert await sampler.sample() is None
+    assert len(said) == 1 and said[0].startswith('[docker] the stats of c0ffee cannot be read') and why in said[0]
+
+
+async def test_stats_sampler_says_nothing_of_a_container_already_gone(monkeypatch):
+    """The last sample comes after the task ended, when --rm has removed the container: no reading, and no line."""
+    said = []
+    monkeypatch.setattr(dk, 'debug', said.append)
+    cli = FakeCli(stats=CliResult(1, '', 'Error response from daemon: No such container: c0ffee\n'))
     assert await DockerStatsSampler(cli, 'c0ffee').sample() is None
+    assert said == []
 
 
 async def test_stats_sampler_returns_none_when_docker_does_not_answer():

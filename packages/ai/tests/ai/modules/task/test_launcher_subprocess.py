@@ -240,6 +240,61 @@ async def test_a_task_file_that_cannot_be_written_is_removed(monkeypatch, tmp_pa
     assert os.listdir(tmp_path) == []
 
 
+def _refuse(path):
+    """A removal the system refuses, as Windows does while another handle holds the file."""
+    raise PermissionError(13, 'Permission denied', path)
+
+
+@pytest.mark.parametrize('refused', [True, False], ids=['refused', 'already-gone'])
+async def test_a_task_file_left_on_disk_is_named_in_the_log(monkeypatch, launches, refused):
+    """It holds the run's resolved secrets: a refused removal is logged, a file already gone is not; the port goes back."""
+    said = []
+    monkeypatch.setattr(spawn, 'debug', said.append)
+    server = _server()
+    launch = await SubprocessLauncher(server).start(_spec())
+    taskpath = launches[0][0][2]
+    if refused:
+        monkeypatch.setattr(spawn.os, 'remove', _refuse)
+    else:
+        os.remove(taskpath)
+
+    await launch.cleanup()
+
+    server.release_port.assert_called_once_with(20007)
+    logged = [line for line in said if taskpath in line]
+    assert len(logged) == (1 if refused else 0)
+    assert all('Permission denied' in line for line in logged)
+
+
+def _gone(path):
+    """A removal of a file something else removed first, as a temp cleaner may while the write is pending."""
+    raise FileNotFoundError(2, 'No such file or directory', path)
+
+
+@pytest.mark.parametrize('remove', [_refuse, _gone], ids=['refused', 'already-gone'])
+async def test_a_half_written_task_file_left_on_disk_is_named_in_the_log(monkeypatch, tmp_path, remove):
+    """The write fails: a refused removal names the file in the log, one already gone does not; the write's error is raised."""
+    said = []
+    monkeypatch.setattr(spawn, 'debug', said.append)
+
+    async def full_disk(func, *args):
+        """The write fails as on a full disk."""
+        raise OSError(28, 'No space left on device')
+
+    monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
+    monkeypatch.setattr(spawn.asyncio, 'to_thread', full_disk)
+    monkeypatch.setattr(spawn.os, 'remove', remove)
+
+    with pytest.raises(OSError, match='No space left'):
+        await spawn.write_task_file('task-1', b'{"secret": "x"}')
+
+    if remove is _gone:
+        assert said == []
+    else:
+        (left,) = os.listdir(tmp_path)
+        assert len(said) == 1 and left in said[0] and 'Permission denied' in said[0]
+
+
 # ---------------------------------------------------------------------------
 # VS Code subprocess debugging
 # ---------------------------------------------------------------------------
