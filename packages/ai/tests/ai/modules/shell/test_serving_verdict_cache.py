@@ -297,7 +297,7 @@ def test_the_refusal_is_the_one_404_and_is_never_stored(monkeypatch):
     account = _Account()
     account.subscription_versions = (1,)
     _setup(monkeypatch, account)
-    request = SimpleNamespace(cookies={shell_mod._APP_COOKIE: 'tok'})
+    request = SimpleNamespace(cookies={shell_mod._APP_COOKIE: 'tok'}, headers={})
 
     try:
         asyncio.run(shell_mod._serve_versioned(request, 'app', 'app.x', 1, ['remoteEntry.js']))

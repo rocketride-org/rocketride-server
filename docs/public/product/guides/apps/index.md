@@ -199,6 +199,16 @@ npx rsbuild build
 
 A local build only checks that the app compiles. Nothing serves `./dist/`, and hosting it yourself does not make the app load: the shell only loads a version that the server built. To ship the app, deploy it from the Deploy tab of the [App Builder](/clients/vscode/app-builder), or with `rocketride app deploy`. That uploads your source, the server builds it into the next version, and publishing that version makes it available to its audience.
 
+#### How a built version is served
+
+The shell loads a version's build output as subresources, so the server serves each file by its extension:
+
+- These extensions are served inline: `.js`, `.mjs`, `.cjs`, `.css`, `.json`, `.map`, `.wasm`, `.txt`, `.woff`, `.woff2`, `.ttf`, `.otf`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.ico`, `.mp4`, `.webm`, `.mp3`, `.wav` and `.ogg`.
+- Every other file is served as a download, in a sandbox. That includes HTML, SVG, XML and PDF, and any extension not listed above, such as `.bmp` or `.flac`. An `<img>` still shows an SVG, but opening the file's URL does not render it.
+- A request to register a file as a service worker gets a 404. An app cannot install a service worker from its build output.
+
+Files are cached by the browser for at most an hour.
+
 ---
 
 ## The App Manifest
