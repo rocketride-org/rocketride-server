@@ -60,7 +60,7 @@ from ai.modules.task.launcher import LaunchSpec, create_launcher
 from ai.modules.task.launcher import k8s as k8
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.base import CONST_LAUNCH_LINE_FLAG, LaunchLine
-from ai.modules.task.launcher.docker import CliResult
+from ai.modules.task.launcher.docker import UV_OFFLINE_INDEX_NAMES, CliResult
 from ai.modules.task.launcher.k8s import (
     BOOTSTRAP,
     K8sError,
@@ -395,6 +395,22 @@ def test_config_takes_server_config_over_environment_over_defaults(monkeypatch):
     assert cfg['image_pull_policy'] == 'Never'
 
 
+def test_config_installs_offline_unless_told_otherwise(monkeypatch):
+    """uv_offline is true by default; RR_K8S_UV_OFFLINE or the server config turn it off, in any case."""
+    monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
+    assert k8s_config({}, {})['uv_offline'] == 'true'
+    assert k8s_config({}, {'RR_K8S_UV_OFFLINE': ' False '})['uv_offline'] == 'false'
+    assert k8s_config({'k8s': {'uv_offline': False}}, {})['uv_offline'] == 'false'
+    # An index in PyPI's place goes with false only; one added to PyPI's keeps the image's cache in reach
+    mirror = 'https://mirror.example/simple'
+    assert k8s_config({}, {'UV_INDEX_URL': mirror, 'RR_K8S_UV_OFFLINE': 'false'})['uv_offline'] == 'false'
+    # The server config wins over the variable: the way out it names is the config's key
+    with pytest.raises(ValueError, match='k8s.uv_offline to false in the server configuration') as refused:
+        k8s_config({'k8s': {'uv_offline': 'true'}}, {'UV_INDEX_URL': mirror, 'RR_K8S_UV_OFFLINE': 'false'})
+    assert 'RR_K8S_UV_OFFLINE' not in str(refused.value)
+    assert k8s_config({}, {'UV_EXTRA_INDEX_URL': mirror, 'UV_INDEX': mirror})['uv_offline'] == 'true'
+
+
 def test_config_never_pulls_the_default_image(monkeypatch):
     """No registry publishes rocketride/node under that name: only an image of another name is pulled."""
     monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
@@ -430,6 +446,7 @@ def test_config_defaults(monkeypatch):
         'runtime_class': '',
         'start_timeout': '120',
         'ttl': '600',
+        'uv_offline': 'true',
     }
 
 
@@ -461,6 +478,9 @@ def test_config_takes_the_pull_policy_in_any_case(monkeypatch):
         ({'RR_K8S_TOLERATIONS': '{"key": "dedicated"}'}, 'tolerations'),
         ({'RR_K8S_NODE': 'same'}, 'NODE_NAME'),
         ({'RR_K8S_INSTANCE': '...'}, 'instance'),
+        ({'RR_K8S_UV_OFFLINE': 'yes'}, 'uv_offline'),
+        ({'UV_INDEX_URL': 'https://mirror.example/simple'}, 'UV_INDEX_URL.*RR_K8S_UV_OFFLINE=false'),
+        ({'UV_DEFAULT_INDEX': 'https://mirror.example/simple'}, 'UV_DEFAULT_INDEX.*RR_K8S_UV_OFFLINE=false'),
     ],
 )
 def test_config_refuses_what_it_cannot_use(monkeypatch, environ, named):
@@ -1221,6 +1241,24 @@ async def test_task_file_and_environment_go_in_on_the_attach_stdin():
     assert env['MULTI'] == 'line one\nline two'
 
 
+async def test_a_task_installs_its_packages_offline_by_default():
+    """UV_OFFLINE=1 is in the start stream, whether the engine passed another value or none: uv uses the image's cache."""
+    cli = FakeKubectl()
+    await _launcher(cli).start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    assert cli.task_environment()['UV_OFFLINE'] == '1'
+
+
+async def test_uv_offline_false_leaves_the_engines_own_choice():
+    """Turned off, the launcher sets nothing: the pod gets the engine's UV_OFFLINE, if it passes one."""
+    told = FakeKubectl()
+    await _launcher(told, uv_offline='false').start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    assert told.task_environment()['UV_OFFLINE'] == '0'
+
+    untold = FakeKubectl()
+    await _launcher(untold, uv_offline='false').start(_spec())
+    assert 'UV_OFFLINE' not in untold.task_environment()
+
+
 async def test_host_only_variables_stay_out():
     spec = _spec()
     # Every home and model-cache name task_home knows: a pod keeps the image's home
@@ -1240,10 +1278,11 @@ async def test_host_only_variables_stay_out():
     )
     spec.env.update({name: f'/host/{name}' for name in host_paths})
     spec.env['PIP_INDEX_URL'] = 'https://pypi.example.com/simple'
+    spec.env['UV_NO_CACHE'] = '1'
     cli = FakeKubectl()
     await _launcher(cli).start(spec)
     env = cli.task_environment()
-    for host_only in ('PATH', 'HOME', 'UV_CACHE_DIR', 'XDG_CACHE_HOME'):
+    for host_only in ('PATH', 'HOME', 'UV_CACHE_DIR', 'UV_NO_CACHE', 'XDG_CACHE_HOME'):
         assert host_only not in env
     assert [name for name in _LAUNCH_HOME_NAMES if name in env] == []
     assert [name for name in host_paths if name in env] == []
@@ -2618,7 +2657,7 @@ def test_k8s_is_a_runtime_and_never_the_default():
 @pytest.fixture
 def _no_k8s_environment(monkeypatch):
     """Settings exported in the developer's shell do not reach the launcher."""
-    for name in [n for n in os.environ if n.startswith('RR_K8S_')]:
+    for name in [n for n in os.environ if n.startswith('RR_K8S_') or n in UV_OFFLINE_INDEX_NAMES]:
         monkeypatch.delenv(name)
 
 

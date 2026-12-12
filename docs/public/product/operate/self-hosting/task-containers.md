@@ -57,6 +57,7 @@ Everything else is set in the engine's environment or its `.env` file:
 | `RR_DOCKER_MOUNTS`     | none                        | Comma-separated names of variables that name host directories a task needs; each is mounted read-only at `/opt/mounts/<name>`, and the variable points there inside the container. The node tests use it for their mocks. |
 | `RR_DOCKER_LOG_DRIVER` | `none`                      | The containers' log driver. Task output always reaches the engine; `json-file` also makes `docker logs` work while a task runs.                                                                                           |
 | `RR_DOCKER_INSTANCE`   | `<hostname>:<engine port>`  | Labels the engine's containers. It must stay the same across restarts so the engine can remove containers an earlier run left behind.                                                                                     |
+| `RR_DOCKER_UV_OFFLINE` | `true`                      | `true` starts each task with `UV_OFFLINE=1`: its nodes' packages come from the image's wheel cache, with no package index (see [Node packages](#node-packages)). `false` lets a task download what the cache lacks.       |
 
 The engine's server configuration can set the same values under its `docker`
 key, named as the variables are without `RR_DOCKER_` and in lower case
@@ -122,12 +123,64 @@ the task only when `RR_DOCKER_MOUNTS` or `RR_K8S_MOUNTS` names it. The task
 keeps the image's own home, new with each container. A task whose
 `RR_DOCKER_MOUNTS` or `RR_K8S_MOUNTS` names one of the variables that stay out
 is not started. Values reach the container by name, never on a command line.
+A task also gets `UV_OFFLINE=1` unless `RR_DOCKER_UV_OFFLINE` or
+`RR_K8S_UV_OFFLINE` is `false` (see [Node packages](#node-packages)): uv then
+downloads nothing, so what an index or find-links URL named here would serve
+must already be in its cache. It never gets
+the engine's `UV_NO_CACHE`: the cache it installs from is the image's.
 
 Every variable a task gets is visible to anyone who can run `docker inspect` on
 its container. Treat access to the Docker daemon as access to those values.
 This launch's egress token is not among them: as for a child process, the
 engine writes it to the task's standard input once the container has started,
 so neither the container's settings nor its task file hold it.
+
+## Node packages
+
+The node image holds a cache of the wheels its nodes need (`/opt/uv-cache`),
+not the packages installed. A task installs the packages of the nodes it loads
+from that cache into its own container as they load: a second or two for
+`llm_openai`'s. By default it does so with `UV_OFFLINE=1`, so uv takes every
+package from the cache and asks no package index: installing the nodes'
+packages needs no internet access, and a network that drops its traffic
+instead of refusing it does not hold the install. `UV_OFFLINE` is uv's setting,
+not a network control: code in a task that calls pip, or clears the variable,
+still reaches whatever the network allows. With `RR_DOCKER_UV_OFFLINE` (or
+`RR_K8S_UV_OFFLINE`) set to `false`, a task downloads what the cache lacks on
+every start, from PyPI or the index the engine passes it (see
+[Environment](#environment)); a run that names a published node gets the
+engine's index only when `RR_SUBPROCESS_ENV` lists its name exactly. The task
+then gets `UV_OFFLINE` only if the engine passes one.
+
+The cache was filled from PyPI, and offline, uv looks only in the cache of the
+index it uses. So with `true`, no task starts while the engine's environment
+sets `UV_INDEX_URL` or `UV_DEFAULT_INDEX` to another index than PyPI's own
+`https://pypi.org/simple` (spelled exactly so): the engine logs that the task
+runtime is not ready, each task start fails with an error naming the variable,
+and containers an earlier run left behind stay until the engine starts with a
+setting it can use. Set `RR_DOCKER_UV_OFFLINE` (or `RR_K8S_UV_OFFLINE`) to
+`false` to have tasks download from that index; where the server configuration
+sets `uv_offline` under its `docker` (or `k8s`) key, set it there, since it wins
+over the variable. Or remove the index variable. An index added to PyPI's
+(`UV_EXTRA_INDEX_URL`, `UV_INDEX`) and `UV_FIND_LINKS` leave offline installs
+working.
+
+An image of your own (`RR_DOCKER_IMAGE`, `RR_K8S_IMAGE`) needs such a cache too,
+holding its nodes' packages at the image's `UV_CACHE_DIR`; without one, set
+`uv_offline` to `false`.
+
+The cache leaves out the local inference runtimes, torch and onnxruntime: a
+task is meant to run its models on a model server (`--modelserver`). Without
+one, these nodes run their model in the task, and with `UV_OFFLINE=1` they
+fail to load, uv saying that a package needs to be downloaded from a registry:
+`anonymize`, `audio_transcribe`, `audio_tts`, `background_removal`,
+`caption`, `depth_estimate`, `detect`, `detect_segment`, `embedding_image`,
+`embedding_transformer`, `embedding_video`, `face_detection`, `ner`, `ocr`
+and `pose_estimation`. Give such tasks a model server, or set the variable to
+`false` where tasks can reach an index: torch alone is several gigabytes,
+downloaded again by every task. A run that names a published node whose
+packages the cache lacks is refused before it starts, the error naming the node
+as one that cannot be installed with the server; only `false` helps there.
 
 ## Files and storage
 
@@ -189,7 +242,8 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
 ## Known limits
 
 - No GPU reaches a task container, so a node that would compute on a local GPU
-  runs on the CPU. Use a model server for GPU work.
+  runs on the CPU, and only where the task may download torch (see
+  [Node packages](#node-packages)). Use a model server for GPU work.
 - Nodes that work on the engine host's own files see only the container's.
 - A task runs the nodes in the image and the packaged nodes its run loads. A
   custom node that only the engine's own `nodes/` directory holds is not
@@ -313,6 +367,7 @@ Everything else is set in the engine's environment or its `.env` file:
 | `RR_K8S_RUNTIME_CLASS`                        | none                                               | The pods' runtime class.                                                                                                                                                                                                                                      |
 | `RR_K8S_START_TIMEOUT`                        | `120`                                              | Seconds a task's pod may take to run before the start fails.                                                                                                                                                                                                  |
 | `RR_K8S_TTL`                                  | `600`                                              | Seconds the cluster keeps a finished Job the engine did not remove itself.                                                                                                                                                                                    |
+| `RR_K8S_UV_OFFLINE`                           | `true`                                             | As `RR_DOCKER_UV_OFFLINE` under docker: `true` starts each task with `UV_OFFLINE=1`, so its pod installs its nodes' packages with no package index (see [Node packages](#node-packages)).                                                                     |
 
 The engine's server configuration can set the same values under its `k8s`
 key, named as the variables are without `RR_K8S_` and in lower case
