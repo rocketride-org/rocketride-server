@@ -70,6 +70,7 @@ from ai.modules.task.task_home import CONST_MODEL_CACHE_NAMES, CONST_TASK_HOME_N
 from ai.modules.task.types import EngineState
 
 from .test_launch_line import EGRESS, _secrets_in, _Stdin
+from .test_task_engine import _stop_while_starting
 
 LINUX_ENGINE = {'OSType': 'linux', 'OperatingSystem': 'Ubuntu 22.04.4 LTS'}
 DOCKER_DESKTOP = {'OSType': 'linux', 'OperatingSystem': 'Docker Desktop (containerized)'}
@@ -1392,6 +1393,25 @@ async def test_a_failure_after_create_removes_the_container(failing, monkeypatch
         cli.networks = json.dumps({'bridge': {'IPAddress': ''}})
     with pytest.raises((DockerError, OSError)):
         await _launcher(cli).start(_spec())
+    assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
+
+
+async def test_a_stop_while_the_container_starts_cancels_the_start_and_removes_it(monkeypatch):
+    """A daemon slow to take the task file: the stop does not wait out the CLI's timeout for each step (#3503)."""
+    cli = FakeCli()
+    reached = asyncio.Event()
+    original = cli.run
+
+    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
+        """The fake CLI, with the copy of the task file into the container never coming back."""
+        result = await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
+        if args[0] == 'cp':
+            reached.set()
+            await asyncio.Event().wait()
+        return result
+
+    cli.run = run
+    await _stop_while_starting(_launcher(cli), reached, monkeypatch)
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
 
 
