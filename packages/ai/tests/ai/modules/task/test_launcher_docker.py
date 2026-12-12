@@ -1317,7 +1317,7 @@ async def test_a_create_that_fails_for_another_reason_says_so():
 
 @pytest.mark.full
 async def test_a_cancelled_command_is_killed_and_reaped(monkeypatch):
-    """A task stopped while docker create runs: the command does not go on to make a container nobody removes."""
+    """A command cancelled while it runs is killed and reaped: it does not go on alone."""
     started = []
     real_exec = asyncio.create_subprocess_exec
 
@@ -1466,39 +1466,70 @@ async def test_a_stop_while_the_container_starts_cancels_the_start_and_removes_i
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
 
 
-@pytest.mark.parametrize('cut', ['stop', 'timeout'])
-async def test_a_create_cut_short_removes_the_container_the_daemon_made(cut, monkeypatch):
-    """The daemon makes the container, but its docker create is cut short - a stop, or the CLI's timeout - and no id
-    comes back: the rollback removes the container by the name it was created under (#3503).
+async def test_a_create_timed_out_removes_the_container_the_daemon_made():
+    """The daemon made the container, but the CLI's timeout cut its docker create short and no id came back: the
+    rollback removes the container by the name it was created under (#3503).
     """
     cli = FakeCli()
-    reached = asyncio.Event()
-    # The daemon's containers, by name and by id
+    # The daemon's containers, by name
     made = set()
     original = cli.run
 
     async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI over a fake daemon, whose create makes the container but never answers."""
+        """The fake CLI over a fake daemon, whose create makes the container but does not answer in time."""
         result = await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
         if args[0] == 'create':
-            made.update({'c0ffee', args[args.index('--name') + 1] if '--name' in args else 'c0ffee'})
-            if cut == 'timeout':
-                raise DockerError('docker create timed out after 60 s')
-            reached.set()
-            await asyncio.Event().wait()
-        if args[0] == 'rm' and made.intersection(args[2:]):
-            made.clear()
+            made.add(args[args.index('--name') + 1])
+            raise DockerError('docker create timed out after 60 s')
+        if args[0] == 'rm':
+            made.difference_update(args[2:])
         return result
 
     cli.run = run
     server = _server()
-    launcher = _launcher(cli, server=server, publish='true')
-    if cut == 'stop':
-        await _stop_while_starting(launcher, reached, monkeypatch)
-    else:
-        with pytest.raises(DockerError, match='timed out'):
-            await launcher.start(_spec())
+    with pytest.raises(DockerError, match='timed out'):
+        await _launcher(cli, server=server, publish='true').start(_spec())
     assert not made, 'the container the daemon made is left'
+    create = cli.call('create').args
+    assert cli.calls[-1].args == ['rm', '-f', create[create.index('--name') + 1]]
+    server.release_port.assert_called_once_with(20009)
+
+
+async def test_a_stop_during_create_removes_the_container_the_daemon_makes_after_it(monkeypatch):
+    """A stop while docker create runs: the daemon makes the container even when its CLI is killed, and an rm -f by
+    name right after the kill finds nothing yet (measured on Linux, #3503). The start waits for the create's answer,
+    then removes the container by its name.
+    """
+    cli = FakeCli()
+    reached = asyncio.Event()
+    # The daemon's containers, by name, and the creates it is still making
+    made, making = set(), []
+    original = cli.run
+
+    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
+        """The fake CLI over a fake daemon that makes the container 0.2 s after the create came, CLI killed or not."""
+        result = await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
+        if args[0] == 'create':
+            name = args[args.index('--name') + 1]
+
+            async def make():
+                """The daemon's own create: a cancel of the CLI does not reach it."""
+                await asyncio.sleep(0.2)
+                made.add(name)
+
+            making.append(asyncio.ensure_future(make()))
+            reached.set()
+            # The CLI answers once the daemon has made the container
+            await asyncio.shield(making[-1])
+        if args[0] == 'rm':
+            made.difference_update(args[2:])
+        return result
+
+    cli.run = run
+    server = _server()
+    await _stop_while_starting(_launcher(cli, server=server, publish='true'), reached, monkeypatch)
+    await asyncio.gather(*making)
+    assert not made, 'the container the daemon made after the stop is left'
     create = cli.call('create').args
     assert cli.calls[-1].args == ['rm', '-f', create[create.index('--name') + 1]]
     server.release_port.assert_called_once_with(20009)

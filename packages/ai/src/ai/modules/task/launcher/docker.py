@@ -820,8 +820,8 @@ class DockerCli:
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(stdin), timeout)
         except BaseException as e:
-            # A timeout or a cancel: the command does not go on alone (a create would leave a
-            # container nobody removes), and its pipes are read to their end, or it is never reaped
+            # A timeout or a cancel: the command does not go on alone, and its pipes are read to
+            # their end, or it is never reaped
             if process.returncode is None:
                 try:
                     process.kill()
@@ -1639,10 +1639,21 @@ class DockerLauncher(Launcher):
                 port = self._server.assign_port()
             env = self.container_env(spec, overrides)
             args = self.create_args(spec, env, mounts, port, name)
-            # Until the daemon answers, the container may be made: a create cut short (a stop, the CLI's
-            # timeout) gives no id, and the rollback removes it by its name
+            # Until the daemon answers, the container may be made: a create the CLI's timeout cut short gives
+            # no id, and the rollback removes it by its name
             container_id = name
-            created = await self._cli.run(args, env=self.cli_env(env), check=False)
+            creating = asyncio.ensure_future(self._cli.run(args, env=self.cli_env(env), check=False))
+            try:
+                created = await asyncio.shield(creating)
+            except asyncio.CancelledError:
+                # A stop waits for the daemon's answer, through further cancels: the daemon makes the container
+                # even when the CLI is killed, after an rm -f by name has found nothing (measured on Linux)
+                while not creating.done():
+                    try:
+                        await asyncio.wait([creating])
+                    except asyncio.CancelledError:
+                        pass
+                raise
             if created.returncode != 0:
                 # Refused: no container was made
                 container_id = ''

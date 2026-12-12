@@ -442,9 +442,9 @@ Get-CimInstance Win32_Process -Filter "Name='engine.exe'" |
 ```
 
 **docker.** Every task container is named `rr-<task id>-<12 hex>`, a name
-chosen before `docker create` runs, so a start stopped (or a create timed
-out) while the create was on its way removes by that name what the daemon
-made. It carries two labels:
+chosen before `docker create` runs, so a create timed out on its way is
+removed by that name; a start stopped during the create waits for the
+create's answer, then removes the container. It carries two labels:
 `rocketride.task` (the task id) and `rocketride.eas` (the engine instance).
 
 ```bash
