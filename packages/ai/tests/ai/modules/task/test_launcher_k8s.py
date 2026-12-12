@@ -116,17 +116,33 @@ class FakeStream:
     def close(self):
         self._chunks.put_nowait(b'')
 
-    async def readline(self):
-        return await self._chunks.get()
+    def fail(self, error):
+        """The next read raises ``error``, as a pipe whose transport failed."""
+        self._chunks.put_nowait(error)
 
-    async def read(self, _size=-1):
-        return await self._chunks.get()
+    async def _next(self):
+        chunk = await self._chunks.get()
+        if isinstance(chunk, BaseException):
+            raise chunk
+        return chunk
+
+    async def readline(self):
+        return await self._next()
+
+    async def read(self, size=-1):
+        if size >= 0:
+            return await self._next()
+        # To its end, as asyncio's StreamReader: a read cut short keeps nothing
+        chunks = []
+        while chunk := await self._next():
+            chunks.append(chunk)
+        return b''.join(chunks)
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
-        line = await self._chunks.get()
+        line = await self._next()
         if not line:
             raise StopAsyncIteration
         return line
@@ -1517,13 +1533,19 @@ async def test_a_forward_that_does_not_come_up_fails_the_start_and_gives_the_por
     server.release_port.assert_called_once_with(20009)
 
 
-async def test_a_forward_that_stays_silent_is_given_up(monkeypatch):
+@pytest.mark.parametrize(
+    'says, expected',
+    [([], 'no message'), (['error: lost connection to pod\n'], 'error: lost connection to pod')],
+    ids=['silent', 'said'],
+)
+async def test_a_forward_that_does_not_listen_in_time_is_given_up_with_what_it_said(monkeypatch, says, expected):
     monkeypatch.setattr(k8, 'CONST_FORWARD_TIMEOUT', 0.05)
     server = _server()
     cli = FakeKubectl()
-    cli.forward_says = []
-    with pytest.raises(K8sError, match='did not listen within 0.05 s'):
+    cli.forward_says = says
+    with pytest.raises(K8sError) as raised:
         await _launcher(cli, server=server).start(_spec())
+    assert str(raised.value) == f'kubectl port-forward to pod {cli.pod} did not listen within 0.05 s: {expected}'
     assert cli.forwards[0].killed
     server.release_port.assert_called_once_with(20009)
 
@@ -2004,20 +2026,28 @@ async def test_an_attach_that_does_not_take_the_start_stream_is_given_up():
 ATTACH_REFUSAL = 'error: unable to upgrade connection: pods "rr-x" is forbidden: cannot create resource "pods/attach"'
 
 
-def _attach_that_breaks(cli, said=None):
-    """An attach whose kubectl exits while it takes the start stream, ``said`` on its stderr; None holds stderr open."""
+def _attach_that_breaks(cli, chunks=(), end='exit'):
+    """
+    An attach whose kubectl exits while it takes the start stream, after writing ``chunks`` to its stderr.
+
+    ``end`` is what its stderr does then: 'exit' ends with kubectl, 'held' stays open (as when something
+    kubectl left behind holds it), 'error' fails the next read.
+    """
     original = cli.attach
 
     async def broken_attach(args):
         process = await original(args)
 
         async def drain():
-            if said is None:
+            for chunk in chunks:
+                process.stderr.feed(chunk)
+            if end == 'exit':
+                process.exit(1)
+            else:
+                if end == 'error':
+                    process.stderr.fail(ConnectionResetError(104, 'Connection reset by peer'))
                 process.returncode = 1
                 process._exited.set()
-            else:
-                process.stderr.feed(said)
-                process.exit(1)
             raise BrokenPipeError
 
         process.stdin.drain = drain
@@ -2027,30 +2057,38 @@ def _attach_that_breaks(cli, said=None):
 
 
 @pytest.mark.parametrize(
-    'said, expected',
+    'chunks, expected',
     [
-        (f'{ATTACH_REFUSAL}\n', ATTACH_REFUSAL),
-        (f'{"x" * 5000}\n{ATTACH_REFUSAL}\n', f'{"x" * 5000}\n{ATTACH_REFUSAL}'[-4000:]),
+        ([f'{ATTACH_REFUSAL}\n'], ATTACH_REFUSAL),
+        ([f'{"x" * 5000}\n{ATTACH_REFUSAL}\n'], f'{"x" * 5000}\n{ATTACH_REFUSAL}'[-4000:]),
+        (['y' * 3000] * 10 + [f'\n{ATTACH_REFUSAL}\n'], f'{"y" * 30000}\n{ATTACH_REFUSAL}'[-4000:]),
     ],
-    ids=['refusal', 'long'],
+    ids=['refusal', 'long', 'many-chunks'],
 )
-async def test_an_attach_that_ends_while_it_takes_the_start_stream_says_why(said, expected):
+async def test_an_attach_that_ends_while_it_takes_the_start_stream_says_why(chunks, expected):
     """A role without pods/attach: kubectl says so on stderr and exits, and the write only sees a broken pipe."""
     cli = FakeKubectl()
-    _attach_that_breaks(cli, said)
+    _attach_that_breaks(cli, chunks)
     with pytest.raises(K8sError) as raised:
         await _launcher(cli).start(_spec())
     assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
 
 
-async def test_an_attach_whose_stderr_stays_open_still_ends_the_start(monkeypatch):
-    """Something kubectl left behind may hold its stderr open: the start reads it no longer than a look."""
+@pytest.mark.parametrize('end', ['held', 'error'])
+@pytest.mark.parametrize(
+    'chunks, expected', [([], 'no message'), ([f'{ATTACH_REFUSAL}\n'], ATTACH_REFUSAL)], ids=['silent', 'refusal']
+)
+async def test_an_attach_whose_stderr_does_not_end_still_ends_the_start_with_what_it_said(
+    monkeypatch, chunks, expected, end
+):
+    """Something kubectl left behind may hold its stderr open, or the read fails: what came before is kept."""
     monkeypatch.setattr(k8, 'CONST_LOOK_TIMEOUT', 0.05)
     cli = FakeKubectl()
-    _attach_that_breaks(cli)
-    with pytest.raises(K8sError, match='ended before it took the task: no message$'):
+    _attach_that_breaks(cli, chunks, end)
+    with pytest.raises(K8sError) as raised:
         await asyncio.wait_for(_launcher(cli).start(_spec()), 5)
+    assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
 
 

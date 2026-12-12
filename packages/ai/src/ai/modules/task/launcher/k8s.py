@@ -553,6 +553,35 @@ async def _discard(stream: asyncio.StreamReader) -> None:
         pass
 
 
+async def _tail(stream: asyncio.StreamReader, limit: float) -> str:
+    """
+    A helper's output up to its end, read for at most ``limit`` seconds: its last 4000 characters.
+
+    A process the helper left behind can hold the output open after the helper
+    ended; what came before the deadline or a read error is kept.
+
+    Args:
+        stream: The output.
+        limit: Seconds to read.
+
+    Returns:
+        The tail, stripped.
+    """
+    received = bytearray()
+
+    async def read() -> None:
+        while chunk := await stream.read(4096):
+            received.extend(chunk)
+            # 4000 characters take at most 16000 bytes
+            del received[:-16000]
+
+    try:
+        await asyncio.wait_for(read(), limit)
+    except (asyncio.TimeoutError, OSError):
+        pass
+    return received.decode(errors='replace').strip()[-4000:]
+
+
 class KubectlCli:
     """Runs the kubectl CLI; tests replace it with a fake that records every argv."""
 
@@ -1632,11 +1661,7 @@ class K8sLauncher(Launcher):
         except OSError:
             # A broken pipe says nothing; the attach's stderr says why, a role without pods/attach for one
             await _stop(process)
-            try:
-                said = (await asyncio.wait_for(process.stderr.read(), CONST_LOOK_TIMEOUT)).decode(errors='replace')
-            except asyncio.TimeoutError:
-                said = ''
-            said = said.strip()[-4000:]
+            said = await _tail(process.stderr, CONST_LOOK_TIMEOUT)
             raise K8sError(f'kubectl attach ended before it took the task: {said or "no message"}') from None
 
     async def _forward(self, pod: str, port: int) -> asyncio.subprocess.Process:
@@ -1670,7 +1695,8 @@ class K8sLauncher(Launcher):
         except asyncio.TimeoutError:
             await _stop(process)
             raise K8sError(
-                f'kubectl port-forward to pod {pod} did not listen within {CONST_FORWARD_TIMEOUT:g} s'
+                f'kubectl port-forward to pod {pod} did not listen within {CONST_FORWARD_TIMEOUT:g} s: '
+                f'{said.strip() or "no message"}'
             ) from None
         except BaseException:
             await _stop(process)

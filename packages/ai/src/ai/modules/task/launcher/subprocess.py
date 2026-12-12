@@ -96,6 +96,8 @@ async def write_task_file(task_id: str, data: bytes) -> str:
         # Part of the resolved secrets may already be in it, and no caller has the path
         try:
             os.remove(taskpath)
+        except FileNotFoundError:
+            pass
         except OSError as e:
             debug(f'Could not remove the task file {taskpath}: {e}')
         raise
