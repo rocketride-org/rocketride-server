@@ -424,8 +424,11 @@ Get-CimInstance Win32_Process -Filter "Name='engine.exe'" |
   Where-Object CommandLine -like '*node.py*' | Select-Object ProcessId, ParentProcessId, CommandLine
 ```
 
-**docker.** Every task container carries two labels: `rocketride.task` (the
-task id) and `rocketride.eas` (the engine instance).
+**docker.** Every task container is named `rr-<task id>-<12 hex>`, a name
+chosen before `docker create` runs, so a start stopped (or a create timed
+out) while the create was on its way removes by that name what the daemon
+made. It carries two labels:
+`rocketride.task` (the task id) and `rocketride.eas` (the engine instance).
 
 ```bash
 docker ps --filter label=rocketride.task

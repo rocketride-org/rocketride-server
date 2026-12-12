@@ -49,6 +49,7 @@ import stat
 import sys
 import tarfile
 import time
+import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit, urlunsplit
@@ -333,6 +334,25 @@ def engine_version() -> str:
     from rocketlib import getVersion
 
     return '.'.join(str(getVersion()['version']).split('.')[:3])
+
+
+def container_name(task_id: str) -> str:
+    """
+    A new container name for a task: ``rr-<task id>-<12 hex>``.
+
+    Chosen before ``docker create`` runs: a create cut short gives no id back
+    while the daemon may make the container all the same, and the rollback
+    finds it by this name. The id is cut to what a name allows; the suffix
+    tells two runs of one task, and two engines on one daemon, apart.
+
+    Args:
+        task_id: The task's id.
+
+    Returns:
+        The name.
+    """
+    stem = re.sub(r'[^A-Za-z0-9_.-]+', '-', task_id).strip('-_.')[:40].strip('-_.') or 'task'
+    return f'rr-{stem}-{uuid.uuid4().hex[:12]}'
 
 
 def docker_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict[str, str]:
@@ -1318,6 +1338,7 @@ class DockerLauncher(Launcher):
         container_env: Mapping[str, str],
         mounts: Sequence[Tuple[str, str, str]],
         port: Optional[int],
+        name: str,
     ) -> List[str]:
         """
         The ``docker create`` argv.
@@ -1331,6 +1352,7 @@ class DockerLauncher(Launcher):
             container_env: The container's environment.
             mounts: ``(source, target, mode)`` bind mounts.
             port: The published port, or None to dial the container IP.
+            name: The container's name (``container_name``).
 
         Returns:
             The arguments after ``docker``.
@@ -1342,6 +1364,8 @@ class DockerLauncher(Launcher):
         args = [
             'create',
             '-i',
+            '--name',
+            name,
             # The daemon removes the container when it exits, even if this engine died first
             '--rm',
             # Never a pull while a task starts: a missing image is an error saying how to get it
@@ -1542,19 +1566,24 @@ class DockerLauncher(Launcher):
         mounts, overrides = self.mounted_directories(spec)
 
         port: Optional[int] = None
+        name = container_name(spec.task_id)
         container_id = ''
         process: Optional[asyncio.subprocess.Process] = None
         try:
             if self.published:
                 port = self._server.assign_port()
             env = self.container_env(spec, overrides)
-            try:
-                created = await self._cli.run(self.create_args(spec, env, mounts, port), env=self.cli_env(env))
-            except DockerError as e:
-                missing = self.image_missing(str(e))
-                if missing:
-                    raise missing from e
-                raise
+            args = self.create_args(spec, env, mounts, port, name)
+            # Until the daemon answers, the container may be made: a create cut short (a stop, the CLI's
+            # timeout) gives no id, and the rollback removes it by its name
+            container_id = name
+            created = await self._cli.run(args, env=self.cli_env(env), check=False)
+            if created.returncode != 0:
+                # Refused: no container was made
+                container_id = ''
+                detail = created.stderr.strip() or created.stdout.strip()
+                failed = DockerError(f'docker create failed (exit {created.returncode}): {detail}')
+                raise self.image_missing(str(failed)) or failed
             container_id = created.stdout.strip()
             owner = self.user or (CONST_IMAGE_UID, CONST_IMAGE_GID)
             await self._cli.run(
@@ -1612,7 +1641,7 @@ class DockerLauncher(Launcher):
         The engine's next startup sweep removes what is left.
 
         Args:
-            container_id: The container.
+            container_id: The container, or its name when its create was cut short.
 
         Returns:
             True when the container is gone, or the daemon is already removing it.
