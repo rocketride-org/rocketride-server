@@ -2223,6 +2223,15 @@ async def test_loopback_addresses_move_to_the_host_alias():
         {'modelserver': 'localhost:5590'},
         {'modelserver': 'ws://127.0.0.1:5590/models'},
         {'modelserver': '127.0.0.2:5590'},
+        # Every spelling a pod's C library dials as the pod itself (#3508)
+        {'modelserver': 'localhost.:5590'},
+        {'modelserver': 'models.localhost:5590'},
+        {'modelserver': '127.1:5590'},
+        {'modelserver': '0x7f000001:5590'},
+        {'modelserver': '2130706433:5590'},
+        {'modelserver': '0.0.0.0:5590'},
+        {'modelserver': '[::]:5590'},
+        {'modelserver': '[::ffff:127.0.0.1]:5590'},
     ],
 )
 async def test_a_loopback_address_without_an_alias_is_refused_before_anything_is_created(overrides):
@@ -2232,6 +2241,7 @@ async def test_a_loopback_address_without_an_alias_is_refused_before_anything_is
     assert '--modelserver' in str(refused.value)
     # The setting is named; the address itself is never repeated
     assert '127.0.0.1' not in str(refused.value)
+    assert overrides['modelserver'].rsplit(':', 1)[0] not in str(refused.value)
     assert 'create' not in cli.commands()
 
 
