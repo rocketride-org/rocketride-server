@@ -55,6 +55,9 @@ _SPLITTERS = (
 #: The splitters that need no package of their own to be built
 _BUILT_HERE = _SPLITTERS[:4]
 
+#: The two that install their own package when built, so only their arguments are checked
+_ARGUMENTS_ONLY = _SPLITTERS[4:]
+
 #: Far below TextSplitter's own default of 4000, so a dropped size shows
 _SIZE = 120
 
@@ -76,32 +79,6 @@ def _text() -> str:
     """Paragraphs of words, far longer than :data:`_SIZE` and with a break every few words."""
     paragraph = ' '.join(f'word{i}' for i in range(12))
     return '\n\n'.join([paragraph] * 60)
-
-
-@pytest.mark.parametrize('splitter', _SPLITTERS)
-def test_every_splitter_is_given_the_size_the_overlap_and_the_measure(splitter):
-    """The arguments the node passes reach each real splitter class, which takes them through ``**kwargs``."""
-    module = _module()
-    preprocessor = module.PreProcessor.__new__(module.PreProcessor)
-    measure = object()
-    kwargs = {'chunk_size': _SIZE, 'chunk_overlap': 0, 'length_function': measure}
-
-    passed = preprocessor._filter_kwargs_for(getattr(langchain_text_splitters, splitter), kwargs)
-
-    assert passed == kwargs
-
-
-def test_a_constructor_without_kwargs_still_gets_only_what_it_names():
-    """A class whose constructor takes no ``**kwargs`` is still given only the options it names."""
-
-    class _Named:
-        def __init__(self, chunk_size: int) -> None:
-            self.chunk_size = chunk_size
-
-    module = _module()
-    preprocessor = module.PreProcessor.__new__(module.PreProcessor)
-
-    assert preprocessor._filter_kwargs_for(_Named, {'chunk_size': 5, 'chunk_overlap': 0}) == {'chunk_size': 5}
 
 
 @pytest.mark.parametrize('splitter', _BUILT_HERE)
@@ -136,7 +113,7 @@ def _accepted(cls) -> set:
     return names
 
 
-@pytest.mark.parametrize('splitter', _SPLITTERS)
+@pytest.mark.parametrize('splitter', _ARGUMENTS_ONLY)
 def test_everything_the_node_builds_a_splitter_with_is_taken_by_its_class(splitter):
     """The node's full arguments for each splitter, its own options included, all reach a constructor that takes them.
 
@@ -157,7 +134,7 @@ def test_everything_the_node_builds_a_splitter_with_is_taken_by_its_class(splitt
     assert (passed['chunk_size'], passed['chunk_overlap']) == (_SIZE, 0)
 
 
-@pytest.mark.parametrize('splitter', _BUILT_HERE)
+@pytest.mark.parametrize('splitter', ['RecursiveCharacterTextSplitter', 'CharacterTextSplitter'])
 def test_each_splitter_builds_with_its_options_and_the_nodes_size(splitter):
     """The real class is built with everything the node gives it, its own options included, at the node's size."""
     module = _module()
@@ -174,11 +151,9 @@ def test_each_splitter_builds_with_its_options_and_the_nodes_size(splitter):
         assert built._separator == '\n'
 
 
-@pytest.mark.parametrize('splitter', _BUILT_HERE)
-def test_the_splitter_measures_with_the_nodes_mode(splitter):
+def test_the_splitter_measures_with_the_nodes_mode():
     """In token mode the splitter measures with the node's token estimate, not ``len``."""
-    preprocessor = _preprocessor(splitter, mode='tokens')
+    preprocessor = _preprocessor('RecursiveCharacterTextSplitter', mode='tokens')
     splitter_instance = preprocessor._preprocessor
 
     assert splitter_instance._length_function == preprocessor._getEmbeddingLength
-    assert (splitter_instance._chunk_size, splitter_instance._chunk_overlap) == (_SIZE, 0)

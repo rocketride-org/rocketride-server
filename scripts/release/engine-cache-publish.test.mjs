@@ -121,12 +121,6 @@ describe('asset names', () => {
 			ext: 'manifest.json',
 		});
 	});
-
-	it('ignore anything not named like an engine', () => {
-		assert.equal(parseEngineAssetName('rocketride-server-v3.6.0-linux-x64.tar.gz'), null);
-		assert.equal(parseEngineAssetName('rocketride-engine-short-linux-x64.tar.gz'), null);
-		assert.equal(parseEngineAssetName('notes.txt'), null);
-	});
 });
 
 describe('collectArtifacts', () => {

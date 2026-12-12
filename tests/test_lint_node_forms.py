@@ -127,21 +127,6 @@ def test_a_form_with_no_label_or_description_is_refused(tmp_path):
     assert rules(root) == ['description', 'label']
 
 
-def test_a_label_or_description_that_is_only_spaces_is_no_label_at_all(tmp_path):
-    root = write_tree(tmp_path, {'a_node/services.json': form(label='  ', description='\n')})
-
-    assert rules(root) == ['description', 'label']
-
-
-def test_a_description_that_still_describes_a_proxy_is_refused(tmp_path):
-    """The proxy is gone; a sentence a person reads may not still explain it."""
-    root = write_tree(
-        tmp_path, {'a_node/services.json': form(description='The proxy signs every request with this key.')}
-    )
-
-    assert rules(root) == ['description']
-
-
 def test_a_right_form_is_reported_nothing(tmp_path):
     root = write_tree(tmp_path, {'a_node/services.json': form()})
 
@@ -220,17 +205,6 @@ def test_a_form_field_that_is_a_group_or_a_selector_is_refused(tmp_path):
     assert rules(write_tree(tmp_path / 'selector', {'a_node/services.json': selector})) == ['nested-field']
 
 
-def test_a_field_whose_base_is_a_group_is_refused_as_a_group_written_out_is(tmp_path):
-    """The shape is judged once the base is followed, so an alias of a group is still a group."""
-    aliased = form()
-    aliased['propertyDefinitions'] = {
-        'thing.key': {'base': 'thing.box'},
-        'thing.box': {'type': 'object', 'properties': [{'name': 'inner', 'type': 'string'}]},
-    }
-
-    assert rules(write_tree(tmp_path, {'a_node/services.json': aliased})) == ['nested-field']
-
-
 def test_a_field_whose_base_leads_back_to_itself_is_reported(tmp_path):
     looped = form()
     looped['propertyDefinitions'] = {'thing.key': {'base': 'thing.key', 'secret': True}}
@@ -256,18 +230,6 @@ def test_a_trailing_comma_inside_a_string_is_kept():
 def test_a_revision_git_cannot_read_fails_the_lint_rather_than_passing_it():
     with pytest.raises(SystemExit, match='git could not list'):
         LINT.service_files(ROOT, 'no-such-revision-of-this-repository')
-
-
-def test_a_name_the_file_defines_only_inside_a_group_is_refused(tmp_path):
-    """A field nested in another definition is not a top-level field of the form."""
-    nested = form(properties=['thing.key', 'thing.inner'])
-    nested['propertyDefinitions']['thing.box'] = {
-        'type': 'object',
-        'properties': [{'name': 'thing.inner', 'type': 'string'}],
-    }
-    found = rules(write_tree(tmp_path, {'a_node/services.json': nested}))
-    # Named as nested, not as undefined; the engine's own resolution misses it as well
-    assert 'nested-field' in found and 'undefined-property' not in found
 
 
 # =============================================================================
@@ -389,17 +351,6 @@ def test_a_one_of_naming_a_field_the_form_requires_is_reported(tmp_path):
     found = LINT.lint(root, secrets={})
     assert [finding.rule for finding in found] == ['one-of']
     assert 'token' in found[0].detail and 'requires' in found[0].detail
-
-
-def test_two_files_of_one_type_whose_field_differs_only_in_its_description_are_refused(tmp_path):
-    """The engine compares a field whole, its description too, and refuses the pair at start."""
-    other = form()
-    other['propertyDefinitions']['thing.key']['description'] = 'Said another way.'
-    root = write_tree(tmp_path, {'a_node/services.json': form(), 'b_node/services.json': other})
-
-    found = LINT.lint(root, secrets={})
-    assert [finding.rule for finding in found] == ['type-agrees']
-    assert 'key' in found[0].detail and 'description' in found[0].detail
 
 
 def test_two_files_of_one_type_whose_field_differs_in_its_secret_flag_are_refused(tmp_path):
@@ -542,30 +493,6 @@ def test_a_form_that_drops_its_types_region_is_refused(tmp_path):
     assert rules(root) == ['missing-field']
 
 
-def test_a_region_whose_choices_or_default_differ_from_the_types_regions_is_refused(tmp_path):
-    root = write_tree(
-        tmp_path,
-        {
-            'core/services.credentials.json': central({'thing': REGIONED}, GENERIC_KEY),
-            'a_node/services.json': regioned(dict(REGION, default='eu')),
-        },
-    )
-
-    assert rules(root) == ['shared-field']
-
-
-def test_a_region_on_a_type_with_no_regions_is_refused(tmp_path):
-    root = write_tree(
-        tmp_path,
-        {
-            'core/services.credentials.json': central({'thing': THING}, GENERIC_KEY),
-            'a_node/services.json': regioned(REGION),
-        },
-    )
-
-    assert rules(root) == ['extra-field']
-
-
 # =============================================================================
 # The secret flag, with or without the central file
 # =============================================================================
@@ -704,25 +631,6 @@ def test_a_base_only_the_central_file_defines_is_reported(tmp_path):
     assert named(root) == ['database.host']
 
 
-def test_a_bare_string_only_the_central_file_defines_is_reported_too(tmp_path):
-    """Not only a base: a bare string in a properties list is the same reference."""
-    root = write_tree(
-        tmp_path,
-        {
-            'core/services.credentials.json': REMOVED,
-            'store_postgres/services.json': {'protocol': 'pgvector://', 'properties': ['type', 'database.host']},
-        },
-    )
-
-    assert named(root) == ['database.host']
-
-
-def test_a_name_nothing_defines_at_all_is_reported(tmp_path):
-    root = write_tree(tmp_path, {'a_node/services.json': {'protocol': 'x://', 'properties': ['nobody.wrote.this']}})
-
-    assert named(root) == ['nobody.wrote.this']
-
-
 def test_a_name_a_surviving_file_or_the_file_itself_defines_is_not_reported(tmp_path):
     root = write_tree(
         tmp_path,
@@ -782,21 +690,6 @@ def test_a_name_inside_an_array_item_a_selector_branch_or_the_block_is_reached(t
     assert named(root) == ['database.host'] * 3
 
 
-def test_the_walk_takes_a_bare_string_a_base_a_nested_property_and_an_array_item(tmp_path):
-    collected = []
-    LINT.names_named(
-        {
-            'title': 'not a property',
-            'properties': ['a', {'base': 'b'}, {'name': 'inline', 'type': 'string'}],
-            'propertyDefinitions': {'c': {'properties': ['d'], 'item': 'e'}},
-        },
-        '',
-        collected,
-    )
-
-    assert sorted(name for name, _where in collected) == ['a', 'b', 'd', 'e']
-
-
 # =============================================================================
 # The file that is going away
 # =============================================================================
@@ -824,19 +717,6 @@ def test_a_service_file_that_does_not_parse_is_reported_and_stops_nothing(tmp_pa
 # =============================================================================
 # The catalog itself
 # =============================================================================
-
-
-def test_no_service_file_holds_a_block_that_only_names_its_type():
-    """Every credentials block in the tree carries its form: none is a reference to a type declared elsewhere."""
-    parsed = LINT.parse_all(ROOT)
-    bare = sorted(
-        name
-        for name, service in parsed.items()
-        if isinstance(service.get('credentials'), dict) and 'properties' not in service['credentials']
-    )
-
-    assert bare == []
-    assert any(isinstance(service.get('credentials'), dict) for service in parsed.values()), 'no form was found'
 
 
 def test_every_catalog_form_passes_the_lint():

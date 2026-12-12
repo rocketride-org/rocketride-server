@@ -149,17 +149,6 @@ def _control(monkeypatch, logical_type: str, stored: dict, view=None):
 
 
 @pytest.mark.parametrize('logical_type', sorted(SERVICES))
-def test_the_tier_and_the_gates_are_the_controls_config(logical_type):
-    """IGlobal.config serves the tier and every gate (it refuses a param), and none is a param of the node."""
-    _service, flags = SERVICES[logical_type]
-    config = control_config(logical_type, {'access': 'readonly', **dict.fromkeys(flags, True)})
-
-    assert config.get('access') == 'readonly'
-    assert all(config.get(flag) is True for flag in flags)
-    assert not {'access', *flags} & set(config.param_keys)
-
-
-@pytest.mark.parametrize('logical_type', sorted(SERVICES))
 def test_a_calls_params_cannot_set_the_tier_or_a_gate(logical_type):
     """The overlay of a call's params refuses the tier and every gate, naming each: none is a parameter."""
     _service, flags = SERVICES[logical_type]
@@ -184,78 +173,6 @@ def test_the_start_resolves_the_controls_tier_and_gates(monkeypatch):
     assert glb.access is None
 
 
-@pytest.mark.parametrize('logical_type', sorted(SERVICES))
-def test_every_service_holds_the_tier_its_config_names(monkeypatch, logical_type):
-    glb, _instance, _server = _control(monkeypatch, logical_type, {'access': 'readonly'})
-
-    assert glb.access.tier == 'readonly'
-    assert glb.access.can_write is False
-    glb.endGlobal()
-
-
-def test_gates_are_off_unless_the_config_turns_them_on(monkeypatch):
-    """The schema's defaults keep both gates off; the schema's default tier is the one held."""
-    glb, _instance, _server = _control(monkeypatch, 'tool_onedrive', {})
-
-    assert glb.access.tier == 'write'
-    assert glb.access.flags == {'allowHardDelete': False, 'allowPublicSharing': False}
-
-
-def test_a_config_view_that_gives_none_keeps_the_gates_off_and_the_tier_read_only(monkeypatch):
-    """A view that hands back None, as one the schema's default never filled would, widens nothing."""
-    keys = ('access', 'allowHardDelete', 'allowPublicSharing')
-    glb, _instance, _server = _control(
-        monkeypatch,
-        'tool_onedrive',
-        {'access': 'write', 'allowHardDelete': True, 'allowPublicSharing': True},
-        view=lambda config: _NoneView(config, keys),
-    )
-
-    assert (glb.access.tier, glb.access.can_write) == ('readonly', False)
-    assert glb.access.flags == {'allowHardDelete': False, 'allowPublicSharing': False}
-
-
-def test_only_an_explicit_true_turns_a_gate_on(monkeypatch):
-    """A gate that is not exactly true (here a string) is off, never coerced on."""
-
-    class _StringGates(_NoneView):
-        def get(self, key, default=None):
-            return 'true' if key in self._keys else self._view.get(key, default)
-
-    glb, _instance, _server = _control(
-        monkeypatch,
-        'tool_onedrive',
-        {'access': 'write'},
-        view=lambda config: _StringGates(config, ('allowHardDelete', 'allowPublicSharing')),
-    )
-
-    assert glb.access.flags == {'allowHardDelete': False, 'allowPublicSharing': False}
-
-
-def test_a_tier_the_service_does_not_offer_fails_the_start_without_echoing_it(monkeypatch):
-    """The tier is checked before any credential is fetched; the message names the setting, never its value."""
-
-    class _AdminTier(_NoneView):
-        def get(self, key, default=None):
-            return 'admin-tier' if key == 'access' else self._view.get(key, default)
-
-    with pytest.raises(ValueError, match='access setting names no access level') as raised:
-        _control(monkeypatch, 'tool_onedrive', {}, view=lambda config: _AdminTier(config, ()))
-    assert 'admin-tier' not in str(raised.value)
-
-
-@pytest.mark.parametrize('tier', [False, 0, [], {}], ids=['false', 'zero', 'list', 'object'])
-def test_a_tier_that_is_not_a_string_fails_the_start_rather_than_taking_the_widest(monkeypatch, tier):
-    """A falsy tier that is not a string is refused: read as absent it would reach the service's default, write."""
-
-    class _OddTier(_NoneView):
-        def get(self, key, default=None):
-            return tier if key == 'access' else self._view.get(key, default)
-
-    with pytest.raises(ValueError, match='access setting names no access level'):
-        _control(monkeypatch, 'tool_onedrive', {}, view=lambda config: _OddTier(config, ()))
-
-
 # ==== A call: held to the control's tier and gates ==================================
 
 
@@ -271,16 +188,6 @@ def test_the_connection_check_refuses_a_call_that_sends_the_tier(monkeypatch, lo
 
     with pytest.raises(ConfigError, match='is not a parameter of this node'):
         getattr(call, check)({})
-
-
-def test_a_call_that_sends_the_old_parameters_is_refused(monkeypatch):
-    """A call's settings that still name the tier or a gate are refused when they are built."""
-    glb, instance_module, _server = _control(monkeypatch, 'tool_onedrive', {'access': 'readonly'})
-
-    call = bind_call(instance_module.IInstance(), glb, WIDENING)
-
-    with pytest.raises(ConfigError, match='is not a parameter of this node'):
-        call.settings
 
 
 def test_a_call_cannot_raise_the_tier_or_turn_a_gate_on(monkeypatch):

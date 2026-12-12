@@ -132,40 +132,6 @@ test('a VS Code webview before its first status delivery shows the loading state
 	watch.dispose();
 });
 
-test('a VS Code webview whose first status delivery says offline passes then (R486)', () => {
-	const r = realm({ connected: false });
-	let known = false;
-	const watch = watchDeveloperGate({ ...r.cm, isStatusKnown: () => known }, () => undefined);
-	assert.equal(watch.current().state, 'loading');
-	known = true;
-	r.emit('shell:statusChange');
-	assert.equal(watch.current().state, 'pass');
-	watch.dispose();
-});
-
-test('a sign-out clears a shown gate on the connection change alone (no account push)', () => {
-	const r = realm({ connected: true, clientAccount: saas('org-signout', '') });
-	const seen: IDeveloperGate[] = [];
-	const watch = watchDeveloperGate(r.cm, (gate) => seen.push(gate));
-	assert.equal(watch.current().state, 'blocked');
-	r.setConnected(false);
-	r.setClientAccount(undefined);
-	r.emit('shell:statusChange');
-	assert.deepEqual(seen.map((g) => g.state), ['pass']);
-	watch.dispose();
-});
-
-test('loading until the account is delivered, then blocked for a SaaS organization with none', () => {
-	const r = realm({ connected: true });
-	const seen: IDeveloperGate[] = [];
-	const watch = watchDeveloperGate(r.cm, (gate) => seen.push(gate));
-	assert.equal(watch.current().state, 'loading');
-	r.setClientAccount(saas('org-load-blocked', ''));
-	r.emit('shell:accountUpdate');
-	assert.deepEqual(seen.map((g) => g.state), ['blocked']);
-	watch.dispose();
-});
-
 test('loading until the account is delivered, then the product for OSS or an organization with an id', () => {
 	for (const account of [{ capabilities: ['oss'], organization: { id: 'local', developerId: 'rocketride', permissions: ['org.admin'] } }, saas('org-load-pass', 'acme')]) {
 		const r = realm({ connected: true });

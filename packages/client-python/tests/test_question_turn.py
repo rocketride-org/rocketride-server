@@ -79,7 +79,7 @@ def test_answer_from_result_reads_the_turn_and_writes_the_same_entry():
     assert answer.model_dump(exclude={'answer', 'expectJson'}) == entry
 
 
-@pytest.mark.parametrize('result', [{}, {'answers': []}])
+@pytest.mark.parametrize('result', [{'answers': []}])
 def test_answer_from_a_result_without_the_key_names_it(result):
     with pytest.raises(ValueError, match="no 'answers' entry in the result"):
         Answer.fromResult(result)

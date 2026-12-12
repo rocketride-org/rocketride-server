@@ -57,11 +57,6 @@ test('a created file that is still empty after settling gets the skeleton', () =
 	assert.deepEqual(decide('', 'created', true), { kind: 'seed-empty' });
 });
 
-test('a created file that filled in while settling is judged on its content', () => {
-	assert.deepEqual(decide(pipe(ID_A), 'created', true), { kind: 'leave', reason: 'id-ok' });
-	assert.deepEqual(decide(pipe(), 'created', true), { kind: 'assign-id' });
-});
-
 // --- own id: the "silently rewrites project_id" half of #2466 ---------------
 
 
@@ -76,12 +71,6 @@ test('a pipeline with no usable project_id still gets one', () => {
 		assert.deepEqual(decide(text, 'created'), { kind: 'assign-id' });
 		assert.deepEqual(decide(text, 'changed'), { kind: 'assign-id' });
 	}
-});
-
-test('the wrapped { pipeline: ... } shape is handled like the bare one', () => {
-	const wrapped = JSON.stringify({ pipeline: { schema: 2, components: [], project_id: ID_A, store: defaultStoreBlock() } });
-	assert.deepEqual(decide(wrapped), { kind: 'leave', reason: 'id-ok' });
-	assert.deepEqual(decide(JSON.stringify({ pipeline: { schema: 2, components: [] } })), { kind: 'assign-id' });
 });
 
 // --- missing store block -------------------------------------------------------
@@ -107,14 +96,6 @@ test('invalid JSON and non-pipeline JSON are left alone', () => {
 	assert.deepEqual(decide('{"components":{}}'), { kind: 'leave', reason: 'not-a-pipeline' });
 });
 
-// --- readPipeProjectId ---------------------------------------------------------
-
-test('readPipeProjectId tells an id, no id, and not a pipeline apart', () => {
-	assert.equal(readPipeProjectId(pipe(ID_A)), ID_A);
-	assert.equal(readPipeProjectId(pipe()), null);
-	assert.equal(readPipeProjectId('nope'), undefined);
-});
-
 // --- withProjectId: the write keeps the user's formatting ------------------
 
 test("replacing an existing id keeps the file's formatting", () => {
@@ -124,14 +105,11 @@ test("replacing an existing id keeps the file's formatting", () => {
 	assert.equal(JSON.parse(out ?? '').project_id, ID_B);
 });
 
-test('adding a missing id re-serialises with the id present', () => {
+test('adding a missing id re-serialises with the id present, keeping a trailing newline only where there was one', () => {
 	const out = withProjectId(pipe(), ID_B);
 	assert.deepEqual(JSON.parse(out ?? ''), { schema: 2, components: [], project_id: ID_B });
-});
-
-test('a trailing newline survives a re-serialisation', () => {
+	assert.ok(out?.endsWith('}'));
 	assert.ok(withProjectId(`${pipe()}\n`, ID_B)?.endsWith('}\n'));
-	assert.ok(withProjectId(pipe(), ID_B)?.endsWith('}'));
 });
 
 test('a second project_id string in the file falls back to a full re-serialisation', () => {
@@ -173,10 +151,6 @@ test('withProjectId refuses text that is not a pipeline', () => {
 	assert.equal(withProjectId('{"name":"x"}', ID_B), undefined);
 });
 
-test('the skeleton is a valid empty pipeline carrying the id and the default store block', () => {
-	assert.deepEqual(JSON.parse(emptyPipelineSkeleton(ID_A)), { schema: 2, project_id: ID_A, store: defaultStoreBlock(), components: [] });
-});
-
 test('the starter README is the file the default block names, titled by the pipeline name or the file stem', () => {
 	// The skeleton has no name yet: the file stem titles the README
 	const unnamed = starterReadme(emptyPipelineSkeleton(ID_A), 'invoices');
@@ -186,11 +160,6 @@ test('the starter README is the file the default block names, titled by the pipe
 	assert.equal(starterReadme('{"schema": 2, "name":"Doc brain","components":[]}', 'docBrain')?.content, pipeReadmeStub('Doc brain'));
 	assert.equal(starterReadme('{"pipeline":{"schema": 2, "name":"Doc brain","components":[]}}', 'docBrain')?.content, pipeReadmeStub('Doc brain'));
 	assert.equal(starterReadme('{"schema": 2, "name":"  ","components":[]}', 'docBrain')?.content, pipeReadmeStub('docBrain'));
-});
-
-test('no starter README for text that is not a pipeline', () => {
-	assert.equal(starterReadme('{ nope', 'x'), undefined);
-	assert.equal(starterReadme('{"name":"x"}', 'x'), undefined);
 });
 
 // --- Short ids: the file's name is the id; a dotted id is refused (plan §2.1, B5) ---

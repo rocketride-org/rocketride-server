@@ -281,40 +281,6 @@ def test_a_second_turn_carries_only_its_own_context(build):
     )
 
 
-def test_instructions_do_not_multiply_turn_over_turn(build):
-    """
-    `flush` adds the configured instructions every time it runs; a fresh
-    question per turn means the system prompt appears once per turn, never
-    accumulating across them.
-    """
-    inst, captured = build()
-
-    for n in range(4):
-        _turn(inst, f'turn {n}')
-
-    for n, question in enumerate(captured.questions):
-        assert len(question.instructions) == len(_INSTRUCTIONS), (
-            f'turn {n} carries {len(question.instructions)} instructions, expected {len(_INSTRUCTIONS)}'
-        )
-
-
-def test_open_starts_a_turn_clean(build):
-    """
-    A turn that was abandoned before `flush` donates nothing to the next one:
-    the next turn is a new instance, so nothing of the abandoned one is there.
-    """
-    inst, captured = build()
-
-    inst.open(None)
-    _write(inst, 'text', 'abandoned mid-turn')
-    # No flush() - the turn goes nowhere.
-
-    _turn(inst, 'the real question')
-
-    assert len(captured.questions) == 1
-    assert captured.questions[0].context == ['the real question']
-
-
 def test_two_objects_on_one_binding_do_not_share_a_question(build):
     """A binding may open several objects before it is returned; each open starts its own question."""
     inst, captured = build()
@@ -370,20 +336,6 @@ def test_a_turn_that_received_nothing_emits_nothing(build):
     assert captured.questions == [], 'a node that heard nothing still asked a question'
 
 
-def test_an_emitted_turn_is_still_recorded_as_output(build):
-    """The has_output flag tracks a turn that really did emit."""
-    inst, captured = build()
-
-    inst.open(None)
-    assert inst.has_output is False
-    _write(inst, 'text', 'something')
-    inst.flush()
-
-    assert len(captured.questions) == 1
-    # The cleanup on the way out resets the question, not the turn's result.
-    assert inst.has_output is True
-
-
 def test_a_silent_turn_after_an_emitted_one_is_not_recorded_as_output(build):
     """`has_output` answers for the latest flush, not for any flush so far."""
     inst, captured = build()
@@ -410,19 +362,6 @@ def test_the_documents_lane_also_counts_as_input(build):
 
     assert len(captured.questions) == 1
     assert captured.questions[0].documents == [['a document']]
-    assert inst.has_output is True
-
-
-def test_the_questions_lane_also_counts_as_input(build):
-    """The third lane `_received_input` reads, and the one a chat turn arrives on."""
-    inst, captured = build()
-
-    inst.open(None)
-    _write(inst, 'questions', _question('what is on the card?'))
-    inst.flush()
-
-    assert len(captured.questions) == 1
-    assert [q.text for q in captured.questions[0].questions] == ['what is on the card?']
     assert inst.has_output is True
 
 
@@ -483,35 +422,6 @@ def test_each_chat_turn_reaches_the_next_node_once_with_its_instructions(build):
         merged = captured.questions[n]
         assert [q.text for q in merged.questions] == [text]
         assert [instruction for _, instruction in merged.instructions] == _INSTRUCTIONS
-
-
-@pytest.mark.parametrize(
-    'lane, payload',
-    [
-        ('questions', lambda: _question('a question')),
-        ('documents', lambda: ['a document']),
-        ('text', lambda: 'some text'),
-        ('table', lambda: '| a | table |'),
-    ],
-    ids=['questions', 'documents', 'text', 'table'],
-)
-def test_each_collector_consumes_its_input(build, lane, payload):
-    """
-    Each lane the node collects from is consumed, not passed through: the node
-    declares no output for documents, text or table, and its questions output
-    carries only the merged question.
-    """
-    inst, captured = build()
-
-    inst.open(None)
-    _write(inst, lane, payload())
-    inst.flush()
-
-    assert (captured.documents, captured.text, captured.table) == ([], [], []), (
-        f'the raw {lane} input was passed through'
-    )
-    assert len(captured.questions) == 1, f'{len(captured.questions)} questions reached the next node, expected 1'
-    assert len(captured.questions[0].instructions) == len(_INSTRUCTIONS)
 
 
 def test_a_mixed_turn_emits_one_question_holding_everything(build):

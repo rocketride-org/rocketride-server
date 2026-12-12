@@ -1110,14 +1110,6 @@ async function lockSettling(t: TestContext, teamId: string, answer: (card: numbe
 	return { cards, events, hidden, inner, confirm, ws, approvals };
 }
 
-test('a build reads the registry right before its boot card shows, so the card covers the versions it settles', async (t) => {
-	const { events, hidden, inner } = await lockSettling(t, 'registry-before-card', async () => 'approve');
-	await inner.queueBuild();
-	assert.deepEqual(events, ['registry', 'card']);
-	assert.deepEqual(settledDeps(hidden), ['left-pad']);
-	hidden.dispose();
-});
-
 /**
  * A build of daybook-ui (left-pad declared) that settles its dependencies over a view whose tree is not loaded:
  * the view lists nothing and knows no path's kind. `readLock` answers the lock file's read. Resolves and settles

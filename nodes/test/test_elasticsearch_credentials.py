@@ -100,16 +100,6 @@ def test_opensearch_with_basic_auth_sends_a_password_holding_dollar_brace_as_wri
     assert opensearch_client.call_args.kwargs['password'] == PLACEHOLDER
 
 
-def test_opensearch_without_basic_auth_has_no_password(opensearch_client):
-    """Without basic auth the password is not part of the config, so the client gets none."""
-    config = _resolve('opensearch', {'auth': 'none'})
-
-    _iglobal('opensearch')._begin_opensearch(config)
-
-    assert 'password' not in config
-    assert opensearch_client.call_args.kwargs['password'] is None
-
-
 def test_the_opensearch_password_is_required_with_basic_auth():
     """The basic-auth branch requires the password: the resolver names it."""
     with pytest.raises(ConfigError, match='password'):

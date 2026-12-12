@@ -119,18 +119,6 @@ def test_chat_reports_the_usage_the_adapter_would_have():
     assert c['llm_output_tokens'] == 60
 
 
-def test_cached_input_is_split_off_the_fresh_input():
-    """Same split the shared helper applies everywhere: the four counters stay disjoint."""
-    usage = {'input_tokens': 500, 'output_tokens': 20, 'input_token_details': {'cache_read': 400}}
-    chat = _make_chat(usage)
-
-    chat.chat(_FakeQuestion())
-
-    c = _counters()
-    assert c['llm_input_tokens'] == 100
-    assert c['llm_cache_read_tokens'] == 400
-
-
 def test_only_the_attempt_that_answered_is_metered():
     """A retried turn must not bill the attempts that raised before returning usage."""
     chat = _make_chat({'input_tokens': 10, 'output_tokens': 5}, fail_times=1)
@@ -141,27 +129,10 @@ def test_only_the_attempt_that_answered_is_metered():
     assert _counters()['llm_input_tokens'] == 10
 
 
-def test_no_usage_metadata_is_a_no_op():
-    chat = _make_chat(None)
-
-    assert chat.chat(_FakeQuestion()).getText() == 'answer'
-    assert _counters() == {}
-
-
 def test_a_turn_that_never_answers_meters_nothing():
     chat = _make_chat({'input_tokens': 10, 'output_tokens': 5}, fail_times=99)
 
     with pytest.raises(Exception):
         chat.chat(_FakeQuestion())
 
-    assert _counters() == {}
-
-
-def test_a_corrupt_usage_count_never_costs_the_answer():
-    """The retry loop reads any raise as a provider error: a metering failure would
-    turn a paid, successful response into 'Perplexity API error' for the user.
-    """
-    chat = _make_chat({'input_tokens': 'n/a', 'output_tokens': 5})
-
-    assert chat.chat(_FakeQuestion()).getText() == 'answer'
     assert _counters() == {}

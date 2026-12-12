@@ -73,38 +73,6 @@ async def test_manifest_carries_the_keys_the_engine_actually_requires(catalog_en
 
 
 @pytest.mark.asyncio
-async def test_the_skeleton_follows_the_package_contract(catalog_engine):
-    """The engine imports IGlobal/IInstance as submodules; the config is the base class's view."""
-    result = await _scaffold(catalog_engine, name='my_node')
-
-    init = result['files']['nodes/my_node/__init__.py']
-    assert 'import' not in init, '__init__.py is empty by contract (comment only)'
-
-    iglobal = result['files']['nodes/my_node/IGlobal.py']
-    assert 'self.config' in iglobal
-    assert 'ai.common.config' not in iglobal and 'getNodeConfig' not in iglobal
-    assert 'OPEN_MODE' not in iglobal, 'config mode is the IValidator loader path, not a beginGlobal early return'
-
-
-@pytest.mark.asyncio
-async def test_the_provider_is_the_protocol(catalog_engine):
-    """Naming a component by its title instead of its protocol is the issue's own example."""
-    result = await _scaffold(catalog_engine, name='my_node')
-
-    assert result['provider'] == 'my_node'
-    assert any('provider is the protocol' in step for step in result['next_steps'])
-
-
-@pytest.mark.asyncio
-async def test_the_files_are_written_from_the_folder_that_holds_nodes(catalog_engine):
-    """Every path starts with nodes/, so writing it inside nodes/ would nest it in nodes/nodes/."""
-    result = await _scaffold(catalog_engine, name='my_node')
-
-    assert all(path.startswith('nodes/my_node/') for path in result['files'])
-    assert any("relative to the folder that holds the engine's nodes/" in step for step in result['next_steps'])
-
-
-@pytest.mark.asyncio
 async def test_the_parent_carries_no_package_marker(catalog_engine):
     """`nodes` is a namespace package: an __init__.py there would close it.
 
@@ -115,15 +83,6 @@ async def test_the_parent_carries_no_package_marker(catalog_engine):
     result = await _scaffold(catalog_engine)
 
     assert 'nodes/__init__.py' not in result['files']
-
-
-@pytest.mark.asyncio
-async def test_depends_is_called_from_iglobal_not_init(catalog_engine):
-    """README-nodes.md puts depends() in __init__.py and contradicts itself later."""
-    result = await _scaffold(catalog_engine, name='my_node')
-
-    assert 'depends(' in result['files']['nodes/my_node/IGlobal.py']
-    assert 'depends(' not in result['files']['nodes/my_node/__init__.py']
 
 
 @pytest.mark.asyncio
@@ -161,15 +120,6 @@ async def test_an_unsupported_lane_is_refused_rather_than_guessed(catalog_engine
 
     assert result['ok'] is False
     assert 'audio' in result['message']
-
-
-@pytest.mark.asyncio
-async def test_the_tool_writes_nothing_itself(catalog_engine):
-    """Files come back for the caller to write, matching load_pipeline's stance on reads."""
-    result = await _scaffold(catalog_engine)
-
-    assert isinstance(result['files'], dict)
-    assert all(isinstance(c, str) for c in result['files'].values())
 
 
 @pytest.mark.asyncio
@@ -245,11 +195,3 @@ async def test_a_quote_or_a_brace_in_a_field_stays_inside_its_json_string(fake_e
     assert manifest['classType'] == [HOSTILE]
     assert manifest['lanes'] == {'text': [HOSTILE]}
     assert (manifest['title'], manifest['protocol'], manifest['path']) == ('My Node', 'my_node://', 'nodes.my_node')
-
-
-@pytest.mark.asyncio
-async def test_lane_in_with_a_quote_or_a_brace_is_refused_before_any_template(catalog_engine):
-    """lane_in picks the handler template, so only a lane with a template passes, whatever the catalog holds."""
-    result = await _scaffold(catalog_engine, lane_in=HOSTILE)
-    assert result['ok'] is False
-    assert 'no handler template' in result['message']

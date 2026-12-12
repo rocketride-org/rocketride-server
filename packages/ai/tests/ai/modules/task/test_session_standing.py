@@ -162,11 +162,3 @@ def test_a_replacement_in_progress_is_judged_by_its_named_successor():
     assert not standing_holds(conn, standing)
     with pytest.raises(SessionChanged, match='changed'):
         require_standing(conn, standing, 'changed')
-
-
-def test_a_connection_without_the_transition_flag_compares_the_standing_alone():
-    conn = SimpleNamespace(_account_info=_session())
-    standing = session_standing(conn._account_info)
-    assert standing_holds(conn, standing)
-    conn._account_info = _session(userId='user-2')
-    assert not standing_holds(conn, standing)

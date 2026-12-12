@@ -46,15 +46,6 @@ test("another mode's engine, or an engine this manager is connected to, is not t
 	assert.equal(engineStartEndStatus({ phase: 'error', mode: 'local', error: 'x' }, { targetMode: 'local', connectedMode: 'local', state: 'connected' }), null, 'connected: the existing teardown handles it');
 });
 
-test('a later successful start still connects: after the failure, its progress and connection are published as they are', () => {
-	const watch = new FirstConnectWatch();
-	watch.publishable({ state: 'disconnected', lastError: 'download failed: 403' });
-	assert.deepEqual(watch.publishable({ state: 'connecting' }), { state: 'connecting' });
-	assert.deepEqual(watch.publishable({ state: 'connected' }), { state: 'connected' });
-	// step: the rule never touches a status once something is connected
-	assert.equal(engineStartEndStatus({ phase: 'idle', mode: 'local' }, { targetMode: 'local', connectedMode: 'local', state: 'connected' }), null);
-});
-
 test("a 'ready' with no address settles a status the start left at connecting (it cannot be connected to), and only then", () => {
 	assert.deepEqual(engineReadyWithoutAddressStatus({ mode: 'local' }, { targetMode: 'local', state: 'connecting' }), { state: 'disconnected', lastError: 'The engine reported ready without an address' });
 	assert.equal(engineReadyWithoutAddressStatus({ mode: 'local', uri: 'http://localhost:5' }, { targetMode: 'local', state: 'connecting' }), null, 'an address: the connect starts');

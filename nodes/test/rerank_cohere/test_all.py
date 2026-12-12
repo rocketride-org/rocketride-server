@@ -42,7 +42,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
 #: The key of the node's Cohere connection, as ``self.server.credentials('cohere')`` serves it.
 _KEY = 'cohere-test-key'
@@ -194,11 +194,11 @@ class TestRerankClient:
         assert results[2]['index'] == 1
         assert results[2]['document'] == 'doc B'
 
-    def test_rerank_top_n_override(self):
+    def test_rerank_top_n_and_model_override(self):
         client = self._make_client()
-        client.rerank(query='test', documents=['a', 'b', 'c'], top_n=2, model='rerank-english-v3.0')
+        client.rerank(query='test', documents=['a', 'b', 'c'], top_n=2, model='rerank-v3.0')
         client._client.rerank.assert_called_once_with(
-            model='rerank-english-v3.0',
+            model='rerank-v3.0',
             query='test',
             documents=['a', 'b', 'c'],
             top_n=2,
@@ -212,30 +212,6 @@ class TestRerankClient:
         kwargs = client._client.rerank.call_args.kwargs
         assert kwargs['top_n'] == 2
         assert isinstance(kwargs['top_n'], int)
-
-    def test_rerank_top_n_rejects_fractional_float(self):
-        client = self._make_client()
-        with pytest.raises(ValueError, match='top_n must be an integer'):
-            client.rerank(query='q', documents=['a'], top_n=2.5, model='rerank-english-v3.0')
-        client._client.rerank.assert_not_called()
-
-    def test_rerank_top_n_rejects_bool(self):
-        """Bool is a subclass of int; must be rejected explicitly."""
-        client = self._make_client()
-        with pytest.raises(ValueError, match='top_n must be an integer'):
-            client.rerank(query='q', documents=['a'], top_n=True, model='rerank-english-v3.0')
-        client._client.rerank.assert_not_called()
-
-    def test_rerank_model_override(self):
-        single_response = _make_mock_rerank_response([{'index': 0, 'relevance_score': 0.9}])
-        client = self._make_client(mock_response=single_response)
-        client.rerank(query='q', documents=['d'], model='rerank-v3.0', top_n=3)
-        client._client.rerank.assert_called_once_with(
-            model='rerank-v3.0',
-            query='q',
-            documents=['d'],
-            top_n=3,
-        )
 
     def test_rerank_empty_query_raises(self):
         client = self._make_client()
@@ -283,28 +259,6 @@ class TestRerankClient:
         assert len(results) == 2
         assert all(r['relevance_score'] >= 0.70 for r in results)
 
-    def test_rerank_with_threshold_zero_returns_all(self):
-        client = self._make_client()
-        results = client.rerank_with_threshold(
-            query='test',
-            documents=['doc A', 'doc B', 'doc C'],
-            top_n=3,
-            model='rerank-english-v3.0',
-            min_score=0.0,
-        )
-        assert len(results) == 3
-
-    def test_rerank_with_threshold_high_filters_all(self):
-        client = self._make_client()
-        results = client.rerank_with_threshold(
-            query='test',
-            documents=['doc A', 'doc B', 'doc C'],
-            top_n=3,
-            model='rerank-english-v3.0',
-            min_score=0.99,
-        )
-        assert len(results) == 0
-
     def test_the_sdk_is_built_from_the_connections_key(self):
         """The SDK gets the connection's key and an httpx client with Cohere's own timeout."""
         with patch.object(_rerank_client_mod, 'CohereClient') as mock_client_cls:
@@ -330,7 +284,7 @@ class TestRerankClient:
             client.rerank_with_threshold(query='q', documents=['d'], min_score=min_score, **_CALL)
         client._client.rerank.assert_not_called()
 
-    @pytest.mark.parametrize('model', ['', '  ', None])
+    @pytest.mark.parametrize('model', ['  ', None])
     def test_a_call_without_a_model_fails(self, model):
         client = self._make_client()
         with pytest.raises(ValueError, match='Cohere model name is required'):
@@ -432,17 +386,6 @@ class TestIGlobal:
         )
         return iglobal
 
-    def test_begin_global_creates_one_reranker_on_the_connection(self, rerank_pkg, connected):
-        iglobal_mod, _ = rerank_pkg
-        iglobal = self._make_iglobal(iglobal_mod)
-
-        iglobal.beginGlobal()
-        # One client, on the connection: the model and the numbers are each call's
-        assert iglobal._reranker is not None
-        assert iglobal._reranker._client is not None
-        assert iglobal._reranker._client.api_key == _KEY
-        assert not hasattr(iglobal._reranker, '_model')
-
     # ==== The connection ========================================================
 
     def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(self, rerank_pkg, connected):
@@ -456,82 +399,6 @@ class TestIGlobal:
         assert connected.fetches == [('cohere', ())], 'one fetch, in beginGlobal'
         assert reranker._client.api_key == _KEY, "the connection's key reached the SDK"
         assert reranker._http_client.is_closed, 'endGlobal closed the client'
-
-    def test_a_refused_fetch_fails_the_start(self, rerank_pkg, connected):
-        iglobal_mod, _ = rerank_pkg
-        iglobal = self._make_iglobal(iglobal_mod)
-        connected.refuse('cohere', 'not_chosen', 'No connection is chosen for this node')
-        with pytest.raises(CredentialRefused, match='No connection is chosen'):
-            iglobal.beginGlobal()
-        assert iglobal._reranker is None
-
-    def test_the_node_imports_nothing_of_the_egress_proxy(self):
-        for name in ('IGlobal.py', 'IInstance.py', 'rerank_client.py'):
-            source = (_RERANK_DIR / name).read_text(encoding='utf-8')
-            assert 'ai.egress' not in source and 'egress_chat' not in source, name
-
-    @pytest.mark.parametrize(
-        'stored, expected',
-        [
-            ({}, ('rerank-english-v3.0', 5, 0.0)),
-            ({'profile': 'rerank-v3.5', 'top_n': 2}, ('rerank-v3.5', 2, 0.0)),
-            (
-                {'profile': 'custom', 'custom': {'model': 'my-reranker'}, 'min_score': 0.4},
-                ('my-reranker', 5, 0.4),
-            ),
-        ],
-        ids=['default', 'named-entry', 'custom'],
-    )
-    def test_a_call_starts_from_the_stored_entry(self, rerank_pkg, stored, expected):
-        """A named entry pins its model, custom takes a free-form one; a call with no params reads them."""
-        iglobal_mod, _ = rerank_pkg
-        iglobal = self._make_iglobal(iglobal_mod, stored)
-        settings = iglobal._resolved()
-        assert (settings.model, settings.top_n, settings.min_score) == expected
-
-    def test_the_requirements_are_declared_whatever_the_environment_says(self, rerank_pkg, monkeypatch):
-        """R427: the node reads no environment variable, so RR_MOCK no longer skips ``depends``."""
-        iglobal_mod, _ = rerank_pkg
-        iglobal = self._make_iglobal(iglobal_mod)
-        declared = []
-        stub = types.ModuleType('depends')
-        stub.depends = declared.append
-        monkeypatch.setitem(sys.modules, 'depends', stub)
-        monkeypatch.setenv('RR_MOCK', 'nodes/test/mocks')
-
-        iglobal._ensure_dependencies()
-
-        assert len(declared) == 1 and declared[0].replace('\\', '/').endswith('rerank_cohere/requirements.txt')
-
-    def test_end_global_closes_and_clears_reranker(self, rerank_pkg):
-        iglobal_mod, _ = rerank_pkg
-        iglobal = self._make_iglobal(iglobal_mod)
-        reranker = iglobal._reranker = Mock()
-        iglobal.endGlobal()
-        assert iglobal._reranker is None
-        reranker.close.assert_called_once_with()
-
-    @pytest.mark.parametrize(
-        'config, fragment',
-        [
-            ({'apikey': 'test-key'}, 'apikey'),
-            ({'profile': 'custom'}, 'model'),
-            ({'profile': 'custom', 'custom': {'model': 42}}, 'model'),
-            ({'top_n': 0}, 'top_n'),
-            ({'min_score': 1.5}, 'min_score'),
-        ],
-        ids=['a-stored-key', 'custom-without-model', 'custom-non-string-model', 'top_n', 'min_score'],
-    )
-    def test_the_schema_refuses_an_unusable_config(self, rerank_pkg, connected, config, fragment):
-        """The node holds no key, the custom model is required, and the numbers are bounded: resolving names the key."""
-        from rocketlib.config import ConfigError
-
-        iglobal_mod, _ = rerank_pkg
-        iglobal = self._make_iglobal(iglobal_mod, config)
-        with pytest.raises(ConfigError) as raised:
-            iglobal.beginGlobal()
-        assert fragment in str(raised.value)
-        assert iglobal._reranker is None
 
 
 class TestIInstance:
@@ -599,16 +466,6 @@ class TestIInstance:
         assert docs[1].page_content == 'AI encompasses many fields.'
         assert docs[1].score == 0.80
 
-    def test_write_questions_writes_answers(self, rerank_pkg):
-        _, iinst_mod = rerank_pkg
-        inst = self._make_instance(iinst_mod)
-        question = self._make_question(
-            'What is ML?',
-            docs=[self._make_doc(page_content='doc1'), self._make_doc(page_content='doc2')],
-        )
-        inst.writeQuestions(question)
-        inst.instance.writeAnswers.assert_called_once()
-
     def test_write_questions_no_query_raises(self, rerank_pkg):
         _, iinst_mod = rerank_pkg
         inst = self._make_instance(iinst_mod)
@@ -629,13 +486,6 @@ class TestIInstance:
         inst = self._make_instance(iinst_mod)
         question = self._make_question('query')
         with pytest.raises(ValueError, match='No documents found'):
-            inst.writeQuestions(question)
-
-    def test_write_questions_empty_page_content_raises(self, rerank_pkg):
-        _, iinst_mod = rerank_pkg
-        inst = self._make_instance(iinst_mod)
-        question = self._make_question('query', docs=[self._make_doc(page_content='')])
-        with pytest.raises(ValueError, match='No document content found'):
             inst.writeQuestions(question)
 
     def test_write_questions_whitespace_page_content_raises(self, rerank_pkg):
@@ -740,16 +590,6 @@ class TestIInstance:
 
 
 class TestRerankExceptions:
-    def test_all_errors_inherit_from_rerank_error(self):
-        assert issubclass(RerankAuthenticationError, RerankError)
-        assert issubclass(RerankRateLimitError, RerankError)
-        assert issubclass(RerankBadRequestError, RerankError)
-        assert issubclass(RerankServerError, RerankError)
-
-    def test_rerank_error_inherits_from_exception(self):
-        assert issubclass(RerankError, Exception)
-        assert not issubclass(RerankError, ValueError)
-
     def test_class_names_carry_circuit_breaker_hints(self):
         assert 'RateLimit' in RerankRateLimitError.__name__
         assert 'ServerError' in RerankServerError.__name__

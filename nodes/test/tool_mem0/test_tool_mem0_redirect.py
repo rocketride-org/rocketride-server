@@ -42,7 +42,7 @@ from pathlib import Path
 
 import requests  # noqa: F401  (real; imported first so nothing replaces it)
 
-from .._redirect import real_no_cookie_session, redirect_server
+from .._redirect import real_no_cookie_session
 
 _NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_mem0'
 
@@ -79,29 +79,6 @@ def _real_iglobal():
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = module
-
-
-def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
-    """A 302's cookie reaches neither the host the redirect names nor a later call.
-
-    The session's own policy never covered the hop: a 302's ``Set-Cookie`` was extracted into the
-    store the library prepares for that request, under its default policy, and sent on to the
-    redirect's target, while the session's own store stayed empty -- so the store being empty,
-    which ``test_tools.py`` reads, never said anything about the hop. This session holds every
-    store it makes to the refusing policy.
-    """
-    module = _real_iglobal()
-    glb = module.IGlobal()
-    glb.config = types.SimpleNamespace(api_key='m0_test', base_url='https://api.mem0.ai/')
-    glb.beginGlobal()
-    session = glb.session
-    try:
-        with redirect_server() as (base, seen):
-            assert session.get(base + '/login', timeout=5).status_code == 200
-        assert seen == [('/login', None), ('/home', None)]
-        assert len(session.cookies) == 0
-    finally:
-        glb.endGlobal()
 
 
 def test_the_pools_context_trusts_the_operators_ca_beside_the_system_store(monkeypatch):

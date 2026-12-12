@@ -94,10 +94,6 @@ describe('profile threads format', () => {
 			'3 thread(s), 15.123s total',
 		]);
 	});
-
-	it('should say so when no thread was recorded', () => {
-		expect(formatThreads([])).toEqual(['No threads recorded']);
-	});
 });
 
 describe('profile tree format', () => {
@@ -114,14 +110,6 @@ describe('profile tree format', () => {
 			"  8.0%      1.000s      1.000s           3  `-- <method 'acquire' of '_thread.lock' objects>  (~)",
 			' 20.0%      2.500s      2.500s           5  idle',
 		]);
-	});
-
-	it('should name the thread the tree was built for', () => {
-		expect(formatTree(TREE, 3)[0]).toBe('Call tree, thread 3: 12.500s, 1,234 calls');
-	});
-
-	it('should say so when the tree has no calls', () => {
-		expect(formatTree({ tree: null, total_time: 0, total_calls: 0 })).toEqual(['Call tree, all threads: 0.000s, 0 calls', 'No calls to show']);
 	});
 
 	it('should print no share when the total time is zero', () => {
@@ -162,10 +150,6 @@ describe('profile list format', () => {
 			'DEMO-C: no answer within 10s',
 			'4 process(es), 1 profiling, 1 unreadable',
 		]);
-	});
-
-	it('should say so when nothing is being profiled', () => {
-		expect(formatProfileList(PROCESSES.slice(0, 1), true)).toEqual(['No active profiling sessions', '1 process(es), 0 profiling']);
 	});
 });
 

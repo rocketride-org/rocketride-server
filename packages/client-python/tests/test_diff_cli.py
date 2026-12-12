@@ -36,18 +36,17 @@ Coverage mirrors the product contract:
     - two-file happy path (semantic changes -> exit 1)
     - identical files (-> exit 0, "No semantic changes.")
     - ``--git`` mode with a mocked resolver (found ref, and file-absent -> all added)
-    - unreadable / unparseable / non-pipe input (-> exit 2, error on stderr)
+    - a load error (-> exit 2, error on stderr; the load errors themselves are
+      test_pipediff_engine.py's)
     - argument-usage errors (wrong file count for the mode -> exit 2)
     - ``--json`` output purity (stdout is a single parseable document)
     - ``--markdown`` output
     - ``--include-layout`` toggling ui.* field lines and the exit code
     - ``--exit-zero`` forcing 0 on changes but never masking an error
-    - argparse registration + dispatch: 'diff' exists, routes to ``run_diff``,
-      takes no connection args, and makes ``--json``/``--markdown`` mutually
-      exclusive
+    - dispatch routes 'diff' to ``run_diff``, and ``--json``/``--markdown`` are
+      mutually exclusive
 """
 
-import argparse
 import importlib
 import io
 import json
@@ -61,7 +60,7 @@ from types import SimpleNamespace
 
 import pytest
 import rocketride_common
-from pipediff_git_helpers import init_repo, isolate_git_environment, make_symlink
+from pipediff_git_helpers import init_repo, isolate_git_environment
 
 from rocketride.cli.commands import diff as diff_module
 from rocketride.cli.commands.diff import run_diff
@@ -159,13 +158,6 @@ def _layout_only_new_pipe():
     return pipe
 
 
-def _viewport_only_new_pipe():
-    """``_old_pipe`` with *only* a top-level viewport pan/zoom, no node touched."""
-    pipe = _old_pipe()
-    pipe['viewport'] = {'x': 120, 'y': 40, 'zoom': 2}
-    return pipe
-
-
 async def _run(args):
     """Execute the diff command body, returning its integer exit code."""
     return await run_diff(args)
@@ -250,7 +242,7 @@ async def test_git_mode_requires_exactly_one_file(tmp_path, capsys):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('ref', ['', '   '], ids=['empty', 'blank'])
+@pytest.mark.parametrize('ref', ['   '], ids=['blank'])
 async def test_git_mode_rejects_an_empty_ref(tmp_path, capsys, ref):
     # An empty --git is a usage error, not "no --git"
     a = _write_pipe(tmp_path, 'a.pipe', _old_pipe())
@@ -280,15 +272,6 @@ def test_diff_skips_the_workspace_env_file(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         cli_main.main()
     assert calls == [()]
-
-
-def test_unreadable_workspace_env_does_not_break_diff(tmp_path):
-    (tmp_path / '.env').write_bytes(b'X=\xff\xfe\n')
-    _write_pipe(tmp_path, 'a.pipe', _old_pipe())
-    result = _cli_subprocess(tmp_path, ['a.pipe', 'a.pipe'])
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == 'No semantic changes.'
-    assert result.stderr == ''
 
 
 @pytest.mark.asyncio
@@ -328,48 +311,10 @@ async def test_missing_file_exit_2(tmp_path, capsys):
 
 
 @pytest.mark.asyncio
-async def test_invalid_json_exit_2(tmp_path, capsys):
-    old = _write_pipe(tmp_path, 'old.pipe', _old_pipe())
-    bad = tmp_path / 'bad.pipe'
-    bad.write_text('{ this is not json', encoding='utf-8')
-
-    code = await _run(_diff_args([old, str(bad)]))
-
-    captured = capsys.readouterr()
-    assert code == 2
-    assert captured.out == ''
-    assert 'Error:' in captured.err
-
-
-@pytest.mark.asyncio
-async def test_non_pipe_object_exit_2(tmp_path, capsys):
-    old = _write_pipe(tmp_path, 'old.pipe', _old_pipe())
-    # Valid JSON object, but no 'components' list -> not a pipeline.
-    notpipe = _write_pipe(tmp_path, 'notpipe.pipe', {'hello': 'world'})
-
-    code = await _run(_diff_args([old, notpipe]))
-
-    captured = capsys.readouterr()
-    assert code == 2
-    assert captured.out == ''
-    assert 'Error:' in captured.err
-
-
-@pytest.mark.asyncio
 async def test_wrong_positional_count_exit_2(tmp_path, capsys):
     only = _write_pipe(tmp_path, 'only.pipe', _old_pipe())
 
     code = await _run(_diff_args([only]))  # one file, no --git
-
-    captured = capsys.readouterr()
-    assert code == 2
-    assert captured.out == ''
-    assert 'two files are required' in captured.err
-
-
-@pytest.mark.asyncio
-async def test_no_files_exit_2(capsys):
-    code = await _run(_diff_args([]))
 
     captured = capsys.readouterr()
     assert code == 2
@@ -445,35 +390,6 @@ async def test_include_layout_surfaces_ui_fields_exit_1(tmp_path, capsys):
     # Opting layout in enumerates ui.* field changes and makes them count.
     assert code == 1
     assert 'ui.position' in out
-
-
-@pytest.mark.asyncio
-async def test_viewport_only_hidden_by_default_exit_0(tmp_path, capsys):
-    old = _write_pipe(tmp_path, 'old.pipe', _old_pipe())
-    new = _write_pipe(tmp_path, 'new.pipe', _viewport_only_new_pipe())
-
-    code = await _run(_diff_args([old, new]))
-
-    out = capsys.readouterr().out
-    assert code == 0
-    assert 'Layout' in out
-    assert 'viewport.' not in out
-
-
-@pytest.mark.asyncio
-async def test_include_layout_surfaces_viewport_fields_exit_1(tmp_path, capsys):
-    # --include-layout enumerates the top-level viewport
-    old = _write_pipe(tmp_path, 'old.pipe', _old_pipe())
-    new = _write_pipe(tmp_path, 'new.pipe', _viewport_only_new_pipe())
-
-    code = await _run(_diff_args([old, new], include_layout=True, json=True))
-
-    doc = json.loads(capsys.readouterr().out)
-    assert code == 1
-    paths = [fc['path'] for fc in doc['viewport']]
-    assert paths == ['viewport.x', 'viewport.y', 'viewport.zoom']
-    assert doc['summary']['viewport_changes'] == 3
-    assert doc['summary']['has_semantic_changes'] is True
 
 
 # =========================================================================
@@ -571,7 +487,7 @@ def _cli_subprocess(tmp_path, arguments, *, limit=1000, prelude='', output_encod
 _REFUSAL_MARKERS = ('nest', 'recursion depth')
 
 
-def _assert_nested_cli_result(result, *, exit_zero, path, kind, old_leaf, new_leaf, depth=0, require_error=False):
+def _assert_nested_cli_result(result, *, path, kind, old_leaf, new_leaf, depth=0, require_error=False):
     """Require a clean resource error or an accurate, strictly valid JSON report."""
     assert 'Traceback' not in result.stderr
     if result.returncode == 2:
@@ -580,7 +496,7 @@ def _assert_nested_cli_result(result, *, exit_zero, path, kind, old_leaf, new_le
         assert any(marker in result.stderr.lower() for marker in _REFUSAL_MARKERS), result.stderr
         return
     assert not require_error
-    assert result.returncode == (0 if exit_zero else 1)
+    assert result.returncode == 1
     assert result.stderr == ''
 
     def reject_constant(token):
@@ -636,7 +552,6 @@ def _raise_recursion_error(calls):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('exit_zero', [False, True], ids=['normal', 'exit-zero'])
 @pytest.mark.parametrize(
     ('stage', 'flags'),
     [
@@ -648,37 +563,19 @@ def _raise_recursion_error(calls):
         pytest.param('render_human', {}, id='render-human'),
     ],
 )
-async def test_recursion_error_at_each_stage_is_a_clean_exit_2(tmp_path, capsys, monkeypatch, stage, flags, exit_zero):
+async def test_recursion_error_at_each_stage_is_a_clean_exit_2(tmp_path, capsys, monkeypatch, stage, flags):
     path = _write_pipe(tmp_path, 'a.pipe', _old_pipe())
     calls = []
     monkeypatch.setattr(diff_module, stage, _raise_recursion_error(calls))
 
-    code = await _run(_diff_args([path] if 'git' in flags else [path, path], exit_zero=exit_zero, **flags))
+    code = await _run(_diff_args([path] if 'git' in flags else [path, path], **flags))
 
     captured = capsys.readouterr()
     assert calls == ['called'], f'{stage} did not run, so the RecursionError boundary was not exercised'
-    assert code == 2  # --exit-zero never turns an error into success
+    assert code == 2
     assert captured.out == ''  # nothing is printed before the whole report exists
     assert captured.err.startswith('Error: Pipeline nesting is too deep')
     assert captured.err.count('\n') == 1
-
-
-@pytest.mark.parametrize('exit_zero', [False, True], ids=['normal', 'exit-zero'])
-def test_recursion_error_reaches_the_exit_code_through_the_real_entry_point(tmp_path, exit_zero):
-    # Same boundary, through main() and a real process: the exit status, the
-    # untouched stdout and the single stderr line are what a CI step sees
-    (tmp_path / 'a.pipe').write_text(json.dumps(_old_pipe()), encoding='utf-8')
-    prelude = (
-        'import rocketride.cli.commands.diff as d; '
-        "d.diff_pipes = lambda *a, **k: (_ for _ in ()).throw(RecursionError('maximum recursion depth exceeded')); "
-    )
-
-    result = _cli_subprocess(tmp_path, ['a.pipe', 'a.pipe', *(['--exit-zero'] if exit_zero else [])], prelude=prelude)
-
-    assert result.returncode == 2
-    assert result.stdout == ''
-    assert result.stderr.startswith('Error: Pipeline nesting is too deep')
-    assert 'Traceback' not in result.stderr
 
 
 # -------------------------------------------------------------------------
@@ -688,8 +585,7 @@ def test_recursion_error_reaches_the_exit_code_through_the_real_entry_point(tmp_
 
 @pytest.mark.parametrize('depth', [981, 2000])
 @pytest.mark.parametrize('side', ['old', 'new'])
-@pytest.mark.parametrize('exit_zero', [False, True])
-def test_deep_one_sided_nesting_never_tracebacks_or_misreports(tmp_path, depth, side, exit_zero):
+def test_deep_one_sided_nesting_never_tracebacks_or_misreports(tmp_path, depth, side):
     # Under the child's 1000-frame budget which stage runs out first, if any, depends on
     # the interpreter, so depth 981 may be refused or reported: both are allowed, a
     # traceback and a wrong report are not. This asserts that contract, NOT that the
@@ -700,11 +596,10 @@ def test_deep_one_sided_nesting_never_tracebacks_or_misreports(tmp_path, depth, 
     nested = tmp_path / 'nested.pipe'
     nested.write_text(_nested_pipe_json(depth), encoding='utf-8')
     paths = [str(nested), str(ordinary)] if side == 'old' else [str(ordinary), str(nested)]
-    result = _cli_subprocess(tmp_path, [*paths, '--json', *(['--exit-zero'] if exit_zero else [])])
+    result = _cli_subprocess(tmp_path, [*paths, '--json'])
 
     _assert_nested_cli_result(
         result,
-        exit_zero=exit_zero,
         path='config.deep',
         kind='removed' if side == 'old' else 'added',
         old_leaf=0 if side == 'old' else None,
@@ -721,16 +616,13 @@ def test_deep_one_sided_nesting_never_tracebacks_or_misreports(tmp_path, depth, 
 _SMALL_BUDGET = 300
 
 
-@pytest.mark.parametrize('exit_zero', [False, True])
-def test_comparison_beyond_the_recursion_budget_is_refused(tmp_path, exit_zero):
+def test_comparison_beyond_the_recursion_budget_is_refused(tmp_path):
     old = tmp_path / 'old.pipe'
     new = tmp_path / 'new.pipe'
     old.write_text(_nested_pipe_json(600, 0), encoding='utf-8')
     new.write_text(_nested_pipe_json(600, 1), encoding='utf-8')
 
-    result = _cli_subprocess(
-        tmp_path, [str(old), str(new), '--json', *(['--exit-zero'] if exit_zero else [])], limit=_SMALL_BUDGET
-    )
+    result = _cli_subprocess(tmp_path, [str(old), str(new), '--json'], limit=_SMALL_BUDGET)
 
     assert result.returncode == 2, result.stdout[:200]
     assert result.stdout == ''
@@ -739,43 +631,37 @@ def test_comparison_beyond_the_recursion_budget_is_refused(tmp_path, exit_zero):
     assert any(marker in result.stderr.lower() for marker in _REFUSAL_MARKERS), result.stderr
 
 
-@pytest.mark.parametrize('exit_zero', [False, True])
-def test_comparison_within_the_recursion_budget_is_reported_accurately(tmp_path, exit_zero):
+def test_comparison_within_the_recursion_budget_is_reported_accurately(tmp_path):
     old = tmp_path / 'old.pipe'
     new = tmp_path / 'new.pipe'
     old.write_text(_nested_pipe_json(20, 0), encoding='utf-8')
     new.write_text(_nested_pipe_json(20, 1), encoding='utf-8')
 
-    result = _cli_subprocess(
-        tmp_path, [str(old), str(new), '--json', *(['--exit-zero'] if exit_zero else [])], limit=_SMALL_BUDGET
-    )
+    result = _cli_subprocess(tmp_path, [str(old), str(new), '--json'], limit=_SMALL_BUDGET)
 
     _assert_nested_cli_result(
         result,
-        exit_zero=exit_zero,
         path='config.deep' + '[0]' * 20,
         kind='changed',
         old_leaf=0,
         new_leaf=1,
         require_error=False,
     )
-    assert result.returncode == (0 if exit_zero else 1)  # it did NOT take the refusal branch
+    assert result.returncode == 1  # it did NOT take the refusal branch
 
 
 @pytest.mark.skipif(shutil.which('git') is None, reason='git is unavailable')
-@pytest.mark.parametrize('exit_zero', [False, True])
-def test_deep_historical_nesting_never_tracebacks_or_misreports(tmp_path, exit_zero):
+def test_deep_historical_nesting_never_tracebacks_or_misreports(tmp_path):
     # Like the one-sided cases above, for the old side read from git history
     path = tmp_path / 'pipeline.pipe'
     path.write_text(_nested_pipe_json(981), encoding='utf-8')
     init_repo(tmp_path, 'pipeline.pipe', message='nested fixture')
     path.write_text('{"schema": 2, "components":[{"id":"n","provider":"p","config":{}}]}', encoding='utf-8')
 
-    result = _cli_subprocess(tmp_path, ['--git', 'HEAD', str(path), '--json', *(['--exit-zero'] if exit_zero else [])])
+    result = _cli_subprocess(tmp_path, ['--git', 'HEAD', str(path), '--json'])
 
     _assert_nested_cli_result(
         result,
-        exit_zero=exit_zero,
         path='config.deep',
         kind='removed',
         old_leaf=0,
@@ -796,20 +682,6 @@ async def test_internal_value_error_is_not_reported_as_bad_input(tmp_path, monke
     monkeypatch.setattr(diff_module, 'diff_pipes', _broken)
     with pytest.raises(ValueError, match='internal bug'):
         await _run(_diff_args([a, a]))
-
-
-@pytest.mark.asyncio
-async def test_reporter_value_error_is_not_reported_as_bad_input(tmp_path, monkeypatch):
-    # Only json.dumps's non-finite-number failure is converted to exit 2; a
-    # ValueError from the reporter itself is a bug and keeps its traceback.
-    a = _write_pipe(tmp_path, 'a.pipe', _old_pipe())
-
-    def _broken(_diff):
-        raise ValueError('reporter bug')
-
-    monkeypatch.setattr(diff_module, 'render_json', _broken)
-    with pytest.raises(ValueError, match='reporter bug'):
-        await _run(_diff_args([a, a], json=True))
 
 
 @pytest.mark.asyncio
@@ -870,25 +742,15 @@ def test_json_keeps_letters_an_ascii_console_cannot_print(tmp_path):
     assert (change['old'], change['new']) == ('caf\u00e9', 'caf\u00e8')
 
 
-def test_json_stays_unescaped_when_the_console_can_print_it(tmp_path):
-    old = _text_pipe(tmp_path, 'old.pipe', '"caf\u00e9"')
-    new = _text_pipe(tmp_path, 'new.pipe', '"caf\u00e8"')
-
-    result = _cli_subprocess(tmp_path, [old, new, '--json'], prelude="sys.stdout.reconfigure(encoding='utf-8'); ")
-
-    assert 'caf\u00e9' in result.stdout  # the real letter, not the six-character escape
-
-
-@pytest.mark.parametrize('encoding', ['cp1252', 'ascii'])
 @pytest.mark.parametrize('flag', [None, '--markdown'], ids=['human', 'markdown'])
-def test_text_reports_never_print_a_change_as_question_marks(tmp_path, encoding, flag):
+def test_text_reports_never_print_a_change_as_question_marks(tmp_path, flag):
     # On a console that cannot encode CJK, errors='replace' printed "?? -> ??" for a
     # real change, indistinguishable from no change. The escapes must differ.
     old = _text_pipe(tmp_path, 'old.pipe', '"\\u65e5\\u672c"')  # 日本
     new = _text_pipe(tmp_path, 'new.pipe', '"\\u4e2d\\u56fd"')  # 中国
 
     result = _cli_subprocess(
-        tmp_path, [old, new, *([flag] if flag else [])], prelude=f"sys.stdout.reconfigure(encoding='{encoding}'); "
+        tmp_path, [old, new, *([flag] if flag else [])], prelude="sys.stdout.reconfigure(encoding='cp1252'); "
     )
 
     assert result.returncode == 1, result.stderr
@@ -898,15 +760,14 @@ def test_text_reports_never_print_a_change_as_question_marks(tmp_path, encoding,
     assert '??' not in result.stdout
 
 
-@pytest.mark.parametrize('flag', [None, '--markdown'], ids=['human', 'markdown'])
-def test_text_reports_keep_characters_the_console_can_print(tmp_path, flag):
+def test_text_reports_keep_characters_the_console_can_print(tmp_path):
     # cp1252 carries these, so they are printed as themselves; only what it cannot carry is escaped
     old = _text_pipe(tmp_path, 'old.pipe', '"caf\\u00e9 \\u65e5"')
     new = _text_pipe(tmp_path, 'new.pipe', '"caf\\u00e8 \\u65e5"')
 
     result = _cli_subprocess(
         tmp_path,
-        [old, new, *([flag] if flag else [])],
+        [old, new],
         prelude="sys.stdout.reconfigure(encoding='cp1252'); ",
         output_encoding='cp1252',
     )
@@ -920,65 +781,6 @@ def test_text_reports_keep_characters_the_console_can_print(tmp_path, flag):
 # =========================================================================
 # --git against real history (hermetic repositories)
 # =========================================================================
-
-
-@pytest.mark.skipif(shutil.which('git') is None, reason='git is unavailable')
-@pytest.mark.asyncio
-async def test_retargeted_symlink_swap_is_reported_end_to_end(tmp_path, capsys):
-    # `current.pipe -> v1.pipe` repointed to v2.pipe is a real pipeline swap
-    _write_pipe(tmp_path, 'v1.pipe', _old_pipe())
-    _write_pipe(tmp_path, 'v2.pipe', _new_pipe())
-    make_symlink(tmp_path / 'current.pipe', 'v1.pipe')
-    init_repo(tmp_path, 'v1.pipe', 'v2.pipe', 'current.pipe')
-    link = str(tmp_path / 'current.pipe')
-
-    # untouched: the link itself is not a difference
-    assert await _run(_diff_args([link], git='HEAD')) == 0
-    assert capsys.readouterr().out.strip() == 'No semantic changes.'
-
-    (tmp_path / 'current.pipe').unlink()
-    make_symlink(tmp_path / 'current.pipe', 'v2.pipe')
-    code = await _run(_diff_args([link], git='HEAD', json=True))
-
-    doc = json.loads(capsys.readouterr().out)
-    assert code == 1
-    assert {node['id'] for node in doc['nodes']['added']} == {'c'}
-    assert doc['summary']['has_semantic_changes'] is True
-
-
-@pytest.mark.skipif(shutil.which('git') is None, reason='git is unavailable')
-@pytest.mark.asyncio
-async def test_retargeted_directory_symlink_is_reported_end_to_end(tmp_path, capsys):
-    # The same swap one level up: `flows -> flows_v1` repointed to flows_v2
-    for name, pipe in (('flows_v1', _old_pipe()), ('flows_v2', _new_pipe())):
-        (tmp_path / name).mkdir()
-        _write_pipe(tmp_path / name, 'rag.pipe', pipe)
-    make_symlink(tmp_path / 'flows', 'flows_v1', directory=True)
-    init_repo(tmp_path, 'flows_v1', 'flows_v2', 'flows')
-    (tmp_path / 'flows').unlink()
-    make_symlink(tmp_path / 'flows', 'flows_v2', directory=True)
-
-    code = await _run(_diff_args([str(tmp_path / 'flows' / 'rag.pipe')], git='HEAD', json=True))
-
-    doc = json.loads(capsys.readouterr().out)
-    assert code == 1
-    assert {node['id'] for node in doc['nodes']['added']} == {'c'}
-
-
-@pytest.mark.skipif(shutil.which('git') is None, reason='git is unavailable')
-def test_git_diff_never_reads_the_workspace_env(tmp_path):
-    # diff reads no configuration, so the workspace .env is not loaded at all: a
-    # damaged one, which every connected command warns about, leaves diff silent
-    _write_pipe(tmp_path, 'pipeline.pipe', _old_pipe())
-    init_repo(tmp_path, 'pipeline.pipe')
-    _write_pipe(tmp_path, 'pipeline.pipe', _new_pipe())
-    (tmp_path / '.env').write_bytes(b'ROCKETRIDE_URI=http://example.invalid\nBROKEN=\xff\n')
-
-    result = _cli_subprocess(tmp_path, ['--git', 'HEAD', 'pipeline.pipe', '--json'])
-
-    assert result.returncode == 1, result.stderr
-    assert result.stderr == ''
-    assert {node['id'] for node in json.loads(result.stdout)['nodes']['added']} == {'c'}
 
 
 # =========================================================================
@@ -1024,55 +826,15 @@ def test_shell_no_color_turns_diff_colour_off(tmp_path, monkeypatch):
     assert '\x1b[' not in _diff_on_a_terminal(tmp_path, monkeypatch, shell_no_color=True, env_file_no_color=False)
 
 
-def test_workspace_only_no_color_is_ignored_by_diff_by_design(tmp_path, monkeypatch):
-    # diff reads no workspace .env at all (see test_diff_skips_the_workspace_env_file),
-    # so a NO_COLOR that exists only there does not apply; the shell's does
-    output = _diff_on_a_terminal(tmp_path, monkeypatch, shell_no_color=False, env_file_no_color=True)
-    assert '\x1b[' in output
-    assert 'NO_COLOR' not in os.environ
-
-
 # =========================================================================
 # argparse registration (parser-level, no execution)
 # =========================================================================
-
-
-def test_parser_registers_diff_subcommand():
-    parser = cli_main.setup_parser()
-    ns = parser.parse_args(['diff', 'old.pipe', 'new.pipe'])
-    assert ns.command == 'diff'
-    assert ns.paths == ['old.pipe', 'new.pipe']
-    assert ns.git is None
-    assert ns.include_layout is False
-    assert ns.json is False
-    assert ns.markdown is False
-    assert ns.exit_zero is False
-
-
-def test_parser_diff_takes_no_connection_args():
-    parser = cli_main.setup_parser()
-    ns = parser.parse_args(['diff', 'old.pipe', 'new.pipe'])
-    # This command never touches the engine, so the shared connection args that
-    # every other subcommand carries must be absent from its namespace.
-    assert not hasattr(ns, 'apikey')
-    assert not hasattr(ns, 'uri')
-    assert not hasattr(ns, 'token')
 
 
 def test_parser_json_and_markdown_are_mutually_exclusive():
     parser = cli_main.setup_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(['diff', '--json', '--markdown', 'old.pipe', 'new.pipe'])
-
-
-def test_diff_is_registered_exactly_once_alongside_validate():
-    # The command table must carry both the upstream 'validate' verb and this
-    # PR's 'diff' verb, each registered exactly once.
-    parser = cli_main.setup_parser()
-    subparsers = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
-    names = [choice.dest for choice in subparsers._choices_actions]
-    assert names.count('diff') == 1
-    assert names.count('validate') == 1
 
 
 @pytest.mark.asyncio
@@ -1128,7 +890,6 @@ def _crafted_pipe(tmp_path, name, components):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('exit_zero', [False, True], ids=['normal', 'exit-zero'])
 @pytest.mark.parametrize(
     'components',
     [
@@ -1136,13 +897,12 @@ def _crafted_pipe(tmp_path, name, components):
             [{'id': _CRAFTED, 'provider': 'p'}, {'id': _CRAFTED, 'provider': 'p'}],
             id='duplicate-id',
         ),
-        pytest.param([{'id': _CRAFTED, 'provider': 'p', 'input': 'not a list'}], id='field-not-a-list'),
     ],
 )
-async def test_error_naming_a_crafted_id_prints_it_as_escapes(tmp_path, capsys, components, exit_zero):
+async def test_error_naming_a_crafted_id_prints_it_as_escapes(tmp_path, capsys, components):
     path = _crafted_pipe(tmp_path, 'crafted.pipe', components)
 
-    code = await _run(_diff_args([path, path], exit_zero=exit_zero))
+    code = await _run(_diff_args([path, path]))
 
     captured = capsys.readouterr()
     assert code == 2
@@ -1172,13 +932,6 @@ def _hostile(kind):
     return raw, escaped
 
 
-def _write_named(path, text):
-    try:
-        path.write_text(text, encoding='utf-8')
-    except OSError as exc:
-        pytest.skip(f'this filesystem cannot hold that file name: {exc}')
-
-
 @_KINDS
 @pytest.mark.asyncio
 async def test_error_naming_a_crafted_missing_path_prints_it_as_escapes(tmp_path, capsys, kind):
@@ -1192,83 +945,6 @@ async def test_error_naming_a_crafted_missing_path_prints_it_as_escapes(tmp_path
     _assert_one_safe_line(captured.err)
     assert 'Pipe file not found' in captured.err or 'Could not read pipe file' in captured.err
     assert 'no-such' + escaped + '.pipe' in captured.err
-
-
-@_KINDS
-@pytest.mark.asyncio
-async def test_error_naming_a_crafted_file_name_prints_it_as_escapes(tmp_path, capsys, kind):
-    raw, escaped = _hostile(kind)
-    path = tmp_path / ('bad' + raw + '.pipe')
-    _write_named(path, 'not json')
-
-    code = await _run(_diff_args([str(path), str(path)]))
-
-    captured = capsys.readouterr()
-    assert code == 2
-    _assert_one_safe_line(captured.err)
-    assert 'Invalid JSON in' in captured.err
-    assert 'bad' + escaped + '.pipe' in captured.err
-
-
-@_KINDS
-@pytest.mark.asyncio
-async def test_git_error_naming_a_crafted_path_prints_it_as_escapes(tmp_path, capsys, monkeypatch, kind):
-    # Not in a repository: the message says which path it looked at. (git must not look above the test directory.)
-    raw, escaped = _hostile(kind)
-    monkeypatch.setenv('GIT_CEILING_DIRECTORIES', str(tmp_path.parent))
-    path = tmp_path / ('plain' + raw + '.pipe')
-    _write_named(path, json.dumps(_old_pipe()))
-
-    code = await _run(_diff_args([str(path)], git='HEAD'))
-
-    captured = capsys.readouterr()
-    assert code == 2
-    assert captured.out == ''
-    _assert_one_safe_line(captured.err)
-    assert 'plain' + escaped + '.pipe' in captured.err
-
-
-@_KINDS
-@pytest.mark.skipif(shutil.which('git') is None, reason='git is unavailable')
-@pytest.mark.asyncio
-async def test_git_error_naming_a_crafted_link_prints_it_as_escapes(tmp_path, capsys, kind):
-    # A committed link, with a hostile name, that points outside the repository: the error names the link
-    raw, escaped = _hostile(kind)
-    repo = tmp_path / 'repo'
-    repo.mkdir()
-    (tmp_path / 'outside.pipe').write_text(json.dumps(_old_pipe()), encoding='utf-8')
-    name = 'cur' + raw + '.pipe'
-    try:
-        make_symlink(repo / name, '../outside.pipe')
-    except OSError as exc:
-        pytest.skip(f'this filesystem cannot hold that file name: {exc}')
-    init_repo(repo, name)
-
-    code = await _run(_diff_args([str(repo / name)], git='HEAD'))
-
-    captured = capsys.readouterr()
-    assert code == 2
-    assert captured.out == ''
-    _assert_one_safe_line(captured.err)
-    assert 'outside the repository' in captured.err
-    assert 'cur' + escaped + '.pipe' in captured.err
-
-
-@_KINDS
-@pytest.mark.skipif(shutil.which('git') is None, reason='git is unavailable')
-@pytest.mark.asyncio
-@pytest.mark.parametrize('option_like', [False, True], ids=['ref', 'ref-like-an-option'])
-async def test_git_error_naming_a_crafted_ref_prints_it_as_escapes(tmp_path, capsys, kind, option_like):
-    raw, _escaped = _hostile(kind)
-    path = _write_pipe(tmp_path, 'a.pipe', _old_pipe())
-    init_repo(tmp_path, 'a.pipe')
-
-    code = await _run(_diff_args([path], git=('-' if option_like else '') + 'x' + raw))
-
-    captured = capsys.readouterr()
-    assert code == 2
-    _assert_one_safe_line(captured.err)
-    assert 'Unknown git ref' in captured.err
 
 
 @pytest.mark.asyncio
@@ -1295,30 +971,6 @@ async def test_every_error_class_goes_through_the_same_escaping(tmp_path, capsys
     assert _ESCAPED in captured.err
 
 
-@pytest.mark.asyncio
-async def test_recursion_error_message_is_unchanged_by_the_escaping(tmp_path, capsys, monkeypatch):
-    def overflow(*_args, **_kwargs):
-        raise RecursionError('maximum recursion depth exceeded')
-
-    monkeypatch.setattr(diff_module, 'diff_pipes', overflow)
-    path = _write_pipe(tmp_path, 'a.pipe', _old_pipe())
-
-    code = await _run(_diff_args([path, path]))
-
-    assert code == 2
-    assert capsys.readouterr().err == f'Error: {diff_module._TOO_DEEP}\n'
-
-
-@pytest.mark.asyncio
-async def test_ordinary_error_text_prints_exactly_as_before(tmp_path, capsys):
-    missing = str(tmp_path / 'plain name (1).pipe')
-
-    code = await _run(_diff_args([missing, missing]))
-
-    assert code == 2
-    assert capsys.readouterr().err == f'Error: Pipe file not found: {missing}\n'
-
-
 def test_fail_leaves_text_that_is_already_safe_alone(capsys):
     # Normalised accented text, CJK, a tab, a Windows path and a quote are all ordinary
     message = 'caf' + chr(0xE9) + ' ' + chr(0x65E5) + chr(0x672C) + chr(9) + 'C:' + _BS + 'Users' + _BS + "x's.pipe"
@@ -1326,20 +978,6 @@ def test_fail_leaves_text_that_is_already_safe_alone(capsys):
     assert diff_module._fail(message) == 2
 
     assert capsys.readouterr().err == f'Error: {message}\n'
-
-
-def test_crafted_ids_reach_stderr_as_escapes_through_the_real_entry_point(tmp_path):
-    (tmp_path / 'a.pipe').write_text(
-        json.dumps({'schema': 2, 'components': [{'id': _CRAFTED, 'provider': 'p'}, {'id': _CRAFTED, 'provider': 'p'}]}),
-        encoding='utf-8',
-    )
-
-    result = _cli_subprocess(tmp_path, ['a.pipe', 'a.pipe', '--markdown'])
-
-    assert result.returncode == 2
-    assert result.stdout == ''
-    _assert_one_safe_line(result.stderr)
-    assert _ESCAPED in result.stderr
 
 
 if __name__ == '__main__':

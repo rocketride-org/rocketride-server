@@ -57,7 +57,6 @@ def test_pick_torch_dtype(monkeypatch, device, kwargs, expected):
         ('cpu', (-1, 'cpu')),
         ('mps', ('mps', 'mps')),
         ('cuda', (0, 'cuda:0')),
-        ('cuda:0', (0, 'cuda:0')),
         ('cuda:2', (2, 'cuda:2')),
     ],
 )

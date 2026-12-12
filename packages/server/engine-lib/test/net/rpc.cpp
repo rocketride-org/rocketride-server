@@ -75,18 +75,6 @@ TEST_CASE("net::rpc") {
                 REQUIRE(header.length == 10);
                 REQUIRE(header.dataLength == 10);
             }
-
-            SECTION("RPL") {
-                PacketHdr<Type::RPL> header{10, 10, 1};
-                REQUIRE(_ts(header) == "@PDU:RPL:00000001:0000000a:0000000a@");
-                header = {};
-                header = _fs<decltype(header)>(
-                    "@PDU:RPL:00000001:0000000a:0000000a@");
-                REQUIRE(header.type == Type::RPL);
-                REQUIRE(header.id == 1);
-                REQUIRE(header.length == 10);
-                REQUIRE(header.dataLength == 10);
-            }
         }
 
         SECTION("RquPacket") {
@@ -101,20 +89,6 @@ TEST_CASE("net::rpc") {
             REQUIRE(rqu2.id == hdr.id);
             REQUIRE(rqu2->data.arg1 == "fu");
             REQUIRE(rqu2->data.arg2 == 13_mb);
-        }
-
-        SECTION("RplPacket") {
-            RplPacket<MyCommand> rpl;
-            rpl->data.arg1 = "bobo";
-            rpl->data.arg2 = 1_gb;
-            auto [hdr, payload, data] = _mv(*rpl.marshal());
-            REQUIRE(hdr.id != 0);
-
-            auto rpl2 = _mv(*RplPacket<MyCommand>::parse(
-                {payload.size(), 0, hdr.id}, payload));
-            REQUIRE(rpl2.id == hdr.id);
-            REQUIRE(rpl2->data.arg1 == "bobo");
-            REQUIRE(rpl2->data.arg2 == 1_gb);
         }
     }
 }

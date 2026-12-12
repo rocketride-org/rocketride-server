@@ -139,23 +139,6 @@ function withoutXdistArgs(tokens) {
 }
 
 /**
- * Whether the tokens start xdist workers (`-n N` / `--numprocesses N`, N not 0).
- *
- * @param {string[]} tokens
- * @returns {boolean}
- */
-function requestsXdistWorkers(tokens) {
-	let value;
-	for (let i = 0; i < tokens.length; i++) {
-		const token = tokens[i];
-		if (token === '-n' || token === '--numprocesses') value = tokens[i + 1];
-		else if (token.startsWith('--numprocesses=')) value = token.slice('--numprocesses='.length);
-		else if (/^-n\S+$/.test(token)) value = token.slice(2).replace(/^=/, '');
-	}
-	return value !== undefined && !['0', 'off', ''].includes(String(value).toLowerCase());
-}
-
-/**
  * Whether the tokens choose an xdist distribution mode.
  *
  * @param {string[]} tokens
@@ -196,7 +179,6 @@ module.exports = {
 	splitPytestOpts,
 	pytestPatternArgs,
 	withoutXdistArgs,
-	requestsXdistWorkers,
 	hasDistMode,
 	collectPytestReport,
 };

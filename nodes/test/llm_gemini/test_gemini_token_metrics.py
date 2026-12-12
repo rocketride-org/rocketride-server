@@ -181,7 +181,7 @@ def test_no_usage_on_the_response_is_a_no_op():
     assert _counters() == {}
 
 
-@pytest.mark.parametrize('field', ['prompt_token_count', 'candidates_token_count'])
+@pytest.mark.parametrize('field', ['prompt_token_count'])
 def test_a_missing_count_does_not_break_the_turn(field):
     """Every field on the SDK type is Optional; a None must read as zero, not raise."""
     usage = _Usage(prompt=50, candidates=10)

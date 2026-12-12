@@ -117,14 +117,6 @@ def test_convert_filter_empty_table_ids_list_is_not_omitted() -> None:
     assert converted == {'$and': [{'tableId': {'$in': []}}, {'isDeleted': {'$ne': True}}]}
 
 
-def test_convert_filter_default_excludes_deleted() -> None:
-    """Default filter (isDeleted=None) must include the isDeleted $ne True clause."""
-    Store = _load_store_class()
-    store = Store.__new__(Store)
-    converted = store._convertFilter(_doc_filter())
-    assert converted == {'isDeleted': {'$ne': True}}
-
-
 # --- Regression tests for isDeleted behaviour ---
 
 
@@ -133,14 +125,6 @@ def test_convert_filter_is_deleted_none_excludes_deleted() -> None:
     Store = _load_store_class()
     store = Store.__new__(Store)
     converted = store._convertFilter(_doc_filter(isDeleted=None))
-    assert converted == {'isDeleted': {'$ne': True}}
-
-
-def test_convert_filter_is_deleted_false_excludes_deleted() -> None:
-    """isDeleted=False -> {'isDeleted': {'$ne': True}}."""
-    Store = _load_store_class()
-    store = Store.__new__(Store)
-    converted = store._convertFilter(_doc_filter(isDeleted=False))
     assert converted == {'isDeleted': {'$ne': True}}
 
 

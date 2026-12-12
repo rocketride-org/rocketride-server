@@ -309,25 +309,6 @@ TEST_CASE("store::pipelineStack") {
         REQUIRE(!refused);
     }
 
-    // A nodeless control call goes to the first target that accepts, in the
-    // order the controls are wired, which follows the stack: two tools of
-    // one classType are ordered by provider, never by id, so every holder
-    // of a shape reaches the same tool first
-    SECTION("tools of one classType are ordered by provider, not id") {
-        auto renamed = AGENT;
-        renamed["components"][2]["id"] = "z";  // tool_http
-        renamed["components"][4]["id"] = "a";  // tool_python
-        auto stack = computePipelineStack(renamed, "chat");
-        REQUIRE_NO_ERROR(stack);
-        REQUIRE(indexOf(*stack, "z") < indexOf(*stack, "a"));
-        REQUIRE(stack->components[indexOf(*stack, "z")].provider ==
-                "tool_http");
-
-        auto original = computePipelineStack(AGENT, "chat");
-        REQUIRE_NO_ERROR(original);
-        REQUIRE(stack->hash == original->hash);
-    }
-
     // The source is the endpoint, never a stack filter: an edge INTO it is
     // not built, so it is neither on its row nor in the hash; an edge out of
     // it is

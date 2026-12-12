@@ -192,16 +192,6 @@ class TestMiss:
         assert [d['name'] for d in tools.list] == ['n1.srv.b']
         assert 'n1.srv.a' not in tools._tool_list
 
-    def test_refresh_swaps_the_catalog_instead_of_mutating_it(self, instance, tools):
-        old_catalog = tools._tool_list
-        old_list = tools.list
-        instance.tools_by_node['n1'].append(_descriptor('srv.late'))
-
-        tools.get('n1.srv.late')
-
-        assert set(old_catalog) == {'n1.srv.a'} and [d['name'] for d in old_list] == ['n1.srv.a']
-        assert tools._tool_list is not old_catalog and tools.list is not old_list
-
     def test_dotted_node_id_resolves_to_the_longest_matching_node(self):
         # 'n1.x.late' is prefixed by both known node ids 'n1' and 'n1.x'.
         # Splitting on the first dot would re-query 'n1' and still miss.

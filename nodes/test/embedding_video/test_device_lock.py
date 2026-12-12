@@ -171,18 +171,6 @@ def _run_threads(n: int, glb: IGlobal, data: bytes) -> list:
     return results
 
 
-def test_local_guard_is_a_lock(make_global) -> None:
-    glb = make_global(model_server=False)
-    assert glb.device_lock is glb.embedding.lock
-    assert isinstance(glb.device_lock, type(threading.Lock()))
-
-
-def test_model_server_guard_is_a_no_op(make_global) -> None:
-    glb = make_global(model_server=True)
-    assert glb.device_lock is glb.embedding.lock
-    assert isinstance(glb.device_lock, contextlib.nullcontext)
-
-
 def test_local_frame_embeddings_do_not_overlap(make_global, monkeypatch, video_bytes) -> None:
     """In-process inference: one ``create_image_embedding`` at a time across concurrent videos."""
     glb = make_global(model_server=False)

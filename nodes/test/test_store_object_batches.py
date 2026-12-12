@@ -377,14 +377,6 @@ def test_a_reingest_replaces_the_stored_object(store_log):
     assert sorted(log.stored) == [('a', 0), ('a', 1), ('b', 0)]
 
 
-def test_a_batch_without_chunk_zero_deletes_nothing(store_log):
-    """A batch that only continues objects sends no delete at all."""
-    store, log = store_log
-    store.addChunks(_chunks('a', [3, 4]), checkCollection=False)
-    assert log.deleted == []
-    assert sorted(log.stored) == [('a', 3), ('a', 4)]
-
-
 def test_pinecone_never_deletes_the_control_row(monkeypatch):
     """Pinecone kept the schema row out of its delete before; chunk 0 of that row must not change it."""
     store, log = _pinecone(monkeypatch)

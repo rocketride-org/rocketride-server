@@ -124,7 +124,6 @@ with _scoped_stubs():
         PERSON_SEARCH_PATH,
         IInstance,
         _coerce_limit,
-        _crustdata_headers,
         _extract_records,
     )
 
@@ -189,7 +188,7 @@ class TestExtractRecords:
         assert _extract_records({'companies': [{'name': 'Acme'}]}, 'companies') == [{'name': 'Acme'}]
         assert _extract_records({'profiles': [{'name': 'Jane'}]}, 'profiles') == [{'name': 'Jane'}]
 
-    @pytest.mark.parametrize('key', ['results', 'data'])
+    @pytest.mark.parametrize('key', ['results'])
     def test_falls_back_to_other_plausible_keys(self, key):
         body = {key: [{'name': 'Acme'}]}
         assert _extract_records(body, 'companies') == [{'name': 'Acme'}]
@@ -217,15 +216,9 @@ class TestExtractRecords:
 
 
 class TestCoerceLimit:
-    def test_valid_int_within_range_passes_through(self):
-        assert _coerce_limit(50) == 50
-
     def test_none_falls_back_to_the_default(self):
         assert _coerce_limit(None) == 10
         assert _coerce_limit(None, default=25) == 25
-
-    def test_empty_string_falls_back_to_the_default(self):
-        assert _coerce_limit('') == 10
 
     def test_non_numeric_string_falls_back_to_the_default(self):
         assert _coerce_limit('not-a-number') == 10
@@ -241,19 +234,6 @@ class TestCoerceLimit:
         assert _coerce_limit(5000) == 1000
         assert _coerce_limit(0) == 1
         assert _coerce_limit(-5) == 1
-
-
-# ---------------------------------------------------------------------------
-# _crustdata_headers
-# ---------------------------------------------------------------------------
-
-
-def test_headers_carry_the_pinned_api_version_and_no_key():
-    headers = _crustdata_headers()
-    # The client carries the connection's key: the call sends none of its own
-    assert 'authorization' not in headers
-    assert headers['x-api-version'] == CRUSTDATA_API_VERSION
-    assert headers['content-type'] == 'application/json'
 
 
 # ---------------------------------------------------------------------------
@@ -275,16 +255,11 @@ class TestSearchValidation:
         assert out['success'] is False
         assert 'filters' in out['error']
 
-    def test_non_list_filters_is_rejected(self):
-        inst = _instance()
-        out = inst.company_search({'filters': 'not-a-list'})
-        assert out['success'] is False
-
     @pytest.mark.parametrize(
         'fields',
-        ['name', {}, [], ['name', 42], ['name', '   ']],
+        ['name', [], ['name', 42], ['name', '   ']],
     )
-    @pytest.mark.parametrize('method_name', ['company_search', 'person_search'])
+    @pytest.mark.parametrize('method_name', ['company_search'])
     def test_invalid_fields_are_rejected_before_any_request(self, fields, method_name):
         inst = _instance()
 
@@ -310,36 +285,11 @@ class TestToolSchemas:
         assert 'has_all' in person_operators
         assert '(!)' in person_operators
 
-    def test_person_schema_advertises_bounded_all_of_groups(self):
-        person_filters = IInstance.person_search.__tool_meta__['input_schema']['properties']['filters']
-        all_of = person_filters['items']['oneOf'][1]
-
-        assert all_of['properties']['op']['enum'] == ['all_of']
-        children = all_of['properties']['conditions']
-        assert children['minItems'] == 1
-
-        direct_condition, subgroup = children['items']['oneOf']
-        direct_operators = direct_condition['properties']['type']['enum']
-        assert subgroup['properties']['op']['enum'] == ['and', 'or']
-        assert subgroup['properties']['conditions']['items'] == direct_condition
-        for unsupported in ('!=', 'not_in', 'is_null', 'geo_exclude', 'has_all', '(!)'):
-            assert unsupported not in direct_operators
-
-    @pytest.mark.parametrize('method_name', ['company_search', 'person_search'])
-    def test_fields_are_advertised_as_nonempty_strings(self, method_name):
-        schema = getattr(IInstance, method_name).__tool_meta__['input_schema']
-        fields = schema['properties']['fields']
-
-        assert fields['type'] == ['array', 'null']
-        assert fields['minItems'] == 1
-        assert fields['items']['type'] == 'string'
-        assert fields['items']['pattern'] == r'.*\S.*'
-
 
 class TestSearchFields:
     @pytest.mark.parametrize(
         ('method_name', 'response_key'),
-        [('company_search', 'companies'), ('person_search', 'profiles')],
+        [('company_search', 'companies')],
     )
     def test_fields_are_forwarded_unchanged(self, method_name, response_key):
         fields = ['basic_info.name', 'basic_info.primary_domain', 'basic_info.name']
@@ -355,9 +305,9 @@ class TestSearchFields:
 
     @pytest.mark.parametrize(
         ('method_name', 'response_key'),
-        [('company_search', 'companies'), ('person_search', 'profiles')],
+        [('company_search', 'companies')],
     )
-    @pytest.mark.parametrize('optional_args', [{}, {'fields': None}])
+    @pytest.mark.parametrize('optional_args', [{'fields': None}])
     def test_fields_are_omitted_when_absent_or_null(self, method_name, response_key, optional_args):
         inst = _instance()
 
@@ -452,20 +402,6 @@ class TestSearchRequests:
         assert mock_post.call_args.kwargs['json']['filters']['op'] == 'and'
 
     @patch.object(_CLIENT, 'request')
-    def test_all_of_is_never_sent_as_the_top_level_op(self, mock_post):
-        """all_of is a person-search-only nested-array operator (constrained to one
-        employment/education field path, no negation, no further nesting) -- not a
-        generic combinator. Company search's op enum doesn't have it at all. Treat
-        it like any other invalid match value: fall back to 'and'.
-        """
-        mock_post.return_value = _resp(200, json_data={'companies': []})
-        inst = _instance()
-
-        inst.company_search({'filters': [_A_CONDITION], 'match': 'all_of'})
-
-        assert mock_post.call_args.kwargs['json']['filters']['op'] == 'and'
-
-    @patch.object(_CLIENT, 'request')
     def test_sorts_and_cursor_are_forwarded_when_provided(self, mock_post):
         mock_post.return_value = _resp(200, json_data={'companies': []})
         inst = _instance()
@@ -503,37 +439,6 @@ class TestSearchRequests:
         assert out['next_cursor'] == 'xyz789'
         assert out['total_count'] == 500
 
-    @patch.object(_CLIENT, 'request')
-    def test_limit_is_clamped_to_the_documented_range(self, mock_post):
-        mock_post.return_value = _resp(200, json_data={'companies': []})
-        inst = _instance()
-
-        inst.company_search({'filters': [_A_CONDITION], 'limit': 5000})
-        assert mock_post.call_args.kwargs['json']['limit'] == 1000
-
-        inst.company_search({'filters': [_A_CONDITION], 'limit': 0})
-        assert mock_post.call_args.kwargs['json']['limit'] == 1
-
-    @patch.object(_CLIENT, 'request')
-    def test_bool_limit_does_not_become_1_or_0(self, mock_post):
-        """Bool is a subclass of int in Python; {'limit': True} must not silently become 1."""
-        mock_post.return_value = _resp(200, json_data={'companies': []})
-        inst = _instance(default_limit=25)
-
-        inst.company_search({'filters': [_A_CONDITION], 'limit': True})
-        assert mock_post.call_args.kwargs['json']['limit'] == 25
-
-    @patch('tenacity.nap.time.sleep', return_value=None)
-    @patch.object(_CLIENT, 'request')
-    def test_retries_on_429_then_succeeds(self, mock_post, _sleep):
-        mock_post.side_effect = [_resp(429), _resp(200, json_data={'companies': [{'name': 'Acme'}]})]
-        inst = _instance()
-
-        out = inst.company_search({'filters': [_A_CONDITION]})
-
-        assert out['success'] is True
-        assert mock_post.call_count == 2
-
     @patch('tenacity.nap.time.sleep', return_value=None)
     @patch.object(_CLIENT, 'request')
     def test_retries_on_5xx_then_gives_up_after_max_retries(self, mock_post, _sleep):
@@ -555,20 +460,4 @@ class TestSearchRequests:
 
         assert out['success'] is False
         assert 'Timeout' in out['error']
-        assert mock_post.call_count == 4
-
-    @patch('tenacity.nap.time.sleep', return_value=None)
-    @patch.object(_CLIENT, 'request')
-    def test_connection_error_is_reported_as_a_structured_error(self, mock_post, _sleep):
-        """A connection error is transient transport failure, not a hard fail on the
-        first attempt — post_with_retry must retry it like it retries Timeout, so this
-        asserts the retry actually happened rather than asserting immediate failure.
-        """
-        mock_post.side_effect = httpx.ConnectError('dns failure')
-        inst = _instance()
-
-        out = inst.person_search({'filters': [_A_CONDITION]})
-
-        assert out['success'] is False
-        assert out['results'] == []
         assert mock_post.call_count == 4

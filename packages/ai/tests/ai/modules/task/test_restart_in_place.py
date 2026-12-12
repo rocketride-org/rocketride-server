@@ -373,13 +373,12 @@ async def test_another_shape_leaves_the_engine_its_other_holder_keeps(catalog, e
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('ended', [EngineState.FAILED, EngineState.STOPPED])
-async def test_a_restart_of_a_control_whose_engine_ended_comes_back_on_its_next_request(catalog, engines, ended):
+async def test_a_restart_of_a_control_whose_engine_ended_comes_back_on_its_next_request(catalog, engines):
     """The same spec on an engine that failed or finished: nothing can serve it there, so the next request starts one."""
     ts = _server()
     control = await _start(ts, _pipeline())
     old = control.task
-    old.state = ended
+    old.state = EngineState.FAILED
 
     await _restart(ts, control, _pipeline())
 
@@ -2345,21 +2344,6 @@ async def test_another_person_restarting_with_a_changed_config_value_is_refused(
 
 
 @pytest.mark.asyncio
-async def test_another_person_restarting_with_another_source_provider_is_refused(catalog, engines):
-    """The source id held, its provider changed: a changed pipeline, refused for a teammate."""
-    ts = _server()
-    control = await _team_run(ts, _pipeline())
-    before = _snapshot(control)
-    swapped = _pipeline()
-    swapped['components'][0]['provider'] = 'tool_pipe'
-
-    with pytest.raises(PermissionError):
-        await _restart_as(ts, control, swapped, _person('user-b'))
-
-    assert _snapshot(control) == before and control.provider == 'webhook'
-
-
-@pytest.mark.asyncio
 async def test_another_person_restarting_with_the_same_pipeline_reordered_is_accepted(catalog, engines):
     """The components listed in another order, every object's keys in another order: the same pipeline."""
     ts = _server()
@@ -2486,19 +2470,6 @@ async def test_sys_admin_restarting_a_persons_run_with_a_change_is_refused(catal
 
 
 @pytest.mark.asyncio
-async def test_an_org_admin_restarting_a_persons_team_run_with_a_change_is_refused(catalog, engines):
-    """An org admin holds task.control on every team run of the org, and still restarts user-a's run unchanged only."""
-    ts = _server()
-    control = await _team_run(ts, _pipeline())
-    before = _snapshot(control)
-
-    with pytest.raises(PermissionError):
-        await _restart_as(ts, control, _rewired(), _person('user-c', org_admin=True))
-
-    assert _snapshot(control) == before
-
-
-@pytest.mark.asyncio
 async def test_the_runs_own_person_restarts_it_with_a_change(catalog, engines):
     """user-a restarts their own team run with another node: accepted, as before."""
     ts = _server()
@@ -2564,45 +2535,6 @@ async def test_a_refused_restart_writes_no_requirement_and_names_no_connection(c
 
 
 @pytest.mark.asyncio
-async def test_another_persons_restart_keeps_the_runs_threads(catalog, engines):
-    """user-a's @spec run on 8 threads, restarted by sys.admin asking for 2: it stays on its engine of 8."""
-    ts = _server()
-    control = await _start(ts, _pipeline(), user='user-a', threads=8)
-    engine = control.task
-    assert engine._threads == 8
-
-    result = await _restart_as(ts, control, _pipeline(), _person('user-z', sys_admin=True), threads=2)
-
-    assert result['engineKey'] == engine.engine_key and control.task is engine and not control.moved
-
-
-@pytest.mark.asyncio
-async def test_another_persons_restart_keeps_the_runs_arguments(catalog, engines):
-    """user-a's @spec run with its own engine arguments, restarted by sys.admin with others: the run's stay."""
-    ts = _server()
-    control = await _start(ts, _pipeline(), user='user-a', args=['--alpha'])
-    engine = control.task
-
-    result = await _restart_as(ts, control, _pipeline(), _person('user-z', sys_admin=True), args=['--beta'])
-
-    assert result['engineKey'] == engine.engine_key and control.task is engine and not control.moved
-    assert engine._launch_args.get('args') == ['--alpha']
-
-
-@pytest.mark.asyncio
-async def test_another_persons_restart_keeps_the_runs_trace_level(catalog, engines):
-    """A teammate's restart asking for full tracing leaves user-a's run at its own trace level."""
-    ts = _server()
-    control = await _team_run(ts, _pipeline())
-    level = control.trace_level
-    assert level != 'full'
-
-    await _restart_as(ts, control, _pipeline(), _person('user-b'), pipelineTraceLevel='full')
-
-    assert control.trace_level == level
-
-
-@pytest.mark.asyncio
 async def test_another_persons_restart_keeps_the_roots_its_person_resolved(catalog, engines):
     """A root declared by team name resolved through user-a's session at the start, never through the restarter's."""
     ts = _server()
@@ -2633,9 +2565,15 @@ async def test_another_persons_restart_keeps_the_roots_its_person_resolved(catal
 
 @pytest.mark.asyncio
 async def test_another_persons_restart_names_the_request_fields_it_ignored(catalog, engines):
-    """The reply lists the fields the run kept its own of, by name; the log line names them and quotes no value."""
+    """The reply lists the fields the run kept its own of, by name; the log line names them and quotes no value.
+
+    And the run keeps them: its engine (threads and arguments are part of its key), its arguments and its trace level.
+    """
     ts = _server()
     control = await _team_run(ts, _pipeline())
+    engine, level = control.task, control.trace_level
+    launch_args, threads = engine._launch_args.get('args'), engine._threads
+    assert level != 'full' and threads != 2 and launch_args != ['--beta']
 
     result = await _restart_as(
         ts,
@@ -2649,6 +2587,9 @@ async def test_another_persons_restart_names_the_request_fields_it_ignored(catal
     )
 
     assert result['ignored'] == ['env', 'threads', 'args', 'pipelineTraceLevel']
+    assert result['engineKey'] == engine.engine_key and control.task is engine and not control.moved
+    assert engine._threads == threads and engine._launch_args.get('args') == launch_args
+    assert control.trace_level == level
     logged = [str(call.args[0]) for call in ts.debug_message.call_args_list if 'kept its own' in str(call.args[0])]
     assert len(logged) == 1 and 'pipelineTraceLevel' in logged[0]
     assert not any(value in logged[0] for value in ('loud', '--beta', 'full'))

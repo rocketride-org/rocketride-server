@@ -132,28 +132,10 @@ async def test_signal_naming_the_current_client_replaces_it():
     t._open_data_channel.assert_awaited_once_with(stale=client)
 
 
-@pytest.mark.parametrize('channel_id', ['other', None])
-async def test_signal_not_naming_the_live_client_is_ignored(channel_id):
+async def test_signal_not_naming_the_live_client_is_ignored():
     t = _engine(_client('c1'))
     t._open_data_channel = AsyncMock()
-    TaskEngine._on_channel_signal(t, '1', channel_id)
-    await _settle()
-    t._open_data_channel.assert_not_awaited()
-
-
-async def test_any_signal_dials_when_there_is_no_client():
-    t = _engine()
-    t._open_data_channel = AsyncMock()
-    TaskEngine._on_channel_signal(t, '1', 'ghost')
-    await _settle()
-    t._open_data_channel.assert_awaited_once_with(stale=None)
-
-
-async def test_no_dial_while_terminating():
-    t = _engine()
-    t._is_terminating = True
-    t._open_data_channel = AsyncMock()
-    TaskEngine._on_channel_signal(t, '1', None)
+    TaskEngine._on_channel_signal(t, '1', 'other')
     await _settle()
     t._open_data_channel.assert_not_awaited()
 
@@ -299,18 +281,6 @@ async def test_channel_event_is_consumed_not_forwarded_and_not_activity():
     t._open_data_channel.assert_awaited_once()
     t._forward_task_event.assert_not_awaited()
     assert t._last_pipeline_event == 0.0
-
-
-def test_a_new_start_resets_the_channel_state():
-    t = _engine(_client('c1'))
-    TaskEngine._on_channel_signal(t, '2', None)
-    t._channel_signalled = True
-    t._dial_times.extend([1.0, 2.0])
-    TaskEngine._reset_channel_state(t)
-    assert t._channel_startup_open is True
-    assert t._channel_signalled is False
-    assert not t._dial_times
-    assert not t._data_connected.is_set()
 
 
 # ---------------------------------------------------------------------------

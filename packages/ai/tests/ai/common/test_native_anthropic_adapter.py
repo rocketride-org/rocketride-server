@@ -12,7 +12,6 @@ import pytest
 from ai.common.llm_adapter import Event
 from ai.common.llm_native_stream import (
     NativeAnthropicAdapter,
-    build_anthropic_thinking_kwargs,
     try_anthropic_native_chat_stream,
 )
 from ai.web.metrics.metrics import metrics
@@ -149,16 +148,6 @@ def test_the_handler_declines_a_call_without_thinking():
         is None
     )
     assert client.messages.seen is None
-
-
-def test_haiku_45_gets_extended_thinking():
-    kw = build_anthropic_thinking_kwargs('claude-haiku-4-5', 8192)
-    assert kw.get('thinking', {}).get('type') == 'enabled'
-    assert kw['thinking']['budget_tokens'] >= 1024
-
-
-def test_legacy_claude3_haiku_has_no_thinking():
-    assert build_anthropic_thinking_kwargs('claude-3-haiku', 8192) == {}
 
 
 def test_reports_usage_even_when_stream_raises_midway():

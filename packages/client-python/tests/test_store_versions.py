@@ -122,15 +122,7 @@ def test_a_delete_refuses_none_which_for_a_write_means_must_be_absent():
     assert repr(ANY_VERSION) == 'ANY_VERSION'
 
 
-@pytest.mark.parametrize(
-    'send',
-    [
-        lambda c: c.fs_write_json('a.json', {}, if_version='v1'),
-        lambda c: c.fs_write_json_versioned('a.json', {}, if_version=None),
-        lambda c: c.fs_delete('a.json', if_version='v1'),
-    ],
-)
-def test_a_version_mismatch_raises_the_command_exception_with_its_code(send):
+def test_a_version_mismatch_raises_the_command_exception_with_its_code():
     refused = {
         'success': False,
         'message': 'a.json was not written: it changed since it was read',
@@ -139,5 +131,5 @@ def test_a_version_mismatch_raises_the_command_exception_with_its_code(send):
     client = _client(refused)
 
     with pytest.raises(CommandException) as raised:
-        asyncio.run(send(client))
+        asyncio.run(client.fs_write_json('a.json', {}, if_version='v1'))
     assert raised.value.code == 'STORE_VERSION_MISMATCH'

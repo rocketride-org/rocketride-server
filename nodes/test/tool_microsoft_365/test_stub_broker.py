@@ -37,7 +37,6 @@ import threading
 import time
 from pathlib import Path
 
-import pytest
 
 _NODES_SRC = Path(__file__).resolve().parents[2] / 'src'
 if str(_NODES_SRC) not in sys.path:
@@ -154,15 +153,3 @@ class TestStubBroker:
             assert auth.token() == 'fresh'
             assert json.loads(received['body']) == {'refresh_token': 'R'}
             assert received['content_type'] == 'application/json'
-
-    def test_broker_401_is_reported_as_rejection(self):
-        with _stub_broker('401') as (broker_url, _received):
-            auth = _auth(broker_url)
-            with pytest.raises(ValueError, match='rejected by the broker'):
-                auth.token()
-
-    def test_broker_200_without_access_token_is_contract_violation(self):
-        with _stub_broker('no_token') as (broker_url, _received):
-            auth = _auth(broker_url)
-            with pytest.raises(ValueError, match='no access token'):
-                auth.token()

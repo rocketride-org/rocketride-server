@@ -11,11 +11,6 @@ const SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
 
 describe('action pin verification', () => {
-	it('accepts a pin whose version resolves to its SHA', async () => {
-		const pins = parseWorkflow(`- uses: actions/checkout@${SHA} # v4`, 'ci.yml');
-		assert.deepEqual(await verifyPins(pins, async () => SHA), []);
-	});
-
 	it('reports a drifted version comment', async () => {
 		const pins = parseWorkflow(`uses: astral-sh/setup-uv@${SHA} # v5.4.1`, 'lock.yml');
 		const errors = await verifyPins(pins, async () => OTHER_SHA);

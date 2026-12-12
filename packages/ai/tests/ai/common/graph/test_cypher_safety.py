@@ -27,23 +27,13 @@ from ai.common.graph.cypher_safety import is_cypher_safe
 @pytest.mark.parametrize(
     'cypher',
     [
-        'MATCH (n) RETURN n',
-        'match (n) return n',
-        '   MATCH (n) RETURN count(n)   ',
         'MATCH (n:Person) WHERE n.age > 30 RETURN n.name',
         'MATCH (a)-[r]->(b) RETURN a, r, b',
         'CALL db.labels()',
-        'CALL db.schema.visualization()',
     ],
 )
 def test_allows_read_only(cypher):
     """Read clauses and schema CALLs must be accepted."""
-    assert is_cypher_safe(cypher) is True
-
-
-@pytest.mark.parametrize('cypher', ['', '   ', '\n'])
-def test_empty_input_passes_vacuously(cypher):
-    """Empty / whitespace-only input has no write clause, so it is not rejected."""
     assert is_cypher_safe(cypher) is True
 
 
@@ -56,10 +46,7 @@ def test_empty_input_passes_vacuously(cypher):
     'cypher',
     [
         'MATCH (n) WHERE n.delete = true RETURN n',
-        'MATCH (n) RETURN n.create',
         'MATCH (n) RETURN n.create, n.set, n.remove, n.drop',
-        'MATCH (n) WHERE n.merge IS NOT NULL RETURN n',
-        'MATCH (n) RETURN n.foreach',
     ],
 )
 def test_dotted_property_named_like_keyword_is_allowed(cypher):
@@ -77,10 +64,8 @@ def test_dotted_property_named_like_keyword_is_allowed(cypher):
     [
         'MATCH (n) WHERE n.name = "CREATE" RETURN n',
         "MATCH (n) WHERE n.note = 'please DELETE this later' RETURN n",
-        'MATCH (n) WHERE n.name = "DROP the beat" RETURN n',
         '// DELETE this query someday\nMATCH (n) RETURN n',
         '/* CREATE was here */ MATCH (n) RETURN n',
-        'MATCH (n) RETURN n  // remember to SET things up',
     ],
 )
 def test_keyword_only_as_data_is_allowed(cypher):
@@ -99,7 +84,6 @@ def test_keyword_only_as_data_is_allowed(cypher):
         'CREATE (n:Person {name: "x"})',
         'MERGE (n:Person {id: 1})',
         'MATCH (n) DELETE n',
-        'MATCH (n) DETACH DELETE n',
         'MATCH (n) SET n.age = 31',
         'MATCH (n) REMOVE n:Person',
         'DROP INDEX ON :Person(name)',

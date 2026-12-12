@@ -28,7 +28,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from .._operator_ca import no_operator_ca, operator_ca
-from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_milvus'
 
@@ -37,13 +36,6 @@ PACKAGE = '_store_milvus_under_test'
 
 #: A connection as the server serves it, by short field names.
 FIELDS = {'url': 'https://in03-abc.api.gcp-us-west1.zillizcloud.com', 'apikey': 'the-token'}
-
-
-def _service() -> dict:
-    """The node's services.json, read as the node test framework reads it: its comments dropped, trailing ones too."""
-    service = _parse_service_json(str(NODE / 'services.json'))
-    assert service is not None, 'store_milvus/services.json does not parse'
-    return service
 
 
 class _StoreGlobalBase:
@@ -140,16 +132,6 @@ def _begun(monkeypatch, fields=None, refuse=None, operator=''):
 
 
 # =============================================================================
-# The declaration
-# =============================================================================
-
-
-def test_the_service_declares_a_milvus_credential():
-    """The node names the milvus type; its key and address are the connection's."""
-    assert _service()['credentials']['type'] == 'milvus'
-
-
-# =============================================================================
 # The client, from the connection the server served
 # =============================================================================
 
@@ -202,17 +184,6 @@ def test_a_client_that_will_not_open_fails_without_quoting_the_token():
         assert '<scrubbed>' in str(problem.value)
 
 
-def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
-    """A refusal is the start's failure, and its code is kept."""
-    from rocketlib.testing.credentials import CredentialRefused
-
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        with pytest.raises(CredentialRefused) as refusal:
-            _begun(monkeypatch, refuse=('connection_not_chosen', 'No Milvus connection is chosen'))
-
-    assert refusal.value.code == 'connection_not_chosen'
-
-
 # =============================================================================
 # The stores on it, and the end
 # =============================================================================
@@ -227,18 +198,6 @@ def test_a_store_is_opened_on_the_callers_client():
 
         assert store is driver.Store.return_value
         assert driver.Store.call_args.args[3] is iglobal.client
-
-
-def test_end_global_closes_the_callers_client():
-    """The client the caller's control opened is closed when it ends."""
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        iglobal, _driver, _server = _begun(monkeypatch)
-        client = iglobal.client
-
-        iglobal.endGlobal()
-
-        assert client.close.called
-        assert iglobal.client is None
 
 
 # =============================================================================

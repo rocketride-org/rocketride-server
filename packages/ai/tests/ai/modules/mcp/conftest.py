@@ -13,9 +13,6 @@ import pytest
 # copying the list or hard-coding its count in individual test files.
 # This is the LOCAL-engine (loopback-bound) surface; a deployed engine omits
 # LOCAL_ENGINE_ONLY_TOOL_NAMES (see test_local_engine.py).
-# The MCP protocol revision this surface pins its tests against.
-PINNED_PROTOCOL_VERSION = '2026-07-28'
-
 EXPECTED_TOOL_NAMES = (
     # introspection
     'list_components',

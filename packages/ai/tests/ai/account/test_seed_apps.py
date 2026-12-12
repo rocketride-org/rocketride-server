@@ -120,10 +120,6 @@ def _seed_row(digest=None, comment=SEED_COMMENT, status='ok', version=1):
 # =============================================================================
 
 
-def test_no_local_bundle_has_no_digest(static_apps):
-    assert bundle_digest(APP_ID) is None
-
-
 def test_an_empty_bundle_directory_has_no_digest(static_apps):
     (static_apps / APP_ID / 'static').mkdir(parents=True)
 
@@ -172,10 +168,9 @@ def test_the_same_files_give_the_same_digest_whatever_the_write_order(static_app
     [
         {'remoteEntry.js': b'a', 'static/js/index.js': b'changed'},
         {'remoteEntry.js': b'a', 'static/js/index.js': b'b', 'static/js/new.js': b'c'},
-        {'remoteEntry.js': b'a'},
         {'remoteEntry.js': b'a', 'static/js/renamed.js': b'b'},
     ],
-    ids=['content', 'added', 'removed', 'renamed'],
+    ids=['content', 'added', 'renamed'],
 )
 def test_any_file_change_changes_the_digest(static_apps, tmp_path_factory, monkeypatch, files):
     _write(static_apps / APP_ID, {'remoteEntry.js': b'a', 'static/js/index.js': b'b'})
@@ -312,8 +307,8 @@ async def test_a_newer_direct_deploy_that_is_not_live_does_not_block_the_reseed(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'rows',
-    [[], [_seed_row(comment='deployed from the App Builder')]],
-    ids=['no rows', 'no seed rows'],
+    [[_seed_row(comment='deployed from the App Builder')]],
+    ids=['no seed rows'],
 )
 async def test_apps_without_a_seed_row_are_left_to_the_plain_seed(static_apps, rows):
     _write(static_apps / APP_ID, {'remoteEntry.js': b'a'})

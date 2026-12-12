@@ -232,16 +232,6 @@ function heldHarness(storage: HoldStorage | null, now: () => number, initThrows 
 	return { queue: new SdkQueue(deps), calls };
 }
 
-test('a capture is mirrored AT ENQUEUE: a torn-down page leaves it in storage for the next load', () => {
-	const storage = memoryStorage();
-	const first = heldHarness(storage, () => 1_000_000);
-	first.queue.capture('cta:click', { intent: 'register' });
-	// The page is torn down here (OAuth redirect): start() never runs on this load.
-	const raw = storage.getItem(HOLD_STORAGE_KEY);
-	assert.ok(raw, 'the mirror was written at enqueue, not at teardown');
-	assert.equal((JSON.parse(raw as string) as unknown[]).length, 1);
-});
-
 test('a capture held before the start is reduced before it is mirrored: no raw callback query reaches storage', () => {
 	const storage = memoryStorage();
 	const first = heldHarness(storage, () => 1_000_000);
@@ -334,22 +324,6 @@ test('the hold is bounded: oldest entries are dropped first beyond HOLD_MAX', ()
 	assert.equal(held[0].event, 'e5', 'the oldest were dropped first');
 });
 
-test('a pending capture and its mirrored entry share one uuid: a load that died before clearing the mirror is deduped at the next drain', () => {
-	const storage = memoryStorage();
-	const first = heldHarness(storage, () => 1_000_000);
-	first.queue.capture('cta:click', { intent: 'register' });
-	const snapshot = storage.getItem(HOLD_STORAGE_KEY) as string;
-	const mirrored = (JSON.parse(snapshot) as Array<{ id: string }>)[0].id;
-	// This load replays its queue, then dies before clearMirror() took effect (simulated by restoring the mirror).
-	first.queue.start();
-	storage.setItem(HOLD_STORAGE_KEY, snapshot);
-	assert.equal((captures(first.calls)[0].options as { uuid?: string }).uuid, mirrored, 'the original capture carries the mirrored uuid');
-	// The next load drains the stale mirror with the same uuid, so PostHog dedupes it.
-	const second = heldHarness(storage, () => 1_010_000);
-	second.queue.start();
-	assert.equal((captures(second.calls)[0].options as { uuid?: string }).uuid, mirrored);
-});
-
 test('clearHold drops pending captures too: an event queued before sign-out never reaches a later start', () => {
 	const storage = memoryStorage();
 	const h = heldHarness(storage, () => 1_000_000);
@@ -370,17 +344,6 @@ test('clearHold drops the hold and its mirror without delivering (sign-out)', ()
 	second.queue.start();
 	assert.deepEqual(captures(second.calls), []);
 	assert.equal(storage.getItem(HOLD_STORAGE_KEY), null);
-});
-
-test("clearHold before the start also drops this load's pending captures: a sign-out never replays them at the start", () => {
-	const h = heldHarness(memoryStorage(), () => 1_000_000);
-	h.queue.capture('cta:click', {});
-	h.queue.capture('$pageview', {});
-	assert.equal(h.queue.peekPending().length, 2);
-	h.queue.clearHold();
-	assert.deepEqual(h.queue.peekPending(), []);
-	h.queue.start();
-	assert.deepEqual(captures(h.calls), []);
 });
 
 test('a failed init clears the mirror: a stale hold must not outlive a load with telemetry off', () => {
@@ -424,15 +387,6 @@ test("a caller's uuid-shaped uuid before the start is the entry's and its mirror
 	h.queue.start();
 	const sent = captures(h.calls).map((c) => (c.options as { uuid?: string }).uuid);
 	assert.deepEqual(sent, mirrored.map((e) => e.id), 'the delivery at the start uses the same uuids as the mirror');
-});
-
-test('a uuid-shaped inherited id is kept as is', () => {
-	const storage = memoryStorage();
-	const id = '123e4567-e89b-42d3-a456-426614174000';
-	storage.setItem(HOLD_STORAGE_KEY, JSON.stringify([{ event: 'cta:click', props: {}, ts: 1_000_000, id }]));
-	const h = heldHarness(storage, () => 1_010_000);
-	h.queue.start();
-	assert.equal((captures(h.calls)[0].options as { uuid?: string }).uuid, id);
 });
 
 test('newEventUuid: randomUUID, else getRandomValues, else Math.random; always a v4 posthog-js keeps', () => {

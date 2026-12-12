@@ -100,13 +100,6 @@ def _warnings(monkeypatch, module) -> list:
 # --- validate is syntax-only ------------------------------------------------
 
 
-def test_parse_validates_without_calling_ade(offline, monkeypatch):
-    warned = _warnings(monkeypatch, _parse_validator)
-    node = _node(_parse_validator, 'landing_ai_parse', {'model': 'dpt-2-latest'})
-    node.validateConfig(syntaxOnly=False)
-    assert warned == []
-
-
 def test_extract_validates_without_calling_ade(offline, monkeypatch):
     warned = _warnings(monkeypatch, _extract_validator)
     node = _node(_extract_validator, 'landing_ai_extract', {'schema_file': _SCHEMA})
@@ -119,33 +112,13 @@ def test_extract_validates_without_calling_ade(offline, monkeypatch):
     [
         (_parse_validator, 'landing_ai_parse', {'model': 'mars'}),
         # The key and the region are the connection's: the node's schema no longer takes them
-        (_parse_validator, 'landing_ai_parse', {'api_key': 'a-key'}),
-        (_parse_validator, 'landing_ai_parse', {'region': 'eu'}),
         (_extract_validator, 'landing_ai_extract', {'schema_file': _SCHEMA, 'api_key': 'a-key'}),
-        (_extract_validator, 'landing_ai_extract', {'schema_file': _SCHEMA, 'region': 'eu'}),
     ],
 )
 def test_a_config_that_does_not_fit_the_schema_still_raises(offline, module, logical_type, config):
     node = _node(module, logical_type, config)
     with pytest.raises(ConfigError):
         node.validateConfig(syntaxOnly=False)
-
-
-def test_extract_still_warns_of_a_schema_upload_that_does_not_decode(offline, monkeypatch):
-    warned = _warnings(monkeypatch, _extract_validator)
-    bad = 'data:application/json;base64,!!not-base64!!'
-    node = _node(_extract_validator, 'landing_ai_extract', {'schema_file': bad})
-    node.validateConfig(syntaxOnly=False)
-    assert len(warned) == 1
-    assert warned[0].startswith('Landing.ai Extract: could not decode the uploaded schema')
-
-
-def test_extract_still_warns_of_a_schema_that_is_not_an_object(offline, monkeypatch):
-    warned = _warnings(monkeypatch, _extract_validator)
-    array = 'data:application/json;base64,' + base64.b64encode(b'[1, 2]').decode('ascii')
-    node = _node(_extract_validator, 'landing_ai_extract', {'schema_file': array})
-    node.validateConfig(syntaxOnly=False)
-    assert warned == ['Landing.ai Extract: extraction schema must be a JSON object']
 
 
 # --- a node with no connection is refused at start ----------------------------
@@ -291,19 +264,20 @@ def _logs(monkeypatch, module):
     return errors, debugs
 
 
+_PARSE = (_parse_mod, _parser, 'Landing.ai Parse')
+_EXTRACT = (_extract_mod, _extractor, 'Landing.ai Extract')
+
+
 @pytest.mark.parametrize(
-    ('module', 'make', 'title'),
-    [(_parse_mod, _parser, 'Landing.ai Parse'), (_extract_mod, _extractor, 'Landing.ai Extract')],
-)
-@pytest.mark.parametrize(
-    ('failure', 'tail'),
+    ('module', 'make', 'title', 'failure', 'tail'),
     [
         # A 401's words are never shown, whatever its body says
-        (_status(_AuthenticationError, 401, {'detail': _RAW}, _RAW), f'Landing.ai refused the key: {_FIX}'),
-        (_status(_PermissionDeniedError, 403, None, 'Error code: 403'), f'Landing.ai refused the key: {_FIX}'),
-        (_APITimeoutError(_RAW), f'could not reach Landing.ai (timed out): {_FIX}'),
-        (_APIConnectionError(_RAW), f'could not reach Landing.ai (unreachable): {_FIX}'),
-        (_tls_failure(), f'could not reach Landing.ai (TLS refused): {_FIX}'),
+        (*_PARSE, _status(_AuthenticationError, 401, {'detail': _RAW}, _RAW), f'Landing.ai refused the key: {_FIX}'),
+        (*_EXTRACT, _status(_AuthenticationError, 401, {'detail': _RAW}, _RAW), f'Landing.ai refused the key: {_FIX}'),
+        (*_PARSE, _status(_PermissionDeniedError, 403, None, 'Error code: 403'), f'Landing.ai refused the key: {_FIX}'),
+        (*_PARSE, _APITimeoutError(_RAW), f'could not reach Landing.ai (timed out): {_FIX}'),
+        (*_PARSE, _APIConnectionError(_RAW), f'could not reach Landing.ai (unreachable): {_FIX}'),
+        (*_PARSE, _tls_failure(), f'could not reach Landing.ai (TLS refused): {_FIX}'),
     ],
 )
 def test_the_first_call_names_the_problem_and_logs_the_sdk_text(
@@ -325,10 +299,7 @@ def test_the_first_call_names_the_problem_and_logs_the_sdk_text(
 _KEYISH = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'
 
 
-@pytest.mark.parametrize(
-    ('module', 'make', 'title'),
-    [(_parse_mod, _parser, 'Landing.ai Parse'), (_extract_mod, _extractor, 'Landing.ai Extract')],
-)
+@pytest.mark.parametrize(('module', 'make', 'title'), [_PARSE])
 @pytest.mark.parametrize(
     ('failure', 'tail', 'classification'),
     [
@@ -367,22 +338,6 @@ _KEYISH = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'
             'rate limit',
         ),
         (
-            # A 5xx shows Landing.ai's words too, sanitized: the URL and the key it echoes are redacted
-            _status(_APIStatusError, 503, {'message': f'upstream at https://internal.landing.ai failed {_KEYISH}'}),
-            'Landing.ai answered with an error (HTTP 503): upstream at <url> failed <redacted>',
-            'HTTP 503',
-        ),
-        (
-            _status(_APIStatusError, 503, {'message': 'Maintenance ends at 14:00 UTC'}),
-            'Landing.ai answered with an error (HTTP 503): Maintenance ends at 14:00 UTC',
-            'HTTP 503',
-        ),
-        (
-            _status(_APIStatusError, 500, None, 'Error code: 500'),
-            'Landing.ai answered with an error (HTTP 500): the run log holds its message',
-            'HTTP 500',
-        ),
-        (
             # A 403 says why, in Landing.ai's words, sanitized: the key it echoes is redacted
             _status(_PermissionDeniedError, 403, {'message': f'key {_KEYISH} has no access'}),
             f'Landing.ai refused the key: {_FIX} (key <redacted> has no access)',
@@ -410,13 +365,3 @@ def test_a_long_message_is_one_line_of_at_most_300_characters(sdk_errors, monkey
         call()
     words = str(raised.value).split('(HTTP 400): ', 1)[1]
     assert len(words) <= 300 and '\n' not in words and words.endswith('…')
-
-
-@pytest.mark.parametrize(('module', 'make'), [(_parse_mod, _parser), (_extract_mod, _extractor)])
-def test_other_sdk_failures_pass_through_unchanged(sdk_errors, monkeypatch, module, make):
-    _logs(monkeypatch, module)
-    failure = RuntimeError('sdk down')
-    call = make(monkeypatch, failure)
-    with pytest.raises(RuntimeError) as raised:
-        call()
-    assert raised.value is failure

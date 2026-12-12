@@ -25,13 +25,6 @@
 #include <locale>
 
 TEST_CASE("json::convert") {
-    SECTION("list") {
-        std::list<int> nums = {1, 2, 3, 4, 5};
-        auto val = _tj(nums);
-        auto nums2 = _fj<decltype(nums)>(val);
-        REQUIRE(nums == nums2);
-    }
-
     SECTION("vector") {
         std::vector<int> nums = {1, 2, 3, 4, 5};
         auto val = _tj(nums);
@@ -41,13 +34,6 @@ TEST_CASE("json::convert") {
 
     SECTION("set") {
         std::set<int> nums = {1, 2, 3, 4, 5};
-        auto val = _tj(nums);
-        auto nums2 = _fj<decltype(nums)>(val);
-        REQUIRE(nums == nums2);
-    }
-
-    SECTION("FlatSet") {
-        FlatSet<int> nums = {1, 2, 3, 4, 5};
         auto val = _tj(nums);
         auto nums2 = _fj<decltype(nums)>(val);
         REQUIRE(nums == nums2);

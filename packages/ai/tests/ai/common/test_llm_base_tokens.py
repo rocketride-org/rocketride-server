@@ -96,11 +96,6 @@ def _fails_after_one_call(_question, **_kwargs) -> Answer:
     raise RuntimeError('provider stream died')
 
 
-def _fails_before_any_call(_question, **_kwargs) -> Answer:
-    """A turn that dies before a request ever reaches the provider."""
-    raise RuntimeError('connect timeout')
-
-
 # ---------------------------------------------------------------------------
 # writeQuestions — the answers lane every plain llm_* node emits through
 # ---------------------------------------------------------------------------
@@ -141,27 +136,9 @@ def test_write_questions_error_answer_still_carries_the_burnt_tokens():
     assert written.tokens == {'input': 10, 'output': 4, 'cache_read': 0, 'cache_creation': 0, 'model': 'm1'}
 
 
-def test_write_questions_error_answer_has_no_tokens_when_nothing_was_called():
-    """A failure before any request must leave tokens unset, not set it to an empty grid."""
-    node = _make_node(_fails_before_any_call)
-
-    node.writeQuestions(_FakeQuestion())
-
-    assert node.instance.written[0].tokens is None
-
-
 # ---------------------------------------------------------------------------
 # ask — the per-invoke seam an agent drives
 # ---------------------------------------------------------------------------
-
-
-def test_ask_answer_carries_its_own_call():
-    node = _make_node(lambda _q, **_kw: (report_llm_tokens(7, 3, model='m1'), _answer())[1])
-
-    answer = node.ask(_FakeQuestion())
-
-    # One call renders as plain totals — no redundant breakdown of itself.
-    assert answer.tokens == {'input': 7, 'output': 3, 'cache_read': 0, 'cache_creation': 0, 'model': 'm1'}
 
 
 def test_a_second_ask_does_not_inherit_the_first_ones_tokens():

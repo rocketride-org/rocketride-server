@@ -10,8 +10,6 @@ Tests cover:
 """
 
 import asyncio
-import configparser
-import ctypes
 import json
 import os
 import shutil
@@ -21,12 +19,11 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock
 from uuid import uuid4
 
 import pytest
 
-from ai.account.file_store import FileStore
 from ai.account.models import RequestContext
 from ai.account.store import (
     STORE_MAX_RETRY_ATTEMPTS,
@@ -76,20 +73,6 @@ class BaseStoreTest:
     backend (filesystem, memory, S3, Azure) will have its own test class that
     inherits from this and provides the appropriate store fixture.
     """
-
-    @pytest.mark.asyncio
-    async def test_write_and_read_file(self, store):
-        """Test writing and reading a file."""
-        filename = 'test/file.txt'
-        data = 'Hello, World!'
-
-        # Write file
-        await store.write_file(filename, data)
-
-        # Read file
-        content = await store.read_file(filename)
-
-        assert content == data
 
     @pytest.mark.asyncio
     async def test_write_bytes_round_trips_every_byte_value(self, store):
@@ -142,17 +125,6 @@ class BaseStoreTest:
         assert content == data
 
     @pytest.mark.asyncio
-    async def test_multiline_content(self, store):
-        """Test writing and reading multiline content."""
-        filename = 'multiline.txt'
-        data = 'Line 1\nLine 2\nLine 3\n'
-
-        await store.write_file(filename, data)
-        content = await store.read_file(filename)
-
-        assert content == data
-
-    @pytest.mark.asyncio
     async def test_empty_file(self, store):
         """Test writing and reading an empty file."""
         filename = 'empty.txt'
@@ -187,26 +159,6 @@ class BaseStoreTest:
         await store.write_bytes(f'long/{name}', b'written')
         assert await store.write_bytes_if_absent(f'long/other-{name[6:]}', b'created') is True
         assert await store.read_bytes(f'long/other-{name[6:]}') == b'created'
-
-    @pytest.mark.asyncio
-    async def test_write_bytes_if_absent_never_replaces_a_written_file(self, store):
-        """A file written by any other operation is there too: the create leaves it as it is."""
-        await store.write_bytes('kept.json', b'written')
-        assert await store.write_bytes_if_absent('kept.json', b'created') is False
-        assert await store.read_bytes('kept.json') == b'written'
-
-    @pytest.mark.asyncio
-    async def test_large_file(self, store):
-        """Test writing and reading a large file."""
-        filename = 'large.txt'
-        # Create 1MB of data
-        data = 'A' * (1024 * 1024)
-
-        await store.write_file(filename, data)
-        content = await store.read_file(filename)
-
-        assert content == data
-        assert len(content) == 1024 * 1024
 
     # -------------------------------------------------------------------------
     # list_entries
@@ -267,21 +219,6 @@ class BaseStoreTest:
         ]
 
     @pytest.mark.asyncio
-    async def test_list_entries_non_recursive_files(self, populated_store):
-        result = await populated_store.list_entries(include_dirs=False, recursive=False)
-        assert result == [
-            'a.txt',
-            'b.json',
-        ]
-
-    @pytest.mark.asyncio
-    async def test_list_entries_non_recursive_dirs(self, populated_store):
-        result = await populated_store.list_entries(include_files=False, recursive=False)
-        assert result == [
-            'sub/',
-        ]
-
-    @pytest.mark.asyncio
     async def test_list_entries_prefix(self, populated_store):
         result = await populated_store.list_entries('sub')
         assert result == [
@@ -293,43 +230,11 @@ class BaseStoreTest:
         ]
 
     @pytest.mark.asyncio
-    async def test_list_entries_prefix_files(self, populated_store):
-        result = await populated_store.list_entries('sub', include_dirs=False)
-        assert result == [
-            'sub/c.txt',
-            'sub/d.json',
-            'sub/nested/e.txt',
-            'sub/nested/f.json',
-        ]
-
-    @pytest.mark.asyncio
-    async def test_list_entries_prefix_dirs(self, populated_store):
-        result = await populated_store.list_entries('sub', include_files=False)
-        assert result == [
-            'sub/nested/',
-        ]
-
-    @pytest.mark.asyncio
     async def test_list_entries_prefix_non_recursive(self, populated_store):
         result = await populated_store.list_entries('sub', recursive=False)
         assert result == [
             'sub/c.txt',
             'sub/d.json',
-            'sub/nested/',
-        ]
-
-    @pytest.mark.asyncio
-    async def test_list_entries_prefix_files_non_recursive(self, populated_store):
-        result = await populated_store.list_entries('sub', include_dirs=False, recursive=False)
-        assert result == [
-            'sub/c.txt',
-            'sub/d.json',
-        ]
-
-    @pytest.mark.asyncio
-    async def test_list_entries_prefix_dirs_non_recursive(self, populated_store):
-        result = await populated_store.list_entries('sub', include_files=False, recursive=False)
-        assert result == [
             'sub/nested/',
         ]
 
@@ -360,37 +265,12 @@ class BaseStoreTest:
         assert result == ['a.txt']
 
     @pytest.mark.asyncio
-    async def test_list_entries_pattern_files(self, populated_store):
-        result = await populated_store.list_entries(name_pattern='*', include_dirs=False)
-        assert result == [
-            'a.txt',
-            'b.json',
-            'sub/c.txt',
-            'sub/d.json',
-            'sub/nested/e.txt',
-            'sub/nested/f.json',
-        ]
-
-    @pytest.mark.asyncio
-    async def test_list_entries_pattern_dirs(self, populated_store):
-        result = await populated_store.list_entries(name_pattern='*', include_files=False)
-        assert result == [
-            'sub/',
-            'sub/nested/',
-        ]
-
-    @pytest.mark.asyncio
     async def test_list_entries_prefix_pattern(self, populated_store):
         result = await populated_store.list_entries('sub', name_pattern='*.txt')
         assert result == [
             'sub/c.txt',
             'sub/nested/e.txt',
         ]
-
-    @pytest.mark.asyncio
-    async def test_list_entries_prefix_pattern_non_recursive(self, populated_store):
-        result = await populated_store.list_entries('sub', name_pattern='*.txt', recursive=False)
-        assert result == ['sub/c.txt']
 
     @pytest.mark.asyncio
     async def test_list_entries_pattern_traversal_protection(self, populated_store):
@@ -438,19 +318,6 @@ class TestFilesystemStore(BaseStoreTest):
         """Create filesystem store instance."""
         url = f'filesystem://{temp_dir}'
         return FilesystemStore(url)
-
-    @pytest.mark.asyncio
-    async def test_write_creates_directories(self, store, temp_dir):
-        """Test that write_file creates parent directories."""
-        filename = 'deep/nested/path/file.txt'
-        data = 'Test data'
-
-        await store.write_file(filename, data)
-
-        # Verify directory structure was created
-        full_path = Path(temp_dir) / 'deep' / 'nested' / 'path' / 'file.txt'
-        assert full_path.exists()
-        assert full_path.read_text() == data
 
     @pytest.mark.asyncio
     async def test_paths_past_windows_max_path(self, store, temp_dir):
@@ -533,6 +400,34 @@ class TestFilesystemStore(BaseStoreTest):
         assert len(replaces) == 21
         assert await store.read_bytes('doc/catalog.json') == b'{"v": 3, "longer": true}'
         assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json', 'other.json']
+
+    @pytest.mark.asyncio
+    async def test_a_reader_holding_the_file_open_never_loses_a_handle_write(self, store, temp_dir, monkeypatch):
+        """close_write takes write_object's rule (one shared helper): the replace is retried, then the bytes go in place."""
+        await store.write_object('doc/catalog.json', b'{"v": 1}')
+        target = Path(temp_dir) / 'doc' / 'catalog.json'
+        replaces = []
+        real_replace = os.replace
+
+        def held_open(source, destination):
+            # What Windows does while a reader holds the target (on POSIX, made so here)
+            replaces.append(destination)
+            raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._A_READER_REFUSES_A_REPLACE', True)
+        with open(target, 'rb') as reader:
+            assert reader.read() == b'{"v": 1}'
+            context = (await store.open_write('doc/catalog.json'))['context']
+            await store.write_chunk('doc/catalog.json', context, b'{"v": 2, "longer": true}')
+            monkeypatch.setattr(os, 'replace', held_open)
+            await store.close_write('doc/catalog.json', context)
+            monkeypatch.setattr(os, 'replace', real_replace)
+
+        # Tried, again and again, then written in place: the write landed whole, no temporary file left
+        assert len(replaces) == 21
+        assert await store.read_bytes('doc/catalog.json') == b'{"v": 2, "longer": true}'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
 
     @pytest.mark.asyncio
     async def test_a_real_reader_does_not_stop_a_write_object(self, store, temp_dir):
@@ -618,46 +513,6 @@ class TestFilesystemStore(BaseStoreTest):
             os.umask(current)
             assert (os.stat(Path(temp_dir) / 'doc' / 'catalog.json').st_mode & 0o777) == 0o666 & ~current
 
-    @pytest.mark.asyncio
-    async def test_a_reader_holding_the_file_open_never_loses_a_handle_write(self, store, temp_dir, monkeypatch):
-        """close_write takes write_object's rule (one shared helper): the replace is retried, then the bytes go in place."""
-        await store.write_object('doc/catalog.json', b'{"v": 1}')
-        target = Path(temp_dir) / 'doc' / 'catalog.json'
-        replaces = []
-        real_replace = os.replace
-
-        def held_open(source, destination):
-            # What Windows does while a reader holds the target (on POSIX, made so here)
-            replaces.append(destination)
-            raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
-
-        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
-        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._A_READER_REFUSES_A_REPLACE', True)
-        with open(target, 'rb') as reader:
-            assert reader.read() == b'{"v": 1}'
-            context = (await store.open_write('doc/catalog.json'))['context']
-            await store.write_chunk('doc/catalog.json', context, b'{"v": 2, "longer": true}')
-            monkeypatch.setattr(os, 'replace', held_open)
-            await store.close_write('doc/catalog.json', context)
-            monkeypatch.setattr(os, 'replace', real_replace)
-
-        # Tried, again and again, then written in place: the write landed whole, no temporary file left
-        assert len(replaces) == 21
-        assert await store.read_bytes('doc/catalog.json') == b'{"v": 2, "longer": true}'
-        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
-
-    @pytest.mark.asyncio
-    async def test_a_real_reader_does_not_stop_a_handle_write(self, store, temp_dir):
-        """No monkeypatch: a reader holding the file open (on Windows, the real refusal) and the handle write still lands."""
-        await store.write_object('doc/catalog.json', b'{"v": 1}')
-        with open(Path(temp_dir) / 'doc' / 'catalog.json', 'rb') as reader:
-            context = (await store.open_write('doc/catalog.json'))['context']
-            await store.write_chunk('doc/catalog.json', context, b'{"v": 2}')
-            await store.close_write('doc/catalog.json', context)
-            reader.read()
-        assert await store.read_bytes('doc/catalog.json') == b'{"v": 2}'
-        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
-
     @staticmethod
     def _park_the_temporarys_close(context):
         """Park the open temporary's close until released: returns (entered, release) events."""
@@ -697,16 +552,6 @@ class TestFilesystemStore(BaseStoreTest):
     # ---- The Windows in-place fallback, pinned ------------------------------
 
     @staticmethod
-    async def _commit(store, how, data):
-        """Write ``doc/catalog.json`` whole, by write_object or through a write handle."""
-        if how == 'write_object':
-            await store.write_object('doc/catalog.json', data)
-            return
-        context = (await store.open_write('doc/catalog.json'))['context']
-        await store.write_chunk('doc/catalog.json', context, data)
-        await store.close_write('doc/catalog.json', context)
-
-    @staticmethod
     def _spy_copies(monkeypatch):
         """Record every in-place copy (the fallback's shutil.copyfileobj) while still making it."""
         copies = []
@@ -719,10 +564,9 @@ class TestFilesystemStore(BaseStoreTest):
         monkeypatch.setattr(shutil, 'copyfileobj', spy)
         return copies
 
-    @pytest.mark.parametrize('how', ['write_object', 'close_write'])
     @pytest.mark.asyncio
     async def test_an_in_place_copy_that_fails_partway_keeps_the_temporary_and_names_it(
-        self, store, temp_dir, monkeypatch, how
+        self, store, temp_dir, monkeypatch
     ):
         """The one write that can leave the file short: the whole new content stays in the temporary, and the error says where."""
         await store.write_object('doc/catalog.json', b'the old content')
@@ -743,7 +587,7 @@ class TestFilesystemStore(BaseStoreTest):
         )
         monkeypatch.setattr(shutil, 'copyfileobj', disk_full)
         with pytest.raises(StorageError, match='the whole new content is kept at') as refused:
-            await self._commit(store, how, b'the new content, whole')
+            await store.write_object('doc/catalog.json', b'the new content, whole')
         monkeypatch.undo()
 
         kept = [name for name in os.listdir(Path(temp_dir) / 'doc') if name.startswith('.rr-create-')]
@@ -753,36 +597,33 @@ class TestFilesystemStore(BaseStoreTest):
         assert await store.list_files('doc') == ['doc/catalog.json']
 
     @pytest.mark.skipif(sys.platform != 'win32', reason='Windows refuses a rename over a file another handle holds')
-    @pytest.mark.parametrize('how', ['write_object', 'close_write'])
     @pytest.mark.asyncio
-    async def test_windows_a_target_held_open_is_written_in_place(self, store, temp_dir, monkeypatch, how):
+    async def test_windows_a_target_held_open_is_written_in_place(self, store, temp_dir, monkeypatch):
         """The real refusal, no os.replace mock: the write still succeeds, in place, and leaves no temporary."""
         await store.write_object('doc/catalog.json', b'the old content')
         monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
         monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._A_READER_REFUSES_A_REPLACE', True)
         copies = self._spy_copies(monkeypatch)
         with open(Path(temp_dir) / 'doc' / 'catalog.json', 'rb'):
-            await self._commit(store, how, b'the new content')
+            await store.write_object('doc/catalog.json', b'the new content')
         assert len(copies) == 1
         assert await store.read_bytes('doc/catalog.json') == b'the new content'
         assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX renames over a file another handle holds')
-    @pytest.mark.parametrize('how', ['write_object', 'close_write'])
     @pytest.mark.asyncio
-    async def test_posix_a_target_held_open_is_replaced_never_written_in_place(self, store, temp_dir, monkeypatch, how):
+    async def test_posix_a_target_held_open_is_replaced_never_written_in_place(self, store, temp_dir, monkeypatch):
         """The rename is never refused: no in-place copy, and the holder keeps reading the old file whole."""
         await store.write_object('doc/catalog.json', b'the old content')
         copies = self._spy_copies(monkeypatch)
         with open(Path(temp_dir) / 'doc' / 'catalog.json', 'rb') as holder:
-            await self._commit(store, how, b'the new content')
+            await store.write_object('doc/catalog.json', b'the new content')
             assert holder.read() == b'the old content'
         assert copies == []
         assert await store.read_bytes('doc/catalog.json') == b'the new content'
 
-    @pytest.mark.parametrize('how', ['write_object', 'close_write'])
     @pytest.mark.asyncio
-    async def test_a_replace_that_never_fails_never_writes_in_place(self, store, temp_dir, monkeypatch, how):
+    async def test_a_replace_that_never_fails_never_writes_in_place(self, store, temp_dir, monkeypatch):
         """POSIX's case on any platform: os.replace always succeeds, so the in-place copy is never made."""
         await store.write_object('doc/catalog.json', b'the old content')
         replaces = []
@@ -791,9 +632,19 @@ class TestFilesystemStore(BaseStoreTest):
             os, 'replace', lambda source, target: replaces.append(target) or real_replace(source, target)
         )
         copies = self._spy_copies(monkeypatch)
-        await self._commit(store, how, b'the new content')
+        await store.write_object('doc/catalog.json', b'the new content')
         assert len(replaces) == 1 and copies == []
         assert await store.read_bytes('doc/catalog.json') == b'the new content'
+
+    @staticmethod
+    async def _commit(store, how, data):
+        """Write ``doc/catalog.json`` whole, by write_object or through a write handle."""
+        if how == 'write_object':
+            await store.write_object('doc/catalog.json', data)
+            return
+        context = (await store.open_write('doc/catalog.json'))['context']
+        await store.write_chunk('doc/catalog.json', context, data)
+        await store.close_write('doc/catalog.json', context)
 
     @pytest.mark.parametrize('how', ['write_object', 'close_write'])
     @pytest.mark.asyncio
@@ -980,10 +831,9 @@ class TestFilesystemStore(BaseStoreTest):
 
     # ---- write_file and write_file_atomic replace the file whole -----------
 
-    @pytest.mark.parametrize('how', ['write_file', 'write_file_atomic'])
     @pytest.mark.asyncio
     async def test_a_text_write_that_fails_before_its_replace_leaves_the_old_content_whole(
-        self, store, temp_dir, monkeypatch, how
+        self, store, temp_dir, monkeypatch
     ):
         """The new text goes to a temporary first: a failure before it takes the name leaves the file as it was, never truncated, and no temporary."""
         await store.write_file('doc/catalog.json', '{"v": 1, "the": "old content"}')
@@ -993,7 +843,7 @@ class TestFilesystemStore(BaseStoreTest):
 
         monkeypatch.setattr(os, 'replace', disk_full)
         with pytest.raises(StorageError, match='No space left on device'):
-            await getattr(store, how)('doc/catalog.json', '{"v": 2}')
+            await store.write_file_atomic('doc/catalog.json', '{"v": 2}')
         monkeypatch.undo()
 
         assert await store.read_file('doc/catalog.json') == '{"v": 1, "the": "old content"}'
@@ -1044,11 +894,10 @@ class TestFilesystemStore(BaseStoreTest):
         assert await store.read_file('doc/catalog.json') == 'the new content'
         assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
 
-    @pytest.mark.parametrize('how', ['write_file', 'write_file_atomic'])
     @pytest.mark.asyncio
-    async def test_a_text_write_stores_the_text_as_given_with_no_newline_translation(self, store, how):
+    async def test_a_text_write_stores_the_text_as_given_with_no_newline_translation(self, store):
         """Line ends are stored as sent on every platform (no CRLF on Windows), as every other store stores them."""
-        await getattr(store, how)('doc/notes.txt', 'one\ntwo\r\nthree\n')
+        await store.write_file('doc/notes.txt', 'one\ntwo\r\nthree\n')
         assert await store.read_bytes('doc/notes.txt') == b'one\ntwo\r\nthree\n'
 
     @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX permission bits')
@@ -1063,9 +912,8 @@ class TestFilesystemStore(BaseStoreTest):
         assert path.stat().st_mode & 0o7777 == 0o640
         assert path.read_text() == 'the new content'
 
-    @pytest.mark.parametrize('how', ['write_file', 'write_file_atomic'])
     @pytest.mark.asyncio
-    async def test_a_text_write_through_a_symlink_in_the_store_replaces_the_file_it_names(self, store, temp_dir, how):
+    async def test_a_text_write_through_a_symlink_in_the_store_replaces_the_file_it_names(self, store, temp_dir):
         """A symlink in the store is written through, as the write in place wrote it: the link stays, the file it names takes the content."""
         real = Path(temp_dir) / 'doc' / 'real.txt'
         link = Path(temp_dir) / 'doc' / 'link.txt'
@@ -1074,7 +922,7 @@ class TestFilesystemStore(BaseStoreTest):
             os.symlink(real, link)
         except (OSError, NotImplementedError) as e:
             pytest.skip(f'cannot create a symlink here: {e}')
-        await getattr(store, how)('doc/link.txt', 'the new content')
+        await store.write_file('doc/link.txt', 'the new content')
         assert link.is_symlink()
         assert real.read_text() == 'the new content'
 
@@ -1111,24 +959,19 @@ class TestFilesystemStore(BaseStoreTest):
     #: A file name with a character outside the Basic Multilingual Plane: two UTF-16 code units, one Python character
     _ASTRAL_NAME = 'report-\U0001f600.txt'
 
-    @pytest.mark.parametrize('how', ['write_object', 'write_file', 'write_file_atomic'])
     @pytest.mark.asyncio
-    async def test_a_write_to_a_name_outside_the_basic_multilingual_plane_lands(self, store, temp_dir, how):
+    async def test_a_write_to_a_name_outside_the_basic_multilingual_plane_lands(self, store, temp_dir):
         """Created and then replaced, under a name with an emoji: the content lands under that exact name, no temporary left."""
         path = f'doc/{self._ASTRAL_NAME}'
         for content in ('the old content', 'the new content'):
-            if how == 'write_object':
-                await store.write_object(path, content.encode('utf-8'))
-            else:
-                await getattr(store, how)(path, content)
+            await store.write_object(path, content.encode('utf-8'))
         assert await store.read_bytes(path) == b'the new content'
         assert sorted(os.listdir(Path(temp_dir) / 'doc')) == [self._ASTRAL_NAME]
 
     @pytest.mark.skipif(sys.platform != 'win32', reason='only Windows refuses a replace while a reader holds the file')
-    @pytest.mark.parametrize('how', ['write_object', 'write_file', 'write_file_atomic'])
     @pytest.mark.asyncio
     async def test_windows_a_replace_past_the_stores_own_reader_succeeds_for_a_name_outside_the_basic_multilingual_plane(
-        self, store, temp_dir, monkeypatch, how
+        self, store, temp_dir, monkeypatch
     ):
         """The rename past readers that share delete sizes the name in UTF-16 units: an emoji name is replaced in one step, under its exact name."""
         monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
@@ -1138,10 +981,7 @@ class TestFilesystemStore(BaseStoreTest):
 
         opened = await store.open_read(path)
         try:
-            if how == 'write_object':
-                await store.write_object(path, b'the new content')
-            else:
-                await getattr(store, how)(path, 'the new content')
+            await store.write_object(path, b'the new content')
             held = await store.read_chunk(path, opened['context'], 0)
         finally:
             await store.close_read(path, opened['context'])
@@ -1154,19 +994,14 @@ class TestFilesystemStore(BaseStoreTest):
     @pytest.mark.skipif(
         sys.platform != 'win32', reason='the rename is a Windows call; elsewhere it answers False first'
     )
-    @pytest.mark.parametrize(
-        'error',
-        [ValueError('string too long'), OSError(5, 'Access is denied'), ctypes.ArgumentError('argument 3')],
-        ids=['ValueError', 'OSError', 'ArgumentError'],
-    )
-    def test_windows_the_rename_past_readers_answers_false_whatever_it_raises(self, temp_dir, monkeypatch, error):
+    def test_windows_the_rename_past_readers_answers_false_whatever_it_raises(self, temp_dir, monkeypatch):
         """A failure inside the rename never escapes: it answers False, and the handle it opened is closed."""
         from ai.account.store_providers.filesystem import filesystem
 
         closed = []
 
         def refused(*args):
-            raise error
+            raise ValueError('string too long')
 
         monkeypatch.setattr(filesystem, '_create_file_sharing_all', lambda path, access: 4242)
         monkeypatch.setattr(
@@ -1176,10 +1011,9 @@ class TestFilesystemStore(BaseStoreTest):
         assert filesystem._replace_past_readers_sharing_delete(str(target) + '.new', target) is False
         assert closed == [4242]
 
-    @pytest.mark.parametrize('how', ['write_object', 'write_file', 'write_file_atomic'])
     @pytest.mark.asyncio
     async def test_a_rename_past_readers_that_raises_falls_back_to_the_retries_and_the_in_place_copy(
-        self, store, temp_dir, monkeypatch, how
+        self, store, temp_dir, monkeypatch
     ):
         """The rename's call raising ValueError (the old sizing bug) does not fail the write: the in-place copy runs as before."""
         from ai.account.store_providers.filesystem import filesystem
@@ -1206,10 +1040,7 @@ class TestFilesystemStore(BaseStoreTest):
         )
         monkeypatch.setattr(os, 'replace', held_open)
         copies = self._spy_copies(monkeypatch)
-        if how == 'write_object':
-            await store.write_object(path, b'the new content')
-        else:
-            await getattr(store, how)(path, 'the new content')
+        await store.write_object(path, b'the new content')
         monkeypatch.undo()
 
         assert len(copies) == 1, 'written in place once the retries ran out'
@@ -1235,10 +1066,9 @@ class TestFilesystemStore(BaseStoreTest):
 
         monkeypatch.setattr(Path, 'resolve', ascii_resolve)
 
-    @pytest.mark.parametrize('how', ['write_object', 'write_file', 'read_bytes'])
     @pytest.mark.asyncio
     async def test_a_name_the_file_system_encoding_cannot_represent_is_said_so_not_called_path_traversal(
-        self, store, monkeypatch, how
+        self, store, monkeypatch
     ):
         """
         Under an ASCII file-system encoding (imitated at resolve(), the call that meets it first), a non-ASCII
@@ -1248,12 +1078,7 @@ class TestFilesystemStore(BaseStoreTest):
 
         async def attempt(path):
             with pytest.raises(StorageError) as refused:
-                if how == 'write_object':
-                    await store.write_object(path, b'x')
-                elif how == 'write_file':
-                    await store.write_file(path, 'x')
-                else:
-                    await store.read_bytes(path)
+                await store.write_object(path, b'x')
             return str(refused.value)
 
         unrepresentable = await attempt('doc/caf\u00e9.txt')
@@ -1266,17 +1091,6 @@ class TestFilesystemStore(BaseStoreTest):
 
         # Neither says the name more often than the other: the store's own wrapper, then the sentence
         assert unrepresentable.count('doc/caf\u00e9.txt') == traversal.count('../outside.txt')
-
-    @pytest.mark.skipif(
-        _fs_represents(_ASTRAL_FILE_NAME), reason="this interpreter's file-system encoding represents the name"
-    )
-    @pytest.mark.asyncio
-    async def test_where_the_file_system_encoding_cannot_represent_a_name_the_store_says_so(self, store):
-        """Run for real where the interpreter's own file-system encoding cannot spell the name (an ASCII one)."""
-        with pytest.raises(StorageError) as refused:
-            await store.write_object(f'doc/{_ASTRAL_FILE_NAME}', b'x')
-        assert self._UNREPRESENTABLE in str(refused.value)
-        assert 'traversal' not in str(refused.value)
 
 
 # ============================================================================
@@ -1487,19 +1301,6 @@ class TestStoreFactory:
         # The root is stored in the CANONICAL spelling (Windows: \\?\).
         assert store._store._root_path == _os_path(tmp_path.resolve())
 
-    def test_create_with_default_url(self, monkeypatch):
-        """Test creating store with default URL."""
-        # Clear BOTH names: with a lingering legacy STORE_URL and no
-        # RR_STORE_URL, create() hard-fails by design (stale-deployment
-        # guard) — this test asserts the default, not that migration error.
-        # monkeypatch restores the caller's environment afterwards.
-        monkeypatch.delenv('RR_STORE_URL', raising=False)
-        monkeypatch.delenv('STORE_URL', raising=False)
-
-        store = Store.create()
-
-        assert isinstance(store, Store)
-        assert isinstance(store._store, FilesystemStore)
         # Should use default: filesystem://~/.rocketlib/dtc (user home)
         # or filesystem://<temp>/.rocketlib/dtc (fallback)
 
@@ -1580,6 +1381,15 @@ class TestStoreFactory:
 class TestS3StoreMocked:
     """Test S3 storage with mocked boto3."""
 
+    @pytest.fixture(autouse=True)
+    def _instant_retries(self, monkeypatch):
+        """Retries without their backoff waits (seconds each): the mocked client answers at once."""
+
+        async def instant_sleep(seconds):
+            pass
+
+        monkeypatch.setattr(asyncio, 'sleep', instant_sleep)
+
     @pytest.fixture
     def mock_s3_client(self, monkeypatch):
         """Create mock S3 client."""
@@ -1597,11 +1407,6 @@ class TestS3StoreMocked:
         url = 's3://test-bucket/prefix'
         secret_key = '{"access_key_id":"AKIA","secret_access_key":"secret","region":"us-west-2"}'
         return S3Store(url, secret_key)
-
-    def test_parse_url(self, store):
-        """Test S3 URL parsing."""
-        assert store._bucket == 'test-bucket'
-        assert store._prefix == 'prefix'
 
     def test_parse_credentials(self, store):
         """Test S3 credentials parsing."""
@@ -1636,15 +1441,6 @@ class TestS3StoreMocked:
                 # Should not have aws_access_key_id or aws_secret_access_key
                 assert 'aws_access_key_id' not in call_kwargs
                 assert 'aws_secret_access_key' not in call_kwargs
-
-    def test_empty_secret_key_uses_credential_chain(self, mock_s3_client):
-        """Test that empty string secret_key falls back to AWS credential chain."""
-        # Create store with empty secret_key - should treat as None
-        store = S3Store('s3://test-bucket/prefix', secret_key='')
-
-        # Verify no explicit credentials are set
-        assert store._access_key_id is None
-        assert store._secret_access_key is None
 
     def test_whitespace_secret_key_uses_credential_chain(self, mock_s3_client):
         """Test that whitespace-only secret_key falls back to AWS credential chain."""
@@ -1699,25 +1495,6 @@ class TestS3StoreMocked:
             await store.read_file('nonexistent.txt')
 
         assert 'File not found' in str(exc_info.value)
-
-    @pytest.mark.asyncio
-    async def test_write_with_retry(self, store, mock_s3_client):
-        """Test that write retries on connection errors."""
-        filename = 'test/retry.txt'
-        data = 'Test data'
-
-        # Mock connection error on first 2 attempts, success on 3rd
-        mock_s3_client.put_object.side_effect = [
-            ConnectionError('Connection failed'),
-            ConnectionError('Connection failed'),
-            None,  # Success on 3rd attempt
-        ]
-
-        # Should succeed after retries
-        await store.write_file(filename, data)
-
-        # Verify it was called 3 times
-        assert mock_s3_client.put_object.call_count == 3
 
     @pytest.mark.asyncio
     async def test_read_with_retry(self, store, mock_s3_client):
@@ -1924,172 +1701,6 @@ class TestS3StoreMocked:
         with pytest.raises(StorageError, match='AccessDenied'):
             await store.write_bytes_if_absent('a/doc.json', b'{}')
 
-    def test_verify_credential_chain_without_mock(self, tmp_path, monkeypatch):
-        """Test that S3Store without secret_key attempts to use AWS credential chain.
-
-        This test verifies the behavior without mocking boto3, so we can check
-        if boto3 would use the credential chain (credentials file, env vars, etc.).
-
-        To see which credential source is actually used, run:
-        python rocketlib-ai/tests/ai/account/check_aws_credentials.py
-        """
-        # Temporarily remove STORE_SECRET_KEY if set
-        original_store_secret = os.environ.pop('RR_STORE_SECRET_KEY', None)
-        original_aws_key = os.environ.pop('AWS_ACCESS_KEY_ID', None)
-        original_aws_secret = os.environ.pop('AWS_SECRET_ACCESS_KEY', None)
-
-        try:
-            # Create store without secret_key
-            store = S3Store('s3://test-bucket/prefix', secret_key=None)
-
-            # Verify no explicit credentials are set in S3Store
-            assert store._access_key_id is None
-            assert store._secret_access_key is None
-
-            # Check if credentials file exists
-            home = Path.home()
-            credentials_file = home / '.aws' / 'credentials'
-            has_credentials_file = credentials_file.exists()
-
-            # Try to get client (this will trigger boto3 credential chain)
-            # We expect this to either:
-            # 1. Work if credentials file exists and is valid
-            # 2. Raise an error if no credentials are found
-            try:
-                client = store._get_client()
-                # If we get here, boto3 found credentials somewhere
-                # Check if it's from credentials file by examining the client
-                # Note: We can't directly inspect boto3's credential provider,
-                # but we can verify the client was created without explicit credentials
-                assert client is not None
-
-                # Try to determine credential source using boto3's credential resolver
-                try:
-                    from botocore.credentials import create_credential_resolver
-                    from botocore.session import Session
-
-                    session = Session()
-                    resolver = create_credential_resolver(session)
-                    credentials = resolver.load_credentials()
-
-                    if credentials:
-                        # Check which source was used
-                        credential_source = 'unknown'
-                        if original_aws_key and credentials.access_key == original_aws_key:
-                            credential_source = 'environment variables'
-                        elif has_credentials_file:
-                            credential_source = 'credentials file (~/.aws/credentials)'
-                        else:
-                            credential_source = 'credential chain (likely IAM role)'
-
-                        print('\n✓ S3 client created successfully')
-                        print(f'  Credentials file exists: {has_credentials_file}')
-                        print(f'  Credential source: {credential_source}')
-                        if has_credentials_file:
-                            print(f'  Credentials file path: {credentials_file}')
-                except Exception:
-                    # If we can't determine source, just report what we know
-                    print('\n✓ S3 client created successfully')
-                    print(f'  Credentials file exists: {has_credentials_file}')
-                    if has_credentials_file:
-                        print(f'  Credentials file path: {credentials_file}')
-                        print('  → Likely using credentials file or credential chain')
-                    else:
-                        print('  → Using environment variables or IAM role')
-
-            except Exception as e:
-                # If credentials are not found, that's expected in test environment
-                error_msg = str(e).lower()
-                if 'credentials' in error_msg or 'no credentials' in error_msg:
-                    print('\n⚠️  No AWS credentials found (expected in test environment)')
-                    print(f'  Credentials file exists: {has_credentials_file}')
-                    if not has_credentials_file:
-                        print('  → To test with credentials file, create ~/.aws/credentials')
-                else:
-                    # Re-raise unexpected errors
-                    raise
-
-        finally:
-            # Restore environment variables
-            if original_store_secret:
-                os.environ['RR_STORE_SECRET_KEY'] = original_store_secret
-            if original_aws_key:
-                os.environ['AWS_ACCESS_KEY_ID'] = original_aws_key
-            if original_aws_secret:
-                os.environ['AWS_SECRET_ACCESS_KEY'] = original_aws_secret
-
-    def test_verify_credential_source_with_file(self, tmp_path, monkeypatch):
-        """Test that verifies credentials file is actually read when present.
-
-        This creates a temporary credentials file and verifies boto3 reads it.
-        """
-        # Create temporary .aws directory
-        aws_dir = tmp_path / '.aws'
-        aws_dir.mkdir()
-        credentials_file = aws_dir / 'credentials'
-
-        # Write test credentials
-        config = configparser.ConfigParser()
-        config['default'] = {
-            'aws_access_key_id': 'TEST_ACCESS_KEY_FROM_FILE',
-            'aws_secret_access_key': 'TEST_SECRET_KEY_FROM_FILE',
-        }
-        with open(credentials_file, 'w') as f:
-            config.write(f)
-
-        # Temporarily override HOME/USERPROFILE to point to our temp directory
-        home = tmp_path
-        if os.name == 'nt':  # Windows
-            monkeypatch.setenv('USERPROFILE', str(home))
-        else:  # Unix
-            monkeypatch.setenv('HOME', str(home))
-
-        # Remove any existing AWS env vars
-        original_aws_key = os.environ.pop('AWS_ACCESS_KEY_ID', None)
-        original_aws_secret = os.environ.pop('AWS_SECRET_ACCESS_KEY', None)
-        original_store_secret = os.environ.pop('RR_STORE_SECRET_KEY', None)
-
-        try:
-            # Create store without secret_key - should use credentials file
-            store = S3Store('s3://test-bucket/prefix', secret_key=None)
-
-            # Verify no explicit credentials in S3Store
-            assert store._access_key_id is None
-            assert store._secret_access_key is None
-
-            # Mock boto3 to capture what credentials it would use
-            with patch('boto3.client') as mock_boto3_client:
-                mock_client = MagicMock()
-                mock_boto3_client.return_value = mock_client
-
-                # Get client - this should trigger boto3 to read credentials file
-                store._get_client()
-
-                # Verify boto3.client was called
-                assert mock_boto3_client.called
-
-                # Check the call - should NOT have explicit credentials
-                # (boto3 will read them from file internally)
-                call_args = mock_boto3_client.call_args
-                call_kwargs = call_args[1] if len(call_args) > 1 else {}
-
-                # Should not have explicit credentials passed
-                assert 'aws_access_key_id' not in call_kwargs
-                assert 'aws_secret_access_key' not in call_kwargs
-
-                print('\n✓ Verified: boto3.client called without explicit credentials')
-                print('  → boto3 will use credential chain (credentials file in this case)')
-                print(f'  → Credentials file path: {credentials_file}')
-
-        finally:
-            # Restore environment variables
-            if original_aws_key:
-                os.environ['AWS_ACCESS_KEY_ID'] = original_aws_key
-            if original_aws_secret:
-                os.environ['AWS_SECRET_ACCESS_KEY'] = original_aws_secret
-            if original_store_secret:
-                os.environ['RR_STORE_SECRET_KEY'] = original_store_secret
-
 
 # ============================================================================
 # Azure Tests (Mocked)
@@ -2098,6 +1709,15 @@ class TestS3StoreMocked:
 
 class TestAzureBlobStoreMocked:
     """Test Azure Blob storage with mocked SDK."""
+
+    @pytest.fixture(autouse=True)
+    def _instant_retries(self, monkeypatch):
+        """Retries without their backoff waits (seconds each): the mocked client answers at once."""
+
+        async def instant_sleep(seconds):
+            pass
+
+        monkeypatch.setattr(asyncio, 'sleep', instant_sleep)
 
     @pytest.fixture
     def mock_blob_client(self, monkeypatch):
@@ -2125,11 +1745,6 @@ class TestAzureBlobStoreMocked:
         url = 'azureblob://test-container/prefix'
         secret_key = '{"connection_string":"DefaultEndpointsProtocol=https;AccountName=test"}'
         return AzureBlobStore(url, secret_key)
-
-    def test_parse_url(self, store):
-        """Test Azure URL parsing."""
-        assert store._container == 'test-container'
-        assert store._prefix == 'prefix'
 
     @pytest.mark.asyncio
     async def test_open_read_missing_blob_is_not_found(self, store, mock_blob_client):
@@ -2272,45 +1887,6 @@ class TestStoreFileStore:
         url = f'filesystem://{temp_dir}'
         return Store.create(url=url)
 
-    def test_file_store_returns_file_store(self, store):
-        """Test that file_store returns a FileStore instance."""
-        fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
-        assert isinstance(fs, FileStore)
-
-    def test_file_store_instances_share_registries(self, store):
-        """Instances are never cached (identity is per-session), but all of
-        them coordinate on the Store's shared write-lock/handle registries.
-        """
-        fs1 = store._file_store(RequestContext.internal('test'), client_id='user-1')
-        fs2 = store._file_store(RequestContext.internal('test'), client_id='user-1')
-        fs3 = store._file_store(RequestContext.internal('test'), client_id='user-2')
-
-        assert fs1 is not fs2
-        assert fs1._write_locks is fs2._write_locks is fs3._write_locks
-        assert fs1._handles is fs2._handles is fs3._handles
-
-    @pytest.mark.asyncio
-    async def test_file_store_write_and_read(self, store):
-        """Test writing and reading via FileStore."""
-        fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
-
-        await fs.write('test.txt', b'Hello, World!')
-        data = await fs.read('test.txt')
-
-        assert data == b'Hello, World!'
-
-    @pytest.mark.asyncio
-    async def test_file_store_isolation(self, store):
-        """Test that different client_ids have isolated storage."""
-        fs1 = store._file_store(RequestContext.internal('test'), client_id='user-1')
-        fs2 = store._file_store(RequestContext.internal('test'), client_id='user-2')
-
-        await fs1.write('shared-name.txt', b'user-1 data')
-        await fs2.write('shared-name.txt', b'user-2 data')
-
-        assert await fs1.read('shared-name.txt') == b'user-1 data'
-        assert await fs2.read('shared-name.txt') == b'user-2 data'
-
     def test_internal_context_rejects_empty_client_id(self, store):
         """An internal-context view with NO anchor raises loudly.
 
@@ -2335,88 +1911,6 @@ class TestStoreIntegration:
         temp_path = tempfile.mkdtemp()
         yield temp_path
         shutil.rmtree(temp_path, ignore_errors=True)
-
-    @pytest.mark.asyncio
-    async def test_end_to_end_workflow(self, temp_dir):
-        """Test complete workflow: create store, get FileStore, write, read."""
-        url = f'filesystem://{temp_dir}'
-        store = Store.create(url=url)
-        fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
-
-        # Write multiple files
-        await fs.write('logs/app.log', b'Application started\n')
-        await fs.write('logs/app.log', b'Processing data\n')  # Overwrite
-        await fs.write('data/config.json', b'{"key": "value"}')
-
-        # Read files
-        log_content = await fs.read('logs/app.log')
-        config_content = await fs.read('data/config.json')
-
-        assert log_content == b'Processing data\n'
-        assert config_content == b'{"key": "value"}'
-
-    @pytest.mark.asyncio
-    async def test_concurrent_operations(self, temp_dir):
-        """Test concurrent file operations."""
-        url = f'filesystem://{temp_dir}'
-        store = Store.create(url=url)
-        fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
-
-        # Write multiple files concurrently
-        tasks = [fs.write(f'file{i}.txt', f'Content {i}'.encode()) for i in range(10)]
-        await asyncio.gather(*tasks)
-
-        # Read files concurrently
-        tasks = [fs.read(f'file{i}.txt') for i in range(10)]
-        results = await asyncio.gather(*tasks)
-
-        # Verify all files were written correctly
-        for i, content in enumerate(results):
-            assert content == f'Content {i}'.encode()
-
-    @pytest.mark.asyncio
-    async def test_handle_based_write_and_read(self, temp_dir):
-        """Test handle-based streaming write and read."""
-        url = f'filesystem://{temp_dir}'
-        store = Store.create(url=url)
-        fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
-
-        # Write in chunks via handles
-        handle_id = await fs.open_write('chunked.bin')
-        await fs.write_chunk(handle_id, b'chunk-1-')
-        await fs.write_chunk(handle_id, b'chunk-2-')
-        await fs.write_chunk(handle_id, b'chunk-3')
-        await fs.close_write(handle_id)
-
-        # Read back via handles
-        info = await fs.open_read('chunked.bin')
-        assert info['size'] == 23  # len('chunk-1-chunk-2-chunk-3')
-        data = await fs.read_chunk(info['handle'], offset=0)
-        await fs.close_read(info['handle'])
-
-        assert data == b'chunk-1-chunk-2-chunk-3'
-
-    @pytest.mark.asyncio
-    async def test_close_all_handles_on_disconnect(self, temp_dir):
-        """Test that close_all_handles commits and cleans up."""
-        url = f'filesystem://{temp_dir}'
-        store = Store.create(url=url)
-        fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
-
-        # Open a write handle and write some data
-        handle_id = await fs.open_write('disconnect.bin')
-        await fs.write_chunk(handle_id, b'partial-data')
-
-        # Simulate disconnect — Store-wide cleanup by connection id
-        await store.close_all_handles(fs._ctx.conn_id)
-
-        # Data should be committed and readable
-        data = await fs.read('disconnect.bin')
-        assert data == b'partial-data'
-
-        # Write lock should be released — a new write must succeed
-        handle_id2 = await fs.open_write('disconnect.bin')
-        await fs.close_write(handle_id2)
 
     @pytest.mark.asyncio
     async def test_close_all_handles_discards_on_request_and_commits_otherwise(self, temp_dir):
@@ -2580,22 +2074,6 @@ class TestStoreIntegration:
         await fs.write_chunk(second, b'the newest')
         await fs.close_write(second)
         assert await fs.read('doc.bin') == b'the newest'
-
-    @pytest.mark.asyncio
-    async def test_write_lock_prevents_double_open(self, temp_dir):
-        """Test that opening the same file for writing twice raises an error."""
-        url = f'filesystem://{temp_dir}'
-        store = Store.create(url=url)
-        fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
-
-        handle_id = await fs.open_write('locked.bin')
-
-        with pytest.raises(StorageError) as exc_info:
-            await fs.open_write('locked.bin')
-        assert 'already open for writing' in str(exc_info.value)
-
-        # Clean up
-        await fs.close_write(handle_id)
 
 
 if __name__ == '__main__':

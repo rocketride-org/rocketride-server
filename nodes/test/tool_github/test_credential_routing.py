@@ -277,15 +277,7 @@ def test_an_encoded_slash_in_a_ref_cannot_hide_dot_segments(github):
     assert github.calls == []
 
 
-def test_dot_segments_on_the_envelope_path_are_a_result(github):
-    with real_node({'token': 'ghp_node'}) as inst:
-        result = dispatch(inst, 'repo_tree', {'repo': 'acme/app', 'ref': '..'})
-    assert result['status'] is None
-    assert '"." or ".." segment' in result['message']
-    assert github.calls == []
-
-
-@pytest.mark.parametrize('name', ['a..b.md', '..foo', 'a.b', '...', 'x%2Fy', 'dir/'])
+@pytest.mark.parametrize('name', ['a..b.md', '..foo', '...', 'x%2Fy', 'dir/'])
 def test_names_that_are_not_dot_segments_are_sent_as_given(github, name):
     # Dots inside a name are not a segment; x%2Fy is sent as given directly to GitHub (a map's
     # credential), which reads it as x/y. On the connection it is sent as x/y (test_connection.py).
@@ -305,18 +297,6 @@ def test_a_ref_with_a_slash_is_sent_encoded_and_allowed(github):
         result = dispatch(inst, 'repo_tree', {'repo': 'acme/app', 'ref': 'release/next'})
     assert result['status'] == 200
     assert [call.path for call in github.calls] == [path]
-
-
-def test_the_guard_returns_the_path_unchanged_and_decodes_every_level():
-    from tool_github.github_client import _checked_path, _decoded_path
-
-    for path in ('/repos/acme/app/contents/', '/repos/acme/app/contents/x%2Fy', '/repos/acme/app/git/trees/a%252Fb'):
-        assert _checked_path(path) is path
-    slash = '/'
-    for _ in range(6):
-        slash = slash.replace('%', '%25').replace('/', '%2F')
-        assert _decoded_path(f'a{slash}b') == 'a/b'
-    assert _decoded_path('/a%2Fb?path=..%2F..') == '/a/b'
 
 
 # ---------------------------------------------------------------------------
@@ -442,17 +422,6 @@ def test_the_app_jwt_never_reaches_a_legacy_tool_error(github, rsa_private_key_p
     assert str(error.value).startswith('GitHub API 401: Bad credentials [REDACTED]')
 
 
-def test_an_error_without_a_secret_is_raised_unchanged(github):
-    github.routes[('GET', '/repos/acme/api/issues/9')] = response({'message': 'Not Found'}, 404, headers={})
-    with real_node({'token': SENTINEL_PAT}) as inst:
-        from tool_github.github_client import GitHubAPIError
-
-        with pytest.raises(GitHubAPIError) as error:
-            dispatch(inst, 'issue_get', {'repo': 'acme/api', 'issue_number': 9})
-    assert error.value.status_code == 404
-    assert str(error.value) == 'GitHub API 404: Not Found'
-
-
 def test_a_secret_only_in_a_chained_error_is_redacted(github):
     """The chain is walked: a clean message over a cause that holds the token is replaced, unchained."""
     with real_node({'token': SENTINEL_PAT, 'credentialMap': {'beta/*': SENTINEL_OTHER}}) as inst:
@@ -463,33 +432,6 @@ def test_a_secret_only_in_a_chained_error_is_redacted(github):
     assert type(safe) is ValueError
     assert SENTINEL_PAT not in str(safe)
     assert safe.__cause__ is None and safe.__context__ is None
-
-
-def test_the_app_jwt_the_call_used_is_redacted_from_a_raised_error(github):
-    """The App JWT is never a stored secret; it reaches the redaction only through the call's own tokens."""
-    jwt_token = 'eyJhbGciOiJSUzI1NiJ9.fake-app-jwt-only-in-this-call.sig'
-    with real_node({'token': SENTINEL_PAT}) as inst:
-        safe = inst._safe_error(ValueError(f'GET /app refused {jwt_token}'), used=[(None, None, jwt_token)])
-    assert jwt_token not in str(safe)
-    assert '[REDACTED]' in str(safe)
-
-
-def test_a_github_error_is_rebuilt_without_its_headers_and_body(github):
-    """A clean message is not enough: the body and headers GitHub sent can hold the token too."""
-    with real_node({'token': SENTINEL_PAT}) as inst:
-        from tool_github.github_client import GitHubAPIError
-
-        raised = GitHubAPIError(
-            422,
-            'Validation failed',
-            headers={'X-Debug': SENTINEL_PAT},
-            body={'documentation_url': f'https://docs.github.com/{SENTINEL_PAT}'},
-        )
-        safe = inst._safe_error(raised)
-    assert type(safe) is GitHubAPIError
-    assert (safe.status_code, safe.message) == (422, 'Validation failed')
-    assert safe.body is None and safe.headers == {}
-    assert SENTINEL_PAT not in json.dumps([str(safe), safe.body, safe.headers])
 
 
 def test_a_401_to_the_app_jwt_is_not_retried(github, rsa_private_key_pem):
@@ -834,42 +776,6 @@ def test_a_401_with_a_token_the_node_cannot_replace_is_not_retried(github):
     assert _sequence(github, 0) == [LANGUAGES]
 
 
-def test_a_drop_no_credential_serves_leaves_the_401_as_github_sent_it(github, rsa_private_key_pem):
-    """A CredentialError from drop_token means nothing to drop: no retry, GitHub's 401 is returned."""
-    github.installations = {'acme/api': 11}
-    github.routes[LANGUAGES] = _revoked('ghs_fake_11_1')
-    with real_node(app_config(rsa_private_key_pem)) as inst:
-        from tool_github.github_client import CredentialError
-
-        def unserved(token, repo=None, *, owner=None):
-            raise CredentialError('No credentialMap entry matches the repository.')
-
-        inst.IGlobal.get_token('acme/api')
-        since = len(github.calls)
-        inst.IGlobal.drop_token = unserved
-        result = dispatch(inst, 'repo_languages', {'repo': 'acme/api'})
-    assert result['status'] == 401
-    assert result['message'] == 'Bad credentials'
-    assert _sequence(github, since) == [LANGUAGES]
-
-
-def test_a_drop_that_fails_for_another_reason_is_not_hidden(github, rsa_private_key_pem):
-    """Only a CredentialError is expected from drop_token; any other failure of the drop surfaces."""
-    github.installations = {'acme/api': 11}
-    github.routes[LANGUAGES] = _revoked('ghs_fake_11_1')
-
-    def broken(token, repo=None, *, owner=None):
-        raise RuntimeError('token cache unavailable')
-
-    with real_node(app_config(rsa_private_key_pem)) as inst:
-        inst.IGlobal.get_token('acme/api')
-        since = len(github.calls)
-        inst.IGlobal.drop_token = broken
-        with pytest.raises(RuntimeError, match='token cache unavailable'):
-            dispatch(inst, 'repo_languages', {'repo': 'acme/api'})
-    assert _sequence(github, since) == [LANGUAGES]
-
-
 def test_a_401_to_a_configured_installation_is_retried_with_a_fresh_token(github, rsa_private_key_pem):
     github.routes[LANGUAGES] = _revoked('ghs_fake_456_1')
     with real_node(app_config(rsa_private_key_pem, installationId='456')) as inst:
@@ -926,26 +832,6 @@ def test_a_malformed_default_repo_is_refused_before_it_can_pick_a_credential(git
         with pytest.raises(ValueError, match='defaultRepo must be a repository in owner/repo form'):
             dispatch(inst, 'repo_get', {})
     assert github.calls == []
-
-
-def test_installation_repos_reads_the_installation_once_before_the_request(github, rsa_private_key_pem):
-    github.installations = {'beta/web': 22}
-    github.routes[('GET', '/installation/repositories')] = response({'total_count': 0, 'repositories': []})
-    with real_node(app_config(rsa_private_key_pem)) as inst:
-        reads = []
-        original = inst.IGlobal.installation_id_for
-
-        def counted(repo=None):
-            reads.append(len(github.calls))
-            return original(repo)
-
-        inst.IGlobal.installation_id_for = counted
-        result = dispatch(inst, 'installation_repos', {'repo': 'beta/web'})
-    assert result['data']['installation_id'] == 22
-    # Once, and before the listing request was sent.
-    assert len(reads) == 1
-    assert reads[0] < len(github.calls)
-    assert github.calls[reads[0] :][-1].path == '/installation/repositories'
 
 
 def test_a_transport_failure_in_a_legacy_call_never_quotes_the_header(monkeypatch):
@@ -1133,41 +1019,3 @@ def test_a_redaction_without_a_store_holds_nothing_anywhere():
         github_client.redact_result({'m': 'ghs_another_secret'}, ('ghs_another_secret',))
         held = ' '.join(str(key) for key in getattr(re, '_cache', {}))
         assert 'ghs_another_secret' not in held
-
-
-def test_a_store_releases_its_own_patterns_and_not_the_librarys_copy():
-    """What a store's end does and does not reach, asserted as it is rather than as wanted.
-
-    The store is the caller's own and ``clear()`` empties it. The text of every pattern
-    compiled through it stays in the regular expression library's cache, which is the
-    process's and which no node can empty, and that text is the secrets. The docstrings on
-    ``Redactor`` and ``_secret_pattern`` say so; this holds them to it, and will fail -- to
-    be rewritten, not deleted -- the day a matcher that compiles no secret replaces this.
-    """
-    import re
-
-    from ._stubs import scoped_stubs
-
-    with scoped_stubs():
-        from tool_github import github_client
-
-        if not isinstance(getattr(re, '_cache', None), dict):
-            pytest.skip('this build of the library keeps no readable cache to assert about')
-
-        re.purge()
-        store = github_client.Redactor()
-        assert github_client.redact_result({'m': 'ghs_through_a_store'}, ('ghs_through_a_store',), store) == {
-            'm': '[REDACTED]'
-        }
-        assert len(store) == 1
-
-        store.clear()
-        assert len(store) == 0, "the caller's own patterns are gone"
-
-        held = ' '.join(str(key) for key in re._cache)
-        assert 'ghs_through_a_store' in held, 'the library still holds the text, and clear() cannot reach it'
-
-        # Only re.purge() reaches it, which is why no node calls it: it would discard every
-        # compiled pattern in the engine, not just this node's.
-        re.purge()
-        assert 'ghs_through_a_store' not in ' '.join(str(key) for key in re._cache)

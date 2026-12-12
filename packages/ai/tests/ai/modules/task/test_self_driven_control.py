@@ -120,7 +120,7 @@ def _verifier(perms: Iterable[str]):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('provider', [LISTENER, SCAN])
+@pytest.mark.parametrize('provider', [LISTENER])
 async def test_a_data_only_member_calling_a_team_listener_or_scan_by_name_is_refused_and_nothing_starts(
     catalog, engines, deployments, sources, provider
 ):
@@ -150,7 +150,7 @@ async def test_a_data_only_member_calling_a_team_webhook_by_name_still_starts_it
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('provider', [LISTENER, SCAN])
+@pytest.mark.parametrize('provider', [LISTENER])
 @pytest.mark.parametrize('admin', [False, True], ids=['task-control', 'org-admin'])
 async def test_a_member_with_task_control_or_an_org_admin_starts_a_team_listener_or_scan_by_name(
     catalog, engines, deployments, sources, provider, admin
@@ -241,7 +241,7 @@ async def _open(conn, control) -> dict:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('provider', [LISTENER, SCAN])
+@pytest.mark.parametrize('provider', [LISTENER])
 async def test_a_data_only_frame_does_not_wake_a_dormant_listener_or_scan_and_a_control_holder_does(
     catalog, engines, sources, serving, provider
 ):

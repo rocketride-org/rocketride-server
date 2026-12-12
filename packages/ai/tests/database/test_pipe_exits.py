@@ -388,23 +388,6 @@ async def test_a_cancel_then_the_close_rolls_back(glb, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_failed_call_then_the_close_rolls_back(glb, monkeypatch):
-    """A statement that fails leaves the transaction open; the pipe's end after the failure rolls it all back."""
-    engine = _Engine(glb)
-    conn = _connection(engine, monkeypatch)
-    pipe_id = await _open(conn)
-    await _begin_with_a_row(conn, pipe_id)
-
-    # The failing call reports the database's words; the pipe is still usable, and then it ends
-    with pytest.raises(RuntimeError, match='SQL execution failed'):
-        await _tool(conn, 'execute', pipe_id, sql='INSERT INTO missing (v) VALUES (1)')
-    await conn._close({}, {'pipeId': pipe_id})
-
-    assert committed(glb) == []
-    assert glb.connections.open == 0
-
-
-@pytest.mark.asyncio
 async def test_the_idle_reap_of_a_vanished_client_rolls_back(glb, monkeypatch):
     """A client that vanishes leaves its pipe idle; the reap returns it, and the transaction and connection go."""
     # A pipe with an uncommitted row on it

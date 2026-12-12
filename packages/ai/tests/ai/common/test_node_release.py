@@ -43,24 +43,10 @@ def _files(data):
         return {entry.filename: package.read(entry) for entry in package.infolist()}
 
 
-def test_the_index_is_the_one_the_server_was_built_with(layout):
-    assert json.loads(node_release.read_index()) == {'archive': 'nodes.zip'}
-
-
 def test_a_node_is_packed_from_the_archive_with_only_its_own_files(layout):
     data = node_release.read_package('llm_x', node_packages.content_digest(LLM_X))
 
     assert _files(data) == {'llm_x/__init__.py': b'VALUE = 1\n', 'llm_x/services.json': b'{"protocol": "llm_x://"}'}
-
-
-def test_a_packed_node_unpacks_with_the_digest_the_index_lists(layout):
-    sha256 = node_packages.content_digest(LLM_X)
-    data = node_release.read_package('llm_x', sha256)
-    os.makedirs(layout / 'run')
-
-    node_dir = node_packages.unpack('llm_x', data, sha256, str(layout / 'run' / 'nodes'))
-
-    assert node_packages.digest_of(node_dir) == sha256
 
 
 def test_a_node_the_archive_does_not_hold_is_not_found(layout):

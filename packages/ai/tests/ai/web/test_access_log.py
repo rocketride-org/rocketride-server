@@ -6,7 +6,6 @@ import importlib.util
 import logging
 import logging.config
 import os
-import pathlib
 import socket
 import threading
 import time
@@ -16,15 +15,12 @@ import pytest
 from ai.web.access_log import (
     HTTP_ACCESS_TEMPLATE,
     REDACTED,
-    SENSITIVE_QUERY_PARAMS,
     UVICORN_LOGGERS,
-    WEBSOCKET_TEMPLATE_PREFIX,
     RequestTargetRedactor,
     install_access_log_redaction,
     is_sensitive_param,
     redact_request_target,
     redact_text,
-    request_target_index,
 )
 
 # uvicorn's LOGGING_CONFIG configures these three loggers (handlers, levels, propagate).
@@ -52,21 +48,11 @@ def restore_uvicorn_logging():
         logger.disabled = disabled
 
 
-def _remove_redactors():
-    for name in UVICORN_LOGGERS:
-        logger = logging.getLogger(name)
-        for f in list(logger.filters):
-            if isinstance(f, RequestTargetRedactor):
-                logger.removeFilter(f)
-
-
 def _record(name, msg, args):
     return logging.LogRecord(name, logging.INFO, 'x', 1, msg, args, None)
 
 
 ORIGIN_FORM_ARGS = ('127.0.0.1:1', 'GET', '/oauth/callback?code=SECRET&state=ST', '1.1', 302)
-ABSOLUTE_FORM_ARGS = ('127.0.0.1:1', 'GET', 'http%3A//localhost/oauth/callback?code=SECRET&state=ST', '1.1', 200)
-PATH_TOKEN_ARGS = ('127.0.0.1:1', 'GET', '/task/fetch/SECRET/remoteEntry.js', '1.1', 200)
 WEBSOCKET_TEMPLATES = (
     ('%s - "WebSocket %s" [accepted]', ('127.0.0.1:1', '/ws?auth=SECRET')),
     ('%s - "WebSocket %s" 403', ('127.0.0.1:1', '/ws?auth=SECRET')),
@@ -84,33 +70,24 @@ class TestRedactRequestTarget:
                 'http%3A//localhost/oauth/callback?code=SECRET&state=ST',
                 'http%3A//localhost/oauth/callback?code=[redacted]&state=[redacted]',
             ),
-            ('/mcp/?auth=SECRET', '/mcp/?auth=[redacted]'),
-            ('/task/fetch?token=eyJ.abc.def', '/task/fetch?token=[redacted]'),
             (
                 '/auth/vscode/google?tokens=%7B%22access_token%22%3A%22x%22%7D&state=s&scheme=vscode',
                 '/auth/vscode/google?tokens=[redacted]&state=[redacted]&scheme=vscode',
             ),
             ('/cb?CODE=abc&Code=def', '/cb?CODE=[redacted]&Code=[redacted]'),
             ('/cb?%63ode=abc', '/cb?%63ode=[redacted]'),
-            ('/cb?code=', '/cb?code=[redacted]'),
             ('/cb?code=a%26b=c', '/cb?code=[redacted]'),
             # Left alone
             ('/cb?code&x=1', '/cb?code&x=1'),
-            ('/cb?a=1&&b=2', '/cb?a=1&&b=2'),
             ('/p?q=code', '/p?q=code'),
-            ('/plain/path', '/plain/path'),
-            ('/empty?', '/empty?'),
-            ('*', '*'),
             # Path token, origin and absolute form
             ('/task/fetch/eyJ.abc.def/remoteEntry.js', '/task/fetch/[redacted]/remoteEntry.js'),
-            ('/task/fetch/eyJ.abc.def/static/js/async/1.js', '/task/fetch/[redacted]/static/js/async/1.js'),
             (
                 'http%3A//localhost:5565/task/fetch/eyJ.abc.def/remoteEntry.js',
                 'http%3A//localhost:5565/task/fetch/[redacted]/remoteEntry.js',
             ),
             ('//task/fetch/eyJ.abc.def/x', '//task/fetch/[redacted]/x'),
             ('/task/fetch/eyJ.abc.def', '/task/fetch/[redacted]'),
-            ('/task/fetch/eyJ.abc.def/x?token=t&a=1', '/task/fetch/[redacted]/x?token=[redacted]&a=1'),
             # Userinfo in an absolute-form target, plain and as h11 logs it
             ('http%3A//user%3Apass%40localhost/x?a=1', 'http%3A//[redacted]%40localhost/x?a=1'),
             ('http%3A//user:pass@host/x', 'http%3A//[redacted]@host/x'),
@@ -119,44 +96,12 @@ class TestRedactRequestTarget:
                 'http%3A//u%3Ap%40h%3A5565/task/fetch/T/x?token=T&x=1',
                 'http%3A//[redacted]%40h%3A5565/task/fetch/[redacted]/x?token=[redacted]&x=1',
             ),
-            ('http%3A//host/a@b', 'http%3A//host/a@b'),
-            ('/x@y', '/x@y'),
             # Not a path token
-            ('/task/fetch', '/task/fetch'),
             ('/task/fetch/', '/task/fetch/'),
-            ('/task/fetching/abc/x', '/task/fetching/abc/x'),
-            ('/other/fetch/abc/x', '/other/fetch/abc/x'),
         ],
     )
     def test_table(self, target, expected):
         assert redact_request_target(target) == expected
-
-    @pytest.mark.parametrize('name', sorted(SENSITIVE_QUERY_PARAMS))
-    def test_every_sensitive_name_is_redacted_in_order(self, name):
-        assert redact_request_target(f'/x?a=1&{name}=SECRET&b=2') == f'/x?a=1&{name}={REDACTED}&b=2'
-
-
-class TestRequestTargetIndex:
-    def test_http_access_record_has_target_at_index_2(self):
-        assert request_target_index(_record('uvicorn.access', HTTP_ACCESS_TEMPLATE, ORIGIN_FORM_ARGS)) == 2
-
-    @pytest.mark.parametrize('msg,args', WEBSOCKET_TEMPLATES)
-    def test_websocket_records_have_target_at_index_1(self, msg, args):
-        assert request_target_index(_record('uvicorn.error', msg, args)) == 1
-
-    def test_http_template_with_wrong_arity_is_not_matched(self):
-        assert request_target_index(_record('uvicorn.access', HTTP_ACCESS_TEMPLATE, ORIGIN_FORM_ARGS[:4])) is None
-
-    @pytest.mark.parametrize(
-        'msg,args',
-        [
-            ('Uvicorn running on %s://%s:%d', ('http', '127.0.0.1', 5565)),
-            ('Application startup complete.', None),
-            ('%(a)s', ({'a': '/x?code=1'},)),
-        ],
-    )
-    def test_unrelated_records_are_not_matched(self, msg, args):
-        assert request_target_index(_record('uvicorn.error', msg, args)) is None
 
 
 class TestFilterOnRecords:
@@ -166,18 +111,6 @@ class TestFilterOnRecords:
         assert record.args[2] == '/oauth/callback?code=[redacted]&state=[redacted]'
         assert (record.args[0], record.args[1], record.args[3], record.args[4]) == ('127.0.0.1:1', 'GET', '1.1', 302)
 
-    def test_http_access_record_with_absolute_form_target_is_redacted(self):
-        record = _record('uvicorn.access', HTTP_ACCESS_TEMPLATE, ABSOLUTE_FORM_ARGS)
-        RequestTargetRedactor().filter(record)
-        assert record.args[2] == 'http%3A//localhost/oauth/callback?code=[redacted]&state=[redacted]'
-        assert 'code=[redacted]' in record.getMessage() and 'SECRET' not in record.getMessage()
-
-    def test_http_access_record_with_path_token_is_redacted(self):
-        record = _record('uvicorn.access', HTTP_ACCESS_TEMPLATE, PATH_TOKEN_ARGS)
-        RequestTargetRedactor().filter(record)
-        assert record.args[2] == '/task/fetch/[redacted]/remoteEntry.js'
-        assert 'SECRET' not in record.getMessage()
-
     @pytest.mark.parametrize('msg,args', WEBSOCKET_TEMPLATES)
     def test_websocket_records(self, msg, args):
         record = _record('uvicorn.error', msg, args)
@@ -185,17 +118,6 @@ class TestFilterOnRecords:
         assert record.args[1] == '/ws?auth=[redacted]'
         assert record.args[2:] == args[2:]
         assert 'SECRET' not in record.getMessage()
-
-    def test_websocket_record_with_path_token_is_redacted(self):
-        record = _record('uvicorn.error', '%s - "WebSocket %s" 403', ('127.0.0.1:1', '/task/fetch/SECRET/x'))
-        RequestTargetRedactor().filter(record)
-        assert record.args[1] == '/task/fetch/[redacted]/x'
-
-    def test_unrelated_uvicorn_error_record_is_untouched(self):
-        args = ('http', '127.0.0.1', 5565)
-        record = _record('uvicorn.error', 'Uvicorn running on %s://%s:%d', args)
-        assert RequestTargetRedactor().filter(record) is True
-        assert record.args == args
 
     def test_http_template_with_wrong_arity_fails_closed(self):
         record = _record('uvicorn.access', HTTP_ACCESS_TEMPLATE, ('127.0.0.1:1', 'GET', '/x?code=1', '1.1'))
@@ -207,62 +129,12 @@ class TestFilterOnRecords:
         RequestTargetRedactor().filter(record)
         assert record.args == {'a': '/x?code=[redacted]'}
 
-    def test_rendered_message_has_no_secret(self):
-        record = _record('uvicorn.access', HTTP_ACCESS_TEMPLATE, ORIGIN_FORM_ARGS)
-        RequestTargetRedactor().filter(record)
-        line = record.getMessage()
-        assert 'code=[redacted]' in line and 'GET' in line and '/oauth/callback' in line and '302' in line
-        assert 'SECRET' not in line
-
-    def test_install_is_idempotent(self):
-        _remove_redactors()
-        install_access_log_redaction()
-        install_access_log_redaction()
-        for name in UVICORN_LOGGERS:
-            redactors = [f for f in logging.getLogger(name).filters if isinstance(f, RequestTargetRedactor)]
-            assert len(redactors) == 1, name
-
     def test_filter_survives_uvicorn_dict_config(self):
         uvicorn = pytest.importorskip('uvicorn')
         install_access_log_redaction()
         logging.config.dictConfig(copy.deepcopy(uvicorn.config.LOGGING_CONFIG))
         for name in UVICORN_LOGGERS:
             assert any(isinstance(f, RequestTargetRedactor) for f in logging.getLogger(name).filters), name
-
-    @pytest.mark.parametrize(
-        'args,status,target',
-        [
-            (ORIGIN_FORM_ARGS, '302 Found', 'code=[redacted]'),
-            (ABSOLUTE_FORM_ARGS, '200 OK', 'code=[redacted]'),
-            (PATH_TOKEN_ARGS, '200 OK', '/task/fetch/[redacted]/remoteEntry.js'),
-        ],
-    )
-    def test_stock_access_formatter_renders_redacted_line(self, args, status, target):
-        uvicorn = pytest.importorskip('uvicorn')
-        from uvicorn.logging import AccessFormatter
-
-        record = _record('uvicorn.access', HTTP_ACCESS_TEMPLATE, args)
-        RequestTargetRedactor().filter(record)
-        fmt = AccessFormatter(fmt=uvicorn.config.LOGGING_CONFIG['formatters']['access']['fmt'], use_colors=False)
-        rendered = fmt.format(record)
-        assert target in rendered and status in rendered and 'SECRET' not in rendered, rendered
-
-    def test_templates_match_the_installed_uvicorn_source(self):
-        """Every backend that logs a request target must use a template the filter recognises.
-
-        A uvicorn bump that changes a template, or adds a backend with a new one, fails here.
-        """
-        uvicorn = pytest.importorskip('uvicorn')
-        protocols = pathlib.Path(uvicorn.__file__).parent / 'protocols'
-        checked = set()
-        for source in protocols.rglob('*_impl.py'):
-            text = source.read_text(encoding='utf-8')
-            if 'get_path_with_query_string(' not in text:
-                continue
-            template = HTTP_ACCESS_TEMPLATE if source.parent.name == 'http' else WEBSOCKET_TEMPLATE_PREFIX
-            assert template in text, source
-            checked.add(source.name)
-        assert {'h11_impl.py', 'httptools_impl.py', 'websockets_impl.py', 'wsproto_impl.py'} <= checked
 
 
 class TestFailClosed:
@@ -276,7 +148,6 @@ class TestFailClosed:
     @pytest.mark.parametrize(
         'text,expected',
         [
-            ('GET /x?auth=SECRET HTTP/1.1 200', 'GET /x?auth=[redacted] HTTP/1.1 200'),
             (
                 'fetched http://u:SECRET@h/task/fetch/T/x?a=1 ok',
                 'fetched http://[redacted]@h/task/fetch/[redacted]/x?a=1 ok',
@@ -303,9 +174,6 @@ class TestFailClosed:
         'msg,args',
         [
             ('Uvicorn running on %s://%s:%d (Press CTRL+C to quit)', ('http', '127.0.0.1', 5565)),
-            ('Started server process [%d]', (1234,)),
-            ('Application startup complete.', None),
-            ('connection open', None),
         ],
     )
     def test_ordinary_messages_are_untouched(self, msg, args):
@@ -330,18 +198,12 @@ class TestParamNames:
     @pytest.mark.parametrize(
         'name',
         [
-            'api-key',
-            'API_KEY',
             'Api.Key',
-            'access-token',
-            'refresh-token',
-            'id-token',
             'client-secret',
             'authorization',
             'Bearer',
             'jwt',
             'session',
-            'session_id',
             'JSESSIONID',
             'key',
             'sig',

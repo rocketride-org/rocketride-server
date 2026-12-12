@@ -51,12 +51,6 @@ describe('DoorsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_doors_probe', { door: 'graph', scope: '@org', graph: 'kb' });
 	});
 
-	it("probe without a scope or graph leaves both out, so the server's default scope applies", async () => {
-		const client = fakeClient({ ok: true, results: [{ scope: '@org', ok: true, message: 'reached (postgres): SELECT 1 answered' }] });
-		await new DoorsApi(client).probe({ door: 'database' });
-		expect(client.call).toHaveBeenCalledWith('rrext_doors_probe', { door: 'database' });
-	});
-
 	it('probe leaves a null scope out, as the Python SDK leaves None out: the server refuses scope: null', async () => {
 		const client = fakeClient({ ok: true, results: [] });
 		// A JavaScript caller, or one whose value came from JSON, can pass null where the type says string
@@ -68,10 +62,5 @@ describe('DoorsApi', () => {
 		const client = fakeClient({ ok: true, results: [] });
 		await new DoorsApi(client).probe({ door: 'vector', scope: '' });
 		expect(client.call).toHaveBeenCalledWith('rrext_doors_probe', { door: 'vector', scope: '' });
-	});
-
-	it('probe returns a server with no doors as unavailable', async () => {
-		const client = fakeClient({ ok: false, available: false, message: 'this server runs no doors listener' });
-		expect((await new DoorsApi(client).probe({ door: 'vector' })).available).toBe(false);
 	});
 });

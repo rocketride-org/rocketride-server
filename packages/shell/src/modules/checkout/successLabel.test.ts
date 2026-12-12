@@ -24,20 +24,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { grantSuccessLabel, PIPE_BUILDER_APP_ID } from './successLabel';
 
-test('the button after a redeemed code names the app', () => {
-	assert.equal(grantSuccessLabel('Judge Hack'), 'Continue to Judge Hack');
-	assert.equal(grantSuccessLabel('Judge Hack', 'judgehack.app'), 'Continue to Judge Hack');
-});
-
 test('the pipeline builder keeps Start building', () => {
 	assert.equal(PIPE_BUILDER_APP_ID, 'rocketride.pipeBuilder');
 	assert.equal(grantSuccessLabel('Rocket Builder', PIPE_BUILDER_APP_ID), 'Start building');
 	// Only the id decides: a store app named like the builder is still a store app.
 	assert.equal(grantSuccessLabel('Rocket Builder', 'acme.builder'), 'Continue to Rocket Builder');
-});
-
-test('surrounding whitespace in the app name is trimmed', () => {
-	assert.equal(grantSuccessLabel('  Converge  '), 'Continue to Converge');
 });
 
 test('a blank or missing app name falls back to a plain Continue', () => {

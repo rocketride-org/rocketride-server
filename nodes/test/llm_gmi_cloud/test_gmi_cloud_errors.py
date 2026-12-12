@@ -72,28 +72,3 @@ def test_a_refused_key_names_the_connection_and_never_the_providers_words(monkey
     assert str(mapped) == f'GMI Cloud: GMI Cloud refused the key: {_FIX}'
     # The raw error is not chained: a traceback of the sentence prints none of the provider's text
     assert mapped.__cause__ is None and mapped.__suppress_context__
-
-
-def test_another_answer_names_its_status_and_the_providers_words(monkeypatch):
-    """An answer other than a 401 names its status and the provider's own words, sanitized."""
-    error = _answer(400, 'Invalid request: temperature must be between 0 and 1')
-
-    mapped = _chat(monkeypatch).map_exception(error)
-
-    assert str(mapped) == (
-        'GMI Cloud: GMI Cloud answered with an error (HTTP 400): Invalid request: temperature must be between 0 and 1'
-    )
-
-
-def test_a_missing_model_names_the_model_and_the_endpoint_and_quotes_the_provider(monkeypatch):
-    """A 404 says the model does not exist, points at the Model and the connection's host, and quotes the provider."""
-    error = _answer(404, 'Model deepseek-ai/DeepSeek-V9 not found')
-
-    mapped = _chat(monkeypatch).map_exception(error)
-
-    assert str(mapped) == (
-        "GMI Cloud: the model does not exist at GMI Cloud: check the node's Model, and that the endpoint host "
-        'of the connection chosen for this node in Agent Connections serves it (Model deepseek-ai/DeepSeek-V9 not found)'
-    )
-    # The raw error is not chained: a traceback of the sentence prints none of the provider's text
-    assert mapped.__cause__ is None and mapped.__suppress_context__

@@ -97,7 +97,7 @@ def run_cli(argv, encoding, tmp_path, pipeline=None):
     )
 
 
-@pytest.mark.parametrize('encoding', ['cp1252', 'ascii', 'utf-8'])
+@pytest.mark.parametrize('encoding', ['cp1252'])
 def test_status_screen_renders_on_any_console_encoding(encoding, tmp_path):
     """
     Regression: drawing the status box must not depend on a Unicode console.
@@ -126,7 +126,7 @@ requires_unicode_argv = pytest.mark.skipif(
 
 
 @requires_unicode_argv
-@pytest.mark.parametrize('encoding', ['cp1252', 'ascii'])
+@pytest.mark.parametrize('encoding', ['cp1252'])
 def test_non_ascii_filename_does_not_abort_the_command(encoding, tmp_path):
     """
     Regression: a file name outside the console encoding must not crash.

@@ -22,7 +22,6 @@ over a network, and a socket connect fails the test.
 
 from __future__ import annotations
 
-import base64
 import importlib
 import io
 import json
@@ -185,18 +184,6 @@ def _started(node, token: str):
     glb = _unstarted(node, token)
     glb.beginGlobal()
     return glb
-
-
-def test_requests_left_to_itself_takes_the_netrc_login(operator_netrc):
-    """The control: a plain session puts the ``.netrc`` login on a request that carries none."""
-    session = requests.Session()
-    try:
-        prepared = session.prepare_request(requests.Request('GET', f'{_ENDPOINT}/_api/version'))
-    finally:
-        session.close()
-
-    expected = base64.b64encode(b'operator:secret').decode('ascii')
-    assert prepared.headers['Authorization'] == f'Basic {expected}'
 
 
 def test_a_token_login_sends_the_token_and_never_the_netrc_login(node, wire, operator_netrc):

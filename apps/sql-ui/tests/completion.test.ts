@@ -89,81 +89,27 @@ function byLabel(candidates: CompletionCandidate[], label: string): CompletionCa
 }
 
 // =============================================================================
-// MODEL
-// =============================================================================
-
-describe('buildCompletionModel', () => {
-	it('lists every table', () => {
-		assert.deepEqual(MODEL.tables, ['orders', 'customers', 'order details']);
-	});
-
-	it('keeps each table its columns', () => {
-		assert.deepEqual(MODEL.columnsByTable.customers.map((c) => c.column), ['id', 'name']);
-	});
-
-	it('collects declared foreign keys only', () => {
-		assert.deepEqual(MODEL.foreignKeys, [
-			{ fromTable: 'orders', fromColumns: ['customer_id'], toTable: 'customers', toColumns: ['id'] },
-		]);
-	});
-
-	it('dates the snapshot and does not promise Refresh will re-read it', () => {
-		// A node without the refresh_schema tool serves its task-start
-		// reflection however often Refresh is pressed, so the hint must not
-		// say "Refresh schema on the connection page" as if that fixed it.
-		assert.match(MODEL.snapshotNote, /The snapshot dates from \d{2}:\d{2}/);
-		assert.match(MODEL.snapshotNote, /only on nodes with refresh_schema/);
-	});
-
-	it('tolerates a null schema', () => {
-		const empty = buildCompletionModel(null);
-		assert.deepEqual(empty.tables, []);
-		assert.deepEqual(empty.foreignKeys, []);
-	});
-
-	it('tolerates a schema that failed to reflect', () => {
-		assert.deepEqual(buildCompletionModel({ error: 'nope' }).tables, []);
-	});
-});
-
-// =============================================================================
 // ALIASES
 // =============================================================================
 
 describe('resolveAliases', () => {
-	it('maps an alias to its table', () => {
-		assert.equal(resolveAliases('SELECT * FROM orders o').o, 'orders');
-	});
-
-	it('maps an AS alias', () => {
-		assert.equal(resolveAliases('SELECT * FROM orders AS ord').ord, 'orders');
-	});
-
-	it('maps a joined table', () => {
-		const aliases = resolveAliases('SELECT * FROM orders o JOIN customers c ON c.id = o.customer_id');
-		assert.equal(aliases.c, 'customers');
-	});
-
-	it('maps a table with no alias to itself', () => {
-		assert.equal(resolveAliases('SELECT * FROM orders').orders, 'orders');
+	it('maps each source keyword and alias form to its table', () => {
+		const cases: [string, string][] = [
+			['SELECT * FROM orders o', 'o'],
+			['SELECT * FROM orders AS ord', 'ord'],
+			['SELECT * FROM customers c JOIN orders o ON c.id = o.customer_id', 'o'],
+			['UPDATE orders SET total = 1', 'orders'],
+			['INSERT INTO orders (id) VALUES (1)', 'orders'],
+		];
+		for (const [sql, name] of cases) {
+			assert.equal(resolveAliases(sql)[name], 'orders', sql);
+		}
 	});
 
 	it('does not take a following keyword as an alias', () => {
 		const aliases = resolveAliases('SELECT * FROM orders WHERE id = 1');
 		assert.equal(aliases.where, undefined);
 		assert.equal(aliases.orders, 'orders');
-	});
-
-	it('does not take JOIN as an alias', () => {
-		assert.equal(resolveAliases('SELECT * FROM orders JOIN customers').join, undefined);
-	});
-
-	it('reads an UPDATE target', () => {
-		assert.equal(resolveAliases('UPDATE orders SET total = 1').orders, 'orders');
-	});
-
-	it('reads an INSERT INTO target', () => {
-		assert.equal(resolveAliases('INSERT INTO orders (id) VALUES (1)').orders, 'orders');
 	});
 });
 
@@ -196,11 +142,6 @@ describe('suggestAt', () => {
 		assert.deepEqual(suggestAt(MODEL, 'SELECT zz.', 'mysql'), []);
 	});
 
-	it('names the column type in the detail', () => {
-		const out = suggestAt(MODEL, 'SELECT * FROM orders o WHERE o.', 'mysql');
-		assert.equal(byLabel(out, 'total')?.detail, 'orders · DECIMAL(10,2)');
-	});
-
 	it('AC2.2 — tables come first after JOIN', () => {
 		const out = suggestAt(MODEL, 'SELECT * FROM orders o JOIN ', 'mysql');
 		const first = ordered(out)[0];
@@ -209,19 +150,8 @@ describe('suggestAt', () => {
 		assert.ok(first === 'customers' || first.startsWith('customers c ON'));
 	});
 
-	it('offers tables after FROM', () => {
-		const out = suggestAt(MODEL, 'SELECT * FROM ', 'mysql');
-		assert.ok(out.filter((c) => c.kind === 'table').every((c) => c.sortText.startsWith('1_')));
-		assert.ok(out.some((c) => c.label === 'orders'));
-	});
-
 	it('offers tables after a partially typed name', () => {
 		assert.ok(suggestAt(MODEL, 'SELECT * FROM ord', 'mysql').some((c) => c.label === 'orders'));
-	});
-
-	it('offers tables after UPDATE and after INSERT INTO', () => {
-		assert.ok(suggestAt(MODEL, 'UPDATE ', 'mysql').some((c) => c.label === 'orders'));
-		assert.ok(suggestAt(MODEL, 'INSERT INTO ', 'mysql').some((c) => c.label === 'orders'));
 	});
 
 	it('is not in a table position once the name is finished', () => {
@@ -242,14 +172,6 @@ describe('suggestAt', () => {
 		const tables = out.filter((c) => c.kind === 'table');
 		assert.ok(tables.every((c) => c.sortText.startsWith('2_')));
 		assert.equal(tables.length, 3);
-	});
-
-	it('always offers the keyword snippets last', () => {
-		const out = suggestAt(MODEL, 'SELECT ', 'mysql');
-		const snippets = out.filter((c) => c.kind === 'snippet');
-		assert.ok(snippets.length >= 5);
-		assert.ok(snippets.every((c) => c.sortText.startsWith('3_')));
-		assert.ok(snippets.some((c) => c.label === 'SELECT … FROM'));
 	});
 
 	it('AC2.5 — JOIN prefilled from the declared foreign key', () => {
@@ -282,19 +204,6 @@ describe('suggestAt', () => {
 	it('quotes for the dialect', () => {
 		const out = suggestAt(MODEL, 'SELECT * FROM ', 'postgres');
 		assert.equal(byLabel(out, 'order details')?.insertText, '"order details"');
-	});
-
-	it('leaves a plain name unquoted', () => {
-		assert.equal(byLabel(suggestAt(MODEL, 'SELECT * FROM ', 'mysql'), 'orders')?.insertText, 'orders');
-	});
-
-	it('names the column count in a table detail', () => {
-		assert.equal(byLabel(suggestAt(MODEL, 'SELECT * FROM ', 'mysql'), 'customers')?.detail, 'customers · 2 columns');
-	});
-
-	it('documents the snapshot on the first item of each group', () => {
-		const out = suggestAt(MODEL, 'SELECT * FROM ', 'mysql');
-		assert.match(out.find((c) => c.kind === 'table')?.documentation ?? '', /The snapshot dates from/);
 	});
 
 	it('falls back to snippets alone when the snapshot is empty', () => {

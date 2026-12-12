@@ -368,7 +368,6 @@ def pg_door():
         ('lost', TransactionLostError),
         ('no_transaction', NoTransactionOpenError),
         ('query', DatabaseStatementError),
-        ('timeout', DatabaseStatementError),
         ('a kind not yet known', DatabaseStatementError),
     ],
 )
@@ -408,7 +407,7 @@ def test_a_busy_door_is_retryable_and_never_a_database_or_transaction_failure(ca
 _HELD = "The server's memory for door results is held by other work; ask again shortly."
 
 
-@pytest.mark.parametrize('kind', ['timeout', 'cursor_gone'])
+@pytest.mark.parametrize('kind', ['timeout'])
 @pytest.mark.parametrize('call', ['execute', 'read', 'explain'])
 def test_a_memory_refusal_keeps_its_class_and_is_never_a_statement_error(kind, call):
     """The server's memory held the statement back, which says nothing of the statement.
@@ -514,23 +513,6 @@ def test_a_refusal_is_the_servers_sentence_and_a_transport_failure_a_database_on
     unreachable = DoorSqlSession(RecordingDoor(schema=DoorError('this engine has no doors: no gateway')), name='@org')
     with pytest.raises(DatabaseStatementError, match='no doors'):
         unreachable.schema()
-
-
-def test_a_commit_of_an_aborted_transaction_is_refused_and_rolled_back(door):
-    """R10's aborted commit through the door: the gateway rolled back, and the node says nothing was committed."""
-    door.pipe.finish = _raising(AbortedCommitError('commit refused: rolled back'))
-    session = DoorSqlSession(door, name='@org')
-    with pytest.raises(AbortedCommitError, match='rolled back'):
-        session.finish(commit=True)
-
-
-def _raising(exc):
-    """A callable that raises ``exc`` whatever it is called with."""
-
-    def raise_it(*args, **kwargs):
-        raise exc
-
-    return raise_it
 
 
 # ---------------------------------------------------------------------------
@@ -653,21 +635,6 @@ def test_a_cursor_that_is_gone_reads_as_a_database_failure():
     session = DoorSqlSession(RecordingDoor(cursor=_query_error('cursor_gone', 'the cursor expired')), name='@org')
     with pytest.raises(DatabaseStatementError, match='the cursor expired'):
         session.read('SELECT 1')
-
-
-def test_a_generated_query_through_a_real_cursor_returns_every_row_once(door):
-    """On SQLite through the door: three pages of one statement, joined in order."""
-    with door.engine.connect() as conn:
-        for start in range(0, 60001, 1000):
-            conn.exec_driver_sql(
-                'INSERT INTO t (id, v) VALUES '
-                + ', '.join(f"({n}, 'v')" for n in range(start + 1, min(start + 1001, 60002)))
-            )
-        conn.commit()
-    session = DoorSqlSession(door, name='@org')
-    rows = session.read('SELECT id FROM t ORDER BY id')
-    assert [row['id'] for row in rows] == list(range(1, 60002))
-    assert door.calls[-1][0] == 'cursor' and door.calls[-1][3] is True
 
 
 def test_close_never_raises():

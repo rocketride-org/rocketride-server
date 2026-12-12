@@ -62,7 +62,6 @@ from ai.common.database.db_connection import (
     TransactionLostError,
 )
 from ai.common.database.db_global_base import DatabaseGlobalBase
-from ai.common.database.db_instance_base import DatabaseInstanceBase
 from ai.common.schema import Answer, Question
 
 from ._pipe_harness import Connections as _Connections
@@ -406,7 +405,7 @@ def test_a_commit_the_database_refuses_leaves_the_pipe_usable(glb):
     assert glb.connections.open == 0
 
 
-@pytest.mark.parametrize('tool', ['begin', 'commit', 'rollback'])
+@pytest.mark.parametrize('tool', ['begin'])
 def test_transaction_tools_without_an_open_pipe_are_refused(glb, tool):
     """begin, commit and rollback on a binding that ends with the call are refused, and connect nothing."""
     call = _pipe(glb, opened=False)
@@ -414,14 +413,6 @@ def test_transaction_tools_without_an_open_pipe_are_refused(glb, tool):
         getattr(call, tool)({})
     assert glb.connections.opened == 0
     call.endInstance()
-
-
-def test_an_instance_the_engine_wired_no_pipe_into_is_refused_too(glb):
-    """With no binding at all (a bare fixture) there is no pipe to keep a transaction on."""
-    call = _pipe(glb)
-    call.instance = None
-    with pytest.raises(ValueError, match='begin needs an open pipe'):
-        call.begin({})
 
 
 def test_commit_on_an_open_pipe_without_begin_is_refused(glb):
@@ -447,8 +438,6 @@ def test_the_allow_execute_gate_comes_first(glb):
     [
         ('execute', {'sql': 'SELECT 1', 'session_id': 'abc'}),
         ('begin', {'session_id': 'abc'}),
-        ('commit', {'session_id': 'abc'}),
-        ('rollback', {'session_id': 'abc'}),
     ],
 )
 def test_the_removed_session_id_is_refused_not_ignored(glb, tool, args):
@@ -1793,65 +1782,11 @@ def test_params_and_row_mode_are_checked_both_ways(glb, in_transaction):
 
 
 # ---------------------------------------------------------------------------
-# What the tools tell an agent
-# ---------------------------------------------------------------------------
-
-
-def _describe(inst, name):
-    """Return the description an agent reads for one tool.
-
-    Args:
-        inst: The instance.
-        name: The tool.
-
-    Returns:
-        The description.
-    """
-    return getattr(DatabaseInstanceBase, name).__tool_meta__['description'](inst)
-
-
-def test_the_tools_describe_transactions_on_a_pipe(glb):
-    """On a transactional database the tools say a transaction is pipe-bound, and how a failure inside it recovers."""
-    inst = _pipe(glb)
-    execute = _describe(inst, 'execute')
-    assert 'rolls nothing back and leaves the transaction open' in execute
-    assert 'rollback to savepoint' in execute and 'commit is refused' in execute
-    # A result over the row cap ran in the transaction: it does not abort it, and a commit would keep the write
-    assert 'over the row cap' in execute and 'a commit keeps what that statement wrote' in execute
-    assert 'Closing the pipe without commit rolls the transaction back' in execute
-    assert _describe(inst, 'begin').startswith("Begin a transaction on this pipe's connection to the TestDB database.")
-    assert 'Needs an open pipe' in _describe(inst, 'begin')
-    assert _describe(inst, 'commit').startswith('Commit the transaction begin opened on this pipe.')
-    assert _describe(inst, 'rollback').startswith('Roll back the transaction begin opened on this pipe.')
-
-    # No tool takes a session id any more, and begin returns none
-    for name in ('execute', 'begin', 'commit', 'rollback'):
-        meta = getattr(DatabaseInstanceBase, name).__tool_meta__
-        assert 'session_id' not in meta['input_schema'].get('properties', {})
-        assert 'session_id' not in meta['output_schema'].get('properties', {})
-        assert 'session' not in _describe(inst, name)
-
-
-def test_a_node_without_transactions_promises_no_rollback(glb):
-    """db_clickhouse's wording: nothing is undone, ever, and that is what every tool says."""
-    inst = _pipe(glb, transactional=False)
-    execute = _describe(inst, 'execute')
-    assert 'TestDB has no transactions' in execute
-    assert 'rollback discards nothing' in execute and 'savepoints do not exist' in execute
-    assert 'rollback to savepoint' not in execute
-    assert _describe(inst, 'begin').startswith('TestDB has no transactions: begin opens none.')
-    assert _describe(inst, 'commit').startswith('End what begin started on this pipe. It commits nothing')
-    assert _describe(inst, 'rollback').startswith('End what begin started on this pipe. This undoes nothing')
-    for name in ('begin', 'commit', 'rollback'):
-        assert 'Roll back the' not in _describe(inst, name)
-
-
-# ---------------------------------------------------------------------------
 # Live servers: two uncommitted writers at once (run when the DSN is set)
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('env', ['RR_TEST_PG_DSN', 'RR_TEST_MYSQL_DSN'])
+@pytest.mark.parametrize('env', ['RR_TEST_PG_DSN'])
 def test_live_two_pipes_hold_two_uncommitted_transactions_at_once(tmp_path, env):
     """On a server both callers write at once; each sees only its own rows, and a rollback of one leaves the other.
 

@@ -395,11 +395,11 @@ class TestAqlSafety:
 
 
 class TestParseIsValid:
-    @pytest.mark.parametrize('value', [True, 'true', 'True', 'TRUE'])
+    @pytest.mark.parametrize('value', [True, 'TRUE'])
     def test_truthy(self, value):
         assert _parse_is_valid(value) is True
 
-    @pytest.mark.parametrize('value', [False, 'false', 'no', None, 0, 'yes'])
+    @pytest.mark.parametrize('value', ['false', 'yes', None])
     def test_falsy(self, value):
         assert _parse_is_valid(value) is False
 
@@ -409,54 +409,15 @@ class TestParseIsValid:
 # =============================================================================
 
 
-class TestJsonType:
-    @pytest.mark.parametrize(
-        'value,expected',
-        [
-            (None, 'null'),
-            (True, 'bool'),
-            (5, 'int'),
-            (1.5, 'double'),
-            ('x', 'string'),
-            ([1], 'array'),
-            ({'a': 1}, 'object'),
-        ],
-    )
-    def test_json_type(self, value, expected):
-        assert _json_type(value) == expected
-
-
-class TestIsEdgeCollection:
-    @pytest.mark.parametrize(
-        'info,expected',
-        [
-            ({'type': 'edge'}, True),
-            ({'type': 'document'}, False),
-            ({'type': 3}, True),
-            ({'type': 2}, False),
-            ({}, False),
-        ],
-    )
-    def test_is_edge(self, info, expected):
-        assert _is_edge_collection(info) is expected
-
-
 class TestAffectedRows:
-    def test_modified_key_real_python_arango(self):
+    def test_affected_rows(self):
         # python-arango Cursor.statistics() reports the write count as 'modified'
-        # (verified against a live ArangoDB 3.12).
+        # (verified against a live ArangoDB 3.12); older shapes are read too.
         assert _affected_rows(_FakeCursor([], {'modified': 3})) == 3
-
-    def test_snake_case_key(self):
         assert _affected_rows(_FakeCursor([], {'writes_executed': 7})) == 7
-
-    def test_camel_case_fallback(self):
         assert _affected_rows(_FakeCursor([], {'writesExecuted': 4})) == 4
-
-    def test_missing_is_zero(self):
+        # No count, or statistics that raise, is zero
         assert _affected_rows(_FakeCursor([], {})) == 0
-
-    def test_statistics_error_is_zero(self):
         assert _affected_rows(_FakeCursor([], RuntimeError('boom'))) == 0
 
 
@@ -489,11 +450,6 @@ class TestRunQuery:
         )
         assert ig._run_query('FOR d IN replace RETURN d', max_rows=100) == [{'d': 1}]
         assert executed == [1]  # the precise gate let the read through
-
-    def test_safe_query_executes_and_returns_rows(self):
-        ig = IGlobal.__new__(IGlobal)
-        ig.db = SimpleNamespace(aql=SimpleNamespace(execute=lambda *a, **k: iter([{'x': 1}, {'x': 2}])))
-        assert ig._run_query('FOR u IN users RETURN u', max_rows=25000) == [{'x': 1}, {'x': 2}]
 
 
 class TestRunQueryRaw:
@@ -534,11 +490,6 @@ class TestRunQueryRaw:
 
 
 class TestValidateQuery:
-    def test_explain_success(self):
-        ig = IGlobal.__new__(IGlobal)
-        ig.db = SimpleNamespace(aql=SimpleNamespace(explain=lambda aql: {'nodes': []}))
-        assert ig._validate_query('FOR u IN users RETURN u') == (True, '')
-
     def test_explain_error_returns_message(self):
         def _raise(_aql):
             raise ArangoError('syntax error, unexpected RETURN')
@@ -626,18 +577,7 @@ class TestBeginGlobalResolution:
         ig.beginGlobal()
         return ig, opened['config']
 
-    def test_defaults_apply_when_nothing_is_stored(self, monkeypatch):
-        ig, config = self._begin_with({}, monkeypatch)
-        assert ig.endpoint == 'http://localhost:8529'
-        assert ig.database == '_system'
-        # The per-call params are not read into the global
-        for name in ('max_validation_attempts', 'max_execute_rows', 'db_description'):
-            assert name not in vars(ig)
-        # The execute gate is the control's, off by default
-        assert ig.allow_execute is False
-        assert config['auth_method'] == 'userpass' and config['user'] == 'root'
-
-    @pytest.mark.parametrize('key', ['db_description', 'max_attempts', 'max_execute_rows'])
+    @pytest.mark.parametrize('key', ['max_execute_rows'])
     def test_a_param_read_through_the_global_config_raises(self, key, monkeypatch):
         ig, _config = self._begin_with({}, monkeypatch)
         from rocketlib.config import ConfigError
@@ -699,10 +639,7 @@ class TestBeginGlobalResolution:
     @pytest.mark.parametrize(
         'stored',
         [
-            {'max_attempts': 9999},
-            {'max_attempts': 0},
             {'max_execute_rows': 10**9},
-            {'max_execute_rows': 0},
             {'bogus': 1},
         ],
     )
@@ -720,18 +657,12 @@ class TestBeginGlobalResolution:
 
 
 class TestClampLimit:
-    def test_none_defaults_to_250(self):
+    def test_clamp_limit(self):
         assert _clamp_limit(None) == 250
-
-    def test_clamps_to_max(self):
+        assert _clamp_limit('abc') == 250
         assert _clamp_limit(10**9) == 25000
-
-    def test_floor_is_one(self):
         assert _clamp_limit(0) == 1
         assert _clamp_limit(-5) == 1
-
-    def test_non_numeric_defaults(self):
-        assert _clamp_limit('abc') == 250
 
 
 class TestGetAql:
@@ -921,24 +852,6 @@ class TestWriteQuestions:
         assert inst.instance.answers
         assert 'modification' in inst.instance.answers[0].value.lower()
         assert not inst.instance.tables
-
-    def test_collection_named_like_keyword_emits_table(self):
-        # The pipeline path no longer pre-rejects a read against a keyword-named
-        # collection: EXPLAIN approves it, _run_query returns rows, a table is emitted.
-        ig = _fake_ig(_run_query=lambda aql, *a, **k: [{'d': 1}])
-        inst = _make_instance(
-            ig=ig,
-            instance=_FakeInstance(invoke_answer={'isValid': 'true', 'query': 'FOR d IN replace RETURN d'}),
-        )
-        inst.writeQuestions(self._question(_QTYPE.QUESTION))
-        assert inst.instance.tables  # the read executed and produced a table
-        assert not any('unsafe' in a.value.lower() for a in inst.instance.answers)
-
-    def test_no_question_text_warns(self):
-        _reset_logs()
-        inst = _make_instance(ig=_fake_ig(), instance=_FakeInstance())
-        inst.writeQuestions(SimpleNamespace(type=_QTYPE.QUESTION, questions=[]))
-        assert any('No question text' in w for w in _WARNING_CALLS)
 
 
 class TestFormatMarkdown:

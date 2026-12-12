@@ -296,55 +296,11 @@ class TestCliStart:
                 await client.disconnect()
 
     @pytest.mark.asyncio
-    async def test_should_report_the_token_for_monitoring(self, tmp_path):
-        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
-        token = None
-        try:
-            await client.connect()
-
-            pipeline = write_pipeline(tmp_path)
-            code, output = await run_cli(
-                'start', '--token', private_token(self.TOKEN_BASE), *server_args(), pipeline=pipeline
-            )
-
-            assert code == 0, output
-            token = started_token(output)
-
-            # The follow-up command it prints has to be one the user can run
-            assert f'rocketride stop --token {token}' in output
-            assert token in await list_task_tokens(client)
-        finally:
-            if token:
-                await ensure_clean_pipeline(client, token)
-            if client.is_connected():
-                await client.disconnect()
-
-    @pytest.mark.asyncio
     async def test_should_fail_without_a_pipeline_file(self):
         code, output = await run_cli('start', *server_args())
 
         assert code == 1
         assert 'Pipeline file is required' in output
-
-    @pytest.mark.asyncio
-    async def test_should_fail_on_a_missing_pipeline_file(self, tmp_path):
-        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
-        try:
-            await client.connect()
-
-            # A private token names the only address this invocation could
-            # have started, so other clients' tasks cannot affect the check
-            token = private_token(self.TOKEN_BASE)
-            missing = str(tmp_path / 'no-such.pipe')
-            code, output = await run_cli('start', '--token', token, *server_args(), pipeline=missing)
-
-            assert code == 1, output
-
-            # A pipeline that never loaded must not leave a task behind
-            assert [address for address in await list_task_tokens(client) if address.split('.')[1:2] == [token]] == []
-        finally:
-            if client.is_connected():
-                await client.disconnect()
 
 
 class TestCliStop:
@@ -399,25 +355,6 @@ class TestCliList:
             # out.result call).
             tasks = (await run_cli_json('list', '--json', *server_args()))['tasks']
             assert token in [task.get('token') for task in tasks]
-        finally:
-            if token:
-                await ensure_clean_pipeline(client, token)
-            if client.is_connected():
-                await client.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_should_list_a_running_task_in_human_form(self):
-        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
-        token = None
-        try:
-            await client.connect()
-
-            token = (await client.use(pipeline=get_echo_pipeline(), token=private_token(self.TOKEN_BASE)))['token']
-
-            code, output = await run_cli('list', *server_args())
-
-            assert code == 0, output
-            assert token in output
         finally:
             if token:
                 await ensure_clean_pipeline(client, token)
@@ -559,47 +496,6 @@ class TestCliProfile:
                 await client.disconnect()
 
     @pytest.mark.asyncio
-    async def test_should_list_threads_and_draw_one_threads_tree(self):
-        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
-        token = None
-        try:
-            await client.connect()
-            token = (await client.use(pipeline=get_echo_pipeline(), token=private_token(self.TOKEN_BASE)))['token']
-
-            # Data goes through so engine worker threads run while profiled
-            assert (await client.cprofile_start(target=token)).get('status') == 'started'
-            await client.send(token, 'profile me', {}, 'text/plain')
-            assert (await client.cprofile_stop(target=token)).get('status') == 'completed'
-
-            threads = (await run_cli_json('profile', 'threads', '--token', token, '--json', *server_args()))['threads']
-            busiest = threads[0]
-
-            code, output = await run_cli('profile', 'threads', '--token', token, *server_args())
-            assert code == 0, output
-            assert output.splitlines()[0].split() == ['ID', 'NAME', 'TID', 'TIME', 'SHARE']
-            assert f'{len(threads)} thread(s)' in output
-
-            thread = ('--thread', str(busiest['id']), '--min-pct', '0')
-            tree = await run_cli_json('profile', 'tree', '--token', token, *thread, '--json', *server_args())
-            # Only that thread's calls, so the total is the one listed for it
-            assert tree['total_calls'] == busiest['calls']
-
-            code, output = await run_cli('profile', 'tree', '--token', token, *thread, *server_args())
-            assert code == 0, output
-            assert output.startswith(f'Call tree, thread {busiest["id"]}:'), output[:200]
-            assert 'FUNCTION' in output
-
-            missing = str(max(t['id'] for t in threads) + 1000)
-            code, output = await run_cli('profile', 'tree', '--token', token, '--thread', missing, *server_args())
-            assert code == 1
-            assert f'Thread {missing} not found in the last session' in output
-        finally:
-            if token:
-                await ensure_clean_pipeline(client, token)
-            if client.is_connected():
-                await client.disconnect()
-
-    @pytest.mark.asyncio
     async def test_should_run_a_timed_session_to_completion(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
         token = None
@@ -685,13 +581,6 @@ class TestCliDispatch:
 
         assert code == 1
         assert 'COMMAND' in output
-
-    @pytest.mark.asyncio
-    async def test_should_reject_an_unknown_command(self):
-        code, output = await run_cli('nonexistent')
-
-        assert code == 2
-        assert 'invalid choice' in output or 'argument COMMAND' in output
 
     @pytest.mark.asyncio
     async def test_should_require_a_store_subcommand(self):

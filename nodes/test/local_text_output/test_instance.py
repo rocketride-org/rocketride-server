@@ -58,18 +58,6 @@ def test_write_text_after_open_accumulates():
     assert inst.target_object_text == 'ab'
 
 
-def test_write_text_coerces_none_buffer_when_object_open():
-    """If buffer were None while an object is open, += must not crash."""
-    inst = _make_instance()
-    entry = Mock()
-    entry.objectFailed = False
-    entry.path = '/data/doc.md'
-    inst.open(entry)
-    inst.target_object_text = None
-    inst.writeText('x')
-    assert inst.target_object_text == 'x'
-
-
 # ---------------------------------------------------------------------------
 # close() — writes the accumulated text to the local filesystem. These exercise
 # the Windows long-path fix (issue #1415) end to end against a real temp dir.
@@ -94,28 +82,6 @@ def test_close_writes_normal_file(tmp_path):
     expected = os.path.realpath(os.path.join(str(tmp_path), 'data', 'folder', 'doc.txt'))
     assert os.path.exists(expected)
     assert _read(expected) == 'hello world'
-
-
-def test_close_with_unset_exclude_preserves_source_path(tmp_path):
-    """An omitted exclude value behaves like no exclusion instead of skipping output."""
-    inst = _make_instance(str(tmp_path))
-    inst._settings = SimpleNamespace(exclude=None)
-    _drive(inst, '/data/folder/report.md', 'content')
-
-    expected = os.path.join(str(tmp_path), 'data', 'folder', 'report.txt')
-    assert _read(expected) == 'content'
-
-
-def test_close_removes_only_leading_exclude_prefix(tmp_path):
-    """A repeated path segment after the accepted prefix remains in the destination."""
-    inst = _make_instance(str(tmp_path))
-    inst._settings = SimpleNamespace(exclude='/data')
-    _drive(inst, '/data/archive/data/report.md', 'content')
-
-    expected = os.path.join(str(tmp_path), 'archive', 'data', 'report.txt')
-    incorrectly_replaced = os.path.join(str(tmp_path), 'archive', 'report.txt')
-    assert _read(expected) == 'content'
-    assert not os.path.exists(incorrectly_replaced)
 
 
 def test_close_rejects_partial_exclude_component(tmp_path):

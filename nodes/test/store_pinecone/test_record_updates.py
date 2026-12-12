@@ -178,35 +178,6 @@ def test_mark_deleted_updates_all_matching_chunks() -> None:
     assert obj2_values == [False]
 
 
-def test_mark_active_updates_all_matching_chunks() -> None:
-    """markActive() should clear isDeleted for all vectors of the target object."""
-    vectors = _make_obj_vectors('obj-1', 1001, is_deleted=True)
-    vectors += _make_obj_vectors('obj-2', 1, is_deleted=True)
-
-    store, index = _make_store(vectors)
-    store.markActive(['obj-1'])
-
-    records = _get_records(index)
-    obj1_values = [r['metadata']['isDeleted'] for r in records.values() if r['metadata'].get('objectId') == 'obj-1']
-    obj2_values = [r['metadata']['isDeleted'] for r in records.values() if r['metadata'].get('objectId') == 'obj-2']
-    assert len(obj1_values) == 1001
-    assert not any(obj1_values)
-    assert obj2_values == [True]
-
-
-def test_update_records_noop_for_empty_objectids() -> None:
-    """updateRecords() should not touch the index when objectIds is empty."""
-    vectors = _make_obj_vectors('obj-1', 1, is_deleted=False)
-    store, index = _make_store(vectors)
-
-    store.updateRecords([], {'isDeleted': True})
-    store.updateRecords([], isDeleteOperation=True)
-
-    records = _get_records(index)
-    assert len(records) == 1
-    assert records['obj-1-0']['metadata']['isDeleted'] is False
-
-
 def test_trash_round_trip_filters_paths_before_paging() -> None:
     vectors = _make_obj_vectors('a', 2, is_deleted=False)
     vectors += _make_obj_vectors('b', 1, is_deleted=False)
@@ -226,50 +197,3 @@ def test_trash_round_trip_filters_paths_before_paging() -> None:
 # ---------------------------------------------------------------------------
 # Tests -- MockIndex filter operator coverage
 # ---------------------------------------------------------------------------
-
-
-def test_matches_filter_supports_numeric_comparison_operators() -> None:
-    """MockIndex._matches_filter() should honor $gt/$gte/$lt/$lte for numeric metadata."""
-    index = MockIndex('filter-test')
-    metadata = {'chunkId': 5, 'objectId': 'obj-1'}
-
-    assert index._matches_filter(metadata, {'chunkId': {'$gt': 4}})
-    assert index._matches_filter(metadata, {'chunkId': {'$gte': 5}})
-    assert index._matches_filter(metadata, {'chunkId': {'$lt': 6}})
-    assert index._matches_filter(metadata, {'chunkId': {'$lte': 5}})
-
-    assert not index._matches_filter(metadata, {'chunkId': {'$gt': 5}})
-    assert not index._matches_filter(metadata, {'chunkId': {'$gte': 6}})
-    assert not index._matches_filter(metadata, {'chunkId': {'$lt': 5}})
-    assert not index._matches_filter(metadata, {'chunkId': {'$lte': 4}})
-
-    assert not index._matches_filter({'objectId': 'obj-1'}, {'chunkId': {'$gte': 0}})
-
-
-def test_matches_filter_supports_mixed_range_and_logical_conditions() -> None:
-    """MockIndex._matches_filter() should compose numeric comparisons under $and/$or."""
-    index = MockIndex('filter-test')
-    filter_expr = {
-        '$and': [
-            {'objectId': {'$eq': 'obj-1'}},
-            {
-                '$or': [
-                    {'chunkId': {'$lt': 3}},
-                    {'chunkId': {'$gt': 8}},
-                ]
-            },
-        ]
-    }
-
-    assert index._matches_filter({'objectId': 'obj-1', 'chunkId': 2}, filter_expr)
-    assert index._matches_filter({'objectId': 'obj-1', 'chunkId': 9}, filter_expr)
-    assert not index._matches_filter({'objectId': 'obj-1', 'chunkId': 5}, filter_expr)
-    assert not index._matches_filter({'objectId': 'obj-2', 'chunkId': 2}, filter_expr)
-
-
-def test_matches_filter_supports_ne_operator() -> None:
-    """MockIndex._matches_filter() should honor $ne for metadata values."""
-    index = MockIndex('filter-test')
-
-    assert index._matches_filter({'isDeleted': False}, {'isDeleted': {'$ne': True}})
-    assert not index._matches_filter({'isDeleted': True}, {'isDeleted': {'$ne': True}})

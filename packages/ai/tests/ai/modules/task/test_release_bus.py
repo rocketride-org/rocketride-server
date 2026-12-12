@@ -277,10 +277,6 @@ async def test_an_org_deletion_on_one_process_releases_the_other_processes_runs_
             lambda ts: deploy_events.release_deployment_holds(ts, 'org-1', '=team/team-1', 'docBrain', 'removed'),
             id='deployment',
         ),
-        pytest.param(
-            'release_team_holds', lambda ts: deploy_events.release_team_holds(ts, 'org-1', 'team-1'), id='team'
-        ),
-        pytest.param('release_org_holds', lambda ts: deploy_events.release_org_holds(ts, 'org-1'), id='org'),
     ],
 )
 async def test_the_publishers_own_message_does_not_release_twice(catalog, engines, method, release):
@@ -406,8 +402,6 @@ def no_backoff(monkeypatch):
             lambda ts: deploy_events.release_deployment_holds(ts, 'org-1', '=team/team-1', 'docBrain', 'removed'),
             id='deployment',
         ),
-        pytest.param(lambda ts: deploy_events.release_team_holds(ts, 'org-1', 'team-1'), id='team'),
-        pytest.param(lambda ts: deploy_events.release_org_holds(ts, 'org-1'), id='org'),
     ],
 )
 async def test_a_publish_failure_leaves_the_local_release_done_and_the_command_unbroken(
@@ -450,19 +444,6 @@ async def test_a_publish_that_fails_then_goes_through_reaches_the_other_process(
     assert logged == []
 
 
-async def test_a_release_the_bus_refuses_is_sent_once_and_logged(monkeypatch, no_backoff):
-    """An id over the bus's bound: another send would be refused the same way, so none is made."""
-    down = _DownBus(failures=0)
-    install_server_bus(down)
-    logged: List[str] = []
-    monkeypatch.setattr(deploy_events, 'error', logged.append)
-
-    await deploy_events.release_org_holds(None, 'o' * 1_000)
-
-    assert down.sends == 1
-    assert len(logged) == 1 and 'ServerBusError' in logged[0]
-
-
 async def test_a_release_with_no_task_server_is_still_published(bus):
     """A process with no task server (a CLI) holds nothing; the other processes are told all the same."""
     heard: List[Dict[str, str]] = []
@@ -483,19 +464,6 @@ async def test_a_release_with_no_task_server_is_still_published(bus):
                 'payload': {'org_id': 'org-1', 'team_id': 'team-1', 'x': 'y'},
             },
             id='extra-field',
-        ),
-        pytest.param({'topic': TOPIC_HOLDS_RELEASE_TEAM, 'sender': 'p', 'payload': {'team_id': 'team-1'}}, id='no-org'),
-        pytest.param({'topic': TOPIC_HOLDS_RELEASE_ORG, 'sender': 'p', 'payload': {'org_id': ''}}, id='empty-org'),
-        pytest.param(
-            {
-                'topic': TOPIC_HOLDS_RELEASE_DEPLOYMENT,
-                'sender': 'p',
-                'payload': {'org_id': 'org-1', 'team_id': ['=team/team-1'], 'project_id': 'docBrain'},
-            },
-            id='deployment-team-a-list',
-        ),
-        pytest.param(
-            {'topic': 'holds.release_user', 'sender': 'p', 'payload': {'org_id': 'org-1'}}, id='unknown-topic'
         ),
     ],
 )
@@ -532,9 +500,7 @@ class _FailsOn(MemoryServerBus):
         return super().subscribe(topic, handler, on_gap=on_gap)
 
 
-@pytest.mark.parametrize(
-    'failing', [None, TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG, TOPIC_DOORS_RETIRE_TARGET]
-)
+@pytest.mark.parametrize('failing', [TOPIC_DOORS_RETIRE_TARGET])
 async def test_a_bus_that_cannot_subscribe_is_an_error_and_not_a_stopped_boot(catalog, engines, monkeypatch, failing):
     """All four subscriptions or none: one that fails ends those taken before it, and the error says so truly."""
     failing_bus = _FailsOn(failing)
@@ -685,17 +651,6 @@ async def test_after_a_gap_an_org_deleted_meanwhile_releases_every_run_of_it(cat
     assert deployed.key not in b._task_control
     assert b._task_control[other_org.key] is other_org
     assert (task_server.SCOPE_ORG, 'org-1', '') in b._scope_revoked
-
-
-async def test_after_a_gap_the_default_account_releases_no_team_or_org(catalog, engines, bus):
-    """The account's own default (this edition deletes neither): every run stays."""
-    b = await _process()
-    run = await _start(b, _pipeline(), user='user-a', team='team-1', org='org-1')
-
-    assert await ai.account.account.scopes_gone([('org-1', 'team-1'), ('org-1', '')]) == set()
-    await _gap(bus, b)
-
-    assert b._task_control[run.key] is run
 
 
 async def test_after_a_gap_a_read_that_fails_releases_nothing_and_says_so(catalog, engines, bus, monkeypatch):

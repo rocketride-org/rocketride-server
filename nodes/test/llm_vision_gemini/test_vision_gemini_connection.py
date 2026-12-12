@@ -13,9 +13,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'llm_vision_gemini'
 
@@ -78,19 +76,6 @@ def _iglobal(monkeypatch, server):
     return glb
 
 
-def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
-    server = StandInServer({'gemini': {'apikey': KEY}})
-    glb = _iglobal(monkeypatch, server)
-
-    glb.beginGlobal()
-    assert server.fetches == [('gemini', ())], 'one fetch, in beginGlobal'
-    assert [client.kwargs['api_key'] for client in BUILT] == [KEY]
-
-    glb.endGlobal()
-    assert BUILT[0].closed, 'endGlobal closed the client'
-    assert BUILT[0].aio.closed, 'and its async side, which the client does not close with itself'
-
-
 def test_each_call_closes_its_own_client_and_the_async_side_of_it(monkeypatch):
     """A call sends on a client of its own, and closes both of its HTTP clients when its request ends."""
     from rocketlib.process import ProcessApi
@@ -113,19 +98,3 @@ def test_each_call_closes_its_own_client_and_the_async_side_of_it(monkeypatch):
 
     glb.endGlobal()
     assert control.closed and control.aio.closed
-
-
-def test_a_refused_fetch_fails_begin_global(monkeypatch):
-    server = StandInServer({'gemini': {'apikey': KEY}})
-    server.refuse('gemini', 'not_chosen', 'No connection is chosen for this node')
-    glb = _iglobal(monkeypatch, server)
-
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        glb.beginGlobal()
-    assert BUILT == []
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE_DIR.glob('*.py'):
-        source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name

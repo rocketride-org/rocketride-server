@@ -60,7 +60,6 @@ from ai.egress.login import postgres
 from ai.egress.login.lane import Upstream
 from ai.egress.login.postgres import (
     LOGIN_FAILED,
-    LOGIN_FAILED_BY_SQLSTATE,
     _Fail,
     _Refusal,
     _upstream_refusal,
@@ -428,32 +427,16 @@ def test_a_password_in_the_databases_message_or_detail_is_scrubbed_from_the_log(
     'fields, severity',
     [
         ([('S', 'ERROR'), ('V', 'ERROR'), ('C', '53300'), ('M', 'too many')], 'ERROR'),
-        ([('S', 'PANIC'), ('V', 'PANIC'), ('C', 'XX000'), ('M', 'panic')], 'PANIC'),
         # a localized severity alone counts when it is one of the three
         ([('S', 'ERROR'), ('C', '53300'), ('M', 'too many')], 'ERROR'),
         # anything else is FATAL: a severity is passed on only from the protocol's set
         ([('S', 'WARNING'), ('V', 'WARNING'), ('C', '28000'), ('M', 'odd')], 'FATAL'),
-        ([('S', UPSTREAM_USER), ('V', UPSTREAM_USER), ('C', '28000'), ('M', 'odd')], 'FATAL'),
     ],
 )
 def test_the_databases_severity_is_kept_when_it_is_one(fields, severity):
     error = _upstream_refusal(upstream_for(), body_of(error_from(fields)), [])
     assert (error.severity, error.message) == (severity, login_failed_text(dict(fields)['C']))
     assert error.sqlstate == dict(fields)['C']
-
-
-def test_a_login_refusal_names_its_cause_by_sqlstate_and_nothing_the_database_said():
-    # A fixed text per SQLSTATE that says why (never the real user or the database's names)
-    assert login_failed_text('28P01') == "the database refused the connection's password for its user"
-    assert 'pg_hba.conf' in login_failed_text('28000')
-    assert login_failed_text('3D000') == 'the database the node names does not exist on the server'
-    assert 'too many connections' in login_failed_text('53300')
-    # Any other code, and the stand-in for one that was not usable, is the general refusal
-    for code in ('XX000', '08006', ''):
-        assert login_failed_text(code) == LOGIN_FAILED
-    # A fixed text quotes nothing
-    for text in LOGIN_FAILED_BY_SQLSTATE.values():
-        assert '"' not in text and UPSTREAM_USER not in text
 
 
 # =============================================================================

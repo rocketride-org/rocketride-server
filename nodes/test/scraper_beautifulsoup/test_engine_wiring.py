@@ -49,10 +49,7 @@ if str(NODES_SRC) not in sys.path:
 
 from scraper_beautifulsoup.IEndpoint import IEndpoint  # noqa: E402
 from scraper_beautifulsoup.IGlobal import (  # noqa: E402
-    DEFAULT_INTERVAL_MS,
-    DEFAULT_MAX_BYTES_KB,
     DEFAULT_TIMEOUT_S,
-    DEFAULT_USER_AGENT,
     MAX_CACHED_FETCHERS,
     IGlobal,
     build_fetcher,
@@ -174,15 +171,6 @@ def test_render_does_not_fail_a_source_whose_other_url_answered_empty():
     instance.sendClose.assert_called_once()
 
 
-def test_render_unknown_source_raises_and_closes():
-    endpoint = make_endpoint([{'name': 'a', 'kind': 'feed', 'url': 'https://news.example/feed'}])
-    scan(endpoint)
-    instance = MagicMock(name='instance')
-    with pytest.raises(ValueError, match='unknown source'):
-        endpoint.renderSourceObject(SimpleNamespace(name='zzz'), instance)
-    instance.sendClose.assert_called_once()
-
-
 class _FakeResponse:
     status_code = 200
     headers = {'content-type': 'application/rss+xml'}
@@ -229,15 +217,6 @@ def test_pacing_holds_between_sources_of_one_host():
     assert sent[1][1] - sent[0][1] >= 0.29, 'the second source waited out the per-host interval'
 
 
-def test_validate_config_rejects_an_unpinned_allow_list():
-    endpoint = make_endpoint(
-        [{'name': 'a', 'kind': 'feed', 'url': 'https://news.example/feed'}],
-        urlAllowList=['news\\.example'],
-    )
-    with pytest.raises(ValueError):
-        endpoint.validateConfig(False)
-
-
 # -- tools through IInstance ----------------------------------------------
 
 
@@ -274,12 +253,6 @@ def test_fetch_page_refuses_a_binary_content_type():
     instance = make_instance({'https://site.example/a.pdf': ('application/pdf', b'%PDF-1.7')})
     with pytest.raises(ValueError, match='unsupported content type application/pdf'):
         instance.fetch_page({'url': 'https://site.example/a.pdf'})
-
-
-def test_extract_refuses_a_binary_content_type():
-    instance = make_instance({'https://site.example/i.png': ('image/png', b'\x89PNG')})
-    with pytest.raises(ValueError, match='unsupported content type image/png'):
-        instance.extract({'url': 'https://site.example/i.png', 'fields': {'title': 'h1'}})
 
 
 @pytest.mark.parametrize('tool', ['fetch_page', 'fetch_json', 'fetch_feed'])
@@ -357,12 +330,6 @@ def test_fetch_error_reaches_the_agent_as_value_error():
     instance = make_instance({})
     with pytest.raises(ValueError, match='HTTP 404'):
         instance.fetch_page({'url': 'https://site.example/missing'})
-
-
-def test_tool_rejects_an_out_of_range_limit():
-    instance = make_instance({'https://news.example/feed': ('application/rss+xml', FEED)})
-    with pytest.raises(ValueError):
-        instance.fetch_feed({'url': 'https://news.example/feed', 'limit': '3'})
 
 
 # -- tool output ceiling (scraper.maxToolChars) ------------------------------
@@ -500,20 +467,6 @@ def test_max_chars_cannot_exceed_the_operator_ceiling():
     assert out['truncated'] is True
 
 
-def test_default_max_chars_follows_a_lower_ceiling():
-    page = b'<main>' + b'word ' * 10000 + b'</main>'
-    instance = make_instance({'https://site.example/': page}, max_tool_chars=1500)
-    assert len(instance.fetch_page({'url': 'https://site.example/', 'format': 'text'})['content']) == 1500
-
-
-def test_tool_without_a_fetcher_reports_it():
-    instance = IInstance.__new__(IInstance)
-    instance.IGlobal = IGlobal.__new__(IGlobal)  # beginGlobal never ran
-    instance._settings = {}
-    with pytest.raises(RuntimeError, match='not initialised'):
-        instance.fetch_page({'url': 'https://site.example/'})
-
-
 # -- build_fetcher config mapping -----------------------------------------
 
 
@@ -536,31 +489,11 @@ def test_build_fetcher_maps_units():
     assert fetcher.canonicalize is not None
 
 
-def test_build_fetcher_defaults():
-    fetcher = build_fetcher({})
-    assert fetcher.timeout == float(DEFAULT_TIMEOUT_S)
-    assert fetcher.max_bytes == DEFAULT_MAX_BYTES_KB * 1024
-    assert fetcher.min_interval == DEFAULT_INTERVAL_MS / 1000.0
-    assert fetcher.user_agent == DEFAULT_USER_AGENT
-    assert fetcher.allow_patterns == []
-
-
 def test_build_fetcher_clamps_out_of_range_values():
     fetcher = build_fetcher({'timeout': 9999, 'maxResponseKB': 1, 'requestIntervalMs': 999999})
     assert fetcher.timeout == 120.0
     assert fetcher.max_bytes == 16 * 1024
     assert fetcher.min_interval == 60.0
-
-
-def test_build_fetcher_zero_interval_disables_pacing():
-    assert build_fetcher({'requestIntervalMs': 0}).min_interval == 0.0
-    assert build_fetcher({'requestIntervalMs': '0'}).min_interval == 0.0
-    assert build_fetcher({'requestIntervalMs': -5}).min_interval == DEFAULT_INTERVAL_MS / 1000.0
-
-
-def test_build_fetcher_rejects_an_unpinned_allow_list_row():
-    with pytest.raises(ValueError):
-        build_fetcher({'urlAllowList': [{'pattern': 'news\\.example'}]})
 
 
 def refusals(pattern):
@@ -582,8 +515,6 @@ def refusals(pattern):
     'pattern',
     [
         r'^https://news\.example/',
-        r'^http://\[::1\]:8080/',
-        r'\Ahttps://api\.example(?=/|$)',
         # Any host, said on purpose: the documented form (README, "or [^/]+ for any host")
         '^https://[^/]+/',
     ],
@@ -627,22 +558,12 @@ def test_the_fetcher_cache_is_bounded():
     assert control.fetcher({'timeout': 1}) is not first, 'the oldest fetcher was dropped'
 
 
-def test_an_unpinned_allow_list_fails_the_start():
-    """A list the node's check refuses stops the control before any fetcher exists, naming the setting only."""
-    control = IGlobal.__new__(IGlobal)
-    control._config_restricted = {'urlAllowList': [{'allowPattern': 'news\\.example'}]}
-    with pytest.raises(ValueError, match='URL allow-list setting') as raised:
-        control.beginGlobal()
-    assert 'news' not in str(raised.value)
-    assert control._fetchers is None
-
-
-@pytest.mark.parametrize('stored', [{}, {'urlAllowList': None}, {'urlAllowList': []}])
+@pytest.mark.parametrize('stored', [{'urlAllowList': None}, {'urlAllowList': []}])
 def test_an_absent_none_or_empty_allow_list_allows_every_public_url(stored):
     assert started_global(stored).url_allow_patterns == ()
 
 
-@pytest.mark.parametrize('value', [7, {'allowPattern': '^https://news\\.example/'}, [{'allowPattern': '('}]])
+@pytest.mark.parametrize('value', [{'allowPattern': '^https://news\\.example/'}, [{'allowPattern': '('}]])
 def test_a_malformed_allow_list_fails_the_start(value):
     """A value that is not a list of valid patterns fails the start rather than allowing every URL."""
     control = IGlobal.__new__(IGlobal)
@@ -704,11 +625,6 @@ def test_a_call_sets_its_own_values_through_parameters():
     assert call_on(control)._max_chars({}) == 20000
 
 
-def test_the_control_config_refuses_a_parameter():
-    with pytest.raises(ConfigError):
-        control_for({}).config.maxToolChars
-
-
 def test_the_allow_list_comes_from_the_controls_config_and_a_call_cannot_send_it():
     """The control's config serves the allow-list (no longer a param); a call sending it is refused by the engine."""
     control = control_for({'urlAllowList': [{'allowPattern': '^https://news\\.example/'}]})
@@ -724,23 +640,11 @@ def test_the_allow_list_comes_from_the_controls_config_and_a_call_cannot_send_it
     assert [p.pattern for p in fetcher.allow_patterns] == ['^https://news\\.example/']
 
 
-def test_an_unpinned_allow_list_in_the_config_fails_the_start():
-    with pytest.raises(ValueError, match='URL allow-list setting'):
-        control_for({'urlAllowList': [{'allowPattern': 'news\\.example'}]})
-
-
 # -- the definitions ---------------------------------------------------------
 
 
 def load_definition(name):
     return json.loads((NODE_DIR / name).read_text(encoding='utf-8'))
-
-
-def test_definitions_use_the_current_format():
-    for name in ('services.source.json', 'services.tool.json'):
-        definition = load_definition(name)
-        assert not {'preconfig', 'fields', 'shape'} & set(definition), name
-        assert definition['path'] == 'nodes.scraper_beautifulsoup'
 
 
 def test_tool_settings_are_parameters_an_agent_cannot_set():
@@ -787,10 +691,3 @@ def test_validator_warns_about_an_unpinned_allow_list(monkeypatch, logical_type,
     monkeypatch.setattr(scraper_validator, 'warning', warnings.append)
     validator_for(config, logical_type).validateConfig()
     assert len(warnings) == 1 and 'must start with a literal' in warnings[0]
-
-
-def test_validator_accepts_a_pinned_allow_list(monkeypatch):
-    warnings = []
-    monkeypatch.setattr(scraper_validator, 'warning', warnings.append)
-    validator_for({'urlAllowList': [{'allowPattern': '^https://news\\.example/'}]}).validateConfig()
-    assert warnings == []

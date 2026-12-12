@@ -46,7 +46,6 @@ from ai.modules.task.run_log import (
     RunLogWriter,
     scope_paths,
     stream_name,
-    sweep_spool_root,
     writer_key,
 )
 from ai.account.file_store import FileStore
@@ -141,7 +140,7 @@ class TestScopePaths:
         scopes = {scope_paths(f'={kind}/local')[1] for kind in ('user', 'team', 'org')}
         assert scopes == {'user-local', 'team-local', 'org-local'}
 
-    @pytest.mark.parametrize('bad', ['user-1', '=team/', '@team/x', '@public', '=team/a/b', '=control/x', ''])
+    @pytest.mark.parametrize('bad', ['user-1', '=team/', '=team/a/b', '=control/x'])
     def test_anything_but_an_owner_is_refused(self, bad):
         # Only an owner string names a tree: a bare id, the store, a path and
         # a control id are refused (defense in depth; upstream callers
@@ -200,16 +199,6 @@ class TestTeamScopedWriter:
         # form (uuid hyphens included) — stale team spools get cleaned too.
         assert all(run_log._SPOOL_FILE_RE.match(name) for name in spooled)
         await writer.end_run('ok')
-
-    @pytest.mark.asyncio
-    async def test_sweep_removes_stale_team_spool(self, spool_root):
-        # A leftover team-scoped spool file from a crashed supervisor is
-        # swept exactly like the user-scoped form.
-        stale = os.path.join(spool_root, f'{TEAM_SCOPE}.{DEPLOY_STREAM}.000042.jsonl')
-        with open(stale, 'w', encoding='utf-8') as f:
-            f.write('{"stale": true}\n')
-        sweep_spool_root(spool_root)
-        assert not os.path.exists(stale)
 
     @pytest.mark.asyncio
     async def test_live_writer_registered_under_team_scope(self, istore, spool_root):

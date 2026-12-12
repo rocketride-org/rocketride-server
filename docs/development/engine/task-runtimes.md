@@ -277,9 +277,8 @@ Under `docker` and `k8s` the builder does three more things:
   its task ends. Under `k8s` the last line reads
   `Server stopped, N task job(s) removed` and `N kubectl process(es) ended`.
 
-The tests that use the store, such as `tool_filesystem/test_live_anchor.py`
-and `media_inspect/test_live.py` (its pipeline saves through it), run as under
-spawn: a task reaches the store through the engine, whatever the runtime.
+The tests that use the store, such as `tool_filesystem/test_live_anchor.py`,
+run as under spawn: a task reaches the store through the engine, whatever the runtime.
 
 To run a few tests rather than all of them:
 

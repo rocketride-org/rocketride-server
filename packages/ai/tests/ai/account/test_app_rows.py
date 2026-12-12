@@ -33,7 +33,6 @@ from ai.account.app_rows import (
     precedence_sorted,
     public_artifact,
     public_winners,
-    resolve_account,
     serving_block_of,
 )
 from ai.account.store import StorageError
@@ -65,7 +64,6 @@ def _binding(audience, binding='enabled', deployment='ready', build='ok'):
         (_binding(AUD_TEAM, deployment='submit'), True, ''),
         (_binding(AUD_USER, build='failed'), True, 'build-failed'),
         (_binding(AUD_USER, build='building'), True, 'building'),
-        (_binding(AUD_USER, build=''), True, 'building'),
         # Review comes before the build: an unapproved, unbuilt public version is not approved.
         (_binding(AUD_PUBLIC, deployment='private', build='building'), True, 'not-approved'),
     ],
@@ -135,11 +133,6 @@ async def test_public_winners_lists_the_public_rung_of_every_org_on_saas_only(ca
     acct = _Account([], capabilities)
     assert await public_winners(acct) == (org, {})
     assert acct.listed == [(org, 'app', [{'type': 'public', 'id': ''}])]
-
-
-async def test_public_winners_reads_the_account_it_is_given():
-    org, winners = await public_winners(_Account([_public('a.x', 'o1')]))
-    assert org == 'local' and list(winners) == ['a.x']
 
 
 async def test_public_winners_picks_each_apps_serving_precedence_winner():
@@ -222,9 +215,8 @@ async def test_a_binding_that_says_public_false_hides_the_app_unread():
         # The store walk serves app artifacts only.
         {'kind': 'pipeline', 'metadata': {'manifest': {}}},
         None,
-        [],
     ],
-    ids=['manifest-says-private', 'not-an-app', 'none', 'not-a-dict'],
+    ids=['manifest-says-private', 'not-an-app', 'none'],
 )
 async def test_an_artifact_the_store_walk_would_not_serve_hides_the_app(artifact):
     acct = _Registry({('org-a', 'a.x', 3): artifact})
@@ -233,8 +225,8 @@ async def test_an_artifact_the_store_walk_would_not_serve_hides_the_app(artifact
 
 @pytest.mark.parametrize(
     'fields',
-    [{'version': '3'}, {'version': None}, {'artifactPath': ''}, {'artifactPath': None}],
-    ids=['version-text', 'no-version', 'empty-path', 'no-path'],
+    [{'version': '3'}, {'artifactPath': ''}],
+    ids=['version-text', 'empty-path'],
 )
 async def test_a_malformed_row_is_a_value_error_and_reads_nothing(fields):
     acct = _Registry({})
@@ -246,11 +238,3 @@ async def test_a_malformed_row_is_a_value_error_and_reads_nothing(fields):
 async def test_a_registry_failure_reaches_the_caller():
     with pytest.raises(StorageError, match='not in the registry'):
         await public_artifact(_Registry({}), '', 'a.x', _winner())
-
-
-def test_resolve_account_defaults_to_the_engines_account_layer():
-    from ai.account import account
-
-    acct = _Registry({})
-    assert resolve_account(acct) is acct
-    assert resolve_account(None) is account

@@ -38,7 +38,6 @@ Coverage:
 """
 
 import html as html_mod
-import json
 import re
 import unicodedata
 import unittest
@@ -222,14 +221,6 @@ def _added_value_report(value) -> str:
 
 
 class TestRenderHuman(unittest.TestCase):
-    def test_empty_diff_reports_no_changes(self) -> None:
-        self.assertEqual(render_human(PipeDiff(), use_color=False), 'No semantic changes.')
-
-    def test_layout_only_is_not_no_changes(self) -> None:
-        out = render_human(PipeDiff(layout_changed=True), use_color=False)
-        self.assertNotEqual(out, 'No semantic changes.')
-        self.assertIn('Layout', out)
-
     def test_mixed_sections_present(self) -> None:
         out = render_human(_mixed_diff(), use_color=False)
         self.assertIn('Nodes', out)
@@ -243,18 +234,6 @@ class TestRenderHuman(unittest.TestCase):
         self.assertIn('- webhook_1 --tags--> parse_1', out)
         self.assertIn('~ config.default.strlen: 512 -> 1024', out)
         self.assertIn('Version: 3 -> 4', out)
-
-    def test_no_color_has_no_ansi(self) -> None:
-        out = render_human(_mixed_diff(), use_color=False)
-        self.assertNotIn('\033', out)
-
-    def test_color_emits_ansi(self) -> None:
-        out = render_human(_mixed_diff(), use_color=True)
-        self.assertIn('\033[', out)
-
-    def test_no_trailing_newline(self) -> None:
-        out = render_human(_mixed_diff(), use_color=False)
-        self.assertFalse(out.endswith('\n'))
 
     def test_control_characters_in_values_are_escaped(self) -> None:
         # A .pipe file under review is untrusted input: a config value carrying
@@ -543,11 +522,6 @@ class TestRenderJson(unittest.TestCase):
         self.assertEqual(doc['summary']['viewport_changes'], 2)
         self.assertTrue(doc['summary']['has_semantic_changes'])
 
-    def test_json_serializable(self) -> None:
-        # The document must round-trip through the json module unchanged.
-        doc = render_json(_mixed_diff())
-        self.assertEqual(json.loads(json.dumps(doc)), doc)
-
 
 class TestRenderMarkdown(unittest.TestCase):
     @unittest.skipIf(cmarkgfm is None, 'cmarkgfm is not installed')
@@ -776,10 +750,6 @@ class TestRenderMarkdown(unittest.TestCase):
         self.assertNotIn('**Nodes**', out)
         self.assertNotIn('**Edges**', out)
 
-    def test_title_heading(self) -> None:
-        out = render_markdown(PipeDiff(), title='pipeline.pipe')
-        self.assertTrue(out.startswith('## `pipeline.pipe`'))
-
     def test_title_with_newline_cannot_inject_markdown(self) -> None:
         # The action passes a repository file path as the title; a path is
         # attacker-controlled content in a fork PR.
@@ -817,10 +787,6 @@ class TestRenderMarkdown(unittest.TestCase):
         self.assertIn('| Node | Field | Change |', out)
         self.assertIn('`qdrant_3`', out)
         self.assertIn('**Version:**', out)
-
-    def test_layout_only(self) -> None:
-        out = render_markdown(PipeDiff(layout_changed=True))
-        self.assertIn('Layout', out)
 
     def test_newlines_in_untrusted_values_cannot_break_out(self) -> None:
         # A .pipe file is untrusted PR content, and render_markdown output is

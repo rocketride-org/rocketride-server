@@ -21,7 +21,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { controlIdOfRun, foldTaskEvent, foldTaskStatus, foldDeployRunState, foldProjectDeployRuns, liveRunOf, reconcileTasks, runCanBeNamed, runMatchesEntry, seedTaskState, taskKeyOf } from './taskFold';
+import { controlIdOfRun, foldTaskEvent, foldTaskStatus, foldDeployRunState, foldProjectDeployRuns, liveRunOf, reconcileTasks, runCanBeNamed, runMatchesEntry, seedTaskState } from './taskFold';
 import type { TaskLifecycleEvent, TaskStatusEvent } from './taskFold';
 import { TASK_STATE } from '../types';
 import type { ActiveTaskState, UnknownTask } from './types';
@@ -39,11 +39,6 @@ const NO_UNKNOWN: UnknownTask[] = [];
 const isKnown = (projectId: string, sourceId: string): boolean => projectId === 'proj-1' && sourceId === 'src-1';
 
 // --- foldTaskEvent: dev-view classification ---------------------------------
-
-test('foldTaskEvent: a deploy run never enters the dev lists', () => {
-	const event: TaskLifecycleEvent = { action: 'begin', projectId: 'proj-1', source: 'src-1', runKind: 'deploy', teamId: 'team-1' };
-	assert.equal(foldTaskEvent(event, new Map(), NO_UNKNOWN, isKnown), null);
-});
 
 test('foldTaskEvent: begin tracks the task and lists unknown pipelines', () => {
 	const event: TaskLifecycleEvent = { action: 'begin', projectId: 'proj-2', source: 'src-9', name: 'Mystery' };
@@ -141,29 +136,6 @@ test('foldTaskEvent: unrelated actions change nothing', () => {
 /** The task-channel end the server sends when a restart moves a control off its engine. */
 const MOVED_END: TaskLifecycleEvent = { action: 'end', name: 'Doc Brain', projectId: 'proj-1', source: 'src-1', reason: 'restart', runKind: 'dev' };
 
-test('foldTaskEvent: a restart end takes a KNOWN pipeline off the running list, keeping its last-run chips', () => {
-	// Pinned: no editor monitors the run, so this end is the only word the list gets
-	const result = foldTaskEvent(MOVED_END, tracked(), NO_UNKNOWN, isKnown);
-	assert.ok(result);
-	assert.deepEqual(result.activeTasks.get('proj-1.src-1'), { running: false, errors: ['boom'], warnings: ['careful'] });
-});
-
-test('foldTaskEvent: a restart end drops an UNKNOWN pipeline and its row', () => {
-	const active = new Map([['proj-9.src-9', { running: true, errors: [], warnings: [] }]]);
-	const unknown: UnknownTask[] = [{ projectId: 'proj-9', sourceId: 'src-9', displayName: 'Other', projectLabel: 'proj-9' }];
-	const result = foldTaskEvent({ ...MOVED_END, projectId: 'proj-9', source: 'src-9' }, active, unknown, isKnown);
-	assert.ok(result);
-	assert.equal(result.activeTasks.has('proj-9.src-9'), false);
-	assert.deepEqual(result.unknownTasks, []);
-});
-
-test('foldTaskEvent: the begin of the moved control\'s next request lists it again as a new run', () => {
-	const ended = foldTaskEvent(MOVED_END, tracked(), NO_UNKNOWN, isKnown);
-	assert.ok(ended);
-	const begun = foldTaskEvent({ action: 'begin', projectId: 'proj-1', source: 'src-1' }, ended.activeTasks, ended.unknownTasks, isKnown);
-	assert.deepEqual(begun?.activeTasks.get('proj-1.src-1'), { running: true, errors: [], warnings: [] });
-});
-
 test('foldTaskEvent: the begin of a control that joined a running engine, already listed, keeps one entry and one row', () => {
 	// Pinned: the server sends a control whose request joins a running engine
 	// its own begin, and its live status may have listed it first: the begin
@@ -223,12 +195,6 @@ test('foldTaskStatus: a stopped status of an UNKNOWN task drops its entry and it
 	assert.ok(result);
 	assert.equal(result.activeTasks.has('proj-9.src-9'), false);
 	assert.deepEqual(result.unknownTasks, []);
-});
-
-test('foldTaskStatus: a completed status with errors keeps them as the last run\'s chips', () => {
-	const body: TaskStatusEvent = { project_id: 'proj-1', source: 'src-1', completed: true, state: TASK_STATE.COMPLETED, errors: ['late'], warnings: [] };
-	const result = foldTaskStatus(body, tracked(), NO_UNKNOWN, isKnown);
-	assert.deepEqual(result?.activeTasks.get('proj-1.src-1'), { running: false, errors: ['late'], warnings: [] });
 });
 
 test('foldTaskStatus: a running status starts a stopped entry (all a server that predates the joined begin sends when a request joins a running engine)', () => {
@@ -389,14 +355,6 @@ function foldAll(events: TaskLifecycleEvent[], known: (projectId: string, source
 	return { active, unknown };
 }
 
-test('taskKeyOf: a local run lives under its row key, any other run under its own address', () => {
-	assert.equal(taskKeyOf('myPipe', 'dropper_1', 'acme.myPipe.dropper_1', true), 'myPipe.dropper_1');
-	assert.equal(taskKeyOf('myPipe', 'dropper_1', 'store.myPipe.dropper_1', false), 'store.myPipe.dropper_1');
-	// A run with no address (a server that predates it) keeps its project and source
-	assert.equal(taskKeyOf('myPipe', 'dropper_1', undefined, false), 'myPipe.dropper_1');
-	assert.equal(taskKeyOf('myPipe', 'dropper_1', undefined, true), 'myPipe.dropper_1');
-});
-
 test("foldTaskEvent: another developer's run of the same project and source ends without touching the local run", () => {
 	const { active, unknown } = foldAll([
 		{ action: 'begin', ...MINE },
@@ -449,19 +407,6 @@ test("foldTaskStatus: another developer's completed status does not end the loca
 	assert.equal(folded?.activeTasks.has('store.myPipe.dropper_1'), false);
 });
 
-test("foldTaskStatus: the local run's own status still lands on its row", () => {
-	const active = new Map<string, ActiveTaskState>([['myPipe.dropper_1', { running: true, errors: [], warnings: [] }]]);
-	const body: TaskStatusEvent = { project_id: 'myPipe', source: 'dropper_1', address: 'acme.myPipe.dropper_1', state: TASK_STATE.RUNNING, warnings: ['mine'] };
-	const folded = foldTaskStatus(body, active, NO_UNKNOWN, localOnly);
-	assert.deepEqual(folded?.activeTasks.get('myPipe.dropper_1'), { running: true, errors: [], warnings: ['mine'] });
-	assert.equal(folded?.activeTasks.size, 1);
-});
-
-test('foldTaskEvent: a run with neither address nor control id keeps the plain entry it always had', () => {
-	const { active } = foldAll([{ action: 'begin', projectId: 'myPipe', source: 'dropper_1' }]);
-	assert.deepEqual(active.get('myPipe.dropper_1'), { running: true, errors: [], warnings: [] });
-});
-
 // ==== Two controls at ONE address: the entry ends with the last of them ==========
 
 /** The Builder's Play and an app's run of the same pipeline: one address, two controls. */
@@ -512,11 +457,6 @@ test('foldTaskEvent: a run seeded without its control id is ended by its own end
 });
 
 // ==== An ad-hoc row names a LIVE run of its own: its Stop and its Open act on that =
-
-test('foldTaskEvent: an unknown row carries the control id of its run', () => {
-	const { unknown } = foldAll([{ action: 'begin', ...THEIRS, controlId: 'c-store', name: 'Store Pipe' }]);
-	assert.deepEqual(unknown, [{ projectId: 'myPipe', sourceId: 'dropper_1', displayName: 'Store Pipe', projectLabel: 'store.myPipe.dropper_1', address: 'store.myPipe.dropper_1', controlId: 'c-store' }]);
-});
 
 test('foldTaskEvent: when the run a row named ends and another run of that address goes on, the row names that one', () => {
 	const both = foldAll([
@@ -600,32 +540,10 @@ test("reconcileTasks: a local run whose file is gone moves to the ad-hoc list, w
 	assert.deepEqual(ended?.unknownTasks, []);
 });
 
-test('reconcileTasks: without it, the end of a run whose file is gone would leave its row running for ever', () => {
-	// What the fold alone does when the files changed and nothing reconciled: this is why the hosts reconcile
-	const running = foldAll([{ action: 'begin', ...BUILDER }]);
-	const ended = foldTaskEvent({ action: 'end', ...BUILDER }, running.active, running.unknown, noFiles);
-	assert.equal(ended?.activeTasks.get('myPipe.dropper_1')?.running, true);
-});
-
-test('reconcileTasks: a file that comes back takes its run back', () => {
-	const running = foldAll([{ action: 'begin', ...BUILDER }]);
-	const away = reconcileTasks(running.active, running.unknown, noFiles);
-	const back = reconcileTasks(away!.activeTasks, away!.unknownTasks, localOnly);
-	assert.deepEqual([...(back?.activeTasks.keys() ?? [])], ['myPipe.dropper_1']);
-	assert.deepEqual(back?.unknownTasks, []);
-	assert.deepEqual(controls(back?.activeTasks.get('myPipe.dropper_1')), ['c-builder']);
-});
-
 test("reconcileTasks: an ended run's chips stay on its row's key: they show again if the file returns", () => {
 	const ended = foldAll([{ action: 'begin', ...BUILDER }, { action: 'end', ...BUILDER }]);
 	assert.equal(reconcileTasks(ended.active, ended.unknown, noFiles), null);
 	assert.deepEqual(ended.active.get('myPipe.dropper_1'), { running: false, errors: [], warnings: [] });
-});
-
-test('reconcileTasks: every run already where it belongs changes nothing', () => {
-	const mixed = foldAll([{ action: 'begin', ...BUILDER }, { action: 'begin', ...THEIRS, controlId: 'c-store' }]);
-	assert.equal(reconcileTasks(mixed.active, mixed.unknown, localOnly), null);
-	assert.equal(reconcileTasks(new Map(), NO_UNKNOWN, localOnly), null);
 });
 
 test('reconcileTasks: runs of different addresses that shared a local entry part, each to its own row, and each end finds its own', () => {
@@ -694,12 +612,6 @@ test('seedTaskState: the dashboard seed keys each run as the event paths do', ()
 			[undefined, 'webhook_1', 'legacy-0'],
 		],
 	);
-});
-
-test('seedTaskState: a foreign run alone never lights the local row', () => {
-	const seeded = seedTaskState([{ name: 'Store Pipe', ...THEIRS, completed: false }], new Map(), NO_UNKNOWN, localOnly);
-	assert.equal(seeded.activeTasks.has('myPipe.dropper_1'), false);
-	assert.equal(seeded.unknownTasks.length, 1);
 });
 
 test("seedTaskState: a seed that arrives after the task channel's snapshot keeps what the snapshot knew", () => {

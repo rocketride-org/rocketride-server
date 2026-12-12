@@ -24,23 +24,6 @@
 #include "test.h"
 
 TEST_CASE("file::scan::File") {
-    SECTION("Utf8") {
-        file::FileScanner scanner(application::execPath(true));
-        REQUIRE(!scanner.open());
-        while (auto entry = scanner.next()) {
-            LOG(Test, "Enumed: {}", entry->first);
-        }
-    }
-
-    SECTION("Utf8 Stack allocator") {
-        StackStrAllocator<Utf8Chr> allocator;
-        file::scan::FileScanner<Utf8Chr, decltype(allocator)> scanner(
-            application::execPath(true), allocator);
-        REQUIRE(!scanner.open());
-        while (auto entry = scanner.next())
-            LOG(Test, "Enumed: {}", entry->first);
-    }
-
     SECTION("pathOf") {
         const auto applicationDir = application::execPath(true);
         const auto applicationPath = application::execPath(false);
@@ -77,23 +60,4 @@ TEST_CASE("file::scan::File") {
             }
         }
     }
-
-#if ROCKETRIDE_PLAT_WIN
-    SECTION("Utf16") {
-        file::scan::FileScanner<Utf16Chr, std::allocator<Utf16Chr>> scanner(
-            L"c:/windows/*"_tv);
-        REQUIRE(!scanner.open());
-        while (auto entry = scanner.next())
-            LOG(Test, "Enumed: {}", entry->first);
-    }
-
-    SECTION("Utf16 Stack allocator") {
-        StackStrAllocator<Utf16Chr> allocator;
-        file::scan::FileScanner<Utf16Chr, decltype(allocator)> scanner(
-            L"c:/windows/*"_tv, allocator);
-        REQUIRE(!scanner.open());
-        while (auto entry = scanner.next())
-            LOG(Test, "Enumed: {}", entry->first);
-    }
-#endif
 }

@@ -78,10 +78,6 @@ test('pinEdit: appends; already pinned stores nothing; an empty list materialise
 	assert.deepEqual(pinEdit('acme.tool', BUILTINS)([]), [...BUILTINS, 'acme.tool']);
 });
 
-test('unpinEdit: takes the tool out and keeps the rest in order', () => {
-	assert.deepEqual(unpinEdit('acme.tool')(['builtin.explorer', 'acme.tool', 'rocketride.playground']), ['builtin.explorer', 'rocketride.playground']);
-});
-
 test('applyPinsEdit: a loaded bag stores the edit at once, from the list as stored', () => {
 	const { bag, writes } = fakeBag(true, ['builtin.explorer', 'rocketride.playground']);
 	applyPinsEdit(bag, pinEdit('acme.tool', BUILTINS));

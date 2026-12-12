@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ELEMENT_EVENTS, HOME_ROOT_ATTRIBUTE, RICH_EVENTS, isInsideHome, richEventGate } from './surface.ts';
-import { HOME_ROOT_ATTRIBUTE as REPLAY_HOME_ROOT_ATTRIBUTE } from './replay.ts';
+import { ELEMENT_EVENTS, RICH_EVENTS, richEventGate } from './surface.ts';
 
 type Ev = { event: string; properties?: Record<string, unknown> } | null;
 
@@ -56,16 +55,4 @@ test('a click event is kept only when its element sits inside the home root, wha
 		assert.equal(gate({ event: name, properties: { $elements: [{ tag_name: 'button' }] } }), null, `${name} with $elements outside is dropped`);
 	}
 	assert.ok(gate({ event: '$$heatmap', properties: {} }), 'a heatmap batch (positions only) is not an element event');
-});
-
-test('isInsideHome reads the attribute key, first in its element or after the attribute before it', () => {
-	assert.equal(isInsideHome({ $elements_chain: 'div:attr__data-rr-home-root=""nth-child="1"nth-of-type="1"' }), true);
-	assert.equal(isInsideHome({ $elements_chain: INSIDE }), true);
-	assert.equal(isInsideHome({ $elements_chain: 'div:attr__data-rr-home-rooted=""nth-child="1"' }), false);
-	assert.equal(isInsideHome(null), false);
-	assert.equal(isInsideHome('div:attr__data-rr-home-root=""'), false);
-});
-
-test('replay.ts carries the same home root attribute as surface.ts', () => {
-	assert.equal(REPLAY_HOME_ROOT_ATTRIBUTE, HOME_ROOT_ATTRIBUTE);
 });

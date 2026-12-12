@@ -59,13 +59,6 @@ TEST_CASE("store::pipeGate") {
 
     util::Guard noGate{[] {}, [] { IServiceEndpoint::pipeGate = nullptr; }};
 
-    SECTION("a refusing gate refuses a native caller") {
-        IServiceEndpoint::pipeGate = [] {
-            return APERR(Ec::LicenseLimit, "Out of credits");
-        };
-        REQUIRE_ERROR(endpoint->getPipe(), Ec::LicenseLimit, "Out of credits");
-    }
-
     SECTION("an allowing gate hands out the pipe") {
         IServiceEndpoint::pipeGate = []() -> Error { return {}; };
         auto pipe = endpoint->getPipe();

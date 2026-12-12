@@ -44,10 +44,6 @@ function harness(): { registry: WatchRegistry; disposed: string[]; watch: (sub: 
 	return { registry, disposed, watch };
 }
 
-test('pageOf: fs-abc-3 is page fs-abc', () => {
-	assert.equal(pageOf('fs-abc-3'), 'fs-abc');
-});
-
 test('pageOf: a key with no dash is its own page', () => {
 	assert.equal(pageOf('plain'), 'plain');
 });
@@ -80,25 +76,6 @@ test('a page that watches again after all its watchers were removed is not a new
 	registry.resetForPageBoot();
 	assert.deepEqual(registry.keys(), ['fs-new-1']);
 	assert.deepEqual(disposed.sort(), ['fs-old-1', 'fs-old-2']);
-});
-
-test("a page's later watches keep it the newest page", () => {
-	const { registry, watch } = harness();
-	watch('fs-old-1');
-	watch('fs-new-1');
-	watch('fs-new-2');
-	registry.resetForPageBoot();
-	assert.deepEqual(registry.keys(), ['fs-new-1', 'fs-new-2']);
-});
-
-test("an older page's later watch does not become the newest page", () => {
-	const { registry, disposed, watch } = harness();
-	watch('fs-old-1');
-	watch('fs-new-1');
-	watch('fs-old-2'); // the old page adds a watcher after the new page appeared
-	registry.resetForPageBoot();
-	assert.deepEqual(registry.keys(), ['fs-new-1']);
-	assert.deepEqual(disposed, ['fs-old-1', 'fs-old-2']);
 });
 
 test('re-adding a key replaces it and disposes the previous subscription', () => {

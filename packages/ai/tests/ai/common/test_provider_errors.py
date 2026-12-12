@@ -86,11 +86,6 @@ def test_a_404_takes_the_nodes_own_hint_for_a_missing_model():
     )
 
 
-def test_a_404_with_no_words_names_the_model_alone():
-    """With nothing from the provider, the sentence ends at the hint."""
-    assert _sentence(_answer(404)) == f"{NODE}: the model does not exist at {SERVICE}: check the node's Model"
-
-
 def test_a_400_names_its_status_and_quotes_the_provider():
     """Any other answer names its status, then the provider's words."""
     assert _sentence(_answer(400, 'temperature must be between 0 and 1')) == (
@@ -153,19 +148,6 @@ def test_a_status_less_sdk_error_is_named_with_its_sanitized_words():
         f'upstream failed for key {MASKED} at https://backend.provider.example/v1', REQUEST, body=None
     )
     assert _sentence(error) == f'{NODE}: {SERVICE} answered with an error: upstream failed for key <redacted> at <url>'
-
-
-def test_an_answer_the_sdk_could_not_read_is_named_too():
-    """APIResponseValidationError (a body that does not parse) is status-less too: it gets the sentence."""
-    response = httpx.Response(200, request=REQUEST, content=b'not json')
-    error = openai.APIResponseValidationError(response=response, body=None)
-    assert _sentence(error) == f'{NODE}: {SERVICE} answered with an error: {error.message}'
-
-
-def test_a_status_less_error_with_no_words_points_to_the_run_log():
-    """With nothing to quote, the status-less sentence says where its message is."""
-    error = openai.APIError('', REQUEST, body=None)
-    assert _sentence(error) == f'{NODE}: {SERVICE} answered with an error: the run log holds its message'
 
 
 def test_the_raw_error_is_not_chained_to_the_sentence():

@@ -22,15 +22,15 @@
 # =============================================================================
 
 """
-The statement scanner's cost stays linear in the text, on every shape a node can send.
+The statement scanner's cost stays linear in the text, on the shapes a node can send that could make it rescan.
 
 The module states: "The scanner is linear in the text". A node sends up to
 ``MAX_STATEMENT_CHARS`` characters per call, and every call is scanned on a
 doors worker (and the wire text again, with no size limit). The doors workers
 serve every tenant, so the scan must stay linear for every shape. Each shape
-below is timed at two sizes, in thread CPU time (``linear_time.py``); the larger
-one, four times the text, must cost at most about four times as much (a factor
-of 8 allowed for noise). The full-size statement must also stay quick: within a
+that could make it rescan is timed at two sizes, in thread CPU time
+(``linear_time.py``); the larger one, four times the text, must cost at most
+about four times as much (a factor of 8 allowed for noise). The full-size statement must also stay quick: within a
 fixed multiple of a plain Python pass over the same text, in the same thread CPU
 time, so the bound scales with the machine. The wire check, which has no size
 limit, is timed past the statement limit, the case it is about. Each check is
@@ -86,6 +86,17 @@ _SHAPES = {
 }
 
 
+#: The shapes timed for growth, those whose scan could rescan: an unterminated comment or dollar quote, continuations
+#: with comments between, and the per-token path. The shapes that were once quadratic in the count-only scan are
+#: database/test_statements.py's.
+_RESCAN_SHAPES = (
+    'continuation with comments between',
+    'many tiny tokens',
+    'unterminated block comment',
+    'unterminated dollar quote',
+)
+
+
 #: The two sizes, four times apart: a sixteenth and a quarter of the limit, so the heaviest shape takes seconds
 #: under coverage, not minutes.
 _SMALL, _LARGE = _LIMIT // 16, _LIMIT // 4
@@ -98,7 +109,7 @@ def _parse(text: str) -> None:
         pass  # a shape refused is timed too
 
 
-@pytest.mark.parametrize('shape', sorted(_SHAPES))
+@pytest.mark.parametrize('shape', _RESCAN_SHAPES)
 def test_the_scanner_is_linear_on_every_shape(shape):
     """Four times the text costs at most ~4x (8x allowed)."""
     make = _SHAPES[shape]
@@ -172,13 +183,12 @@ def test_the_full_statement_scans_within_a_multiple_of_a_plain_pass(shape):
     _assert_quick(_parse, large, shape)
 
 
-@pytest.mark.parametrize('shape', ['many tiny tokens', 'many placeholders', 'string continuations by newline'])
-def test_the_wire_check_is_linear_past_the_statement_limit(shape):
+def test_the_wire_check_is_linear_past_the_statement_limit():
     """``one_wire_statement`` has no size limit (bound values lengthen the text): past the limit it stays linear.
 
     Both sizes are past the statement limit, the case the test is about (1.25x and 5x it).
     """
-    make = _SHAPES[shape]
+    make = _SHAPES['many tiny tokens']
     small_size, large_size = _wire_sizes(_LIMIT)
     small, large = make(small_size), make(large_size)
     assert len(small) > _LIMIT

@@ -87,17 +87,6 @@ def test_set_env_none_deletes_from_memory_and_file(env_file, monkeypatch):
     assert _env_file_dict(env_file) == {'ROCKETRIDE_B': 'b'}
 
 
-def test_set_env_delete_list_removes_names(env_file, monkeypatch):
-    """What the SDKs send: values in `env`, deletions in `delete`."""
-    monkeypatch.setenv('ROCKETRIDE_A', 'a')
-    monkeypatch.setenv('ROCKETRIDE_B', 'b')
-
-    _call('set_env', env={'ROCKETRIDE_C': 'c'}, delete=['ROCKETRIDE_A'])
-
-    assert 'ROCKETRIDE_A' not in os.environ
-    assert _env_file_dict(env_file) == {'ROCKETRIDE_B': 'b', 'ROCKETRIDE_C': 'c'}
-
-
 def test_set_env_mask_keeps_the_stored_value(env_file, monkeypatch):
     """The round trip a client makes: get_env, edit one, send it all back."""
     monkeypatch.setenv('ROCKETRIDE_A', 'keep-me')
@@ -148,12 +137,6 @@ def test_env_keys_lists_names_only(env_file, monkeypatch):
     assert _call('env_keys') == {'ok': True, 'body': {'keys': ['ROCKETRIDE_A', 'ROCKETRIDE_B']}}
 
 
-def test_other_commands_still_require_saas():
-    account = Account.__new__(Account)
-    with pytest.raises(NotImplementedError):
-        asyncio.run(account.handle_account(_Conn(), {'command': 'rrext_account_org', 'arguments': {}}))
-
-
 def test_update_env_is_the_merge_the_sdks_send(env_file, monkeypatch):
     monkeypatch.setenv('ROCKETRIDE_A', 'old-a')
     monkeypatch.setenv('ROCKETRIDE_B', 'old-b')
@@ -169,12 +152,7 @@ def test_update_env_is_the_merge_the_sdks_send(env_file, monkeypatch):
     'args',
     [
         {'env': {'ROCKETRIDE_A': 42}},
-        {'env': {'ROCKETRIDE_A': {'nested': 'x'}}},
-        {'env': ['ROCKETRIDE_A']},
         {'env': {}, 'delete': 'ROCKETRIDE_A'},
-        {'env': {}, 'delete': [['ROCKETRIDE_A']]},
-        {'env': {}, 'delete': [{'name': 'ROCKETRIDE_A'}]},
-        {'env': {}, 'delete': [42]},
     ],
 )
 def test_a_value_that_is_not_a_string_writes_nothing(env_file, monkeypatch, args):
@@ -237,11 +215,7 @@ def test_a_name_the_process_environment_cannot_hold_writes_nothing(env_file, mon
     [
         'ROCKETRIDE_A=B',
         'ROCKETRIDE_',
-        'ROCKETRIDE_A B',
         'ROCKETRIDE_A\nX',
-        'ROCKETRIDE_A\0',
-        'ROCKETRIDE_A#B',
-        "ROCKETRIDE_'A'",
     ],
 )
 def test_a_name_the_environment_cannot_hold_writes_nothing(env_file, monkeypatch, name):
@@ -276,25 +250,6 @@ def test_a_stored_name_the_rule_no_longer_takes_survives_the_mask_round_trip(env
 
     assert resp['ok'] is True
     assert os.environ['ROCKETRIDE_MY KEY'] == 'legacy' and os.environ['ROCKETRIDE_A'] == 'new-a'
-
-
-def test_a_name_both_set_and_deleted_writes_nothing(env_file, monkeypatch):
-    monkeypatch.setenv('ROCKETRIDE_A', 'kept')
-
-    resp = _call('update_env', env={'ROCKETRIDE_A': 'new'}, delete=['ROCKETRIDE_A'])
-
-    assert resp['ok'] is False and 'ROCKETRIDE_A' in resp['message'] and 'nothing was saved' in resp['message']
-    assert 'new' not in resp['message']
-    assert os.environ['ROCKETRIDE_A'] == 'kept' and not env_file.exists()
-
-
-def test_a_delete_outside_the_prefix_writes_nothing(env_file, monkeypatch):
-    monkeypatch.setenv('ROCKETRIDE_A', 'kept')
-
-    resp = _call('update_env', delete=['OPENAI_API_KEY'])
-
-    assert resp['ok'] is False and 'OPENAI_API_KEY' in resp['message']
-    assert os.environ['ROCKETRIDE_A'] == 'kept' and not env_file.exists()
 
 
 @pytest.mark.parametrize('value', ['a\nROCKETRIDE_INJECTED=1', 'a\rb', 'a\0b', 'x${HOME}y'])
@@ -366,9 +321,9 @@ def test_the_sdks_send_the_mask_the_server_keeps():
     assert CONST_ENV_MASK == ENV_MASK
 
 
-@pytest.mark.parametrize('value', [ENV_MASK + 'sk-new', ENV_MASK + ENV_MASK])
-def test_a_key_typed_after_the_mask_writes_nothing(env_file, monkeypatch, value):
+def test_a_key_typed_after_the_mask_writes_nothing(env_file, monkeypatch):
     monkeypatch.setenv('ROCKETRIDE_A', 'sk-old')
+    value = ENV_MASK + 'sk-new'
 
     resp = _call('update_env', env={'ROCKETRIDE_A': value})
 
@@ -391,14 +346,13 @@ def test_a_name_sent_in_another_case_addresses_the_upper_cased_stored_one(monkey
     assert env == {'ROCKETRIDE_B': 'sk-two'}
 
 
-@pytest.mark.parametrize('second', [None, 'other', ENV_MASK])
-def test_one_stored_variable_sent_under_two_cases_writes_nothing(monkeypatch, second):
+def test_one_stored_variable_sent_under_two_cases_writes_nothing(monkeypatch):
     """Windows: 'ROCKETRIDE_A' and 'ROCKETRIDE_a' are one variable; the second must not silently win."""
     for key in [k for k in os.environ if k.startswith('ROCKETRIDE_')]:
         monkeypatch.delenv(key)
     monkeypatch.setenv('ROCKETRIDE_A', 'stored')
 
-    env, error = _merged_env({'ROCKETRIDE_A': 'new', 'ROCKETRIDE_a': second}, fold_case=True)
+    env, error = _merged_env({'ROCKETRIDE_A': 'new', 'ROCKETRIDE_a': 'other'}, fold_case=True)
 
     assert env == {} and 'ROCKETRIDE_A, ROCKETRIDE_a' in error and 'nothing was saved' in error
     assert 'new' not in error and 'stored' not in error

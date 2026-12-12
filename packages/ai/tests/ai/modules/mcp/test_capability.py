@@ -12,89 +12,36 @@ import pytest
 
 from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import capability
-from ai.modules.mcp.tools import register_all
 
 from .conftest import FAKE_ARTIFACT, FAKE_DEPLOYMENT
 
-DEPLOY_TOOL_NAMES = (
-    'deploy_add',
-    'deploy_list',
-    'deploy_status',
-    'deploy_versions',
-    'deploy_to_team',
-    'deploy_set_schedule',
-    'deploy_enable',
-    'deploy_disable',
-    'deploy_remove',
-)
 
-
-# --- registration -------------------------------------------------------
-
-
-def test_register_all_registers_all_capability_tools():
-    registry = ToolRegistry()
-
-    register_all(registry)
-
-    assert {
-        'store_read',
-        'store_list',
-        'store_stat',
-        'store_get_url',
-        'save_template',
-        'load_template',
-        *DEPLOY_TOOL_NAMES,
-    } <= set(registry.names())
-
-
-def test_capability_register_binds_handlers_directly():
-    registry = ToolRegistry()
-
-    capability.register(registry)
-
-    for name in (
-        'store_read',
-        'store_list',
-        'store_stat',
-        'store_get_url',
-        'save_template',
-        'load_template',
-        *DEPLOY_TOOL_NAMES,
-    ):
-        assert registry.handler(name) is not None
-
-
-def test_env_tools_are_gone():
-    registry = ToolRegistry()
-    capability.register(registry)
-    names = {t.name for t in registry.tools()}
-    assert 'set_env' not in names
-    assert 'list_env_keys' not in names
-
-
-def test_pre_deploy_2_tools_are_gone():
-    """`deploy_update` wrapped an SDK method removed with deploy-2 (#1764);
-    its operations are now deploy_add + deploy_to_team / deploy_set_schedule.
-    """
-    registry = ToolRegistry()
-    capability.register(registry)
-
-    assert 'deploy_update' not in registry.names()
-
-
-# --- store_read -------------------------------------------------------------
+# --- store and template tools: a missing required argument -------------------
 
 
 @pytest.mark.asyncio
-async def test_store_read_requires_path(fake_engine):
+@pytest.mark.parametrize(
+    ('tool', 'args'),
+    [
+        ('store_read', {}),
+        ('store_stat', {}),
+        ('store_get_url', {}),
+        ('save_template', {'pipeline': {'source': 'a'}}),
+        ('load_template', {}),
+    ],
+)
+async def test_store_and_template_tools_reject_a_missing_required_argument(fake_engine, tool, args):
     registry = ToolRegistry()
     capability.register(registry)
 
-    result = await registry.handler('store_read')(fake_engine, None, {})
+    result = await registry.handler(tool)(fake_engine, None, args)
 
     assert result['ok'] is False
     assert result['error_type'] == 'BadRequest'
+    assert fake_engine.saved_templates == []
+
+
+# --- store_read -------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -120,28 +67,7 @@ async def test_store_list_defaults_to_root(fake_engine):
     assert result == {'ok': True, 'path': '', 'listing': {'entries': []}}
 
 
-@pytest.mark.asyncio
-async def test_store_list_with_explicit_path(fake_engine):
-    registry = ToolRegistry()
-    capability.register(registry)
-
-    result = await registry.handler('store_list')(fake_engine, None, {'path': 'sub/dir'})
-
-    assert result == {'ok': True, 'path': 'sub/dir', 'listing': {'entries': []}}
-
-
 # --- store_stat ----------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_store_stat_requires_path(fake_engine):
-    registry = ToolRegistry()
-    capability.register(registry)
-
-    result = await registry.handler('store_stat')(fake_engine, None, {})
-
-    assert result['ok'] is False
-    assert result['error_type'] == 'BadRequest'
 
 
 @pytest.mark.asyncio
@@ -160,17 +86,6 @@ async def test_store_stat_returns_stat(fake_engine):
 
 
 # --- store_get_url -------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_store_get_url_requires_path(fake_engine):
-    registry = ToolRegistry()
-    capability.register(registry)
-
-    result = await registry.handler('store_get_url')(fake_engine, None, {})
-
-    assert result['ok'] is False
-    assert result['error_type'] == 'BadRequest'
 
 
 @pytest.mark.asyncio
@@ -207,27 +122,6 @@ async def test_store_get_url_forwards_expires_in_and_download_name(fake_engine):
 
 
 @pytest.mark.asyncio
-async def test_save_template_requires_template_id(fake_engine):
-    registry = ToolRegistry()
-    capability.register(registry)
-
-    result = await registry.handler('save_template')(fake_engine, None, {'pipeline': {'source': 'a'}})
-
-    assert result['ok'] is False
-    assert result['error_type'] == 'BadRequest'
-    assert fake_engine.saved_templates == []
-
-
-@pytest.mark.asyncio
-async def test_save_template_requires_pipeline(fake_engine):
-    registry = ToolRegistry()
-    capability.register(registry)
-
-    with pytest.raises(ValueError):
-        await registry.handler('save_template')(fake_engine, None, {'template_id': 'tmpl-1'})
-
-
-@pytest.mark.asyncio
 async def test_save_template_persists_pipeline(fake_engine):
     registry = ToolRegistry()
     capability.register(registry)
@@ -240,17 +134,6 @@ async def test_save_template_persists_pipeline(fake_engine):
 
 
 # --- load_template -------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_load_template_requires_template_id(fake_engine):
-    registry = ToolRegistry()
-    capability.register(registry)
-
-    result = await registry.handler('load_template')(fake_engine, None, {})
-
-    assert result['ok'] is False
-    assert result['error_type'] == 'BadRequest'
 
 
 @pytest.mark.asyncio
@@ -299,11 +182,19 @@ _DEPLOY_TOOL_ARGS = {
 }
 
 # The required string ids per tool (deploy_add's pipeline raises instead).
+# deploy_disable and deploy_remove share deploy_enable's handler (_state_tool).
 _DEPLOY_REQUIRED_IDS = [
     (tool, key)
     for tool, args in _DEPLOY_TOOL_ARGS.items()
+    if tool not in ('deploy_disable', 'deploy_remove')
     for key in args
     if key in ('project_id', 'team_id', 'source_id', 'schedule')
+]
+
+# deploy_add has its own timeout test (the retry hint); deploy_disable and
+# deploy_remove share deploy_enable's handler.
+_DEPLOY_TIMEOUT_TOOLS = [
+    tool for tool in _DEPLOY_TOOL_ARGS if tool not in ('deploy_add', 'deploy_disable', 'deploy_remove')
 ]
 
 
@@ -329,7 +220,7 @@ async def test_deploy_tools_reject_a_missing_required_id(fake_engine, tool, key)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('tool', list(_DEPLOY_TOOL_ARGS))
+@pytest.mark.parametrize('tool', _DEPLOY_TIMEOUT_TOOLS)
 async def test_deploy_tools_return_an_in_band_timeout(fake_engine, monkeypatch, tool):
     import ai.modules.mcp.tools._common as common
 
@@ -353,12 +244,6 @@ async def test_deploy_tools_return_an_in_band_timeout(fake_engine, monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_deploy_add_requires_pipeline(fake_engine):
-    with pytest.raises(ValueError):
-        await _deploy_registry().handler('deploy_add')(fake_engine, None, {})
-
-
-@pytest.mark.asyncio
 async def test_deploy_add_registers_a_version(fake_engine):
     pipeline = {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}
 
@@ -366,15 +251,6 @@ async def test_deploy_add_registers_a_version(fake_engine):
 
     assert result == {'ok': True, 'artifact': FAKE_ARTIFACT}
     assert fake_engine.deploy_calls == [{'op': 'add', 'pipeline': pipeline, 'comment': None, 'deploy_to': None}]
-
-
-@pytest.mark.asyncio
-async def test_deploy_add_unwraps_a_pipeline_wrapper(fake_engine):
-    pipeline = {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}
-
-    await _deploy_registry().handler('deploy_add')(fake_engine, None, {'pipeline': {'pipeline': pipeline}})
-
-    assert fake_engine.deploy_calls[0]['pipeline'] == pipeline
 
 
 @pytest.mark.asyncio
@@ -455,8 +331,9 @@ async def test_deploy_list_passes_filters_through(fake_engine):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('tool', ['deploy_list', 'deploy_versions'])
-@pytest.mark.parametrize('key', ['page', 'page_size'])
+@pytest.mark.parametrize(
+    ('tool', 'key'), [('deploy_list', 'page'), ('deploy_list', 'page_size'), ('deploy_versions', 'page')]
+)
 async def test_deploy_list_tools_reject_bad_paging(fake_engine, tool, key):
     for bad_value in (0, -1, True, '2'):
         args = {**_DEPLOY_TOOL_ARGS[tool], key: bad_value}

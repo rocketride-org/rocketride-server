@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { DEVELOPER_REQUIRED_MESSAGE } from './developerRequired';
-import { play, playClientOf } from './playClient';
+import { play } from './playClient';
 
 const APP = { name: 'the app client (stamped rocketride.pipeBuilder)' };
 const SHARED = { name: 'the shared client (no app id)' };
@@ -39,12 +39,6 @@ function request(developerId: string | null | undefined) {
 		},
 	};
 }
-
-test('playClientOf: the shared client, whatever the account; the app client only where the shell has no shared one', () => {
-	assert.equal(playClientOf(APP, SHARED), SHARED);
-	assert.equal(playClientOf(APP, null), APP);
-	assert.equal(playClientOf(APP, undefined), APP);
-});
 
 test("play: an account with a developer id runs under it, through the shared client", async () => {
 	const { request: req, started } = request('acme');

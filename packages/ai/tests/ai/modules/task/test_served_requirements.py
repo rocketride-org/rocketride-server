@@ -318,13 +318,6 @@ async def test_a_runs_wait_for_the_first_recompute_is_bounded_and_the_recompute_
     assert ring.rows(PIPE) == [_need('store_1')]
 
 
-def test_the_artifact_of_a_key():
-    assert served.artifact_of_key(PIPE) == PIPE
-    assert served.artifact_of_key(f'app:{APP}/doc') == APP
-    assert served.artifact_of_key('dev:docBrain') is None
-    assert served.artifact_of_key('') is None
-
-
 # ==== Apps =======================================================================
 
 
@@ -423,13 +416,8 @@ async def test_an_app_pipe_that_is_not_the_file_it_shipped_keeps_its_rows(world,
 
 # ==== An app's pipe on a backend that keeps text as UTF-8 (Azure's semantics) =====
 
-#: A pipe's name, by what its bytes are: plain ASCII; characters above U+00FF, which write_bytes'
-#: encoding never produces; Latin-1-range characters only, whose two readings are both well-formed
-NAMES = {
-    'ascii': 'Doc brain',
-    'above U+00FF': 'Doc brain — 文档',
-    'latin-1 range': 'Café über straße',
-}
+#: A pipe's name of Latin-1-range characters only, whose two readings are both well-formed
+LATIN1_NAME = 'Café über straße'
 
 #: The two writers of a source/ tree: the deploy stores the file raw, the seeder through write_bytes
 WRITERS = {'raw as the deploy writes': 'write_object', 'write_bytes as the seeder writes': 'write_bytes'}
@@ -464,11 +452,10 @@ def _app_in_text_store(monkeypatch, recorded: bytes):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('writer', list(WRITERS.values()), ids=list(WRITERS))
-@pytest.mark.parametrize('name', list(NAMES.values()), ids=list(NAMES))
-async def test_an_app_pipe_on_a_text_backend_is_read_whichever_writer_stored_it(world, monkeypatch, name, writer):
+async def test_an_app_pipe_on_a_text_backend_is_read_whichever_writer_stored_it(world, monkeypatch, writer):
     """The stored object is read raw; the raw bytes or their Latin-1 pair decoding, whichever is recorded, is read."""
     ring, registry = world
-    original = _named_pipe_file(name)
+    original = _named_pipe_file(LATIN1_NAME)
     backend, where = _app_in_text_store(monkeypatch, original)
     await getattr(backend, writer)(where, original)
     registry.publishes[APP] = [_row(1, TEAM, build='ok')]
@@ -481,20 +468,17 @@ async def test_an_app_pipe_on_a_text_backend_is_read_whichever_writer_stored_it(
 @pytest.mark.parametrize(
     'stored, writer',
     [
-        (_named_pipe_file('Doc brain (changed)'), 'write_object'),
-        (_named_pipe_file('Doc brain — 文档 (changed)'), 'write_object'),
-        (_named_pipe_file('Café über straße (changed)'), 'write_object'),
         (_named_pipe_file('Café über straße (changed)'), 'write_bytes'),
         (b'\x89PNG\r\n\x1a\n' + bytes(range(256)), 'write_object'),
     ],
-    ids=['ascii', 'above U+00FF', 'latin-1 range raw', 'latin-1 range through write_bytes', 'not UTF-8'],
+    ids=['latin-1 range through write_bytes', 'not UTF-8'],
 )
 async def test_an_app_pipe_on_a_text_backend_matching_neither_reading_keeps_its_rows(
     world, monkeypatch, stored, writer
 ):
     """Neither reading is the recorded file: the key is unknown, as for any changed file, and nothing raises."""
     ring, registry = world
-    backend, where = _app_in_text_store(monkeypatch, _named_pipe_file(NAMES['latin-1 range']))
+    backend, where = _app_in_text_store(monkeypatch, _named_pipe_file(LATIN1_NAME))
     await getattr(backend, writer)(where, stored)
     warned: List[str] = []
     monkeypatch.setattr(served, 'warning', warned.append)

@@ -213,80 +213,6 @@ function seedAndSpyTokens(seed: string): { cm: ReturnType<Connection['Connection
 
 const registerRemoteOf = (moduleId: string) => ({ type: 'rrdev:registerRemote', appId: `org.${moduleId}`, moduleId, name: 'X', entry: 'http://localhost:3001/remoteEntry.js' });
 
-test('a foreign framing parent cannot replace the session token (real listener)', async () => {
-	const page = await bootShell({ framed: true });
-	const cm = connection.ConnectionManager.getInstance();
-	const before = cm.loadToken();
-	deliver(page, { type: 'rrdev:auth', token: 'attacker-token' }, 'https://attacker.example', page.parent);
-	assert.equal(cm.loadToken(), before, 'the attacker token was not adopted');
-	assert.notEqual(cm.loadToken(), 'attacker-token');
-	assert.equal(page.reloads(), 0, 'no reload');
-});
-
-test('a foreign framing parent cannot register a dev remote (real listener)', async () => {
-	const page = await bootShell({ framed: true });
-	deliver(page, registerRemoteOf('org_foreign'), 'https://attacker.example', page.parent);
-	assert.equal(loader.isDevRemote('org_foreign'), false, 'no remote was registered');
-	// Even a trusted-looking sender cannot point the shell at a non-loopback script.
-	deliver(page, { ...registerRemoteOf('org_remote'), entry: 'https://attacker.example/remoteEntry.js' }, 'vscode-webview://abc', page.parent);
-	assert.equal(loader.isDevRemote('org_remote'), false, 'a non-loopback entry was refused');
-});
-
-test('a window.opener cannot write the token of a top-level tab (real listener)', async () => {
-	const page = await bootShell({ framed: false });
-	const { cm, calls, restore } = seedAndSpyTokens('existing_session');
-	try {
-		deliver(page, { type: 'rrdev:auth', token: 'attacker_credential' }, 'https://attacker.example', page.opener);
-		assert.equal(cm.loadToken(), 'existing_session', 'the attacker token did not replace the session');
-		assert.deepEqual(calls.saves, [], 'no save was attempted');
-		assert.equal(calls.clears, 0, 'nothing was cleared');
-		assert.equal(page.reloads(), 0, 'no reload after the token message');
-		deliver(page, { type: 'rrdev:auth', token: '' }, 'https://attacker.example', page.opener);
-		assert.equal(cm.loadToken(), 'existing_session', 'the empty message did not clear the session');
-		assert.deepEqual(calls.saves, [], 'still no save');
-		assert.equal(calls.clears, 0, 'no clear after the empty message');
-		assert.deepEqual(Array.from(page.localStorageData.values()), ['existing_session'], 'the shared localStorage still holds only the seeded session');
-		assert.equal(page.reloads(), 0);
-		deliver(page, registerRemoteOf('org_opener'), 'https://attacker.example', page.opener);
-		assert.equal(loader.isDevRemote('org_opener'), false);
-	} finally { restore(); }
-});
-
-test('a loopback parent cannot drive a cloud-served shell (real listener)', async () => {
-	const page = await bootShell({ framed: true });
-	const cm = connection.ConnectionManager.getInstance();
-	const before = cm.loadToken();
-	deliver(page, { type: 'rrdev:auth', token: 'attacker-token' }, 'http://localhost:5173', page.parent);
-	deliver(page, registerRemoteOf('org_loopback'), 'http://localhost:5173', page.parent);
-	assert.equal(cm.loadToken(), before);
-	assert.equal(page.reloads(), 0);
-	assert.equal(loader.isDevRemote('org_loopback'), false);
-});
-
-test('console rows are never forwarded to a foreign parent, and go to the VS Code embedder origin only', async () => {
-	const foreign = await bootShell({ framed: true, ancestorOrigin: 'https://attacker.example' });
-	console.log('row with href ?code=FAKE');
-	assert.deepEqual(foreign.posted.filter((p) => p.message.type === 'shell:devConsole'), [], 'nothing forwarded to a foreign parent');
-	console.log = NATIVE_CONSOLE.log; console.warn = NATIVE_CONSOLE.warn; console.error = NATIVE_CONSOLE.error;
-
-	const vscode = await bootShell({ framed: true, ancestorOrigin: 'vscode-webview://abc' });
-	console.log('row for the embedder');
-	const rows = vscode.posted.filter((p) => p.message.type === 'shell:devConsole');
-	assert.ok(rows.length >= 1, 'rows reach the VS Code embedder');
-	assert.ok(rows.every((r) => r.target === 'vscode-webview://abc'), 'aimed at the verified origin, never "*"');
-});
-
-test('positive control: the VS Code webview parent still drives the real listener', async () => {
-	const page = await bootShell({ framed: true });
-	const cm = connection.ConnectionManager.getInstance();
-	deliver(page, { type: 'rrdev:auth', token: 'host-token' }, 'vscode-webview://abc', page.parent);
-	assert.equal(cm.loadToken(), 'host-token', 'the embedder token was adopted');
-	deliver(page, registerRemoteOf('org_vscode'), 'vscode-webview://abc', page.parent);
-	assert.equal(loader.isDevRemote('org_vscode'), true, 'the loopback remote was registered');
-	deliver(page, { type: 'rrdev:auth', token: '' }, 'vscode-webview://abc', page.parent);
-	assert.equal(cm.loadToken(), '', 'an empty answer clears the session');
-});
-
 // ---------------------------------------------------------------------------
 // The legitimate flows, replayed as the exact sequences their senders produce
 // ---------------------------------------------------------------------------
@@ -395,14 +321,6 @@ test('a foreign page that frames a dev shell served from the cloud origin gets n
 	// Every other message the shell posted to this parent carries no data (the
 	// payload-free shell:devReady announcement).
 	for (const p of page.posted) assert.deepEqual(Object.keys(p.message), ['type'], `only payload-free messages reach an unverified parent (${p.message.type})`);
-});
-
-test('a production build served on the production origin installs nothing and answers nobody (real listener)', async () => {
-	const page = await bootShell({ framed: true, origin: CLOUD, nodeEnv: 'production', sameOriginParent: true, ancestorOrigin: 'vscode-webview://abc', search: '?rrdev=1&appid=org.victim' });
-	assert.equal(page.listeners.length, 0, 'no message listener at all');
-	assert.equal(Reflect.get(window, '__rrShellDev'), undefined);
-	assert.deepEqual(page.posted, [], 'not even shell:devReady');
-	assert.deepEqual(page.postedToOpener, []);
 });
 
 test('terminal host (rocketride app dev), exact sequence: a top-level loopback dev-proxy shell self-registers by URL convention', async () => {

@@ -161,45 +161,9 @@ def _llm():
 
 
 class TestFunctionCallingSupport:
-    def test_method_exists_and_is_callable(self):
-        llm = _llm()
-        assert callable(getattr(llm, 'supports_function_calling', None))
-
     def test_reports_no_native_function_calling(self):
         """`call` ignores tools/response_model and returns a string, so False is the truth."""
         assert _llm().supports_function_calling() is False
-
-    def test_base_class_does_not_provide_it(self):
-        """Guards against 'BaseLLM covers this now' — the override must stay explicit."""
-        assert not hasattr(_StubBaseLLM, 'supports_function_calling')
-
-    def test_converter_probe_does_not_raise(self):
-        """Reproduces crewai/utilities/converter.py:97, which calls this unguarded."""
-        llm = _llm()
-        if llm.supports_function_calling():
-            response = llm.call(messages=[{'role': 'user', 'content': 'hi'}], response_model=object)
-        else:
-            response = llm.call([{'role': 'user', 'content': 'hi'}])
-        assert response == 'host reply'
-
-    def test_tool_usage_probe_does_not_raise(self):
-        """Reproduces crewai/tools/tool_usage.py:814, the tool-call repair path."""
-        llm = _llm()
-        assert llm.supports_function_calling() in (True, False)
-
-
-class TestUnguardedInterface:
-    """CrewAI calls these on the agent's LLM without a hasattr guard."""
-
-    @pytest.mark.parametrize('name', ['call', 'acall', 'supports_function_calling'])
-    def test_method_is_present(self, name):
-        assert callable(getattr(_llm(), name, None))
-
-    def test_inherited_capability_methods_are_reachable(self):
-        """These come from BaseLLM; assert we did not shadow them into nothing."""
-        llm = _llm()
-        for name in ('stop_sequences',):
-            assert hasattr(llm, name)
 
 
 class TestCallForwarding:

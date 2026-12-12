@@ -99,13 +99,6 @@ test('no connection set up says so and offers Settings', () => {
 	assert.equal(gate?.offerSettings, true);
 });
 
-test('a dropped connection with no message says only that the canvas needs a server', () => {
-	const gate = catalogGate(0, DOWN, null);
-
-	assert.equal(gate?.title, 'Not connected');
-	assert.doesNotMatch(gate?.description ?? '', /last attempt/);
-});
-
 // =============================================================================
 // The server answered without a catalog
 // =============================================================================

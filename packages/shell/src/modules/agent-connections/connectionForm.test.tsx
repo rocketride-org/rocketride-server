@@ -33,7 +33,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ServiceProperty } from 'rocketride';
 
 import type { LevelRef } from './api';
-import { buildCreateInput, connectionTestOutcome, credentialNamePlaceholder, credentialNameProblem, credentialTypeLabel, errorMessage, seamError, signInRequired } from './connectionForm';
+import { buildCreateInput, connectionTestOutcome, credentialNameProblem, signInRequired } from './connectionForm';
 import { ConnectionTestView } from './ConnectionTestView';
 
 // =============================================================================
@@ -127,14 +127,6 @@ test("the name rule is the keyring's: 1 to 64 letters, digits, - or _, judged tr
 	assert.equal(credentialNameProblem('vectorés'), 'may use only letters, digits, - and _');
 });
 
-test('the name field’s placeholder is an example the name rule accepts', () => {
-	assert.equal(credentialNamePlaceholder('qdrant'), 'work-qdrant');
-	assert.equal(credentialNameProblem(credentialNamePlaceholder('qdrant')), null);
-	// A type id the rule would refuse still gives an accepted example
-	assert.equal(credentialNamePlaceholder('openai compatible.v2'), 'work-openai-compatible-v2');
-	assert.equal(credentialNameProblem(credentialNamePlaceholder('x'.repeat(80))), null);
-});
-
 // =============================================================================
 // THE TEST'S OUTCOME
 // =============================================================================
@@ -148,22 +140,6 @@ test("a test's outcome: passed, failed, or unavailable when the type has no test
 	assert.equal(connectionTestOutcome({ ok: false }), 'failed');
 });
 
-
-// =============================================================================
-// WORDS
-// =============================================================================
-
-test('a type reads capitalised; a failed call reads as its words, never as an object', () => {
-	assert.equal(credentialTypeLabel('qdrant'), 'Qdrant');
-	assert.equal(errorMessage(new Error('refused')), 'refused');
-	// An Error passes through as it is; anything else becomes one with readable words
-	const refused = new Error('refused');
-	assert.equal(seamError(refused), refused);
-	assert.equal(seamError('timed out').message, 'timed out');
-	assert.equal(seamError({ message: 'no such credential' }).message, 'no such credential');
-	assert.equal(seamError({ code: 7 }).message, 'The keyring did not say why');
-	assert.equal(seamError(undefined).message, 'The keyring did not say why');
-});
 
 test("a test's view: passed, failed as an error, or a neutral note when there is no test", () => {
 	// No test: the server's reason, or the default words; never the error banner

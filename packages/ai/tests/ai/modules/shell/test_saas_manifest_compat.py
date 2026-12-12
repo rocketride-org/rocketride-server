@@ -35,10 +35,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
-import ai.modules.shell.public_pages as pp
-from ai.account.store import StorageError
 from ai.modules.shell.contract import check_manifest
 from ai.modules.shell.legacy_manifest import legacy_page_manifest
 from ai.modules.shell.public_pages import load_published
@@ -137,26 +133,6 @@ async def test_loader_falls_back_to_metadata_manifest_without_the_file():
     acct.add(PLATFORM, 'rocketride.home', {'name': 'Home', 'publicPages': [{'path': '/', 'title': 'H'}]})
     [pub] = await load_published(acct)
     assert pub.manifest['publicPages'] == [{'path': '/', 'title': 'H'}]
-
-
-async def test_malformed_emitted_file_contributes_nothing():
-    acct = HostileAccount()
-    acct.add(PLATFORM, 'rocketride.home', {'name': 'Home', 'publicPages': [{'path': '/', 'title': 'H'}]})
-    FILES[f'{dist_of(PLATFORM, "rocketride.home")}/app-manifest.json'] = b'not json'
-    assert await load_published(acct) == []
-
-
-async def test_store_errors_other_than_not_found_skip_the_app_or_fail_the_gate(monkeypatch):
-    acct = HostileAccount()
-    acct.add(PLATFORM, 'rocketride.home', {'name': 'Home', **_emitted()}, emit=True)
-
-    async def broken(path):
-        raise StorageError('store down')
-
-    monkeypatch.setattr(pp, 'read_artifact_file', broken)
-    assert await load_published(acct) == []  # aggregate: skipped, never a partial manifest
-    with pytest.raises(RuntimeError, match='rocketride.home: store down'):
-        await load_published(acct, strict=True)  # the gate: fail closed, naming the app
 
 
 async def test_a_newer_home_ui_manifest_still_publishes():

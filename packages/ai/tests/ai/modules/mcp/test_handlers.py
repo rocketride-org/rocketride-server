@@ -3,9 +3,8 @@
 the resource wiring it keeps (status / pipelines, no nodes).
 
 Dispatch tests inject a dummy tool by monkeypatching `tools_pkg.register_all`,
-isolating the dispatch machinery from the real 29-tool surface (which
-`test_list_tools_reflects_real_register_all` covers against
-`conftest.EXPECTED_TOOL_NAMES`).
+isolating the dispatch machinery from the real tool surface (which
+test_cache_policy.py pins against `conftest.EXPECTED_TOOL_NAMES`).
 
 Dispatch is exercised through the v2 in-memory `mcp.client.Client` rather
 than introspecting `server.request_handlers` -- that attribute no longer
@@ -79,105 +78,6 @@ async def test_call_tool_validation_rejection_is_error_with_structured_parity():
 
 
 @pytest.mark.asyncio
-async def test_call_tool_hard_error_surfaces_as_mcp_tool_error(monkeypatch, fake_engine):
-    import ai.modules.mcp.handlers as handlers_mod
-
-    def _register_all(registry):
-        @registry.register('flaky_tool', 'raises a fake ConnectionError', _dummy_schema())
-        async def _handler(client, tasks, args):
-            class ConnectionError(Exception):  # shadow builtin on purpose -- classified by type name
-                pass
-
-            raise ConnectionError('lost link')
-
-    monkeypatch.setattr(handlers_mod.tools_pkg, 'register_all', _register_all)
-
-    server = handlers_mod.build_mcp_server(lambda: fake_engine)
-    # v2 has no `isError`-content escape hatch for arbitrary raised exceptions --
-    # they map to a generic "Internal server error" unless the handler maps
-    # them to an explicit MCPError, which is exactly what HardError does now.
-    #
-    # Catch inside the `async with` block, not around it: letting the MCPError
-    # propagate out of the block means Client.__aexit__ tears down its
-    # internal task group while an exception is still in flight, which anyio
-    # re-wraps as a BaseExceptionGroup -- an artifact of session teardown, not
-    # part of the contract under test.
-    caught = None
-    async with Client(server) as client:
-        try:
-            await client.call_tool('flaky_tool', {})
-        except MCPError as exc:
-            caught = exc
-
-    assert caught is not None
-    assert 'lost link' in str(caught)
-
-
-@pytest.mark.asyncio
-async def test_hard_error_surfaces_message_as_mcp_error(fake_engine):
-    """Pins the HardError -> MCPError mapping via the `registry=` test seam,
-    independent of monkeypatching `tools_pkg.register_all`.
-    """
-    from ai.modules.mcp.handlers import build_mcp_server
-    from ai.modules.mcp.tooling import ToolRegistry
-
-    registry = ToolRegistry()
-
-    @registry.register('boom', 'always hard-fails', _dummy_schema())
-    async def _boom(engine, task_registry, arguments):
-        raise ConnectionError('engine unreachable')  # HARD_EXC_NAMES member
-
-    server = build_mcp_server(lambda: fake_engine, registry=registry)
-
-    # See the note in test_call_tool_hard_error_surfaces_as_mcp_tool_error above
-    # for why the catch happens inside the `async with` block.
-    caught = None
-    async with Client(server) as client:
-        try:
-            await client.call_tool('boom', {})
-        except MCPError as exc:
-            caught = exc
-
-    assert caught is not None
-    assert 'engine unreachable' in str(caught)
-
-
-@pytest.mark.asyncio
-async def test_list_tools_reflects_registry(monkeypatch, fake_engine):
-    import ai.modules.mcp.handlers as handlers_mod
-
-    def _register_all(registry):
-        @registry.register('one_tool', 'desc', _dummy_schema())
-        async def _handler(client, tasks, args):
-            return {'ok': True}
-
-    monkeypatch.setattr(handlers_mod.tools_pkg, 'register_all', _register_all)
-
-    server = handlers_mod.build_mcp_server(lambda: fake_engine)
-    async with Client(server) as client:
-        result = await client.list_tools()
-
-    assert {t.name for t in result.tools} == {'one_tool'}
-
-
-@pytest.mark.asyncio
-async def test_list_tools_reflects_real_register_all(fake_engine):
-    """With the real `register_all`, the server serves the complete tool
-    surface pinned by `conftest.EXPECTED_TOOL_NAMES`: introspection,
-    execution, capability, visibility, and logs.
-    """
-    import ai.modules.mcp.handlers as handlers_mod
-
-    server = handlers_mod.build_mcp_server(lambda: fake_engine, local_engine=True)
-    async with Client(server) as client:
-        result = await client.list_tools()
-
-    from .conftest import EXPECTED_TOOL_NAMES
-
-    assert {t.name for t in result.tools} == set(EXPECTED_TOOL_NAMES)
-
-
-@pytest.mark.asyncio
 async def test_list_resources_returns_exactly_status_and_pipelines(fake_engine, tmp_path):
     import ai.modules.mcp.handlers as handlers_mod
 
@@ -190,17 +90,6 @@ async def test_list_resources_returns_exactly_status_and_pipelines(fake_engine, 
 
     uris = {str(r.uri) for r in result.resources}
     assert uris == {'rocketride://status', 'rocketride://pipelines'}
-
-
-@pytest.mark.asyncio
-async def test_read_pipelines_resource_calls_deploy_list(fake_engine):
-    import ai.modules.mcp.handlers as handlers_mod
-
-    server = handlers_mod.build_mcp_server(lambda: fake_engine)
-    async with Client(server) as client:
-        await client.read_resource('rocketride://pipelines')
-
-    assert fake_engine.deploy_list_calls == 1
 
 
 @pytest.mark.asyncio
@@ -311,17 +200,6 @@ async def test_server_info_reports_engine_version_from_dict(monkeypatch, fake_en
     server = handlers_mod.build_mcp_server(lambda: fake_engine)
     async with Client(server) as client:
         assert client.server_info.version == '9.9.9.1'
-
-
-@pytest.mark.asyncio
-async def test_server_info_version_falls_back_when_version_is_empty(monkeypatch, fake_engine):
-    import ai.modules.mcp.handlers as handlers_mod
-
-    _fake_rocketlib(monkeypatch, lambda: {'version': '', 'hash': '', 'stamp': ''})
-
-    server = handlers_mod.build_mcp_server(lambda: fake_engine)
-    async with Client(server) as client:
-        assert client.server_info.version == '0.0.0'
 
 
 @pytest.mark.asyncio

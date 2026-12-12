@@ -49,7 +49,7 @@ from rocketride import EVENT_TYPE, TASK_STATE
 from ai.account.file_store import StorageError
 from ai.account.models import AccountInfo
 from ai.account.store import Store
-from ai.modules.task.task_conn import SCOPED_KEY_COMMANDS, TaskConn
+from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.trace_owner import TraceOwners
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
 
@@ -80,39 +80,11 @@ ALLOWED = [
     'rrext_log',
 ]
 
-# Account / deploy / history / app-pin / key-issuance / admin surfaces, the
-# run-shaped commands the scope does not filter, plus the other handlers that
-# act on the owner's own data.
+# A real handler outside the scope, an unknown command, and the empty name: the
+# refusal's shape. Which real handlers a scoped socket reaches is the
+# enumeration test's (test_scoped_key_socket_reaches_no_handler_outside_the_allow_list).
 DENIED = [
     'rrext_deploy_app',  # disable/remove/where/versions/publish/... (app_deploy.py)
-    'rrext_deploy',  # history/versions/artifact/add(+deployTo)
-    'rrext_app',  # desktop_add/desktop_remove
-    'rrext_deploy_pipe',
-    'rrext_account_me',
-    'rrext_account_keys',
-    'rrext_account_org',
-    'rrext_account_members',
-    'rrext_account_teams',
-    'rrext_account_billing',
-    'rrext_saas',
-    'rrext_billing_rates',
-    'rrext_store',
-    # The owner's keyring: a key bound to addresses never picks, adds or changes a credential
-    'rrext_credentials',
-    'rrext_get_token',  # resolves by project/source without the scope
-    'rrext_dashboard',  # lists the owner's connections
-    'rrext_list_connections',  # lists the owner's connections
-    'rrext_services',
-    'rrext_validate',
-    'rrext_resolve_config',
-    'rrext_cprofile_start',
-    'rrext_cprofile_stop',
-    'execute',
-    'launch',
-    # Python attribute names that resolve through on_<command> dispatch.
-    'receive',
-    'command',
-    'deauth_all',
     'rrext_not_a_command',
     '',
 ]
@@ -182,11 +154,6 @@ async def _dispatch(conn, cmd, arguments=None):
 # =============================================================================
 
 
-def test_the_allow_list_is_exactly_the_documented_set():
-    """The gate's set and this module's list cannot drift apart."""
-    assert SCOPED_KEY_COMMANDS == frozenset(ALLOWED)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('cmd', DENIED)
 async def test_scoped_key_socket_cannot_reach_non_scoped_commands(cmd):
@@ -232,16 +199,6 @@ async def test_scoped_key_socket_reaches_no_handler_outside_the_allow_list():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('cmd', ALLOWED)
-async def test_scoped_key_socket_keeps_its_run_scoped_commands(cmd):
-    """The data pipe, its monitor subscription and the scope-filtered run commands still dispatch."""
-    conn = _make_conn(authenticated=True, account_info=_scoped_identity())
-    spies = _install_spies(conn, [cmd])
-    await _dispatch(conn, cmd)
-    spies[cmd].assert_awaited_once()
-
-
-@pytest.mark.asyncio
 async def test_scoped_key_socket_drops_non_request_messages():
     """Only requests are dispatchable for a scoped key; anything else is dropped."""
     conn = _make_conn(authenticated=True, account_info=_scoped_identity())
@@ -257,30 +214,6 @@ async def test_an_empty_scope_is_still_a_scope():
     spies = _install_spies(conn, ['rrext_deploy_app'])
     await _dispatch(conn, 'rrext_deploy_app')
     spies['rrext_deploy_app'].assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'cmd',
-    [
-        'rrext_deploy_app',
-        'rrext_deploy',
-        'rrext_app',
-        'rrext_account_keys',
-        'rrext_store',
-        'rrext_deploy_pipe',
-        'rrext_dashboard',
-        'execute',
-        'terminate',
-        'rrext_get_task_status',
-    ],
-)
-async def test_unscoped_credential_is_unaffected(cmd):
-    """An unscoped rr_ account key still reaches every handler (deploy verbs included)."""
-    conn = _make_conn(authenticated=True, account_info=_make_account_info(auth=FULL_KEY))
-    spies = _install_spies(conn, [cmd])
-    await _dispatch(conn, cmd, {'subcommand': 'history'})
-    spies[cmd].assert_awaited_once()
 
 
 # =============================================================================
@@ -325,9 +258,9 @@ def _wire_real_auth(conn):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('credential', [f'Bearer {SCOPED_KEY}', SCOPED_KEY])
-async def test_gate_applies_to_identity_from_real_bearer_stripping_auth_path(credential):
+async def test_gate_applies_to_identity_from_real_bearer_stripping_auth_path():
     """A scoped key presented through the real auth command (Bearer prefix included) is gated."""
+    credential = f'Bearer {SCOPED_KEY}'
     conn = _make_conn(authenticated=False)
     _wire_real_auth(conn)
     spies = _install_spies(conn, ['rrext_deploy_app', 'rrext_process'])

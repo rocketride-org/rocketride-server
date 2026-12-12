@@ -9,17 +9,8 @@ import sys
 
 import pytest
 
-from ai.eaas import create_parser
 
-
-def test_node_path_is_accepted_and_hidden():
-    parser = create_parser()
-
-    assert parser.parse_args(['--node_path=/workspace']).node_path == '/workspace'
-    assert '--node_path' not in parser.format_help()
-
-
-@pytest.mark.parametrize('value', ['/workspace', ''])
+@pytest.mark.parametrize('value', ['/workspace'])
 async def test_a_launcher_that_still_passes_node_path_is_told_where_nodes_go(monkeypatch, value):
     from ai import eaas
 

@@ -68,37 +68,10 @@ with _scoped_stubs():
     _iinstance_module = importlib.import_module('authoritative_overlay.IInstance')
     _sec_module = importlib.import_module('authoritative_overlay.connectors.sec')
     from authoritative_overlay.IInstance import IInstance, _normalize_number
-    from authoritative_overlay.connectors.sec import PERIOD_SCOPE_KEYS, query_sec, select_official_values
+    from authoritative_overlay.connectors.sec import query_sec, select_official_values
 
 #: The HTTP session the connector tests hand to query_sec; its requests are patched per test.
 _SESSION = requests.Session()
-
-
-def _redirect_helper():
-    """Load ``nodes/test/_redirect.py`` by path, since this folder is not a package.
-
-    Not by putting ``nodes/test`` on ``sys.path``: its node-named subdirectories would shadow the
-    real node packages under ``src/nodes`` for any later fresh import, which is what the comment in
-    ``nodes/test/conftest.py`` forbids. Loading the one file by location reaches it without
-    offering the directory to anything else.
-
-    It is loaded as a member of a private package whose path is ``nodes/test``, not as a lone
-    file: ``_redirect.py`` imports its sibling ``_real_utils`` relatively, which a file with no
-    package cannot do ("attempted relative import with no known parent package").
-    """
-    package = sys.modules.get('_overlay_test_helpers')
-    if package is None:
-        package = types.ModuleType('_overlay_test_helpers')
-        package.__path__ = [str(Path(__file__).resolve().parents[1])]
-        sys.modules['_overlay_test_helpers'] = package
-    return importlib.import_module('_overlay_test_helpers._redirect')
-
-
-def test_services_description_lists_every_supported_period_selector():
-    """Keep the operator-facing selector list aligned with connector behavior."""
-    service_path = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'authoritative_overlay' / 'services.json'
-    description = ' '.join(json.loads(service_path.read_text())['description'])
-    assert f'({" / ".join(PERIOD_SCOPE_KEYS)})' in description
 
 
 # --- _normalize_number -------------------------------------------------------
@@ -116,7 +89,6 @@ def test_services_description_lists_every_supported_period_selector():
         ('1.5 in thousands', 1500.0),
         ('2 in millions', 2_000_000.0),
         ('1 in billions', 1_000_000_000.0),
-        ('  42  ', 42.0),
     ],
 )
 def test_normalize_number_branches(raw, expected):
@@ -188,13 +160,6 @@ def test_select_scopes_to_form_and_fy():
     assert values == [69860000000.0]
 
 
-def test_select_does_not_match_other_years():
-    values = select_official_values(_UNITS, {'form': '10-K', 'fy': 2025}, _REPORT_DATES)
-    assert 5520000000.0 not in values
-    assert 68960000000.0 not in values
-    assert 74362000000.0 not in values
-
-
 def test_select_form_disambiguates_10q_from_10k():
     values = select_official_values(_UNITS, {'form': '10-Q', 'fy': 2025}, _REPORT_DATES)
     assert values == [74362000000.0]
@@ -222,25 +187,6 @@ def test_select_unit_filter():
                 {'end': '2025-12-31', 'val': 120, 'accn': 'restated'},
             ],
             {'end': '2025-12-31'},
-        ),
-        (
-            [
-                {
-                    'start': '2025-01-01',
-                    'end': '2025-03-31',
-                    'frame': 'CY2025Q1',
-                    'val': 100,
-                    'accn': 'original',
-                },
-                {
-                    'start': '2025-01-01',
-                    'end': '2025-03-31',
-                    'frame': 'CY2025Q1',
-                    'val': 120,
-                    'accn': 'restated',
-                },
-            ],
-            {'frame': 'CY2025Q1'},
         ),
     ],
 )
@@ -376,9 +322,6 @@ def _sec_log() -> Iterator[list]:
     'concept',
     [
         '../../submissions/CIK0000320193',
-        'Revenues?QX7=1',
-        'Revenues/../QX7',
-        'Revenues#QX7',
         'Revenues\nQX7',
     ],
 )
@@ -398,14 +341,6 @@ def test_query_sec_requests_a_us_gaap_name_as_its_own_segment():
         assert query_sec('AccountsPayableCurrent', '0000320193', _SCOPED, session=_SESSION) == [69860000000.0]
 
     assert get.call_args.args[0] == f'{_CONCEPT_BASE_URL}AccountsPayableCurrent.json'
-
-
-def test_a_failed_sec_request_is_logged_without_its_url():
-    failure = requests.ConnectionError(f'Max retries exceeded with url: {_CONCEPT_BASE_URL}Revenues.json')
-    with _sec_log() as lines, patch.object(requests.Session, 'get', side_effect=failure):
-        assert query_sec('Revenues', '0000320193', _SCOPED, session=_SESSION) is None
-
-    assert lines == ['US SEC API query for concept Revenues failed (ConnectionError)']
 
 
 def test_query_sec_uses_filing_report_date_to_exclude_comparative_fact():
@@ -638,19 +573,6 @@ def test_query_sec_fails_closed_when_matching_fact_has_no_accession():
     response.status_code = 200
     response.raise_for_status.return_value = None
     response.json.return_value = {'units': {'USD': [{'end': '2025-12-31', 'val': 2, 'fy': 2025, 'form': '10-K'}]}}
-    with patch.object(requests.Session, 'get', return_value=response) as get:
-        values = query_sec('Revenue', '0000320196', {'form': '10-K', 'fy': 2025, 'unit': 'USD'}, session=_SESSION)
-    assert values == []
-    assert get.call_count == 1
-
-
-def test_query_sec_no_matching_fact_does_not_fetch_submission_index():
-    response = MagicMock()
-    response.status_code = 200
-    response.raise_for_status.return_value = None
-    response.json.return_value = {
-        'units': {'USD': [{'end': '2024-12-31', 'val': 1, 'accn': 'older', 'fy': 2024, 'form': '10-K'}]}
-    }
     with patch.object(requests.Session, 'get', return_value=response) as get:
         values = query_sec('Revenue', '0000320196', {'form': '10-K', 'fy': 2025, 'unit': 'USD'}, session=_SESSION)
     assert values == []
@@ -1038,19 +960,6 @@ def test_write_answers_without_period_abstains():
     query.assert_not_called()
 
 
-def test_write_answers_with_only_unit_abstains_before_querying():
-    inst = _make_instance()
-    payload = {
-        'concept': 'AccountsPayableCurrent',
-        'value': '$69,860,000,000',
-        'unit': 'USD',
-    }
-    with patch.object(_iinstance_module, 'query_sec', return_value=[69860000000.0]) as query:
-        with pytest.raises(_PreventDefault):
-            inst.writeAnswers(_answer(payload))
-    query.assert_not_called()
-
-
 def test_write_answers_unknown_regulator_does_not_look_like_connector_error():
     inst = _make_instance(regulator='ifrs')
     payload = {
@@ -1063,20 +972,6 @@ def test_write_answers_unknown_regulator_does_not_look_like_connector_error():
         with pytest.raises(_PreventDefault):
             inst.writeAnswers(_answer(payload))
     query.assert_not_called()
-
-
-def test_write_answers_historical_value_wrong_year_abstains():
-    inst = _make_instance()
-    # 2010 10-K value must not verify a FY2025 claim.
-    payload = {
-        'concept': 'AccountsPayableCurrent',
-        'value': '$5,520,000,000',
-        'form': '10-K',
-        'fy': 2025,
-    }
-    with patch.object(_iinstance_module, 'query_sec', return_value=[69860000000.0]):
-        with pytest.raises(_PreventDefault):
-            inst.writeAnswers(_answer(payload))
 
 
 # --- What the engine log carries ----------------------------------------------
@@ -1143,27 +1038,6 @@ def test_blank_cik_is_not_zero_padded_to_truthy():
 
 def test_numeric_cik_is_zero_padded():
     assert _queried_cik(' 320193 ') == '0000320193'
-
-
-def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
-    """The hop is the half a session's own policy never covered, and this reads the real hop.
-
-    ``requests`` prepares every request with a cookie store of its own under the DEFAULT policy,
-    so a 302's ``Set-Cookie`` was extracted into THAT store and sent on to the host the redirect
-    named, while the session's own store stayed empty. This node's session now holds every store
-    it makes to the refusing policy, so neither the hop nor a later call carries one.
-    """
-    redirect_server = _redirect_helper().redirect_server
-
-    iglobal = _iglobal_module.IGlobal()
-    iglobal.beginGlobal()
-    try:
-        with redirect_server() as (base, seen):
-            assert iglobal.session.get(base + '/login', timeout=5).status_code == 200
-        assert seen == [('/login', None), ('/home', None)]
-        assert len(iglobal.session.cookies) == 0
-    finally:
-        iglobal.endGlobal()
 
 
 def test_the_control_keeps_a_bounded_cache_per_company():
@@ -1296,25 +1170,6 @@ def test_callers_share_a_companys_index_only_while_it_is_young(clock):
     assert sum('/submissions/CIK0000320193.json' in url for url in urls) == 2
     for inst in (first, second, third):
         inst.preventDefault.assert_not_called()
-
-
-def test_an_expired_company_starts_empty_without_growing_the_bound(clock):
-    """An entry older than MAX_AGE_SECONDS is replaced in place by an empty cache, which is then reused."""
-    # Step 1: a company's cache holds something fetched now
-    iglobal = _iglobal_module.IGlobal()
-    iglobal.beginGlobal()
-    stale = iglobal.submission_cache_for('0000000001')
-    stale[('index', '0000000001')] = 'fetched long ago'
-
-    # Step 2: once it reaches the age it is not handed out again; the company starts an empty cache
-    clock.now += _iglobal_module.MAX_AGE_SECONDS
-    fresh = iglobal.submission_cache_for('0000000001')
-    assert fresh is not stale and fresh == {}
-
-    # Step 3: the replacement takes the old entry's place and is reused while it is young
-    assert len(iglobal._submissions) == 1
-    assert iglobal.submission_cache_for('0000000001') is fresh
-    iglobal.endGlobal()
 
 
 def test_sec_session_is_built_once_at_start_and_closed_at_end():

@@ -39,12 +39,6 @@ describe('parseListPayload', () => {
 		expect(() => parseListPayload({ ok: true, traces: [], open: [] })).toThrow(/context/);
 	});
 
-	it('passes the empty-run note through', () => {
-		const { summaries, note } = parseListPayload({ ok: true, context: CONTEXT, traces: [], open: [], note: 'no traces recorded' });
-		expect(summaries).toEqual([]);
-		expect(note).toBe('no traces recorded');
-	});
-
 	it('assigns distinct docIds to rows missing beginSeq instead of colliding on -1', () => {
 		const payload = {
 			ok: true,

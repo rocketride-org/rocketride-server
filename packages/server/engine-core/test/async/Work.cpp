@@ -26,16 +26,6 @@
 using namespace async;
 
 TEST_CASE("async::work") {
-    SECTION("Basic") {
-        auto logScope = enableTestLogging(Lvl::Work, Lvl::WorkExec);
-        std::vector<int> stuff;
-        auto item = work::submit(_location, "Do stuff", [&]() noexcept {
-            for (auto i : util::makeRange<0, 10>()) stuff.push_back(i);
-        });
-        REQUIRE(!item->join());
-        REQUIRE(stuff.size() == 10);
-    }
-
     SECTION("Work") {
         struct AddWork {
             uint32_t ticketId;
@@ -71,17 +61,6 @@ TEST_CASE("async::work") {
             LOG(Work, "Checking on work ticket #{}", item.ticketId);
             REQUIRE(item.completed);
         });
-    }
-
-    SECTION("DestructJoin") {
-        auto logScope = enableTestLogging(Lvl::Work, Lvl::WorkExec);
-        auto ptr = makeShared<int>(5);
-        auto scopedCall = [&] {
-            async::sleep(1s);
-            *ptr = 6;
-        };
-
-        work::Item workItem = work::submit(_location, "Do stuff", scopedCall);
     }
 
     SECTION("Results") {

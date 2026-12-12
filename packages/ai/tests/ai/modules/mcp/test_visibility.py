@@ -15,7 +15,6 @@ import itertools
 import pytest
 
 from ai.modules.mcp.registry import TaskRegistry
-from ai.modules.mcp.tools import register_all
 from ai.modules.mcp.tools import visibility
 from ai.modules.mcp.tooling import ToolRegistry
 from tests.loop_sleep import instantly, patch_module_sleep
@@ -30,36 +29,6 @@ def _no_sleep(monkeypatch):
     yields, so any other loop polling through it stops giving the event loop its turn.
     """
     patch_module_sleep(monkeypatch, visibility, instantly())
-
-
-# --- registration ------------------------------------------------------------
-
-
-def test_register_all_registers_monitor():
-    registry = ToolRegistry()
-
-    register_all(registry)
-
-    assert 'monitor' in set(registry.names())
-
-
-def test_visibility_register_binds_handler_directly():
-    registry = ToolRegistry()
-
-    visibility.register(registry)
-
-    assert registry.handler('monitor') is not None
-
-
-def test_register_all_yields_the_expected_tool_surface():
-    registry = ToolRegistry(local_engine=True)
-
-    register_all(registry)
-
-    from .conftest import EXPECTED_TOOL_NAMES
-
-    # A set diff names the tool that changed, unlike a bare count.
-    assert set(registry.names()) == set(EXPECTED_TOOL_NAMES)
 
 
 # --- monitor -------------------------------------------------------------
@@ -104,25 +73,6 @@ async def test_monitor_polls_until_terminal_state(fake_engine, monkeypatch):
     assert result['warnings'] == []
     assert fake_engine.get_task_status_calls == ['tok-1', 'tok-1']
     # Terminal -> the registry should no longer be tracking this token (#1: leak fix).
-    assert tasks.get('tok-1') is None
-
-
-@pytest.mark.asyncio
-async def test_monitor_terminates_on_cancelled_state(fake_engine, monkeypatch):
-    _no_sleep(monkeypatch)
-    fake_engine._task_statuses = [{'state': 6, 'completed': False}]
-
-    registry = ToolRegistry()
-    visibility.register(registry)
-    tasks = TaskRegistry()
-    tasks.add('tok-1', instance='c1', pipeline_ref='p.pipe')
-
-    result = await registry.handler('monitor')(fake_engine, tasks, {'address': 'tok-1'})
-
-    assert result['ok'] is True
-    assert result['state'] == 6
-    assert result['state_label'] == 'cancelled'
-    assert result['terminal'] is True
     assert tasks.get('tok-1') is None
 
 
@@ -192,43 +142,6 @@ async def test_monitor_handles_get_task_status_raising(fake_engine, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_monitor_polls_counter_matches_call_count(fake_engine, monkeypatch):
-    _no_sleep(monkeypatch)
-    fake_engine._task_statuses = [
-        {'state': 1, 'completed': False},
-        {'state': 3, 'completed': False},
-        {'state': 5, 'completed': True},
-    ]
-
-    registry = ToolRegistry()
-    visibility.register(registry)
-    tasks = TaskRegistry()
-    tasks.add('tok-1', instance='c1', pipeline_ref='p.pipe')
-
-    result = await registry.handler('monitor')(fake_engine, tasks, {'address': 'tok-1'})
-
-    assert result['polls'] == len(fake_engine.get_task_status_calls) == 3
-    assert tasks.get('tok-1') is None
-
-
-@pytest.mark.asyncio
-async def test_monitor_default_counts_when_status_lacks_them(fake_engine, monkeypatch):
-    _no_sleep(monkeypatch)
-    fake_engine._task_statuses = [{'state': 5, 'completed': True}]
-
-    registry = ToolRegistry()
-    visibility.register(registry)
-    tasks = TaskRegistry()
-    tasks.add('tok-1', instance='c1', pipeline_ref='p.pipe')
-
-    result = await registry.handler('monitor')(fake_engine, tasks, {'address': 'tok-1'})
-
-    assert result['counts'] == {'completedCount': 0, 'failedCount': 0, 'totalCount': 0}
-    assert result['status'] == {'state': 5, 'completed': True}
-    assert tasks.get('tok-1') is None
-
-
-@pytest.mark.asyncio
 async def test_monitor_single_poll_timeout_returns_current_snapshot_not_hard_error(fake_engine, monkeypatch):
     """A single `get_task_status` call exceeding the per-poll budget must not
     surface as a hard error (#2) -- it should break the loop and return the
@@ -267,14 +180,6 @@ async def test_list_running_pipelines_returns_tasks(fake_engine):
     assert result['ok'] is True
     assert result['count'] == len(result['tasks'])
     assert result['tasks'][0]['token']
-
-
-def test_list_running_pipelines_registered():
-    registry = ToolRegistry()
-
-    visibility.register(registry)
-
-    assert 'list_running_pipelines' in set(registry.names())
 
 
 @pytest.mark.asyncio

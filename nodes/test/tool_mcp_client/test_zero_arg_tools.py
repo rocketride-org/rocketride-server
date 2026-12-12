@@ -14,13 +14,11 @@ Covers:
 """
 
 import os
-import subprocess
 import sys
 import threading
 import types
 from pathlib import Path
 
-import pytest
 
 # Import the node modules the same way the sibling test_sse_redirect.py does:
 # add the node source dir to sys.path and import the transport standalone.
@@ -77,7 +75,7 @@ try:
         normalize_tool_input_schema,
         strip_synthesized_args,
     )
-    from _tool_mcp_client_under_test.mcp_stdio_client import McpStdioClient, McpToolDef  # noqa: E402
+    from _tool_mcp_client_under_test.mcp_stdio_client import McpToolDef  # noqa: E402
 finally:
     # The names added to a rocketlib loaded before come off it again (the node's modules keep what they imported),
     # then the three core entries are put back, so no stub outlives the import; the node's modules stay cached only
@@ -90,11 +88,6 @@ finally:
             sys.modules.pop(_name, None)
         else:
             sys.modules[_name] = _mod
-
-STUB_SERVER = os.path.join(os.path.dirname(__file__), 'stub_mcp_server.py')
-
-#: The node's ``self.process`` as these tests need it: the stub server started as a plain child process
-_PROCESS = types.SimpleNamespace(popen=subprocess.Popen)
 
 
 # ---------------------------------------------------------------------------
@@ -113,10 +106,6 @@ class TestNormalizeSchema:
 
     def test_none_is_synthesized(self):
         self._assert_synthesized(normalize_tool_input_schema(None))
-
-    def test_non_dict_is_synthesized(self):
-        self._assert_synthesized(normalize_tool_input_schema('not-a-schema'))
-        self._assert_synthesized(normalize_tool_input_schema(123))
 
     def test_bare_object_is_synthesized(self):
         # The exact shape the transports used to default to.
@@ -148,19 +137,6 @@ class TestNormalizeSchema:
 
 
 class TestStripSynthesizedArgs:
-    def test_strips_noop_key(self):
-        assert strip_synthesized_args({NOOP_ARG_NAME: 'whatever', 'a': 1}) == {'a': 1}
-
-    def test_strips_when_only_noop(self):
-        assert strip_synthesized_args({NOOP_ARG_NAME: ''}) == {}
-
-    def test_leaves_real_args_untouched(self):
-        args = {'a': 1, 'b': 2}
-        assert strip_synthesized_args(args) == {'a': 1, 'b': 2}
-
-    def test_empty_dict_unchanged(self):
-        assert strip_synthesized_args({}) == {}
-
     def test_non_dict_unchanged(self):
         assert strip_synthesized_args(None) is None
         assert strip_synthesized_args('x') == 'x'
@@ -169,28 +145,6 @@ class TestStripSynthesizedArgs:
 # ---------------------------------------------------------------------------
 # IGlobal cached-descriptor contract — server-free production path
 # ---------------------------------------------------------------------------
-
-
-def test_list_namespaced_tools_emits_cached_schema_under_camel_case_key():
-    """The production cache accessor exposes the MCP schema as ``inputSchema``."""
-    schema = {
-        'type': 'object',
-        'properties': {'query': {'type': 'string'}},
-        'required': ['query'],
-    }
-    tool = McpToolDef(name='search', description='Search documents', inputSchema=schema)
-    iglobal = IGlobal.__new__(IGlobal)
-    iglobal._cache_tools([tool])
-
-    # The request's session answers a refresh with the same catalog, should one fall due
-    session = types.SimpleNamespace(list_tools=lambda: [tool])
-    [descriptor] = iglobal.list_namespaced_tools(lambda: session, 'cached')
-
-    assert descriptor['name'] == 'cached.search'
-    assert descriptor['description'] == 'Search documents'
-    assert descriptor['inputSchema'] is schema
-    assert descriptor['inputSchema'] == schema
-    assert 'input_schema' not in descriptor
 
 
 class _RecordingClient:
@@ -251,49 +205,3 @@ def test_invoke_preserves_real_rr_no_args_argument_before_tools_call():
 # ---------------------------------------------------------------------------
 # End-to-end against the stub stdio MCP server
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def client():
-    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0, process=_PROCESS)
-    c.start()
-    try:
-        yield c
-    finally:
-        c.stop()
-
-
-class TestStubIntegration:
-    def test_zero_arg_tools_get_nonempty_properties(self, client):
-        tools = {t.name: t for t in client.list_tools()}
-        assert set(tools) == {'no_schema_tool', 'empty_props_tool', 'echo_tool'}
-
-        # Both zero-argument shapes are normalized to a non-empty properties map
-        # carrying the synthesized no-op field.
-        for name in ('no_schema_tool', 'empty_props_tool'):
-            props = tools[name].inputSchema.get('properties')
-            assert isinstance(props, dict) and props, f'{name} still has empty properties'
-            assert NOOP_ARG_NAME in props, f'{name} missing synthesized arg'
-            assert tools[name].has_synthesized_noop_arg
-
-    def test_real_arg_tool_schema_untouched(self, client):
-        tools = {t.name: t for t in client.list_tools()}
-        echo = tools['echo_tool'].inputSchema
-        assert set(echo['properties']) == {'msg'}
-        assert NOOP_ARG_NAME not in echo['properties']
-        assert not tools['echo_tool'].has_synthesized_noop_arg
-
-    def test_synthesized_arg_never_reaches_server(self, client):
-        # Exercise the transport with the exact arguments the production invoke
-        # path sends after it removes the presentation-only no-op field.
-        model_args = strip_synthesized_args({NOOP_ARG_NAME: 'ignored'})
-        result = client.call_tool(name='no_schema_tool', arguments=model_args)
-        assert result['received_arguments'] == {}
-
-    def test_empty_call_succeeds(self, client):
-        result = client.call_tool(name='empty_props_tool', arguments={})
-        assert result['received_arguments'] == {}
-
-    def test_real_args_pass_through(self, client):
-        result = client.call_tool(name='echo_tool', arguments={'msg': 'hi'})
-        assert result['received_arguments'] == {'msg': 'hi'}

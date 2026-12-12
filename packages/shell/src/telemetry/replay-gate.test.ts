@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { replayGate, replayGateReasonFor, startReplay, homeBlockApplies, LOW_MEMORY_GB, REPLAY_INIT_CONFIG, HOME_ROOT_ATTRIBUTE, OUTSIDE_HOME_SELECTOR, type BlockTarget } from './replay.ts';
+import { replayGate, startReplay, homeBlockApplies, LOW_MEMORY_GB, REPLAY_INIT_CONFIG, HOME_ROOT_ATTRIBUTE, OUTSIDE_HOME_SELECTOR, type BlockTarget } from './replay.ts';
 
 test('replayGate: Save-Data, a 2G/3G connection or low device memory skip replay; no signals keep it', () => {
 	assert.equal(replayGate(undefined), null);
@@ -14,9 +14,12 @@ test('replayGate: Save-Data, a 2G/3G connection or low device memory skip replay
 	assert.equal(replayGate({ deviceMemory: 0 }), null, 'a zero is not a reading');
 });
 
-test('replay config: inputs masked; data-rr-private elements and everything outside the home root blocked, not just text-masked', () => {
+test('replay config: inputs masked; data-rr-private elements and everything outside the home root blocked, not just text-masked; network headers and bodies pinned off', () => {
 	const rec = REPLAY_INIT_CONFIG.session_recording;
 	assert.equal(rec.maskAllInputs, true);
+	// pinned off on the client: it overrides the project setting
+	assert.equal(rec.recordHeaders, false);
+	assert.equal(rec.recordBody, false);
 	const blocked = rec.blockSelector.split(',').map((s) => {
 		return s.trim();
 	});
@@ -96,17 +99,4 @@ test('startReplay fails closed: no recording where the browser cannot apply the 
 	assert.equal(homeBlockApplies(ready), true);
 	assert.equal(startReplay(readyInstance, ready), true);
 	assert.equal(readyInstance.starts, 1, 'control: the recorder starts where the block applies');
-});
-
-test('replay config: network headers and bodies pinned off on the client (it overrides the project setting)', () => {
-	const rec = REPLAY_INIT_CONFIG.session_recording;
-	assert.equal(rec.recordHeaders, false);
-	assert.equal(rec.recordBody, false);
-});
-
-test('replayGateReasonFor: a device gate wins; else the home block decides, so a root that mounts after arming turns no_home_block to none', () => {
-	assert.equal(replayGateReasonFor('save_data', true), 'save_data');
-	assert.equal(replayGateReasonFor('low_memory', false), 'low_memory');
-	assert.equal(replayGateReasonFor(null, false), 'no_home_block', 'at arming, before the home root mounted');
-	assert.equal(replayGateReasonFor(null, true), 'none', 'at the deferred check, the root is there: recording may start');
 });

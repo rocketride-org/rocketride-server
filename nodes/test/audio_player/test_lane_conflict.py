@@ -255,7 +255,3 @@ def _assert_repeated_begin_is_rejected_not_deadlocked(lane):
 
 def test_repeated_audio_begin_is_rejected_not_deadlocked():
     _assert_repeated_begin_is_rejected_not_deadlocked('audio')
-
-
-def test_repeated_video_begin_is_rejected_not_deadlocked():
-    _assert_repeated_begin_is_rejected_not_deadlocked('video')

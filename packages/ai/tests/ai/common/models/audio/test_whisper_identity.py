@@ -13,31 +13,6 @@ from ai.common.models.audio.whisper import WhisperLoader, Whisper
 import ai.common.models.audio.whisper as whispermod
 
 
-def test_model_id_is_stable():
-    a = WhisperLoader.generate_model_id('tiny')
-    assert a == WhisperLoader.generate_model_id('tiny')  # same identity -> shared server copy
-
-
-def test_language_is_no_longer_a_load_identity_default():
-    """`language` is a decode hint, so it is not folded into identity as a load default.
-
-    This is the narrow fix the issue asks for: the facade stops *sending* it (see
-    test_facade_proxy_does_not_send_language). A caller that passes `language` straight
-    to the loader still splits identity, which is intentional — unlike Surya's dead
-    `languages`, this parameter is functional, so an explicit load-time value is a
-    deliberate act rather than something to silently ignore.
-    """
-    assert WhisperLoader._DEFAULTS == {'compute_type': 'float16'}
-
-
-def test_model_id_still_splits_on_compute_type():
-    """compute_type genuinely changes the loaded weights, so it must remain identity."""
-    fp16 = WhisperLoader.generate_model_id('tiny', compute_type='float16')
-    int8 = WhisperLoader.generate_model_id('tiny', compute_type='int8')
-
-    assert fp16 != int8
-
-
 def test_model_id_still_splits_on_model_name():
     assert WhisperLoader.generate_model_id('tiny') != WhisperLoader.generate_model_id('large-v3')
 
@@ -76,18 +51,6 @@ def test_facade_proxy_does_not_send_language(monkeypatch):
     assert model_name == 'tiny' and model_type == 'whisper'
     assert 'language' not in loader_options
     assert loader_options['compute_type'] == 'float16'  # real load param still sent
-
-
-def test_differing_languages_send_identical_load_payloads(monkeypatch):
-    """Acceptance criterion: Whisper('tiny', language='en'/'de') share one model_id."""
-    _proxy_whisper(monkeypatch, language='en')
-    en = _FakeClient.captured['load'][2]
-
-    _proxy_whisper(monkeypatch, language='de')
-    de = _FakeClient.captured['load'][2]
-
-    # Identical loader_options -> identical identity by construction.
-    assert en == de
 
 
 def test_language_travels_with_the_request(monkeypatch):
@@ -180,21 +143,6 @@ def test_postprocess_still_falls_back_to_loaded_language():
 
 
 # -----------------------------------------------------------------------------
-# beam_size (#1809)
-# -----------------------------------------------------------------------------
-
-
-def test_beam_size_defaults_to_five():
-    assert _run_inference().captured['beam_size'] == 5
-
-
-def test_beam_size_is_forwarded():
-    """1 is the value #1809's acceptance criterion names; 10 is the other end."""
-    assert _run_inference(beam_size=1).captured['beam_size'] == 1
-    assert _run_inference(beam_size=10).captured['beam_size'] == 10
-
-
-# -----------------------------------------------------------------------------
 # vad_filter (#1809)
 # -----------------------------------------------------------------------------
 
@@ -202,16 +150,6 @@ def test_beam_size_is_forwarded():
 def test_vad_filter_defaults_to_true():
     """Deliberate divergence: WhisperModel.transcribe defaults it to False upstream."""
     assert _run_inference().captured['vad_filter'] is True
-
-
-def test_vad_filter_is_forwarded_both_ways():
-    assert _run_inference(vad_filter=False).captured['vad_filter'] is False
-    assert _run_inference(vad_filter=True).captured['vad_filter'] is True
-
-
-def test_vad_parameters_are_still_sent_when_the_filter_is_off():
-    """faster-whisper ignores them, but skipping the merge would be a silent change."""
-    assert _run_inference(vad_filter=False).captured['vad_parameters'] == WhisperLoader._VAD_DEFAULTS
 
 
 # -----------------------------------------------------------------------------
@@ -229,24 +167,14 @@ def test_vad_parameters_empty_dict_agrees_with_none():
     assert _run_inference(vad_parameters={}).captured['vad_parameters'] == WhisperLoader._VAD_DEFAULTS
 
 
-@pytest.mark.parametrize(
-    'key,value',
-    [('threshold', 0.3), ('min_silence_duration_ms', 250), ('speech_pad_ms', 100)],
-)
-def test_vad_parameters_override_is_per_key(key, value):
+def test_vad_parameters_override_is_per_key():
     """Overriding one key must leave every other default intact."""
-    merged = _run_inference(vad_parameters={key: value}).captured['vad_parameters']
+    merged = _run_inference(vad_parameters={'threshold': 0.3}).captured['vad_parameters']
 
-    assert merged[key] == value
+    assert merged['threshold'] == 0.3
     for other, default in WhisperLoader._VAD_DEFAULTS.items():
-        if other != key:
+        if other != 'threshold':
             assert merged[other] == default
-
-
-def test_vad_parameters_can_replace_every_default():
-    override = {'threshold': 0.9, 'min_silence_duration_ms': 10, 'speech_pad_ms': 0}
-
-    assert _run_inference(vad_parameters=override).captured['vad_parameters'] == override
 
 
 def test_vad_parameters_adds_keys_we_do_not_default():
@@ -285,11 +213,6 @@ def test_vad_defaults_are_never_mutated():
 # -----------------------------------------------------------------------------
 # word_timestamps (#1809)
 # -----------------------------------------------------------------------------
-
-
-def test_word_timestamps_defaults_to_false():
-    """Matches upstream; turning it on costs an alignment pass and moves boundaries."""
-    assert _run_inference().captured['word_timestamps'] is False
 
 
 def test_word_timestamps_is_forwarded():

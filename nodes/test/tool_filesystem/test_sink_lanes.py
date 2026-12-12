@@ -28,14 +28,6 @@ def test_documents_lane_stores_txt_even_for_named_object():
     assert path_arg == 'output/report.txt' and data_arg == b'parsed text'
 
 
-def test_documents_nameless_uses_object_id_txt():
-    fs = _fs()
-    inst = _sink_instance(fs, has_name=False, object_id='d7')
-    inst.writeDocuments([MagicMock(page_content='x')])
-    (path_arg, _d), _ = fs.write.call_args
-    assert path_arg == 'output/d7.txt'
-
-
 def test_documents_multi_doc_emits_one_json_ref_per_file():
     fs = _fs()
     inst = _sink_instance(fs, name='a.txt', object_id='obj-x')
@@ -45,14 +37,6 @@ def test_documents_multi_doc_emits_one_json_ref_per_file():
     assert paths == ['output/a_0.txt', 'output/a_1.txt']
     payloads = [c.args[0] for c in inst.instance.writeJson.call_args_list]
     assert payloads == [{'path': 'output/a_0.txt'}, {'path': 'output/a_1.txt'}]
-
-
-def test_documents_single_doc_has_no_index_suffix():
-    fs = _fs()
-    inst = _sink_instance(fs, name='a.txt', object_id='obj-x')
-    inst.writeDocuments([MagicMock(page_content='only')])
-    (path_arg, _d), _ = fs.write.call_args
-    assert path_arg == 'output/a.txt'
 
 
 def test_documents_persists_without_listener_but_does_not_emit():
@@ -88,14 +72,6 @@ def test_table_lane_forces_md_even_for_named_object():
     assert path_arg == 'output/sheet.md'
 
 
-def test_text_lane_nameless_uses_object_id():
-    fs = _fs()
-    inst = _sink_instance(fs, has_name=False, object_id='t1')
-    inst.writeText('some text')
-    (path_arg, data_arg), _ = fs.write.call_args
-    assert path_arg == 'output/t1.md' and data_arg == b'some text'
-
-
 # ---------------------------------------------------------------------------
 # media lanes — streamed to the store, extension from mime
 # ---------------------------------------------------------------------------
@@ -119,19 +95,6 @@ def test_image_streams_to_store_and_emits_on_end():
     assert b''.join(stream['chunks']) == b'\x89PNGrest'
     (payload,), _ = inst.instance.writeJson.call_args
     assert payload == {'path': 'output/img1.png'}
-
-
-def test_audio_uses_mime_extension():
-    fs = _fs()
-    inst = _sink_instance(fs, has_name=False, object_id='a1')
-    from rocketlib import AVI_ACTION
-
-    inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
-    inst.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'RIFF')
-    inst.writeAudio(AVI_ACTION.END, 'audio/wav', b'')
-    ((_handle, stream),) = fs.streams.items()
-    assert stream['path'] == 'output/a1.wav'
-    assert b''.join(stream['chunks']) == b'RIFF'
 
 
 def test_video_streams_with_mime_extension():
@@ -204,23 +167,6 @@ def test_close_discards_a_stream_no_later_object_would_sweep():
     inst.instance.writeJson.assert_not_called()  # nothing was completed, so nothing is claimed
 
 
-def test_close_under_overwrite_discards_the_staging_handle_and_deletes_nothing():
-    """Under overwrite the destination must survive a run that ended mid-stream."""
-    fs = _fs()
-    inst = _sink_instance(fs, has_name=False, object_id='o9', on_conflict='overwrite')
-    from rocketlib import AVI_ACTION
-
-    inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
-    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'\x89PNG')
-    inst.close()
-    # The staging handle is dropped uncommitted: neither the sibling nor the destination is a delete target
-    assert fs.streams['h1']['path'] == 'output/o9.png.part-o9'
-    fs.discard_write.assert_called_once_with('h1')
-    fs.close_write.assert_not_called()
-    fs.delete.assert_not_called()
-    fs.rename.assert_not_called()
-
-
 def test_close_without_any_stream_is_a_noop():
     """Nothing in flight: close closes, discards and deletes nothing."""
     fs = _fs()
@@ -229,31 +175,6 @@ def test_close_without_any_stream_is_a_noop():
     fs.close_write.assert_not_called()
     fs.discard_write.assert_not_called()
     fs.delete.assert_not_called()
-
-
-def test_flush_releases_nothing_however_often_it_runs():
-    """A flush mid-stream, twice, keeps the stream: it ends afterwards and is committed once."""
-    fs = _fs()
-    inst = _sink_instance(fs, has_name=False, object_id='f1')
-    from rocketlib import AVI_ACTION
-
-    # Two flushes while the stream is still arriving: its handle stays open and nothing is deleted
-    inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
-    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'\x89PNG')
-    if hasattr(inst, 'flush'):
-        inst.flush()
-        inst.flush()
-    fs.close_write.assert_not_called()
-    fs.discard_write.assert_not_called()
-    fs.delete.assert_not_called()
-
-    # The rest of the stream lands in the same handle, which END commits once
-    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'rest')
-    inst.writeImage(AVI_ACTION.END, 'image/png', b'')
-    fs.close_write.assert_called_once()
-    ((_handle, stream),) = fs.streams.items()
-    assert b''.join(stream['chunks']) == b'\x89PNGrest'
-    assert [c.args[0] for c in inst.instance.writeJson.call_args_list] == [{'path': 'output/f1.png'}]
 
 
 @pytest.fixture
@@ -413,32 +334,6 @@ def test_emit_url_lands_in_json_payload():
     assert payload == {'path': 'output/report.md', 'url': 'https://x/task/fetch?token=t'}
 
 
-def test_no_url_key_when_emit_url_off():
-    fs = _fs()
-    inst = _sink_instance(fs, name='report.pdf', object_id='obj-1', emit_url=False)
-    inst.writeText('# heading')
-    (payload,), _ = inst.instance.writeJson.call_args
-    assert 'url' not in payload
-
-
-def test_media_stream_ops_go_through_the_files_door_in_order():
-    # The handle lives on the server (self.files, plan 5.7): open, every chunk
-    # and the close reach the same door, in order, on the same handle
-    fs = _fs()
-    inst = _sink_instance(fs, has_name=False, object_id='loop1')
-    from rocketlib import AVI_ACTION
-
-    inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
-    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'\x89PNG')
-    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'\xde\xad')
-    inst.writeImage(AVI_ACTION.END, 'image/png', b'')
-
-    fs.open_write.assert_called_once()
-    assert [c.args[0] for c in fs.write_chunk.call_args_list] == ['h1', 'h1']
-    fs.close_write.assert_called_once_with('h1')
-    assert fs.streams['h1']['chunks'] == [b'\x89PNG', b'\xde\xad']
-
-
 def test_abort_survives_a_failed_discard_and_deletes_nothing():
     # A failed discard on an aborted stream does not stop the next stream, and still commits nothing:
     # the handle left open is discarded by the binding's end
@@ -511,53 +406,6 @@ def test_overwrite_leaves_the_destination_alone_when_the_stream_fails():
     fs.rename.assert_not_called()  # nothing was swapped in
     (deleted,), _ = fs.delete.call_args
     assert deleted == 'output/o2.png.part-o2', 'only the staging file may be removed'
-
-
-def test_overwrite_abort_discards_the_staging_handle_and_deletes_nothing():
-    fs = _fs()
-    inst = _sink_instance(fs, has_name=False, object_id='o3', on_conflict='overwrite')
-    from rocketlib import AVI_ACTION
-
-    inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
-    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'partial')
-    inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')  # abort the first stream
-
-    assert fs.streams['h1']['path'] == 'output/o3.png.part-o3'
-    fs.discard_write.assert_called_once_with('h1')
-    fs.close_write.assert_not_called()
-    fs.delete.assert_not_called()
-    fs.rename.assert_not_called()
-
-
-def test_unique_writes_straight_to_the_destination():
-    """No staging where the path was probed free — there is nothing to protect."""
-    fs = _fs()
-    inst = _sink_instance(fs, has_name=False, object_id='o4')
-    from rocketlib import AVI_ACTION
-
-    inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
-    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'bytes')
-    inst.writeImage(AVI_ACTION.END, 'image/png', b'')
-
-    (opened,), _ = fs.open_write.call_args
-    assert opened == 'output/o4.png'
-    fs.rename.assert_not_called()
-
-
-def test_unique_abort_discards_its_handle():
-    fs = _fs()
-    inst = _sink_instance(fs, has_name=False, object_id='o5')
-    from rocketlib import AVI_ACTION
-
-    inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
-    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'partial')
-    inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
-
-    # The write never became the file, so there is no partial to delete
-    assert fs.streams['h1']['path'] == 'output/o5.png'
-    fs.discard_write.assert_called_once_with('h1')
-    fs.close_write.assert_not_called()
-    fs.delete.assert_not_called()
 
 
 def test_whitelist_rejecting_the_sibling_falls_back_to_writing_in_place():

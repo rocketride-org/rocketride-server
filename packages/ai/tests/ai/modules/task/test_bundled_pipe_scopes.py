@@ -155,8 +155,12 @@ def _credentialed() -> List[Tuple[str, Dict[str, Any]]]:
 
 def test_shipped_pipelines_are_found_and_some_use_a_credential():
     # Guard against a vacuous pass: a moved directory or a node whose block
-    # was dropped would leave nothing to check
-    assert _bundled()
+    # was dropped would leave nothing to check. Every place a pipeline ships is
+    # scanned: the files, and the docs' whole-pipeline examples.
+    files = _bundled()
+    assert any(path.startswith('apps/') for path in files)
+    assert any(path.startswith('packages/client-mcp/') for path in files)
+    assert len(_doc_pipelines()) >= 10
     assert any(component.get('provider') == 'qdrant' for _, component in _credentialed())
 
 
@@ -314,37 +318,6 @@ def test_every_doc_example_that_carries_the_marker_parses():
 RAN = REPO_ROOT / 'testdata' / 'contracts' / 'shipped_pipelines_ran.json'
 
 
-def test_the_scan_sees_a_value_split_at_a_dot_inside_a_branch_name():
-    """
-    The shape a path split at every dot writes is a problem, never passed as the setting it spells.
-
-    The Cohere reranker's branch "rerank-english-v3.0" is one key; split at its dot ("rerank-english-v3" > "0") the
-    tree is an unknown key, which this scan must report, and the one-key form passes.
-    """
-    split = {
-        'schema': 2,
-        'components': [
-            {
-                # old shape on purpose: the split form the scan must refuse
-                'id': 'rerank_1',
-                'provider': 'rerank_cohere',
-                'config': {
-                    'profile': 'rerank-english-v3.0',
-                    'top_n': 5,
-                    'rerank-english-v3': {'0': {'model': 'rerank-english-v3.0'}},
-                },
-            }
-        ],
-    }
-    problems = _config_problems('split', split)
-    assert any('unknown config key "rerank-english-v3"' in problem for problem in problems), problems
-    whole = {
-        **split,
-        'components': [{**split['components'][0], 'config': {'profile': 'rerank-english-v3.0', 'top_n': 5}}],
-    }
-    assert _config_problems('whole', whole) == []
-
-
 def test_every_rewritten_component_resolves_to_what_it_ran_with():
     """The rewrite kept each node's meaning: its config resolves to every value the old file ran with."""
     problems = []
@@ -372,25 +345,9 @@ def test_every_rewritten_component_resolves_to_what_it_ran_with():
     assert problems == []
 
 
-def test_the_shipped_set_is_the_one_the_stamp_covers():
-    """Every place a pipeline ships is scanned: the files, and the docs' whole-pipeline examples."""
-    files = _bundled()
-    assert any(path.startswith('apps/') for path in files)
-    assert any(path.startswith('packages/client-mcp/') for path in files)
-    assert len(_doc_pipelines()) >= 10
-
-
 @pytest.mark.parametrize('relpath', [path for path in _bundled() if path.startswith('apps/')])
 def test_no_app_pipe_holds_a_placeholder(relpath):
     """An app starts its own pipe as written and nothing fills a ``${...}``, so it holds none: its servers and keys
     are connections.
     """
     assert '${' not in json.dumps(_pipeline(relpath))
-
-
-@pytest.mark.parametrize('relpath', [path for path in _bundled() if path.endswith('.pipe')])
-def test_no_shipped_pipe_has_a_placeholder_anywhere_in_a_qdrant_config(relpath):
-    """The text itself: a Qdrant node's config holds no ``${...}`` at all; its collection is written in, its server is a connection."""
-    for component in _components(relpath):
-        if component.get('provider') == 'qdrant':
-            assert '${' not in json.dumps(component.get('config') or {})

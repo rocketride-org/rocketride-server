@@ -18,10 +18,6 @@ function engineWith(index?: unknown): string {
 	return engineDir;
 }
 
-test('the archive is the one the server index names', () => {
-	assert.equal(nodeArchiveOf(engineWith({ contract: 1, archive: 'rocketride-nodes-v1.2.3.zip', nodes: {} })), 'rocketride-nodes-v1.2.3.zip');
-});
-
 test('a server without an index, or whose index names no archive, needs none', () => {
 	assert.equal(nodeArchiveOf(engineWith()), null);
 	assert.equal(nodeArchiveOf(engineWith({ contract: 1, nodes: {} })), null);

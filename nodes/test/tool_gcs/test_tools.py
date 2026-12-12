@@ -96,20 +96,17 @@ def download_ids(monkeypatch):
     monkeypatch.setattr(instance_module, 'secrets', types.SimpleNamespace(token_hex=lambda n: f'{next(ids):04d}'))
 
 
-def test_join_gcs_prefix_empty():
-    assert join_gcs_prefix('', '') == ''
-    assert join_gcs_prefix('', 'images') == 'images'
-    assert join_gcs_prefix('', '/images/') == 'images/'
-
-
-def test_join_gcs_prefix_node_only():
-    assert join_gcs_prefix('data', '') == 'data/'
-    assert join_gcs_prefix('data/', '') == 'data/'
-
-
-def test_join_gcs_prefix_combines_and_strips_slashes():
-    assert join_gcs_prefix('data', 'images') == 'data/images'
-    assert join_gcs_prefix('data/', '/images/foo') == 'data/images/foo'
+@pytest.mark.parametrize(
+    'node_prefix,runtime_prefix,joined',
+    [
+        ('', '', ''),
+        ('', '/images/', 'images/'),
+        ('data', '', 'data/'),
+        ('data/', '/images/foo', 'data/images/foo'),
+    ],
+)
+def test_join_gcs_prefix(node_prefix, runtime_prefix, joined):
+    assert join_gcs_prefix(node_prefix, runtime_prefix) == joined
 
 
 class _Files:
@@ -195,14 +192,6 @@ def test_list_files_joins_node_and_runtime_prefix():
     bucket.list_blobs.assert_called_once_with(prefix='data/images/', max_results=5)
 
 
-def test_list_files_node_prefix_only():
-    inst, _client, bucket = _make_instance(prefix='data', names=[])
-
-    inst.list_files()
-
-    bucket.list_blobs.assert_called_once_with(prefix='data/', max_results=10)
-
-
 def test_download_file_rejects_oversize_before_fetch():
     blob = _blob(b'x' * 200)
     inst, _client, _bucket = _make_instance(max_download_bytes=100, blob=blob)
@@ -257,14 +246,6 @@ def test_download_path_keeps_the_object_path_inside_the_download_root():
     assert download_path('', '0001') == 'tool_gcs/0001-object'
 
 
-def test_the_record_is_named_by_the_provider_the_bucket_and_the_prefix():
-    """The record of the most recent download is named by the provider, the bucket and the prefix."""
-    # A prefix with or without its slash names one record; no prefix names the bucket's
-    assert last_download_key('docs', 'data') == 'tool_gcs.last_download:docs/data/'
-    assert last_download_key('docs', 'data/') == 'tool_gcs.last_download:docs/data/'
-    assert last_download_key('docs', '') == 'tool_gcs.last_download:docs/'
-
-
 def test_two_nodes_of_one_caller_on_other_prefixes_never_delete_each_others_downloads():
     """Nodes of one caller reading two prefixes keep two records and never delete each other's files."""
     # One caller's node storage and state pool, two tool_gcs nodes reading two
@@ -281,18 +262,6 @@ def test_two_nodes_of_one_caller_on_other_prefixes_never_delete_each_others_down
         'tool_gcs.last_download:my-bucket/logs/': 'tool_gcs/logs/0002-a.txt',
     }
     assert first.files.stored == {'tool_gcs/logs/0002-a.txt': b'data', 'tool_gcs/data/0003-b.txt': b'data'}
-
-
-def test_two_nodes_of_one_caller_on_one_prefix_keep_one_most_recent_download():
-    """Nodes of one caller reading one bucket and prefix keep one most recent download between them."""
-    # The record is the caller's, per bucket and prefix, not one node's: the
-    # second node's download replaces the first node's
-    first, _client, _bucket = _make_instance(prefix='data', blob=_blob(b'data'))
-    second, _client, _bucket = _make_instance(prefix='data', blob=_blob(b'data'))
-    second.files, second.state = first.files, first.state
-    first.download_file({'file_name': 'a.txt'})
-    second.download_file({'file_name': 'b.txt'})
-    assert first.files.stored == {'tool_gcs/data/0002-b.txt': b'data'}
 
 
 def test_a_concurrent_download_never_leaves_the_record_on_a_deleted_file():

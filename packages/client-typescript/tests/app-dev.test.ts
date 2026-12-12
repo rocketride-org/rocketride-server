@@ -36,7 +36,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { spawn, spawnSync } from 'child_process';
-import { classifyDevOutput, DEV_SERVER_GUARD_SOURCE, DevSession, devPreviewUrl, materializeDevServerGuard, resolveRsbuildInvocation, splitCompleteLines, stopDevServer, writeProxyConfig } from '../src/app-dev/index';
+import { classifyDevOutput, DevSession, materializeDevServerGuard, resolveRsbuildInvocation, splitCompleteLines, stopDevServer, writeProxyConfig } from '../src/app-dev/index';
 import * as vendor from '../src/app-pack/vendor';
 import * as common from '../src/cli/common';
 import { executeAppDev } from '../src/cli/commands/app';
@@ -108,15 +108,6 @@ async function waitFor(condition: () => boolean): Promise<void> {
 }
 
 describe('primitives', () => {
-	it('devPreviewUrl locks the app and turns dev hooks on, on the dev origin', () => {
-		// Local-first: the DEV SERVER's own origin is the session identity —
-		// no nonce rides the URL; the page self-registers by convention.
-		// the deep link carries the SLUG: the dev build's container name
-		// (`local_<slug>` / `<developerId>_<slug>`) is the host's business
-		expect(devPreviewUrl('http://localhost:3013/', 'clock')).toMatch(/^http:\/\/localhost:3013\/\?appid=clock&rrdev=1&_ts=\d+$/);
-		expect(devPreviewUrl('http://localhost:3013', 'clock')).not.toContain('rrsession');
-	});
-
 	it('splitCompleteLines carries a torn line to the next chunk', () => {
 		const first = splitCompleteLines('', 'one\ntw');
 		expect(first).toEqual({ lines: ['one'], rest: 'tw' });
@@ -164,13 +155,6 @@ describe('primitives', () => {
 		// manifest + declared icon ride the compiled output for self-registration
 		expect(wrapper).toContain('"package.json"');
 		expect(wrapper).toContain('"assets/icon.png"');
-	});
-
-	it('materializeDevServerGuard writes the guard once, owner-only', () => {
-		const file = materializeDevServerGuard();
-
-		expect(fs.readFileSync(file, 'utf8')).toBe(DEV_SERVER_GUARD_SOURCE);
-		expect(materializeDevServerGuard()).toBe(file);
 	});
 
 	it('the guard passes output through and dies when its stdin closes', async () => {

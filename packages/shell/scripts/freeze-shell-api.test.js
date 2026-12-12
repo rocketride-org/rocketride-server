@@ -62,14 +62,7 @@ function bundle(imports) {
 	return [...imports, ...declaration].join('\n');
 }
 
-test('the order of the names in a named import is not a change', () => {
-	const before = declarationTexts(bundle(["import { CSSProperties, ReactNode } from 'react';"]));
-	const after = declarationTexts(bundle(["import { ReactNode, CSSProperties } from 'react';"]));
-
-	assert.deepEqual([...after], [...before]);
-});
-
-test('the order of aliased and type-only named imports is not a change either', () => {
+test('the order of the names in a named import, aliased and type-only ones included, is not a change', () => {
 	const before = declarationTexts(
 		bundle([
 			"import type { CSSProperties, ReactNode } from 'react';",

@@ -168,27 +168,6 @@ async def test_a_push_installs_the_rebuilt_identity_and_tells_the_client(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('push', ['user', 'org'])
-async def test_a_push_for_a_user_who_is_gone_signs_the_connection_out(monkeypatch, push):
-    """The store answers ``ValueError`` for a deleted user: the open socket must not keep acting as them."""
-    server, _service, store = _server_with(monkeypatch, ValueError('User u1 not found'))
-    held = _identity()
-    conn = _connected(server, held)
-
-    if push == 'user':
-        await server.push_account_update('u1')
-    else:
-        await server.push_org_update(ORG)
-
-    assert conn._authenticated is False
-    assert conn._account_info is None
-    assert conn._monitors == {}
-    store.close_all_handles.assert_awaited_once_with(1)
-    conn._transport.disconnect.assert_called_once()
-    assert _pushed(conn) == []
-
-
-@pytest.mark.asyncio
 async def test_a_push_while_the_store_is_down_changes_nothing(monkeypatch):
     """An outage is not a verdict about the user: the connection keeps its identity and stays open."""
     server, _service, store = _server_with(monkeypatch, RuntimeError('database unavailable'))

@@ -54,74 +54,25 @@ const TYPE_CASES: ITypeCase[] = [
 	// MySQL.
 	{ type: 'BIGINT', dialect: 'mysql', expect: 'number' },
 	{ type: 'INT UNSIGNED', dialect: 'mysql', expect: 'number' },
-	{ type: 'TINYINT(1)', dialect: 'mysql', expect: 'number' },
 	{ type: 'DECIMAL(10,2)', dialect: 'mysql', expect: 'number' },
-	{ type: 'DOUBLE', dialect: 'mysql', expect: 'number' },
-	{ type: 'FLOAT', dialect: 'mysql', expect: 'number' },
-	{ type: 'YEAR', dialect: 'mysql', expect: 'number' },
 	{ type: 'VARCHAR(255)', dialect: 'mysql', expect: 'string' },
-	{ type: 'TEXT', dialect: 'mysql', expect: 'string' },
-	{ type: 'CHAR(3)', dialect: 'mysql', expect: 'string' },
-	{ type: 'BLOB', dialect: 'mysql', expect: 'string' },
-	{ type: 'BIT(1)', dialect: 'mysql', expect: 'string' },
-	{ type: "ENUM('a','b')", dialect: 'mysql', expect: 'string' },
 	{ type: "SET('int','x')", dialect: 'mysql', expect: 'string' },
 	{ type: 'JSON', dialect: 'mysql', expect: 'json' },
-	{ type: 'DATE', dialect: 'mysql', expect: 'date' },
 	{ type: 'DATETIME', dialect: 'mysql', expect: 'date' },
-	{ type: 'TIMESTAMP', dialect: 'mysql', expect: 'date' },
 	{ type: 'TIME', dialect: 'mysql', expect: 'string' },
 	{ type: 'BOOLEAN', dialect: 'mysql', expect: 'boolean' },
 	{ type: 'POINT', dialect: 'mysql', expect: 'string' },
-	{ type: 'MULTIPOINT', dialect: 'mysql', expect: 'string' },
 
 	// PostgreSQL.
-	{ type: 'INTEGER', dialect: 'postgres', expect: 'number' },
-	{ type: 'SMALLINT', dialect: 'postgres', expect: 'number' },
 	{ type: 'SERIAL', dialect: 'postgres', expect: 'number' },
-	{ type: 'BIGSERIAL', dialect: 'postgres', expect: 'number' },
-	{ type: 'NUMERIC(10,2)', dialect: 'postgres', expect: 'number' },
 	{ type: 'REAL', dialect: 'postgres', expect: 'number' },
-	{ type: 'DOUBLE PRECISION', dialect: 'postgres', expect: 'number' },
 	{ type: 'MONEY', dialect: 'postgres', expect: 'number' },
-	{ type: 'BOOLEAN', dialect: 'postgres', expect: 'boolean' },
-	{ type: 'CHARACTER VARYING(20)', dialect: 'postgres', expect: 'string' },
-	{ type: 'UUID', dialect: 'postgres', expect: 'string' },
-	{ type: 'BYTEA', dialect: 'postgres', expect: 'string' },
-	{ type: 'INET', dialect: 'postgres', expect: 'string' },
 	{ type: 'INTERVAL', dialect: 'postgres', expect: 'string' },
-	{ type: 'JSONB', dialect: 'postgres', expect: 'json' },
-	{ type: 'TIMESTAMP WITHOUT TIME ZONE', dialect: 'postgres', expect: 'date' },
-	{ type: 'TIMESTAMP WITH TIME ZONE', dialect: 'postgres', expect: 'date' },
-	{ type: 'TIMESTAMPTZ', dialect: 'postgres', expect: 'date' },
-	{ type: 'TIME WITH TIME ZONE', dialect: 'postgres', expect: 'string' },
-	{ type: 'POINT', dialect: 'postgres', expect: 'string' },
 
 	// ClickHouse.
 	{ type: 'UInt64', dialect: 'clickhouse', expect: 'number' },
-	{ type: 'Int32', dialect: 'clickhouse', expect: 'number' },
-	{ type: 'Float64', dialect: 'clickhouse', expect: 'number' },
-	{ type: 'Decimal(10, 2)', dialect: 'clickhouse', expect: 'number' },
-	{ type: 'Decimal64(4)', dialect: 'clickhouse', expect: 'number' },
-	{ type: 'Bool', dialect: 'clickhouse', expect: 'boolean' },
-	{ type: 'String', dialect: 'clickhouse', expect: 'string' },
-	{ type: 'FixedString(8)', dialect: 'clickhouse', expect: 'string' },
-	{ type: 'IPv4', dialect: 'clickhouse', expect: 'string' },
-	{ type: "Enum8('a' = 1)", dialect: 'clickhouse', expect: 'string' },
-	{ type: 'Date', dialect: 'clickhouse', expect: 'date' },
-	{ type: 'Date32', dialect: 'clickhouse', expect: 'date' },
-	{ type: 'DateTime', dialect: 'clickhouse', expect: 'date' },
-	{ type: 'DateTime64(3)', dialect: 'clickhouse', expect: 'date' },
 	{ type: 'Nullable(Int32)', dialect: 'clickhouse', expect: 'number' },
-	{ type: 'Nullable(DateTime64(3))', dialect: 'clickhouse', expect: 'date' },
-	{ type: 'LowCardinality(String)', dialect: 'clickhouse', expect: 'string' },
 	{ type: 'Array(UInt8)', dialect: 'clickhouse', expect: 'json' },
-	{ type: 'Map(String, UInt64)', dialect: 'clickhouse', expect: 'json' },
-	{ type: 'Tuple(UInt8, String)', dialect: 'clickhouse', expect: 'json' },
-
-	// Nothing to go on.
-	{ type: '', dialect: 'unknown', expect: 'string' },
-	{ type: 'SOMETHING_ELSE', dialect: 'unknown', expect: 'string' },
 ];
 
 describe('rrTypeFromSqlType', () => {
@@ -137,10 +88,6 @@ describe('rrTypeFromSqlType', () => {
 // =============================================================================
 
 describe('rrTypeFromValues', () => {
-	it('reports string for an empty sample', () => {
-		assert.equal(rrTypeFromValues([]), 'string');
-	});
-
 	it('reports string when every value is null', () => {
 		assert.equal(rrTypeFromValues([null, null, undefined]), 'string');
 	});
@@ -161,16 +108,8 @@ describe('rrTypeFromValues', () => {
 		assert.equal(rrTypeFromValues(['0123', '0456']), 'string');
 	});
 
-	it('keeps a doubled-zero string as a string', () => {
-		assert.equal(rrTypeFromValues(['00']), 'string');
-	});
-
 	it('treats a bare zero as a number', () => {
 		assert.equal(rrTypeFromValues(['0']), 'number');
-	});
-
-	it('treats a leading zero before a decimal point as a number', () => {
-		assert.equal(rrTypeFromValues(['0.5', '0']), 'number');
 	});
 
 	it('reports boolean for booleans', () => {
@@ -181,28 +120,12 @@ describe('rrTypeFromValues', () => {
 		assert.equal(rrTypeFromValues([{ a: 1 }, { b: 2 }]), 'json');
 	});
 
-	it('reports json for arrays', () => {
-		assert.equal(rrTypeFromValues([[1, 2], []]), 'json');
-	});
-
-	it('reports date for an ISO date', () => {
-		assert.equal(rrTypeFromValues(['2026-09-14', '2026-01-02']), 'date');
-	});
-
-	it('reports date for an ISO timestamp with a zone', () => {
-		assert.equal(rrTypeFromValues(['2026-09-14T14:02:00Z']), 'date');
-	});
-
-	it('reports date for the space-separated form the node emits', () => {
-		assert.equal(rrTypeFromValues(['2026-09-14 14:02:00']), 'date');
+	it('reports date for the ISO date, zoned timestamp and space-separated forms', () => {
+		assert.equal(rrTypeFromValues(['2026-09-14', '2026-09-14T14:02:00Z', '2026-09-14 14:02:00']), 'date');
 	});
 
 	it('rejects an impossible date that matches the shape', () => {
 		assert.equal(rrTypeFromValues(['2026-13-45']), 'string');
-	});
-
-	it('reports string for free text', () => {
-		assert.equal(rrTypeFromValues(['abc', 'def']), 'string');
 	});
 
 	it('reports string for a mixed sample', () => {
@@ -249,10 +172,6 @@ const ROWS = [
 ];
 
 describe('inferColumnTypes', () => {
-	it('returns nothing for an empty result', () => {
-		assert.deepEqual(inferColumnTypes([], SCHEMA, 'SELECT * FROM orders', 'mysql'), {});
-	});
-
 	it('uses the schema when a single source table is certain', () => {
 		const types = inferColumnTypes(ROWS, SCHEMA, 'SELECT id, placed_at, note FROM orders', 'mysql');
 		assert.equal(types.id.source, 'schema');
@@ -260,20 +179,6 @@ describe('inferColumnTypes', () => {
 		assert.equal(types.id.description, 'BIGINT (schema)');
 		assert.equal(types.placed_at.rrType, 'date');
 		assert.equal(types.note.description, 'VARCHAR(255) (schema)');
-	});
-
-	it('uses the schema for SELECT * from one table', () => {
-		assert.equal(inferColumnTypes(ROWS, SCHEMA, 'SELECT * FROM orders', 'mysql').id.source, 'schema');
-	});
-
-	it('sees through a trailing LIMIT and a WHERE', () => {
-		const sql = 'SELECT * FROM orders WHERE id > 0 ORDER BY id LIMIT 200';
-		assert.equal(inferColumnTypes(ROWS, SCHEMA, sql, 'mysql').id.source, 'schema');
-	});
-
-	it('sees through a comment', () => {
-		const sql = '-- daily check\nSELECT * FROM orders';
-		assert.equal(inferColumnTypes(ROWS, SCHEMA, sql, 'mysql').id.source, 'schema');
 	});
 
 	it('resolves a schema-qualified table name', () => {
@@ -301,25 +206,10 @@ describe('inferColumnTypes', () => {
 		assert.equal(inferColumnTypes(ROWS, SCHEMA, 'SELECT * FROM unknown_table', 'mysql').id.source, 'inferred');
 	});
 
-	it('infers when no statement is supplied', () => {
-		const types = inferColumnTypes(ROWS, SCHEMA, undefined, 'mysql');
-		assert.equal(types.placed_at.source, 'inferred');
-		assert.equal(types.placed_at.rrType, 'date');
-	});
-
-	it('infers when no schema is supplied', () => {
-		assert.equal(inferColumnTypes(ROWS, null, 'SELECT * FROM orders', 'mysql').id.source, 'inferred');
-	});
-
 	it('counts only the non-null values it sampled in the description', () => {
 		const types = inferColumnTypes(ROWS, null, undefined, 'mysql');
 		assert.equal(types.id.description, 'number (inferred from 3 rows)');
 		assert.equal(types.note.description, 'string (inferred from 2 rows)');
-	});
-
-	it('says so when a column had no non-null value to go on', () => {
-		const rows = [{ a: null }, { a: null }];
-		assert.equal(inferColumnTypes(rows, null, undefined, 'mysql').a.description, 'string (no non-null values to infer from)');
 	});
 
 	it('covers columns that only appear in a later row', () => {

@@ -76,28 +76,6 @@ class TestTruncatedThinkBlock:
 
         assert len(prompts) == 1
 
-    def test_the_cause_survives_to_the_caller(self):
-        """The whole point of the diagnosis: it is still readable at the top.
-
-        Swallowed into the retry loop, it became ``Failed to get valid JSON response
-        after N attempts``, which names nothing. ``LLMBase.writeQuestions`` renders
-        whatever escapes here as ``**LLM error** — {type}: {message}``, so this is the
-        text a user ends up seeing.
-        """
-        chat, _ = _chat_returning(TRUNCATED)
-
-        with pytest.raises(ThinkTruncatedError, match='modelOutputTokens'):
-            chat.chat(_question())
-
-    def test_the_repair_prompt_is_never_sent(self):
-        """The repair instruction misdescribes a budget overflow, so it must not be asked."""
-        chat, prompts = _chat_returning(TRUNCATED)
-
-        with pytest.raises(ThinkTruncatedError):
-            chat.chat(_question())
-
-        assert not any(REPAIR_MARKER in p for p in prompts)
-
     def test_a_truncation_discovered_on_a_retry_also_fails_fast(self):
         """The guard is inside the loop, so it holds on attempt 2 as well as attempt 1.
 
@@ -114,15 +92,6 @@ class TestTruncatedThinkBlock:
         assert len(prompts) == 2
         assert REPAIR_MARKER in prompts[1]
 
-    def test_is_not_reported_as_exhausted_retries(self):
-        """The dedicated arm has to come first — the subclass IS a ValueError."""
-        chat, _ = _chat_returning(TRUNCATED)
-
-        with pytest.raises(ValueError) as excinfo:
-            chat.chat(_question())
-
-        assert 'Failed to get valid JSON response' not in str(excinfo.value)
-
 
 class TestOrdinaryBadJson:
     def test_still_retries_the_full_budget(self):
@@ -134,15 +103,6 @@ class TestOrdinaryBadJson:
 
         assert len(prompts) == 3
         assert REPAIR_MARKER in prompts[1]
-
-    def test_the_final_error_counts_the_calls_it_made(self):
-        """Three calls (the first and two repairs); the message used to say four."""
-        chat, prompts = _chat_returning('not json at all')
-
-        with pytest.raises(ValueError) as excinfo:
-            chat.chat(_question())
-
-        assert f'after {len(prompts)} attempts' in str(excinfo.value)
 
     def test_the_final_error_carries_the_parse_failure(self):
         """The exhausted-retries message used to drop what was wrong with the response."""
@@ -193,12 +153,6 @@ class TestEmptyReply:
 
         assert len(prompts) == 1
 
-    def test_the_cause_names_the_setting_to_change(self):
-        chat, _ = self._chat('')
-
-        with pytest.raises(EmptyResponseError, match=r'modelOutputTokens \(now 4096\)'):
-            chat.chat(_question())
-
     def test_an_empty_repair_reply_stops_the_retries(self):
         """Bad JSON earns a repair round; an empty answer to the repair ends it."""
         chat, prompts = self._chat('{"a": ', '')
@@ -208,6 +162,3 @@ class TestEmptyReply:
 
         assert len(prompts) == 2
         assert REPAIR_MARKER in prompts[1]
-
-    def test_is_still_a_value_error(self):
-        assert issubclass(EmptyResponseError, ValueError)

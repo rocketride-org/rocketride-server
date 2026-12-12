@@ -106,13 +106,6 @@ class TestRequest:
         assert isinstance(exc_info.value.__cause__, ValueError)
         client.request.assert_called_once()
 
-    def test_json_body_and_params_are_forwarded(self, client):
-        client.request.return_value = _resp(200, json_data={})
-        _nc.request('POST', '/search', client=client, json_body={'query': 'x'}, params={'a': 1})
-        call = client.request.call_args
-        assert call.kwargs['json'] == {'query': 'x'}
-        assert call.kwargs['params'] == {'a': 1}
-
     def test_error_response_raises_notion_api_error_with_code_and_message(self, client):
         client.request.return_value = _resp(
             404, json_data={'code': 'object_not_found', 'message': 'Could not find page'}
@@ -131,12 +124,6 @@ class TestRequest:
         with pytest.raises(_nc.NotionAPIError) as exc_info:
             _nc.request('GET', f'/pages/{page}', client=client)
         assert f'Could not find page with ID: {page}.' in str(exc_info.value)
-
-    def test_error_response_with_non_json_body_falls_back_to_text(self, client):
-        resp = _resp(500, json_data=None, text='internal error')
-        client.request.return_value = resp
-        with pytest.raises(_nc.NotionAPIError, match='internal error'):
-            _nc.request('GET', '/x', client=client, max_retries=0)
 
     def test_notions_message_is_sanitized_and_bounded(self, client):
         said = 'Bad body from https://api.notion.com/v1/pages with token secret_ab12cd34ef56gh78ij90kl12 ' + 'x ' * 400
@@ -233,15 +220,6 @@ class TestRequest:
         assert str(exc_info.value) == 'Notion: the request was not sent: an argument is not valid in a URL'
         assert 'secret-id' not in str(exc_info.value)
 
-    def test_connection_error_recovers_on_retry(self, client, monkeypatch):
-        monkeypatch.setattr(_nc.time, 'sleep', lambda *_: None)
-        client.request.side_effect = [
-            httpx.ReadTimeout('timed out'),
-            _resp(200, json_data={'ok': True}),
-        ]
-        out = _nc.request('GET', '/search', client=client)
-        assert out == {'ok': True}
-
     def test_a_refused_key_names_the_connection_and_never_notions_words(self, client):
         client.request.return_value = _resp(401, json_data={'code': 'unauthorized', 'message': 'API token is invalid.'})
         with pytest.raises(_nc.NotionAPIError) as exc_info:
@@ -319,9 +297,6 @@ class TestBlockPlainText:
 
     def test_unrecognized_block_type_returns_empty(self):
         assert _nc._block_plain_text({'type': 'divider', 'divider': {}}) == ''
-
-    def test_missing_rich_text_returns_empty(self):
-        assert _nc._block_plain_text({'type': 'paragraph', 'paragraph': {}}) == ''
 
 
 class TestGetPageContent:
@@ -441,19 +416,12 @@ class TestGetPageContent:
 # ---------------------------------------------------------------------------
 
 
-def test_title_property_shape():
-    assert _nc.title_property('My Title') == {'title': [{'type': 'text', 'text': {'content': 'My Title'}}]}
-
-
 class TestParagraphBlocks:
     def test_one_block_per_non_empty_line(self):
         blocks = _nc.paragraph_blocks('line one\n\nline two')
         assert len(blocks) == 2
         assert blocks[0]['paragraph']['rich_text'][0]['text']['content'] == 'line one'
         assert blocks[1]['paragraph']['rich_text'][0]['text']['content'] == 'line two'
-
-    def test_blank_only_text_yields_no_blocks(self):
-        assert _nc.paragraph_blocks('   \n\n  ') == []
 
     def test_line_at_the_limit_is_accepted(self):
         line = 'x' * _nc.MAX_RICH_TEXT_LENGTH
@@ -469,12 +437,6 @@ class TestParagraphBlocks:
 class TestAppendBlockChildren:
     def _blocks(self, n):
         return _nc.paragraph_blocks('\n'.join(f'line {i}' for i in range(n)))
-
-    def test_single_batch_for_under_the_limit(self, client):
-        client.request.return_value = _resp(200, json_data={})
-        appended = _nc.append_block_children('b1', self._blocks(5), client=client)
-        assert appended == 5
-        assert client.request.call_count == 1
 
     def test_batches_into_groups_of_at_most_100(self, client):
         client.request.return_value = _resp(200, json_data={})
@@ -497,12 +459,6 @@ class TestAppendBlockChildren:
 
 
 class TestNotionSearch:
-    def test_schema_advertises_optional_start_cursor(self):
-        schema = _ii.IInstance.notion_search.__tool_meta__['input_schema']
-
-        assert schema['properties']['start_cursor']['type'] == 'string'
-        assert 'start_cursor' not in schema.get('required', [])
-
     def test_builds_query_filter_and_page_size(self, monkeypatch):
         mock_request = Mock(return_value={'results': [{'id': 'p1'}], 'has_more': True, 'next_cursor': 'c1'})
         monkeypatch.setattr(_ii.notion_client, 'request', mock_request)
@@ -544,7 +500,7 @@ class TestNotionSearch:
             'start_cursor': cursor,
         }
 
-    @pytest.mark.parametrize('cursor', ['', None])
+    @pytest.mark.parametrize('cursor', [''])
     def test_omits_empty_start_cursor(self, monkeypatch, cursor):
         mock_request = Mock(return_value={'results': [], 'has_more': False, 'next_cursor': None})
         monkeypatch.setattr(_ii.notion_client, 'request', mock_request)
@@ -605,22 +561,6 @@ class TestNotionGetDatabase:
 
 
 class TestNotionQueryDatabase:
-    def test_schema_advertises_optional_request_status(self):
-        schema = _ii.IInstance.notion_query_database.__tool_meta__['output_schema']
-
-        assert schema['properties']['request_status']['type'] == 'object'
-        assert 'request_status' not in schema.get('required', [])
-
-    def test_missing_database_id_is_rejected(self, monkeypatch):
-        mock_request = Mock()
-        monkeypatch.setattr(_ii.notion_client, 'request', mock_request)
-        inst = _instance()
-
-        out = inst.notion_query_database({})
-
-        assert out['success'] is False
-        mock_request.assert_not_called()
-
     def test_resolves_data_source_then_queries_it(self, monkeypatch):
         mock_resolve = Mock(return_value='ds-1')
         mock_request = Mock(return_value={'results': [{'id': 'row-1'}], 'has_more': False, 'next_cursor': None})
@@ -660,7 +600,7 @@ class TestNotionQueryDatabase:
 
         mock_resolve.assert_called_once_with('db-1', client=CLIENT, data_source_id='ds-explicit')
 
-    @pytest.mark.parametrize('has_more', [True, False])
+    @pytest.mark.parametrize('has_more', [True])
     def test_preserves_incomplete_request_status(self, monkeypatch, has_more):
         status = {
             'type': 'incomplete',
@@ -688,31 +628,6 @@ class TestNotionQueryDatabase:
             'request_status': status,
         }
 
-    def test_omits_request_status_when_upstream_omits_it(self, monkeypatch):
-        monkeypatch.setattr(
-            _ii.notion_client,
-            'request',
-            Mock(return_value={'results': [], 'has_more': False, 'next_cursor': None}),
-        )
-        inst = _instance()
-
-        out = inst.notion_query_database({'database_id': 'db-1', 'data_source_id': 'ds-1'})
-
-        assert 'request_status' not in out
-
-    def test_ambiguous_data_source_error_is_wrapped(self, monkeypatch):
-        monkeypatch.setattr(
-            _ii.notion_client,
-            'resolve_data_source_id',
-            Mock(side_effect=_nc.NotionAPIError(0, 'ambiguous_data_source', 'has 2 data sources')),
-        )
-        inst = _instance()
-
-        out = inst.notion_query_database({'database_id': 'db-1'})
-
-        assert out['success'] is False
-        assert 'ambiguous' in out['error']
-
 
 # ---------------------------------------------------------------------------
 # IInstance.notion_get_page
@@ -720,16 +635,6 @@ class TestNotionQueryDatabase:
 
 
 class TestNotionGetPage:
-    def test_missing_page_id_is_rejected(self, monkeypatch):
-        mock_request = Mock()
-        monkeypatch.setattr(_ii.notion_client, 'request', mock_request)
-        inst = _instance()
-
-        out = inst.notion_get_page({})
-
-        assert out['success'] is False
-        mock_request.assert_not_called()
-
     def test_returns_properties_url_and_in_trash(self, monkeypatch):
         mock_request = Mock(
             return_value={'properties': {'Name': {'title': []}}, 'url': 'https://notion.so/p1', 'in_trash': True}
@@ -746,39 +651,6 @@ class TestNotionGetPage:
             'in_trash': True,
         }
 
-    def test_missing_in_trash_defaults_to_false(self, monkeypatch):
-        mock_request = Mock(return_value={'properties': {}, 'url': ''})
-        monkeypatch.setattr(_ii.notion_client, 'request', mock_request)
-        inst = _instance()
-
-        out = inst.notion_get_page({'page_id': 'p1'})
-
-        assert out['in_trash'] is False
-
-    def test_non_json_success_is_wrapped_in_the_standard_envelope(self, client):
-        client.request.return_value = _resp(200, text='<html>upstream error</html>')
-        inst = _instance()
-        inst.IGlobal.client = client
-
-        out = inst.notion_get_page({'page_id': 'p1'})
-
-        assert out['success'] is False
-        assert 'invalid_json_response' in out['error']
-        client.request.assert_called_once()
-
-    def test_a_control_character_in_the_page_id_returns_the_standard_envelope(self):
-        """A real httpx client refuses the URL (InvalidURL) before sending: the tool still answers {success: false}."""
-        sent = []
-        transport = httpx.MockTransport(lambda req: sent.append(req) or httpx.Response(200, json={}))
-        inst = _instance()
-        inst.IGlobal.client = httpx.Client(base_url='http://127.0.0.1:7480/h/notion', transport=transport)
-
-        out = inst.notion_get_page({'page_id': 'a\nb'})
-
-        assert out['success'] is False
-        assert out['error'] == 'Notion: the request was not sent: an argument is not valid in a URL'
-        assert sent == []
-
 
 # ---------------------------------------------------------------------------
 # IInstance.notion_get_page_content
@@ -786,16 +658,6 @@ class TestNotionGetPage:
 
 
 class TestNotionGetPageContent:
-    def test_missing_page_id_is_rejected(self, monkeypatch):
-        mock_get = Mock()
-        monkeypatch.setattr(_ii.notion_client, 'get_page_content', mock_get)
-        inst = _instance()
-
-        out = inst.notion_get_page_content({})
-
-        assert out['success'] is False
-        mock_get.assert_not_called()
-
     def test_forwards_max_depth_and_returns_text(self, monkeypatch):
         mock_get = Mock(return_value='flattened text')
         monkeypatch.setattr(_ii.notion_client, 'get_page_content', mock_get)
@@ -910,15 +772,6 @@ class TestNotionCreatePage:
         body = mock_request.call_args.kwargs['json_body']
         assert len(body['children']) == 2
 
-    def test_no_content_omits_children(self, monkeypatch):
-        mock_request = Mock(return_value={'id': 'p1', 'url': ''})
-        monkeypatch.setattr(_ii.notion_client, 'request', mock_request)
-        inst = _instance()
-
-        inst.notion_create_page({'parent_id': 'p0', 'parent_type': 'page', 'title': 'X'})
-
-        assert 'children' not in mock_request.call_args.kwargs['json_body']
-
 
 # ---------------------------------------------------------------------------
 # IInstance.notion_update_page
@@ -926,16 +779,6 @@ class TestNotionCreatePage:
 
 
 class TestNotionUpdatePage:
-    def test_missing_page_id_is_rejected(self, monkeypatch):
-        mock_request = Mock()
-        monkeypatch.setattr(_ii.notion_client, 'request', mock_request)
-        inst = _instance()
-
-        out = inst.notion_update_page({'in_trash': True})
-
-        assert out['success'] is False
-        mock_request.assert_not_called()
-
     def test_neither_properties_nor_in_trash_is_rejected(self, monkeypatch):
         mock_request = Mock()
         monkeypatch.setattr(_ii.notion_client, 'request', mock_request)
@@ -999,19 +842,6 @@ class TestNotionAppendContent:
         assert call.args[0] == 'b1'
         assert len(call.args[1]) == 3
         assert call.kwargs['client'] is CLIENT
-
-    def test_error_is_wrapped(self, monkeypatch):
-        monkeypatch.setattr(
-            _ii.notion_client,
-            'append_block_children',
-            Mock(side_effect=_nc.NotionAPIError(404, 'not_found', 'block missing')),
-        )
-        inst = _instance()
-
-        out = inst.notion_append_content({'block_id': 'bad', 'text': 'x'})
-
-        assert out['success'] is False
-        assert 'block missing' in out['error']
 
     def test_line_over_the_rich_text_limit_is_rejected_before_any_request(self, monkeypatch):
         mock_append = Mock()

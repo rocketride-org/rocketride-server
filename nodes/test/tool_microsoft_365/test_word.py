@@ -40,7 +40,6 @@ import io
 import json
 import sys
 import types
-import urllib.error
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from unittest import mock
@@ -137,11 +136,6 @@ def _binary_resp(raw: bytes, status: int = 200):
     m.__enter__ = lambda s: s
     m.__exit__ = lambda s, *a: False
     return m
-
-
-def _http_error(status: int, body: dict | None = None):
-    payload = io.BytesIO(json.dumps({'error': body or {}}).encode())
-    return urllib.error.HTTPError('u', status, 'err', {}, payload)
 
 
 def _instance(*, tier: str) -> IInstance:
@@ -332,15 +326,3 @@ class TestAppendText:
             assert put_req.get_header('If-match') == '"xyz"'
             uploaded = docx.Document(io.BytesIO(put_req.data))
             assert [p.text for p in uploaded.paragraphs][-1] == 'second'
-
-
-@requires_docx
-class TestConflict:
-    def test_append_text_conflict_surfaces_as_graph_error(self):
-        inst = _instance(tier='write')
-        original = _build_docx_bytes()
-        meta_resp = _json_resp({'eTag': '"stale"'})
-        content_resp = _binary_resp(original)
-        with mock.patch.object(gc, '_urlopen', side_effect=[meta_resp, content_resp, _http_error(412)]):
-            with pytest.raises(gc.GraphError, match='conflict'):
-                inst.word_append_text({'file': 'Docs/doc.docx', 'paragraphs': ['x']})

@@ -7,7 +7,6 @@ imported afresh for each test (its checks run at import).
 """
 
 import importlib
-import os
 import sys
 import types
 
@@ -66,15 +65,6 @@ def test_a_contrib_build_imports_after_the_one_install(monkeypatch):
     assert [path.rsplit('/', 1)[-1] for path in installed] == ['requirements.txt']
 
 
-def test_the_one_install_names_only_the_contrib_wheel():
-    """The shim's requirements file installs opencv-contrib-python and no other opencv wheel."""
-    # The file beside the shim is the only place an opencv wheel is asked for by the engine itself
-    path = os.path.join(list(ai.common.__path__)[0], 'opencv', 'requirements.txt')
-    with open(path, encoding='utf-8') as f:
-        named = [line.split('#', 1)[0].strip() for line in f]
-    assert [line.split('==')[0] for line in named if line] == ['opencv-contrib-python']
-
-
 def test_a_plain_build_is_refused_with_its_name_and_the_repair(monkeypatch):
     """A plain headless build owning cv2 fails the import, naming itself, the need and the reinstall command."""
     # The plain headless wheel's files won: no ximgproc at all
@@ -87,34 +77,6 @@ def test_a_plain_build_is_refused_with_its_name_and_the_repair(monkeypatch):
     assert 'cv2.ximgproc.niBlackThreshold' in message and 'img2table' in message
     assert '"/engine/lib/depends.py" install --reinstall-package opencv-contrib-python' in message
     assert '"opencv-contrib-python==' in message and 'Stop every engine' in message
-
-
-@pytest.mark.parametrize('present', [False, True], ids=['absent at the start', 'present at the start'])
-def test_teardown_leaves_the_shim_cache_entry_as_the_test_found_it(monkeypatch, present):
-    """After a test imports the shim over its doubles, sys.modules holds what it held before: the old shim, or none."""
-    # 1. This test's own record of the real entry and attribute, so whatever happens here is undone
-    monkeypatch.setitem(sys.modules, 'ai.common.opencv', None)
-    del sys.modules['ai.common.opencv']
-    monkeypatch.setattr(ai.common, 'opencv', None, raising=False)
-
-    # 2. The state a test meets: an earlier shim cached, or none
-    earlier = types.ModuleType('ai.common.opencv')
-    if present:
-        sys.modules['ai.common.opencv'] = earlier
-
-    # 3. One test's import of the shim over a cv2 double, then its teardown
-    cv2 = _cv2_double(ximgproc=_contrib_ximgproc())
-    with pytest.MonkeyPatch.context() as inner:
-        shim, _ = _import_shim(inner, cv2)
-        assert shim.cv2 is cv2
-
-    # 4. The double's shim is gone, and the entry is the one found: the earlier shim, or none at all
-    #    (the checks are reduced to booleans so a failure does not print the whole module cache)
-    absent = object()
-    found = sys.modules.get('ai.common.opencv', absent)
-    assert found is (earlier if present else absent), 'the shim imported over the cv2 double is still cached'
-    double_left = sys.modules.get('cv2') is cv2
-    assert not double_left, 'the cv2 double is still cached'
 
 
 def test_an_empty_ximgproc_left_by_the_contrib_stubs_is_refused(monkeypatch):

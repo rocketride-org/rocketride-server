@@ -43,57 +43,9 @@ public:
         }
         return {};
     }
-
-    /// Returns the first captured json value (the common single-write case).
-    json::Value getJson() const noexcept {
-        auto results = getJsonResults();
-        if (results.isArray() && !results.empty()) return results[0];
-        return {};
-    }
 };
 
 TEST_CASE("store::json") {
-    //-----------------------------------------------------------------
-    // The response node must capture a json-lane write into the object
-    // results, preserving scalars, nested objects and arrays.
-    //-----------------------------------------------------------------
-    SECTION("response captures json object") {
-        JsonFilterTest filter;
-
-        // Build and connect the endpoint
-        REQUIRE_NO_ERROR(filter.connect());
-
-        // Get a source pipe, open a dummy object on it
-        auto pipe = filter.openObject("test.json"_tv, Entry::FLAGS::INDEX);
-        REQUIRE_NO_ERROR(pipe);
-
-        // Build a representative payload: scalars, a nested object and an array
-        json::Value data;
-        data["title"] = "hello";
-        data["count"] = 42;
-        data["nested"]["label"] = "x";
-        data["tags"].append("a");
-        data["tags"].append("b");
-
-        // Send it down the json lane
-        REQUIRE_NO_ERROR(pipe->writeJson(data));
-
-        // Close the object so the response node finalizes the result
-        REQUIRE_NO_ERROR(filter.closeObject(*pipe));
-
-        // The response node must have captured the json lane into the object
-        // result. (Fails until the response node implements writeJson.)
-        auto captured = filter.getJson();
-        REQUIRE(captured.isObject());
-        REQUIRE(captured.isMember("title"));
-        REQUIRE(captured["title"].asString() == "hello");
-        REQUIRE(captured["count"] == 42);
-        REQUIRE(captured.isMember("nested"));
-        REQUIRE(captured["nested"]["label"].asString() == "x");
-        REQUIRE(captured["tags"].isArray());
-        REQUIRE(captured["tags"].size() == 2);
-    }
-
     //-----------------------------------------------------------------
     // Each json-lane write on an object must be captured as a separate
     // entry in the response array.

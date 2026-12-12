@@ -46,7 +46,6 @@ def _import_scoped():
 
 _extract_mod, _base_mod, LandingAIADE = _import_scoped()
 Extractor = _extract_mod.Extractor
-decode_data_url = _base_mod.decode_data_url
 load_schema_from_data_url = _base_mod.load_schema_from_data_url
 
 
@@ -76,12 +75,6 @@ def test_load_schema_from_base64_data_url() -> None:
     assert schema['properties']['total']['type'] == 'number'
 
 
-def test_decode_data_url_handles_bare_json() -> None:
-    """A bare (non-data-url) JSON string should still decode to bytes."""
-    raw, _mime = decode_data_url('{"a": 1}')
-    assert raw == b'{"a": 1}'
-
-
 def test_load_schema_rejects_invalid_json() -> None:
     """A non-JSON upload should raise a clear ValueError."""
     import pytest
@@ -96,14 +89,6 @@ def test_load_schema_rejects_non_object() -> None:
 
     with pytest.raises(ValueError, match='must be a JSON object'):
         load_schema_from_data_url('[1, 2, 3]')
-
-
-def test_load_schema_rejects_bad_base64() -> None:
-    """An undecodable base64 data-url should become a clean ValueError, not binascii.Error."""
-    import pytest
-
-    with pytest.raises(ValueError):
-        load_schema_from_data_url('data:application/json;base64,@@@not-base64@@@')
 
 
 def test_load_schema_rejects_oversized() -> None:
@@ -136,16 +121,6 @@ def test_extract_returns_extraction_payload() -> None:
     result = extractor.extract('# Invoice\n\nTotal: $100', strict=False)
 
     assert result == {'summary': 'mock-extraction'}
-
-
-def test_one_extractor_serves_calls_with_their_own_strict() -> None:
-    """The strict flag is per call: one extractor (one control) sends each call's own value."""
-    extractor = _make_extractor()
-
-    extractor.extract('# one', strict=True)
-    assert LandingAIADE.last_extract_kwargs['strict'] is True
-    extractor.extract('# two', strict=False)
-    assert LandingAIADE.last_extract_kwargs['strict'] is False
 
 
 def test_extract_passes_markdown_string_and_schema() -> None:

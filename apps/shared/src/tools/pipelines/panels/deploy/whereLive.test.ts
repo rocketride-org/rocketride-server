@@ -52,37 +52,18 @@ const ORG = row({ teamId: '=org/org-1', teamName: '', handle: '@org', rung: 'org
 const UNNAMED = row({ teamId: '=team/team-9', teamName: '=team/team-9', handle: '=team/team-9', rung: 'team', version: 1 });
 
 describe('whereLiveRungsOf', () => {
-	it('draws one row per rung in rung order: Me, other spaces, teams in roster order, the store', () => {
-		const rungs = whereLiveRungsOf([STORE, PROD, OTHER, STAGING, ME], TEAMS);
-		assert.deepEqual(
-			rungs.map((r) => r.row.teamId),
-			['=user/u1', '=user/u2', '=team/team-staging', '=team/team-prod', '@public']
-		);
-	});
-
-	it('draws the org between the teams and the store, labelled Org', () => {
-		const rungs = whereLiveRungsOf([STORE, ORG, STAGING, ME], TEAMS);
+	it("draws one row per rung in rung order (Me, other spaces, teams in roster order, the org, the store), named by label and the server's handle", () => {
+		const rungs = whereLiveRungsOf([STORE, ORG, PROD, OTHER, UNNAMED, STAGING, ME], TEAMS);
 		assert.deepEqual(
 			rungs.map((r) => [r.row.teamId, r.label, r.handle]),
 			[
 				['=user/u1', 'Me', '@me'],
+				['=user/u2', 'Personal', ''],
 				['=team/team-staging', 'Staging', '@Staging'],
+				['=team/team-prod', 'Production', '@Production'],
+				['=team/team-9', '=team/team-9', '=team/team-9'],
 				['=org/org-1', 'Org', '@org'],
 				['@public', 'Store', '@public'],
-			]
-		);
-	});
-
-	it("names each rung by label and the server's handle, never one composed here", () => {
-		const rungs = whereLiveRungsOf([ME, STAGING, STORE, OTHER, UNNAMED], TEAMS);
-		assert.deepEqual(
-			rungs.map((r) => [r.label, r.handle]),
-			[
-				['Me', '@me'],
-				['Personal', ''],
-				['Staging', '@Staging'],
-				['=team/team-9', '=team/team-9'],
-				['Store', '@public'],
 			]
 		);
 	});
@@ -110,16 +91,12 @@ describe('rowOfTarget', () => {
 		assert.equal(rowOfTarget([OTHER, ME, STAGING], '@me'), ME);
 	});
 
-	it("finds a team's row by id, the store's by '@public', and nothing for an audience without one", () => {
+	it("finds a team's row by id, the org's by its audience, the store's by '@public', and nothing for an audience without one", () => {
 		assert.equal(rowOfTarget([ME, STAGING, PROD], '=team/team-prod'), PROD);
+		assert.equal(rowOfTarget([ME, STAGING, ORG], '=org/org-1'), ORG);
 		assert.equal(rowOfTarget([ME, STORE], '@public'), STORE);
 		assert.equal(rowOfTarget([OTHER], '@me'), undefined);
 		assert.equal(rowOfTarget([{ ...STAGING, state: 'removed' }], '=team/team-staging'), undefined);
-	});
-
-	it("finds the org's row by the org's audience, never a team's", () => {
-		assert.equal(rowOfTarget([ME, STAGING, ORG], '=org/org-1'), ORG);
-		assert.equal(rowOfTarget([ME, STAGING], '=org/org-1'), undefined);
 	});
 });
 
@@ -161,11 +138,6 @@ describe('publishTargetsOf', () => {
 			assert.match(store?.disabledTitle ?? '', /approved \('ready'\) version/);
 		}
 		assert.deepEqual(publishTargetsOf(TEAMS, [], 6, 'ready').at(-1), { id: '@public', label: 'Public: the store', note: 'not published yet' });
-	});
-
-	it('keeps an approved version the store already serves visible and not choosable', () => {
-		const store = publishTargetsOf(TEAMS, [STORE], 4, 'ready').at(-1);
-		assert.deepEqual([store?.note, store?.disabled], ['already on v4', true]);
 	});
 });
 

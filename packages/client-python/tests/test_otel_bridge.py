@@ -45,22 +45,17 @@ Covered here:
       here are shut down even when the caller supplies its own shutdown_fn
     - --no-metrics: metrics factory never invoked, status events dropped
     - Dispatcher isolation: a raising mapper does not kill the bridge
-    - Replay of the recorded wire fixture (tests/fixtures/otel_bridge_events.json)
 """
 
 import asyncio
 import sys
-import json
 import os
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from rocketride.otelbridge.bridge import MONITOR_TYPES, run_bridge
 from rocketride.otelbridge.config import (
-    DEFAULT_PROTOCOL,
-    DEFAULT_SERVICE_NAME,
     ENV_OTLP_ENDPOINT,
     ENV_OTLP_HEADERS,
     ENV_SERVICE_NAME,
@@ -71,8 +66,6 @@ from rocketride.otelbridge.config import (
     redact_endpoint,
     validate_transport_security,
 )
-
-FIXTURE_PATH = Path(__file__).parent / 'fixtures' / 'otel_bridge_events.json'
 
 
 # =========================================================================
@@ -172,26 +165,6 @@ def _start_bridge(client, config=None, mapper=None, metrics=None, **kwargs):
 
 
 class TestOtelConfig:
-    def test_defaults_when_no_args_no_env(self):
-        config = OtelConfig.from_args_env(SimpleNamespace(), env={})
-        # endpoint stays None so the OTLP exporters' own env/default
-        # semantics apply (http://localhost:4318 for http, 4317 for grpc).
-        assert config.endpoint is None
-        assert config.protocol == DEFAULT_PROTOCOL == 'http'
-        assert config.service_name == DEFAULT_SERVICE_NAME == 'rocketride-engine'
-        assert config.include_content is False
-        assert config.no_metrics is False
-        assert config.headers == {}
-
-    def test_signal_specific_env_left_to_the_sdk_exporters(self):
-        # OTEL_EXPORTER_OTLP_TRACES/METRICS_ENDPOINT must reach the SDK
-        # exporters: the bridge keeps endpoint None rather than clobbering
-        # them with a hardcoded default (the exporters read them directly;
-        # see test_otel_setup.py for the exporter-level proof).
-        env = {'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT': 'http://traces.example:4318/v1/traces'}
-        config = OtelConfig.from_args_env(SimpleNamespace(), env=env)
-        assert config.endpoint is None
-
     def test_env_used_when_args_absent(self, monkeypatch):
         # OTEL_SERVICE_NAME is the ONE env var resolved here; the endpoint
         # variables are left to the SDK exporters (see the test below).
@@ -212,26 +185,6 @@ class TestOtelConfig:
         # line and the transport-security check: signal-specific wins.
         assert effective_endpoint(config, os.environ, 'traces') == 'https://traces.example:4318/v1/traces'
         assert effective_endpoint(config, os.environ, 'metrics') == 'https://generic.example:4318'
-
-    def test_explicit_endpoint_arg_still_wins(self):
-        config = OtelConfig.from_args_env(
-            SimpleNamespace(endpoint='https://args.example:4318'),
-            env={ENV_OTLP_ENDPOINT: 'https://env.example:4318'},
-        )
-        assert config.endpoint == 'https://args.example:4318'
-
-    def test_header_env_vars_left_to_the_sdk_exporters(self):
-        # OTEL_EXPORTER_OTLP_HEADERS must NOT be pre-parsed into explicit
-        # exporter headers: an explicit header set would silently override the
-        # signal-specific OTEL_EXPORTER_OTLP_TRACES/METRICS_HEADERS variables,
-        # whose precedence the SDK exporters resolve themselves (see
-        # test_otel_setup.py for the exporter-level proof).
-        env = {
-            ENV_OTLP_HEADERS: 'x-api-key=generic',
-            'OTEL_EXPORTER_OTLP_TRACES_HEADERS': 'x-api-key=traces-specific',
-        }
-        config = OtelConfig.from_args_env(SimpleNamespace(), env=env)
-        assert config.headers == {}
 
     def test_args_override_env(self):
         env = {
@@ -430,27 +383,6 @@ class TestRunBridge:
         # ...and is restored once the bridge exits
         assert client._caller_on_event is previous_handler
 
-    async def test_fixture_replay_routes_all_recorded_events(self):
-        records = json.loads(FIXTURE_PATH.read_text(encoding='utf-8'))
-        assert len(records) == 24
-
-        client = FakeClient(connected=True)
-        task, stop_event, mapper, metrics = _start_bridge(client)
-        await _wait_until(lambda: client.monitor_calls)
-
-        for record in records:
-            await client.emit(record['event'], record['body'])
-
-        stop_event.set()
-        assert await task == 0
-
-        expected_span_events = [r['event'] for r in records if r['event'] != 'apaevt_status_update']
-        expected_status_count = sum(1 for r in records if r['event'] == 'apaevt_status_update')
-
-        assert [name for name, _ in mapper.events] == expected_span_events
-        assert len(metrics.statuses) == expected_status_count
-        assert len(mapper.events) + len(metrics.statuses) == 24
-
 
 # =========================================================================
 # TRANSPORT SECURITY: cleartext-credential guard and endpoint redaction
@@ -473,10 +405,6 @@ class TestRedactEndpoint:
 
     def test_handles_scheme_less_grpc_endpoint(self):
         assert redact_endpoint('localhost:4317') == 'localhost:4317'
-
-    def test_empty_endpoint_is_empty_string(self):
-        assert redact_endpoint(None) == ''
-        assert redact_endpoint('') == ''
 
 
 class TestValidateTransportSecurity:

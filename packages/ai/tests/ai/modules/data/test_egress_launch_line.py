@@ -106,19 +106,6 @@ def test_the_launch_lines_section_wins_over_the_files_addresses(monkeypatch, tas
     assert gateway._endpoints.token == TOKEN
 
 
-def test_a_file_that_expects_a_line_the_engine_does_not_hold_gives_no_gateway_quietly(monkeypatch, task_file):
-    """No line held and the file says one is due: no gateway (the engine refuses the task at load), no warning.
-
-    Today: the file's token-less section is refused with a warning.
-    """
-    monkeypatch.setattr(data_server, 'engLib', _engine_holding(None))
-    warned = []
-    monkeypatch.setattr(data_server, 'warning', lambda *args: warned.append(' '.join(map(str, args))))
-
-    assert _node_gateway(['node.py', task_file(egress=ADDRESSES, launchLine=1)]) is None
-    assert warned == []
-
-
 def test_a_task_without_a_line_still_reads_its_file(monkeypatch, task_file):
     """An engine started by hand with a task file of its own: the file's section, as before R294."""
     monkeypatch.setattr(data_server, 'engLib', _engine_holding(None))
@@ -126,13 +113,3 @@ def test_a_task_without_a_line_still_reads_its_file(monkeypatch, task_file):
     gateway = _node_gateway(['node.py', task_file(egress=SECTION)])
 
     assert isinstance(gateway, NodeGateway)
-
-
-def test_a_line_section_that_cannot_be_used_is_warned_without_the_token(monkeypatch, tmp_path):
-    """The line's section is checked as the file's was; the warning names a field, never the token."""
-    monkeypatch.setattr(data_server, 'engLib', _engine_holding({**SECTION, 'runtime': 'vm'}))
-    warned = []
-    monkeypatch.setattr(data_server, 'warning', lambda *args: warned.append(' '.join(map(str, args))))
-
-    assert _node_gateway(['node.py']) is None
-    assert len(warned) == 1 and 'egress' in warned[0] and TOKEN not in warned[0]

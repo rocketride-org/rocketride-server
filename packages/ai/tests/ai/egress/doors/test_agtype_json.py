@@ -60,9 +60,7 @@ def _edge(eid: int, start: int, end: int) -> str:
 #: Plain values as AGE prints them (", " and ": "), and the forms at the edges of each type
 _PLAIN = [
     '1',
-    '0',
     '-0',
-    '-1',
     '9223372036854775807',
     '-9223372036854775808',
     '123456789012345678901234567890' * 10,
@@ -74,7 +72,6 @@ _PLAIN = [
     '1E-7',
     '1e+5',
     '1e400',
-    '-1e400',
     '2.5e-324',
     '1.7976931348623157e308',
     'NaN',
@@ -105,7 +102,6 @@ _PLAIN = [
     '[-0]',
     '[1.0, 2, 3e5]',
     '[1, 2.5, -0.0]',
-    '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]',
     '[' + ', '.join(str(i) for i in range(20000)) + ']',
     '[' + ', '.join(f'{i}.5' for i in range(3000)) + ']',
     '["a", "b", "c"]',
@@ -132,13 +128,10 @@ _PLAIN = [
     '{' + ', '.join(f'"ключ{i}": "значение {i}"' for i in range(3000)) + '}',
     '{' + ', '.join(f'"k{i}": ' + ('2.5' if i == 100 else str(i)) for i in range(300)) + '}',
     '{"a": 1, "b": {"c": 2, "d": 3}, "e": [4, 5], "f": 6, "g": 7}',
-    # A string, key or value, whose text begins with what an integer -0 value looks like between strings
-    '{"a": ":-0,x", "b": 1}',
-    '{"a": 1, "b": ":-0, and more"}',
+    # A string, key or value, whose text begins with what an integer -0 value looks like between strings (more in
+    # test_a_string_that_begins_like_a_negative_zero_value_is_written_as_it_is)
     '{"a": 1, "b": ":-0"}',
-    '{"a": "x", ":-0,y": 1}',
     '{"a": "x", ":-0": -0}',
-    '{"a": -0, "b": ":-0", "c": -0}',
     '{"a":\t":-0,x",\n"b": -0}',
     '[{"a": ":-0}", "b": "-0"}, ":-0,"]',
 ]
@@ -654,8 +647,9 @@ def test_what_a_row_holds_is_reserved_at_its_widest_character(shape):
     assert _old(columns, values) == ('reply', bytes(row))
 
 
-@pytest.mark.parametrize('shape', ['a list of tag maps', 'tag maps nested in tag maps'])
+@pytest.mark.parametrize('shape', ['a list of tag maps'])
 def test_a_row_of_many_one_key_tag_maps_holds_no_more_than_it_reserved(shape):
+    # Tag maps nested in tag maps split chunks inside wraps: test_a_split_in_gathered_chunks_is_reserved_first_...
     # Each wrap splits the chunk its map began in and adds the wrap's own str: a row of 100,000 one-key tag maps kept
     # about three small strs a map alive to the end of the row, 2.4 times what it reserved. The small chunks are now
     # gathered as they pile up, so what the row holds (tracemalloc) stays within what it reserved

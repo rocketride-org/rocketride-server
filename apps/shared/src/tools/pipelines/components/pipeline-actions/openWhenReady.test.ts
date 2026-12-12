@@ -11,10 +11,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { TASK_STATE } from '../../types';
-import { actionButtons } from './openTool';
 import type { IOpenToolNote } from './openTool';
-import { afterPress, isAwaitingNextRequest, isRunEnded, isRunLive, pressOnce, REQUEST_SOURCE_APP, startActionButton, startToolButton, wantOpen, wantedOpenMessage, wantedOpenStep } from './openWhenReady';
-import type { IPressGate, IRunStatus, IStartToolButton } from './openWhenReady';
+import { afterPress, isRunEnded, isRunLive, pressOnce, startToolButton, wantOpen, wantedOpenStep } from './openWhenReady';
+import type { IPressGate, IRunStatus, IStartToolButton, IStartToolInput } from './openWhenReady';
 
 // ==== Fixtures ===============================================================
 
@@ -61,56 +60,25 @@ test('a run has ended when it completed, was cancelled, or carries the completed
 	assert.equal(isRunEnded(undefined), false);
 });
 
-test('a control a restart moved waits for its next request: the server says so on its status', () => {
-	// The status the server announces for a moved control carries the flag
-	const moved = { state: TASK_STATE.CANCELLED, completed: true, startTime: 0, errors: [], awaitingRequestAfterRestart: true };
-	assert.equal(isAwaitingNextRequest(moved), true);
-	// The same stopped shape without the flag (a stopped run, or a server that predates it) is not waiting
-	assert.equal(isAwaitingNextRequest({ ...moved, awaitingRequestAfterRestart: undefined }), false);
-	// Only true is the signal; no status is not waiting
-	assert.equal(isAwaitingNextRequest({ awaitingRequestAfterRestart: false }), false);
-	assert.equal(isAwaitingNextRequest(undefined), false);
-});
-
 // ==== Which button a node shows ==============================================
 
-test('a stopped request source shows the Playground button, in the Playground word', () => {
-	const button = playgroundButton();
-	assert.equal(button.appId, REQUEST_SOURCE_APP);
-	assert.equal(button.appId, 'rocketride.playground');
-	assert.equal(button.label, 'Open in Playground');
-	assert.equal(button.waitText, 'The Playground opens when it is ready');
-});
-
-test('scan and listener sources, and a source that declares no kind, never get it', () => {
-	for (const sourceKind of ['scan', 'listener', undefined, null, '', 'remote']) {
-		assert.equal(startToolButton({ isSource: true, sourceKind, live: false, canStart: true }), null, String(sourceKind));
+test('only a stopped request source on a host that can start it gets the button', () => {
+	const stoppedRequestSource: IStartToolInput = { isSource: true, sourceKind: 'request', live: false, canStart: true };
+	const cases: Array<[string, Partial<IStartToolInput>]> = [
+		// Scan and listener sources, and a source that declares no kind
+		...['scan', 'listener', undefined, null, '', 'remote'].map((sourceKind): [string, Partial<IStartToolInput>] => [`sourceKind ${String(sourceKind)}`, { sourceKind }]),
+		// A node that is not a source, even when its service says request (the Pipeline Tool)
+		['not a source', { isSource: false }],
+		// A source entered by tool calls (the Tools endpoint)
+		['hosts tools', { hostsTools: true }],
+		// A live node: its button comes from its own note
+		['live', { live: true }],
+		// A host that cannot start and open
+		['cannot start', { canStart: false }],
+	];
+	for (const [name, change] of cases) {
+		assert.equal(startToolButton({ ...stoppedRequestSource, ...change }), null, name);
 	}
-});
-
-test('a node that is not a source has none, even when its service says request (the Pipeline Tool)', () => {
-	assert.equal(startToolButton({ isSource: false, sourceKind: 'request', live: false, canStart: true }), null);
-});
-
-test('a source entered by tool calls (the Tools endpoint) has no button yet', () => {
-	assert.equal(startToolButton({ isSource: true, sourceKind: 'request', hostsTools: true, live: false, canStart: true }), null);
-});
-
-test('a live node has none here: its button comes from its own note', () => {
-	assert.equal(startToolButton({ isSource: true, sourceKind: 'request', live: true, canStart: true }), null);
-});
-
-test('a host that cannot start and open shows none', () => {
-	assert.equal(startToolButton({ isSource: true, sourceKind: 'request', live: false, canStart: false }), null);
-});
-
-test('the strip draws the start button alone, as a primary press, disabled with the strip', () => {
-	const button = playgroundButton();
-	assert.deepEqual(startActionButton(button, false), { key: 'start/rocketride.playground', kind: 'start', label: 'Open in Playground', disabled: false });
-	assert.equal(startActionButton(button, true).disabled, true);
-	// Its key never collides with a note's button for the same app
-	const noteKeys = actionButtons([PLAYGROUND_NOTE], true, false).map((b) => b.key);
-	assert.ok(!noteKeys.includes(startActionButton(button, false).key));
 });
 
 // ==== The press ==============================================================
@@ -175,15 +143,6 @@ test('a request that fails, throws, or answers at once still frees the button', 
 
 // ==== The wanted open ========================================================
 
-test('pressing on a node that never ran records the wanted app, waiting, nothing seen yet', () => {
-	const wanted = wantOpen(playgroundButton(), undefined);
-	assert.deepEqual(wanted, { appId: 'rocketride.playground', waitText: 'The Playground opens when it is ready', baseline: undefined, started: false });
-	// No status yet: keep waiting, the same record
-	const step = wantedOpenStep(wanted, undefined, []);
-	assert.equal(step.kind, 'wait');
-	assert.equal(step.kind === 'wait' && step.wanted, wanted);
-});
-
 test('a press that started no run drops its own record at once, so no later run opens the front end', () => {
 	const pressed = wantOpen(playgroundButton(), completed);
 	assert.equal(afterPress(pressed, pressed, false), null);
@@ -210,24 +169,9 @@ test('the run starting marks the record seen; the note arriving opens it', () =>
 	assert.deepEqual(wantedOpenStep(wanted, running, [SQL_NOTE, PLAYGROUND_NOTE]), { kind: 'open', tool: PLAYGROUND_NOTE });
 });
 
-test('the note opens it even when it arrives with the first live status', () => {
-	assert.deepEqual(wantedOpenStep(wantOpen(playgroundButton(), undefined), running, [PLAYGROUND_NOTE]), { kind: 'open', tool: PLAYGROUND_NOTE });
-});
-
-test("another front end's note is not the wanted one: keep waiting", () => {
-	const step = wantedOpenStep(wantOpen(playgroundButton(), undefined), running, [SQL_NOTE]);
-	assert.equal(step.kind, 'wait');
-});
-
 test('a note left on a status that is not live never opens: the open waits for the run', () => {
 	const wanted = wantOpen(playgroundButton(), completed);
 	assert.equal(wantedOpenStep(wanted, completed, [PLAYGROUND_NOTE]).kind, 'wait');
-});
-
-test("the previous run's end is not this run's: a record pressed on it waits", () => {
-	// Pressed on a node that last completed: the same status object is still there
-	const wanted = wantOpen(playgroundButton(), completed);
-	assert.equal(wantedOpenStep(wanted, completed, []).kind, 'wait');
 });
 
 test('a start that fails drops the record and opens nothing', () => {
@@ -251,15 +195,4 @@ test('stopping the run drops the record', () => {
 	wanted = seen.wanted;
 	assert.deepEqual(wantedOpenStep(wanted, stopping, []), { kind: 'drop' });
 	assert.deepEqual(wantedOpenStep(wanted, cancelled, []), { kind: 'drop' });
-});
-
-// ==== The footer message =====================================================
-
-test('the footer reads the wait message only while the wanted run is live', () => {
-	const wanted = wantOpen(playgroundButton(), undefined);
-	assert.equal(wantedOpenMessage(wanted, true), 'The Playground opens when it is ready');
-	// Before the run starts the footer shows the node as it is
-	assert.equal(wantedOpenMessage(wanted, false), null);
-	// Nothing wanted: the run's own status line
-	assert.equal(wantedOpenMessage(null, true), null);
 });

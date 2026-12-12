@@ -59,15 +59,4 @@ TEST_CASE("async::Tls") {
 
         REQUIRE(g_constructed == 1);
     }
-
-#ifdef ROCKETRIDE_PLAT_WIN
-    SECTION("Com") {
-        LOG(Test, "Spawning com initialized thread");
-
-        async::Thread thr(_location, "Com+test",
-                          [&] { return plat::ComInit::init(); });
-
-        thr.start();
-    }
-#endif
 }

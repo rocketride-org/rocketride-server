@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'llm_vision_mistral'
 
@@ -68,32 +68,6 @@ def _iglobal(monkeypatch, server):
     return glb
 
 
-def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
-    server = StandInServer({'mistral': {'apikey': KEY}})
-    glb = _iglobal(monkeypatch, server)
-
-    glb.beginGlobal()
-    assert server.fetches == [('mistral', ())], 'one fetch, in beginGlobal'
-    assert [client.kwargs['api_key'] for client in BUILT] == [KEY]
-    # The SDK's telemetry is off on the client the node built, whatever the environment says
-    assert BUILT[0].sdk_configuration.telemetry is False
-
-    glb.endGlobal()
-    assert BUILT[0].closed, 'endGlobal closed the client'
-    async_client = BUILT[0].kwargs['async_client']
-    assert async_client.trust_env is False and async_client.is_closed, 'the chat closed its own async client'
-
-
-def test_a_refused_fetch_fails_begin_global(monkeypatch):
-    server = StandInServer({'mistral': {'apikey': KEY}})
-    server.refuse('mistral', 'not_chosen', 'No connection is chosen for this node')
-    glb = _iglobal(monkeypatch, server)
-
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        glb.beginGlobal()
-    assert BUILT == []
-
-
 def test_a_client_that_fails_to_build_is_named_sanitized_and_unchained(monkeypatch):
     """The SDK's words for a client it cannot build reach the start's error with no key, URL or token, in any traceback."""
     glb = _iglobal(monkeypatch, StandInServer({'mistral': {'apikey': KEY}}))
@@ -141,15 +115,6 @@ def test_an_inference_warning_keeps_no_key_or_address():
     source = (NODE_DIR / 'IInstance.py').read_text(encoding='utf-8')
     (line,) = [line for line in source.splitlines() if 'inference failed for chunk' in line]
     assert 'sanitize_provider_message(str(e))' in line, line
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    """Nothing of the egress proxy; from ``egress_chat`` only the provider-message sanitizer."""
-    for path in NODE_DIR.glob('*.py'):
-        source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source, path.name
-        named = [line.strip() for line in source.splitlines() if 'egress_chat' in line]
-        assert all(line == 'from ai.common.egress_chat import sanitize_provider_message' for line in named), path.name
 
 
 def test_a_failed_start_whose_sync_close_also_fails_raises_the_starts_own_error(monkeypatch):

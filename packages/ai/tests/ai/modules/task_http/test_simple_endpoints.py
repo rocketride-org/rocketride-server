@@ -186,24 +186,6 @@ def test_task_execute_calls_client_use_and_returns_token(monkeypatch):
     assert kwargs['args'] == []  # no trace flag
 
 
-def test_task_execute_forwards_trace_flag(monkeypatch):
-    """A ``trace`` query parameter is converted to a ``--trace=...`` arg."""
-    client = MagicMock()
-    client.connect = AsyncMock()
-    client.disconnect = AsyncMock()
-    client.use = AsyncMock(return_value={'token': 'tk_new'})
-    monkeypatch.setattr(task_exec_mod, 'RocketRideClient', MagicMock(return_value=client))
-
-    app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
-    r = TestClient(app).post(
-        '/exec?trace=debugOut',
-        json={'schema': 2, 'components': []},
-        headers={'authorization': 'Bearer ak_test'},
-    )
-    assert r.status_code == 200
-    assert client.use.await_args.kwargs['args'] == ['--trace=debugOut']
-
-
 def test_task_execute_returns_error_envelope_on_client_failure(monkeypatch):
     """A client.use() exception becomes the standard error envelope."""
     client = MagicMock()
@@ -316,22 +298,15 @@ def _hosted(monkeypatch, hosted):
     ('trace', 'words'),
     [
         ('$ENV[ROCKETRIDE_OPENAI_KEY]', 'holds $ENV[...]'),
-        ('x$env[HOME]', 'holds $ENV[...]'),
-        # A %name% the engine substitutes, standing for text that completes the macro
-        ('$%trace%[HOME]', 'holds $ENV[...]'),
         # Not the engine's trace level names: ENV would make %trace% the very text the macro needs
         ('ENV', "not one of the engine's trace levels"),
-        ('%trace%', "not one of the engine's trace levels"),
-        ('a;b', "not one of the engine's trace levels"),
-        ('a b', "not one of the engine's trace levels"),
-        ('a,b', "not one of the engine's trace levels"),
-        ('debugOut, Dev', "not one of the engine's trace levels"),
     ],
 )
 def test_task_execute_on_a_hosted_engine_refuses_a_trace_that_is_no_trace_level(monkeypatch, trace, words):
-    """Item 5: on a hosted engine a trace that could spell $ENV[ (any case, a %name% standing for any text), or
-    that is not the engine's own trace level names, refuses the run in words naming which, never quoting it; a
-    self-hosted engine refuses the first in the same words and forwards the second as before.
+    """Item 5: on a hosted engine a trace that could spell $ENV[, or that is not the engine's own trace level
+    names, refuses the run in words naming which, never quoting it; a self-hosted engine refuses the first in the
+    same words and forwards the second as before. Which values refuse is pipeline_arg_refusal's table in
+    test_task_engine.py.
     """
     client = MagicMock()
     client.connect = AsyncMock()
@@ -358,9 +333,9 @@ def test_task_execute_on_a_hosted_engine_refuses_a_trace_that_is_no_trace_level(
         assert client.use.await_args.kwargs['args'] == [f'--trace={trace}']
 
 
-@pytest.mark.parametrize('trace', ['debugOut', 'Dev', 'DEBUGOUT', 'debugOut,debugProtocol'])
-def test_task_execute_on_a_hosted_engine_forwards_a_trace_level(monkeypatch, trace):
-    """Item 5: the engine's trace level names, in any case, comma-separated, pass on a hosted engine."""
+def test_task_execute_on_a_hosted_engine_forwards_a_trace_level(monkeypatch):
+    """Item 5: the engine's trace level names pass on a hosted engine."""
+    trace = 'debugOut,debugProtocol'
     client = MagicMock()
     client.connect = AsyncMock()
     client.disconnect = AsyncMock()

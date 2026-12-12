@@ -250,8 +250,11 @@ def _run_threads(n: int, read: Callable[[], list]) -> list:
     return results
 
 
-@pytest.mark.parametrize('source', ['image/png', 'image/gif', 'documents'])
-@pytest.mark.parametrize('model_server', [False, True], ids=['local', 'model-server'])
+@pytest.mark.parametrize(
+    ('model_server', 'source'),
+    [(False, 'image/png'), (False, 'image/gif'), (False, 'documents'), (True, 'image/png')],
+    ids=['local-image/png', 'local-image/gif', 'local-documents', 'model-server-image/png'],
+)
 def test_reads_run_concurrently(make_global, monkeypatch, model_server: bool, source: str) -> None:
     """Worker threads are inside ``read`` at the same time (a node lock would break the barrier).
 

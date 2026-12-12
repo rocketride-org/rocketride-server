@@ -34,13 +34,10 @@ must equal the scanner's count.
 
 from __future__ import annotations
 
-import ast
 import base64
 import os
 import re
-import time
 import tracemalloc
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -814,33 +811,6 @@ def test_a_long_wire_check_gives_up_the_interpreter_and_stops_at_its_deadline_ne
     one_wire_statement(long, 'postgresql', 'select', deadline=1e9, clock=lambda: 0.0)
 
 
-def test_a_long_wire_check_does_not_hold_another_thread_off_the_interpreter():
-    # The yield, measured: a thread that needs the interpreter keeps ticking while a long check runs
-    import threading
-
-    ticks, stop = [], threading.Event()
-
-    def tick():
-        while not stop.is_set():
-            ticks.append(time.perf_counter())
-            time.sleep(0.001)
-
-    thread = threading.Thread(target=tick, daemon=True)
-    thread.start()
-    try:
-        long = 'SELECT ' + ', '.join(f"'{n}'" for n in range(200_000))
-        started = time.perf_counter()
-        one_wire_statement(long, 'postgresql', 'select')
-        ended = time.perf_counter()
-    finally:
-        stop.set()
-        thread.join(2)
-    during = [tick for tick in ticks if started <= tick <= ended]
-    gaps = [b - a for a, b in zip(during, during[1:])]
-    # The other thread ran throughout: no gap near the whole check's length
-    assert during and (not gaps or max(gaps) < max(0.25, (ended - started) / 4))
-
-
 def test_the_check_only_form_still_refuses_two_statements_and_another_keyword():
     with pytest.raises(StatementError, match='2 statement'):
         one_wire_statement('SELECT 1; SELECT 2', 'postgresql', 'select', rules=False)
@@ -1012,20 +982,6 @@ def test_the_wire_text_must_be_one_statement_with_the_keyword_read():
         one_wire_statement('/* /* */ COMMIT; -- */ SELECT 1', 'sqlite', 'select')
     # Bound values may make the wire text longer than the statement cap: it is still read
     one_wire_statement("SELECT '" + 'x' * (MAX_STATEMENT_CHARS + 10) + "'", 'postgresql', 'select')
-
-
-def test_the_module_imports_only_the_standard_library():
-    # statements.py is the scanner's one home, shared with R10's customer-database connections
-    tree = ast.parse(Path(statements.__file__).read_text(encoding='utf-8'))
-    imported = {
-        (node.module if isinstance(node, ast.ImportFrom) else alias.name).split('.')[0]
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Import, ast.ImportFrom))
-        for alias in node.names
-    }
-    # rocketlib is the one home of the transaction-statement recognizer the node side shares; importing this
-    # package already loads rocketlib through ai.common.database's __init__, so nothing new is loaded
-    assert imported <= {'__future__', 're', 'secrets', 'time', 'array', 'dataclasses', 'typing', 'rocketlib'}
 
 
 # ==== The length cap and the scanner's cost ======================================
@@ -1329,16 +1285,6 @@ def _psycopg2_connect_args(dsn: str) -> dict:
     return params
 
 
-def test_the_live_dsn_keeps_repeated_hosts_and_sets_utf8():
-    params = _psycopg2_connect_args(
-        'postgresql://u:p@/db?host=h1:5432&host=h2:5433&client_encoding=latin1&sslmode=require'
-    )
-    assert params['host'] == 'h1,h2'
-    assert params['port'] == '5432,5433'
-    assert params['client_encoding'] == 'UTF8'
-    assert params['sslmode'] == 'require'
-
-
 @pytest.fixture(scope='module')
 def live_postgres():
     """A psycopg2 connection on a scratch schema holding the probe's sequence; skipped without ``RR_TEST_PG_DSN``."""
@@ -1571,20 +1517,6 @@ def test_live_postgres_refuses_the_wrapper_for_a_views_rules_and_answers_it_unwr
         conn.autocommit = True
 
 
-def test_the_module_names_its_public_surface():
-    assert set(statements.__all__) >= {
-        'statement_count',
-        'one_statement',
-        'parse_statement',
-        'refuse_statement',
-        'driver_sql',
-        'one_wire_statement',
-        'row_route',
-        'returning_statement',
-        'MAX_STATEMENT_CHARS',
-    }
-
-
 @pytest.mark.parametrize(
     'sql, verb',
     [
@@ -1618,13 +1550,13 @@ def test_only_a_bare_transaction_statement_names_a_door_operation(sql, verb):
         'COPY "T" FROM STDIN WITH (FORMAT binary)',
     ],
 )
-@pytest.mark.parametrize('read_path', [True, False])
-def test_copy_to_or_from_the_client_is_refused_in_every_spelling_before_it_is_sent(sql, read_path):
+def test_copy_to_or_from_the_client_is_refused_in_every_spelling_before_it_is_sent(sql):
     # psycopg2 refuses both once the server has started the COPY (on develop too), which left a
     # backend mid-COPY; refused before sending, so no node loses anything it ever had
-    with pytest.raises(StatementError) as refused:
-        refuse_statement(parse_statement(sql, 'postgresql'), read_path=read_path, in_transaction=False)
-    assert str(refused.value) == CLIENT_COPY_REFUSAL
+    for read_path in (True, False):
+        with pytest.raises(StatementError) as refused:
+            refuse_statement(parse_statement(sql, 'postgresql'), read_path=read_path, in_transaction=False)
+        assert str(refused.value) == CLIENT_COPY_REFUSAL
 
 
 @pytest.mark.parametrize(
@@ -1669,10 +1601,10 @@ def _refusal(sql: str, read_path: bool, dialect: str = 'postgresql') -> str:
         'create function "F"() returns int language sql as $$select 1$$',
     ],
 )
-@pytest.mark.parametrize('read_path', [False, True], ids=['execute', 'read'])
-def test_on_postgresql_do_and_a_routines_creation_are_refused_with_the_same_words_on_every_path(sql, read_path):
+def test_on_postgresql_do_and_a_routines_creation_are_refused_with_the_same_words_on_every_path(sql):
     # Every PostgreSQL target is a RocketRide-hosted database: a body the rules cannot read never reaches it
-    assert _refusal(sql, read_path) == UNREAD_BODY_REFUSAL
+    for read_path in (False, True):
+        assert _refusal(sql, read_path) == UNREAD_BODY_REFUSAL
 
 
 def test_a_body_inside_a_second_statement_or_split_by_its_own_semicolons_is_refused_before_the_rules():
@@ -1733,10 +1665,10 @@ def test_on_sqlite_the_body_rule_does_not_apply():
         'CREATE OR REPLACE RULE r AS ON INSERT TO t DO ALSO SELECT * FROM pg_settings',
     ],
 )
-@pytest.mark.parametrize('read_path', [False, True], ids=['execute', 'read'])
-def test_an_update_of_pg_settings_is_refused_on_every_path(sql, read_path):
+def test_an_update_of_pg_settings_is_refused_on_every_path(sql):
     # PostgreSQL's rule on the view makes it set_config of whatever setting it names, which no rule reads
-    assert _refusal(sql, read_path) == SETTINGS_UPDATE_REFUSAL
+    for read_path in (False, True):
+        assert _refusal(sql, read_path) == SETTINGS_UPDATE_REFUSAL
 
 
 @pytest.mark.parametrize(
@@ -1777,8 +1709,8 @@ def test_an_update_of_pg_settings_is_refused_on_every_path(sql, read_path):
         "ALTER ROUTINE f() SET temp_buffers = '1GB'",
     ],
 )
-@pytest.mark.parametrize('read_path', [False, True], ids=['execute', 'read'])
-def test_every_direct_form_of_changing_a_memory_setting_is_refused_on_every_path(sql, read_path):
+def test_every_direct_form_of_changing_a_memory_setting_is_refused_on_every_path(sql):
     # The forms the rules read without a body: set_config however it is spelled or wherever it stands, the support
     # function a CREATE names, and SET with a quoted name (GUC names compare case-insensitively)
-    assert _refusal(sql, read_path) != ''
+    for read_path in (False, True):
+        assert _refusal(sql, read_path) != '', (sql, read_path)

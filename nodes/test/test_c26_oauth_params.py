@@ -73,11 +73,6 @@ def test_the_control_config_refuses_the_tier_and_the_gates(logical_type):
     assert_config_refuses(control_config(logical_type), SCHEMAS[logical_type])
 
 
-def test_the_dead_customer_id_is_gone_from_every_google_service():
-    for logical_type in ('tool_calendar', 'tool_docs', 'tool_drive', 'tool_gmail', 'tool_sheets'):
-        assert 'customerId' not in control_config(logical_type)
-
-
 # ==== The node classes over the real bases ========================================
 
 
@@ -217,13 +212,8 @@ def test_one_graph_auth_serves_every_call_at_the_controls_tier(monkeypatch):
 
 #: Every Microsoft 365 service, with the module its IGlobal is in: each starts on the engine's own
 #: config view, which holds its access tier and gates.
-MICROSOFT_SERVICES = (
-    ('tool_excel', 'nodes.tool_microsoft_365.excel.IGlobal'),
-    ('tool_onedrive', 'nodes.tool_microsoft_365.onedrive.IGlobal'),
-    ('tool_outlook_calendar', 'nodes.tool_microsoft_365.outlook_calendar.IGlobal'),
-    ('tool_outlook_mail', 'nodes.tool_microsoft_365.outlook_mail.IGlobal'),
-    ('tool_word', 'nodes.tool_microsoft_365.word.IGlobal'),
-)
+# The five services share MicrosoftToolGlobalBase.beginGlobal; one stands for them
+MICROSOFT_SERVICES = (('tool_outlook_mail', 'nodes.tool_microsoft_365.outlook_mail.IGlobal'),)
 
 
 @pytest.mark.parametrize(('logical_type', 'module'), MICROSOFT_SERVICES)

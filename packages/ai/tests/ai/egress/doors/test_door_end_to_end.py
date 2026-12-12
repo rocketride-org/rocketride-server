@@ -43,10 +43,7 @@ its pages (its JSON and a comma, ``service._row_bytes``), so ``1 MiB - 1`` and
 chosen so that a bytea row (base64, four characters per three bytes) lands on
 the byte too. Many small rows (3,000 of 1 KiB) cross page boundaries in every
 operation. The module is one xdist group, so its cells run serially on one
-worker. The 50 MB cases (the value is 50,000,000 bytes) are marked
-``slow`` (``-m "not slow"`` skips them): text and json come back whole; a
-bytea of 50 MB is over the 64 MiB result cap as the database writes it (hex,
-two characters a byte), and is refused in words.
+worker.
 
 After every operation the listener holds no unread pages: no cursor is left
 behind.
@@ -90,14 +87,9 @@ MIB = 1024 * 1024
 
 #: The row sizes on the listener's count, by the name a cell carries.
 ROW_SIZES = {
-    '0.5MiB': MIB // 2,
     '1MiB-1': PAGE_BYTES - 1,
     '1MiB+1': PAGE_BYTES + 1,
-    '2MiB': 2 * MIB,
 }
-
-#: The 50 MB cell's value, in bytes (characters for text and json).
-BIG_VALUE = 50_000_000
 
 #: The many-rows cell: rows of 1 KiB values, enough to fill three pages and start a fourth.
 MANY_ROWS, MANY_VALUE = 3000, 1024
@@ -369,9 +361,10 @@ def test_one_row_round_trips_exactly_through_the_real_client_and_listener(fresh,
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)
-@pytest.mark.parametrize('kind', TYPES)
-def test_many_small_rows_cross_page_boundaries_and_round_trip_in_order(fresh, operation, kind):
+def test_many_small_rows_cross_page_boundaries_and_round_trip_in_order(fresh, operation):
     """3,000 rows of 1 KiB, over three pages, come back whole, in order, each exactly; no cursor left."""
+    # One type: each type's row bytes on the listener's count are the single-row cells'
+    kind = 'bytea'
     door = fresh
     started = time.perf_counter()
     sql = f'SELECT i, {_value_sql(kind, MANY_VALUE)} AS v FROM generate_series(1, {MANY_ROWS}) AS i ORDER BY i'
@@ -390,44 +383,6 @@ def test_many_small_rows_cross_page_boundaries_and_round_trip_in_order(fresh, op
         f'\n{operation:8} {kind:6} {MANY_ROWS} x {MANY_VALUE} B: gw.page {len(door.pages)} '
         f'{time.perf_counter() - started:.2f}s'
     )
-
-
-# ==== The matrix: 50 MB ==========================================================
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize('operation', OPERATIONS)
-@pytest.mark.parametrize('kind', TYPES)
-def test_a_50_mb_value_round_trips_or_is_refused_in_words(fresh, operation, kind):
-    """
-    A 50 MB text or json value comes back whole; a 50 MB bytea, over the 64 MiB cap as hex, is refused in words.
-
-    Marked ``slow``; the module's cells run one at a time, so one 50 MB value is in memory at once.
-    """
-    from rocketlib.doors import DoorError, DoorQueryError
-
-    door = fresh
-    started = time.perf_counter()
-    sql = f'SELECT {_value_sql(kind, BIG_VALUE)} AS v'
-
-    if kind == 'bytea':
-        with pytest.raises(DoorError) as refused:
-            _run(door, operation, sql)
-        words = str(refused.value)
-        assert isinstance(refused.value, DoorQueryError) and refused.value.kind == 'overflow', repr(refused.value)
-        assert '64 MiB' in words, words
-        outcome = f'refused: {words[:90]}'
-    else:
-        rows = _run(door, operation, sql)
-        assert len(rows) == 1
-        value = rows[0]['v']
-        assert value == _expected(kind, BIG_VALUE), f'{operation} {kind}: the 50 MB value differs'
-        _check_digest(door, kind, BIG_VALUE, value)
-        del rows, value
-        outcome = 'round-tripped'
-
-    assert door.unread_pages() == 0
-    print(f'\n{operation:8} {kind:6} 50 MB: {outcome} {time.perf_counter() - started:.2f}s')
 
 
 # ==== A cursor's fetch the byte pool cannot take =================================

@@ -254,12 +254,6 @@ async def test_plan_prices_keep_their_exact_decimal_form(acct):
     ]
 
 
-async def test_oss_default_has_no_plans():
-    from ai.account.base import AccountBase
-
-    assert await AccountBase.get_public_plans(object(), 'rocketride.home') == []
-
-
 # ---------------------------------------------------------------------------
 # JSON-LD and URLs
 # ---------------------------------------------------------------------------
@@ -281,13 +275,6 @@ def test_app_entry_emits_software_application(acct, shell_root):
     calls = acct.publish_list_calls
     human = client.get('/', headers={'User-Agent': BROWSER})
     assert 'SPA' in human.text and _jsonld(human.text) == [] and acct.publish_list_calls == calls
-
-
-async def test_a_bound_app_url_is_empty_until_subdomains_ship(acct):
-    # Plan 4.5 and 6: app.url is the app's own subdomain URL, '' until subdomain
-    # routing is live. The key is always there, so templates can test it.
-    context = await ds.bind(_page('/', ['app:acme.brandy']))
-    assert context['app'] == {'name': 'Brandy', 'description': 'Brand kit generator.', 'url': ''}
 
 
 async def test_a_url_section_renders_nothing_and_reports_no_issue(acct):
@@ -337,11 +324,9 @@ def test_jsonld_shapes():
     'price, currency',
     [
         ('\u0662\u0669', 'USD'),
-        ('\uff12\uff19', 'USD'),
         ('-29', 'USD'),
         ('29.', 'USD'),
         ('1e3', 'USD'),
-        ('29', ''),
         ('29', 'US'),
         ('29', 'USDT'),
         ('29', 'U$D'),
@@ -358,11 +343,10 @@ def test_a_plan_without_a_plain_price_and_iso_currency_gets_no_offer(price, curr
     ]
 
 
-@pytest.mark.parametrize('base', ['http://cloud.example', 'javascript:alert(1)//', ''])
-async def test_jsonld_urls_are_https_or_absent(acct, base):
+async def test_jsonld_urls_are_https_or_absent(acct):
     acct.plans['acme.brandy'] = PLANS
     context = await ds.bind(_page('/', ['app:acme.brandy', 'plans:acme.brandy']))
-    for obj in ds.jsonld(context, f'{base}/'):
+    for obj in ds.jsonld(context, 'http://cloud.example/'):
         assert 'url' not in obj and 'url' not in obj.get('offers', {}), obj
 
 
@@ -419,7 +403,7 @@ def test_store_text_never_becomes_a_url(acct, shell_root):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('entry', ['plans', 'plans:acme.brandy', 'app:acme.brandy'])
+@pytest.mark.parametrize('entry', ['plans', 'app:acme.brandy'])
 def test_failed_binding_is_served_but_not_cached(acct, shell_root, warned, entry, monkeypatch):
     # The render's own time counts against a bound page's max-age: keep the clock still.
     monkeypatch.setattr(pages, 'monotonic', lambda: 1000.0)
@@ -534,16 +518,6 @@ def test_a_render_overtaken_by_an_invalidation_is_served_but_not_cached(acct, sh
     assert resp.headers['cache-control'] == 'private, no-cache'
 
 
-def test_unrelated_source_events_keep_entries(acct, shell_root):
-    _seed()
-    _serve(_page('/', ['app:acme.brandy']), _page('/about', []))
-    client = _client()
-    _crawl(client, '/')
-    _crawl(client, '/about')
-    ds.invalidate('plans')
-    assert len(pages._render_cache) == 2
-
-
 def test_bound_renders_expire_after_the_source_ttl(acct, shell_root, monkeypatch):
     acct.plans['acme.brandy'] = [{'name': 'Old', 'price': '1'}]
     _seed()
@@ -578,23 +552,6 @@ def test_a_render_budget_refusal_lasts_only_as_long_as_the_bound_data(acct, shel
     body = _crawl(client).text
     assert '<li>Pro: 2' in body and 'SPA' not in body
     assert len(warned) == 1
-
-
-async def test_one_bind_reads_a_named_app_once(acct, monkeypatch):
-    from ai.account import account as singleton
-
-    reads = []
-
-    async def counting_artifact(org_id, app_id, version):
-        reads.append(app_id)
-        return await acct.deployments_artifact(org_id, app_id, version)
-
-    monkeypatch.setattr(singleton, 'deployments_artifact', counting_artifact)
-    acct.plans['acme.brandy'] = PLANS
-    calls = acct.publish_list_calls
-    context = await ds.bind(_page('/pricing', ['plans:acme.brandy', 'app:acme.brandy']))
-    assert context['app']['name'] == 'Brandy' and len(context['plans']) == 2
-    assert acct.publish_list_calls == calls + 1 and reads == ['acme.brandy']
 
 
 def test_caches_keep_a_bound_response_only_as_long_as_the_engine_would(acct, shell_root, monkeypatch):

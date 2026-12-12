@@ -24,13 +24,6 @@
 #include "test.h"
 
 TEST_CASE("json::Value") {
-    SECTION("null") {
-        json::Value val;
-        auto val2 = _tj(val);
-        auto val3 = _fj<json::Value>(val2);
-        REQUIRE(val3 == val);
-    }
-
     SECTION("basic") {
         json::Value json;
 

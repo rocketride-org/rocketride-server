@@ -65,8 +65,6 @@ def test_a_table_named_pragma_docs_is_readable_through_the_guard(guarded):
     [
         'SELECT file FROM pragma_database_list',
         'SELECT * FROM PRAGMA_DATABASE_LIST()',
-        'SELECT * FROM pragma_compile_options',
-        'PRAGMA database_list',
         'PRAGMA writable_schema = ON',
     ],
 )

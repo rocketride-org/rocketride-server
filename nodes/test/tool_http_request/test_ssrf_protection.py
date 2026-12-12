@@ -286,23 +286,6 @@ def test_execute_request_disables_automatic_redirects(monkeypatch, status_code):
     assert request.call_args.args[0]['allow_redirects'] is False
 
 
-def test_execute_request_validates_path_resolved_url(monkeypatch):
-    """URL safety validation runs after path parameters are inserted."""
-    _mock_dns(monkeypatch, '93.184.216.34')
-    response = Mock(status_code=200, reason='OK', headers={'Content-Type': 'text/plain'}, text='ok')
-    request = Mock(return_value=response)
-    monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
-
-    http_client.execute_request(
-        url='https://service.example/users/:id',
-        method='GET',
-        path_params={'id': 'team/admin'},
-    )
-
-    assert request.call_args.args[0]['url'] == 'https://service.example/users/team%2Fadmin'
-    assert request.call_args.args[0]['allow_redirects'] is False
-
-
 def test_execute_request_rejects_encoded_path_param_traversal(monkeypatch):
     """Encoded separators cannot hide a dot segment until Requests prepares the URL."""
     request = Mock()

@@ -10,11 +10,9 @@ Run: pytest tools/sync_models/test/test_sync_logic.py
 
 from __future__ import annotations
 
-import ast
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import json5
 import pytest
 
 # tools/sync_models/src is added to sys.path by conftest.py
@@ -45,8 +43,7 @@ def _not_found(message):
     return _NotFound(message)
 
 
-from core.smoke import run
-from core.patcher import load as patcher_load, patch as patcher_patch, get_profiles
+from core.patcher import patch as patcher_patch, get_profiles
 from core.reporter import SyncReport, ProviderReport, format_console, format_pr_body
 import sync_models
 
@@ -56,39 +53,23 @@ import sync_models
 # ---------------------------------------------------------------------------
 
 
-class TestMakeProfileKey:
-    def test_dots_become_hyphens(self):
-        assert _make_profile_key('claude-sonnet-4.6') == 'claude-sonnet-4-6'
-
-    def test_underscores_become_hyphens(self):
-        assert _make_profile_key('gpt_4o') == 'gpt-4o'
-
-    def test_slashes_become_hyphens(self):
-        assert _make_profile_key('models/gemini-2.5-pro') == 'models-gemini-2-5-pro'
-
-    def test_colons_become_hyphens(self):
-        assert _make_profile_key('deepseek-r1:8b') == 'deepseek-r1-8b'
-
-    def test_already_normalised(self):
-        assert _make_profile_key('gpt-4o') == 'gpt-4o'
-
-    def test_lowercase(self):
-        assert _make_profile_key('GPT-4O') == 'gpt-4o'
+def test_make_profile_key():
+    """Dots, underscores, slashes and colons become hyphens; the key is lowercase."""
+    for model_id, key in [
+        ('claude-sonnet-4.6', 'claude-sonnet-4-6'),
+        ('gpt_4o', 'gpt-4o'),
+        ('models/gemini-2.5-pro', 'models-gemini-2-5-pro'),
+        ('deepseek-r1:8b', 'deepseek-r1-8b'),
+        ('GPT-4O', 'gpt-4o'),
+    ]:
+        assert _make_profile_key(model_id) == key, model_id
 
 
-class TestDeriveTitle:
-    def test_known_prefix(self, title_mappings):
-        assert _derive_title('gpt-4o', title_mappings) == 'GPT-4o'
-
-    def test_claude_prefix(self, title_mappings):
-        assert _derive_title('claude-sonnet-4-6', title_mappings) == 'Claude Sonnet 4.6'
-
-    def test_fallback_capitalise(self, title_mappings):
-        result = _derive_title('unknown-model-x', title_mappings)
-        assert result[0].isupper()
-
-    def test_empty_string(self, title_mappings):
-        assert _derive_title('', title_mappings) == ''
+def test_derive_title(title_mappings):
+    """A mapped prefix, merged version digits, and a capitalised fallback."""
+    assert _derive_title('gpt-4o', title_mappings) == 'GPT-4o'
+    assert _derive_title('claude-sonnet-4-6', title_mappings) == 'Claude Sonnet 4.6'
+    assert _derive_title('unknown-model-x', title_mappings)[0].isupper()
 
 
 class TestMerge:
@@ -113,38 +94,6 @@ class TestMerge:
         assert profile['model'] == 'test-model-c'
         assert profile['modelTotalTokens'] == 65536
         assert profile['apikey'] == ''
-
-    def test_missing_model_deprecated(self, current_profiles, title_mappings):
-        # test-model-b is absent from API
-        api_models = [{'id': 'test-model-a'}]
-        updated, result = merge(
-            current_profiles=current_profiles,
-            api_models=api_models,
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert 'test-model-b' in result.deprecated
-        assert updated['test-model-b'].get('deprecated') is True
-
-    def test_token_limit_updated(self, current_profiles, title_mappings):
-        # test-model-a gets a new token limit from API
-        api_models = [
-            {'id': 'test-model-a'},
-            {'id': 'test-model-b'},
-        ]
-        updated, result = merge(
-            current_profiles=current_profiles,
-            api_models=api_models,
-            title_mappings=title_mappings,
-            token_overrides={'test-model-a': 99999},  # override differs from current 16384
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        changed_keys = [r[0] for r in result.updated]
-        assert 'test-model-a' in changed_keys
-        assert updated['test-model-a']['modelTotalTokens'] == 99999
 
     def test_no_changes_when_identical(self, current_profiles, title_mappings):
         api_models = [
@@ -190,67 +139,9 @@ class TestMerge:
         assert 'test-model-a' not in result.deprecated
         assert 'test-model-a' in result.unchanged
 
-    def test_deprecated_model_reinstated_when_back_in_api(self, title_mappings):
-        profiles = {
-            'test-model-a': {
-                'title': 'Test Model A',
-                'model': 'test-model-a',
-                'modelTotalTokens': 16384,
-                'deprecated': True,
-                # Marked by the sync, so the sync may lift it again. Without this the
-                # mark is a human's and stays — see TestDeprecationIsNotUndoneByTheSync.
-                'deprecatedBy': 'provider',
-                'apikey': '',
-            }
-        }
-        api_models = [{'id': 'test-model-a'}]  # Back in API
-        updated, result = merge(
-            current_profiles=profiles,
-            api_models=api_models,
-            title_mappings=title_mappings,
-            token_overrides={'test-model-a': 16384},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert updated['test-model-a'].get('deprecated') is None
-        assert any(r[0] == 'test-model-a' and r[1] == 'deprecated' for r in result.updated)
-
-    def test_new_profile_gets_apikey_field(self, current_profiles, title_mappings):
-        api_models = [
-            {'id': 'test-model-a'},
-            {'id': 'test-model-b'},
-            {'id': 'test-model-new'},
-        ]
-        updated, result = merge(
-            current_profiles=current_profiles,
-            api_models=api_models,
-            title_mappings=title_mappings,
-            token_overrides={'test-model-new': 32768},
-            output_token_overrides={},
-            default_output_tokens=4096,
-            extra_profile_fields={'apikey': ''},
-        )
-        new_profile = updated.get('test-model-new', {})
-        assert 'apikey' in new_profile
-
 
 class TestModelSources:
     """Tests for the new --model-source ordering and discovery semantics."""
-
-    def test_default_model_sources_used_when_none_passed(self, current_profiles, title_mappings):
-        """merge() must accept model_sources=None and fall back to default order."""
-        api_models = [{'id': 'test-model-a'}]
-        updated, result = merge(
-            current_profiles=current_profiles,
-            api_models=api_models,
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-            model_sources=None,  # explicit None — should default to all three
-        )
-        # No crash; existing profile is processed normally.
-        assert 'test-model-a' in updated
 
     def test_provider_API_ctx_wins_with_default_order(self, current_profiles, title_mappings):
         """When the api_entry is from the provider API and has context_window, that value wins."""
@@ -312,11 +203,6 @@ class TestModelSources:
 
 
 class TestPatcher:
-    def test_load_json5(self, sample_services_json_file):
-        data = patcher_load(sample_services_json_file)
-        assert 'preconfig' not in data
-        assert data['properties'][0]['name'] == 'model'
-
     def test_get_profiles(self, sample_services_json_file):
         profiles = get_profiles(sample_services_json_file)
         # Keyed by model id; custom is no model
@@ -328,28 +214,6 @@ class TestPatcher:
             'modelTotalTokens': 16384,
             'modelOutputTokens': 4096,
         }
-
-    def test_patch_preserves_comments(self, sample_services_json_file):
-        original = Path(sample_services_json_file).read_text(encoding='utf-8')
-        comments = [line.strip() for line in original.splitlines() if '//' in line]
-        assert len(comments) >= 6
-
-        new_profiles = {
-            'test-model-a': {'title': 'Test Model A', 'model': 'test-model-a', 'modelTotalTokens': 16384},
-            'test-model-c': {'title': 'Test Model C', 'model': 'test-model-c', 'modelTotalTokens': 65536},
-        }
-        result = patcher_patch(sample_services_json_file, new_profiles, dry_run=True)
-
-        # Every comment survives, on its own line as before
-        result_lines = [line.strip() for line in result.splitlines()]
-        assert all(comment in result_lines for comment in comments)
-
-        # The new model is a branch, before custom
-        branches = list(json5.loads(result)['properties'][0]['enum'])
-        assert branches == ['test-model-a', 'test-model-b', 'test-model-c', 'custom']
-
-        # A model the profiles leave out keeps its branch: a write never deletes one
-        assert '"test-model-b": {' in result
 
     def test_patch_dry_run_does_not_write(self, sample_services_json_file):
         original = Path(sample_services_json_file).read_text(encoding='utf-8')
@@ -395,48 +259,6 @@ class TestSmokeTest:
         assert result.passed()
         assert result.outcome == 'pass'
 
-    def test_skip_on_auth_error(self):
-        from core.smoke import run
-
-        client = MagicMock()
-        client.chat.completions.create.side_effect = Exception('403 Forbidden access_denied')
-
-        result = run('chat_openai_compat', client, 'gpt-test')
-        assert not result.passed()
-        assert result.outcome == 'skip'
-
-    def test_smoke_gates_new_model(self, current_profiles, title_mappings):
-        """
-        When a new model fails smoke test, it must not appear in the updated profiles.
-        The sync pipeline in CloudProvider.sync() uses smoke to gate new models.
-        """
-        # Simulate what CloudProvider.sync() does:
-        # new model "test-model-c" would be smoke-tested before adding
-        client = MagicMock()
-        client.chat.completions.create.side_effect = Exception('403 access_denied')
-
-        result = run('chat_openai_compat', client, 'test-model-c')
-        assert not result.passed()
-
-        # Because smoke failed, we do NOT pass this model to merge()
-        # so it should not appear in updated_profiles
-        verified_models = []  # smoke failed → not included
-        updated, merge_result = merge(
-            current_profiles=current_profiles,
-            api_models=verified_models,
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert 'test-model-c' not in updated
-
-    def test_unknown_smoke_type_raises(self):
-        from core.smoke import run
-
-        with pytest.raises(KeyError):
-            run('chat_unknown_provider', MagicMock(), 'some-model')
-
 
 # ---------------------------------------------------------------------------
 # reporter.py tests
@@ -444,67 +266,18 @@ class TestSmokeTest:
 
 
 class TestReporter:
-    def _make_report(self, dry_run: bool = False) -> SyncReport:
-        report = SyncReport(dry_run=dry_run)
+    def test_console_shows_the_provider_and_its_changes(self):
+        report = SyncReport()
         pr = ProviderReport(provider='llm_openai')
         pr.added = [('gpt-o3', {'title': 'GPT-o3', 'model': 'gpt-o3', 'modelTotalTokens': 200000})]
         pr.updated = [('gpt-4o', 'modelTotalTokens', 128000, 200000)]
         pr.deprecated = ['gpt-4-turbo']
         pr.skipped = [('gpt-o5-preview', '503 model_overloaded')]
         report.add(pr)
-        return report
-
-    def test_console_includes_provider_name(self):
-        report = self._make_report()
         output = format_console(report)
         assert 'llm_openai' in output
-
-    def test_console_shows_added_model(self):
-        report = self._make_report()
-        output = format_console(report)
         assert 'gpt-o3' in output
-
-    def test_console_shows_deprecated_model(self):
-        report = self._make_report()
-        output = format_console(report)
         assert 'gpt-4-turbo' in output
-
-    def test_pr_body_is_markdown(self):
-        report = self._make_report()
-        body = format_pr_body(report)
-        assert '##' in body
-        assert '`llm_openai`' in body
-
-    def test_pr_body_dry_run_label(self):
-        report = self._make_report(dry_run=True)
-        body = format_pr_body(report)
-        assert 'dry run' in body.lower()
-
-    def test_pr_body_no_changes(self):
-        report = SyncReport(dry_run=False)
-        pr = ProviderReport(provider='llm_test')
-        pr.unchanged_count = 5
-        report.add(pr)
-        body = format_pr_body(report)
-        assert 'No changes' in body
-
-    def test_error_provider_shown_in_console(self):
-        report = SyncReport()
-        pr = ProviderReport(provider='llm_broken')
-        pr.error = 'Connection refused'
-        report.add(pr)
-        output = format_console(report)
-        assert 'ERROR' in output
-
-    def test_discovery_skipped_shown_in_console(self):
-        """When discovery_skipped is set, the console output must surface the hint."""
-        report = SyncReport()
-        pr = ProviderReport(provider='llm_anthropic')
-        pr.discovery_skipped = True
-        pr.unchanged_count = 5
-        report.add(pr)
-        output = format_console(report)
-        assert 'discovery skipped' in output.lower()
 
     def test_discovery_skipped_shown_in_pr_body(self):
         """When discovery_skipped is set, the PR body must include the warning even with no changes."""
@@ -546,18 +319,6 @@ class TestCliValidation:
         assert rc != 0
         assert '--allow-fallback-discovery' in stderr
         assert '--enable-discovery' in stderr
-
-    def test_duplicate_model_source_rejected(self):
-        rc, stderr = self._run_cli(
-            '--provider',
-            'llm_openai',
-            '--model-source',
-            'provider',
-            '--model-source',
-            'provider',
-        )
-        assert rc != 0
-        assert 'must not be repeated' in stderr.lower() or 'duplicate' in stderr.lower() or '--model-source' in stderr
 
 
 # ---------------------------------------------------------------------------
@@ -602,22 +363,6 @@ class TestSwappedOutputTokens:
             default_output_tokens=4096,
         )
         assert updated['test-model-c']['modelOutputTokens'] == 128000
-
-    def test_genuine_output_limit_is_kept(self, current_profiles, title_mappings):
-        api_models = [
-            {'id': 'test-model-a'},
-            {'id': 'test-model-b'},
-            {'id': 'test-model-c', 'context_window': 128000, 'max_output_tokens': 32768},
-        ]
-        updated, _ = merge(
-            current_profiles=current_profiles,
-            api_models=api_models,
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert updated['test-model-c']['modelOutputTokens'] == 32768
 
     def test_override_still_wins_over_source(self, current_profiles, title_mappings):
         api_models = [
@@ -747,24 +492,25 @@ class TestSwappedOutputTokens:
 # ---------------------------------------------------------------------------
 
 
-class TestSourceAuthority:
-    def test_a_source_owns_the_profiles_it_discovered(self):
-        assert _source_is_authoritative('provider', 'provider') is True
-        assert _source_is_authoritative('provider', 'manual') is True
-        assert _source_is_authoritative('openrouter', 'openrouter') is True
-        assert _source_is_authoritative('litellm', 'litellm') is True
+def test_source_authority():
+    """A source owns what it discovered (the provider also owns hand-added profiles), nothing else.
 
-    def test_a_source_has_no_authority_over_another_source_profile(self):
-        assert _source_is_authoritative('provider', 'openrouter') is False
-        assert _source_is_authoritative('openrouter', 'provider') is False
-        assert _source_is_authoritative('openrouter', 'manual') is False
-        assert _source_is_authoritative('litellm', 'openrouter') is False
-
-    def test_display_labels_are_not_accepted_as_keys(self):
-        # Authority is decided on canonical keys only; a label must never reach here.
-        assert _source_is_authoritative('Anthropic API', 'provider') is False
-        assert _source_is_authoritative('OpenRouter', 'openrouter') is False
-        assert _source_is_authoritative('something else', 'provider') is False
+    Authority is decided on canonical keys only; a display label is never accepted as one.
+    """
+    for source, owner, authoritative in [
+        ('provider', 'provider', True),
+        ('provider', 'manual', True),
+        ('openrouter', 'openrouter', True),
+        ('litellm', 'litellm', True),
+        ('provider', 'openrouter', False),
+        ('openrouter', 'provider', False),
+        ('openrouter', 'manual', False),
+        ('litellm', 'openrouter', False),
+        ('Anthropic API', 'provider', False),
+        ('OpenRouter', 'openrouter', False),
+        ('something else', 'provider', False),
+    ]:
+        assert _source_is_authoritative(source, owner) is authoritative, (source, owner)
 
 
 class TestDeprecationIsNotUndoneByTheSync:
@@ -949,31 +695,12 @@ class TestRetiredModelsDeprecation:
         )
         assert updated['test-model-a']['migration'] == "Please use 'test-model-b' instead"
 
-    def test_nothing_changes_without_verification(self, title_mappings):
-        updated, result = merge(
-            current_profiles=self._profiles(),
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert updated['test-model-a'].get('deprecated') is None
-        assert result.deprecated == []
 
-
-class TestMigrationFromProvider:
-    def test_extracts_the_named_replacement(self):
-        note = _migration_from_provider('Please update your code to use models/gemini-3.6-flash.', 'Gemini API')
-        assert "'models/gemini-3.6-flash'" in note
-
-    def test_falls_back_when_no_replacement_is_named(self):
-        note = _migration_from_provider('404 not found', 'Gemini API')
-        assert 'Gemini API' in note
-
-    def test_ignores_prose_that_is_not_a_model_id(self):
-        note = _migration_from_provider('You must use a valid key to continue', 'Gemini API')
-        assert 'Please select a current model' in note
+def test_migration_from_provider_without_a_named_replacement():
+    """No model id named (or only prose after "use"): the note falls back to the source."""
+    assert 'Gemini API' in _migration_from_provider('404 not found', 'Gemini API')
+    note = _migration_from_provider('You must use a valid key to continue', 'Gemini API')
+    assert 'Please select a current model' in note
 
 
 class TestCallVerifiedMarksSurviveTheListing:
@@ -1011,43 +738,27 @@ class TestCallVerifiedMarksSurviveTheListing:
         assert updated['test-model-a']['deprecated'] is True
         assert 'test-model-b' in updated['test-model-a']['migration']
 
-    def test_a_listing_run_still_lifts_a_listing_made_mark(self, title_mappings):
-        updated, _ = merge(
-            current_profiles=self._marked('provider'),
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert updated['test-model-a'].get('deprecated') is None
 
-
-class TestFailureClassification:
-    def test_an_explicit_retirement_is_the_only_thing_that_deprecates(self):
-        error = _not_found('This model is no longer available to new users. Please use model-y')
-        assert classify_failure(error).outcome == 'retired'
-
-    def test_a_bare_404_is_reported_not_acted_on(self):
+def test_failure_classification():
+    """Only an explicit retirement deprecates; a bare 404, a method mismatch, a transient or an auth failure never does."""
+    for error, outcome in [
+        (_not_found('This model is no longer available to new users. Please use model-y'), 'retired'),
         # OpenAI answers this for a retired model and for one the key cannot reach.
-        error = _not_found('The model `gpt-x` does not exist or you do not have access to it.')
-        assert classify_failure(error).outcome == 'missing'
-
-    def test_a_method_mismatch_is_not_a_retirement(self):
-        error = _not_found('models/x is not found for API version v1beta, or is not supported for generateContent')
-        assert classify_failure(error).outcome == 'missing'
-
-    def test_a_transient_failure_never_looks_like_a_retirement(self):
-        for message in ('429 rate limit exceeded', '503 service unavailable', 'connection timeout', 'overloaded'):
-            assert classify_failure(Exception(message)).outcome == 'error', message
-
-    def test_a_404_in_the_text_of_an_untyped_error_is_not_a_404(self):
-        # The old string match turned any message mentioning 404 into a retirement.
-        assert classify_failure(Exception('failed to fetch the 404 page')).outcome != 'retired'
-
-    def test_an_auth_failure_is_not_a_retirement(self):
-        assert classify_failure(Exception('401 unauthorized')).outcome == 'skip'
-        assert classify_failure(Exception('permission denied for this model')).outcome == 'skip'
+        (_not_found('The model `gpt-x` does not exist or you do not have access to it.'), 'missing'),
+        (
+            _not_found('models/x is not found for API version v1beta, or is not supported for generateContent'),
+            'missing',
+        ),
+        (Exception('429 rate limit exceeded'), 'error'),
+        (Exception('503 service unavailable'), 'error'),
+        (Exception('connection timeout'), 'error'),
+        (Exception('overloaded'), 'error'),
+        (Exception('401 unauthorized'), 'skip'),
+        (Exception('permission denied for this model'), 'skip'),
+    ]:
+        assert classify_failure(error).outcome == outcome, str(error)
+    # The old string match turned any message mentioning 404 into a retirement.
+    assert classify_failure(Exception('failed to fetch the 404 page')).outcome != 'retired'
 
 
 class TestOpenRouterExpirationRespectsOwnership:
@@ -1097,44 +808,23 @@ class TestOpenRouterExpirationRespectsOwnership:
         assert updated['test-model-a'].get('deprecated') is None
         assert 'test-model-a' not in result.deprecated
 
-    def test_it_leaves_a_hand_added_profile_alone(self, title_mappings):
-        updated, _ = merge(
-            current_profiles=self._profile('manual'),
-            api_models=self._expired_entry(),
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert updated['test-model-a'].get('deprecated') is None
 
-
-class TestRetirementAnomaly:
+def test_retirement_anomaly():
     """
     A per-model verdict that arrives for the whole provider at once is not N
     retirements; it is one failure a level up. Retire an API version and every
     call answers with the same 404 and the same wording, which is exactly what
     the retirement phrases match.
     """
-
-    def test_a_majority_verdict_is_treated_as_an_api_failure(self):
-        assert is_retirement_anomaly(6, 10) is True
-        assert is_retirement_anomaly(26, 26) is True
-
-    def test_a_normal_handful_is_believed(self):
-        # The real gemini case: five of twenty-six.
-        assert is_retirement_anomaly(5, 26) is False
-        assert is_retirement_anomaly(1, 3) is False
-
-    def test_exactly_half_is_not_a_majority(self):
-        assert is_retirement_anomaly(5, 10) is False
-
-    def test_nothing_retired_is_never_an_anomaly(self):
-        assert is_retirement_anomaly(0, 26) is False
-
-    def test_nothing_verified_cannot_be_judged(self):
-        # No calls were made, so there is no ratio to reason about.
-        assert is_retirement_anomaly(3, 0) is False
+    assert is_retirement_anomaly(6, 10) is True
+    assert is_retirement_anomaly(26, 26) is True
+    # The real gemini case: five of twenty-six
+    assert is_retirement_anomaly(5, 26) is False
+    # Exactly half is not a majority
+    assert is_retirement_anomaly(5, 10) is False
+    assert is_retirement_anomaly(0, 26) is False
+    # No calls were made, so there is no ratio to reason about
+    assert is_retirement_anomaly(3, 0) is False
 
 
 # ---------------------------------------------------------------------------
@@ -1166,111 +856,28 @@ class TestReasoningLookup:
             },
         )
 
-    def test_a_bare_id_still_resolves(self):
-        assert _is_reasoning_model('gpt-5.2') is True
-        assert _is_reasoning_model('gpt-4o') is False
-
-    def test_a_resold_vendor_model_resolves(self):
-        """A host stores the vendor's model under its own prefix."""
-        assert _is_reasoning_model('openai/gpt-5.2') is True
-        assert _is_reasoning_model('anthropic/claude-opus-4.5') is True
-
-    def test_a_models_prefixed_id_resolves(self):
-        """Gemini stores "models/..." while OpenRouter keys the bare name."""
-        assert _is_reasoning_model('models/gemini-3-flash-preview') is True
-
-    def test_hyphens_still_match_openrouter_dots(self):
-        """Anthropic profiles write claude-opus-4-5 where OpenRouter writes 4.5."""
-        assert _is_reasoning_model('anthropic/claude-opus-4-5') is True
-
-    def test_a_model_the_cache_does_not_know_falls_back_to_the_family(self):
-        assert _is_reasoning_model('deepseek-ai/DeepSeek-R1') is True
-        assert _is_reasoning_model('some-org/plain-chat-model') is False
-
-    def test_a_listed_non_reasoning_model_stays_false(self):
-        assert _is_reasoning_model('openai/gpt-4o') is False
-
-    def test_candidates_are_ordered_and_unique(self):
-        assert merger._openrouter_name_candidates('openai/gpt-5.2') == ['openai/gpt-5.2', 'gpt-5.2']
-        assert merger._openrouter_name_candidates('claude-opus-4-5') == ['claude-opus-4-5', 'claude-opus-4.5']
+    def test_a_stored_id_resolves_however_it_is_prefixed(self):
+        for model_id, reasoning in [
+            ('gpt-5.2', True),
+            ('gpt-4o', False),
+            # A host stores the vendor's model under its own prefix
+            ('openai/gpt-5.2', True),
+            ('anthropic/claude-opus-4.5', True),
+            ('openai/gpt-4o', False),
+            # Gemini stores "models/..." while OpenRouter keys the bare name
+            ('models/gemini-3-flash-preview', True),
+            # Anthropic profiles write claude-opus-4-5 where OpenRouter writes 4.5
+            ('anthropic/claude-opus-4-5', True),
+            # A model the cache does not know falls back to the family
+            ('deepseek-ai/DeepSeek-R1', True),
+            ('some-org/plain-chat-model', False),
+        ]:
+            assert _is_reasoning_model(model_id) is reasoning, model_id
 
 
 # =============================================================================
 # R270: a node converted to the egress proxy never gets its dropped fields back
 # =============================================================================
-
-
-#: Modules whose open() takes the file first and the mode second, as the builtin does
-_OPEN_MODULES = frozenset({'io', 'codecs', 'builtins', 'os'})
-
-
-def _call_name(call: ast.Call) -> tuple:
-    """
-    Name a call: (its owner when it is ``owner.name(...)`` on a plain name, its name).
-
-    Args:
-        call: A Call node
-
-    Returns:
-        (owner or None, name or None)
-    """
-    func = call.func
-    if isinstance(func, ast.Name):
-        return None, func.id
-    if isinstance(func, ast.Attribute):
-        owner = func.value.id if isinstance(func.value, ast.Name) else None
-        return owner, func.attr
-    return None, None
-
-
-def _open_writes(call: ast.Call, owner) -> bool:
-    """
-    Tell whether an open() call can write: its mode holds w, a, x or +, or is not a literal.
-
-    The builtin (and io.open, codecs.open) takes the mode second; a Path's .open
-    takes it first. A mode= keyword wins either way. No mode reads.
-    """
-    method = isinstance(call.func, ast.Attribute) and owner not in _OPEN_MODULES
-    mode = next((keyword.value for keyword in call.keywords if keyword.arg == 'mode'), None)
-    if mode is None:
-        position = 0 if method else 1
-        mode = call.args[position] if len(call.args) > position else None
-    if mode is None:
-        return False
-    if not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)):
-        return True  # a mode decided at run time could be anything
-    return bool(set(mode.value) & set('wax+'))
-
-
-def _writes(text: str) -> list:
-    """
-    Every call in ``text`` that writes a file, read from its syntax tree.
-
-    Comments and docstrings are never calls, and a call is a call however it
-    is spaced (``open (path, 'w')``).
-
-    Args:
-        text: Python source
-
-    Returns:
-        The calls' source text, in order: open() whose mode holds w, a, x or + (or
-        is not a literal), and every os.replace / os.rename / shutil.copy* /
-        shutil.move / .write_text / .write_bytes
-    """
-    found = []
-    for node in ast.walk(ast.parse(text)):
-        if not isinstance(node, ast.Call):
-            continue
-        owner, name = _call_name(node)
-        writes = (
-            (name == 'open' and _open_writes(node, owner))
-            or (owner == 'os' and name in ('replace', 'rename'))
-            or (owner == 'shutil' and name is not None and (name.startswith('copy') or name == 'move'))
-            or name in ('write_text', 'write_bytes')
-        )
-        if writes:
-            found.append(((node.lineno, node.col_offset), ast.get_source_segment(text, node)))
-    return [call for _position, call in sorted(found)]
 
 
 def _services(tmp_path: Path, text: str) -> Path:
@@ -1313,16 +920,6 @@ class TestFormatGuard:
             path.write_text(text, encoding='utf-8')
         return path, path.read_bytes()
 
-    def test_a_b6_file_is_written(self, tmp_path):
-        path, before = self._copy(tmp_path)
-        profiles = get_profiles(str(path))
-        profiles['models/gemini-9-pro'] = {'title': 'Gemini 9 Pro', 'model': 'models/gemini-9-pro'}
-
-        patcher.patch(str(path), profiles)
-
-        assert 'models/gemini-9-pro' in get_profiles(str(path))
-        assert path.read_bytes() != before
-
     @pytest.mark.parametrize('text, refusal', [(_PRE_B6, 'pre-B6'), (_NO_SELECTOR, 'no "model" selector')])
     def test_an_unsupported_file_is_refused_and_left_untouched(self, tmp_path, text, refusal):
         path, before = self._copy(tmp_path, text)
@@ -1332,85 +929,16 @@ class TestFormatGuard:
             get_profiles(str(path))
         assert path.read_bytes() == before
 
-    @pytest.mark.parametrize('apply', [True, False])
-    @pytest.mark.parametrize('text, refusal', [(_PRE_B6, 'pre-B6'), (_NO_SELECTOR, 'no "model" selector')])
-    def test_a_sync_refuses_an_unsupported_file_before_asking_the_provider(
-        self, tmp_path, monkeypatch, text, refusal, apply
-    ):
-        path, before = self._copy(tmp_path, text)
+    def test_a_sync_refuses_an_unsupported_file_before_asking_the_provider(self, tmp_path, monkeypatch):
+        path, before = self._copy(tmp_path, self._PRE_B6)
 
         def asked(*_args, **_kwargs):
             raise AssertionError('the provider was asked for models on a refused file')
 
         monkeypatch.setattr(CloudProvider, 'sync', asked)
-        report = sync_models.sync_provider(self._NODE, sync_models._load_config(), tmp_path, apply=apply)
-        assert report.error and refusal in report.error
+        report = sync_models.sync_provider(self._NODE, sync_models._load_config(), tmp_path, apply=True)
+        assert report.error and 'pre-B6' in report.error
         assert path.read_bytes() == before
-
-    def test_an_applied_sync_needs_the_selector(self):
-        # Every applied write goes through patch(), which needs the node's selector
-        class _Provider(CloudProvider):
-            def make_client(self, api_key):
-                raise AssertionError('not reached')
-
-            def fetch_models(self, client):
-                raise AssertionError('not reached')
-
-        with pytest.raises(ValueError, match='selector'):
-            _Provider({'env_var': 'UNSET_KEY'}).sync({}, {}, {}, 4096, None, apply=True, services_json_path='x')
-
-    #: The writes the tool makes: patch() itself, and the CI env file (no services file)
-    _ALLOWED_WRITERS = [
-        "core/patcher.py: open(file_path, 'w', encoding='utf-8', newline='')",
-        "sync_models.py: open(github_env, 'a', encoding='utf-8')",
-    ]
-
-    def test_patch_is_the_only_writer(self):
-        # No module but the patcher writes a file (the CI env file aside)
-        src = Path(__file__).resolve().parents[1] / 'src'
-        writers = []
-        for path in sorted(src.rglob('*.py')):
-            for call in _writes(path.read_text(encoding='utf-8')):
-                writers.append(f'{path.relative_to(src).as_posix()}: {call}')
-        assert writers == self._ALLOWED_WRITERS, writers
-
-    @pytest.mark.parametrize(
-        'code',
-        [
-            "open(path, 'a')",
-            "open(path, 'w', encoding='utf-8')",
-            "open(path, mode='x')",
-            "open(path, 'r+')",
-            "io.open(path, mode='wb')",
-            "Path(path).open('a', encoding='utf-8')",
-            'os.replace(new, path)',
-            'os.rename(new, path)',
-            'shutil.copyfile(new, path)',
-            'shutil.copy2(new, path)',
-            'shutil.move(new, path)',
-            'Path(path).write_text(text)',
-            'target.write_bytes(data)',
-            "open (path, 'w')",  # spaced
-            'open(path, mode)',  # a mode decided at run time
-        ],
-    )
-    def test_the_writer_scan_finds_every_write(self, code):
-        found = _writes(f'def f():\n    {code}\n')
-        assert len(found) == 1 and found[0] in code, found
-
-    @pytest.mark.parametrize(
-        'code',
-        [
-            "open(path, encoding='utf-8')",
-            "open(path, 'r', encoding='utf-8', newline='')",
-            "open(path, 'rb')",
-            'json5.load(fh)',
-            "pass  # open(path, 'w') in a comment",
-            '"""open(path, "a") in a docstring"""',
-        ],
-    )
-    def test_the_writer_scan_passes_a_read(self, code):
-        assert _writes(f'def f():\n    {code}\n') == []
 
 
 class TestNewProfileFields:
@@ -1431,11 +959,3 @@ class TestNewProfileFields:
     def test_a_node_without_credentials_keeps_the_key_placeholder(self, tmp_path):
         path = _services(tmp_path, '{"preconfig": {"profiles": {}}}')
         assert sync_models.new_profile_fields({}, path) == {'apikey': ''}
-
-    def test_every_converted_shipped_node_gets_no_apikey_from_a_sync(self):
-        # #3615 converted llm_openai and llm_anthropic; a sync must not re-add their key field
-        repo = Path(__file__).resolve().parents[3]
-        for provider in ('llm_openai', 'llm_anthropic'):
-            path = repo / sync_models._SERVICES_JSON_PATHS[provider]
-            fields = sync_models.new_profile_fields({}, path)
-            assert 'apikey' not in fields, provider

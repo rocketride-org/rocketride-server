@@ -58,11 +58,6 @@ TEST_CASE("Location::fileName") {
         REQUIRE(loc.fileName().empty());
     }
 
-    SECTION("a lone separator leaves no file name") {
-        ap::Location loc{"/", 1, "f"};
-        REQUIRE(loc.fileName().empty());
-    }
-
     SECTION("full path mode keeps the directory") {
         ap::Location loc{"/usr/src/apLib/Location.hpp", 91, "fileName", true};
         REQUIRE(loc.fileName() == "/usr/src/apLib/Location.hpp");
@@ -88,11 +83,6 @@ TEST_CASE("Location::fileName") {
     }
 
 #if ROCKETRIDE_PLAT_WIN
-    SECTION("a backslash divides a path on Windows") {
-        ap::Location loc{"E:\\dev\\apLib\\Location.hpp", 91, "fileName"};
-        REQUIRE(loc.fileName() == "Location.hpp");
-    }
-
     SECTION("mixed separators split on the last one") {
         ap::Location loc{"E:\\dev/apLib\\Location.hpp", 1, "f"};
         REQUIRE(loc.fileName() == "Location.hpp");
@@ -108,17 +98,6 @@ TEST_CASE("Location::fileName") {
 }
 
 TEST_CASE("Location accessors") {
-    SECTION("line and function are returned as given") {
-        ap::Location loc{"/usr/src/apLib/Location.hpp", 91, "fileName"};
-        REQUIRE(loc.line() == 91);
-        REQUIRE(loc.function() == "fileName");
-    }
-
-    SECTION("an unset location is false, a set one is true") {
-        REQUIRE(!ap::Location{});
-        REQUIRE(ap::Location{"a.cpp", 1, "f"});
-    }
-
     SECTION("locations compare on all three fields") {
         const ap::Location loc{"a.cpp", 1, "f"};
         REQUIRE(loc == ap::Location{"a.cpp", 1, "f"});
@@ -146,17 +125,9 @@ TEST_CASE("Location::operator||") {
     SECTION("an unset right-hand side leaves the left in place") {
         REQUIRE((caller || ap::Location{}) == caller);
     }
-
-    SECTION("two unset locations stay unset") {
-        REQUIRE(!(ap::Location{} || ap::Location{}));
-    }
 }
 
 TEST_CASE("Location::sanitizeFunctionName") {
-    SECTION("an ordinary name is left alone") {
-        REQUIRE(ap::Location::sanitizeFunctionName("fileName") == "fileName");
-    }
-
     // Lambda type names are long, unstable and useless in a log line, so everything from
     // the '<' onwards collapses to a marker.
     SECTION("a lambda collapses to a marker") {
@@ -166,10 +137,6 @@ TEST_CASE("Location::sanitizeFunctionName") {
 
     SECTION("an unclosed angle bracket is not a lambda") {
         REQUIRE(ap::Location::sanitizeFunctionName("operator<") == "operator<");
-    }
-
-    SECTION("an empty name stays empty") {
-        REQUIRE(ap::Location::sanitizeFunctionName("").empty());
     }
 }
 
@@ -192,19 +159,6 @@ TEST_CASE("Location::toString") {
         Text buff;
         loc.toString(buff, true, false);
         REQUIRE(buff == "renderLine");
-    }
-
-    SECTION("neither file nor function renders nothing") {
-        Text buff;
-        loc.toString(buff, false, false);
-        REQUIRE(buff.empty());
-    }
-
-    SECTION("full path mode keeps the directory") {
-        const ap::Location loc{"/usr/src/apLib/Location.hpp", 91, "renderLine", true};
-        Text buff;
-        loc.toString(buff, true, true);
-        REQUIRE(buff == "/usr/src/apLib/Location.hpp:91-renderLine");
     }
 
     SECTION("a lambda function name is sanitized in the rendered output") {

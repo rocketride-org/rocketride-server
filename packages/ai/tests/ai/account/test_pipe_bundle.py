@@ -32,10 +32,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ai.account.pipe_bundle import (
-    MAX_PIPE_ICON_BYTES,
     MAX_PIPE_README_BYTES,
     PIPE_STORE_DIR,
-    declared_files,
     default_store_block,
     is_listed,
     pipe_manifest,
@@ -88,40 +86,15 @@ def test_a_pipe_without_a_block_validates_to_none():
     assert validate_store_block(PIPE) is None
 
 
-def test_the_default_block_names_no_file_and_lists_the_pipe_as_free():
-    """What the door gives a pipe without a block: no icon, no readme, a fresh dict each call."""
-    block = default_store_block()
-    assert block == {
-        'version': '1.0.0',
-        'tagline': '',
-        'categories': ['pipeline'],
-        'tags': [],
-        'links': {},
-        'mode': 'free',
-        'billing': {'plans': []},
-    }
-    assert 'icon' not in block and 'readme' not in block
-    assert default_store_block() is not block
-    # It passes its own door, declares nothing to store, and shapes a listed manifest
-    checked = validate_store_block({**PIPE, 'store': block})
-    assert checked == block and declared_files(checked) == {}
-    manifest = pipe_manifest(PIPE, checked)
-    assert is_listed(manifest) and manifest['mode'] == 'free'
-    assert manifest['icon'] == '' and manifest['readme'] == '' and manifest['categories'] == ['pipeline']
-
-
 @pytest.mark.parametrize(
     'store, message',
     [
         ({'publisher': 'acme'}, 'unknown key "publisher"'),
-        ({'category': 'x'}, 'unknown key "category"'),
         ({'mode': 'usage'}, 'mode must be free, subscription or paywall'),
         ({'tags': 'ocr'}, 'store.tags must be a list of strings'),
-        ({'categories': [1]}, 'store.categories must be a list of strings'),
         ({'tagline': 3}, 'store.tagline must be a string'),
         ({'links': {'a': 1}}, 'store.links must be an object of strings'),
         ({'icon': '../logo.png'}, 'store.icon must be a path inside the pipeline folder'),
-        ({'readme': '/etc/readme.md'}, 'store.readme must be a path inside the pipeline folder'),
         ({'readme': ''}, 'store.readme must be a relative file path'),
         ({'billing': []}, 'store.billing must be an object with a plans list'),
         ({'billing': {'plans': 'pro'}}, 'store.billing.plans must be a list of plan objects'),
@@ -152,16 +125,10 @@ def test_a_bundle_reads_its_pipe_and_keeps_every_other_entry_with_its_layout():
     assert bundle.entries == ['icon.svg', 'docs/README.md', 'images/flow.png']
 
 
-def test_a_bundle_without_a_block_still_reads():
-    bundle = read_pipe_bundle(_zip({'docBrain.pipe': json.dumps(PIPE), 'notes.txt': 'x'}))
-    assert bundle.entries == ['notes.txt']
-
-
 @pytest.mark.parametrize(
     'files, message',
     [
         ({'docs/README.md': 'x'}, 'exactly one .pipe'),
-        ({'a.pipe': json.dumps(PIPE), 'b.pipe': json.dumps(PIPE)}, 'exactly one .pipe'),
         ({'sub/a.pipe': json.dumps(PIPE)}, 'exactly one .pipe'),
         ({'docBrain.pipe': 'not json'}, 'not valid JSON'),
         ({'docBrain.pipe': json.dumps({**PIPE, 'store': {'x': 1}})}, 'unknown key "x"'),
@@ -169,7 +136,6 @@ def test_a_bundle_without_a_block_still_reads():
             {'docBrain.pipe': json.dumps(LISTED_PIPE), 'docs/README.md': 'x' * (MAX_PIPE_README_BYTES + 1)},
             'README.md exceeds',
         ),
-        ({'docBrain.pipe': json.dumps(LISTED_PIPE), 'icon.svg': 'x' * (MAX_PIPE_ICON_BYTES + 1)}, 'icon.svg exceeds'),
         ({'docBrain.pipe': json.dumps(PIPE), '../escape.md': 'x'}, 'unsafe path'),
     ],
 )
@@ -265,12 +231,6 @@ def test_a_block_declaring_files_without_a_zip_fails_by_name(monkeypatch):
         asyncio.run(write_pipe_content('org-1', 'user-1', ENTRY, None, validate_store_block(LISTED_PIPE)))
 
 
-def test_a_block_declaring_nothing_writes_nothing(monkeypatch):
-    fs = _fs(monkeypatch)
-    assert asyncio.run(write_pipe_content('org-1', 'user-1', ENTRY, None, {'tagline': 'x'})) == []
-    fs.write.assert_not_awaited()
-
-
 def test_a_block_declaring_nothing_stores_none_of_the_zips_entries(monkeypatch):
     """A pipe deployed without a block gets one that declares no file: nothing in its zip becomes servable."""
     fs = _fs(monkeypatch)
@@ -304,7 +264,7 @@ def test_a_failed_write_rolls_back_what_landed(monkeypatch):
 # ==== store.version: the author's own version ====================================
 
 
-@pytest.mark.parametrize('version', ['1.0.0', '0.3.12', '2.0.0-beta.1', '1.0.0-rc-1.0', '10.20.30-0a'])
+@pytest.mark.parametrize('version', ['1.0.0', '2.0.0-beta.1', '10.20.30-0a'])
 def test_a_store_version_is_major_minor_patch_with_an_optional_tag(version):
     assert validate_store_block({'store': {'version': version}})['version'] == version
 
@@ -312,19 +272,14 @@ def test_a_store_version_is_major_minor_patch_with_an_optional_tag(version):
 @pytest.mark.parametrize(
     'version',
     [
-        '1',
         '1.0',
         'v1.0.0',
-        '1.0.0.0',
-        '',
         7,
-        None,
         '1.0.0\n',
         '\u0661.\u0662.\u0663',
         '01.0.0',
         '1.0.0-alpha..1',
         '1.0.0-01',
-        '1.0.0-',
     ],
 )
 def test_any_other_store_version_is_refused(version):

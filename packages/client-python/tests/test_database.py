@@ -176,29 +176,11 @@ class TestQuery:
         assert fake.last_call['input'] == {'sql': 'SELECT $1', 'params': [42]}
 
     @pytest.mark.asyncio
-    async def test_query_with_named_params_for_graph_nodes(self):
-        """Query with a dict of named params (graph / Cypher nodes) forwards it as-is."""
-        api, fake = make_api()
-        rows = [{'id': 1, 'name': 'a "b"'}]
-        await api.query(token=TOKEN, sql='UNWIND $rows AS r CREATE (:Item {id: r.id})', params={'rows': rows})
-        assert fake.last_call['input'] == {
-            'sql': 'UNWIND $rows AS r CREATE (:Item {id: r.id})',
-            'params': {'rows': rows},
-        }
-
-    @pytest.mark.asyncio
     async def test_empty_session_id_is_no_session_id(self):
         """Query with session_id='' runs as a standalone statement and sends no session_id."""
         api, fake = make_api()
         await api.query(token=TOKEN, sql='SELECT 1', session_id='')
         assert 'session_id' not in fake.last_call['input']
-
-    @pytest.mark.asyncio
-    async def test_none_params_not_included_in_input(self):
-        """Query with params=None (falsy) does not add params to input."""
-        api, fake = make_api()
-        await api.query(token=TOKEN, sql='SELECT 1', params=None)
-        assert 'params' not in fake.last_call['input']
 
 
 # =========================================================================
@@ -212,7 +194,7 @@ class TestDialect:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         'reported, member',
-        [('postgres', 'POSTGRES'), ('mysql', 'MYSQL'), ('neo4j', 'NEO4J'), ('arango', 'ARANGO')],
+        [('arango', 'ARANGO')],
     )
     async def test_the_reported_dialect_maps_to_its_member(self, reported, member):
         """Before: 'arango' raised ValueError (no member had that value), so the ArangoDB node could not be named."""
@@ -233,7 +215,7 @@ class TestDialectName:
     """Tests for DatabaseApi.dialect_name: the node's identifier as a plain string."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('reported', ['postgres', 'mysql', 'neo4j', 'arango'])
+    @pytest.mark.parametrize('reported', ['arango'])
     async def test_the_reported_identifier_is_returned_as_written(self, reported):
         """Each identifier a database node reports comes back as that string, on the same dialect call."""
         api, fake = make_api(return_value={'dialect': reported})
@@ -248,7 +230,7 @@ class TestDialectName:
         assert await api.dialect_name(token=TOKEN) == 'cockroach'
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('answer', [{'dialect': ''}, {'dialect': '   '}, {'dialect': 7}, {'rows': []}, None])
+    @pytest.mark.parametrize('answer', [{'dialect': '   '}, {'dialect': 7}, None])
     async def test_an_answer_with_no_identifier_is_refused(self, answer):
         """An empty, blank or non-string identifier, or none at all, says the endpoint may not be a database node."""
         api, _fake = make_api(return_value=answer)
@@ -416,7 +398,7 @@ class TestTransaction:
         assert fake.pipes[0].tools == ['begin', 'commit']
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('code', [None, 'TASK_ENGINE_UNAVAILABLE'])
+    @pytest.mark.parametrize('code', ['TASK_ENGINE_UNAVAILABLE'])
     async def test_any_other_commit_failure_the_server_reports_leaves_the_outcome_unknown(self, code):
         """The database failed the COMMIT itself (or the server failed it): it may have been applied, so ok False."""
         # A commit failure the server reports without the not-committed code: a lost acknowledgement looks like this

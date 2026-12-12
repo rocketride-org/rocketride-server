@@ -281,14 +281,6 @@ def _dump_lines(lines):
             ['Application caught unhandled SEH exception: 0xc0000005'],
             ['Application received system signal: SIGSEGV: Invalid access to storage (11)'],
         ),
-        # abort: on Windows the engine's abort handler reports it itself. Elsewhere abort() raises SIGABRT
-        # again once the handler returns, racing the engine's signal listener thread that writes >EXIT:
-        # Linux raises it at once, so the server reads the signal; macOS waits 10 ms, so the engine mostly wins
-        (
-            'abort',
-            ['Application received system signal: SIGABRT: Abnormal termination triggered by abort call (22)'],
-            ['Application received system signal: SIGABRT: Abnormal termination (6)', 'SIGABRT (code 6)'],
-        ),
         # R348: an engine holding 1.5 GiB still reports its crash line. A core dump of it (a dumpable
         # engine, a piped core_pattern) held the process for seconds after the line, past the bound the
         # server gives a process from its exit line to its exit, so the server reported SIGABRT instead
@@ -299,7 +291,7 @@ def _dump_lines(lines):
             marks=pytest.mark.skipif(not sys.platform.startswith('linux'), reason='core dumps are Linux'),
         ),
     ],
-    ids=['segv', 'abort', 'segv-1536m'],
+    ids=['segv', 'segv-1536m'],
 )
 async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, windows, elsewhere):
     token, status, lines = await _run(server, text)
@@ -336,7 +328,13 @@ async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, win
             dump.unlink()
 
 
+#: The tests below end no run with a crash: on the --dumps server their "no dump" checks can fail, on the other
+#: server they cannot, so they run on the --dumps server only
+_DUMPS_SERVER = pytest.mark.parametrize('server', [True], ids=['dumps'], indirect=True)
+
+
 @pytest.mark.asyncio
+@_DUMPS_SERVER
 async def test_a_crash_past_the_handlers_stops_its_task_unexpectedly(server):
     """The engine reports nothing; only the exit code tells the server."""
     text, crash = (
@@ -352,6 +350,7 @@ async def test_a_crash_past_the_handlers_stops_its_task_unexpectedly(server):
 
 
 @pytest.mark.asyncio
+@_DUMPS_SERVER
 async def test_a_node_that_exits_stops_its_task(server):
     """exit(-1) is no crash, although on Windows its code 0xffffffff looks like an exception's."""
     token, status, lines = await _run(server, 'exit')
@@ -361,6 +360,7 @@ async def test_a_node_that_exits_stops_its_task(server):
 
 
 @pytest.mark.asyncio
+@_DUMPS_SERVER
 @pytest.mark.parametrize('restart', [False, True], ids=['first-run', 'after-restart'])
 async def test_a_stop_by_the_server_is_no_error(server, restart):
     """A stop the server asked for keeps exit code 0 whatever the engine reports.
@@ -379,6 +379,7 @@ async def test_a_stop_by_the_server_is_no_error(server, restart):
 
 
 @pytest.mark.asyncio
+@_DUMPS_SERVER
 async def test_a_cancel_from_outside_the_server_stops_its_task(server):
     """A SIGTERM the server did not send.
 

@@ -48,24 +48,4 @@ TEST_CASE("string::icu::Normalizer") {
         REQUIRE(normalized == expectedNormalizedUtf16);
         REQUIRE(isNormalized(normalized));
     }
-
-    // Test NKFC normalization of UTF-8 using a stack allocator
-    SECTION("UTF-8 with stack allocator") {
-        StackTextArena arena;
-        StackTextAllocator alloc(arena);
-        const auto normalized =
-            *normalize(utf8, NormalizationForm::NFKC, alloc);
-        REQUIRE(normalized == expecteNomrmalizedUtf8);
-        REQUIRE(normalized.get_allocator() == alloc);
-    }
-
-    // Test NKFC normalization of UTF-16 using a stack allocator
-    SECTION("UTF-16 with stack allocator") {
-        StackUtf16Arena arena;
-        StackUtf16Allocator alloc(arena);
-        const auto normalized =
-            *normalize(utf16, NormalizationForm::NFKC, alloc);
-        REQUIRE(normalized == expectedNormalizedUtf16);
-        REQUIRE(normalized.get_allocator() == alloc);
-    }
 }

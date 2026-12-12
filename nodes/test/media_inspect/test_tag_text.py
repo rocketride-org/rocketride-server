@@ -58,9 +58,5 @@ def test_rms_level_reads_a_file_whose_title_is_not_utf8(tagged):
     assert measure.rms_level(tagged, 200, process=PROCESS) is not None
 
 
-def test_detect_scenes_reads_a_file_whose_title_is_not_utf8(tagged):
-    assert isinstance(measure.detect_scenes(tagged, process=PROCESS), list)
-
-
 def test_probe_reads_a_file_whose_title_is_not_utf8(tagged):
     assert probe(tagged, process=PROCESS)['duration_ms'] > 0

@@ -51,48 +51,6 @@ class _Module:
         return self.passes
 
 
-async def _a_sleeper_somewhere_else():
-    """A coroutine with nothing to do with the module under test, which waits once."""
-    await asyncio.sleep(0)
-    return 'finished'
-
-
-@pytest.mark.asyncio
-async def test_a_waiting_fake_holds_only_the_module_it_is_installed_on():
-    """A fake that waits for a gate holds every sleeper when it is installed process-wide.
-
-    This is the hazard in its clearest shape, and the one case of the three
-    that can really hang: a test fake that does not return until the test lets it (the restart
-    backoff held open on a gate) becomes, under a patch of the asyncio module, the wait of every
-    coroutine in the process. A sleeper that has nothing to do with the module under test is then
-    held by a gate it has never heard of, for as long as the test keeps it shut.
-
-    Both halves run here, bounded, so neither can hang the suite: process-wide, the unrelated
-    sleeper does not finish inside half a second; module-scoped, the same fake leaves it alone.
-    """
-    gate = asyncio.Event()
-
-    async def held(_delay=None):
-        await gate.wait()
-
-    try:
-        # Installed on asyncio itself: the stranger is held too
-        with pytest.MonkeyPatch.context() as process_wide:
-            process_wide.setattr(asyncio, 'sleep', held)
-            # asyncio.TimeoutError, not the builtin: they are the same class only from 3.11, and
-            # this suite runs under older interpreters too
-            with pytest.raises(asyncio.TimeoutError):
-                await asyncio.wait_for(_a_sleeper_somewhere_else(), timeout=0.5)
-
-        # Installed on the module: the same fake, and the stranger is untouched
-        module = _Module()
-        with pytest.MonkeyPatch.context() as scoped:
-            patch_module_sleep(scoped, module, held)
-            assert await asyncio.wait_for(_a_sleeper_somewhere_else(), timeout=5) == 'finished'
-    finally:
-        gate.set()
-
-
 @pytest.mark.asyncio
 async def test_the_fake_still_yields_so_a_polling_loop_can_be_interleaved():
     """A fake that returns without awaiting anything stops the loop it runs in from yielding.

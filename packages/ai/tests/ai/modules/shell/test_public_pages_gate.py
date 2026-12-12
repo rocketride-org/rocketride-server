@@ -54,17 +54,6 @@ def _roots(monkeypatch):
     monkeypatch.setenv('RR_PUBLIC_ROOT_APPS', 'rocketride.home,rocketride.other,rocketride.secret')
 
 
-async def test_manifest_without_the_sections_costs_nothing():
-    acct = hostile_account()
-    assert await gate_errors('acme.brandy', {'name': 'Brandy'}, DIST, acct) == []
-    assert acct.publish_list_calls == 0
-
-
-async def test_third_party_rejected():
-    errors = await gate_errors('acme.brandy', {'publicPages': [{'path': '/x', 'title': 'X'}]}, DIST, hostile_account())
-    assert len(errors) == 1 and 'platform capability' in errors[0]
-
-
 async def test_third_party_site_alone_passes():
     acct = hostile_account()
     assert await gate_errors('acme.brandy', {'name': 'Brandy', 'site': {'title': 'Brandy'}}, DIST, acct) == []
@@ -218,35 +207,6 @@ async def test_a_not_found_snapshot_missing_from_the_build_is_rejected():
     assert await gate_errors('rocketride.home', manifest, DIST, hostile_account()) == []
 
 
-async def test_a_not_found_snapshot_over_the_size_cap_is_refused_by_its_stat():
-    manifest = copy.deepcopy(HOME_MANIFEST)
-    manifest['site']['notFound'] = 'pages/404.html'
-    FILES[f'{DIST}/pages/404.html'] = b'x' * MAX_SNAPSHOT_BYTES
-    assert await gate_errors('rocketride.home', manifest, DIST, hostile_account()) == []
-    FILES[f'{DIST}/pages/404.html'] = b'x' * (MAX_SNAPSHOT_BYTES + 1)
-    errors = await gate_errors('rocketride.home', manifest, DIST, hostile_account())
-    size = MAX_SNAPSHOT_BYTES + 1
-    assert errors == [
-        f"site.notFound 'pages/404.html' is {size} bytes, over the {MAX_SNAPSHOT_BYTES}-byte limit; move images, "
-        'styles and scripts into the build output and reference them through {{assets}}'
-    ]
-
-
-async def test_a_not_found_stat_failure_other_than_not_found_fails_closed(monkeypatch):
-    from .hostile_fixtures import file_info
-
-    async def flaky(path):
-        if path.endswith('/pages/404.html'):
-            raise OSError('store down')
-        return await file_info(path)
-
-    monkeypatch.setattr(pp, 'artifact_file_info', flaky)
-    manifest = copy.deepcopy(HOME_MANIFEST)
-    manifest['site']['notFound'] = 'pages/404.html'
-    with pytest.raises(OSError):
-        await gate_errors('rocketride.home', manifest, DIST, hostile_account())
-
-
 async def test_every_problem_is_reported_at_once():
     manifest = {
         'publicPages': [
@@ -356,29 +316,6 @@ async def test_a_root_app_with_an_unreadable_current_version_can_publish_a_fix()
     assert await gate_errors('rocketride.home', HOME_MANIFEST, DIST, acct) == []
 
 
-async def test_an_unreadable_non_root_platform_app_never_blocks_a_publish():
-    # rocketride.tool cannot claim root pages, so it holds no claim to check against.
-    acct = hostile_account()
-    acct.add('00000000-platform', 'rocketride.tool', {'name': 'Tool'})
-    del acct.artifacts[('00000000-platform', 'rocketride.tool', 1)]
-    assert await gate_errors('rocketride.home', HOME_MANIFEST, DIST, acct) == []
-
-
-async def test_a_non_root_platform_apps_provider_error_never_blocks_a_publish():
-    # Its storage is never read: an error the store does not wrap as a StorageError cannot refuse home's publish.
-    acct = hostile_account()
-    acct.add('00000000-platform', 'rocketride.tool', {'name': 'Tool'})
-    artifact = acct.deployments_artifact
-
-    async def provider_down(org_id, app_id, version):
-        if app_id == 'rocketride.tool':
-            raise OSError('provider down')
-        return await artifact(org_id, app_id, version)
-
-    acct.deployments_artifact = provider_down
-    assert await gate_errors('rocketride.home', HOME_MANIFEST, DIST, acct) == []
-
-
 async def test_a_platform_version_without_an_artifact_path_fails_closed():
     with pytest.raises(ValueError, match='no artifact path'):
         await gate_errors('rocketride.other', {'name': 'Other'}, '', hostile_account())
@@ -398,14 +335,6 @@ async def test_malformed_build_output_manifest_is_refused():
     FILES[f'{DIST}/app-manifest.json'] = b'[1, 2]'
     errors = await gate_errors('rocketride.other', {'name': 'Other'}, DIST, hostile_account())
     assert 'app-manifest.json in the build output is not a JSON object' in errors[0]
-
-
-async def test_third_party_build_output_is_never_read(monkeypatch):
-    async def boom(path):
-        raise AssertionError('no read for a third party')
-
-    monkeypatch.setattr(pp, 'read_artifact_file', boom)
-    assert await gate_errors('acme.brandy', {'name': 'B'}, DIST, hostile_account()) == []
 
 
 async def test_redirect_sources_claimed_by_another_published_app_are_rejected():

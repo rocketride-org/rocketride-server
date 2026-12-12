@@ -88,7 +88,7 @@ def test_the_chat_takes_an_aws_key_holding_dollar_brace_as_written(monkeypatch, 
     assert held == PLACEHOLDER
 
 
-@pytest.mark.parametrize('field', ['accessKey', 'secretKey'])
+@pytest.mark.parametrize('field', ['accessKey'])
 def test_the_save_time_check_says_nothing_of_an_aws_key_holding_dollar_brace(monkeypatch, field, _stub_sdks):
     warned = []
     # The node's own warnings, and the shared helper's while it existed

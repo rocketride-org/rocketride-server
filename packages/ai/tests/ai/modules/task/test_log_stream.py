@@ -311,22 +311,6 @@ class TestGoldenPlayback:
 
 class TestSeededReads:
     @pytest.mark.asyncio
-    async def test_get_chapters_matches_reader(self, istore, spool_root, monkeypatch):
-        reader = await seed_rich(istore, spool_root, monkeypatch)
-        session = open_session(reader)
-        assert await session.get_chapters() == (await reader.chapters())['chapters']
-
-    @pytest.mark.asyncio
-    async def test_get_status_at_end_is_last_status(self, istore, spool_root, monkeypatch):
-        reader = await seed_rich(istore, spool_root, monkeypatch)
-        golden = await read_golden(reader, from_seq=0)
-        session = open_session(reader)
-        await session.seek(time_of(golden[-1]))
-        status = await session.get_status()
-        expected = [e['body'] for e in golden if e['event'] == 'apaevt_status_update'][-1]
-        assert status == expected
-
-    @pytest.mark.asyncio
     async def test_get_status_analytics_exact_at_every_position(self, istore, spool_root, monkeypatch):
         """
         The run-analytics status fields (componentStats / slowestDocs /

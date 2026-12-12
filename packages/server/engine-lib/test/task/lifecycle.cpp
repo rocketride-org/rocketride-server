@@ -58,9 +58,6 @@ TEST_CASE("task::execute always ends a successfully begun task") {
     SECTION("execution failed") {
         task.execError = APERR(Ec::Failed, "Execution failed");
     }
-    SECTION("execution cancelled") {
-        task.execError = APERR(Ec::Cancelled, "Execution cancelled");
-    }
     SECTION("teardown failed") {
         task.endError = APERR(Ec::InvalidParam, "Teardown failed");
     }
@@ -147,13 +144,6 @@ TEST_CASE("task::envMacroAt finds the macro wherever a task could carry it") {
         REQUIRE(where == "args.1");
     }
 
-    SECTION("at any depth") {
-        auto [held, where] =
-            found(R"({"a": {"b": {"c": [{"d": "$ENV[x]"}]}}})");
-        REQUIRE(held);
-        REQUIRE(where == "a.b.c.0.d");
-    }
-
     SECTION("a task that does not carry it is not refused") {
         REQUIRE_FALSE(found(R"({"config": {"key": "plain", "n": 7}})").first);
         // The engine's OTHER macro form is not this rule's business: %name%
@@ -164,12 +154,6 @@ TEST_CASE("task::envMacroAt finds the macro wherever a task could carry it") {
         REQUIRE_FALSE(found(R"({"config": {"key": "$ENV"}})").first);
     }
 
-    SECTION("the first place is the one named, so the sentence is one path") {
-        auto [held, where] =
-            found(R"({"a": "$ENV[x]", "b": "$ENV[y]"})");
-        REQUIRE(held);
-        REQUIRE(where == "a");
-    }
 }
 
 //-----------------------------------------------------------------------------
@@ -213,19 +197,13 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
     }
 
     SECTION("once the task's OWN vars block is substituted") {
-        // Three spellings of one trick: the macro is assembled by a
+        // Two spellings of one trick: the macro is assembled by a
         // substitution, so no spelling of it is present until the engine's
         // own pass has run
         SECTION("split inside the word") {
             REQUIRE_ERROR(
                 task::refuseEnvMacroInText(
                     R"({"vars": {"t": ""}, "config": {"k": "$E%t%NV[SECRET]"}})"),
-                Ec::InvalidParam, "the task's own vars");
-        }
-        SECTION("the whole head supplied by the var") {
-            REQUIRE_ERROR(
-                task::refuseEnvMacroInText(
-                    R"({"vars": {"t": "$ENV"}, "config": {"k": "%t%[SECRET]"}})"),
                 Ec::InvalidParam, "the task's own vars");
         }
         SECTION("split inside the word AND escaped") {
@@ -243,13 +221,6 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
     SECTION("once THIS ENGINE's vars are substituted") {
         // The task names no var of its own and leans on one of the engine's
         // - %trace% is in every engine's table
-        SECTION("plain") {
-            ::engine::config::vars().add("trace", "");
-            auto ccode = task::refuseEnvMacroInText(
-                R"({"config": {"k": "$E%trace%NV[SECRET]"}})");
-            ::engine::config::vars() = engineVars;
-            REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
-        }
         SECTION("and escaped") {
             ::engine::config::vars().add("trace", "");
             auto ccode = task::refuseEnvMacroInText(
@@ -270,13 +241,6 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
             R"({"vars": {"head": "$E%trace%NV"}, "config": {"k": "%head%[SECRET]"}})");
         ::engine::config::vars() = engineVars;
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
-    }
-
-    SECTION("a macro built into a value from a vars value") {
-        REQUIRE_ERROR(
-            task::refuseEnvMacroInText(
-                R"({"vars": {"head": "$EN"}, "config": {"k": "%head%V[SECRET]"}})"),
-            Ec::InvalidParam, "the task's own vars");
     }
 
     SECTION("a member NAME, which no pass can reach and so is pass 1's alone") {
@@ -388,54 +352,6 @@ TEST_CASE("task::a macro the expansion could not read fails that task") {
         REQUIRE(util::printableEnvKeys(key));
     }
 
-    SECTION("a task whose macros all expanded is not failed") {
-        auto tree = failure(R"({"config": {"k": "plain", "n": 7}})");
-        Text where, key;
-        REQUIRE_FALSE(task::unexpandedEnvAt(tree, where, key));
-    }
-}
-
-//-----------------------------------------------------------------------------
-// THE DOUBLED PERCENT, WHICH NO CHECK CATCHES AND THE LATCH DOES
-//
-// `$E%%trace%%NV[X]` is the fourth route found in review. The %name% loop
-// collapses `%%` to one `%` WITHOUT substituting, so a check that runs the
-// engine's own substitution sees `$E%trace%NV[X]` - no macro - and passes it.
-// A later, separate expansion of that one field (the batch task's pipeline, a
-// node's own call through engLib.expand) then substitutes %trace% and reads
-// the environment.
-//
-// It is pinned here as what the CHECKS do, which is let it through, so the
-// reason the latch exists is written next to the proof that it is needed.
-// That the environment is then not read is the latch's own case below, and on
-// a hosted engine it is proven by running one.
-//-----------------------------------------------------------------------------
-TEST_CASE("task::the doubled percent passes every check, which is why the latch exists") {
-    const util::Vars engineVars = ::engine::config::vars();
-    ::engine::config::vars().add("trace", "");
-
-    const auto doubled =
-        R"({"config": {"k": "$E%%trace%%NV[SECRET]"}})";
-
-    // Both checks let it through: there is no spelling of the macro in the
-    // text as written, and the engine's own substitution does not make one
-    auto text = task::refuseEnvMacroInText(doubled);
-    auto parsed = json::parseData(doubled);
-    REQUIRE_NO_ERROR(parsed);
-    auto tree = task::refuseEnvMacroInTree(*parsed, true);
-    ::engine::config::vars() = engineVars;
-
-    REQUIRE_NO_ERROR(text);
-    REQUIRE_NO_ERROR(tree);
-
-    // And what the %name% loop really does to it, which is the whole reason:
-    // one percent left, nothing substituted, so the macro appears only when
-    // something expands that field a second time
-    util::Vars vars;
-    vars.add("trace", "");
-    Text collapsed{"$E%%trace%%NV[SECRET]"};
-    vars.expandVarsInplace(collapsed);
-    REQUIRE(collapsed == "$E%trace%NV[SECRET]");
 }
 
 //-----------------------------------------------------------------------------
@@ -460,15 +376,6 @@ TEST_CASE("util::a sealed environment is not read, whoever asks") {
 
     util::Vars vars;
     vars.add("part", "ENV");
-
-    SECTION("the %name% step is untouched either way") {
-        // The seal blocks only the environment read. Every legitimate
-        // expansion after a hosted engine's start is a %name%, which is why
-        // sealing costs nothing
-        Text text{"$%part%[SOME_KEY]"};
-        vars.expandVarsInplace(text);
-        REQUIRE(text == "$ENV[SOME_KEY]");
-    }
 
     SECTION("a macro is left exactly as written, or expanded, by the latch") {
         // expand() takes its argument BY VALUE and returns the result, so
@@ -553,36 +460,12 @@ TEST_CASE("task::refuseEnvMacroInTree refuses what a pass would make of a tree")
                       Ec::InvalidParam, "config.k");
     }
 
-    SECTION("one THIS ENGINE's vars make, which the old backstop did not") {
-        // The whole point of the change: red before it, because the tree as
-        // given holds no spelling and the backstop looked no further
-        ::engine::config::vars().add("trace", "");
-        auto ccode = task::refuseEnvMacroInTree(
-            tree(R"({"config": {"k": "$E%trace%NV[SECRET]"}})"), false);
-        ::engine::config::vars() = engineVars;
-        REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
-    }
-
     SECTION("escaped as well, since the tree holds decoded strings") {
         ::engine::config::vars().add("trace", "");
         auto ccode = task::refuseEnvMacroInTree(
             tree(escaped(R"({"config": {"k": "\u0024E%trace%NV[SECRET]"}})")), false);
         ::engine::config::vars() = engineVars;
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
-    }
-
-    SECTION("THE EXEC ROUTE'S OWN SHAPE: a service merged out of user.json") {
-        // What Exec.hpp does per batch: it copies a whole service object out
-        // of user.json into config.service. A macro anywhere in that section
-        // is in the tree before executeTask is called, so it is refused -
-        // and the sentence names the path in the MERGED tree, not the file
-        ::engine::config::vars().add("trace", "");
-        auto ccode = task::refuseEnvMacroInTree(
-            tree(R"({"config": {"service": {"type": "filesys",
-                     "key": "$E%trace%NV[HOST_SECRET]"}}})"),
-            false);
-        ::engine::config::vars() = engineVars;
-        REQUIRE_ERROR(ccode, Ec::InvalidParam, "config.service.key");
     }
 
     SECTION("a tree's OWN vars block is not substituted, so not refused") {

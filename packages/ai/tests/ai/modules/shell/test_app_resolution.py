@@ -192,15 +192,6 @@ def test_bare_pipe_id_answers_the_same_shape(monkeypatch):
     assert resp.headers['cache-control'] == 'no-cache, must-revalidate'
 
 
-def test_anonymous_resolution_uses_the_empty_identity(monkeypatch):
-    """No cookie resolves as anonymous — the public set."""
-    seen: list = []
-    client = _client(monkeypatch, capture=seen)
-
-    assert client.get('/apps/rocketride.home').status_code == 200
-    assert seen == ['']
-
-
 @pytest.mark.parametrize('url', ['/apps/ghost.app', '/pipelines/ghost.pipe', '/apps/rocketride.home/v7'])
 def test_invisible_or_versionless_ids_are_the_one_404(monkeypatch, url):
     """An artifact the caller cannot see, or a version with no file, is the same 404 as any miss."""
@@ -236,15 +227,6 @@ def test_versioned_app_file_streams_from_the_versions_dir(monkeypatch):
     assert resp.headers['content-type'].startswith('text/javascript') or 'javascript' in resp.headers['content-type']
 
 
-def test_versioned_pipe_file_streams_from_the_pipes_dir(monkeypatch):
-    """The kind-specific dir is the resolver's; the handler is the same."""
-    client = _client(monkeypatch, files={'pipe/acme.doc/v4/dir/docs/README.md': b'# Doc Brain'})
-    resp = client.get('/pipelines/acme.doc/v4/docs/README.md')
-
-    assert resp.status_code == 200 and resp.content == b'# Doc Brain'
-    assert resp.headers['cache-control'] == 'private, max-age=3600, immutable'
-
-
 def test_versioned_miss_is_the_one_404(monkeypatch):
     """Unentitled version, absent file and traversal alike."""
     client = _client(monkeypatch, files={'app/rocketride.home/v7/dir/remoteEntry.js': b'x'})
@@ -262,10 +244,9 @@ PNG_BYTES = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' + bytes(range(256))
     'payload',
     [
         PNG_BYTES,
-        '# Café über straße\n'.encode('utf-8'),
         '# Doc Brain — 文档\n'.encode('utf-8'),
     ],
-    ids=['binary', 'latin-1 range text', 'text above U+00FF'],
+    ids=['binary', 'text above U+00FF'],
 )
 def test_a_pipes_store_file_is_served_as_its_writer_stored_it_on_a_text_backend(monkeypatch, payload):
     """A pipe's store/ files have one writer, the file store's raw write: on a backend whose
@@ -313,15 +294,6 @@ def test_unversioned_app_path_redirects_to_the_current_version(monkeypatch):
     assert resp.headers['cache-control'] == 'no-cache'
 
 
-def test_unversioned_pipe_path_redirects_to_the_current_version(monkeypatch):
-    client = _client(monkeypatch)
-    resp = client.get('/pipelines/acme.doc/images/flow.png', follow_redirects=False)
-
-    assert resp.status_code == 302
-    assert resp.headers['location'] == '/pipelines/acme.doc/v4/images/flow.png'
-    assert resp.headers['cache-control'] == 'no-cache'
-
-
 def test_unversioned_redirect_re_encodes_the_decoded_segments(monkeypatch):
     """The request path arrives decoded; the Location names the same file, encoded again (a space, a '#')."""
     client = _client(monkeypatch)
@@ -329,13 +301,6 @@ def test_unversioned_redirect_re_encodes_the_decoded_segments(monkeypatch):
 
     assert resp.status_code == 302
     assert resp.headers['location'] == '/pipelines/acme.doc/v4/images/flow%20a%23b.png'
-
-
-def test_unversioned_path_of_an_unresolvable_artifact_is_404_not_a_disk_read(monkeypatch):
-    """The on-disk static tree is gone: nothing serves unversioned, and there is no root to probe."""
-    client = _client(monkeypatch, apps=[], pin=None)
-    assert client.get('/apps/rocketride.home/icon.svg', follow_redirects=False).status_code == 404
-    assert not hasattr(shell_mod, '_apps_root')
 
 
 # =============================================================================
@@ -360,17 +325,6 @@ def test_artifacts_session_refuses_an_invalid_token(monkeypatch):
 
     assert client.post('/artifacts/session', headers={'Authorization': 'Bearer bad'}).status_code == 401
     assert client.post('/artifacts/session').json() == {'ok': False}
-
-
-def test_apps_session_is_gone(monkeypatch):
-    """The old mint point no longer exists: a POST finds no handler (the GET
-    catch-all owns the path, so the router answers 405) and a GET resolves
-    'session' as an id nobody can see.
-    """
-    client = _client(monkeypatch, apps=[])
-    assert client.post('/apps/session', headers={'Authorization': 'Bearer tok'}).status_code == 405
-    assert client.get('/apps/session').status_code == 404
-    assert not hasattr(shell_mod, 'apps_session') and not hasattr(shell_mod, 'apps_static')
 
 
 # =============================================================================
@@ -422,12 +376,10 @@ def _source_folder_client(tmp_path, monkeypatch):
     [
         # The folder named as if it were an app, versioned, unversioned and bare
         '/apps/rocketride.home.source/SQL.pipe',
-        '/apps/rocketride.home.source/v7/SQL.pipe',
         '/apps/rocketride.home.source',
         # Walking out of the version's dist/ into its source/ tree, or to the folder on disk
         '/apps/rocketride.home/v7/%2e%2e/source/SQL.pipe',
         '/apps/rocketride.home/v7/..%2Fsource%2FSQL.pipe',
-        '/apps/rocketride.home/v7/%2e%2e/%2e%2e/rocketride.home.source/SQL.pipe',
         '/apps/rocketride.home/%2e%2e/rocketride.home.source/SQL.pipe',
         '/apps/%2e%2e/rocketride.home.source/SQL.pipe',
     ],

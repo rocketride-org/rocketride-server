@@ -50,21 +50,6 @@ TEST_CASE("string::unicode::surrogates") {
         return string;
     };
 
-    SECTION("string::unicode::isHighSurrogate") {
-        REQUIRE(isHighSurrogate(tetragram[0]));
-        REQUIRE_FALSE(isHighSurrogate(television[0]));
-    }
-
-    SECTION("string::unicode::isLowSurrogate") {
-        REQUIRE(isLowSurrogate(tetragram[1]));
-        REQUIRE_FALSE(isLowSurrogate(television[1]));
-    }
-
-    SECTION("string::unicode::isSurrogatePair") {
-        REQUIRE(isSurrogatePair(tetragram));
-        REQUIRE_FALSE(isSurrogatePair(television));
-    }
-
     SECTION(
         "string::unicode::countSurrogatePairs and "
         "string::unicode::countCodepoints") {

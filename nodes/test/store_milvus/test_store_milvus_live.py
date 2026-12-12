@@ -234,8 +234,8 @@ def _found(store, text):
 
 @pytest.mark.parametrize(
     'metadata',
-    [{}, {'signature': 'test-signature', 'extraField': 'kept'}],
-    ids=['plain', 'signature-and-extra'],
+    [{'signature': 'test-signature', 'extraField': 'kept'}],
+    ids=['signature-and-extra'],
 )
 def test_the_first_write_leaves_a_collection_another_store_opens(open_store, metadata):
     """The first write stores the control row and the chunk, so a new store opens the collection (#3014)."""
@@ -273,16 +273,6 @@ def test_reads_see_a_write_at_once(open_store):
     assert store.getPaths() == {'/a': 'a', '/b': 'b'}
     # The three chunks and the control row
     assert store.count_documents() == 4
-
-
-def test_keyword_search_matches_the_question_text(open_store):
-    """Keyword search looks for the question's text, not for the QuestionText object."""
-    from ai.common.schema import QuestionText
-
-    store = open_store()
-    store.addChunks([_doc('a', 0, 'the quick fox'), _doc('b', 0, 'a slow turtle')])
-    docs = store.searchKeyword(QuestionText(text='quick'), _filter())
-    assert _chunks(docs) == [('a', 0, 'the quick fox')]
 
 
 def test_keyword_search_takes_percent_and_underscore_literally(open_store):

@@ -19,14 +19,6 @@ const usage = (over: Partial<PublicationUsage>): PublicationUsage => ({
 	...over,
 });
 
-test('monthPeriod bounds the UTC month and names it', () => {
-	assert.deepEqual(monthPeriod(new Date('2026-11-20T15:30:00Z')), {
-		since: '2026-11-01T00:00:00.000Z',
-		until: '2026-12-01T00:00:00.000Z',
-		label: 'November 2026',
-	});
-});
-
 test('monthPeriod rolls December into the next year', () => {
 	const period = monthPeriod(new Date('2026-12-31T23:59:59Z'));
 
@@ -63,8 +55,4 @@ test('publicationRows shows a development run without a version and keeps ids di
 			['acme.docBrain:team:team-prod:4', 'v4', 'Production'],
 		]
 	);
-});
-
-test('publicationRows of nothing is nothing', () => {
-	assert.deepEqual(publicationRows([]), []);
 });

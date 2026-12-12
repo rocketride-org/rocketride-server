@@ -106,28 +106,8 @@ def _run(coro):
 # =============================================================================
 
 
-def test_sse_reaches_the_callback_of_its_request_tree():
-    """An event carrying the pipe's traceId reaches that pipe's callback, with its type and data."""
-    client, _ = _make_client([{'pipeId': 7, 'traceId': 'n.e.1'}])
-    seen = []
-
-    async def on_sse(kind, data):
-        seen.append((kind, data))
-
-    async def run():
-        pipe = DataMixin.DataPipe(client, token='tok', mime_type='text/plain', on_sse=on_sse)
-        await pipe.open()
-        event = _sse(7, 'n.e.1', 'thinking')
-        event['body']['data'] = {'step': 1}
-        await client.on_event(event)
-
-    _run(run())
-    assert seen == [('thinking', {'step': 1})]
-    assert list(client._sse_pipe_callbacks) == ['n.e.1']
-
-
 def test_a_late_event_of_a_closed_pipe_never_reaches_the_next_pipe_on_its_slot():
-    """The engine reuses slot 7; the closed request's event finds no callback, the new one's reaches the new pipe."""
+    """The engine reuses slot 7; the closed request's event finds no callback, the new one's reaches the new pipe with its data."""
     # open A, close A, open B on the SAME slot
     client, _ = _make_client([{'pipeId': 7, 'traceId': 'n.e.1'}, {}, {'pipeId': 7, 'traceId': 'n.e.2'}])
     seen = []
@@ -136,7 +116,7 @@ def test_a_late_event_of_a_closed_pipe_never_reaches_the_next_pipe_on_its_slot()
         seen.append(('first', kind))
 
     async def second(kind, data):
-        seen.append(('second', kind))
+        seen.append(('second', kind, data))
 
     async def run():
         pipe_a = DataMixin.DataPipe(client, token='tok', mime_type='text/plain', on_sse=first)
@@ -145,10 +125,12 @@ def test_a_late_event_of_a_closed_pipe_never_reaches_the_next_pipe_on_its_slot()
         pipe_b = DataMixin.DataPipe(client, token='tok', mime_type='text/plain', on_sse=second)
         await pipe_b.open()
         await client.on_event(_sse(7, 'n.e.1', 'late'))
-        await client.on_event(_sse(7, 'n.e.2', 'chunk'))
+        event = _sse(7, 'n.e.2', 'chunk')
+        event['body']['data'] = {'step': 1}
+        await client.on_event(event)
 
     _run(run())
-    assert seen == [('second', 'chunk')]
+    assert seen == [('second', 'chunk', {'step': 1})]
     assert list(client._sse_pipe_callbacks) == ['n.e.2']
 
 

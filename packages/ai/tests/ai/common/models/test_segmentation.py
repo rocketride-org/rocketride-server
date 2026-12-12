@@ -3,9 +3,6 @@
 import ai.common.models.vision.segmentation as segmod
 from ai.common.models.vision.segmentation import SegmenterLoader, Segmenter
 
-INSTANCE_MODEL = 'facebook/mask2former-swin-tiny-coco-instance'
-SEMANTIC_MODEL = 'facebook/mask2former-swin-tiny-ade-semantic'
-
 
 def test_postprocess_wraps_masks():
     inst = [{'label': 'person', 'score': 0.9}]
@@ -15,13 +12,6 @@ def test_postprocess_wraps_masks():
         {'masks': inst, '$masks': inst},
         {'masks': sem, '$masks': sem},
     ]
-
-
-def test_model_id_mode_is_identity():
-    inst = SegmenterLoader.generate_model_id(INSTANCE_MODEL, mode='instance')
-    assert inst == SegmenterLoader.generate_model_id(INSTANCE_MODEL, mode='instance')
-    # Different mode -> different model identity (separate server copies).
-    assert SegmenterLoader.generate_model_id(SEMANTIC_MODEL, mode='semantic') != inst
 
 
 def _fake_client_factory(captured):

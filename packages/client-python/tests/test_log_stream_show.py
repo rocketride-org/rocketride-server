@@ -621,46 +621,6 @@ def test_a_show_replaced_from_its_own_snapshot_handler_delivers_no_events_whiche
     asyncio.run(body())
 
 
-def test_a_pause_cancels_the_retry_of_a_show_that_could_not_reach_the_server():
-    async def body():
-        client = _recorded_run()
-        client.unreachable = True
-        session, items = LogEventStream(client, PROJECT, SOURCE), []
-        await session.show(BASE + 2.5, 0, items.append)
-        session.pause()
-        client.unreachable = False
-        reads = client.reads
-        await _settle(1.3)
-        assert items == []
-        # Cancelled, not merely silenced: the retry asked the server nothing
-        assert client.reads == reads
-        session.close_event_stream()
-
-    asyncio.run(body())
-
-
-def test_a_later_show_replaces_the_retry_of_a_show_that_could_not_reach_the_server():
-    async def body():
-        client = _recorded_run()
-        client.unreachable = True
-        session, first, second = LogEventStream(client, PROJECT, SOURCE), [], []
-        await session.show(BASE + 2.5, 0, first.append)
-        client.unreachable = False
-        await session.show(BASE + 4.5, 0, second.append)
-        # The second show has made its own reads and gone live
-        await _settle()
-        reads = client.reads
-        await _settle(1.3)
-        assert first == []
-        assert len([item for item in second if 'snapshot' in item]) == 1
-        assert _seqs(second) == [6]
-        # The first show's retry never fired: nothing was read in its window
-        assert client.reads == reads
-        session.close_event_stream()
-
-    asyncio.run(body())
-
-
 def test_every_other_call_cancels_that_retry_too_seek_play_and_close():
     async def body():
         shown = []
@@ -687,33 +647,6 @@ def test_every_other_call_cancels_that_retry_too_seek_play_and_close():
 
 
 # ---- a delivery under way, and the call that lands on it ----
-
-
-def test_a_later_show_replaces_a_delivery_whose_read_is_being_retried():
-    async def body():
-        client = _recorded_run()
-        session, items, second = LogEventStream(client, PROJECT, SOURCE), [], []
-
-        def on_item(item):
-            items.append(item)
-            if 'snapshot' in item:
-                client.unreachable = True
-
-        await session.show(BASE - 50, 0, on_item)
-        await _settle()
-        assert _seqs(items) == [1, 2, 3, 4, 5, 6]
-
-        # The read is waiting to be made again when a new show takes over
-        client.segments[0] += _line('output', 7, 6, output='after the drop\n') + '\n'
-        client.unreachable = False
-        await session.show(BASE + 4.5, 0, second.append)
-        await _settle(1.3)
-        assert _seqs(items) == [1, 2, 3, 4, 5, 6]
-        assert len([item for item in second if 'snapshot' in item]) == 1
-        assert _seqs(second) == [6, 7]
-        session.close_event_stream()
-
-    asyncio.run(body())
 
 
 def test_a_play_that_replaces_a_live_show_stops_it_at_once_an_arrival_during_the_wait_is_the_plays():

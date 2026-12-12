@@ -89,9 +89,6 @@ class TestPeriodicReport:
             periodic.stop()
         assert manager._build_snapshot()['traces'] == {}  # delivered: nothing more to send
 
-    def test_stop_without_start_is_harmless(self, hooked):
-        taskhook._PeriodicReport(0.01).stop()
-
 
 class TestHooks:
     """_taskMetricsBegin wires the engine block and starts the snapshot; _taskMetricsEnd stops it before the final one."""

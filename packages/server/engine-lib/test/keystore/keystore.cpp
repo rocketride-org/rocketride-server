@@ -26,20 +26,10 @@
 
 using namespace engine::keystore;
 
-application::Opt optKeyStoreNetUrl{"--url.keystorenet"};
 _const TextView defaultKeyStoreFile = "kvsfile://data/keystore.json"_tv;
 
 /**
- * Tests main functionality of the KeyStore
- * It could run against KeyStoreFile or KeyStoreNet.
- * To run against KeyStoreNet command line like next needs to be specified:
- *      engtest.exe
- * "--url.keystorenet=kvsnet://localhost:9745/?secure=true&tlsCaFile=D%3A%5Cdevelopment%5CRocketRide%5CGIT%5Crocketride-app.applat-7888.keyvaluestorage.2.12%5Cbuild%5Crocketride%5Cdebug%5Capp%5Cserver%5Ccertificates%5Clocal-ca.pem&tlsKeyFile=D%3A%5Cdevelopment%5CRocketRide%5CGIT%5Crocketride-app.applat-7888.keyvaluestorage.2.12%5Cbuild%5Crocketride%5Cdebug%5Capp%5Cserver%5Ccertificates%5Clocalhost-key.pem&tlsCertFile=D%3A%5Cdevelopment%5CRocketRide%5CGIT%5Crocketride-app.applat-7888.keyvaluestorage.2.12%5Cbuild%5Crocketride%5Cdebug%5Capp%5Cserver%5Ccertificates%5Clocalhost-cert.pem"
- * --testArgs=keystore/net,keystoreservice/net --diag To run is successfully,
- * the APP needs to be running, and `--url.keystorenet` parameter points to the
- * correct URL from the running APP To obtain the correct URL - APP could be run
- * with `--engine.keepInput` option, and the URL should be taken from the
- * resulting .json file
+ * Tests main functionality of the KeyStore, run against KeyStoreFile
  * @param KeystoreClass class name to test against
  * @param keystoreName key store name
  */
@@ -66,13 +56,6 @@ void runKeyStoreTests(TextView keystoreName) {
     }
 
     REQUIRE_NO_ERROR(keystore.open(keystoreName));
-
-    //-------------------------------
-    // KeyStoreNet open Section
-    //-------------------------------
-    SECTION("open") {
-        REQUIRE_ERROR(keystore.open(keystoreName), Ec::AlreadyOpened);
-    }
 
     //-------------------------------
     // KeyStoreNet setValue Section
@@ -311,18 +294,8 @@ void runKeyStoreServiceTests(TextView keystoreName) {
     }
 }
 
-TEST_CASE("keystore/net", "[.]") {
-    REQUIRE(optKeyStoreNetUrl);
-    runKeyStoreTests<KeyStoreNet>(_cast<TextView>(optKeyStoreNetUrl));
-}
-
 TEST_CASE("keystore/file") {
     runKeyStoreTests<KeyStoreFile>(defaultKeyStoreFile);
-}
-
-TEST_CASE("keystoreservice/net", "[.]") {
-    REQUIRE(optKeyStoreNetUrl);
-    runKeyStoreServiceTests<KeyStoreNet>(_cast<TextView>(optKeyStoreNetUrl));
 }
 
 TEST_CASE("keystoreservice/file") {

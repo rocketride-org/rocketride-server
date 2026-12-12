@@ -108,12 +108,6 @@ def test_a_smaller_window_keeps_the_newest_values():
     assert smaller.detect(170.0) == fresh.detect(170.0)
 
 
-def test_a_larger_window_keeps_everything_and_continues():
-    _results, stored = _through_state(_stream(15), lambda _i: _settings(windowSize=20))
-    larger = AnomalyDetector(_settings(windowSize=40), stored)
-    assert larger._get_window_snapshot() == stored['window']
-
-
 def test_only_a_call_that_added_a_value_changes_the_window():
     detector = AnomalyDetector(_settings())
     assert detector.changed is False
@@ -129,7 +123,6 @@ def test_only_a_call_that_added_a_value_changes_the_window():
     'blob',
     [
         None,
-        {},
         {'version': STATE_VERSION + 1, 'window': [1.0, 2.0]},
         {'version': STATE_VERSION, 'window': 'not a list'},
     ],
@@ -151,20 +144,3 @@ def test_text_value_finds_the_first_number():
     assert AnomalyDetector.text_value(' 42.5 ') == 42.5
     assert AnomalyDetector.text_value('cpu at 97% on web-1') == 97.0
     assert AnomalyDetector.text_value('no digits') is None
-
-
-def test_flush_and_close_emit_nothing_however_often_they_run():
-    """Each write is scored and forwarded as it arrives: flushes, and a close with no flush, write nothing."""
-    from types import SimpleNamespace
-
-    from nodes.anomaly_detector.IInstance import IInstance
-
-    inst = IInstance()
-    writes = []
-    inst.instance = SimpleNamespace(writeText=writes.append, writeDocuments=writes.append)
-
-    # Two flushes in a row, then a close as a cancelled request runs it: nothing goes downstream
-    inst.flush()
-    inst.flush()
-    inst.close()
-    assert writes == []

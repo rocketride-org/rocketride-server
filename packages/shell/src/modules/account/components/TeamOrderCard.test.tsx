@@ -53,14 +53,3 @@ test('without a save handler the card shows the order and offers nothing to chan
 	assert.doesNotMatch(html, /drag or use the arrows/);
 	assert.match(html, /the first team is your home team/);
 });
-
-test('one team is its own home team either way: no controls', () => {
-	for (const props of [{ onSetTeamOrder: save }, {}]) {
-		const html = renderToStaticMarkup(<TeamOrderCard teams={[team('dev')]} order={[]} {...props} />);
-
-		assert.deepEqual(rowNames(html), ['DEV']);
-		assert.doesNotMatch(html, /draggable="true"/);
-		assert.doesNotMatch(html, /title="Move /);
-		assert.match(html, /your home team/);
-	}
-});

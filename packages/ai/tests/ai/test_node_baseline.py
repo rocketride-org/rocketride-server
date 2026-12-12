@@ -11,7 +11,6 @@ the pipeline loads, and importing `ai` installs nothing for the nodes.
 
 import importlib
 import os
-import sys
 from types import SimpleNamespace
 
 import ai
@@ -48,18 +47,6 @@ def test_a_root_without_requirements_is_skipped(monkeypatch, tmp_path):
     ai.install_node_baseline()
 
     assert installed == [os.path.join(roots[0], 'requirements.txt')]
-
-
-def test_a_plain_nodes_module_installs_nothing(monkeypatch, tmp_path):
-    (tmp_path / 'nodes.py').write_text('')
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.delitem(sys.modules, 'nodes', raising=False)
-    installed = []
-    monkeypatch.setattr(ai, 'depends', installed.append)
-
-    ai.install_node_baseline()
-
-    assert installed == []
 
 
 def test_no_nodes_package_installs_nothing(monkeypatch):

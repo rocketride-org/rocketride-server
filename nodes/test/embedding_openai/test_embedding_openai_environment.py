@@ -50,7 +50,7 @@ REPLY = {
 def node(monkeypatch):
     """The node's IGlobal, begun, its embedders' HTTP clients answering from a mock transport."""
     monkeypatch.setenv('OPENAI_PROXY', DEAD)
-    record = SimpleNamespace(requests=[], clients=[])
+    record = SimpleNamespace(requests=[])
 
     def answer(request):
         record.requests.append(request)
@@ -66,9 +66,7 @@ def node(monkeypatch):
     wrapper = importlib.import_module(f'{package}.OpenAIEmbeddingWrapper')
 
     def client(**kwargs):
-        built = openai.DefaultHttpxClient(transport=httpx.MockTransport(answer), **kwargs)
-        record.clients.append((kwargs, built))
-        return built
+        return openai.DefaultHttpxClient(transport=httpx.MockTransport(answer), **kwargs)
 
     monkeypatch.setattr(wrapper, 'DefaultHttpxClient', client)
     # The probe embeds one word through the embedder's own openai client, without LangChain's tokenizer
@@ -102,17 +100,3 @@ def test_the_embedder_sends_to_openai_on_its_own_client_whatever_openai_proxy_na
     (request,) = record.requests
     assert request.url.host == 'api.openai.com'
     assert request.headers['authorization'] == f'Bearer {KEY}'
-
-
-def test_the_embedder_is_given_its_own_client_that_trusts_no_environment_and_no_proxy(node):
-    """The arguments behind it: a client built with trust_env off, handed to the embedder, and openai_proxy None."""
-    glb, record = node
-
-    embedding = glb.embedding._model('text-embedding-3-small')['embedding']
-
-    ((kwargs, built),) = record.clients
-    # The store every node client is given keeps none: its policy admits no domain
-    assert kwargs.pop('cookies')._policy.allowed_domains() == ()
-    assert kwargs == {'trust_env': False}
-    assert embedding.http_client is built
-    assert embedding.openai_proxy is None

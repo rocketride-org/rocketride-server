@@ -43,17 +43,17 @@ SCHEMA_DEFAULTS = {
 }
 
 
-@pytest.mark.parametrize('stored', ['absent', None, False, True], ids=['absent', 'none', 'false', 'true'])
+@pytest.mark.parametrize('stored', [None, False, True], ids=['none', 'false', 'true'])
 @pytest.mark.parametrize('method', sorted(SCHEMA_DEFAULTS))
 def test_a_method_switch_reads_through_the_resolved_view(node_modules, method, stored):
-    """Absent and None take the schema's default; false and true are read as written."""
+    """None takes the schema's default (absent: the test below); false and true are read as written."""
     _http_client, iglobal, _iinstance = node_modules
     flag = f'allow{method}'
-    config = {} if stored == 'absent' else {flag: stored}
+    config = {flag: stored}
 
     enabled = iglobal.IGlobal._build_methods(control_config('tool_http_request', config))
 
-    expected = SCHEMA_DEFAULTS[method] if stored in ('absent', None) else stored
+    expected = SCHEMA_DEFAULTS[method] if stored is None else stored
     assert (method in enabled) is expected
 
 

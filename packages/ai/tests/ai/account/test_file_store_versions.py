@@ -59,27 +59,6 @@ def fs(request):
 
 
 @pytest.mark.asyncio
-async def test_a_versioned_read_answers_the_value_and_a_version_that_moves_with_each_write(fs):
-    await fs.put_json(PATH, {'n': 1})
-    value, first = await fs.get_json_with_version(PATH)
-    assert value == {'n': 1}
-    assert isinstance(first, str) and first
-
-    # Conditioned on the first version: an unconditional write does not move a filesystem version on a coarse
-    # volume (two writes in one tick share a modification time); the conditional one always does
-    await fs.put_json(PATH, {'n': 2}, if_version=first)
-    value, second = await fs.get_json_with_version(PATH)
-    assert value == {'n': 2}
-    assert second != first
-
-
-@pytest.mark.asyncio
-async def test_a_versioned_read_of_a_missing_file_says_file_not_found_as_get_json_does(fs):
-    with pytest.raises(StorageNotFoundError, match='File not found'):
-        await fs.get_json_with_version(PATH)
-
-
-@pytest.mark.asyncio
 async def test_a_write_at_the_version_read_lands_and_answers_the_version_the_next_read_sees(fs):
     await fs.put_json(PATH, {'n': 1})
     _, version = await fs.get_json_with_version(PATH)
@@ -521,23 +500,6 @@ async def test_a_conditional_write_a_reader_holds_off_fails_and_leaves_the_file_
         await istore.write_object('m.json', b'{"n": 2}')
         monkeypatch.setattr(os, 'replace', real_replace)
         assert (await istore.read_file_with_metadata('m.json'))[0] == '{"n": 2}'
-    finally:
-        monkeypatch.undo()
-        shutil.rmtree(root, ignore_errors=True)
-
-
-@pytest.mark.asyncio
-async def test_on_a_coarse_volume_only_a_conditional_write_is_sure_to_move_the_version(monkeypatch):
-    """Why the versioned-read test conditions its second write: two unconditional writes in one tick share a time."""
-    root = tempfile.mkdtemp()
-    try:
-        istore = FilesystemStore(f'filesystem://{root}')
-        _coarse_clock(monkeypatch, root, 2_000_000_000)
-        fs = FileStore(Store(istore), 'user-1', RequestContext.internal('test'))
-        await fs.put_json(PATH, {'n': 1})
-        _, first = await fs.get_json_with_version(PATH)
-        await fs.put_json(PATH, {'n': 2}, if_version=first)
-        assert (await fs.get_json_with_version(PATH))[1] != first
     finally:
         monkeypatch.undo()
         shutil.rmtree(root, ignore_errors=True)

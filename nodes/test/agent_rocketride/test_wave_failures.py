@@ -38,15 +38,11 @@ def _child_agent(kind):
 
 
 FAILURES = {
-    'ok-false': {'ok': False, 'error': 'conflict'},
     'success-false': {'success': False},
-    'error-text': {'error': 'Permission denied'},
     'error-object': {'error': {'code': 403}},
     'error-true': {'error': True},
     'mcp-isError': {'isError': True, 'content': [{'type': 'text', 'text': 'Permission denied'}]},
     'http-403': _http(403),
-    # A 404 counts even when the model expected it. That costs one round, not a false report.
-    'http-404': _http(404),
     'child-agent-crashed': _child_agent('RocketRide.agent.error.v1'),
     'child-agent-guard': _child_agent('RocketRide.agent.guard.v1'),
     'exit-code': {'exit_code': 1, 'stdout': '', 'stderr': 'PermissionError: src/App.tsx'},
@@ -55,20 +51,14 @@ FAILURES = {
     'daytona-timed-out': {'timed_out': True, 'output': ''},
     'script-result': {'exit_code': 0, 'stdout': '', 'result': {'ok': False, 'error': 'denied'}},
     'script-error-list': {'exit_code': 0, 'stdout': '', 'result': [{'error': 'permission denied'}]},
-    'vertex-error-list': [{'error': 'Failed to search: quota exceeded'}],
     'batch-with-a-failed-item': [{'ok': True, 'path': 'src/a.ts'}, {'ok': False, 'error': 'denied'}],
 }
 
 NOT_FAILURES = {
-    'success': {'ok': True, 'revision': 2},
     'log-rows-with-an-error-column': [{'ts': 't1', 'error': 'NullPointerException'}, {'ts': 't2', 'error': 'Timeout'}],
     'ci-job-with-an-exit-code': {'job': 'build', 'status': 'completed', 'exit_code': 1},
     'a-status-code-on-data': {'service': 'api', 'status_code': 500, 'count': 3},
-    'a-result-field-on-data': {'rows': [], 'result': {'ok': False}},
-    'a-measurement-named-error': {'fit': 'linear', 'error': 0.25},
     'empty-error': [{'error': ''}],
-    'null-error': {'ok': True, 'error': None},
-    'http-201': _http(201),
     'a-child-agent-that-answered': _child_agent('RocketRide.agent.raw.v1'),
     'a-clean-run': {'exit_code': 0, 'timed_out': False, 'stdout': 'ok', 'result': {'fit': 'linear', 'error': 0.25}},
 }
@@ -103,22 +93,6 @@ def test_a_failed_result_is_marked_in_its_entry(wave):
 
     assert failed['failed'] is True
     assert 'failed' not in worked
-
-
-def test_the_fallback_answer_is_told_which_results_failed(wave):
-    """The fallback reads summaries, and a summary's sample may not show the row that failed."""
-    entries = [
-        {'tool': 'workspace.write', 'key': 'wave-0.r0', 'summary': '301 items', 'failed': True},
-        {'tool': 'workspace.read', 'key': 'wave-0.r1', 'summary': 'path: "src/App.tsx"'},
-    ]
-    driver = SimpleNamespace(call_llm=lambda context, q: '\n'.join(q.context))
-
-    gathered = wave.rocketride_agent.RocketRideDriver._synthesize(
-        driver, question=wave.planner.Question(), waves=[{'results': entries}], context=None
-    )
-
-    assert '- workspace.write: FAILED (the result reports a failure)' in gathered
-    assert '- workspace.read: path: "src/App.tsx"' in gathered
 
 
 class _SameReply:

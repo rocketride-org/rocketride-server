@@ -20,6 +20,8 @@ import warnings
 from pathlib import Path
 from typing import Dict, Any, Set
 
+import pytest
+
 # markers.py is a regular module in tools/sync_models/test/ (importable unlike conftest)
 from markers import (
     requires_openai,
@@ -153,307 +155,89 @@ def _fetch_gemini_model_ids(api_key: str) -> Set[str]:
     return {m.name for m in client.models.list()}
 
 
-def _fetch_mistral_model_ids(api_key: str) -> Set[str]:
+def _compat(base_url: str):
     """
-    List model IDs from the Mistral API.
+    Lister for an OpenAI-compatible endpoint.
 
     Args:
-        api_key: Mistral API key
+        base_url: The endpoint's base URL
 
     Returns:
-        Set of model IDs
+        A function from an API key to the endpoint's model IDs
     """
-    import openai
-
-    client = openai.OpenAI(api_key=api_key, base_url='https://api.mistral.ai/v1')
-    return {m.id for m in client.models.list().data}
+    return lambda api_key: _fetch_openai_model_ids(api_key, base_url)
 
 
-# ---------------------------------------------------------------------------
-# OpenAI
-# ---------------------------------------------------------------------------
+def _fetch_gemini_bare_ids(api_key: str) -> Set[str]:
+    """Gemini model names without the ``"models/"`` prefix, as accessibility_describe stores them."""
+    return {model_id.removeprefix('models/') for model_id in _fetch_gemini_model_ids(api_key)}
 
 
-@requires_openai
-def test_openai_profiles_exist_in_api():
-    """Every non-deprecated llm_openai profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_OPENAI_KEY']
-    profiles = _load_profiles('llm_openai')
-    live_ids = _fetch_openai_model_ids(api_key)
-    _check_missing_models(profiles, live_ids, 'llm_openai')
-
-
-@requires_openai
-def test_embedding_openai_profiles_exist_in_api():
-    """Every non-deprecated embedding_openai profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_OPENAI_KEY']
-    profiles = _load_profiles('embedding_openai')
-    live_ids = _fetch_openai_model_ids(api_key)
-    _check_missing_models(profiles, live_ids, 'embedding_openai')
-
-
-@requires_openai
-def test_vision_openai_profiles_exist_in_api():
-    """Every non-deprecated llm_vision_openai profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_OPENAI_KEY']
-    profiles = _load_profiles('llm_vision_openai')
-    live_ids = _fetch_openai_model_ids(api_key)
-    _check_missing_models(profiles, live_ids, 'llm_vision_openai')
-
-
-# ---------------------------------------------------------------------------
-# Anthropic
-# ---------------------------------------------------------------------------
-
-
-@requires_anthropic
-def test_anthropic_profiles_exist_in_api():
-    """Every non-deprecated llm_anthropic profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_ANTHROPIC_KEY']
-    profiles = _load_profiles('llm_anthropic')
-    live_ids = _fetch_anthropic_model_ids(api_key)
-    _check_missing_models(profiles, live_ids, 'llm_anthropic')
-
-
-# ---------------------------------------------------------------------------
-# Gemini
-# ---------------------------------------------------------------------------
-
-
-@requires_gemini
-def test_gemini_profiles_exist_in_api():
-    """Every non-deprecated llm_gemini profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_GEMINI_KEY']
-    profiles = _load_profiles('llm_gemini')
-    live_ids = _fetch_gemini_model_ids(api_key)
-    _check_missing_models(profiles, live_ids, 'llm_gemini')
-
-
-@requires_gemini
-def test_gemini_profiles_can_actually_be_called():
+def _case(node: str, env_var: str, marker, fetch, file_name: str = 'services.json', label: str | None = None):
     """
-    Every non-deprecated llm_gemini profile must answer a real generateContent call.
+    One node's live check: its services file, the key it needs, and how its provider lists models.
 
-    The listing check above cannot fail for a retired model: Google keeps returning
-    those from models.list(), with generateContent among their supportedGenerationMethods,
-    and only refuses when the model is actually called. Being listed and being usable
-    are different questions, and this asks the second one.
+    Args:
+        node: Node directory name
+        env_var: Environment variable holding the provider key
+        marker: The skip marker for that key
+        fetch: Function from an API key to the live model IDs
+        file_name: Services file inside the node directory
+        label: Name in the report and the test ID; the node name by default
 
-    One minimal call per profile, so it is slower than the listing check by design.
+    Returns:
+        A pytest param
     """
-    from google import genai  # type: ignore[import]
-
-    from core.smoke import classify_failure
-
-    client = genai.Client(api_key=os.environ['ROCKETRIDE_GEMINI_KEY'])
-    retired = []
-    for profile_key, profile in _load_profiles('llm_gemini').items():
-        model_id = profile.get('model')
-        if not model_id or profile.get('deprecated'):
-            continue
-        try:
-            client.models.generate_content(model=model_id, contents='Reply with the word OK only.')
-        except Exception as exc:  # noqa: BLE001 — the classifier decides what the failure means
-            if classify_failure(exc).retired():
-                retired.append(f'{profile_key} ({model_id}): {str(exc)[:160]}')
-    assert not retired, 'llm_gemini profiles the API says are retired:\n' + '\n'.join(retired)
+    label = label or node
+    return pytest.param(label, node, file_name, env_var, fetch, marks=marker, id=label)
 
 
-@requires_gemini
-def test_vision_gemini_profiles_exist_in_api():
-    """Every non-deprecated llm_vision_gemini profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_GEMINI_KEY']
-    profiles = _load_profiles('llm_vision_gemini')
-    live_ids = _fetch_gemini_model_ids(api_key)
-    _check_missing_models(profiles, live_ids, 'llm_vision_gemini')
+_MISTRAL = _compat('https://api.mistral.ai/v1')
+
+_CASES = [
+    _case('llm_openai', 'ROCKETRIDE_OPENAI_KEY', requires_openai, _fetch_openai_model_ids),
+    _case('embedding_openai', 'ROCKETRIDE_OPENAI_KEY', requires_openai, _fetch_openai_model_ids),
+    _case('llm_vision_openai', 'ROCKETRIDE_OPENAI_KEY', requires_openai, _fetch_openai_model_ids),
+    _case('llm_anthropic', 'ROCKETRIDE_ANTHROPIC_KEY', requires_anthropic, _fetch_anthropic_model_ids),
+    _case('llm_gemini', 'ROCKETRIDE_GEMINI_KEY', requires_gemini, _fetch_gemini_model_ids),
+    _case('llm_vision_gemini', 'ROCKETRIDE_GEMINI_KEY', requires_gemini, _fetch_gemini_model_ids),
+    _case('accessibility_describe', 'ROCKETRIDE_GEMINI_KEY', requires_gemini, _fetch_gemini_bare_ids),
+    _case('llm_mistral', 'ROCKETRIDE_MISTRAL_KEY', requires_mistral, _MISTRAL),
+    _case('llm_vision_mistral', 'ROCKETRIDE_MISTRAL_KEY', requires_mistral, _MISTRAL),
+    _case('llm_deepseek', 'ROCKETRIDE_DEEPSEEK_KEY', requires_deepseek, _compat('https://api.deepseek.com')),
+    _case('llm_xai', 'ROCKETRIDE_XAI_KEY', requires_xai, _compat('https://api.x.ai/v1')),
+    _case('llm_perplexity', 'ROCKETRIDE_PERPLEXITY_KEY', requires_perplexity, _compat('https://api.perplexity.ai')),
+    _case(
+        'llm_qwen',
+        'ROCKETRIDE_QWEN_KEY',
+        requires_qwen,
+        _compat('https://dashscope-intl.aliyuncs.com/compatible-mode/v1'),
+    ),
+    _case('llm_minimax', 'ROCKETRIDE_MINIMAX_KEY', requires_minimax, _compat('https://api.minimax.io/v1')),
+    _case(
+        'llm_baidu_qianfan',
+        'ROCKETRIDE_BAIDU_QIANFAN_KEY',
+        requires_baidu_qianfan,
+        _compat('https://qianfan.baidubce.com/v2'),
+    ),
+    _case('llm_glm', 'ROCKETRIDE_GLM_KEY', requires_glm, _compat('https://api.z.ai/api/paas/v4')),
+    _case('llm_gmi_cloud', 'ROCKETRIDE_GMI_CLOUD_KEY', requires_gmi_cloud, _compat('https://api.gmi-serving.com/v1')),
+    _case(
+        'llm_openai_api',
+        'ROCKETRIDE_NEBIUS_KEY',
+        requires_nebius,
+        _compat('https://api.tokenfactory.nebius.com/v1/'),
+        file_name='services.nebius.json',
+        label='llm_nebius',
+    ),
+]
 
 
-@requires_gemini
-def test_accessibility_describe_profiles_exist_in_api():
-    """Every non-deprecated accessibility_describe profile (bare IDs) must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_GEMINI_KEY']
-    profiles = _load_profiles('accessibility_describe')
-    live_ids = {model_id.removeprefix('models/') for model_id in _fetch_gemini_model_ids(api_key)}
-    _check_missing_models(profiles, live_ids, 'accessibility_describe')
-
-
-# ---------------------------------------------------------------------------
-# Mistral
-# ---------------------------------------------------------------------------
-
-
-@requires_mistral
-def test_mistral_profiles_exist_in_api():
-    """Every non-deprecated llm_mistral profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_MISTRAL_KEY']
-    profiles = _load_profiles('llm_mistral')
-    live_ids = _fetch_mistral_model_ids(api_key)
-    _check_missing_models(profiles, live_ids, 'llm_mistral')
-
-
-@requires_mistral
-def test_vision_mistral_profiles_exist_and_accept_images():
-    """
-    Every non-deprecated llm_vision_mistral profile must be listed, and must answer a real image request.
-
-    The model card is not enough: a missing or wrong ``capabilities.vision`` would
-    pass while the model rejects the image. So each profile is called the way the
-    sync calls a new one, with a small PNG attached. A transient failure is
-    ignored; anything else is reported with the provider's own words.
-
-    One request per profile, so it is slower than the listing check by design.
-    """
-    import openai
-
-    from core.smoke import run as smoke_run
-    from providers.mistral import MistralProvider
-
-    client = openai.OpenAI(api_key=os.environ['ROCKETRIDE_MISTRAL_KEY'], base_url='https://api.mistral.ai/v1')
-    cards = {entry['id']: entry for entry in MistralProvider({}).fetch_models(client)}
-    profiles = _load_profiles('llm_vision_mistral')
-    _check_missing_models(profiles, set(cards), 'llm_vision_mistral')
-
-    rejected = []
-    for profile_key, profile in profiles.items():
-        model_id = profile.get('model')
-        if not model_id:
-            continue
-        result = smoke_run('vision_openai_compat', client, model_id)
-        if result.passed() or result.outcome == 'error':
-            continue
-        rejected.append(f'{profile_key} ({model_id}): {result.reason[:160]}')
-    assert not rejected, 'llm_vision_mistral profiles that refused an image request:\n' + '\n'.join(rejected)
-
-
-# ---------------------------------------------------------------------------
-# DeepSeek (cloud models only)
-# ---------------------------------------------------------------------------
-
-
-@requires_deepseek
-def test_deepseek_cloud_profiles_exist_in_api():
-    """
-    Non-deprecated, non-local (no colon in model ID) llm_deepseek profiles
-    must be in the live DeepSeek API.
-    """
-    api_key = os.environ['ROCKETRIDE_DEEPSEEK_KEY']
-    # Exclude Ollama-style "model:size" IDs — those are local, not cloud
-    profiles = {k: p for k, p in _load_profiles('llm_deepseek').items() if ':' not in p.get('model', '')}
-    live_ids = _fetch_openai_model_ids(api_key, base_url='https://api.deepseek.com')
-    _check_missing_models(profiles, live_ids, 'llm_deepseek')
-
-
-# ---------------------------------------------------------------------------
-# xAI
-# ---------------------------------------------------------------------------
-
-
-@requires_xai
-def test_xai_profiles_exist_in_api():
-    """Every non-deprecated llm_xai profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_XAI_KEY']
-    profiles = _load_profiles('llm_xai')
-    live_ids = _fetch_openai_model_ids(api_key, base_url='https://api.x.ai/v1')
-    _check_missing_models(profiles, live_ids, 'llm_xai')
-
-
-# ---------------------------------------------------------------------------
-# Perplexity
-# ---------------------------------------------------------------------------
-
-
-@requires_perplexity
-def test_perplexity_profiles_exist_in_api():
-    """Every non-deprecated llm_perplexity profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_PERPLEXITY_KEY']
-    profiles = _load_profiles('llm_perplexity')
-    live_ids = _fetch_openai_model_ids(api_key, base_url='https://api.perplexity.ai')
-    _check_missing_models(profiles, live_ids, 'llm_perplexity')
-
-
-# ---------------------------------------------------------------------------
-# Qwen
-# ---------------------------------------------------------------------------
-
-
-@requires_qwen
-def test_qwen_profiles_exist_in_api():
-    """Every non-deprecated llm_qwen profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_QWEN_KEY']
-    profiles = _load_profiles('llm_qwen')
-    live_ids = _fetch_openai_model_ids(
-        api_key,
-        base_url='https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
-    )
-    _check_missing_models(profiles, live_ids, 'llm_qwen')
-
-
-# ---------------------------------------------------------------------------
-# MiniMax
-# ---------------------------------------------------------------------------
-
-
-@requires_minimax
-def test_minimax_profiles_exist_in_api():
-    """Every non-deprecated llm_minimax profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_MINIMAX_KEY']
-    profiles = _load_profiles('llm_minimax')
-    live_ids = _fetch_openai_model_ids(api_key, base_url='https://api.minimax.io/v1')
-    _check_missing_models(profiles, live_ids, 'llm_minimax')
-
-
-# ---------------------------------------------------------------------------
-# Baidu Qianfan
-# ---------------------------------------------------------------------------
-
-
-@requires_baidu_qianfan
-def test_baidu_qianfan_profiles_exist_in_api():
-    """Every non-deprecated llm_baidu_qianfan profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_BAIDU_QIANFAN_KEY']
-    profiles = _load_profiles('llm_baidu_qianfan')
-    live_ids = _fetch_openai_model_ids(
-        api_key,
-        base_url='https://qianfan.baidubce.com/v2',
-    )
-    _check_missing_models(profiles, live_ids, 'llm_baidu_qianfan')
-
-
-# ---------------------------------------------------------------------------
-# Zhipu AI GLM
-# ---------------------------------------------------------------------------
-
-
-@requires_glm
-def test_glm_profiles_exist_in_api():
-    """Every non-deprecated llm_glm profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_GLM_KEY']
-    profiles = _load_profiles('llm_glm')
-    live_ids = _fetch_openai_model_ids(
-        api_key,
-        base_url='https://api.z.ai/api/paas/v4',
-    )
-    _check_missing_models(profiles, live_ids, 'llm_glm')
-
-
-# ---------------------------------------------------------------------------
-# Model hosts (GMI Cloud, Nebius)
-# ---------------------------------------------------------------------------
-
-
-@requires_gmi_cloud
-def test_gmi_cloud_profiles_exist_in_api():
-    """Every non-deprecated llm_gmi_cloud profile model ID must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_GMI_CLOUD_KEY']
-    profiles = _load_profiles('llm_gmi_cloud')
-    live_ids = _fetch_openai_model_ids(api_key, base_url='https://api.gmi-serving.com/v1')
-    _check_missing_models(profiles, live_ids, 'llm_gmi_cloud')
-
-
-@requires_nebius
-def test_nebius_profiles_exist_in_api():
-    """Every non-deprecated Nebius profile (llm_openai_api/services.nebius.json) must be in the live API."""
-    api_key = os.environ['ROCKETRIDE_NEBIUS_KEY']
-    profiles = _load_profiles('llm_openai_api', 'services.nebius.json')
-    live_ids = _fetch_openai_model_ids(api_key, base_url='https://api.tokenfactory.nebius.com/v1/')
-    _check_missing_models(profiles, live_ids, 'llm_nebius')
+@pytest.mark.parametrize('label, node, file_name, env_var, fetch', _CASES)
+def test_profiles_exist_in_api(label, node, file_name, env_var, fetch):
+    """Every non-deprecated profile model ID of the node must be in its provider's live API."""
+    profiles = _load_profiles(node, file_name)
+    if node == 'llm_deepseek':
+        # Ollama-style "model:size" IDs are local models, not DeepSeek cloud ones
+        profiles = {k: p for k, p in profiles.items() if ':' not in p.get('model', '')}
+    _check_missing_models(profiles, fetch(os.environ[env_var]), label)

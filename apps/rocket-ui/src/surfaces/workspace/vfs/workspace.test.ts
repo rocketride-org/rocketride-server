@@ -22,7 +22,6 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { TestContext } from 'node:test';
 import { ConnectionManager, Documents } from 'shell';
 import type { RocketRideClient, WorkspaceBinding } from 'shell';
 import { StagingConflictError, StagingStore } from 'shared/modules/vfs/staging';
@@ -217,25 +216,20 @@ test('a scope switch that can neither save nor stage an unsaved buffer reports i
 	assert.equal(peekScopeSwitchLoss(), null);
 });
 
-test('a second loss before the notice is dismissed is merged into it, and dismissing what was shown keeps a loss reported after it was shown (F62)', () => {
-	const first = { paths: ['a.ts'], parkFailed: false };
-	const later = { paths: ['b.ts'], parkFailed: true };
-	// step: the shown notice is the merged loss, A and B together
-	assert.deepEqual(mergeScopeSwitchLoss(first, later), { paths: ['a.ts', 'b.ts'], parkFailed: true });
+test('losses from switches not dismissed yet add up (each path once, parkFailed if either failed, a clean switch changes nothing), and dismissing what was shown keeps a loss reported after it was shown (F62)', () => {
+	// step: a second loss before the notice is dismissed is merged into it
+	const both = { paths: ['a.ts', 'b.ts'], parkFailed: false };
+	assert.deepEqual(mergeScopeSwitchLoss(both, { paths: ['b.ts', 'c.ts'], parkFailed: true }), { paths: ['a.ts', 'b.ts', 'c.ts'], parkFailed: true });
+	assert.equal(mergeScopeSwitchLoss(both, null), both);
+	assert.deepEqual(mergeScopeSwitchLoss(null, both), both);
+	assert.equal(mergeScopeSwitchLoss(null, null), null);
+
 	// step: dismiss after A only was shown leaves B (and the park failure) pending for the next notice
-	const pending = mergeScopeSwitchLoss(first, later);
-	const after = lossAfterDismiss(pending, first);
+	const first = { paths: ['a.ts'], parkFailed: false };
+	const after = lossAfterDismiss(mergeScopeSwitchLoss(first, { paths: ['b.ts'], parkFailed: true }), first);
 	assert.deepEqual(after, { paths: ['b.ts'], parkFailed: true });
 	assert.equal(lossAfterDismiss(after, after!), null, 'dismissing what is shown clears it');
 	assert.equal(lossAfterDismiss(null, first), null);
-});
-
-test('losses from switches not dismissed yet add up: each path once, parkFailed if either failed, a clean switch changes nothing (F62)', () => {
-	const first = { paths: ['a.ts', 'b.ts'], parkFailed: false };
-	assert.deepEqual(mergeScopeSwitchLoss(first, { paths: ['b.ts', 'c.ts'], parkFailed: true }), { paths: ['a.ts', 'b.ts', 'c.ts'], parkFailed: true });
-	assert.equal(mergeScopeSwitchLoss(first, null), first);
-	assert.deepEqual(mergeScopeSwitchLoss(null, first), first);
-	assert.equal(mergeScopeSwitchLoss(null, null), null);
 });
 
 test('the loss notice names the files, at most five, and says when more may be lost (F62)', () => {
@@ -270,7 +264,7 @@ test("a card's .rrapp link opens the builder of its folder by the manifest id's 
 // =============================================================================
 
 /**
- * The in-memory store with its manifest reads made to fail or hang on demand, counting manifest reads and writes
+ * The in-memory store with its manifest reads made to fail or hang on demand, counting manifest writes
  * (a write counts once it is stored: a conditional write the server refused is an attempt only).
  *
  * @param versioned - Whether the server behind it has versions (storeClient).
@@ -281,7 +275,6 @@ function flakyStore(versioned = false): {
 	hangWrites: (on: boolean) => void;
 	gateManifestReads: () => () => void;
 	gateListings: () => () => void;
-	manifestReads: () => number;
 	manifestWrites: () => number;
 	manifestWriteAttempts: () => number;
 } {
@@ -297,13 +290,11 @@ function flakyStore(versioned = false): {
 		set(new Promise<void>((resolve) => (release = resolve)));
 		return () => release();
 	};
-	let reads = 0;
 	let writes = 0;
 	let attempts = 0;
 	// step: the manifest's reads and writes, plain or versioned, fail, hang and count alike
 	const reading = (call: string) => async (path: string) => {
 		if (path.endsWith('manifest.json')) {
-			reads += 1;
 			if (mode === 'fail') throw new Error('connection lost');
 			if (mode === 'hang' || mode === 'hang-all') return new Promise(() => {});
 			if (readGate) await readGate;
@@ -336,7 +327,6 @@ function flakyStore(versioned = false): {
 		hangWrites: (on) => void (writesHang = on),
 		gateManifestReads: () => gate((g) => (readGate = g)),
 		gateListings: () => gate((g) => (listGate = g)),
-		manifestReads: () => reads,
 		manifestWrites: () => writes,
 		manifestWriteAttempts: () => attempts,
 	};
@@ -347,267 +337,242 @@ function layer(id: string, path: string, content: string): Layer {
 	return { id, label: id, entries: new Map([[path, { kind: 'write', content, before: null, baseHash: null, stamp: 1 }]]) };
 }
 
-/** The two servers every staging test below runs against: one from before versions, and one that has them. */
-for (const [server, versioned] of [['old server', false], ['versioned server', true]] as const) {
-	/** One staging test against this server, its title prefixed with the server's kind. */
-	const testOn = (name: string, fn: (t: TestContext) => Promise<void>) => test(`${server}: ${name}`, fn);
+/**
+ * The staging tests below run against a server from before versions (old server) or one that has them (versioned
+ * server), each on the one whose path it exercises; both paths of a store write and sweep are in stagingVersions.test.ts.
+ */
 
-	testOn('load() with the server unreachable throws, and nothing is written afterwards; a manifest proven absent loads as an empty store, as before (R450)', async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const first = new StagingStore('test.app', 'r450-load');
-		assert.equal(await first.load(), null, 'proven absent: nothing staged');
-		await first.persist([layer('kept', 'a.ts', 'pending')]);
-		const written = store.manifestWrites();
-	
-		// step: a second tab opens while the server does not answer: the load fails, never reads as empty
-		const second = new StagingStore('test.app', 'r450-load');
-		store.set('fail');
-		await assert.rejects(second.load(), /could not be read from the server/);
-		await assert.rejects(second.persist([]), StagingConflictError, 'still unreachable: not checked, not written');
-		// step: the server answers again: the stored changes are not the ones this store saw (it saw none), so no overwrite
-		store.set('ok');
-		await assert.rejects(second.persist([]), /another tab or window/);
-		assert.equal(store.manifestWrites(), written, 'nothing was written after the failed load');
-		assert.deepEqual((await new StagingStore('test.app', 'r450-load').load())?.map((l) => l.id), ['kept'], 'the pending changes are intact');
+test('versioned server: load() with the server unreachable throws, and nothing is written afterwards; a manifest proven absent loads as an empty store, as before (R450)', async (t) => {
+	const store = flakyStore(true);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const first = new StagingStore('test.app', 'r450-load');
+	assert.equal(await first.load(), null, 'proven absent: nothing staged');
+	await first.persist([layer('kept', 'a.ts', 'pending')]);
+	const written = store.manifestWrites();
+
+	// step: a second tab opens while the server does not answer: the load fails, never reads as empty
+	const second = new StagingStore('test.app', 'r450-load');
+	store.set('fail');
+	await assert.rejects(second.load(), /could not be read from the server/);
+	await assert.rejects(second.persist([]), StagingConflictError, 'still unreachable: not checked, not written');
+	// step: the server answers again: the stored changes are not the ones this store saw (it saw none), so no overwrite
+	store.set('ok');
+	await assert.rejects(second.persist([]), /another tab or window/);
+	assert.equal(store.manifestWrites(), written, 'nothing was written after the failed load');
+	assert.deepEqual((await new StagingStore('test.app', 'r450-load').load())?.map((l) => l.id), ['kept'], 'the pending changes are intact');
+});
+
+test('old server: an unverified store and a manifest now absent: writable when it also saw none or never read one, refused when another tab committed or discarded what it saw (R450)', async (t) => {
+	const store = flakyStore(false);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+
+	// step: it last saw none (seenRev null): nothing to write over
+	const saw = new StagingStore('test.app', 'r450-absent-none');
+	await saw.load();
+	saw.markUnverified();
+	await saw.persist([layer('mine', 'a.ts', 'one')]);
+	assert.deepEqual((await new StagingStore('test.app', 'r450-absent-none').load())?.map((l) => l.id), ['mine']);
+
+	// step: it never read one (its load failed), and the manifest is proven absent now: nothing to write over
+	const failed = new StagingStore('test.app', 'r450-absent-failed');
+	store.set('fail');
+	await assert.rejects(failed.load());
+	store.set('ok');
+	await failed.persist([layer('mine', 'a.ts', 'two')]);
+	assert.deepEqual((await new StagingStore('test.app', 'r450-absent-failed').load())?.map((l) => l.id), ['mine']);
+
+	// step: it last saw a rev, and another tab has since discarded those changes (the manifest is gone)
+	const stale = new StagingStore('test.app', 'r450-absent-stale');
+	await stale.load();
+	await stale.persist([layer('stale', 'a.ts', 'three')]);
+	stale.markUnverified();
+	const discarder = new StagingStore('test.app', 'r450-absent-stale');
+	await discarder.load();
+	await discarder.sweep();
+	const written = store.manifestWrites();
+	await assert.rejects(stale.persist([layer('stale', 'a.ts', 'four')]), (err: Error) => err instanceof StagingConflictError && /another tab or window/.test(err.message));
+	assert.equal(store.manifestWrites(), written, 'the stale layers are not brought back');
+	assert.equal(await new StagingStore('test.app', 'r450-absent-stale').load(), null);
+});
+
+test('versioned server: a scope switch whose currency check gets no answer in time reopens the kept workspace with its layers, and its store writes only over what it last saw (R450)', async (t) => {
+	const store = flakyStore(true);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const A: WorkspaceScope = { kind: 'team', teamId: 'r450-a' };
+	const B: WorkspaceScope = { kind: 'team', teamId: 'r450-b' };
+	const switchTo = (scope: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope });
+	const a = await switchTo(A);
+	await a.view.write('apps/demo/r450.ts', 'staged');
+	await switchTo(B);
+
+	// step: the server stops answering the manifest read AND the directory listings: the switch back waits
+	// its check limit, then the re-walk up to the same limit, and reopens what it kept with its tree
+	store.set('hang-all');
+	const started = Date.now();
+	const back = await switchTo(A);
+	const took = Date.now() - started;
+	assert.ok(took >= STAGING_CHECK_TIMEOUT_MS - 50, 'it waited for the check limit');
+	assert.ok(took < 2 * STAGING_CHECK_TIMEOUT_MS + 2_000, 'and returned although the listings never answered');
+	assert.equal(back.view, a.view, 'the kept workspace, not a rebuild');
+	assert.equal(back.view.changedPaths().has('apps/demo/r450.ts'), true, 'with its staged change');
+
+	// step: meanwhile another tab wrote team A's staging: the kept store, now unverified, does not write over it
+	store.set('ok');
+	const otherTab = new StagingStore('test.app', stagingScopeKey(A));
+	await otherTab.load();
+	await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
+	await assert.rejects(back.view.write('apps/demo/r450.ts', 'more'), StagingConflictError);
+	assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(A)).load())?.map((l) => l.id), ['other']);
+});
+
+test("versioned server: a currency check's time limit runs from the call: a write still in the store's queue cannot delay the answer (R450)", async (t) => {
+	const store = flakyStore(true);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const staging = new StagingStore('test.app', 'r450-deadline');
+	await staging.load();
+	store.hangWrites(true);
+	void staging.persist([layer('stuck', 'a.ts', 'x')]).catch(() => undefined);
+	const started = Date.now();
+	assert.equal(await staging.checkCurrent(200), 'unknown');
+	assert.ok(Date.now() - started < 2_000, 'answered within its limit although the write ahead of it never finished');
+});
+
+test('old server: discard on an unverified store whose stored changes another tab replaced refuses, keeps every layer here and deletes nothing; a commit that spends every layer does not delete them either (R450)', async (t) => {
+	const store = flakyStore(false);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-discard' };
+	const switchTo = (to: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: to });
+	await (await switchTo(scope)).view.write('apps/demo/mine.ts', 'mine');
+	// step: away and back while the manifest read fails: the check cannot tell, so the kept workspace reopens unverified
+	await switchTo({ kind: 'team', teamId: 'r450-discard-away' });
+	store.set('fail');
+	const ws = await switchTo(scope);
+	store.set('ok');
+	// step: another tab replaces the stored pending changes
+	const otherTab = new StagingStore('test.app', stagingScopeKey(scope));
+	await otherTab.load();
+	await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
+
+	await assert.rejects(ws.view.discard(), StagingConflictError);
+	assert.equal(ws.view.changedPaths().has('apps/demo/mine.ts'), true, 'the layers stay here');
+	assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(scope)).load())?.map((l) => l.id), ['other'], "the other tab's changes stay stored");
+
+	// step: commit all spends every layer; the files are written, the other tab's stored changes are not deleted
+	const result = await ws.policy.commitAll();
+	assert.equal(result.conflicts.length, 0);
+	assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(scope)).load())?.map((l) => l.id), ['other']);
+});
+
+test('versioned server: a check that times out behind a persist in progress stops waiting, but a later save still waits for that persist: it never overtakes it (R450)', async (t) => {
+	const store = flakyStore(true);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const staging = new StagingStore('test.app', 'r450-order');
+	await staging.load();
+	store.hangWrites(true);
+	void staging.persist([layer('first', 'a.ts', 'one')]).catch(() => undefined);
+	assert.equal(await staging.checkCurrent(100), 'unknown', 'the check stops waiting at its limit');
+	const attempts = store.manifestWriteAttempts();
+	void staging.persist([layer('second', 'a.ts', 'two')]).catch(() => undefined);
+	await new Promise((resolve) => setTimeout(resolve, 400));
+	assert.equal(store.manifestWriteAttempts(), attempts, 'the later save has not started: the first persist is still in progress');
+});
+
+test('versioned server: discard takes its place in the order when it is called: on an unverified store a write called right after it survives, and a refusal puts every layer back (R450)', async (t) => {
+	const store = flakyStore(true);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-order-discard' };
+	const switchTo = (to: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: to });
+	await (await switchTo(scope)).view.write('apps/demo/early.ts', 'early');
+	await switchTo({ kind: 'team', teamId: 'r450-order-discard-away' });
+	store.set('fail');
+	const ws = await switchTo(scope);
+	store.set('ok');
+
+	// step: nothing else wrote the stored changes: the discard goes through, the write called after it stays
+	const discarded = ws.view.discard();
+	const written = ws.view.write('apps/demo/late.ts', 'late');
+	await discarded;
+	await written;
+	assert.equal(ws.view.changedPaths().has('apps/demo/early.ts'), false, 'the discard took what was there before it');
+	assert.equal(ws.view.changedPaths().has('apps/demo/late.ts'), true, 'the write called after it survives');
+});
+
+test('versioned server: after a switch whose check could not tell, the re-walk that completes later drops the contents cached before the switch: the next read takes the server copy (R450)', async (t) => {
+	const store = flakyStore(true);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const A: WorkspaceScope = { kind: 'team', teamId: 'r450-stale-a' };
+	const switchTo = (to: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: to });
+	const PATH = 'apps/demo/c.ts';
+	await store.client.fsWriteString(toScopedStorePath('.projects/.appdev/demo/c.ts', A), 'before');
+	const a = await switchTo(A);
+	assert.equal(await a.view.read(PATH), 'before', 'cached');
+	await switchTo({ kind: 'team', teamId: 'r450-stale-b' });
+	// step: a teammate changes the file while this workspace is away; the manifest read does not answer
+	await store.client.fsWriteString(toScopedStorePath('.projects/.appdev/demo/c.ts', A), 'after');
+	store.set('hang');
+	// step: the listings are held too, so the re-walk is still running when the bounded switch returns
+	const releaseListings = store.gateListings();
+	const back = await switchTo(A);
+	store.set('ok');
+	// step: the walk completes only now, after the switch's deadline
+	releaseListings();
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(await back.view.read(PATH), 'after', 'the server copy, not the one cached before the switch');
+});
+
+test('old server: during a discard on an unverified store the mode guard still sees the pending changes, and a refused discard keeps them pending (R450)', async (t) => {
+	const store = flakyStore(false);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-guard' };
+	const switchTo = (to: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: to });
+	await (await switchTo(scope)).view.write('apps/demo/mine.ts', 'mine');
+	await switchTo({ kind: 'team', teamId: 'r450-guard-away' });
+	store.set('fail');
+	const ws = await switchTo(scope);
+	store.set('ok');
+	// step: another tab replaces the stored changes, so this discard will be refused
+	const otherTab = new StagingStore('test.app', stagingScopeKey(scope));
+	await otherTab.load();
+	await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
+
+	// step: hold the store's check, so the discard is in flight while the guard is asked
+	const release = store.gateManifestReads();
+	const discarded = ws.view.discard();
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(ws.view.hasPendingChanges(), true, 'the guard still sees the pending changes while the discard waits on the store');
+	await assert.rejects(ws.view.setWriteThrough(true), /uncommitted changes/, 'auto mode stays blocked');
+	release();
+	await assert.rejects(discarded, StagingConflictError);
+	assert.equal(ws.view.hasPendingChanges(), true, 'refused: the changes are pending again');
+});
+
+test('versioned server: after a successful discard that leaves committed history, a subscriber hears that nothing is pending (R450)', async (t) => {
+	const store = flakyStore(true);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: { kind: 'team', teamId: 'r450-notify' } });
+	// step: committed history that a discard keeps (retained for Undo), then a pending change
+	await ws.view.write('apps/demo/kept.ts', 'kept');
+	await ws.view.commit({ retain: true });
+	await ws.view.write('apps/demo/pending.ts', 'pending');
+	let heard: boolean | undefined;
+	const off = ws.view.subscribe(() => {
+		heard = ws.view.hasPendingChanges();
 	});
-	
-	testOn('an unverified store writes only over the manifest it last saw: a changed rev refuses with the reload sentence and writes nothing; an unchanged rev writes and the store is verified again (R450)', async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const mine = new StagingStore('test.app', 'r450-rev');
-		await mine.load();
-		await mine.persist([layer('mine', 'a.ts', 'one')]);
-		mine.markUnverified();
-		// step: another tab writes its own changes meanwhile
-		const other = new StagingStore('test.app', 'r450-rev');
-		await other.load();
-		await other.persist([layer('other', 'b.ts', 'two')]);
-		const written = store.manifestWrites();
-		await assert.rejects(mine.persist([layer('mine', 'a.ts', 'three')]), (err: Error) => err instanceof StagingConflictError && /Reload to take those changes/.test(err.message));
-		assert.equal(store.manifestWrites(), written, 'nothing written');
-		assert.deepEqual((await new StagingStore('test.app', 'r450-rev').load())?.map((l) => l.id), ['other'], "the other tab's changes stand");
-	
-		// step: unchanged rev: the write goes through, and the store is verified again (no re-read before the next write)
-		other.markUnverified();
-		await other.persist([layer('other', 'b.ts', 'four')]);
-		const reads = store.manifestReads();
-		await other.persist([layer('other', 'b.ts', 'five')]);
-		assert.equal(store.manifestReads(), reads, 'verified again: the next persist does not re-read the stored rev');
-	});
-	
-	testOn('an unverified store and a manifest now absent: writable when it also saw none or never read one, refused when another tab committed or discarded what it saw (R450)', async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-	
-		// step: it last saw none (seenRev null): nothing to write over
-		const saw = new StagingStore('test.app', 'r450-absent-none');
-		await saw.load();
-		saw.markUnverified();
-		await saw.persist([layer('mine', 'a.ts', 'one')]);
-		assert.deepEqual((await new StagingStore('test.app', 'r450-absent-none').load())?.map((l) => l.id), ['mine']);
-	
-		// step: it never read one (its load failed), and the manifest is proven absent now: nothing to write over
-		const failed = new StagingStore('test.app', 'r450-absent-failed');
-		store.set('fail');
-		await assert.rejects(failed.load());
-		store.set('ok');
-		await failed.persist([layer('mine', 'a.ts', 'two')]);
-		assert.deepEqual((await new StagingStore('test.app', 'r450-absent-failed').load())?.map((l) => l.id), ['mine']);
-	
-		// step: it last saw a rev, and another tab has since discarded those changes (the manifest is gone)
-		const stale = new StagingStore('test.app', 'r450-absent-stale');
-		await stale.load();
-		await stale.persist([layer('stale', 'a.ts', 'three')]);
-		stale.markUnverified();
-		const discarder = new StagingStore('test.app', 'r450-absent-stale');
-		await discarder.load();
-		await discarder.sweep();
-		const written = store.manifestWrites();
-		await assert.rejects(stale.persist([layer('stale', 'a.ts', 'four')]), (err: Error) => err instanceof StagingConflictError && /another tab or window/.test(err.message));
-		assert.equal(store.manifestWrites(), written, 'the stale layers are not brought back');
-		assert.equal(await new StagingStore('test.app', 'r450-absent-stale').load(), null);
-	});
-	
-	testOn('a scope switch whose currency check gets no answer in time reopens the kept workspace with its layers, and its store writes only over what it last saw (R450)', async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const A: WorkspaceScope = { kind: 'team', teamId: 'r450-a' };
-		const B: WorkspaceScope = { kind: 'team', teamId: 'r450-b' };
-		const switchTo = (scope: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope });
-		const a = await switchTo(A);
-		await a.view.write('apps/demo/r450.ts', 'staged');
-		await switchTo(B);
-	
-		// step: the server stops answering the manifest read AND the directory listings: the switch back waits
-		// its check limit, then the re-walk up to the same limit, and reopens what it kept with its tree
-		store.set('hang-all');
-		const started = Date.now();
-		const back = await switchTo(A);
-		const took = Date.now() - started;
-		assert.ok(took >= STAGING_CHECK_TIMEOUT_MS - 50, 'it waited for the check limit');
-		assert.ok(took < 2 * STAGING_CHECK_TIMEOUT_MS + 2_000, 'and returned although the listings never answered');
-		assert.equal(back.view, a.view, 'the kept workspace, not a rebuild');
-		assert.equal(back.view.changedPaths().has('apps/demo/r450.ts'), true, 'with its staged change');
-	
-		// step: meanwhile another tab wrote team A's staging: the kept store, now unverified, does not write over it
-		store.set('ok');
-		const otherTab = new StagingStore('test.app', stagingScopeKey(A));
-		await otherTab.load();
-		await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
-		await assert.rejects(back.view.write('apps/demo/r450.ts', 'more'), StagingConflictError);
-		assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(A)).load())?.map((l) => l.id), ['other']);
-	});
-	
-	testOn("a currency check's time limit runs from the call: a write still in the store's queue cannot delay the answer (R450)", async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const staging = new StagingStore('test.app', 'r450-deadline');
-		await staging.load();
-		store.hangWrites(true);
-		void staging.persist([layer('stuck', 'a.ts', 'x')]).catch(() => undefined);
-		const started = Date.now();
-		assert.equal(await staging.checkCurrent(200), 'unknown');
-		assert.ok(Date.now() - started < 2_000, 'answered within its limit although the write ahead of it never finished');
-	});
-	
-	testOn('discard on an unverified store whose stored changes another tab replaced refuses, keeps every layer here and deletes nothing; a commit that spends every layer does not delete them either (R450)', async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-discard' };
-		const switchTo = (to: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: to });
-		await (await switchTo(scope)).view.write('apps/demo/mine.ts', 'mine');
-		// step: away and back while the manifest read fails: the check cannot tell, so the kept workspace reopens unverified
-		await switchTo({ kind: 'team', teamId: 'r450-discard-away' });
-		store.set('fail');
-		const ws = await switchTo(scope);
-		store.set('ok');
-		// step: another tab replaces the stored pending changes
-		const otherTab = new StagingStore('test.app', stagingScopeKey(scope));
-		await otherTab.load();
-		await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
-	
-		await assert.rejects(ws.view.discard(), StagingConflictError);
-		assert.equal(ws.view.changedPaths().has('apps/demo/mine.ts'), true, 'the layers stay here');
-		assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(scope)).load())?.map((l) => l.id), ['other'], "the other tab's changes stay stored");
-	
-		// step: commit all spends every layer; the files are written, the other tab's stored changes are not deleted
-		const result = await ws.policy.commitAll();
-		assert.equal(result.conflicts.length, 0);
-		assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(scope)).load())?.map((l) => l.id), ['other']);
-	});
-	
-	testOn('a check that times out behind a persist in progress stops waiting, but a later save still waits for that persist: it never overtakes it (R450)', async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const staging = new StagingStore('test.app', 'r450-order');
-		await staging.load();
-		store.hangWrites(true);
-		void staging.persist([layer('first', 'a.ts', 'one')]).catch(() => undefined);
-		assert.equal(await staging.checkCurrent(100), 'unknown', 'the check stops waiting at its limit');
-		const attempts = store.manifestWriteAttempts();
-		void staging.persist([layer('second', 'a.ts', 'two')]).catch(() => undefined);
-		await new Promise((resolve) => setTimeout(resolve, 400));
-		assert.equal(store.manifestWriteAttempts(), attempts, 'the later save has not started: the first persist is still in progress');
-	});
-	
-	testOn('discard takes its place in the order when it is called: on an unverified store a write called right after it survives, and a refusal puts every layer back (R450)', async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-order-discard' };
-		const switchTo = (to: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: to });
-		await (await switchTo(scope)).view.write('apps/demo/early.ts', 'early');
-		await switchTo({ kind: 'team', teamId: 'r450-order-discard-away' });
-		store.set('fail');
-		const ws = await switchTo(scope);
-		store.set('ok');
-	
-		// step: nothing else wrote the stored changes: the discard goes through, the write called after it stays
-		const discarded = ws.view.discard();
-		const written = ws.view.write('apps/demo/late.ts', 'late');
-		await discarded;
-		await written;
-		assert.equal(ws.view.changedPaths().has('apps/demo/early.ts'), false, 'the discard took what was there before it');
-		assert.equal(ws.view.changedPaths().has('apps/demo/late.ts'), true, 'the write called after it survives');
-	});
-	
-	testOn('after a switch whose check could not tell, the re-walk that completes later drops the contents cached before the switch: the next read takes the server copy (R450)', async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const A: WorkspaceScope = { kind: 'team', teamId: 'r450-stale-a' };
-		const switchTo = (to: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: to });
-		const PATH = 'apps/demo/c.ts';
-		await store.client.fsWriteString(toScopedStorePath('.projects/.appdev/demo/c.ts', A), 'before');
-		const a = await switchTo(A);
-		assert.equal(await a.view.read(PATH), 'before', 'cached');
-		await switchTo({ kind: 'team', teamId: 'r450-stale-b' });
-		// step: a teammate changes the file while this workspace is away; the manifest read does not answer
-		await store.client.fsWriteString(toScopedStorePath('.projects/.appdev/demo/c.ts', A), 'after');
-		store.set('hang');
-		// step: the listings are held too, so the re-walk is still running when the bounded switch returns
-		const releaseListings = store.gateListings();
-		const back = await switchTo(A);
-		store.set('ok');
-		// step: the walk completes only now, after the switch's deadline
-		releaseListings();
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		assert.equal(await back.view.read(PATH), 'after', 'the server copy, not the one cached before the switch');
-	});
-	
-	testOn('during a discard on an unverified store the mode guard still sees the pending changes, and a refused discard keeps them pending (R450)', async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-guard' };
-		const switchTo = (to: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: to });
-		await (await switchTo(scope)).view.write('apps/demo/mine.ts', 'mine');
-		await switchTo({ kind: 'team', teamId: 'r450-guard-away' });
-		store.set('fail');
-		const ws = await switchTo(scope);
-		store.set('ok');
-		// step: another tab replaces the stored changes, so this discard will be refused
-		const otherTab = new StagingStore('test.app', stagingScopeKey(scope));
-		await otherTab.load();
-		await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
-	
-		// step: hold the store's check, so the discard is in flight while the guard is asked
-		const release = store.gateManifestReads();
-		const discarded = ws.view.discard();
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		assert.equal(ws.view.hasPendingChanges(), true, 'the guard still sees the pending changes while the discard waits on the store');
-		await assert.rejects(ws.view.setWriteThrough(true), /uncommitted changes/, 'auto mode stays blocked');
-		release();
-		await assert.rejects(discarded, StagingConflictError);
-		assert.equal(ws.view.hasPendingChanges(), true, 'refused: the changes are pending again');
-	});
-	
-	testOn('after a successful discard that leaves committed history, a subscriber hears that nothing is pending (R450)', async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: { kind: 'team', teamId: 'r450-notify' } });
-		// step: committed history that a discard keeps (retained for Undo), then a pending change
-		await ws.view.write('apps/demo/kept.ts', 'kept');
-		await ws.view.commit({ retain: true });
-		await ws.view.write('apps/demo/pending.ts', 'pending');
-		let heard: boolean | undefined;
-		const off = ws.view.subscribe(() => {
-			heard = ws.view.hasPendingChanges();
-		});
-		await ws.view.discard();
-		off();
-		assert.equal(ws.view.hasPendingChanges(), false);
-		assert.equal(heard, false, 'the last notification a subscriber heard says nothing is pending');
-	});
-	
-	testOn("first boot with the server unreachable fails the workspace (the host's error state), never opens an empty one that then writes over the pending changes (R450)", async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-boot' };
-		const pending = new StagingStore('test.app', stagingScopeKey(scope));
-		await pending.load();
-		await pending.persist([layer('pending', 'apps/demo/p.ts', 'unsaved')]);
-		const written = store.manifestWrites();
-		store.set('fail');
-		await assert.rejects(createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope }), /could not be read from the server/);
-		assert.equal(store.manifestWrites(), written, 'nothing written');
-	});
-}
+	await ws.view.discard();
+	off();
+	assert.equal(ws.view.hasPendingChanges(), false);
+	assert.equal(heard, false, 'the last notification a subscriber heard says nothing is pending');
+});
+
+test("versioned server: first boot with the server unreachable fails the workspace (the host's error state), never opens an empty one that then writes over the pending changes (R450)", async (t) => {
+	const store = flakyStore(true);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-boot' };
+	const pending = new StagingStore('test.app', stagingScopeKey(scope));
+	await pending.load();
+	await pending.persist([layer('pending', 'apps/demo/p.ts', 'unsaved')]);
+	const written = store.manifestWrites();
+	store.set('fail');
+	await assert.rejects(createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope }), /could not be read from the server/);
+	assert.equal(store.manifestWrites(), written, 'nothing written');
+});

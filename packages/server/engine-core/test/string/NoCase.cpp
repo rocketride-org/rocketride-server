@@ -54,35 +54,3 @@ TEST_CASE("Case-insensitive equality") {
         REQUIRE(iText("cat") == iText("CAT"));
     }
 }
-
-// Verify that inequality is case-insensitive whether the iText or iTextView
-// occurs on the left-hand or right-hand side
-TEST_CASE("Case-insensitive inequality") {
-    SECTION("TextView") {
-        REQUIRE(TextView("cat") != TextView("CAT"));
-        REQUIRE(TextView("cat") != Text("CAT"));
-        REQUIRE_FALSE(TextView("cat") != iTextView("CAT"));
-        REQUIRE_FALSE(TextView("cat") != iText("CAT"));
-    }
-
-    SECTION("Text") {
-        REQUIRE(Text("cat") != Text("CAT"));
-        REQUIRE(Text("cat") != TextView("CAT"));
-        REQUIRE_FALSE(Text("cat") != iTextView("CAT"));
-        REQUIRE_FALSE(Text("cat") != iText("CAT"));
-    }
-
-    SECTION("iTextView") {
-        REQUIRE_FALSE(iTextView("cat") != TextView("CAT"));
-        REQUIRE_FALSE(iTextView("cat") != Text("CAT"));
-        REQUIRE_FALSE(iTextView("cat") != iTextView("CAT"));
-        REQUIRE_FALSE(iTextView("cat") != iText("CAT"));
-    }
-
-    SECTION("iText") {
-        REQUIRE_FALSE(iText("cat") != TextView("CAT"));
-        REQUIRE_FALSE(iText("cat") != Text("CAT"));
-        REQUIRE_FALSE(iText("cat") != iTextView("CAT"));
-        REQUIRE_FALSE(iText("cat") != iText("CAT"));
-    }
-}

@@ -14,10 +14,10 @@ A block's `when` (D10) is checked here too: every shipped one names root
 settings of its node and values their enums list, as the server's loader
 holds it (`task_credentials.read_when`).
 
-Two sources: the `services*.json` files of this source tree (always), and
-the definitions the engine resolves (`rocketlib.getServiceDefinitions`),
-when the engine is importable. The engine's nodes are its own install, which
-may predate this tree, so each source is checked against itself.
+The catalog is checked against the definitions the engine resolves
+(`rocketlib.getServiceDefinitions`), the same form MCP reads in production;
+each `when` against the node's engine-resolved schema. Both skip when the
+engine is not importable.
 """
 
 import dataclasses
@@ -89,29 +89,6 @@ def _missing_from_catalog(definitions: Dict[str, Any]) -> list:
         if spec.scopes != tuple(block.get('scopes') or ()):
             problems.append(f'{name}: scopes {spec.scopes!r}, its block has {block.get("scopes")!r}')
     return problems
-
-
-def test_every_source_node_with_a_credentials_block_is_in_the_catalog():
-    definitions = _source_definitions()
-    credentialed = _with_credentials_block(definitions)
-
-    # Guard against a vacuous pass: #3615's two providers and Qdrant's scope
-    # must be among them, or the walk found the wrong files
-    assert {'llm_openai', 'llm_anthropic', 'qdrant'} <= set(credentialed), sorted(credentialed)
-    assert _missing_from_catalog(definitions) == []
-
-
-def test_source_connection_nodes_are_never_configured_and_have_no_wiring():
-    # With no connections read, every one is unconfirmed: never configured
-    catalog = creds.catalog_from_definitions(_source_definitions())
-    connection_specs = [spec for spec in catalog.values() if spec.connection is not None]
-
-    assert connection_specs
-    for spec in connection_specs:
-        described = creds.describe_state(spec, creds.evaluate(spec))
-        assert described['status'] == creds.UNCONFIRMED, spec.name
-        assert 'wiring' not in described, spec.name
-        assert spec.fields == (), spec.name
 
 
 def _when_problems(definitions: Dict[str, Any], schema_of) -> list:
@@ -204,22 +181,9 @@ def _file_schema(definition: Dict[str, Any], global_definitions: Dict[str, Any])
     return {'capabilities': 0, 'params': params, 'properties': properties}
 
 
-def test_every_shipped_credentials_when_is_well_formed():
-    # D10: a when's keys are root settings of the node that are no parameter, its values ones their
-    # enums list, only null for a secret setting or one that never holds text; read from the services
-    # files themselves, so it is checked wherever the tests run, the engine or none
-    definitions = _source_definitions()
-    global_definitions = _global_definitions()
-    carrying = [
-        name for name, definition in _with_credentials_block(definitions).items() if 'when' in definition['credentials']
-    ]
-    # Guard against a vacuous pass: the services that convert one auth mode carry a when
-    assert carrying, 'the walk found no credentials block with a when'
-    assert _when_problems(definitions, lambda name: _file_schema(definitions[name], global_definitions)) == []
-
-
 def test_every_shipped_credentials_when_is_well_formed_against_the_engine():
-    # The same, against the engine-resolved schema where the engine is here
+    # D10: a when's keys are root settings of the node that are no parameter, its values ones their
+    # enums list, only null for a secret setting or one that never holds text
     pytest.importorskip('engLib', reason="this one reads the node's engine-resolved schema")
     from ai.common import node_config
 
@@ -229,33 +193,6 @@ def test_every_shipped_credentials_when_is_well_formed_against_the_engine():
         pytest.skip('the engine has none of the nodes that carry a when loaded')
     assert _with_credentials_block(definitions), 'the walk found no node with a credentials block'
     assert _when_problems(definitions, node_config.node_schema) == []
-
-
-def test_the_shipped_when_check_names_each_node_whose_when_is_refused():
-    # The walk's own guard: a bad when, one on a parameter, and one no schema can check, are each a problem
-    schema = {
-        'properties': [
-            {'name': 'auth', 'path': 'auth', 'type': 'string', 'enum': [['key', 'Key'], ['connection', 'Connection']]},
-            {'name': 'repo', 'path': 'repo', 'type': 'string'},
-        ],
-        'params': [{'field': 'repo'}],
-    }
-    definitions = {
-        'fx_good': {'credentials': {'type': 'openai', 'when': {'auth': ['connection', None]}}},
-        'fx_bad': {'credentials': {'type': 'openai', 'when': {'auth': ['vault']}}},
-        'fx_param': {'credentials': {'type': 'openai', 'when': {'repo': [None]}}},
-        'fx_unknown': {'credentials': {'type': 'openai', 'when': {'auth': ['key']}}},
-        'fx_plain': {'credentials': {'type': 'openai'}},
-    }
-
-    problems = _when_problems(definitions, lambda name: None if name == 'fx_unknown' else schema)
-
-    assert problems == [
-        'fx_bad: "credentials.when" gives "auth" \'vault\', which is not one of its values',
-        'fx_param: "credentials.when" names "repo", which is a parameter: '
-        'a when setting must be configuration, which no call can set',
-        'fx_unknown: carries "when", but no engine-resolved schema to check it against',
-    ]
 
 
 def test_every_engine_resolved_node_with_a_credentials_block_is_in_the_catalog():

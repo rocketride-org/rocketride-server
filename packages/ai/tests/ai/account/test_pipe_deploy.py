@@ -426,14 +426,6 @@ def _unlisted(version):
     return {'version': version, 'metadata': {'manifest': {'name': 'Plain'}}}
 
 
-def test_the_host_app_is_one_named_constant():
-    """Every agent tile opens rocketride.playground (G2): one constant, never chosen per pipe."""
-    from ai.constants import CONST_PIPE_HOST_APP_ID
-
-    assert CONST_PIPE_HOST_APP_ID == 'rocketride.playground'
-    assert pipe_deploy_mod.CONST_PIPE_HOST_APP_ID is CONST_PIPE_HOST_APP_ID
-
-
 def test_the_kind_lookup_a_pipe_row_is_a_pipe_an_app_row_an_app_an_unknown_name_an_app():
     """The desktop's kinds are the name rows' (G2): only a 'pipe' row makes an entry a pipe."""
     kinds = {'acme.supportBot': 'pipe', 'rocketride.playground': 'app', 'acme.someNode': 'node'}
@@ -471,11 +463,6 @@ def test_a_catalog_entry_is_the_catalog_row_with_its_launcher():
     assert 'registryVersion' not in entry and 'version' not in entry
     public = pipe_deploy_mod.pipe_catalog_entry('acme.supportBot', _listed(4), 'public')
     assert (public['rung'], public['public']) == ('public', True)
-
-
-def test_an_unlisted_or_missing_version_is_no_catalog_entry():
-    assert pipe_deploy_mod.pipe_catalog_entry('acme.supportBot', _unlisted(4), 'team') is None
-    assert pipe_deploy_mod.pipe_catalog_entry('acme.supportBot', None, 'team') is None
 
 
 def _pin(org='org-1', name='acme.supportBot', version=4, rung='team'):

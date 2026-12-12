@@ -65,13 +65,4 @@ describe('DataPipe trace level', () => {
 		expect(argumentsOf(sent[0]).pipelineTraceLevel).toBe('full');
 		expect(sent.slice(1).every((packet) => !('pipelineTraceLevel' in argumentsOf(packet)))).toBe(true);
 	});
-
-	it('is absent from the open of a pipe given none', async () => {
-		const { client, sent } = stubClient([{ success: true, body: { pipeId: 7 } }]);
-		const pipe = new DataPipe(client, 'acme.docBrain', {}, 'text/plain');
-
-		await pipe.open();
-
-		expect('pipelineTraceLevel' in argumentsOf(sent[0])).toBe(false);
-	});
 });

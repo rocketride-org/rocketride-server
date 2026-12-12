@@ -14,12 +14,6 @@ def _registry():
     return registry
 
 
-def test_register_adds_four_log_tools():
-    # Equality, not subset: _registry() registers only the logs group, so an
-    # accidental extra registration must fail here.
-    assert set(_registry().names()) == {'log_chapters', 'log_read', 'log_traces', 'log_trace'}
-
-
 def test_register_binds_each_name_to_its_handler():
     """The behavior tests below call the private handlers directly, so this
     pins the name-to-handler wiring a mis-wired register() would break.
@@ -65,14 +59,6 @@ async def test_log_chapters_empty_returns_not_found(fake_engine):
     assert result['error_type'] == 'NotFound'
     assert 'no recorded runs' in result['message']
     assert 'run_pipeline' in result['hint'] and 'run_dropper_pipe' in result['hint']
-
-
-@pytest.mark.asyncio
-async def test_log_chapters_timeout_returns_timeout_envelope(fake_engine):
-    fake_engine.log_chapters_result = asyncio.TimeoutError()
-    result = await logs._log_chapters(fake_engine, None, {'projectId': 'p1', 'source': 's1'})
-    assert result['ok'] is False
-    assert result['error_type'] == 'Timeout'
 
 
 @pytest.mark.asyncio

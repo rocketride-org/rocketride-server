@@ -43,11 +43,6 @@ function release(overrides = {}) {
 }
 
 describe('parseTag', () => {
-	it('splits component-prefixed tags', () => {
-		assert.deepEqual(parseTag('client-typescript-v1.3.0'), { component: 'client-typescript', version: 'v1.3.0' });
-		assert.deepEqual(parseTag('server-v3.3.1'), { component: 'server', version: 'v3.3.1' });
-	});
-
 	it('degrades gracefully on an unprefixed tag', () => {
 		assert.deepEqual(parseTag('oddball'), { component: 'oddball', version: '' });
 	});

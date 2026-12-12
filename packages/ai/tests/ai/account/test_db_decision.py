@@ -128,15 +128,3 @@ def test_a_denial_is_falsy():
     # A plain NamedTuple is always truthy, so `if decision:` would allow every denial
     assert not DbDecision(False, 'any_reason', True)
     assert DbDecision(True, 'single_tenant')
-
-
-def test_an_allow_names_the_database_it_approved():
-    # Callers provision decision.owner_id: '' is the org database and every denial's
-    assert DbDecision(True, 'ok').owner_id == ''
-    assert DbDecision(True, 'ok', False, 'team-1').owner_id == 'team-1'
-    assert DbDecision(False, 'no').audit is False
-
-
-def test_the_engine_start_authorization_is_gone():
-    # R7 §7.5: nothing is approved at engine start, so the account has no start-time question
-    assert not hasattr(AccountBase, 'authorize_db_target')

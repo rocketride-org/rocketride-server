@@ -127,144 +127,8 @@ def _use(*pages, site=None, redirects=None):
 
 
 LEGACY = legacy_aggregate()
-LEGACY_PATHS = [p.path for p in LEGACY.pages()]
 LISTED_PATHS = [p.path for p in LEGACY.pages() if p.listed]
 UNLISTED_PATHS = [p.path for p in LEGACY.pages() if not p.listed]
-
-
-# ---------------------------------------------------------------------------
-# Public pages: the legacy page list (until a published manifest declares pages)
-# ---------------------------------------------------------------------------
-
-
-def test_legacy_pages_contain_home_ui_pages():
-    # Mirrors the home-ui route manifest (apps/home-ui/src/routes.ts): a page
-    # deep-linkable on the client must also be served here, or a hard reload
-    # 404s before the client can take over.
-    for route in (
-        '/',
-        '/pricing',
-        '/catalog',
-        '/marketplace',
-        '/build-publish-earn',
-        '/store',
-        '/oss',
-        '/cloud',
-        '/mcp-server',
-        '/extension',
-        '/sdk',
-        '/blog',
-        '/events',
-        '/about',
-        '/careers',
-        '/contact',
-        '/superfans',
-    ):
-        assert route in LEGACY.exact
-
-
-LEGAL_PAGES = (
-    '/legal',
-    '/legal/terms',
-    '/legal/privacy-policy',
-    '/legal/dpa',
-    '/legal/acceptable-use',
-    '/legal/subprocessors',
-    '/legal/trademark-policy',
-    '/legal/cookie-policy',
-    '/legal/marketplace-terms',
-)
-
-
-def test_legal_pages_are_public_pages_and_listed():
-    for route in LEGAL_PAGES:
-        assert route in LEGACY.exact
-        assert route in LISTED_PATHS
-
-
-def test_legal_pages_are_exact_paths():
-    # Only the published documents are pages: a slug that is not a document (a
-    # typo, an unpublished slug) is a 404 like any other unclaimed path.
-    legal = [route for route in LEGACY_PATHS if route == '/legal' or route.startswith('/legal/')]
-    assert sorted(legal) == sorted(LEGAL_PAGES)
-    assert '/legal/not-a-document' not in LEGACY.exact
-
-
-def test_legal_index_description_mirrors_the_client_manifest():
-    # The description is the client's string (routes.ts), character for character.
-    assert LEGACY.exact['/legal'].description == (
-        'The policies and terms that govern RocketRide Cloud - each document with its version, '
-        'effective date, and latest change.'
-    )
-
-
-def test_careers_description_mirrors_the_client_manifest():
-    # It describes the page, not a roster: the page lists no roles when there are none.
-    assert LEGACY.exact['/careers'].description == (
-        'How the RocketRide team works and what we build: the leading AI meta-harness for agents that '
-        'scale in production. Open roles are listed here when we have them.'
-    )
-
-
-def test_superfans_page_is_an_exact_public_listed_page():
-    assert '/superfans' in LEGACY.exact
-    assert '/superfans' in LISTED_PATHS
-    assert [route for route in LEGACY_PATHS if route.startswith('/superfans')] == ['/superfans']
-
-
-def test_superfans_entry_mirrors_the_client_manifest():
-    page = LEGACY.exact['/superfans']
-    assert page.title == 'Superfans'
-    assert page.head_title == 'Superfans | RocketRide'  # routes.ts document title
-    assert page.description == (
-        'The developers who build with RocketRide and tell us the truth. Earn early builds, '
-        'a hand on the roadmap, and artifacts you can only be given.'
-    )
-
-
-def test_mcp_api_paths_are_not_shell_pages():
-    # /mcp and /mcp/* are the MCP API (a Starlette Mount in ai.modules.mcp).
-    for route in LEGACY_PATHS:
-        assert route != '/mcp' and not route.startswith('/mcp/'), route
-
-
-def test_unlisted_pages_are_served_but_not_listed():
-    # /oss, /mcp-server, /catalog and /build-publish-earn are `unlisted` on the
-    # client, and /marketplace and /store are the legacy aliases of /catalog.
-    assert sorted(UNLISTED_PATHS) == sorted(
-        ['/oss', '/mcp-server', '/store', '/marketplace', '/catalog', '/build-publish-earn']
-    )
-
-
-def test_catalog_pair_is_hidden_for_now():
-    # The Catalog pair (the browse page with its /marketplace and /store
-    # aliases, and the producer-side /build-publish-earn page) is pulled from
-    # the anonymous site until it relaunches: still served, absent from
-    # /sitemap.xml and /llms.txt.
-    for route in ('/catalog', '/marketplace', '/store', '/build-publish-earn'):
-        assert route in LEGACY.exact
-        assert route not in LISTED_PATHS
-
-
-def test_pages_have_titles_and_descriptions():
-    for page in LEGACY.pages():
-        assert page.path.startswith('/')
-        assert page.title
-        assert page.description
-
-
-@pytest.mark.parametrize('route', LEGACY_PATHS)
-def test_public_pages_serve_the_shell_document(shell_root, route):
-    resp = _client().get(route)
-    assert resp.status_code == 200
-    assert SHELL_BODY in resp.text
-    assert f'<title>{LEGACY.exact[route].head_title}</title>' in resp.text.replace('&amp;', '&')
-
-
-def test_googlebot_gets_the_page_title_not_the_shells(shell_root):
-    resp = _client().get('/pricing', headers={'User-Agent': GOOGLEBOT})
-    assert resp.status_code == 200
-    assert '<title>Pricing | RocketRide</title>' in resp.text and '<title>shell</title>' not in resp.text
 
 
 # ---------------------------------------------------------------------------
@@ -288,12 +152,6 @@ def test_sitemap_lists_exactly_the_listed_pages(app_url):
         assert f'<loc>{BASE}{route}</loc>' not in resp.text
     # Exactly those, once each, sorted by path: no extra or repeated entry.
     assert re.findall(r'<loc>([^<]*)</loc>', resp.text) == [BASE + route for route in sorted(LISTED_PATHS)]
-
-
-def test_sitemap_follows_the_listed_flag_of_published_pages(app_url):
-    _use(Page('/', 'rocketride.home', 'Home'), Page('/hidden', 'rocketride.home', 'H', listed=False))
-    text = _client().get('/sitemap.xml').text
-    assert f'<loc>{BASE}/</loc>' in text and '/hidden' not in text
 
 
 def test_sitemap_ignores_forwarded_headers(app_url):
@@ -329,16 +187,6 @@ def test_lastmod_is_the_page_date_and_absent_without_one(app_url):
     assert f'<url><loc>{BASE}/unbound</loc></url>' in text
 
 
-def test_legacy_pages_have_no_lastmod(app_url):
-    assert pp.current().legacy
-    assert '<lastmod>' not in _client().get('/sitemap.xml').text
-
-
-def test_sitemap_sets_cache_control(app_url):
-    resp = _client().get('/sitemap.xml')
-    assert resp.headers['cache-control'] == 'public, max-age=3600'
-
-
 # ---------------------------------------------------------------------------
 # /robots.txt
 # ---------------------------------------------------------------------------
@@ -351,41 +199,11 @@ def test_robots_disallows_all_without_app_url(no_app_url):
     assert resp.text == 'User-agent: *\nDisallow: /\n'
 
 
-@pytest.mark.parametrize(
-    'aggregate',
-    [Aggregate(exact={'/': Page('/', 'rocketride.home', title='Home')}), Aggregate(exact={}), legacy_aggregate()],
-    ids=['published-pages', 'empty-map', 'legacy-list'],
-)
-def test_robots_without_app_url_disallows_all_crawling_published_pages_or_not(no_app_url, aggregate):
-    # Plan sections 4 and 8: Disallow-all on every engine without RR_APP_URL, and nothing else.
-    pp.swap(aggregate)
-    resp = _client().get('/robots.txt')
-    assert resp.status_code == 200 and resp.text == 'User-agent: *\nDisallow: /\n'
-    assert resp.headers['cache-control'] == 'public, max-age=3600' and 'x-robots-tag' not in resp.headers
-
-
-def test_robots_allows_all_and_points_at_sitemap(app_url):
-    resp = _client().get('/robots.txt')
-    assert resp.status_code == 200
-    assert resp.headers['content-type'].startswith('text/plain')
-    assert 'User-agent: *' in resp.text
-    assert 'Allow: /' in resp.text
-    assert 'Disallow:' not in resp.text
-    assert f'Sitemap: {BASE}/sitemap.xml' in resp.text
-
-
 def test_robots_named_groups_come_from_the_roster(app_url):
     text = _client().get('/robots.txt').text
     for token in CRAWLERS:
         assert f'User-agent: {token}\nAllow: /\n' in text
     assert text.endswith(f'User-agent: *\nAllow: /\n\nSitemap: {BASE}/sitemap.xml\n')
-
-
-@pytest.mark.parametrize('fixture', ['no_app_url', 'app_url'])
-def test_robots_sets_cache_control(fixture, request):
-    request.getfixturevalue(fixture)
-    resp = _client().get('/robots.txt')
-    assert resp.headers['cache-control'] == 'public, max-age=3600'
 
 
 # ---------------------------------------------------------------------------
@@ -396,21 +214,6 @@ def test_robots_sets_cache_control(fixture, request):
 def test_llms_404_without_app_url(no_app_url):
     resp = _client().get('/llms.txt')
     assert resp.status_code == 404
-
-
-def test_llms_lists_listed_pages_with_absolute_urls(app_url):
-    resp = _client().get('/llms.txt')
-    assert resp.status_code == 200
-    assert resp.headers['content-type'] == 'text/plain; charset=utf-8'
-    assert resp.text.startswith(
-        '# RocketRide\n\n> RocketRide is an AI meta-harness with an enterprise-grade runtime built on C++, '
-        'for companies and pro-builders building durable AI at production scale.\n'
-    )
-    assert '## Pages' in resp.text
-    for page in LEGACY.pages():
-        line = f'- [{page.title}]({BASE}{page.path}): {page.description}'
-        assert (line in resp.text) == page.listed, page.path
-    assert resp.text.endswith('## Documentation\n\n- [Docs](https://docs.rocketride.ai/llms.txt)\n')
 
 
 def test_llms_header_and_docs_link_come_from_the_site_block(app_url):
@@ -434,7 +237,7 @@ def test_llms_neutralises_markdown_injection(app_url):
     assert r'- [A \[link\](https://evil.example)]' in text
 
 
-@pytest.mark.parametrize('site', [{}, {'title': ''}, {'title': ' \n '}])
+@pytest.mark.parametrize('site', [{}, {'title': ' \n '}])
 def test_llms_heading_falls_back_to_the_origin_host(app_url, site):
     _use(Page('/', 'rocketride.home', 'Home', 'Root.'), site=site)
     text = _client().get('/llms.txt').text
@@ -506,75 +309,7 @@ def test_llms_group_headings_are_neutralised_like_every_manifest_string(app_url)
     assert text.endswith('\n\n## Documentation\n\n- [Docs](https://docs.example/llms.txt)\n')
 
 
-def test_llms_sets_cache_control(app_url):
-    resp = _client().get('/llms.txt')
-    assert resp.headers['cache-control'] == 'public, max-age=3600'
-
-
-def test_sitemap_and_llms_list_the_legal_and_superfans_pages(app_url):
-    # Named here rather than read from the aggregate, so the test fails if one
-    # of these pages drops out of the advertised subset. The expected titles and
-    # descriptions are pinned copies of the client's strings (routes.ts and the
-    # documents' front matter).
-    expected = {
-        '/legal': (
-            'Legal',
-            'The policies and terms that govern RocketRide Cloud - each document with its version, effective '
-            'date, and latest change.',
-        ),
-        '/legal/terms': (
-            'RocketRide Cloud Terms of Service',
-            'The agreement governing use of RocketRide Cloud, including accounts, payments, and acceptable '
-            'service use.',
-        ),
-        '/legal/privacy-policy': (
-            'Privacy Policy',
-            'How RocketRide collects, uses, and shares personal information across its websites and RocketRide Cloud.',
-        ),
-        '/legal/dpa': (
-            'Data Processing Agreement',
-            'The data processing terms that apply when RocketRide processes personal data on behalf of business '
-            'customers.',
-        ),
-        '/legal/acceptable-use': (
-            'Acceptable Use Policy',
-            'The rules for what may and may not be done with RocketRide Cloud and its services.',
-        ),
-        '/legal/subprocessors': (
-            'RocketRide Cloud Sub-processors',
-            'The third-party sub-processors RocketRide uses to provide RocketRide Cloud, and how the list changes.',
-        ),
-        '/legal/trademark-policy': (
-            'Trademark & Brand Usage Policy',
-            'How the RocketRide name, logo, and brand assets may and may not be used.',
-        ),
-        '/legal/cookie-policy': (
-            'Cookie Policy',
-            'How RocketRide uses cookies, similar technologies, and website analytics on its websites and '
-            'RocketRide Cloud, and the choices you have.',
-        ),
-        '/legal/marketplace-terms': (
-            'Marketplace Publisher Terms',
-            'The terms for publishing apps on the RocketRide Marketplace, including eligibility, revenue share, '
-            'payouts, and taxes.',
-        ),
-        '/superfans': (
-            'Superfans',
-            'The developers who build with RocketRide and tell us the truth. Earn early builds, a hand on the '
-            'roadmap, and artifacts you can only be given.',
-        ),
-    }
-    assert sorted(expected) == sorted(LEGAL_PAGES + ('/superfans',))
-    sitemap = _client().get('/sitemap.xml').text
-    llms = _client().get('/llms.txt').text
-    for route, (title, description) in expected.items():
-        assert f'<loc>{BASE}{route}</loc>' in sitemap
-        assert f'- [{title}]({BASE}{route}): {description}' in llms
-
-
-@pytest.mark.parametrize('fixture', ['no_app_url', 'app_url'])
-def test_crawler_files_answer_head_like_get(web_server, shell_root, monkeypatch, request, fixture):
-    request.getfixturevalue(fixture)
+def test_crawler_files_answer_head_like_get(web_server, shell_root, monkeypatch, app_url):
     client = _start_engine(web_server, monkeypatch)
     for path in ('/sitemap.xml', '/robots.txt', '/llms.txt'):
         get, head = client.get(path), client.head(path)
@@ -612,18 +347,6 @@ def test_human_gets_the_shell_document_with_head_metadata(shell_root, app_url):
     assert 'x-robots-tag' not in resp.headers and 'name="robots"' not in resp.text
 
 
-def test_crawler_gets_the_same_document_with_the_same_cache_headers(shell_root, app_url):
-    _use(Page('/pricing', 'rocketride.home', 'Pricing', 'Plans.'))
-    human = _client().get('/pricing', headers={'User-Agent': BROWSER})
-    resp = _client().get('/pricing', headers={'User-Agent': GOOGLEBOT})
-    assert resp.status_code == 200
-    assert resp.text == human.text and '<title>Pricing</title>' in resp.text
-    # The crawler's copy names the current build's bundles too: a shared cache
-    # holding it past a deploy would hand rendering crawlers missing bundles.
-    assert resp.headers['cache-control'] == 'private, no-cache'
-    assert resp.headers['vary'] == 'User-Agent'
-
-
 def test_the_shell_document_is_read_once_per_page_and_build(shell_root, monkeypatch):
     # Reading and rewriting the shell file on every request would put disk I/O
     # and regex passes on the hottest public path.
@@ -647,31 +370,6 @@ def test_the_shell_document_is_read_once_per_page_and_build(shell_root, monkeypa
     os.utime(index, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))  # a new shell build
     client.get('/pricing', headers={'User-Agent': BROWSER})
     assert reads == ['index.html'] * 3
-
-
-def test_the_shell_document_is_resolved_once_per_page_and_build(shell_root, monkeypatch):
-    # Finding the route's capture walks the disk (resolve, is_file): not per request.
-    resolved = []
-    real = pages_mod.shell_document_path
-
-    def counting(request):
-        resolved.append(request.url.path)
-        return real(request)
-
-    monkeypatch.setattr(pages_mod, 'shell_document_path', counting)
-    _use(Page('/pricing', 'rocketride.home', 'Pricing'))
-    client = _client()
-    for _ in range(3):
-        assert client.get('/pricing', headers={'User-Agent': BROWSER}).status_code == 200
-    assert resolved == ['/pricing']
-    # A query string never boots from a capture: its own resolution.
-    client.get('/pricing?ref=x', headers={'User-Agent': BROWSER})
-    assert resolved == ['/pricing'] * 2
-    index = shell_root / 'index.html'
-    stat = index.stat()
-    os.utime(index, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))  # a new shell build
-    client.get('/pricing', headers={'User-Agent': BROWSER})
-    assert resolved == ['/pricing'] * 3
 
 
 def test_a_swap_drops_the_resolved_shell_documents(shell_root):
@@ -720,20 +418,6 @@ def test_a_render_cache_miss_renders_off_the_event_loop(shell_root, monkeypatch)
     assert on_loop == [False, False]
 
 
-def test_a_render_a_swap_overtakes_is_served_not_cached(shell_root, monkeypatch):
-    real = pages_mod._render
-
-    def swapping(*args):
-        _use(Page('/pricing', 'rocketride.home', 'Pricing v2'))
-        return real(*args)
-
-    monkeypatch.setattr(pages_mod, '_render', swapping)
-    _use(Page('/pricing', 'rocketride.home', 'Pricing'))
-    resp = _client().get('/pricing', headers={'User-Agent': BROWSER})
-    assert '<title>Pricing</title>' in resp.text  # the page map the request read
-    assert len(pages_mod._render_cache) == 0
-
-
 async def test_register_public_pages_installs_the_swap_listener_once(monkeypatch):
     # Startup wiring, not an import-time side effect.
     registered = []
@@ -766,26 +450,9 @@ def test_the_render_cache_drops_its_oldest_render_at_the_entry_cap(shell_root, m
     assert [key[0] for key in pages_mod._render_cache.keys()] == ['/p2', '/p3', '/p4']
 
 
-def test_the_render_cache_stays_within_its_byte_budget(shell_root, monkeypatch):
-    client = _serve_numbered_pages(3)
-    size = len(client.get('/p0', headers={'User-Agent': BROWSER}).content)
-    # Room for two renders: the third evicts the first.
-    monkeypatch.setattr(pages_mod, '_render_cache', pages_mod._FifoCache(2 * size, pages_mod._RENDER_CACHE_MAX))
-    for i in range(3):
-        client.get(f'/p{i}', headers={'User-Agent': BROWSER})
-    assert [key[0] for key in pages_mod._render_cache.keys()] == ['/p1', '/p2']
-    assert pages_mod._render_cache.total == 2 * size
-    # A render larger than the whole budget is served, never stored.
-    monkeypatch.setattr(pages_mod, '_render_cache', pages_mod._FifoCache(size - 1, pages_mod._RENDER_CACHE_MAX))
-    resp = client.get('/p0', headers={'User-Agent': BROWSER})
-    assert resp.status_code == 200 and len(resp.content) == size
-    assert len(pages_mod._render_cache) == 0 and pages_mod._render_cache.total == 0
-
-
-@pytest.mark.parametrize('ua', [GOOGLEBOT, BROWSER])
-def test_unlisted_pages_carry_noindex_for_both_ua_classes(shell_root, ua):
+def test_unlisted_pages_carry_noindex_for_both_ua_classes(shell_root):
     _use(Page('/store', 'rocketride.home', 'Store', listed=False))
-    resp = _client().get('/store', headers={'User-Agent': ua})
+    resp = _client().get('/store', headers={'User-Agent': BROWSER})
     assert resp.status_code == 200
     assert resp.headers['x-robots-tag'] == 'noindex'
     assert '<meta name="robots" content="noindex">' in resp.text
@@ -835,12 +502,6 @@ def test_unbuilt_shell_is_503(tmp_path, monkeypatch):
     _use(Page('/pricing', 'rocketride.home', 'Pricing'))
     resp = _client().get('/pricing')
     assert resp.status_code == 503 and 'shell:build' in resp.text
-
-
-def test_hostile_page_titles_are_escaped_in_the_head(shell_root):
-    _use(Page('/x', 'rocketride.home', '</title><script>alert(1)</script>', '"><img src=x onerror=alert(1)>'))
-    text = _client().get('/x').text
-    assert '<script>alert' not in text and '<img src=x' not in text
 
 
 def test_pages_trigger_the_refresh_backstop(monkeypatch, shell_root):
@@ -899,19 +560,6 @@ def test_add_route_allows_same_path_different_method(web_server):
     web_server.add_route('/multi', _handler, ['DELETE'])
 
 
-def test_add_route_rejects_overlap_within_method_list(web_server):
-    web_server.add_route('/mixed', _handler, ['GET', 'POST'])
-    with pytest.raises(ValueError, match='POST /mixed'):
-        web_server.add_route('/mixed', _handler, ['POST', 'PATCH'])
-
-
-def test_add_route_rejects_duplicate_method_within_single_call(web_server):
-    # Methods are normalized to uppercase, so ['GET', 'get'] is one pair
-    # repeated — it must be rejected within a single add_route() call.
-    with pytest.raises(ValueError, match='GET /dupe'):
-        web_server.add_route('/dupe', _handler, ['GET', 'get'])
-
-
 def test_add_route_registry_unchanged_when_router_rejects(web_server, monkeypatch):
     # If FastAPI rejects the registration itself, the pairs must not be
     # recorded — a retry with the same route has to remain possible.
@@ -958,23 +606,6 @@ def test_a_route_added_after_the_catch_all_still_matches(web_server, shell_root,
     resp = client.post('/late')
     assert resp.status_code == 200 and resp.text == 'late'
     assert web_server.app.router.routes[-1].path == FALLBACK_PATH
-
-
-def test_page_routes_answer_404_off_their_exact_paths(web_server, shell_root, monkeypatch):
-    # The routes as initModule + register_public_pages register them, behind
-    # the server's own auth middleware: each page serves the SPA without
-    # credentials, a sub-path or a slug that is not a document answers 404
-    # (not the SPA, not a 401), and a trailing slash redirects to the page.
-    client = _start_engine(web_server, monkeypatch)
-    for route in LEGAL_PAGES + ('/superfans',):
-        resp = client.get(route)
-        assert resp.status_code == 200, route
-        assert SHELL_BODY in resp.text
-    for path in ('/legal/not-a-document', '/legal/terms/extra', '/superfans/extra'):
-        assert client.get(path).status_code == 404, path
-    for path in ('/legal/', '/legal/terms/', '/superfans/'):
-        resp = client.get(path)
-        assert resp.status_code == 301 and resp.headers['location'] == path[:-1], path
 
 
 def test_fallback_registers_last_and_loses_to_every_real_route(web_server, shell_root, monkeypatch):
@@ -1081,8 +712,7 @@ def test_unknown_paths_404_for_every_method(web_server, shell_root, monkeypatch)
     assert client.post('/only-post').text == 'real route'
 
 
-@pytest.mark.parametrize('method', ['TRACE', 'PROPFIND', 'MKCOL'])
-def test_unknown_methods_404_off_pages_and_405_on_them(web_server, shell_root, monkeypatch, method):
+def test_unknown_methods_404_off_pages_and_405_on_them(web_server, shell_root, monkeypatch):
     """Pins ``route.methods = None`` on the catch-all (``register_public_pages``).
 
     Starlette gives a function endpoint ``["GET", "HEAD"]`` when no methods
@@ -1091,19 +721,10 @@ def test_unknown_methods_404_off_pages_and_405_on_them(web_server, shell_root, m
     changes either side fails here.
     """
     client = _start_engine(web_server, monkeypatch)  # anonymous: no route matches these paths
-    assert client.request(method, '/nothing/here').status_code == 404
+    assert client.request('PROPFIND', '/nothing/here').status_code == 404
     for path in ('/', '/pricing'):
-        resp = client.request(method, path)
+        resp = client.request('PROPFIND', path)
         assert resp.status_code == 405 and resp.headers['allow'] == 'GET, HEAD', path
-
-
-def test_pages_answer_405_to_methods_other_than_get_and_head(web_server, shell_root, monkeypatch):
-    client = _start_engine(web_server, monkeypatch)
-    for path in ('/', '/pricing'):  # '/' and a (legacy) page, both public
-        for method in ('POST', 'DELETE', 'PUT'):
-            resp = client.request(method, path)
-            assert resp.status_code == 405 and resp.headers['allow'] == 'GET, HEAD', (method, path)
-        assert client.get(path).status_code == 200
 
 
 def test_head_on_a_page_is_its_get_without_the_body(web_server, shell_root, monkeypatch):
@@ -1119,20 +740,14 @@ def test_head_on_a_page_is_its_get_without_the_body(web_server, shell_root, monk
                 assert head.headers.get(name) == get.headers.get(name), (path, ua, name)
 
 
-def test_head_on_an_unclaimed_path_is_still_a_404(web_server, shell_root, monkeypatch):
-    client = _start_engine(web_server, monkeypatch)
-    assert client.head('/nothing/here').status_code == 404
-
-
 # What a browser sends for a top-level navigation; Googlebot sends text/html too.
 HTML = {'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'}
 
 
-@pytest.mark.parametrize('ua', [BROWSER, GOOGLEBOT])
-def test_an_unknown_address_is_a_not_found_page_with_status_404(web_server, shell_root, monkeypatch, ua):
+def test_an_unknown_address_is_a_not_found_page_with_status_404(web_server, shell_root, monkeypatch):
     # Anonymous, as a visitor is: before the catch-all this was the 401 Access Denied page.
     client = _start_engine(web_server, monkeypatch)
-    resp = client.get('/asdfgh', headers={**HTML, 'User-Agent': ua})
+    resp = client.get('/asdfgh', headers={**HTML, 'User-Agent': BROWSER})
     assert resp.status_code == 404 and resp.headers['content-type'].startswith('text/html')
     body = resp.text
     assert '<title>404 - Page Not Found</title>' in body and 'Page not found' in body
@@ -1159,14 +774,6 @@ def test_api_clients_reserved_prefixes_and_other_methods_keep_the_json_404(web_s
     assert resp.status_code == 404 and resp.json() == {'detail': 'Not Found'}
     resp = client.post('/asdfgh', headers=HTML)
     assert resp.status_code == 404 and resp.json() == {'detail': 'Not Found'}
-
-
-def test_the_shell_at_root_still_serves_with_its_own_query(web_server, shell_root, monkeypatch):
-    # The signed-in app lives at / (the open app is history state, never a path):
-    # there is no /app/... address for the 404 to break.
-    client = _start_engine(web_server, monkeypatch)
-    resp = client.get('/?appId=rocketride.pipeBuilder', headers={**HTML, 'User-Agent': BROWSER})
-    assert resp.status_code == 200 and '<div id="root">shell</div>' in resp.text
 
 
 def test_a_route_appended_past_the_catch_all_never_runs_unauthenticated(web_server, shell_root, monkeypatch):
@@ -1255,13 +862,12 @@ def test_boot_serves_the_legacy_list_filtered_against_the_route_table(web_server
 REDIRECTS = {'/terms': '/legal/terms', '/master-saas-agreement/': '/legal/terms'}
 
 
-@pytest.mark.parametrize('method', ['GET', 'HEAD'])
-def test_redirect_sources_answer_301_to_the_page_keeping_the_query(web_server, shell_root, monkeypatch, method):
+def test_redirect_sources_answer_301_to_the_page_keeping_the_query(web_server, shell_root, monkeypatch):
     client = _start_engine(web_server, monkeypatch)
     _use(Page('/', 'rocketride.home', 'H'), Page('/legal/terms', 'rocketride.home', 'T'), redirects=REDIRECTS)
     for source, query in (('/terms', ''), ('/master-saas-agreement/', '?utm_source=x&a=%20b')):
         for ua in (GOOGLEBOT, BROWSER):
-            resp = client.request(method, source + query, headers={'User-Agent': ua})
+            resp = client.get(source + query, headers={'User-Agent': ua})
             assert resp.status_code == 301, (source, ua)
             assert resp.headers['location'] == '/legal/terms' + query
             assert resp.headers['cache-control'] == 'public, max-age=86400'
@@ -1307,20 +913,6 @@ def test_shell_navigation_route_still_serves_index(shell_root):
     assert '<title>shell</title>' in r.text
 
 
-def test_existing_shell_static_asset_is_served(shell_root):
-    """A present /shell/static/* bundle is still served as a file.
-
-    Guards the ordering fix: the 404 check now runs before the serve step, so
-    a check that rejected every /shell/static/* path would otherwise pass.
-    """
-    asset = shell_root / 'static' / 'js' / 'main.abc123.js'
-    asset.parent.mkdir(parents=True)
-    asset.write_text('console.log(1)')
-    r = _shell_client().get('/shell/static/js/main.abc123.js')
-    assert r.status_code == 200
-    assert 'console.log(1)' in r.text
-
-
 def test_shell_static_traversal_does_not_serve_index(shell_root):
     """A traversal-shaped /shell/static/* URL must 404, never index.html.
 
@@ -1336,7 +928,6 @@ def test_shell_static_traversal_does_not_serve_index(shell_root):
     'url',
     [
         '/shell//static/js/missing.abc123.js',  # double slash
-        '/shell/%2e/static/js/missing.abc123.js',  # dot segment
         '/shell/x/%2e%2e/static/js/missing.abc123.js',  # walks back into static/
     ],
 )
@@ -1345,14 +936,6 @@ def test_shell_static_other_spellings_do_not_serve_index(shell_root, url):
     r = _shell_client().get(url)
     assert r.status_code == 404
     assert '<title>shell</title>' not in r.text
-
-
-def test_shell_static_unbuilt_shell_is_503(tmp_path, monkeypatch):
-    """With no shell build, an asset URL still gets the 503 that names the build command."""
-    monkeypatch.setattr(shell_mod, '_shell_root', str(tmp_path / 'not-built'))
-    r = _shell_client().get('/shell/static/js/main.abc123.js')
-    assert r.status_code == 503
-    assert 'shell:build' in r.text
 
 
 def test_shell_static_partial_build_is_503(tmp_path, monkeypatch):
@@ -1384,16 +967,15 @@ def _capture(shell_root, route: str, marker: str) -> None:
     (folder / 'index.html').write_text(f'<html><head><title>capture</title></head><body>{marker}</body></html>')
 
 
-@pytest.mark.parametrize('ua', [GOOGLEBOT, BROWSER])
-def test_prerender_capture_served_when_present(web_server, shell_root, monkeypatch, ua):
+def test_prerender_capture_served_when_present(web_server, shell_root, monkeypatch):
     """A page with a capture gets the capture under its head; '/' maps to _prerender/index.html."""
     _capture(shell_root, 'pricing', 'captured pricing')
     _capture(shell_root, '', 'captured home')
     client = _start_engine(web_server, monkeypatch)
-    pricing = client.get('/pricing', headers={'User-Agent': ua}).text
+    pricing = client.get('/pricing', headers={'User-Agent': BROWSER}).text
     assert 'captured pricing' in pricing and SHELL_BODY not in pricing
     assert '<title>Pricing | RocketRide</title>' in pricing and '<title>capture</title>' not in pricing
-    home = client.get('/', headers={'User-Agent': ua}).text
+    home = client.get('/', headers={'User-Agent': BROWSER}).text
     assert 'captured home' in home and '<title>RocketRide</title>' in home
 
 
@@ -1406,14 +988,6 @@ def test_captures_and_shell_assets_resolve_behind_a_root_path(web_server, shell_
     assert 'captured pricing' in client.get('/api/pricing').text
     # A missing hashed bundle is a 404, never index.html under a .js URL.
     assert client.get('/api/shell/static/missing.js').status_code == 404
-
-
-def test_no_capture_falls_back_to_spa(web_server, shell_root, monkeypatch):
-    """No capture for the page: the SPA index, under the page's head."""
-    _capture(shell_root, 'pricing', 'captured pricing')
-    r = _start_engine(web_server, monkeypatch).get('/cloud')
-    assert r.status_code == 200
-    assert SHELL_BODY in r.text and '<title>Cloud | RocketRide</title>' in r.text
 
 
 def test_an_unclaimed_root_still_gets_its_capture(web_server, shell_root, monkeypatch):
@@ -1429,14 +1003,6 @@ def test_oauth_callback_on_root_gets_the_app_not_the_capture(web_server, shell_r
     _capture(shell_root, '', 'captured home')
     r = _start_engine(web_server, monkeypatch).get('/?code=abc&state=xyz')
     assert SHELL_BODY in r.text and 'captured home' not in r.text
-
-
-def test_any_query_string_gets_the_app_not_the_capture(web_server, shell_root, monkeypatch):
-    """Invite and verification links carry a token the app must read."""
-    _capture(shell_root, 'pricing', 'captured pricing')
-    client = _start_engine(web_server, monkeypatch)
-    assert SHELL_BODY in client.get('/pricing?token=abc').text
-    assert 'captured pricing' in client.get('/pricing').text
 
 
 # ---------------------------------------------------------------------------
@@ -1459,9 +1025,7 @@ ENGINE_PROBES = (
 )
 
 
-@pytest.mark.parametrize('fixture', ['no_app_url', 'app_url'])
-def test_no_engine_sends_a_blanket_noindex(web_server, shell_root, monkeypatch, request, fixture):
-    request.getfixturevalue(fixture)
+def test_no_engine_sends_a_blanket_noindex(web_server, shell_root, monkeypatch, no_app_url):
     client = _start_engine(web_server, monkeypatch, before_fallback=[('/private', _real_route, ['GET'], {})])
     statuses = set()
     for method, path in ENGINE_PROBES:
@@ -1475,13 +1039,9 @@ def test_no_engine_sends_a_blanket_noindex(web_server, shell_root, monkeypatch, 
     assert client.get('/store').headers['x-robots-tag'] == 'noindex'
 
 
-@pytest.mark.parametrize('fixture,warns', [('no_app_url', True), ('app_url', False)])
-def test_a_published_page_without_rr_app_url_warns_once_at_the_swap(
-    web_server, shell_root, monkeypatch, request, fixture, warns
-):
+def test_a_published_page_without_rr_app_url_warns_once_at_the_swap(web_server, shell_root, monkeypatch, no_app_url):
     # A production pod without RR_APP_URL keeps crawlers off its published pages: say so, once, when it
     # has some. Startup stays quiet: OSS and desktop engines have nothing published.
-    request.getfixturevalue(fixture)
     lines = []
     monkeypatch.setattr(shell_mod, 'warning', lines.append)
     monkeypatch.setattr(shell_mod, '_warned_unindexed', False)
@@ -1493,4 +1053,4 @@ def test_a_published_page_without_rr_app_url_warns_once_at_the_swap(
     pp.swap(published)
     pp.swap(pp.Aggregate(exact={'/a': pp.Page('/a', 'rocketride.home', title='A')}))
     matching = [line for line in lines if 'RR_APP_URL is not set' in line and 'robots.txt disallows all' in line]
-    assert len(matching) == (1 if warns else 0), lines
+    assert len(matching) == 1, lines

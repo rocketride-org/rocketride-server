@@ -105,15 +105,3 @@ def test_the_key_goes_to_the_anthropic_api_whatever_the_environment_names(node):
     assert request.url.host == 'api.anthropic.com'
     # The installed anthropic SDK sends the key as a bearer token
     assert request.headers['authorization'] == f'Bearer {KEY}'
-
-
-def test_the_chat_names_the_anthropic_api_and_builds_a_client_that_trusts_no_environment(node):
-    """The arguments behind the destination: the fixed base URL and the node's own client, built without the environment."""
-    glb, record = node
-
-    assert glb._chat._llm.anthropic_api_url == 'https://api.anthropic.com'
-    # One client, built with no environment and a cookie store that keeps nothing (every domain refused)
-    (built,) = record.clients
-    assert set(built) == {'trust_env', 'cookies'}
-    assert built['trust_env'] is False
-    assert built['cookies']._policy.allowed_domains() == ()

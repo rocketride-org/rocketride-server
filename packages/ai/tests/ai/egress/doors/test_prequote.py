@@ -32,8 +32,6 @@ the driver's own on a live connection (``RR_TEST_PG_DSN``).
 
 import os
 import random
-import threading
-import time
 from decimal import Decimal
 
 import pytest
@@ -42,7 +40,6 @@ psycopg2 = pytest.importorskip('psycopg2')
 from psycopg2.extensions import adapt  # noqa: E402
 
 from ai.common.database.statements import wire_check_values  # noqa: E402
-from ai.egress.doors import prequote as prequote_module  # noqa: E402
 from ai.egress.doors.prequote import (  # noqa: E402
     PREQUOTE_CHUNK,
     PREQUOTE_ELEMENTS,
@@ -65,27 +62,13 @@ def _theirs(value):
 
 # ==== Parity: numbers, bools and NULLs, offline ==================================
 
+#: The edges the random lists below never draw: float and Decimal specials, integers past 64 bits, and the
+#: four spellings of one; lists of NULLs at every depth are test_prequote_nesting.py's.
 SHAPES = [
-    [1, 2, 3],
-    [-1, 0, 5],
     [1.5, -2.25, float('nan'), float('inf'), float('-inf'), 1e300, 0.1, -0.0, 5e-324],
-    [True, False, None],
     [Decimal('1.10'), Decimal('-3'), Decimal('NaN'), Decimal('Infinity'), Decimal('-Infinity'), Decimal('1E+5')],
     [Decimal('-0'), Decimal('0E-10'), Decimal('sNaN')],
-    [[1, 2], [3, None]],
-    [],
-    [[], []],
-    [None],
-    [None, None],
-    [[None], [None]],
-    [[None, 1], [None]],
-    [[1], []],
-    [None, 1],
-    [1, None],
     [2**70, -(2**70)],
-    [[[1, None], [None, None]], [[None]]],
-    [[], [None]],
-    [[None], []],
     [True, 1, 1.0, Decimal(1)],
 ]
 
@@ -146,30 +129,7 @@ def test_the_wire_check_reads_a_plain_lists_stand_in_and_a_list_of_strings_whole
     assert checked['p2'] is text
 
 
-# ==== The interpreter is given up, and the deadline is looked at ================
-
-
-def test_writing_a_large_list_gives_up_the_interpreter_so_another_thread_keeps_running():
-    # At a size a unit test affords: another thread's longest wait for the
-    # interpreter while the door writes a 3,000,000-element list stays far under the time the writing takes
-    gaps, stop = [], threading.Event()
-
-    def other_tenant():
-        last = time.perf_counter()
-        while not stop.is_set():
-            now = time.perf_counter()
-            gaps.append(now - last)
-            last = now
-            time.sleep(0.001)
-
-    thread = threading.Thread(target=other_tenant, daemon=True)
-    thread.start()
-    started = time.perf_counter()
-    prequote([0] * 3_000_000, None, _never)
-    took = time.perf_counter() - started
-    stop.set()
-    thread.join(5)
-    assert max(gaps) < max(0.25, took / 4), (max(gaps), took)
+# ==== The deadline is looked at ===================================================
 
 
 def test_the_deadline_is_looked_at_every_chunk_and_stops_the_writing():
@@ -186,10 +146,6 @@ def test_the_deadline_is_looked_at_every_chunk_and_stops_the_writing():
     with pytest.raises(Late):
         prequote([0] * (PREQUOTE_CHUNK * 10), None, check)
     assert len(calls) == 3
-
-
-def test_the_chunk_is_ten_thousand_elements():
-    assert prequote_module.PREQUOTE_CHUNK == 10_000 and prequote_module.PREQUOTE_ELEMENTS == 10_000
 
 
 # ==== Parity on a live connection: strings, bytes and mixed lists ================

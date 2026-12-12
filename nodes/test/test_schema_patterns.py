@@ -47,28 +47,6 @@ def _node_schemas():
     return sorted(p.parent.name for p in NODES.glob('*/services.json'))
 
 
-def _patterned_leaves(definition):
-    """Every leaf carrying a ``pattern``, as ``(key, pattern, default)``.
-
-    A node's properties are a mapping keyed by the stored path, so a leaf's name is the key its
-    descriptor hangs under rather than a field inside it.
-    """
-    found = []
-
-    def walk(obj, name=None):
-        if isinstance(obj, dict):
-            if isinstance(obj.get('pattern'), str) and name:
-                found.append((name, obj['pattern'], obj.get('default')))
-            for key, value in obj.items():
-                walk(value, key if isinstance(key, str) else name)
-        elif isinstance(obj, list):
-            for value in obj:
-                walk(value, name)
-
-    walk(definition)
-    return found
-
-
 def _patterned_descriptors(definition):
     """Every leaf carrying a ``pattern``, as ``(key, descriptor)``, for members beyond the pattern."""
     found = []
@@ -87,26 +65,34 @@ def _patterned_descriptors(definition):
     return found
 
 
+def _every_patterned_leaf():
+    """Every patterned leaf of every node, as ``(logical_type, key, descriptor)``; every services.json must parse."""
+    found = []
+    for logical_type in _node_schemas():
+        definition = _parse_service_json(str(NODES / logical_type / 'services.json'))
+        assert definition is not None, f'{logical_type}: its services.json could not be read at all'
+        found.extend((logical_type, key, descriptor) for key, descriptor in _patterned_descriptors(definition))
+    assert found, 'no patterned leaf was found at all, so these tests would pass by saying nothing'
+    return found
+
+
 #: The longest pattern a person can be shown in place of a sentence. Past this a leaf says its form
 #: in words with ``patternDescription``: the database nodes' scope pattern is 737 characters, and a
 #: wall of regex where a sentence belongs is a worse answer than no check at all.
 PATTERN_READABLE_LENGTH = 80
 
 
-@pytest.mark.parametrize('logical_type', _node_schemas())
-def test_every_pattern_compiles_and_its_default_fits_it(logical_type):
-    """A node's schema patterns are usable, and its own defaults pass them."""
-    definition = _parse_service_json(str(NODES / logical_type / 'services.json'))
-    assert definition is not None, f'{logical_type}: its services.json could not be read at all'
-
-    for key, pattern, default in _patterned_leaves(definition):
+def test_every_pattern_compiles_and_its_default_fits_it():
+    """Every node's schema patterns are usable, and its own defaults pass them."""
+    for logical_type, key, descriptor in _every_patterned_leaf():
         try:
-            compiled = re.compile(pattern)
+            compiled = re.compile(descriptor['pattern'])
         except re.error as e:
             pytest.fail(
                 f'{logical_type}: the pattern on "{key}" does not compile ({e}), so it refuses '
                 f'nothing and the form it describes is not enforced at all'
             )
+        default = descriptor.get('default')
         if isinstance(default, str) and default != '':
             assert compiled.search(default) is not None, (
                 f'{logical_type}: the default of "{key}" does not satisfy the pattern on the same '
@@ -114,47 +100,7 @@ def test_every_pattern_compiles_and_its_default_fits_it(logical_type):
             )
 
 
-def test_the_engine_reader_carries_a_leafs_pattern_description():
-    """``patternDescription`` is a leaf member the engine's own reader has to keep, not drop.
-
-    This asks the ENGINE for the schema -- ``rocketlib.getServiceSchema``, through the framework's
-    ``service_schema`` -- and not the file. Reading the file would answer a different question: it
-    would prove the member is written down, which nobody doubted, while the thing that matters is
-    whether the descriptor the resolver and the panel are handed still carries it. The first version
-    of this case read the file with a JSON parser and so could not have failed for the reason it
-    gives, which is the whole point of asking the reader that is actually in the path.
-    """
-    import rocketlib
-
-    carried, asked = {}, 0
-    for logical_type in _node_schemas():
-        # The engine registers a service by its logical type and knows only the ones it loaded, so a
-        # folder it does not register answers None and is not this case's business (`anonymize` is
-        # one). What matters is that every schema the engine DOES hand out keeps the member, and the
-        # count below refuses to let that become a loop over nothing.
-        definition = rocketlib.getServiceSchema(logical_type)
-        if definition is None:
-            continue
-        asked += 1
-        for key, descriptor in _patterned_descriptors(definition):
-            says = descriptor.get('patternDescription')
-            if isinstance(says, str) and says:
-                carried[f'{logical_type}:{key}'] = says
-
-    assert asked, 'the engine resolved no schema at all, so this case asked nothing'
-    assert carried, (
-        f'none of the {asked} schemas the engine resolved carries a patternDescription, so either '
-        f'the reader drops the member or no leaf declares one -- both make this check worthless'
-    )
-    for where, says in carried.items():
-        assert says.startswith('must '), (
-            f'{where}: the refusal reads "<field> <sentence>", so the sentence follows the field '
-            f'name and begins with "must"; this one begins {says[:24]!r}'
-        )
-
-
-@pytest.mark.parametrize('logical_type', _node_schemas())
-def test_a_pattern_too_long_to_read_says_its_form_in_words(logical_type):
+def test_a_pattern_too_long_to_read_says_its_form_in_words():
     """What the person is shown when a value is refused has to be readable.
 
     The refusal prints the leaf's ``patternDescription`` when it has one and the pattern itself
@@ -162,10 +108,7 @@ def test_a_pattern_too_long_to_read_says_its_form_in_words(logical_type):
     belongs. The engine's reader is what loads the member, and this is also the case that proves it
     does: a ``patternDescription`` that the reader dropped would read as absent here.
     """
-    definition = _parse_service_json(str(NODES / logical_type / 'services.json'))
-    assert definition is not None, f'{logical_type}: its services.json could not be read at all'
-
-    for key, descriptor in _patterned_descriptors(definition):
+    for logical_type, key, descriptor in _every_patterned_leaf():
         pattern = descriptor['pattern']
         says = descriptor.get('patternDescription')
         if len(pattern) <= PATTERN_READABLE_LENGTH:
@@ -177,18 +120,15 @@ def test_a_pattern_too_long_to_read_says_its_form_in_words(logical_type):
         )
 
 
-@pytest.mark.parametrize('logical_type', _node_schemas())
-def test_every_pattern_is_anchored_at_both_ends(logical_type):
+def test_every_pattern_is_anchored_at_both_ends():
     """The resolver searches, so an unanchored pattern checks far less than it looks like it does.
 
     ``^abc$`` and ``abc`` compile alike and read alike; under a search the second one also takes
     ``/etc/abc/..``. Anchoring is the difference between describing a value and describing something
     the value contains.
     """
-    definition = _parse_service_json(str(NODES / logical_type / 'services.json'))
-    assert definition is not None, f'{logical_type}: its services.json could not be read at all'
-
-    for key, pattern, _ in _patterned_leaves(definition):
+    for logical_type, key, descriptor in _every_patterned_leaf():
+        pattern = descriptor['pattern']
         assert pattern.startswith('^') and pattern.endswith('$'), (
             f'{logical_type}: the pattern on "{key}" is not anchored at both ends, so a search '
             f'takes any value that merely contains an acceptable part'
@@ -216,8 +156,7 @@ DIVERGING_CONSTRUCTS = {
 }
 
 
-@pytest.mark.parametrize('logical_type', _node_schemas())
-def test_no_pattern_uses_a_construct_the_two_engines_read_differently(logical_type):
+def test_no_pattern_uses_a_construct_the_two_engines_read_differently():
     """One text, two engines, so it must mean one thing.
 
     The patterns in this tree spell their whitespace out as a class for exactly this reason rather
@@ -225,12 +164,9 @@ def test_no_pattern_uses_a_construct_the_two_engines_read_differently(logical_ty
     before a final newline where ECMAScript matches only at the end; it cannot be written out of a
     pattern, so it is pinned in the scope words' own test instead.
     """
-    definition = _parse_service_json(str(NODES / logical_type / 'services.json'))
-    assert definition is not None, f'{logical_type}: its services.json could not be read at all'
-
-    for key, pattern, _ in _patterned_leaves(definition):
+    for logical_type, key, descriptor in _every_patterned_leaf():
         for construct, why in DIVERGING_CONSTRUCTS.items():
-            assert construct not in pattern, (
+            assert construct not in descriptor['pattern'], (
                 f'{logical_type}: the pattern on "{key}" uses {construct}, which the node panel '
                 f'reads differently -- {why}. Spell the characters out instead.'
             )
@@ -310,13 +246,9 @@ def test_every_pattern_reads_the_same_in_the_panel_engine(tmp_path):
     if node is None:
         pytest.skip('node is not on PATH, so the panel engine cannot be asked for its verdicts')
 
-    patterns = {}
-    for logical_type in _node_schemas():
-        definition = _parse_service_json(str(NODES / logical_type / 'services.json'))
-        assert definition is not None, f'{logical_type}: its services.json could not be read at all'
-        for key, pattern, _ in _patterned_leaves(definition):
-            patterns[f'{logical_type}:{key}'] = pattern
-    assert patterns, 'no patterned leaf was found at all, so this test would pass by saying nothing'
+    patterns = {
+        f'{logical_type}:{key}': descriptor['pattern'] for logical_type, key, descriptor in _every_patterned_leaf()
+    }
 
     payload = tmp_path / 'patterns.json'
     payload.write_text(json.dumps({'patterns': patterns, 'values': _CROSS_ENGINE_VALUES}), encoding='utf-8')
@@ -344,8 +276,7 @@ def test_every_pattern_reads_the_same_in_the_panel_engine(tmp_path):
             )
 
 
-@pytest.mark.parametrize('logical_type', _node_schemas())
-def test_every_pattern_answers_quickly_for_the_longest_value_it_will_be_given(logical_type):
+def test_every_pattern_answers_quickly_for_the_longest_value_it_will_be_given():
     """A pattern is given whatever was saved, so its cost is part of its correctness.
 
     The resolver bounds the value before the search -- the leaf's own maxLength, else 1,024 -- so
@@ -357,11 +288,8 @@ def test_every_pattern_answers_quickly_for_the_longest_value_it_will_be_given(lo
     The bound is 0.1s per search against figures of 0.005s and below, so this fails on a pattern
     that grows faster than its value and not on a busy machine.
     """
-    definition = _parse_service_json(str(NODES / logical_type / 'services.json'))
-    assert definition is not None, f'{logical_type}: its services.json could not be read at all'
-
-    for key, pattern, _ in _patterned_leaves(definition):
-        compiled = re.compile(pattern)
+    for logical_type, key, descriptor in _every_patterned_leaf():
+        compiled = re.compile(descriptor['pattern'])
         longest = 1024
         for filler in (' ', 'a', '\t', 'a ', '@ '):
             value = (filler * longest)[:longest]

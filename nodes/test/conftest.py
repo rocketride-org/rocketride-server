@@ -264,12 +264,6 @@ from ai.common.utils.hardware import HardwareSnapshot  # noqa: E402
 from .framework import discover_testable_nodes, gate, warmup, NodeTestConfig, NodeTestRunner  # noqa: E402
 
 
-@pytest.fixture(scope='session')
-def testable_nodes() -> List[NodeTestConfig]:
-    """Discover all nodes with test configurations."""
-    return discover_testable_nodes()
-
-
 @pytest_asyncio.fixture
 async def node_test_runner(client):
     """

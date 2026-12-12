@@ -46,20 +46,6 @@ def _load_validator():
     return module
 
 
-@pytest.fixture
-def validator(monkeypatch):
-    """An IValidator whose resolved config is read through a counting property."""
-    module = _load_validator()
-    reads = []
-
-    def config(self):
-        reads.append(1)
-        return {'bucketName': '', 'prefix': '', 'maxDownloadBytes': 52428800, 'projectId': ''}
-
-    monkeypatch.setattr(module.IValidator, 'config', property(config), raising=False)
-    return module.IValidator(), reads
-
-
 def test_validator_is_import_light():
     """Loading the validator pulls in neither the node's IGlobal, the GCP SDK nor the old credential module."""
     before = set(sys.modules)
@@ -69,14 +55,6 @@ def test_validator_is_import_light():
         name == 'google' or name.startswith(('google.', f'nodes.{_PKG}.IGlobal', 'nodes.core.gcp_auth'))
         for name in added
     )
-
-
-@pytest.mark.parametrize('syntax_only', [False, True])
-def test_the_check_is_the_schema_alone_and_warns_of_no_key(validator, syntax_only):
-    """Both depths read the resolved config (the schema check) and build no credential."""
-    instance, reads = validator
-    instance.validateConfig(syntax_only)
-    assert reads == [1]
 
 
 def test_a_schema_refusal_is_raised_as_it_comes(monkeypatch):

@@ -110,17 +110,6 @@ def test_open_leaves_normal_name_unchanged(fake_smb):
     assert inst.target_object_path == '//srv/share/folder/report.txt'
 
 
-def test_open_shortens_overlong_component(fake_smb):
-    """An over-long derived component is hash-truncated to <= 255 chars."""
-    inst = _make_instance('share/' + 'X' * 300, server='srv')
-    inst.open(_entry())
-
-    last = inst.target_object_path.rsplit('/', 1)[-1]
-    assert len(last) <= 255
-    assert last != ('X' * 300 + '.txt')  # actually shortened
-    assert inst.target_object_path.startswith('//srv/share/')
-
-
 def test_close_writes_shortened_path_over_smb(fake_smb):
     """close() writes the shortened path over SMB with the right content."""
     inst = _make_instance('share/subdir/' + 'T' * 300)

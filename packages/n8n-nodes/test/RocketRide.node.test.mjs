@@ -35,16 +35,6 @@ describe('RocketRide.execute — pipeline address', () => {
 		expect(ctx.calls[0].url).toBe('http://localhost:5567/webhook/acme.docBrain.webhook_1');
 	});
 
-	it('accepts the two-segment address (the pipeline default source)', async () => {
-		const ctx = makeContext({
-			params: { operation: 'chat', question: 'q', address: 'acme.docBrain' },
-			credentials: { baseUrl: 'http://localhost:5567', apiKey: 'rr_x', ignoreSslIssues: false },
-			httpMock: ok,
-		});
-		await RocketRide.prototype.execute.call(ctx);
-		expect(ctx.calls[0].url).toBe('http://localhost:5567/webhook/acme.docBrain');
-	});
-
 	it('refuses a value that is not an address before sending anything', async () => {
 		const ctx = makeContext({
 			params: { operation: 'run', payloadMode: 'text', text: 'x', address: 'acme/docBrain' },

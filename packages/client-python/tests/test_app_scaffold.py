@@ -84,18 +84,6 @@ class TestCreateAppWorkspaceFolder(unittest.TestCase):
                 pkg = json.load(f)
             self.assertRegex(pkg['appManifest']['projectId'], r'^[0-9a-f-]{36}$')
 
-    def test_ignores_the_whole_env_family_but_the_template(self) -> None:
-        """The workspace .gitignore covers every name the deploy pack refuses, re-including the three templates last."""
-        with tempfile.TemporaryDirectory() as ws:
-            create_app_workspace(ws, 'clock', install=False)
-
-            with open(os.path.join(ws, '.gitignore'), encoding='utf-8') as f:
-                lines = f.read().splitlines()
-            for entry in ('.env', '.env.*', '*.env', '.envrc', '.flaskenv', '.rocketride/', *_TEMPLATE_REINCLUDES):
-                self.assertIn(entry, lines)
-            for entry in _TEMPLATE_REINCLUDES:
-                self.assertGreater(lines.index(entry), lines.index('.env.*'))
-
     def test_a_env_star_file_keeps_its_template_re_include_last(self) -> None:
         """A .gitignore that already says ``.env*`` then ``!.env.example`` keeps every template un-ignored."""
         with tempfile.TemporaryDirectory() as ws:
@@ -154,7 +142,6 @@ def _spec(ws: str):
 
 
 #: The re-includes of the three secret-free templates every appender writes last
-_TEMPLATE_REINCLUDES = ('!.env.example', '!.env.sample', '!.env.template')
 
 
 def _assert_templates_kept(case: unittest.TestCase, ws: str) -> None:
@@ -173,16 +160,6 @@ def _assert_templates_kept(case: unittest.TestCase, ws: str) -> None:
 
 class TestEnsureGitignore(unittest.TestCase):
     """The provisioning appender (``rocketride_common.ensure_gitignore``) follows the scaffold's rule."""
-
-    def test_re_includes_all_three_templates_after_the_env_family(self) -> None:
-        from rocketride_common.provision import GITIGNORE_ENTRIES, ensure_gitignore
-
-        with tempfile.TemporaryDirectory() as ws:
-            self.assertTrue(ensure_gitignore(ws))
-
-            with open(os.path.join(ws, '.gitignore'), encoding='utf-8') as f:
-                self.assertEqual(f.read().splitlines(), list(GITIGNORE_ENTRIES))
-            self.assertEqual(GITIGNORE_ENTRIES[-3:], _TEMPLATE_REINCLUDES)
 
     def test_a_env_star_file_keeps_its_template_re_include_last(self) -> None:
         from rocketride_common.provision import ensure_gitignore

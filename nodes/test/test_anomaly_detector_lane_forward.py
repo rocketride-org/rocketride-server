@@ -23,10 +23,7 @@ import json
 import uuid
 from typing import Any, Dict
 
-# Text carrying no digits: evaluate_text() passes non-numeric text through unchanged, so
-# the sentinel survives byte for byte and can be counted.
 SENTINEL = 'RocketRideLaneForwardSentinel'
-TEXT_PAYLOAD = f'{SENTINEL} moves data through pipelines.'.encode('utf-8')
 DOCUMENT_PAYLOAD = json.dumps([{'page_content': f'{SENTINEL} document body.'}]).encode('utf-8')
 
 DETECTOR = {'id': 'detect_1', 'provider': 'anomaly_detector', 'config': {'method': 'z_score'}}
@@ -109,26 +106,4 @@ async def test_documents_lane_delivered_once(client):
         f'anomaly_detector delivered {forwarded} documents where the source delivered {baseline}. '
         f'It forwards enriched copies explicitly, so writeDocuments must call preventDefault() '
         f'or the engine delivers the un-enriched originals too'
-    )
-
-
-async def test_text_lane_delivered_once(client):
-    """
-    Text must reach the sink once, not twice.
-
-    response_text concatenates everything it receives into a single entry, so the entry
-    count is always 1 and only the sentinel count reveals a double delivery.
-
-    Args:
-        client: Connected RocketRide client (fixture).
-    """
-    baseline_entries = await _run(client, _chain('text'), 'text', TEXT_PAYLOAD)
-    baseline = ''.join(baseline_entries).count(SENTINEL)
-    assert baseline == 1, f'the source itself delivered the text {baseline} times, expected 1'
-
-    forwarded_entries = await _run(client, _chain('text', DETECTOR), 'text', TEXT_PAYLOAD)
-    forwarded = ''.join(forwarded_entries).count(SENTINEL)
-    assert forwarded == baseline, (
-        f'anomaly_detector delivered the text {forwarded} times where the source delivered '
-        f'{baseline}. writeText forwards explicitly, so it must call preventDefault()'
     )

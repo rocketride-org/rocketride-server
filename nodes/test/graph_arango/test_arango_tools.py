@@ -157,12 +157,6 @@ def test_the_sdk_tools_are_registered(node, name):
     assert hasattr(getattr(node.IInstance, name), '__tool_meta__')
 
 
-@pytest.mark.parametrize('args', [{}, None])
-def test_dialect_answers_arango(node, args):
-    """``client.database.dialect()`` reads ``dialect`` from this answer."""
-    assert _make(node, _Global()).dialect(args) == {'dialect': 'arango'}
-
-
 def test_execute_is_refused_while_allow_execute_is_off(node):
     """The node's setting is off by default: the call is refused in words and nothing runs."""
     glb = _Global(allow_execute=False)

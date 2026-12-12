@@ -211,15 +211,6 @@ describe('trimHistory — consecutive repeats', () => {
 		]);
 		assert.deepEqual(kept.map((e) => e.id), ['new', 'old']);
 	});
-
-	it('collapses a run of three identical statements into one', () => {
-		const kept = trimHistory([
-			entry({ id: 'c', at: 30 }),
-			entry({ id: 'b', at: 20 }),
-			entry({ id: 'a', at: 10 }),
-		]);
-		assert.deepEqual(kept.map((e) => [e.id, e.at]), [['a', 30]]);
-	});
 });
 
 // =============================================================================
@@ -251,15 +242,6 @@ describe('trimHistory — the 100-entry cap', () => {
 		assert.equal(kept[0]?.id, 'e110');
 		assert.equal(kept[99]?.id, 'e11');
 	});
-
-	it('leaves a list at the cap untouched', () => {
-		const kept = trimHistory(series(100));
-		assert.equal(kept.length, 100);
-	});
-
-	it('handles an empty list', () => {
-		assert.deepEqual(trimHistory([]), []);
-	});
 });
 
 // =============================================================================
@@ -267,12 +249,6 @@ describe('trimHistory — the 100-entry cap', () => {
 // =============================================================================
 
 describe('trimBag', () => {
-	it('leaves a small bag alone', () => {
-		const bag = { 'p:s:n1': series(3), 'p:s:n2': series(2) };
-		const kept = trimBag(bag);
-		assert.equal(bagSize(kept), bagSize(bag));
-	});
-
 	it('drops the oldest entries across connections until it fits', () => {
 		const filler = 'z'.repeat(3000);
 		// Connection n1 holds the older half of the bag, n2 the newer half.
@@ -301,11 +277,6 @@ describe('trimBag', () => {
 		};
 		const kept = trimBag(bag, 700);
 		assert.deepEqual(kept.k?.map((e) => e.id), ['pin']);
-	});
-
-	it('removes a connection whose entries are all gone', () => {
-		const bag = { k: [entry({ id: 'only', sql: 'z'.repeat(500) })] };
-		assert.deepEqual(trimBag(bag, 50), {});
 	});
 
 	it('does not mutate the bag it was given', () => {

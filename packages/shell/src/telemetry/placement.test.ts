@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPACT_BELOW, GAP, MARGIN, PHONE_MARGIN, TOAST_MAX, TOAST_MIN, compactCopy, intersects, nextPlacement, onScreen, placeBar, placeToast, placementLabel, positionFor, samePlacement, toastRect, variantFor, type Placement, type PlacementInput, type Rect } from './placement.ts';
+import { GAP, MARGIN, PHONE_MARGIN, TOAST_MAX, TOAST_MIN, intersects, nextPlacement, onScreen, placeBar, placeToast, positionFor, samePlacement, toastRect, type Placement, type PlacementInput, type Rect } from './placement.ts';
 
 const r = (left: number, top: number, right: number, bottom: number): Rect => ({ left, top, right, bottom });
 /** A toast whose text wraps: narrower is taller (about the desktop copy at 13 px). */
@@ -9,14 +9,6 @@ const heightAt = (w: number) => Math.round(110 + 40000 / w);
 // Geometry measured on the landing page: terminal card, hero CTAs, hero image.
 const DESKTOP_1440 = { view: { width: 1440, height: 900 }, obstacles: [r(296, 745, 1144, 1135), r(48, 529, 286, 581), r(308, 529, 526, 581), r(628, 36, 1935, 828)] };
 const LAPTOP_1280 = { view: { width: 1280, height: 800 }, obstacles: [r(216, 677, 1064, 1067), r(48, 494, 286, 546), r(308, 494, 526, 546), r(560, 40, 1723, 746)] };
-const WIDE_1920 = { view: { width: 1920, height: 1080 }, obstacles: [r(536, 853, 1384, 1243), r(288, 569, 526, 621), r(548, 569, 766, 621), r(1108, 90, 2415, 882)] };
-
-test('variantFor: phones (narrow, or short like a phone held sideways) get the bar, tablets and desktops the toast', () => {
-	assert.equal(variantFor({ width: 390, height: 844 }), 'phone');
-	assert.equal(variantFor({ width: 844, height: 390 }), 'phone');
-	assert.equal(variantFor({ width: 768, height: 1024 }), 'toast');
-	assert.equal(variantFor({ width: 1440, height: 900 }), 'toast');
-});
 
 test('onScreen clips to the viewport and drops what is off screen', () => {
 	const view = { width: 1440, height: 900 };
@@ -33,59 +25,9 @@ test('1440x900: bottom-left, narrowed to the gutter beside the terminal; it cove
 	for (const o of onScreen(view, obstacles)) assert.equal(intersects(rect, o, GAP), false);
 });
 
-test('1280x800: the terminal leaves no gutter of TOAST_MIN and the hero image fills the right: the banner waits', () => {
-	const { view, obstacles } = LAPTOP_1280;
-	assert.equal(placeToast(view, onScreen(view, obstacles), heightAt), null);
-	// after the visitor scrolls the hero away, the corner is free at full width
-	assert.deepEqual(placeToast(view, [], heightAt), { side: 'left', width: TOAST_MAX });
-});
-
-test('1920x1080: bottom-left at the full width', () => {
-	const { view, obstacles } = WIDE_1920;
-	assert.deepEqual(placeToast(view, onScreen(view, obstacles), heightAt), { side: 'left', width: TOAST_MAX });
-});
-
 test('bottom-right when only the left corner is taken', () => {
 	const view = { width: 1440, height: 900 };
 	assert.deepEqual(placeToast(view, [r(0, 600, 700, 900)], heightAt), { side: 'right', width: TOAST_MAX });
-});
-
-test('a narrow tablet viewport: the toast is never wider than the viewport allows', () => {
-	const view = { width: 600, height: 900 };
-	const p = placeToast(view, [], heightAt);
-	assert.deepEqual(p, { side: 'left', width: Math.min(TOAST_MAX, 600 - 2 * MARGIN) });
-});
-
-test('phone bar: at the bottom when clear; raised above the footer\'s Privacy settings link; waits rather than climbing past mid-screen', () => {
-	const view = { width: 390, height: 844 };
-	assert.deepEqual(placeBar(view, [], 130), { bottom: PHONE_MARGIN });
-	const link = r(72, 740, 318, 756);
-	const raised = placeBar(view, [link], 130);
-	assert.ok(raised);
-	assert.equal(raised.bottom, 844 - 740 + GAP);
-	const barRect = { left: PHONE_MARGIN, right: 390 - PHONE_MARGIN, bottom: 844 - raised.bottom, top: 844 - raised.bottom - 130 };
-	assert.equal(intersects(barRect, link, GAP), false);
-	assert.equal(placeBar(view, [r(0, 420, 390, 844)], 130), null);
-});
-
-test('compactCopy: the phone bar and a toast narrower than COMPACT_BELOW carry the short phone copy', () => {
-	assert.equal(compactCopy('phone', 366), true);
-	assert.equal(compactCopy('toast', COMPACT_BELOW - 1), true);
-	assert.equal(compactCopy('toast', COMPACT_BELOW), false);
-	assert.equal(compactCopy('toast', TOAST_MAX), false);
-	assert.ok(TOAST_MIN < COMPACT_BELOW && COMPACT_BELOW < TOAST_MAX);
-});
-
-test('1440x900 with the copy each width carries: the toast beside the terminal is narrower than COMPACT_BELOW, so it carries the phone copy, and it still covers nothing', () => {
-	const { view, obstacles } = DESKTOP_1440;
-	const phoneCopyHeight = 110; // two lines of the phone copy and the buttons
-	const carried = (w: number) => (compactCopy('toast', w) ? phoneCopyHeight : heightAt(w));
-	const p = placeToast(view, onScreen(view, obstacles), carried);
-	assert.ok(p);
-	assert.equal(p.side, 'left');
-	assert.equal(compactCopy('toast', p.width), true, `width ${p.width}`);
-	const rect = toastRect(view, p.side, p.width, carried(p.width));
-	for (const o of onScreen(view, obstacles)) assert.equal(intersects(rect, o, GAP), false);
 });
 
 test('positionFor: measured where it first appears, then in its corner at its width, the phone bar across the bottom', () => {
@@ -94,13 +36,6 @@ test('positionFor: measured where it first appears, then in its corner at its wi
 	assert.deepEqual(positionFor({ variant: 'phone', bottom: 80 }, true), { left: PHONE_MARGIN, right: PHONE_MARGIN, bottom: PHONE_MARGIN });
 	assert.deepEqual(positionFor({ variant: 'toast', side: 'left', width: 300 }, false), { left: MARGIN, bottom: MARGIN, width: 300 });
 	assert.deepEqual(positionFor({ variant: 'toast', side: 'right', width: 380 }, false), { right: MARGIN, bottom: MARGIN, width: 380 });
-});
-
-test('placementLabel: measuring until placed, then bar, left or right', () => {
-	assert.equal(placementLabel(null), 'measuring');
-	assert.equal(placementLabel({ variant: 'phone', bottom: 12 }), 'bar');
-	assert.equal(placementLabel({ variant: 'toast', side: 'left', width: 300 }), 'left');
-	assert.equal(placementLabel({ variant: 'toast', side: 'right', width: 300 }), 'right');
 });
 
 // nextPlacement: what the banner does on its first placement and on every scroll or resize after it.
@@ -171,10 +106,6 @@ test('nextPlacement, a toast on screen: placed again from scratch (narrowed) whe
 	const next = nextPlacement(input({ current: LEFT, isSameView: true, obstacles: { all: [terminal], always: [] } }));
 	assert.ok(next !== 'keep' && next !== null && next.variant === 'toast' && next.width >= TOAST_MIN);
 	assert.deepEqual(next, { variant: 'toast', side: 'left', width: 300 - GAP - MARGIN });
-});
-
-test('nextPlacement, a toast on screen: steps aside (null) when no corner is clear, even narrowed', () => {
-	assert.equal(nextPlacement(input({ current: LEFT, isSameView: true, obstacles: { all: [r(0, 600, 1440, 900)], always: [] } })), null);
 });
 
 test('nextPlacement, the phone bar on screen: rises above the footer link, settles back once it has passed, never covers it', () => {

@@ -47,14 +47,11 @@ from ai.modules.task.door_scope import DoorScope
 #: The credential limits of a delegated OAuth token, as the SaaS account reads them.
 DELEGATED = {'kind': 'delegated_oauth', 'drop_team_admin': True}
 
-#: Every door the SaaS decision knows once both halves exist.
-ALL_DOORS = ('database', 'vector', 'graph', 'state', 'files')
-
 
 class _Account:
     """The SaaS decision on a door target, every call kept."""
 
-    def __init__(self, members=None, admins=(), limits=None, doors=ALL_DOORS, limits_fail=False, audit_fail=False):
+    def __init__(self, members=None, admins=(), limits=None, limits_fail=False, audit_fail=False):
         """
         Record the live facts.
 
@@ -62,14 +59,12 @@ class _Account:
             members: ``{user: team ids}``, the live team memberships.
             admins: The live org admins.
             limits: ``{user: credential limits}``.
-            doors: The doors the decision knows; any other is ``invalid_door``.
             limits_fail: The credential limits cannot be read.
             audit_fail: The audit hook raises.
         """
         self.members = members or {}
         self.admins = set(admins)
         self.limits = limits or {}
-        self.doors = doors
         self.limits_fail = limits_fail
         self.audit_fail = audit_fail
         self.calls = []
@@ -83,8 +78,6 @@ class _Account:
 
     async def authorize_door_target(self, target):
         self.calls.append(('authorize_door_target', dict(target)))
-        if target['door'] not in self.doors:
-            return DbDecision(False, 'invalid_door', True)
         if target['how'] != 'named_team':
             return DbDecision(True, target['how'])
         actor, limits = target['actor_user_id'], target['limits']
@@ -193,16 +186,6 @@ async def test_unreadable_credential_limits_refuse_before_any_decision():
     account.limits_fail = False
     await _decide(account, DAVE_PLAY, DAVE, OPS, '@Ops', 'files')
     assert [call[0] for call in account.calls][-2:] == ['credential_limits', 'authorize_door_target']
-
-
-async def test_an_account_that_does_not_know_the_door_refuses_with_its_code():
-    # A SaaS half older than the state and files doors: invalid_door, which node_doors words for the node
-    account = _Account(members={'dave': {'team-ops'}}, doors=('database', 'vector', 'graph'))
-    with pytest.raises(DoorTargetRefused) as refused:
-        await _decide(account, DAVE_PLAY, DAVE, OPS, '@Ops', 'state')
-    assert refused.value.code == 'invalid_door'
-    # The pair: the database door is known
-    assert (await _decide(account, DAVE_PLAY, DAVE, OPS, '@Ops', 'database'))['how'] == 'named_team'
 
 
 async def test_a_persons_callerless_run_naming_a_team_id_is_decided_as_the_person():

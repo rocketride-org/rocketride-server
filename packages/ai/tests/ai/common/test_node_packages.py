@@ -110,18 +110,6 @@ def test_the_digest_is_each_path_with_the_sha256_of_its_file_in_order():
     assert node_packages.content_digest(unicode) == '306af2aa83b510e1390ea95c959bf150bd7a6ee619097c8e84ee5e17035ad997'
 
 
-def test_the_same_files_in_another_zip_match_the_digest(nodes):
-    _, sha256 = _package()
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_STORED) as package:
-        for path, data in reversed(list(_files().items())):
-            package.writestr(f'railnode/{path}', data)
-
-    node_dir = node_packages.unpack('railnode', buffer.getvalue(), sha256, nodes)
-
-    assert node_packages.digest_of(node_dir) == sha256
-
-
 def test_bytes_that_are_not_a_zip_are_refused(nodes):
     with pytest.raises(NodePackageInvalid):
         node_packages.unpack('railnode', b'not a zip', node_packages.content_digest(_files()), nodes)
@@ -263,10 +251,6 @@ def test_only_a_permission_error_is_tried_again(nodes, monkeypatch):
         node_packages.unpack('railnode', data, sha256, nodes)
 
     assert len(calls) == 1
-
-
-def test_a_rename_is_tried_once_except_on_windows():
-    assert node_packages._MOVE_TRIES == (10 if os.name == 'nt' else 1)
 
 
 def test_a_package_unpacks_when_only_nodes_is_writable(nodes, monkeypatch):

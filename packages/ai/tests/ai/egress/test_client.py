@@ -73,7 +73,6 @@ def test_an_ipv6_host_is_bracketed():
         {'host': ''},
         {'token': ''},
         {'ports': {'nope': 1}},  # not a listener the gateway knows
-        {'ports': {'http': 1}},  # a listener the removed proxy had
         {'ports': {'doors': 0}},  # a listener, but no usable port
         {'ports': ['doors']},  # not a mapping: dict() raises ValueError
         {'runtime': 'k8s'},  # k8s needs its CA

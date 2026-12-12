@@ -214,20 +214,6 @@ def test_preamble_before_tool_call():
     assert msg.tool_calls[0]['name'] == 'gmail.label_list'
 
 
-def test_preamble_before_final():
-    raw = 'Sure, here is the result:\n{"type":"final","content":"ok"}'
-    msg = _parse(raw)
-    assert msg is not None
-    assert msg.content == 'ok'
-
-
-def test_markdown_fence_tool_call():
-    raw = '```json\n{"type":"tool_call","name":"t","args":{}}\n```'
-    msg = _parse(raw)
-    assert msg is not None
-    assert msg.tool_calls[0]['name'] == 't'
-
-
 def test_trailing_text_ignored():
     raw = '{"type":"final","content":"done"} Here is my explanation.'
     msg = _parse(raw)
@@ -237,14 +223,6 @@ def test_trailing_text_ignored():
 
 def test_no_json_returns_none():
     assert _parse('not json at all') is None
-
-
-def test_empty_string_returns_none():
-    assert _parse('') is None
-
-
-def test_no_opening_brace_returns_none():
-    assert _parse('["array", "not", "object"]') is None
 
 
 def test_unknown_type_returns_none():

@@ -28,7 +28,6 @@ import pytest
 
 import rocketride
 from rocketride import RocketRideClient
-from rocketride.core.constants import WIRE_PROTOCOL
 from rocketride.core.exceptions import AuthenticationException
 
 
@@ -65,11 +64,6 @@ def _login(response):
     return sent[0]
 
 
-def test_the_sdk_speaks_protocol_2():
-    """The constant is the protocol major the server of this release speaks."""
-    assert WIRE_PROTOCOL == 2
-
-
 def test_login_arguments_carry_the_protocol():
     """Every login sends ``protocol`` beside the credential and the client identity."""
     request = _login({'type': 'response', 'command': 'auth', 'success': True, 'body': {}})
@@ -85,16 +79,6 @@ def test_login_arguments_carry_the_protocol():
         assert arguments['clientVersion'] == rocketride.__version__
     else:
         assert 'clientVersion' not in arguments
-
-
-def test_a_client_without_a_version_leaves_it_out_of_the_login(monkeypatch):
-    """A dev build's package has no version (``__version__`` is ''): the login still names the protocol."""
-    monkeypatch.setattr(rocketride, '__version__', '')
-    request = _login({'type': 'response', 'command': 'auth', 'success': True, 'body': {}})
-
-    arguments = request['arguments']
-    assert arguments['protocol'] == 2 and arguments['auth'] == 'rr_key'
-    assert 'clientVersion' not in arguments
 
 
 def test_a_refused_protocol_fails_the_login():

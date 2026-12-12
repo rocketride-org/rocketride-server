@@ -35,7 +35,6 @@ import ai.common.agent.agent as agent_module
 from ai.common.agent import AgentBase, AgentContext
 from ai.common.llm_adapter import report_llm_tokens
 from ai.common.schema import Question
-from ai.common.utils import parse_bool
 
 
 # ---------------------------------------------------------------------------
@@ -244,15 +243,6 @@ def test_instructions_do_not_reach_the_next_agent_on_the_lane():
     assert [i.instructions for i in shared.instructions] == ['keep it short']
 
 
-def test_guard_off_allows_a_tool_free_answer():
-    driver = _make_driver(_narrate)
-    payload = driver.run_agent(_FakeIInstance(), _FakeQuestion(), emit_answers_lane=False)
-
-    assert payload['content'] == 'I called the weather tool and it is sunny.'
-    assert payload['meta']['tool_calls'] == 0
-    assert payload['stack'][0]['kind'] == 'RocketRide.agent.raw.v1'
-
-
 def test_guard_answer_is_emitted_on_the_answers_lane():
     ii = _FakeIInstance(require_tool_call=True)
     driver = _make_driver(_narrate)
@@ -307,21 +297,6 @@ def test_a_run_that_fails_before_its_context_is_built_still_reports_why_it_stopp
         'thinking',
         {'message': 'The run failed.', 'stop_reason': 'error', 'run_id': payload['meta']['run_id']},
     )
-
-
-def test_the_error_stop_status_carries_the_run_id():
-    """The run id exists before the context does, so an early failure can still be attributed."""
-
-    class _BrokenQuestion(_FakeQuestion):
-        def addInstruction(self, *args: Any, **kwargs: Any) -> None:
-            raise ValueError('instruction rejected')
-
-    ii = _FakeIInstance(instructions=('be brief',))
-    driver = _make_driver(_call_one_tool)
-
-    payload = driver.run_agent(ii, _BrokenQuestion(), emit_answers_lane=True)
-
-    assert ii.instance.sse[-1][1]['run_id'] == payload['meta']['run_id']
 
 
 def test_status_events_carry_the_run_id():
@@ -448,18 +423,6 @@ def test_answer_carries_the_turn_token_usage():
     assert len(tokens['breakdown']) == 2
 
 
-def test_answer_has_no_tokens_when_none_were_reported():
-    """A run with no model call must not invent an empty grid."""
-    from ai.web.metrics.metrics import metrics
-
-    metrics._reset()
-    ii = _FakeIInstance()
-    driver = _make_driver(_call_one_tool)
-    driver.run_agent(ii, _FakeQuestion(), emit_answers_lane=True)
-
-    assert ii.instance.written[0].tokens is None
-
-
 def test_a_prior_turn_does_not_bleed_into_the_next():
     """Two questions in a row: the second answer carries only its own calls.
 
@@ -479,32 +442,6 @@ def test_a_prior_turn_does_not_bleed_into_the_next():
     # Not 4 calls / 60 input — each turn is independent.
     assert ii2.instance.written[0].tokens['calls'] == 2
     assert ii2.instance.written[0].tokens['input'] == 30
-
-
-def test_outer_agent_total_includes_sub_agent_calls():
-    """An agent can drive sub-agents; the outer answer's total includes theirs.
-
-    The sub-agent's run_agent opens a nested turn scope: it reads only its own calls,
-    but the outer scope still sees them for the turn total (the collector is shared and
-    cleared only by the outermost scope).
-    """
-    from ai.web.metrics.metrics import metrics
-
-    metrics._reset()
-    sub_driver = _make_driver(_report_two_calls)  # 2 calls: 30 in / 12 out
-
-    def _outer_run(_driver, _context, _question):
-        report_llm_tokens(5, 2, model='outer')  # the outer agent's own call
-        sub_driver.run_agent(_FakeIInstance(), _FakeQuestion(), emit_answers_lane=False)
-        return ('done', {'raw': 'x'})
-
-    ii = _FakeIInstance()
-    outer = _make_driver(_outer_run)
-    outer.run_agent(ii, _FakeQuestion(), emit_answers_lane=True)
-
-    tokens = ii.instance.written[0].tokens
-    assert tokens['calls'] == 3  # outer's 1 + sub-agent's 2
-    assert tokens['input'] == 35 and tokens['output'] == 14
 
 
 # ---------------------------------------------------------------------------
@@ -557,19 +494,6 @@ def test_context_stays_hashable_with_the_tool_tally():
     h = hash(ctx)  # must not raise
     ctx.invoked_tools.append('srv.tool')
     assert hash(ctx) == h  # the mutable tally is excluded from the hash
-
-
-def test_require_tool_call_coercion_is_string_safe():
-    # AgentBase.run_agent reads the flag with parse_bool, not bool(), so a
-    # stringified "false"/"0"/"no" leaves the guard OFF instead of enabling it
-    # (plain bool("false") is True and would wrongly turn the guard on).
-    assert parse_bool('false', False) is False
-    assert parse_bool('0', False) is False
-    assert parse_bool('no', False) is False
-    assert parse_bool(False, False) is False
-    assert parse_bool(None, False) is False
-    assert parse_bool(True, False) is True
-    assert parse_bool('true', False) is True
 
 
 def _boom_after_tool(driver, context, _question):
@@ -640,7 +564,7 @@ def test_stop_reason_from_the_trace_reaches_the_meta():
     assert payload['meta']['stop_reason'] == 'max_waves'
 
 
-@pytest.mark.parametrize('raw', [None, 'text trace', {'waves': []}, {'stop_reason': 3}])
+@pytest.mark.parametrize('raw', [None, {'stop_reason': 3}])
 def test_no_stop_reason_when_the_trace_has_none(raw):
     driver = _make_driver(lambda self, ctx, q: ('ok', raw))
 

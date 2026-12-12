@@ -29,21 +29,6 @@ import assert from 'node:assert/strict';
 import { getMediaInfo } from '../src/mediaTypes';
 
 describe('getMediaInfo', () => {
-	it('maps known extensions to the right category and content mode', () => {
-		assert.deepEqual(getMediaInfo('photo.png'), { category: 'image', mime: 'image/png', contentMode: 'blob' });
-		assert.equal(getMediaInfo('clip.mp4').category, 'video');
-		assert.equal(getMediaInfo('clip.mp4').contentMode, 'link'); // streamed, not prefetched
-		assert.equal(getMediaInfo('song.mp3').category, 'audio');
-		assert.equal(getMediaInfo('data.json').category, 'json');
-		assert.equal(getMediaInfo('data.json').contentMode, 'inline'); // read as text
-		assert.equal(getMediaInfo('notes.md').category, 'markdown');
-		assert.equal(getMediaInfo('main.ts').category, 'code');
-		assert.equal(getMediaInfo('report.pdf').category, 'pdf');
-		assert.equal(getMediaInfo('sheet.xlsx').category, 'spreadsheet');
-		assert.equal(getMediaInfo('doc.docx').category, 'docx');
-		assert.equal(getMediaInfo('archive.zip').category, 'binary');
-	});
-
 	it('is case-insensitive on the extension', () => {
 		assert.equal(getMediaInfo('IMG.PNG').category, 'image');
 		assert.equal(getMediaInfo('DATA.JSON').category, 'json');

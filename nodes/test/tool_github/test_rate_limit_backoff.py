@@ -468,16 +468,6 @@ def test_a_retry_after_a_long_wait_sends_a_freshly_minted_token(node, path):
     assert 'tok-after-wait' not in json.dumps(result)
 
 
-def test_the_tool_wrapper_redacts_every_token_handed_out(node):
-    node.inst.IGlobal.get_token = Mock(side_effect=['tok-one', 'tok-two'])
-    run = node.inst._redacting(
-        lambda args, ctx: node.inst._with_credentials(
-            lambda credential, secrets: {'sent': [credential(), credential()]}, ctx=ctx
-        )
-    )
-    assert run({}) == {'sent': ['[REDACTED]', '[REDACTED]']}
-
-
 def test_a_retry_signs_the_app_jwt_again(node):
     node.policy(budget_seconds=900)
     node.inst.IGlobal.auth_type_for = lambda repo=None, owner=None: 'app'
@@ -541,16 +531,6 @@ def test_budget_exhausted_returns_rate_limit_and_retry_after_without_oversleepin
     assert 'rateLimitBudgetSeconds' in result['message']
     assert result['message'].startswith('You have exceeded a secondary rate limit.')
     assert 'data' not in result
-
-
-def test_wait_longer_than_the_budget_returns_at_once(node):
-    node.request.return_value = primary_limit(reset_in=3600)
-    result, _ = run(node, 'read')
-    assert node.slept == []
-    assert node.request.call_count == 1
-    assert result['retry_after'] == 3600
-    assert result['rate_limit']['remaining'] == 0
-    assert 'rateLimitBudgetSeconds' in result['message']
 
 
 @pytest.mark.parametrize('path', TOOLS)

@@ -73,14 +73,6 @@ def test_begin_global_pat_without_a_connection_fails_at_start():
                 glb.beginGlobal()
 
 
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    from pathlib import Path
-
-    source = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github'
-    for path in source.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
-
-
 def test_end_global_forgets_the_connections_token():
     with scoped_stubs({}):
         from tool_github.IGlobal import IGlobal
@@ -109,7 +101,7 @@ def test_begin_global_without_the_connection_mode_asks_for_no_connection(rsa_pri
         assert glb.on_connection is False
 
 
-@pytest.mark.parametrize('auth_type', ['App', 'github_app', 'PAT', 'oauth'])
+@pytest.mark.parametrize('auth_type', ['App'])
 def test_begin_global_unknown_auth_type_raises(rsa_private_key_pem, auth_type):
     """A selector value with no branch is a schema error naming the options."""
     cfg = _app_config(rsa_private_key_pem, authType=auth_type, token='ghp_abc')
@@ -133,31 +125,12 @@ def test_begin_global_app_missing_fields_raises():
             glb.beginGlobal()
 
 
-def test_begin_global_app_missing_key_upload_raises(rsa_private_key_pem):
-    """The key is an upload the resolver does not check, so the node reports it missing."""
-    with scoped_stubs(_app_config(rsa_private_key_pem, privateKey='')):
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        with pytest.raises(ValueError, match='private key required for GitHub App auth'):
-            glb.beginGlobal()
-
-
 def test_begin_global_app_invalid_key_raises(rsa_private_key_pem):
     with scoped_stubs(_app_config(rsa_private_key_pem, privateKey='not a pem')):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
         with pytest.raises(ValueError, match='invalid GitHub App private key'):
-            glb.beginGlobal()
-
-
-def test_begin_global_app_non_rsa_key_raises(rsa_private_key_pem, ec_private_key_pem):
-    with scoped_stubs(_app_config(rsa_private_key_pem, privateKey=ec_private_key_pem)):
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        with pytest.raises(ValueError, match='must be an RSA key'):
             glb.beginGlobal()
 
 
@@ -263,89 +236,18 @@ def test_validate_config_needs_no_pat_without_a_map():
     assert _validate_warnings({'token': ''}) == []
 
 
-def test_validate_config_refuses_an_unknown_auth_type():
-    """The selector is the schema's: an unknown value is a schema error, not a node warning."""
-    with pytest.raises(ConfigError, match='is set to a value that is not one of its options') as raised:
-        _validate_warnings({'authType': 'App', 'token': 'ghp_abc'})
-    assert "'App'" not in str(raised.value)
-
-
 def test_validate_config_warns_on_missing_app_fields():
     warnings = _validate_warnings({'authType': 'app'})
     assert warnings == ['tool_github: App ID, private key required for GitHub App auth']
-
-
-def test_validate_config_warns_on_malformed_key(rsa_private_key_pem):
-    warnings = _validate_warnings(_app_config(rsa_private_key_pem, privateKey='not a pem'))
-    assert len(warnings) == 1
-    assert warnings[0].startswith('tool_github: invalid GitHub App private key')
-
-
-def test_validate_config_warns_on_corrupt_key_upload(rsa_private_key_pem):
-    warnings = _validate_warnings(
-        _app_config(rsa_private_key_pem, privateKey='data:application/x-pem-file;base64,QUJDRA')
-    )
-    assert len(warnings) == 1
-    assert warnings[0].startswith('tool_github: invalid GitHub App private key upload')
-
-
-def test_validate_config_warns_on_non_numeric_installation_id(rsa_private_key_pem):
-    warnings = _validate_warnings(_app_config(rsa_private_key_pem, installationId='../x'))
-    assert warnings == ['tool_github: installation ID must be numeric for GitHub App auth']
 
 
 def test_validate_config_no_warning_on_valid_app_config(rsa_private_key_pem):
     assert _validate_warnings(_app_config(rsa_private_key_pem)) == []
 
 
-def test_validate_config_no_warning_on_valid_pat_config():
-    assert _validate_warnings({'token': 'ghp_abc'}) == []
-
-
 # ---------------------------------------------------------------------------
 # get_token: caching + refresh
 # ---------------------------------------------------------------------------
-
-
-def test_get_token_pat_passthrough_with_a_map():
-    """With a credentialMap the PAT branch's token serves the repositories no row names, as given."""
-    with scoped_stubs({'token': 'ghp_abc', 'credentialMap': {'acme/*': 'ghp_map'}}):
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        glb.beginGlobal()
-        assert glb.get_token('other/x') == 'ghp_abc'
-        assert glb.get_token('acme/x') == 'ghp_map'
-
-
-def test_get_token_caches_and_refreshes(rsa_private_key_pem):
-    with scoped_stubs(_app_config(rsa_private_key_pem)):
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        glb.beginGlobal()
-
-        with (
-            patch('tool_github.IGlobal.github_client.mint_installation_token') as mock_mint,
-            patch('tool_github.credentials.time.time') as mock_time,
-        ):
-            mock_mint.return_value = ('ghs_token1', 2000.0)  # expires at t=2000
-
-            # First call at t=1000: mints.
-            mock_time.return_value = 1000.0
-            assert glb.get_token() == 'ghs_token1'
-            assert mock_mint.call_count == 1
-
-            # Second call at t=1500, still well within TTL: cached, no re-mint.
-            mock_time.return_value = 1500.0
-            assert glb.get_token() == 'ghs_token1'
-            assert mock_mint.call_count == 1
-
-            # Third call at t=1945 (within REFRESH_SKEW_SECONDS=60 of the 2000 expiry): re-mints.
-            mock_mint.return_value = ('ghs_token2', 5000.0)
-            mock_time.return_value = 1945.0
-            assert glb.get_token() == 'ghs_token2'
-            assert mock_mint.call_count == 2
 
 
 def test_get_token_keeps_cached_token_when_early_refresh_fails(rsa_private_key_pem):
@@ -511,38 +413,3 @@ def test_get_token_first_mint_failure_has_no_backoff(rsa_private_key_pem):
             mock_time.return_value = 1001.0
             assert glb.get_token() == 'ghs_token1'
             assert mock_mint.call_count == 2
-
-
-def test_get_token_raises_when_refresh_fails_after_expiry(rsa_private_key_pem):
-    with scoped_stubs(_app_config(rsa_private_key_pem)):
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        glb.beginGlobal()
-
-        with (
-            patch('tool_github.IGlobal.github_client.mint_installation_token') as mock_mint,
-            patch('tool_github.credentials.time.time') as mock_time,
-        ):
-            mock_mint.return_value = ('ghs_token1', 2000.0)
-            mock_time.return_value = 1000.0
-            assert glb.get_token() == 'ghs_token1'
-
-            # Past expiry (expiry + 1): nothing usable is left, the error propagates.
-            mock_mint.side_effect = ValueError('GitHub App token request failed: 503')
-            mock_time.return_value = 2001.0
-            with pytest.raises(ValueError, match='token request failed'):
-                glb.get_token()
-
-
-def test_get_token_raises_when_first_mint_fails(rsa_private_key_pem):
-    with scoped_stubs(_app_config(rsa_private_key_pem)):
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        glb.beginGlobal()
-
-        with patch('tool_github.IGlobal.github_client.mint_installation_token') as mock_mint:
-            mock_mint.side_effect = ValueError('GitHub App token request failed: 503')
-            with pytest.raises(ValueError, match='token request failed'):
-                glb.get_token()

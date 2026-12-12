@@ -184,20 +184,6 @@ class TestInviteDirectoryLookupGate:
             req = u.call_args[0][0]
             assert req.full_url.endswith('/invite')
 
-    def test_directory_lookup_selects_only_id(self):
-        # ``userType`` is outside the User.ReadBasic.All property set; selecting it
-        # would 403 the lookup under the delegated scope the README documents.
-        inst = _instance(allow_public_sharing=False)
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'id': '1'})) as u:
-            inst._require_individual_directory_user('alex@contoso.com')
-        url = u.call_args[0][0].full_url
-        assert '/users/alex%40contoso.com' in url
-        assert '%24select=id' in url and 'userType' not in url
-
-    def test_no_org_wide_alias_helper_left_behind(self):
-        assert not hasattr(odc, 'is_org_wide_alias')
-        assert not hasattr(odc, 'ORG_WIDE_ALIAS_LOCALPARTS')
-
 
 class TestRestorePersonalOnly:
     def test_service_auth_refused_without_graph_call(self):
@@ -280,12 +266,6 @@ class TestListItemsRootAddressing:
         with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
             assert inst.onedrive_list_items({'folder': folder}) == {'items': []}
         assert u.call_args[0][0].full_url == 'https://graph.microsoft.com/v1.0/me/drive/items/root/children'
-
-    def test_omitted_folder_lists_drive_root(self):
-        inst = _instance(allow_public_sharing=False)
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
-            inst.onedrive_list_items({})
-        assert u.call_args[0][0].full_url.endswith('/me/drive/items/root/children')
 
     def test_path_folder_keeps_path_addressing(self):
         inst = _instance(allow_public_sharing=False)

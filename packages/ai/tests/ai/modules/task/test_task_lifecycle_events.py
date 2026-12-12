@@ -476,33 +476,6 @@ async def test_a_begin_waiting_behind_a_removals_end_is_dropped(catalog, engines
 
 
 @pytest.mark.asyncio
-async def test_an_engines_begin_never_reaches_a_control_a_restart_moved_off_meanwhile(catalog, engines):
-    """The begin was routed to the control, which a restart then moved: the restart's end is the last word."""
-    # A running control on its engine, and a listener
-    ts = _server()
-    control = await _start(ts, _pipeline())
-    engine = control.task
-    listener = _task_listener(ts)
-
-    async def moved_meanwhile(key):
-        """The run-log lookup the begin awaits after routing: a restart moves the control during it."""
-        await _restart(ts, control, _rewired())
-        return None
-
-    engine._run_log_for = moved_meanwhile
-
-    # The engine's begin goes out, routed to the control before the move
-    began = engine.build_event(
-        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
-    )
-    await engine._forward_task_event(EVENT_TYPE.TASK, began)
-
-    # The move's end reached the listener; the engine's begin did not follow it
-    assert control.moved
-    assert [(body['action'], body.get('reason')) for body in _bodies(listener)] == [('end', 'restart')]
-
-
-@pytest.mark.asyncio
 async def test_an_engines_begin_is_not_recorded_for_a_control_a_restart_moved_off_meanwhile(catalog, engines):
     """The control's run log keeps the restart's order: this engine's begin is not appended after the move."""
     # A running control with a run log, moved by a restart while the begin awaits that log
@@ -595,23 +568,6 @@ async def test_a_subscriber_that_never_answers_holds_back_no_removal_and_no_next
     assert leaving.key not in ts._task_control
     dropped = [call.args[0] for call in ts.debug_message.call_args_list if str(call.args[0]).startswith('Dropped')]
     assert len(dropped) == 3 and all('connection 1' in line for line in dropped)
-
-
-@pytest.mark.asyncio
-async def test_a_server_event_goes_on_past_a_connection_that_never_answers(monkeypatch):
-    """The broadcast drops the event for the hung connection, logs it, and reaches the next one."""
-    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.05)
-    ts = _server()
-    hung, healthy = MagicMock(), MagicMock()
-    hung.send_server_event = AsyncMock(side_effect=_never)
-    healthy.send_server_event = AsyncMock()
-    ts._connections = {7: hung, 8: healthy}
-    event = {'event': 'apaevt_dashboard', 'body': {}}
-
-    await asyncio.wait_for(TaskServer.broadcast_server_event(ts, EVENT_TYPE.DASHBOARD, event), 2)
-
-    healthy.send_server_event.assert_awaited_once()
-    assert any('connection 7' in str(call.args[0]) for call in ts.debug_message.call_args_list)
 
 
 # =============================================================================

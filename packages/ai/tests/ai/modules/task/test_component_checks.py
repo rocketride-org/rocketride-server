@@ -86,35 +86,6 @@ def test_a_component_with_no_config_is_read_as_an_empty_one_as_a_start_reads_it(
     assert component_problems([component], structural=False) == []
 
 
-def test_the_engines_missing_marker_sentence_is_the_servers():
-    """
-    A pipeline without its format marker is refused in one sentence, the server's or the engine's.
-
-    The server refuses it first on every path it owns; the engine refuses it too, where it validates a pipeline the
-    server never saw. Both say FORMAT_MARKER_MISSING, word for word.
-    """
-    from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
-
-    # old shape on purpose: the engine's own refusal of a pipeline without its marker
-    unmarked = {
-        'source': 'webhook_1',
-        'components': [
-            {
-                'id': 'webhook_1',
-                'provider': 'webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
-            }
-        ],
-    }
-    data = IJson.toDict(validatePipeline({'pipeline': unmarked}, []))
-    messages = [str(entry.get('message')) for entry in data.get('errors') or []]
-    if not any('"schema": 2' in message for message in messages):
-        pytest.skip('this engine predates its format-marker rule: it refuses no pipeline for a missing marker')
-    # Contained, not equal: the engine's error wrapper may put its own text (the code's location or kind) before the
-    # sentence it was given, and the sentence is what both sides share
-    assert any(FORMAT_MARKER_MISSING in message for message in messages), messages
-
-
 def test_the_type_an_older_engine_wrote_is_ignored_at_validate_and_publish_and_another_is_refused():
     """A non-source node carrying its own provider (or null) as "type" passes; another value is an unknown key."""
     for value in (None, 'chunker'):

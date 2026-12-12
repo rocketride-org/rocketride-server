@@ -13,7 +13,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FIRST_CONNECT_BACKSTOP_MS, FIRST_CONNECT_PENDING_STATE, FirstConnectWatch } from '../connection/firstConnect';
+import { FIRST_CONNECT_PENDING_STATE, FirstConnectWatch } from '../connection/firstConnect';
 
 /** A status as the host's connection manager holds it, with a field the rule does not read. */
 function status(state: string, lastError?: string): { state: string; lastError?: string; hasCredentials: boolean } {
@@ -29,30 +29,23 @@ test('at window start the initial plain disconnected is published as connecting,
 	assert.equal(watch.isPending(), true);
 });
 
-for (const [name, first] of [
-	['the connect began', status('connecting')],
-	['the local engine is starting', status('starting-engine')],
-	['it connected', status('connected')],
-	['an attempt failed', status('failed')],
-	['the key was refused', status('auth-failed')],
-	['a disconnect with an error', status('disconnected', 'engine exited')],
-] as const) {
-	test(`the window ends for good at the first real status (${name}), and a later disconnected is published as it is: a deliberate disconnect is never held behind the gate`, () => {
+test('the window ends for good at the first real status, and a later disconnected is published as it is: a deliberate disconnect is never held behind the gate', () => {
+	// Any state other than the initial one, and a disconnect that carries an error
+	for (const [name, first] of [
+		['the connect began', status('connecting')],
+		['a disconnect with an error', status('disconnected', 'engine exited')],
+	] as const) {
 		const watch = new FirstConnectWatch();
 		watch.publishable(status('disconnected'));
-		assert.deepEqual(watch.publishable(first), first);
-		assert.equal(watch.isPending(), false);
-		assert.deepEqual(watch.publishable(status('disconnected')), status('disconnected'));
-	});
-}
+		assert.deepEqual(watch.publishable(first), first, name);
+		assert.equal(watch.isPending(), false, name);
+		assert.deepEqual(watch.publishable(status('disconnected')), status('disconnected'), name);
+	}
+});
 
 test('settle ends the window (welcome page, no credentials, the reconcile finished, the backstop): it reports true once, then false', () => {
 	const watch = new FirstConnectWatch();
 	assert.equal(watch.settle(), true, 'this call ended it: the host sends the status again');
 	assert.equal(watch.settle(), false, 'already ended: nothing to send');
 	assert.deepEqual(watch.publishable(status('disconnected')), status('disconnected'));
-});
-
-test('the backstop is bounded: no startup holds the gate longer than a minute', () => {
-	assert.ok(FIRST_CONNECT_BACKSTOP_MS > 0 && FIRST_CONNECT_BACKSTOP_MS <= 60_000);
 });

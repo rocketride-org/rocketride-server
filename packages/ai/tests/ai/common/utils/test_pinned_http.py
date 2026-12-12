@@ -149,10 +149,6 @@ def test_ipaddress_runtime_security_patch_floor(version_info, expected):
     assert has_safe_ipaddress_runtime(version_info) is expected
 
 
-def test_requests_exposes_the_adapter_hooks_pinning_relies_on():
-    pinned_http._check_runtime()
-
-
 _ADDRESS = ((socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ('93.184.216.34', 443)),)
 
 

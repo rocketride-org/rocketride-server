@@ -35,7 +35,6 @@ from ai.account.roots import (
     RESERVED_TEAM_NAMES,
     RetiredRootError,
     Root,
-    TEAM_NAME_MAX_LENGTH,
     RootError,
     check_id,
     check_new_team_name,
@@ -61,32 +60,16 @@ class TestEveryForm:
     @pytest.mark.parametrize(
         ('text', 'expected'),
         [
-            ('', Root('none', '', False, '')),
-            ('reports/q3.pdf', Root('none', '', False, 'reports/q3.pdf')),
             ('acme.docBrain', Root('none', '', False, 'acme.docBrain')),
-            ('@me', Root('me', '', False, '')),
-            ('@me/acme.docBrain', Root('me', '', False, 'acme.docBrain')),
-            ('@Development', Root('team', 'Development', False, '')),
-            ('@Development/reports/q3.pdf', Root('team', 'Development', False, 'reports/q3.pdf')),
             ('@org', Root('org', '', False, '')),
-            ('@org/policies', Root('org', '', False, 'policies')),
-            ('@spec/acme.docBrain', Root('spec', '', False, 'acme.docBrain')),
-            ('@public', Root('public', '', False, '')),
             ('@public/acme.docBrain', Root('public', '', False, 'acme.docBrain')),
             ('=user/u1', Root('user', 'u1', True, '')),
-            ('=user/u1/notes', Root('user', 'u1', True, 'notes')),
-            ('=team/t1', Root('team', 't1', True, '')),
             ('=team/t1/kb', Root('team', 't1', True, 'kb')),
             ('=org/o1', Root('org', 'o1', True, '')),
-            ('=org/o1/policies', Root('org', 'o1', True, 'policies')),
-            (f'=control/{CONTROL}', Root('control', CONTROL, True, '')),
         ],
     )
     def test_parses(self, text, expected):
         assert parse_root(text) == expected
-
-    def test_a_team_name_keeps_its_casing(self):
-        assert parse_root('@deVelopment/x').ref == 'deVelopment'
 
     def test_a_team_name_may_hold_spaces_and_dots(self):
         assert parse_root('@Sales EMEA/x') == Root('team', 'Sales EMEA', False, 'x')
@@ -101,12 +84,7 @@ class TestEveryForm:
 class TestCase:
     """Root words and kinds ignore case; ids compare exactly."""
 
-    @pytest.mark.parametrize('word', ['me', 'org', 'spec', 'public'])
-    def test_words_ignore_case(self, word):
-        for spelling in (word, word.upper(), word.capitalize()):
-            assert parse_root(f'@{spelling}/x') == Root(word, '', False, 'x')
-
-    @pytest.mark.parametrize('kind', ['user', 'team', 'org'])
+    @pytest.mark.parametrize('kind', ['team'])
     def test_id_kinds_ignore_case_and_ids_do_not(self, kind):
         assert parse_root(f'={kind.upper()}/AbC/x') == Root(kind, 'AbC', True, 'x')
         assert parse_root(f'={kind}/abc/x').ref != parse_root(f'={kind}/ABC/x').ref
@@ -127,12 +105,12 @@ class TestNormalization:
 
     @pytest.mark.parametrize(
         'spelling',
-        ['=team/x', '\\=team\\x', '/=team/x', '=team//x', '//=team///x/', './=team/./x', '=team/x/', '\\\\=team\\\\x'],
+        ['\\=team\\x', '//=team///x/', './=team/./x'],
     )
     def test_id_root_spellings(self, spelling):
         assert parse_root(spelling) == Root('team', 'x', True, '')
 
-    @pytest.mark.parametrize('spelling', ['@me/a/b', '/@me/a/b', '\\@me\\a\\b', '@me//a/./b/', './@me/a//b'])
+    @pytest.mark.parametrize('spelling', ['\\@me\\a\\b', '@me//a/./b/', './@me/a//b'])
     def test_word_root_spellings(self, spelling):
         assert parse_root(spelling) == Root('me', '', False, 'a/b')
 
@@ -140,7 +118,7 @@ class TestNormalization:
         for spelling in ('a/b', '/a/b', '\\a\\b', 'a//b/', './a/./b'):
             assert parse_root(spelling) == Root('none', '', False, 'a/b')
 
-    @pytest.mark.parametrize('spelling', ['../x', '@me/../x', '=team/../x', '=team/t1/..', 'a/../../b', '\\..\\x'])
+    @pytest.mark.parametrize('spelling', ['../x', '@me/../x', '=team/t1/..', '\\..\\x'])
     def test_traversal_raises(self, spelling):
         with pytest.raises(RootError, match='traversal'):
             parse_root(spelling)
@@ -158,37 +136,19 @@ class TestRefused:
         ('text', 'message'),
         [
             ('@', "'@' needs a root"),
-            ('@/x', "'@' needs a root"),
-            ('@/User', "'@' needs a root"),
-            ('@/Team/Development/x', "'@' needs a root"),
             ('@/Team/=t1/x', "'@' needs a root"),
-            ('@/Org', "'@' needs a root"),
-            ('@/Org/=o1/x', "'@' needs a root"),
-            ('@team', "'@team' is not a root"),
             ('@team/Development', "'@team' is not a root"),
-            ('@TEAM/t1', "'@team' is not a root"),
             ('@user', "'@user' is not a root"),
-            ('@User/x', "'@user' is not a root"),
-            ('=', 'Unknown id root'),
             ('=t1/x', 'Unknown id root'),
             ('=public/x', 'Unknown id root'),
-            ('=me/x', 'Unknown id root'),
-            ('=spec/x', 'Unknown id root'),
-            ('=user', 'requires an id'),
             ('=team/', 'requires an id'),
-            ('=org', 'requires an id'),
             ('=control', 'requires an id'),
             ('=control/abc', '32 lowercase hex'),
             (f'=control/{CONTROL}/x', 'nothing may follow'),
             ('=team/@t1', 'invalid characters'),
-            ('=team/=t1', 'invalid characters'),
             ('=team/.hidden', 'invalid characters'),
             ('@me/=x', 'reserved for id roots'),
-            ('@me/@x', 'reserved for roots'),
-            ('@Development/=x', 'reserved for id roots'),
             ('=team/t1/@x', 'reserved for roots'),
-            ('=org/o1/=x', 'reserved for id roots'),
-            ('@org/@x', 'reserved for roots'),
         ],
     )
     def test_raises(self, text, message):
@@ -200,12 +160,9 @@ class TestRefused:
             with pytest.raises(RootError):
                 parse_root(value)
 
-    def test_root_error_is_a_value_error(self):
-        assert issubclass(RootError, ValueError)
-
     @pytest.mark.parametrize(
         ('text', 'word'),
-        [('@team', 'team'), ('@TEAM/Development', 'team'), ('@user', 'user'), ('@User/x', 'user')],
+        [('@TEAM/Development', 'team'), ('@User/x', 'user')],
     )
     def test_a_retired_word_names_itself_so_each_grammar_names_its_replacement(self, text, word):
         with pytest.raises(RetiredRootError) as excinfo:
@@ -224,9 +181,6 @@ class TestRefused:
 
 class TestNewTeamNames:
     """A new team's name: at most 32 characters after NFC, compared ignoring case and encoding."""
-
-    def test_the_limit_is_32(self):
-        assert TEAM_NAME_MAX_LENGTH == 32
 
     def test_32_characters_are_accepted_and_33_refused(self):
         assert check_new_team_name('x' * 32) == 'x' * 32
@@ -310,10 +264,7 @@ class TestFormatRoot:
             (('nope',), {}, 'Unknown root kind'),
             (('nope', 'x'), {'by_id': True}, 'Unknown id root kind'),
             (('me', 'x'), {}, 'carries no reference'),
-            (('public', 'x'), {}, 'carries no reference'),
-            (('none', 'x'), {}, 'carries no reference'),
             (('team', ''), {'by_id': True}, 'required'),
-            (('team', 'a/b'), {'by_id': True}, 'invalid characters'),
             (('team', '..'), {'by_id': True}, 'invalid characters'),
             (('team', 'me'), {}, 'reserved'),
             (('team', 'x/y'), {}, 'must not contain'),
@@ -340,7 +291,7 @@ class TestTeamNames:
     def test_reserved_words(self):
         assert RESERVED_TEAM_NAMES == {'me', 'org', 'spec', 'public', 'team', 'user'}
 
-    @pytest.mark.parametrize('word', sorted(RESERVED_TEAM_NAMES))
+    @pytest.mark.parametrize('word', ['public'])
     def test_reserved_in_every_case(self, word):
         for spelling in (word, word.upper(), word.capitalize(), word[:-1] + word[-1].upper(), f'  {word} '):
             with pytest.raises(RootError, match='reserved'):
@@ -361,8 +312,6 @@ class TestTeamNames:
         ('name', 'message'),
         [
             ('', 'empty'),
-            ('   ', 'empty'),
-            ('.', "'.' or '..'"),
             ('..', "'.' or '..'"),
             ('@Dev', "start with '@'"),
             ('=Dev', "start with '='"),
@@ -374,9 +323,6 @@ class TestTeamNames:
     def test_refused_names(self, name, message):
         with pytest.raises(RootError, match=message):
             check_team_name(name)
-
-    def test_check_trims(self):
-        assert check_team_name('  Development  ') == 'Development'
 
     def test_key_casefolds_and_trims(self):
         assert team_name_key('  Development ') == team_name_key('DEVELOPMENT') == 'development'

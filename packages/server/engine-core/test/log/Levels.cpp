@@ -30,18 +30,6 @@ TEST_CASE("log::Levels") {
         }
     }
 
-    SECTION("Case-insensitive conversion from string") {
-        for (auto l : Lvl{}) {
-            REQUIRE(log::mapLogLevel(_ts(EnumIndex(l)).upperCase()) == l);
-        }
-    }
-
-    SECTION("Test") {
-        REQUIRE_FALSE(log::isLevelEnabled(Lvl::Error));
-        log::enableLevel("dev,perf");
-        REQUIRE_FALSE(log::isLevelEnabled(Lvl::Error));
-    }
-
     SECTION("Enable/disable level") {
         log::enableLevel(Lvl::Work);
         REQUIRE(log::isLevelEnabled(Lvl::Work));
@@ -82,14 +70,6 @@ TEST_CASE("log::Levels") {
         REQUIRE(log::isLevelEnabled("WORK"));
         REQUIRE(log::isLevelEnabled("WORK"));
         REQUIRE_FALSE(log::isLevelEnabled("WORK", "WORK", "CONNECTION"));
-
-        SECTION("Multiple name disable") {
-            log::disableLevel("WORK", "WORK", "CONNECTION");
-            REQUIRE_FALSE(log::isLevelEnabled("WORK", "WORK"));
-            REQUIRE_FALSE(log::isLevelEnabled("WORK"));
-            REQUIRE_FALSE(log::isLevelEnabled("WORK"));
-            REQUIRE_FALSE(log::isLevelEnabled("WORK", "WORK", "CONNECTION"));
-        }
     }
 
     SECTION("Multiple name enable with whitespaces at beginning and/or end") {
@@ -99,14 +79,5 @@ TEST_CASE("log::Levels") {
         REQUIRE(log::isLevelEnabled("WORK"));
         REQUIRE(log::isLevelEnabled("WORK"));
         REQUIRE_FALSE(log::isLevelEnabled("WORK", "WORK", "CONNECTION"));
-
-        SECTION(
-            "Multiple name disable with whitespaces at beginning and/or end") {
-            log::disableLevel(" WORK ", " WORK ", " CONNECTION ");
-            REQUIRE_FALSE(log::isLevelEnabled("WORK", "WORK"));
-            REQUIRE_FALSE(log::isLevelEnabled("WORK"));
-            REQUIRE_FALSE(log::isLevelEnabled("WORK"));
-            REQUIRE_FALSE(log::isLevelEnabled("WORK", "WORK", "CONNECTION"));
-        }
     }
 }

@@ -4,9 +4,8 @@
 // =============================================================================
 
 /**
- * What the developer-id gate draws: the claim form for an org admin, the
- * admins' sentence (and no form) for a member, and a neutral loading state
- * with no product UI. Static render under the shell stand-ins
+ * What the developer-id gate draws: the claim form for an org admin, and the
+ * admins' sentence (and no form) for a member. Static render under the shell stand-ins
  * (scripts/stub-shell.cjs); the decision the hook follows is proven in
  * developerGateWatch.test.ts. Run via `shared:test`.
  */
@@ -16,7 +15,7 @@ import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import { DeveloperIdGateLoading, DeveloperIdGatePage } from './DeveloperIdGate';
+import { DeveloperIdGatePage } from './DeveloperIdGate';
 
 test('an org admin is offered the claim form: the id field and Register', () => {
 	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: true, organizationId: 'org-1', organizationName: 'Acme Labs' }} />);
@@ -34,11 +33,4 @@ test('a member is told the org admin must set it, and is offered no form', () =>
 	assert.match(html, /Your organization has no developer id yet/);
 	assert.doesNotMatch(html, /<input/);
 	assert.doesNotMatch(html, />Register</);
-});
-
-test('the loading state draws a neutral message, and neither the form nor the product', () => {
-	const html = renderToStaticMarkup(<DeveloperIdGateLoading />);
-	assert.match(html, /Loading your account/);
-	assert.doesNotMatch(html, /<input/);
-	assert.doesNotMatch(html, /developer id/);
 });

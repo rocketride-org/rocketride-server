@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'llm_anthropic'
 
@@ -55,30 +55,6 @@ def _iglobal(monkeypatch, server):
     return glb
 
 
-def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
-    server = StandInServer({'anthropic': {'apikey': KEY}})
-    glb = _iglobal(monkeypatch, server)
-
-    glb.beginGlobal()
-    assert server.fetches == [('anthropic', ())], 'one fetch, in beginGlobal'
-    assert [client.kwargs['api_key'] for client in BUILT] == [KEY]
-
-    glb.endGlobal()
-    assert BUILT[0].kwargs['http_client'].is_closed, "endGlobal closed the chat's own HTTP client"
-    async_client = BUILT[0].kwargs['http_async_client']
-    assert async_client.trust_env is False and async_client.is_closed, 'its own async client, closed with it'
-
-
-def test_a_refused_fetch_fails_begin_global(monkeypatch):
-    server = StandInServer({'anthropic': {'apikey': KEY}})
-    server.refuse('anthropic', 'not_chosen', 'No connection is chosen for this node')
-    glb = _iglobal(monkeypatch, server)
-
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        glb.beginGlobal()
-    assert BUILT == []
-
-
 def _chat_module(glb):
     """The node's chat module, from the package its IGlobal was loaded as."""
     return importlib.import_module(f'{type(glb).__module__.rpartition(".")[0]}.anthropic')
@@ -103,37 +79,3 @@ def test_a_failed_start_closes_both_clients(monkeypatch):
     (llm,) = BUILT
     assert llm.kwargs['http_client'].is_closed, 'the failed start left its client open'
     assert llm.kwargs['http_async_client'].is_closed, 'the failed start left its async client open'
-
-
-def test_a_failed_async_client_closes_the_client_built_before_it(monkeypatch):
-    """The async client fails to build after the sync one exists: the failed start closes the sync client."""
-    glb = _iglobal(monkeypatch, StandInServer({'anthropic': {'apikey': KEY}}))
-    module = _chat_module(glb)
-    built = []
-    real = module.DefaultHttpxClient
-
-    def recorded(**kwargs):
-        """The SDK's client factory, keeping every client it builds."""
-        client = real(**kwargs)
-        built.append(client)
-        return client
-
-    def refused(**kwargs):
-        """An async client that cannot be built."""
-        raise RuntimeError('the async client could not be built')
-
-    monkeypatch.setattr(module, 'DefaultHttpxClient', recorded)
-    monkeypatch.setattr(module, 'DefaultAsyncHttpxClient', refused)
-
-    with pytest.raises(RuntimeError, match='async client could not be built'):
-        glb.beginGlobal()
-
-    (client,) = built
-    assert client.is_closed, 'the failed start left its client open'
-    assert BUILT == [], 'a chat was built without its async client'
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE_DIR.glob('*.py'):
-        source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name

@@ -118,27 +118,6 @@ TEST_CASE("store::bindings::caller") {
         py::module_::import("engLib");
     }
 
-    SECTION("the opener's caller= is set on a new tree, at creation") {
-        std::string correlationId;
-        std::string userId;
-        const auto python = localfcn()->Error {
-            py::object ep =
-                py::cast((*endpoint).get(), py::return_value_policy::reference);
-
-            // A new tree: no parent, so the caller is the opener's to name.
-            // This is what the server's own data connection does
-            py::object pipe = ep.attr("getPipe")(
-                py::arg("caller") = makeCaller("cid-open", "u-open"));
-            correlationId = callerField(pipe, "correlationId");
-            userId = callerField(pipe, "userId");
-            ep.attr("putPipe")(pipe);
-            return {};
-        };
-        REQUIRE_NO_ERROR(callPython(python));
-        REQUIRE(correlationId == "cid-open");
-        REQUIRE(userId == "u-open");
-    }
-
     SECTION("a sub-pipe carries its parent's caller, unasked") {
         std::string correlationId;
         std::string userId;

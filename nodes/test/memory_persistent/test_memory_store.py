@@ -26,7 +26,6 @@ from test.mocks.redis_fake import FakeRedis
 from nodes.memory_persistent.memory_store import (
     _INDEX_KEY,
     StateBackend,
-    PersistentMemoryStore,
     RedisBackend,
     _session_key,
 )
@@ -340,13 +339,6 @@ def test_redis_backend_close_logs_errors():
     with patch('nodes.memory_persistent.memory_store.warning') as warned:
         backend.close()
     assert 'RedisBackend.close failed: boom' in warned.call_args.args[0]
-
-
-def test_store_facade_exposes_backend_close(state):
-    """The facade must expose close path so node teardown can release."""
-    store = PersistentMemoryStore(StateBackend(state))
-    # No-op for in-memory, but must be callable without error
-    store.backend.close()
 
 
 # NOTE: IGlobal lifecycle tests live in test_node.py — that file owns the

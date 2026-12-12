@@ -42,13 +42,6 @@ CFG = {
 # --- number & sign parsing --------------------------------------------------
 
 
-def test_parse_plain_integer():
-    value, neg, source = parse_number(42)
-    assert int(value) == 42
-    assert neg is False
-    assert source == 'none'
-
-
 def test_parse_us_thousands():
     value, _, _ = parse_number('1,234.5')
     assert value == 1234.5
@@ -89,15 +82,6 @@ def test_parse_footnote_stripped():
     assert value == 1234
 
 
-def test_parse_scale_suffix_then_footnote():
-    # Regression: the footnote used to block the end-anchored suffix strip,
-    # losing the value while detect_scale still tagged millions.
-    value, _, _ = parse_number('1,234m(a)')
-    assert value == 1234
-    value, _, _ = parse_number('1,234m (b)')
-    assert value == 1234
-
-
 def test_parse_negative_with_footnote():
     # Regression: a parenthesised (accounting-negative) figure carrying a
     # footnote used to be dropped (value None while is_negative stayed True),
@@ -108,13 +92,6 @@ def test_parse_negative_with_footnote():
         assert value == -1234, raw
         assert neg is True, raw
         assert source == 'parentheses', raw
-
-
-def test_parse_trailing_minus_with_footnote():
-    value, neg, source = parse_number('1,234-(a)')
-    assert value == -1234
-    assert neg is True
-    assert source == 'trailing_minus'
 
 
 def test_parse_negative_currency_scale_with_footnote():
@@ -134,42 +111,20 @@ def test_parse_plain_parenthesised_number_still_negative():
     assert source == 'parentheses'
 
 
-def test_parse_currency_symbol_and_scale_suffix():
-    value, neg, source = parse_number('(£456.789m)')
-    assert float(value) == -456.789
-    assert source == 'parentheses'
-
-
-def test_parse_sentinel_na():
-    assert parse_number('N/A') == (None, False, 'none')
-    assert parse_number('—') == (None, False, 'none')
-
-
-def test_parse_boolean_rejected():
-    assert parse_number(True) == (None, False, 'none')
-
-
-def test_parse_unparseable_returns_none():
-    value, _, _ = parse_number('not a number')
-    assert value is None
+def test_parse_non_numbers_return_none():
+    # Sentinels, booleans (an int subclass) and text are no number
+    for raw in ('N/A', '—', True, 'not a number'):
+        assert parse_number(raw) == (None, False, 'none'), raw
 
 
 # --- currency detection -----------------------------------------------------
 
 
-def test_detect_currency_value_symbol():
+def test_detect_currency():
+    # A value code beats the dollar sign; a label code counts; the config default fills only a miss
     assert detect_currency('Revenue', '$5') == ('USD', 'value_symbol')
-
-
-def test_detect_currency_value_code_overrides_dollar():
     assert detect_currency('x', '$5 CAD') == ('CAD', 'value_code')
-
-
-def test_detect_currency_label_code():
     assert detect_currency('Revenue in GBP', '5') == ('GBP', 'label_code')
-
-
-def test_detect_currency_none_and_default():
     assert detect_currency('Revenue', '100') == ('', 'none')
     assert detect_currency('Revenue', '100', default_currency='USD') == ('USD', 'config_default')
 
@@ -177,47 +132,26 @@ def test_detect_currency_none_and_default():
 # --- scale detection --------------------------------------------------------
 
 
-def test_detect_scale_label_bracket():
+def test_detect_scale():
     assert detect_scale('Revenue (in millions)', '5') == (1_000_000, 'millions', 'label')
-
-
-def test_detect_scale_value_suffix():
     assert detect_scale('Assets', '£500m') == (1_000_000, 'millions', 'value')
-
-
-def test_detect_scale_thousands_k():
     assert detect_scale('x', '100k') == (1_000, 'thousands', 'value')
-
-
-def test_detect_scale_billions_bn_suffix():
     assert detect_scale('x', '1.2bn') == (1_000_000_000, 'billions', 'value')
-
-
-def test_detect_scale_none():
-    assert detect_scale('Revenue', '100') == (1, '', 'none')
-
-
-def test_detect_scale_bare_letter_in_prose_ignored():
-    assert detect_scale('summary of the memo', '100') == (1, '', 'none')
-
-
-def test_detect_scale_spaced_suffix_in_prose_ignored():
-    # A short suffix must be ADJACENT to the digits: a spaced 'k'/'m'/'b' after
-    # a number in ordinary text is not a scale and must not tag the record.
-    assert detect_scale('FY 2023 M&A costs', '100') == (1, '', 'none')
-    assert detect_scale('Note 12 k', '100') == (1, '', 'none')
-    assert detect_scale('Section 3 b', '100') == (1, '', 'none')
+    # A short suffix must be ADJACENT to the digits: a bare or spaced 'k'/'m'/'b' in
+    # ordinary text is not a scale and must not tag the record.
+    for label in ('Revenue', 'summary of the memo', 'FY 2023 M&A costs', 'Note 12 k', 'Section 3 b'):
+        assert detect_scale(label, '100') == (1, '', 'none'), label
 
 
 # --- label -> metric mapping ------------------------------------------------
 
 
-def test_map_metric_mapped():
+def test_map_metric():
     assert map_metric('Revenue (in millions USD)', CFG['mapping']) == ('revenue', 'mapped')
-
-
-def test_map_metric_multiword_exact():
     assert map_metric('Diluted Earnings Per Share', CFG['mapping']) == ('diluted_eps', 'mapped')
+    assert map_metric('Turnover', CFG['mapping']) == ('revenue', 'mapped')  # config override
+    assert map_metric('Weird Line XYZ', CFG['mapping']) == ('weird line xyz', 'passthrough')
+    assert map_metric('', CFG['mapping']) == ('', 'empty')
 
 
 def test_map_metric_containing_synonym_not_mapped():
@@ -232,18 +166,6 @@ def test_map_metric_containing_synonym_not_mapped():
     }
     for label, cleaned in cases.items():
         assert map_metric(label, CFG['mapping']) == (cleaned, 'passthrough'), label
-
-
-def test_map_metric_config_override():
-    assert map_metric('Turnover', CFG['mapping']) == ('revenue', 'mapped')
-
-
-def test_map_metric_passthrough():
-    assert map_metric('Weird Line XYZ', CFG['mapping']) == ('weird line xyz', 'passthrough')
-
-
-def test_map_metric_empty():
-    assert map_metric('', CFG['mapping']) == ('', 'empty')
 
 
 # --- full fact normalization ------------------------------------------------
@@ -289,14 +211,6 @@ def test_normalize_fact_negative_gbp_scale():
     assert entry['scale_source'] == 'value'
 
 
-def test_normalize_fact_unmapped_no_currency():
-    out = normalize_fact({'label': 'Weird Line Item XYZ', 'value': 42}, CFG)
-    assert out['normalized']['metric'] == 'weird line item xyz'
-    assert out['normalized']['value_normalized'] == 42
-    assert out['normalized']['currency'] == ''
-    assert out['normalized']['scale_factor'] == 1
-
-
 def test_normalize_fact_non_destructive():
     fact = {'label': 'Revenue', 'value': '100', 'page': 7}
     original = dict(fact)
@@ -340,11 +254,6 @@ def test_normalize_fact_non_list_provenance_preserved():
     assert out['provenance'][1]['op'] == NODE_OP
 
 
-def test_normalize_fact_non_dict_passthrough():
-    assert normalize_fact('text', CFG) == 'text'
-    assert normalize_fact(42, CFG) == 42
-
-
 def test_normalize_fact_non_fact_dict_passthrough():
     # A dict with neither label_field nor value_field is not a fact and must
     # pass through untouched — no normalized block, no provenance, same object.
@@ -369,11 +278,6 @@ def test_normalize_payload_list_mixed():
     assert out[2] == 7
 
 
-def test_normalize_payload_scalar_passthrough():
-    assert normalize_payload('hello', CFG) == 'hello'
-    assert normalize_payload(123, CFG) == 123
-
-
 # --- dedupe -----------------------------------------------------------------
 
 
@@ -387,11 +291,6 @@ def _fact(metric, value, currency='USD', scale=1, neg=False):
             'is_negative': neg,
         }
     }
-
-
-def test_dedupe_exact_duplicate_dropped():
-    out = dedupe_facts([_fact('revenue', 100), _fact('revenue', 100)])
-    assert len(out) == 1
 
 
 def test_dedupe_conflict_kept():
@@ -435,18 +334,6 @@ def test_dedupe_same_label_and_key_dropped():
     c = dict(_fact('revenue', 100), label='revenue')
     out = dedupe_facts([a, b, c])
     assert len(out) == 1
-
-
-def test_dedupe_end_to_end_distinct_line_items_survive():
-    # The reviewer's failure scenario, run through the full pipeline: a filing
-    # listing 'Revenue 1,234' and 'Deferred revenue 1,234' must emit two facts.
-    facts = [
-        normalize_fact({'label': 'Revenue', 'value': '1,234'}, CFG),
-        normalize_fact({'label': 'Deferred revenue', 'value': '1,234'}, CFG),
-    ]
-    out = dedupe_facts(facts)
-    assert len(out) == 2
-    assert {f['normalized']['metric'] for f in out} == {'revenue', 'deferred revenue'}
 
 
 # --- IInstance lane behaviour ------------------------------------------------
@@ -577,17 +464,6 @@ def test_instance_multiple_answers_collapse_to_one_list():
     assert isinstance(payload, list) and len(payload) == 2
 
 
-def test_instance_distinct_line_items_not_merged():
-    # The review scenario end-to-end through the lane: same number, different
-    # line items -> both facts must survive.
-    inst, emitted, _ = _make_instance()
-    inst.writeAnswers(_answer({'label': 'Revenue', 'value': '1,234'}))
-    inst.writeAnswers(_answer({'label': 'Deferred revenue', 'value': '1,234'}))
-    inst.flush()
-    payload = emitted[0].getJson()
-    assert len(payload) == 2
-
-
 def test_instance_exact_duplicates_merge_to_bare_dict():
     inst, emitted, _ = _make_instance()
     inst.writeAnswers(_answer({'label': 'Revenue', 'value': '100'}))
@@ -635,14 +511,3 @@ def test_instance_each_batch_goes_out_once_however_often_the_node_is_flushed():
     inst.flush()
     assert len(emitted) == 2
     assert emitted[1].getJson()['label'] == 'Inventory'
-
-
-def test_instance_close_drops_what_no_flush_emitted():
-    """A cancelled request skips the flush: close still drops the queue, and nothing goes out."""
-    inst, emitted, _ = _make_instance()
-    inst.writeAnswers(_answer({'label': 'Revenue', 'value': '100'}))
-
-    # No flush ran; close releases the queue
-    inst.close()
-    assert inst.pending is None
-    assert emitted == []

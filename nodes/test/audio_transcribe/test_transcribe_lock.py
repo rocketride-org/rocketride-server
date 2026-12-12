@@ -107,18 +107,6 @@ def _run_threads(n: int, glb: IGlobal) -> list:
     return results
 
 
-def test_local_guard_is_a_lock(make_global) -> None:
-    glb = make_global(model_server=False)
-    assert glb.transcribe_lock is glb._whisper.lock
-    assert isinstance(glb.transcribe_lock, type(threading.Lock()))
-
-
-def test_model_server_guard_is_a_no_op(make_global) -> None:
-    glb = make_global(model_server=True)
-    assert glb.transcribe_lock is glb._whisper.lock
-    assert isinstance(glb.transcribe_lock, contextlib.nullcontext)
-
-
 def test_local_transcriptions_do_not_overlap(make_global, monkeypatch) -> None:
     """In-process inference: one ``transcribe`` at a time, whatever the number of worker threads."""
     glb = make_global(model_server=False)

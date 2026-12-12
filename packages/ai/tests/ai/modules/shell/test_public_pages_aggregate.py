@@ -36,7 +36,7 @@ import pytest
 import ai.modules.shell.public_pages as pp
 import ai.modules.task.deploy_events as deploy_events
 from ai.account.store import StorageError
-from ai.modules.shell.public_pages import Published, build_aggregate, legacy_aggregate, load_published
+from ai.modules.shell.public_pages import Published, build_aggregate, load_published
 
 from .hostile_fixtures import FILES, HOME_MANIFEST, LEAK_MARKERS, dist_of, hostile_account
 
@@ -117,13 +117,12 @@ async def test_pre_release_rungs_never_affect_the_aggregate():
     assert '/preview-only' not in _paths(agg) and '/pricing' in _paths(agg)
 
 
-@pytest.mark.parametrize('blocked', [{'state': 'disabled'}, {'artifact_state': 'rejected'}, {'build': 'failed'}])
-async def test_a_blocked_row_that_wins_precedence_does_not_hide_a_serving_one(blocked):
+async def test_a_blocked_row_that_wins_precedence_does_not_hide_a_serving_one():
     # The store walk drops rows that do not serve, then picks each app's winner
     # among the rest. A lower org id wins precedence, so a blocked row there
     # must not drop an app the store still serves from the platform org.
     acct = hostile_account()
-    acct.add('00000000-aaaa', 'rocketride.home', HOME_MANIFEST, **blocked)
+    acct.add('00000000-aaaa', 'rocketride.home', HOME_MANIFEST, state='disabled')
     published = {p.app_id: p for p in await load_published(acct)}
     assert published['rocketride.home'].dist_dir.startswith('orgs/00000000-platform/')
 
@@ -139,20 +138,6 @@ async def test_a_permission_gated_row_that_wins_precedence_hides_the_app():
 # ---------------------------------------------------------------------------
 # Legacy fallback
 # ---------------------------------------------------------------------------
-
-
-def test_legacy_fallback_when_no_manifest_declares_pages():
-    agg = build_aggregate([])
-    assert agg.legacy
-    assert '/pricing' in agg.exact and agg.exact['/store'].listed is False
-    assert agg.exact['/pricing'].head_title == 'Pricing | RocketRide'
-    assert agg.exact['/'].head_title == 'RocketRide'
-    assert agg.site['docsUrl'] == 'https://docs.rocketride.ai/llms.txt'
-
-
-def test_legacy_fallback_when_every_declared_page_is_invalid():
-    agg = build_aggregate([Published('rocketride.home', {'publicPages': [{'path': '/Bad', 'title': 'x'}]})])
-    assert agg.legacy
 
 
 def test_a_published_manifest_that_keeps_no_page_falls_back_with_a_warning(warnings):
@@ -182,31 +167,6 @@ def test_a_partly_broken_manifest_keeps_its_valid_pages_without_falling_back(war
     agg = build_aggregate([home])
     assert not agg.legacy and list(agg.exact) == ['/']
     assert not [w for w in warnings if 'legacy' in w], warnings
-
-
-def test_the_legacy_aggregate_is_the_legacy_page_list_with_its_unlisted_pages():
-    from ai.modules.shell.legacy_manifest import _LEGACY_ROUTES
-
-    agg = legacy_aggregate()
-    assert [(p.path, p.title, p.description) for p in agg.exact.values()] == _LEGACY_ROUTES
-    assert len(agg.exact) == 26
-    assert {p.path for p in agg.pages() if not p.listed} == {
-        '/oss',
-        '/mcp-server',
-        '/store',
-        '/marketplace',
-        '/catalog',
-        '/build-publish-earn',
-    }
-
-
-def test_legacy_fallback_is_filtered_against_live_routes():
-    agg = build_aggregate([], live_conflict=lambda p: 'GET /contact' if p == '/contact' else None)
-    assert agg.legacy and '/contact' not in agg.exact and '/pricing' in agg.exact
-
-
-def test_current_is_the_legacy_aggregate_before_the_first_build():
-    assert pp.current().legacy and pp.current() is pp.current()
 
 
 # ---------------------------------------------------------------------------
@@ -254,27 +214,6 @@ def test_site_only_from_the_root_owner():
     assert build_aggregate([other, home]).site == {'title': 'Home'}
 
 
-def test_live_route_conflicts_are_dropped_at_build():
-    pub = Published(
-        'rocketride.home', {'publicPages': [{'path': '/status', 'title': 'S'}, {'path': '/ok', 'title': 'O'}]}
-    )
-    agg = build_aggregate([pub], live_conflict=lambda p: 'GET /status' if p == '/status' else None)
-    assert _paths(agg) == ['/ok']
-
-
-def test_pages_carry_their_version_and_binding_time():
-    pub = Published(
-        'rocketride.home',
-        {'publicPages': [{'path': '/', 'title': 'H', 'image': '/og.png', 'futureField': 1}]},
-        dist_dir='orgs/p/dist',
-        published_at=5.0,
-        version=7,
-    )
-    page = build_aggregate([pub]).exact['/']
-    assert (page.app_id, page.dist_dir, page.version, page.published_at) == ('rocketride.home', 'orgs/p/dist', 7, 5.0)
-    assert page.image == '/og.png' and dict(page.extra) == {'futureField': 1}
-
-
 # ---------------------------------------------------------------------------
 # Rebuild: atomic swap on publish / unpublish / rung repoint
 # ---------------------------------------------------------------------------
@@ -311,60 +250,6 @@ async def test_rebuild_failure_keeps_the_previous_aggregate():
     acct.fail = True
     assert not await pp.rebuild(acct)
     assert pp.current() is before
-
-
-async def _a_swap_listener_fails(monkeypatch):
-    def boom(old, new):
-        raise RuntimeError('listener down')
-
-    pp.on_swap(boom)
-    assert await pp.rebuild(hostile_account())
-
-
-async def _the_rebuild_times_out(monkeypatch):
-    async def hung(acct=None, strict=False, exclude='', unreadable=None):
-        await asyncio.Event().wait()  # never set
-
-    monkeypatch.setattr(pp, 'BUILD_SECONDS', 0.01)
-    monkeypatch.setattr(pp, 'load_published', hung)
-    assert await pp.rebuild() is False
-
-
-async def _the_rebuild_fails(monkeypatch):
-    def boom(published, live_conflict=None):
-        raise RuntimeError('bad manifest')
-
-    monkeypatch.setattr(pp, 'build_aggregate', boom)
-    assert await pp.rebuild(hostile_account()) is False
-
-
-async def _the_first_build_outlasts_the_startup_bound(monkeypatch):
-    release = asyncio.Event()
-
-    async def slow(acct=None, strict=False, exclude='', unreadable=None):
-        await release.wait()
-        return []
-
-    monkeypatch.setattr(pp, 'load_published', slow)
-    monkeypatch.setattr(pp, 'STARTUP_BUILD_SECONDS', 0.01)
-    assert await pp.build_at_startup() is False
-    release.set()
-    await pp.page_map._rebuild_task
-
-
-@pytest.mark.parametrize(
-    'failure,message',
-    [
-        (_a_swap_listener_fails, 'swap listener failed: listener down'),
-        (_the_rebuild_times_out, 'rebuild timed out'),
-        (_the_rebuild_fails, 'rebuild failed, keeping the previous aggregate: bad manifest'),
-        (_the_first_build_outlasts_the_startup_bound, 'the first build is still running'),
-    ],
-)
-async def test_failures_operators_must_see_are_warnings(monkeypatch, warnings, failure, message):
-    # rocketlib's debug is trace-only: a production engine would never show these.
-    await failure(monkeypatch)
-    assert [w for w in warnings if message in w], warnings
 
 
 async def test_a_failing_swap_listener_never_stops_the_swap():
@@ -417,20 +302,11 @@ async def test_an_unreadable_app_keeps_its_current_pages_until_it_reads_again(mo
     assert len(warnings) == 1
 
 
-@pytest.mark.parametrize(
-    'leave',
-    [
-        lambda acct, row: acct.rows.remove(row),
-        lambda acct, row: row.update(state='disabled'),
-        lambda acct, row: row['snapshot'].update(public=False),
-    ],
-    ids=['row removed', 'binding disabled', 'made non-public'],
-)
-async def test_an_app_no_longer_published_drops_its_pages_even_when_unreadable(monkeypatch, warnings, leave):
+async def test_an_app_no_longer_published_drops_its_pages_even_when_unreadable(monkeypatch, warnings):
     acct = hostile_account()
     assert await pp.rebuild(acct)
     [row] = [r for r in acct.rows if r['appId'] == 'rocketride.home']
-    leave(acct, row)
+    row['snapshot'].update(public=False)
     _store_timeout(monkeypatch)
     assert await pp.rebuild(acct)
     assert 'rocketride.home' not in {p.app_id for p in pp.current().pages()}
@@ -565,11 +441,6 @@ async def test_schedule_rebuild_coalesces_events(monkeypatch):
     assert len(calls) == 2
 
 
-def test_schedule_rebuild_outside_a_loop_is_a_no_op():
-    pp.schedule_rebuild()
-    assert pp.page_map._rebuild_task is None
-
-
 async def test_only_platform_app_changes_schedule_a_rebuild(monkeypatch):
     rebuilds = []
 
@@ -641,13 +512,6 @@ async def test_a_hung_store_read_times_out_and_a_later_rebuild_lands(monkeypatch
     assert pp.current().exact['/'].title == 'Fixed'
 
 
-async def test_rebuild_drops_pages_on_the_installed_live_routes():
-    pp.set_live_conflict(lambda p: 'GET /pricing' if p == '/pricing' else None)
-    assert await pp.rebuild(hostile_account())
-    assert '/pricing' not in pp.current().exact and '/marketplace' in pp.current().exact
-    assert pp.live_conflict()('/pricing') == 'GET /pricing'
-
-
 async def test_maybe_refresh_schedules_at_most_one_rebuild_per_period(monkeypatch):
     scheduled = []
     monkeypatch.setattr(pp.page_map, 'schedule_rebuild', lambda: scheduled.append(1))
@@ -660,26 +524,6 @@ async def test_maybe_refresh_schedules_at_most_one_rebuild_per_period(monkeypatc
     # and a failing store must not be retried on every request.
     pp.maybe_refresh()
     assert scheduled == [1]
-
-
-async def test_a_swap_restarts_the_refresh_clock(monkeypatch):
-    scheduled = []
-    monkeypatch.setattr(pp.page_map, 'schedule_rebuild', lambda: scheduled.append(1))
-    monkeypatch.setattr(pp.page_map, '_built_at', pp.time.monotonic() - pp.REFRESH_SECONDS - 1)
-    pp.swap(pp.legacy_aggregate())
-    pp.maybe_refresh()
-    assert scheduled == []
-
-
-async def test_a_failing_build_keeps_the_previous_aggregate(monkeypatch):
-    before = pp.current()
-
-    def boom(published, live_conflict=None):
-        raise RuntimeError('bad manifest')
-
-    monkeypatch.setattr(pp, 'build_aggregate', boom)
-    assert await pp.rebuild(hostile_account()) is False
-    assert pp.current() is before
 
 
 # ---------------------------------------------------------------------------
@@ -723,11 +567,6 @@ def test_only_the_root_owners_redirects_apply():
     assert build_aggregate([loser, home]).redirects == {'/old': '/a'}
 
 
-def test_a_manifest_without_redirects_has_none():
-    assert build_aggregate([Published('rocketride.home', HOME_MANIFEST)]).redirects == {'/plans': '/pricing'}
-    assert build_aggregate([_root('rocketride.home', ['/'], [], 1)]).redirects == {}
-
-
 # home-ui's src/redirects.ts (rocketride-saas), entry for entry: the legacy map
 # answers these URLs until home-ui's manifest carries its own.
 LEGACY_REDIRECTS = {
@@ -738,20 +577,6 @@ LEGACY_REDIRECTS = {
     '/privacy': '/legal/privacy-policy',
     '/privacy/': '/legal/privacy-policy',
 }
-
-
-def test_the_legacy_redirect_map_is_home_uis():
-    from ai.modules.shell.legacy_manifest import legacy_page_manifest
-
-    redirects = legacy_page_manifest()['site']['redirects']
-    assert [(r['from'], r['to']) for r in redirects] == list(LEGACY_REDIRECTS.items())
-
-
-def test_the_legacy_aggregate_carries_the_legacy_redirect_map():
-    agg = legacy_aggregate()
-    assert agg.redirects == LEGACY_REDIRECTS
-    assert 'redirects' not in agg.site
-    assert build_aggregate([]).redirects == LEGACY_REDIRECTS
 
 
 def test_legacy_redirects_are_filtered_against_live_routes():

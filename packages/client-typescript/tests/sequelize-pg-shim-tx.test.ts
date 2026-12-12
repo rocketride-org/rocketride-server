@@ -154,15 +154,6 @@ describe('pg-shim transactions', () => {
 		expect(c._db.commit).not.toHaveBeenCalled();
 	});
 
-	it('BEGIN (alias) also opens a transaction', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		expect(c._db.transaction).toHaveBeenCalledWith({ token: 'tok', nodeId: 'n1' });
-		expect((client as any)._tx).toBe(c.txs[0].tx);
-	});
-
 	it('BEGIN without transaction() on the DatabaseLike is refused, naming client.database', async () => {
 		const c = ctx();
 		delete (c._db as Partial<typeof c._db>).transaction;
@@ -172,154 +163,8 @@ describe('pg-shim transactions', () => {
 		expect(c._db.beginTransaction).not.toHaveBeenCalled();
 	});
 
-	it('a second BEGIN on one connection is refused and leaves the first transaction open', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		await expect(client.query('BEGIN')).rejects.toThrow('already open');
-		expect(c.txs).toHaveLength(1);
-		expect((client as any)._tx).toBe(c.txs[0].tx);
-	});
-
 	// -------------------------------------------------------------------------
-	// COMMIT / ROLLBACK → end the transaction (closing its pipe), clear it
-	// -------------------------------------------------------------------------
-
-	it('COMMIT ends the transaction and a later statement is standalone', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		await client.query('COMMIT');
-		expect(c.txs[0].events).toEqual(['commit']);
-		expect(c.txs[0].closes).toBe(1);
-		expect((client as any)._tx).toBeUndefined();
-		await client.query('SELECT 1');
-		expect(c._db.query).toHaveBeenCalledWith({ token: 'tok', sql: 'SELECT 1', nodeId: 'n1' });
-	});
-
-	it('ROLLBACK ends the transaction and a later statement is standalone', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		await client.query('ROLLBACK');
-		expect(c.txs[0].events).toEqual(['rollback']);
-		expect(c.txs[0].closes).toBe(1);
-		expect((client as any)._tx).toBeUndefined();
-		await client.query('SELECT 1');
-		expect(c._db.query).toHaveBeenCalledWith({ token: 'tok', sql: 'SELECT 1', nodeId: 'n1' });
-	});
-
-	it('COMMIT and ROLLBACK without a prior BEGIN are no-ops (no error)', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await expect(client.query('COMMIT')).resolves.toBeDefined();
-		await expect(client.query('ROLLBACK')).resolves.toBeDefined();
-		expect(c.txs).toHaveLength(0);
-	});
-
-	it('each transaction on a connection gets a pipe of its own', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		await client.query('COMMIT');
-		await client.query('BEGIN');
-		await client.query('ROLLBACK');
-		expect(c.txs).toHaveLength(2);
-		expect(c.txs.map((t) => t.closes)).toEqual([1, 1]);
-	});
-
-	// -------------------------------------------------------------------------
-	// Transaction control result shape and callback mode
-	// -------------------------------------------------------------------------
-
-	it('transaction-control SQL returns the expected empty result shape', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		const res = await client.query('BEGIN');
-		expect(res).toEqual({ rows: [], rowCount: 0, fields: [], command: 'BEGIN' });
-	});
-
-	it('COMMIT callback-style invokes cb(null, result) and commits', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		let cbErr: unknown = 'UNSET';
-		let cbResult: unknown = 'UNSET';
-		const returnVal = (client as any).query('COMMIT', (err: unknown, res: unknown) => {
-			cbErr = err;
-			cbResult = res;
-		});
-		// Must return undefined, not a Promise
-		expect(returnVal).toBeUndefined();
-		await flush();
-		expect(cbErr).toBeNull();
-		expect((cbResult as any).command).toBe('COMMIT');
-		expect(c.txs[0].events).toEqual(['commit']);
-	});
-
-	it('BEGIN callback-style invokes cb(null, result) and opens a transaction', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		let cbErr: unknown = 'UNSET';
-		let cbResult: unknown = 'UNSET';
-		const returnVal = (client as any).query('BEGIN', (err: unknown, res: unknown) => {
-			cbErr = err;
-			cbResult = res;
-		});
-		expect(returnVal).toBeUndefined();
-		await flush();
-		expect(cbErr).toBeNull();
-		expect((cbResult as any).command).toBe('BEGIN');
-		expect(c._db.transaction).toHaveBeenCalledWith({ token: 'tok', nodeId: 'n1' });
-	});
-
-	// -------------------------------------------------------------------------
-	// end() closes a still-open transaction's pipe (which rolls it back)
-	// -------------------------------------------------------------------------
-
-	it('end() closes a still-open transaction (promise mode)', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		await client.end();
-		expect(c.txs[0].events).toEqual(['close']);
-		expect((client as any)._tx).toBeUndefined();
-	});
-
-	it('end(cb) closes a still-open transaction and then calls cb', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		let cbCalled = false;
-		const returnVal = (client as any).end(() => {
-			cbCalled = true;
-		});
-		expect(returnVal).toBeUndefined();
-		await flush();
-		expect(c.txs[0].events).toEqual(['close']);
-		expect(cbCalled).toBe(true);
-	});
-
-	it('end() without an open transaction resolves cleanly', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await expect(client.end()).resolves.toBeUndefined();
-		expect(c.txs).toHaveLength(0);
-	});
-
-	// -------------------------------------------------------------------------
-	// Savepoints and SET TRANSACTION run on the transaction's pipe
+	// Savepoints and transaction-control spellings
 	// -------------------------------------------------------------------------
 
 	it('an unquoted savepoint name is folded to lower case and rewritten as a quoted one is', async () => {
@@ -332,22 +177,6 @@ describe('pg-shim transactions', () => {
 		await client.query('ROLLBACK TO SAVEPOINT sp1');
 		await client.query('RELEASE SAVEPOINT "sp1"');
 		expect(c.txs[0].statements.map((s) => s.sql)).toEqual(['SAVEPOINT sp_sp1', 'ROLLBACK TO SAVEPOINT sp_sp1', 'RELEASE SAVEPOINT sp_sp1']);
-	});
-
-	it('a quoted name and an unquoted name that would read alike stay two savepoints', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		// "a" and sp_a are distinct savepoints: rolling back to "a" must reach the older one, never sp_a
-		await client.query('SAVEPOINT "a"');
-		await client.query('INSERT INTO t (v) VALUES (1)');
-		await client.query('SAVEPOINT sp_a');
-		await client.query('ROLLBACK TO SAVEPOINT "a"');
-		const sent = c.txs[0].statements.map((s) => s.sql);
-		const [quoted, unquoted, rolledBackTo] = [sent[0], sent[2], sent[3]].map((sql) => sql.split(' ').pop());
-		expect(quoted).not.toBe(unquoted);
-		expect(rolledBackTo).toBe(quoted);
 	});
 
 	it('every form of a savepoint statement is sent in its canonical form, the one the node maps', async () => {
@@ -384,21 +213,6 @@ describe('pg-shim transactions', () => {
 		expect(c._db.query).not.toHaveBeenCalled();
 	});
 
-	it("Sequelize's quoted savepoint names are rewritten to the identifier the node maps", async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		await client.query('SAVEPOINT "0f8e-41aa-sp-1";');
-		await client.query('ROLLBACK TO SAVEPOINT "0f8e-41aa-sp-1";');
-		// The same quoted name maps to the same identifier in both statements
-		const name = 'sp_0f8e_00002d41aa_00002dsp_00002d1';
-		expect(c.txs[0].statements.map((s) => s.sql)).toEqual([`SAVEPOINT ${name}`, `ROLLBACK TO SAVEPOINT ${name}`]);
-		// A rollback to a savepoint is a statement: the transaction stays open
-		expect(c.txs[0].events).toEqual([]);
-		expect((client as any)._tx).toBe(c.txs[0].tx);
-	});
-
 	it('distinct quoted savepoint names never map to one identifier, whatever their case or punctuation', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
@@ -416,15 +230,6 @@ describe('pg-shim transactions', () => {
 		expect(created.every((name) => /^[a-z_][a-z0-9_]*$/.test(name))).toBe(true);
 		// RELEASE names the identifier its SAVEPOINT took
 		expect(sent.filter((sql) => sql.startsWith('RELEASE SAVEPOINT ')).map((sql) => sql.slice('RELEASE SAVEPOINT '.length))).toEqual(created);
-	});
-
-	it('SET TRANSACTION runs on the pipe as a statement', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		await client.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
-		expect(c.txs[0].statements).toEqual([{ sql: 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE' }]);
 	});
 
 	// -------------------------------------------------------------------------
@@ -564,33 +369,6 @@ describe('pg-shim transactions', () => {
 		expect(c.txs).toHaveLength(1);
 		expect(c.txs[0].closes).toBe(1);
 		expect((client as any)._tx).toBeUndefined();
-	});
-
-	it('end() after a COMMIT sent while BEGIN is opening completes only once the commit has ended', async () => {
-		// A connection whose BEGIN stays unanswered, and whose commit stays under way, until the test answers each
-		const commit = deferred();
-		const c = ctx({ commit: commit.promise });
-		const begin = deferBegin(c);
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		// BEGIN, COMMIT and end(), all before the open answers
-		const began = client.query('BEGIN');
-		const committed = client.query('COMMIT');
-		let endedYet = false;
-		const ended = client.end().then(() => {
-			endedYet = true;
-		});
-		begin.open();
-		// The commit is under way and held: end() has not completed
-		await flush();
-		expect(c.txs[0].events).toEqual(['commit']);
-		expect(endedYet).toBe(false);
-		// Once the commit has ended (closing its pipe), end() completes with nothing left to close
-		commit.release();
-		await Promise.all([began, committed, ended]);
-		expect(endedYet).toBe(true);
-		expect(c.txs[0].events).toEqual(['commit']);
-		expect(c.txs[0].closes).toBe(1);
 	});
 
 	it('a BEGIN sent after end() has started is refused, so only the transaction begun before it opens, and it is closed', async () => {

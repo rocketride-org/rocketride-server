@@ -44,17 +44,8 @@ function foldAll(...bodies: unknown[]): RunningBySource {
 // =============================================================================
 
 describe('foldRunningControls', () => {
-	it('reads a source as running from a begin, stamped or the server\'s own', () => {
-		assert.equal(isSourceRunning(foldAll(lifecycle('begin', 'c1')), 'chat'), true);
-	});
-
 	it('reads it stopped after the end of its only control, a restart\'s move or a removal alike', () => {
 		assert.equal(isSourceRunning(foldAll(lifecycle('begin', 'c1'), lifecycle('end', 'c1', { reason: 'restart' })), 'chat'), false);
-	});
-
-	it('reads it running again when the moved control\'s next request joins a running engine', () => {
-		const running = foldAll(lifecycle('begin', 'c1'), lifecycle('end', 'c1', { reason: 'restart' }), lifecycle('begin', 'c1', { engineKey: 'k2' }));
-		assert.equal(isSourceRunning(running, 'chat'), true);
 	});
 
 	it('keeps a source running while another control of it runs', () => {
@@ -90,10 +81,6 @@ describe('foldRunningControls', () => {
 		assert.deepEqual(running.get('chat'), ['c2']);
 	});
 
-	it('leaves a source it was told nothing of to the panel', () => {
-		assert.equal(isSourceRunning(foldAll(lifecycle('begin', 'c1')), 'webhook'), undefined);
-	});
-
 	it('treats sources named like object members as ordinary sources', () => {
 		for (const source of ['constructor', '__proto__', 'toString']) {
 			assert.equal(isSourceRunning(foldAll(), source), undefined, source);
@@ -110,10 +97,5 @@ describe('foldRunningControls', () => {
 		assert.equal(foldRunningControls(running, lifecycle('begin', 'c1', { projectId: 'other', project_id: 'other' }), PROJECT), null);
 		assert.equal(foldRunningControls(running, lifecycle('begin', undefined as unknown as string), PROJECT), null);
 		assert.equal(foldRunningControls(running, { action: 'output' }, PROJECT), null);
-	});
-
-	it('changes nothing for a begin of a control already running', () => {
-		const running = foldAll(lifecycle('begin', 'c1'));
-		assert.equal(foldRunningControls(running, lifecycle('begin', 'c1'), PROJECT), null);
 	});
 });

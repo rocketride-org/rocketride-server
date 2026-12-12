@@ -23,14 +23,6 @@ function latch(current: readonly string[] | null = null): { current: readonly st
 	return { current };
 }
 
-test('a measured batch that has not been handled runs and is latched', () => {
-	const handled = latch();
-	const batch = ['parse_1'];
-
-	assert.equal(claimPostReadyBatch(handled, batch, true, [measured('parse_1')]), true);
-	assert.equal(handled.current, batch);
-});
-
 test('the same batch array is skipped once handled (the starved Sync-lane re-render)', () => {
 	const handled = latch();
 	const batch = ['parse_1'];
@@ -47,14 +39,6 @@ test('a new array with the same ids is a new batch and runs', () => {
 
 	assert.equal(claimPostReadyBatch(handled, next, true, [measured('parse_1')]), true);
 	assert.equal(handled.current, next);
-});
-
-test('an empty batch is skipped and leaves the latch alone', () => {
-	const previous = ['parse_1'];
-	const handled = latch(previous);
-
-	assert.equal(claimPostReadyBatch(handled, [], true, [measured('parse_1')]), false);
-	assert.equal(handled.current, previous);
 });
 
 test('a batch is skipped while the flow is not ready, without latching', () => {

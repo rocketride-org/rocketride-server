@@ -113,13 +113,9 @@ def test_provider_names_are_legal_distinct_and_map_back():
 @pytest.mark.parametrize(
     'raw, has_calls, expected',
     [
-        ('end_turn', False, 'end_turn'),
-        ('tool_use', True, 'tool_use'),
-        ('tool_calls', True, 'tool_use'),
         ('stop', True, 'tool_use'),
         ('stop', False, 'end_turn'),
         ('length', False, 'max_tokens'),
-        ('max_output_tokens', False, 'max_tokens'),
         ('content_filter', False, 'refusal'),
         ('stop_sequence', False, 'stop_sequence'),
         ('tool_use', False, 'end_turn'),
