@@ -266,8 +266,14 @@ async def test_a_task_file_left_on_disk_is_named_in_the_log(monkeypatch, launche
     assert all('Permission denied' in line for line in logged)
 
 
-async def test_a_half_written_task_file_that_cannot_be_removed_is_named_in_the_log(monkeypatch, tmp_path):
-    """The write fails and so does the removal: the file is named in the log, and the write's own error is raised."""
+def _gone(path):
+    """A removal of a file something else removed first, as a temp cleaner may while the write is pending."""
+    raise FileNotFoundError(2, 'No such file or directory', path)
+
+
+@pytest.mark.parametrize('remove', [_refuse, _gone], ids=['refused', 'already-gone'])
+async def test_a_half_written_task_file_left_on_disk_is_named_in_the_log(monkeypatch, tmp_path, remove):
+    """The write fails: a refused removal names the file in the log, one already gone does not; the write's error is raised."""
     said = []
     monkeypatch.setattr(spawn, 'debug', said.append)
 
@@ -277,13 +283,16 @@ async def test_a_half_written_task_file_that_cannot_be_removed_is_named_in_the_l
 
     monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
     monkeypatch.setattr(spawn.asyncio, 'to_thread', full_disk)
-    monkeypatch.setattr(spawn.os, 'remove', _refuse)
+    monkeypatch.setattr(spawn.os, 'remove', remove)
 
     with pytest.raises(OSError, match='No space left'):
         await spawn.write_task_file('task-1', b'{"secret": "x"}')
 
-    (left,) = os.listdir(tmp_path)
-    assert len(said) == 1 and left in said[0] and 'Permission denied' in said[0]
+    if remove is _gone:
+        assert said == []
+    else:
+        (left,) = os.listdir(tmp_path)
+        assert len(said) == 1 and left in said[0] and 'Permission denied' in said[0]
 
 
 # ---------------------------------------------------------------------------
