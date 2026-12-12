@@ -101,9 +101,9 @@ helm install rocketride deploy/helm/rocketride/ -f deploy/helm/examples/external
 
 ## HA Tuning
 
-**Scaling out requires a shared file store first.** The engine is not stateless: with `RR_STORE_URL` unset it keeps account files on a container-local filesystem path, so every pod would hold its own private copy — a file written through one pod is absent when the next request lands on another. On that same backend the engine also mints a per-process URL-signing key, so signed download URLs issued by one pod return 401 on every other.
+**Scaling out requires a shared file store first.** The engine is not stateless: with `RR_STORE_URL` unset it keeps account files on a container-local filesystem path, so every pod would hold its own private copy — a file written through one pod is absent when the next request lands on another. On that same backend, unless `RR_SIGNING_KEY` is set, the engine also mints a per-process URL-signing key, so signed download URLs issued by one pod return 401 on every other.
 
-Point `RR_STORE_URL` at `s3://` or `azureblob://` (the engine also accepts `azure://` as an alias for the latter) and both problems go away at once: those backends are shared by construction and presign natively, so no signing key is involved. The chart **refuses to render** a multi-replica release without one.
+Point `RR_STORE_URL` at `s3://` or `azureblob://` (the engine also accepts `azure://` as an alias for the latter) and both problems go away at once: those backends are shared by construction and presign their own download URLs (Azure when its credentials include the account key), so the engine does not sign them with `RR_SIGNING_KEY`. The chart **refuses to render** a multi-replica release without such a store.
 
 For production high-availability deployments:
 
@@ -134,7 +134,7 @@ If `RR_STORE_URL` reaches the pods from outside this chart (for example through 
 
 A single-replica deployment may keep the default filesystem store. Two things to know:
 
-- Set `engine.secrets.RR_SIGNING_KEY` explicitly. Without it the engine generates an ephemeral key at startup, so every download URL it has handed out stops verifying as soon as the pod restarts.
+- Set `engine.secrets.RR_SIGNING_KEY` explicitly. Unset or empty, the engine generates an ephemeral key at startup, so every download URL it has handed out stops verifying as soon as the pod restarts. A value you set must be at least 32 bytes, not only spaces and valid UTF-8 (for example `python -c "import secrets; print(secrets.token_urlsafe(32))"`); any other value stops the engine at startup.
 - The chart mounts no PersistentVolume, so the store does not survive a pod restart at all. Mount your own through `engine.volumes` / `engine.volumeMounts` and point `RR_STORE_URL` at the mount path.
 
 `engine.service.sessionAffinity: ClientIP` pins a client to one pod, which is a stopgap for a filesystem-backed deployment — it does not make state shared, and it does not survive rescheduling.

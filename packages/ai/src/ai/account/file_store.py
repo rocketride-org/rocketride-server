@@ -47,12 +47,14 @@ Usage:
 
 import asyncio
 import json
+import os
 import re
+import secrets
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
-from typing import Any, NamedTuple, Optional
+from typing import Any, Mapping, NamedTuple, Optional
 
 from .audience import AudienceError, parse_owner
 from .models import RequestContext, resolve_task_permissions, team_id_of_name
@@ -92,6 +94,52 @@ MAX_HANDLES_PER_CONNECTION = 64
 # at every upgrade — BUMP THIS whenever a claim's meaning changes, and the
 # handler will refuse the older generation instead of misreading it.
 FETCH_CLAIM_VERSION = 2
+
+# The /task/fetch signing key used when RR_SIGNING_KEY is unset: random, made
+# on first use in each server process, and held only in memory. Links it signed
+# stop verifying when the process restarts; set RR_SIGNING_KEY to keep them.
+_PROCESS_FETCH_SIGNING_KEY: dict = {}
+
+
+def fetch_signing_key(environ: Optional[Mapping[str, str]] = None) -> str:
+    """
+    Return the key that signs and verifies /task/fetch tokens.
+
+    The one reader of ``RR_SIGNING_KEY``: both minting sites, the fetch handler
+    and the startup check (``check_server_environment``) call this, so they
+    always agree. Unset or empty gives the per-process key. A configured value
+    must be at least ``CONST_FETCH_SIGNING_KEY_MIN_BYTES`` bytes of valid UTF-8
+    and not blank.
+
+    Args:
+        environ: The environment to read (default: this process's).
+
+    Raises:
+        ValueError: If ``RR_SIGNING_KEY`` is set to a value that is too short,
+            blank or not valid UTF-8. The message never contains the value.
+    """
+    from ai.constants import CONST_FETCH_SIGNING_KEY_MIN_BYTES
+
+    raw = (os.environ if environ is None else environ).get('RR_SIGNING_KEY', '')
+    if raw == '':
+        # setdefault keeps the first key made, so two first calls on different threads agree
+        return _PROCESS_FETCH_SIGNING_KEY.get('key') or _PROCESS_FETCH_SIGNING_KEY.setdefault(
+            'key', secrets.token_urlsafe(32)
+        )
+
+    # Encode strictly inside a flag-only handler and raise afterwards, so the
+    # raised error has no chained exception that carries the key.
+    encoded = None
+    try:
+        encoded = raw.encode('utf-8')
+    except UnicodeEncodeError:
+        pass
+    if encoded is None or raw.strip() == '' or len(encoded) < CONST_FETCH_SIGNING_KEY_MIN_BYTES:
+        raise ValueError(
+            f'RR_SIGNING_KEY must be at least {CONST_FETCH_SIGNING_KEY_MIN_BYTES} bytes, not blank, and valid UTF-8'
+        )
+    return raw
+
 
 # Characters forbidden inside any single path segment. ':' blocks Windows
 # drive-letter syntax (C:\...) from leaking through after the '\\' -> '/'
@@ -143,22 +191,18 @@ def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, 
         Absolute URL to ``entry_file`` inside the signed directory.
 
     Raises:
-        ValueError:   If ``expires_in`` is not positive.
+        ValueError:   If ``expires_in`` is not positive, or ``RR_SIGNING_KEY``
+                      is set to a value ``fetch_signing_key`` refuses.
         RuntimeError: If ``RR_BASE_URL`` is not configured.
     """
-    import os
     import time
 
     import jwt
 
-    from ai.constants import CONST_DEFAULT_SIGNING_KEY
-
     if expires_in <= 0:
         raise ValueError('expires_in must be positive')
 
-    # Unset falls back to the self-describing development default so a fresh
-    # install works out of the box; production replaces it via .env/.config.
-    signing_key = os.environ.get('RR_SIGNING_KEY', '') or CONST_DEFAULT_SIGNING_KEY
+    signing_key = fetch_signing_key()
 
     # Directory claim: `dir` (not `path`) so the fetch handler knows the
     # capability covers a subtree, gated by the same claim generation.
@@ -2178,12 +2222,12 @@ class FileStore:
             A direct HTTP(S) URL to the file.
 
         Raises:
-            ValueError: If ``expires_in`` is not positive.
+            ValueError: If ``expires_in`` is not positive, or the backend
+                requires a locally-signed URL and ``RR_SIGNING_KEY`` is set to
+                a value ``fetch_signing_key`` refuses.
             RuntimeError: If ``RR_BASE_URL`` is not configured and the
                 backend requires a locally-signed URL.
         """
-        import os
-
         if expires_in <= 0:
             raise ValueError('expires_in must be positive')
         expires_in = min(expires_in, 3600)
@@ -2204,12 +2248,7 @@ class FileStore:
         import time
         import jwt
 
-        from ai.constants import CONST_DEFAULT_SIGNING_KEY
-
-        # Unset falls back to the self-describing development default so a
-        # fresh install works out of the box; production replaces it via
-        # .env/.config.
-        signing_key = os.environ.get('RR_SIGNING_KEY', '') or CONST_DEFAULT_SIGNING_KEY
+        signing_key = fetch_signing_key()
 
         # The claim carries the RESOLVED physical store path, not the wire
         # spelling: authorization already ran above (_full_path under THIS
