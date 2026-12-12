@@ -363,6 +363,10 @@ class InFlightTime:
             weighs in that report's split only when this is above 0, and it
             is the split weight of a window in which no request measured any
             thread CPU.
+        measured_ms: The part of ``window_ms`` whose CPU a sample measured:
+            ``window_ms`` as the last sample found it, less what a split took
+            since. An engine's end with no sample of its own splits no more
+            of ``window_ms`` than this.
         in_flight_ms: Wall milliseconds, since the engine started, during
             which the control had at least one request in flight: its CPU
             charge here is bounded by this times the engine's logical CPU
@@ -378,6 +382,7 @@ class InFlightTime:
     in_flight: int = 0
     since: float = 0.0
     window_ms: float = 0.0
+    measured_ms: float = 0.0
     in_flight_ms: float = 0.0
     charged_ms: float = 0.0
     requests: int = 0
@@ -1079,6 +1084,9 @@ class TaskMetrics:
         # When the last sample was taken (epoch seconds): the final sample at
         # the engine's end covers the interval since (stop_monitoring)
         self._last_sample_time: Optional[float] = None
+        # The engine's end measured no CPU since the loop's last sample
+        # (_final_sample): its split weighs only what that sample measured
+        self._end_unmeasured: bool = False
         # The split timers (ms, the highest seen) of each open tree nobody has
         # claimed yet. With the closed ones waiting in _orphans, they are a
         # request's figures whose payer is not known yet: the tree weighs in
@@ -1102,7 +1110,8 @@ class TaskMetrics:
         # of its share of a shared engine's CPU. A control that released the
         # engine is dropped once everything it used is posted; the time it
         # ended is kept while a late claim of one of its trees can still
-        # arrive, so an entry made again for it is dropped too
+        # arrive, or a split can still take its work, so an entry made again
+        # for it is dropped too
         self._controls: Dict[str, ControlUsage] = {}
         self._ended: Dict[str, float] = {}
         # The controls that had a tree open at the last split
@@ -1303,7 +1312,7 @@ class TaskMetrics:
         window_end = reading[2] if len(reading) > 2 else None
         return window_end is not None and self._billing_opened_at is not None and window_end < self._billing_opened_at
 
-    def _sample_cpu_memory(self) -> None:
+    def _sample_cpu_memory(self) -> bool:
         """
         Sample current CPU and memory usage for the process tree.
 
@@ -1324,6 +1333,12 @@ class TaskMetrics:
         system, ``cpu_times``) less the total it had then, plus every child's
         delta as above. The first sample is the main process's baseline. The
         dashboard's percentage includes the children too.
+
+        Returns:
+            Whether the main process was read. When it was not (it has exited,
+            or access is denied), the sample records nothing: as a missing
+            sampler reading, it is not billed, and a later sample that reads
+            the process bills the gap.
         """
         try:
             # Step 1: the main process: its percentage for the dashboard, its
@@ -1381,7 +1396,8 @@ class TaskMetrics:
 
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             # Process died or no access
-            pass
+            return False
+        return True
 
     def _apply_sampler_reading(self, reading: Optional[SamplerReading]) -> None:
         """
@@ -1551,6 +1567,13 @@ class TaskMetrics:
         cpu_ms, self._sample_cpu_ms = max(0.0, self._sample_cpu_ms), 0.0
         busy = self._in_flight_seen or self._own_source
         self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
+        # The in-flight time so far is time this sample measured the CPU of
+        if self._in_flight:
+            now = time.monotonic()
+            for record in self._in_flight.values():
+                self._advance(record, now)
+                record.measured_ms = record.window_ms
+        self._end_unmeasured = False
 
         # Track peaks (user-facing — always, regardless of billing gate)
         self._track_peaks()
@@ -1832,7 +1855,10 @@ class TaskMetrics:
         Each control's in-flight milliseconds and admitted bindings since the last report, read but not yet taken.
 
         ``_take_window`` takes them once the report's charges are worked out,
-        so a report that fails on the way leaves them for the next one.
+        so a report that fails on the way leaves them for the next one. At an
+        engine's end that measured no CPU since the loop's last sample, a
+        control's in-flight time counts only up to that sample: no CPU in the
+        window was measured after it.
 
         Returns:
             ``(in_flight_ms, requests)`` by control key, each holding only the
@@ -1843,8 +1869,9 @@ class TaskMetrics:
         requests: Dict[str, int] = {}
         for key, record in self._in_flight.items():
             self._advance(record, now)
-            if record.window_ms > 0:
-                in_flight_ms[key] = record.window_ms
+            window_ms = min(record.window_ms, record.measured_ms) if self._end_unmeasured else record.window_ms
+            if window_ms > 0:
+                in_flight_ms[key] = window_ms
             if record.requests > 0:
                 requests[key] = record.requests
         return in_flight_ms, requests
@@ -1864,6 +1891,7 @@ class TaskMetrics:
         self._idle_cpu_ms = 0.0
         for key, record in self._in_flight.items():
             record.window_ms = max(0.0, record.window_ms - in_flight_ms.get(key, 0.0))
+            record.measured_ms = max(0.0, record.measured_ms - in_flight_ms.get(key, 0.0))
             record.requests = max(0, record.requests - requests.get(key, 0))
 
     def _window_room(self, control_key: str, in_flight_ms: Dict[str, float]) -> float:
@@ -1974,12 +2002,15 @@ class TaskMetrics:
         Forget the controls that released this engine once a report has posted everything they used.
 
         A long-lived shared engine would otherwise keep one entry per caller
-        control it ever served. Called right after ``_bill_cpu``: a control
-        with a tree open at that split (``_open_controls``), or usage added
-        and not yet posted, stays. The end of a control is remembered while a
+        control it ever served. Called at every report, right after
+        ``_bill_cpu`` when the report splits: a control with a tree open at
+        the last split (``_open_controls``), a request in flight, or
+        in-flight time or requests no split has taken yet (a window that waits
+        for a reading), stays. The end of a control is remembered while a
         late claim of one of its trees can still land (an orphaned bucket's
-        grace, then the closed-tree window), so an entry that claim makes
-        again is dropped in turn. A pruned control's shown figures (its "so
+        grace, then the closed-tree window), and while it has work no split
+        has taken, so an entry that claim or that split makes again is
+        dropped in turn. A pruned control's shown figures (its "so
         far" tokens and its usage not charged) are kept aside, so if it holds
         the engine again it shows them, never less (F75; display only, the
         most recent ``CONST_CARRIED_CONTROLS_MAX`` controls). An entry a
@@ -1989,10 +2020,15 @@ class TaskMetrics:
         """
         now = time.time()
         window = CONST_ORPHAN_BUCKET_SECONDS + CONST_CLOSED_TREE_SECONDS
-        for key in [key for key, ended in self._ended.items() if now - ended >= window]:
+        # A control with a request in flight, or in-flight time or requests not split yet, keeps its entry and figures
+        busy = {
+            key
+            for key, record in self._in_flight.items()
+            if record.in_flight > 0 or record.window_ms > 0 or record.requests > 0
+        }
+        # And its end, so an entry the split that takes them makes (_known_control) is ended too
+        for key in [key for key, ended in self._ended.items() if now - ended >= window and key not in busy]:
             del self._ended[key]
-        # A control with a request still in flight keeps its entry and its in-flight figures
-        busy = {key for key, record in self._in_flight.items() if record.in_flight > 0}
         for key in [
             key
             for key, control in self._controls.items()
@@ -2327,6 +2363,14 @@ class TaskMetrics:
         lands (``_settle_claim``); a tree given up is charged to nobody
         (``_give_up``), never to another caller.
 
+        At an engine's end that measured no CPU after the loop's last sample
+        (a missing reading), ``S`` ends at that sample, and so does each
+        control's in-flight time (``_read_window``): a request that ran only
+        after it pays none of ``S``. A control's thread CPU then weighs in
+        the share of its in-flight time in the window that the sample
+        measured: the engine's snapshots do not say when in the window it
+        was used.
+
         The bindings the server admitted for each control in the window are
         its requests, posted with its CPU share (``requests=n``), or alone
         with no tokens when it has no share (every control of a private
@@ -2416,9 +2460,11 @@ class TaskMetrics:
         given_up = sum(self._given_up_weights.values())
         # A control's thread CPU weighs only in a window it had a request in
         # flight in: a figure a node posts for a control with nothing in
-        # flight moves no charge onto it
+        # flight moves no charge onto it. It weighs in the share of that time
+        # a sample measured: all of it, but at an engine's end with no sample
+        measured_share = {key: min(1.0, ms / self._in_flight[key].window_ms) for key, ms in in_flight_ms.items()}
         weights = {
-            key: max(0.0, delta['cpu_thread']) if in_flight_ms.get(key, 0.0) > 0 else 0.0
+            key: max(0.0, delta['cpu_thread']) * measured_share[key] if in_flight_ms.get(key, 0.0) > 0 else 0.0
             for key, delta in deltas.items()
         }
         if sum(weights.values()) + sum(tree_weights.values()) + given_up <= 0:
@@ -2562,10 +2608,12 @@ class TaskMetrics:
         Nothing here waits on the ledger.
 
         Args:
-            bill_cpu: False while a sampler reading is missing: the gap's CPU is
-                not in the window yet, so the window (and the controls that
-                released the engine) waits for the first report after the next
-                reading, which splits the gap over the controls it ran for.
+            bill_cpu: False while a reading is missing (a sampler's, or a
+                process psutil cannot read): the gap's CPU is not in the window
+                yet, so the window (and the controls that released the engine
+                with work in it) waits for the first report after the next
+                reading, which splits the gap over the controls it ran for, or
+                for the engine's final report.
 
         Returns:
             The report's writes, for ``_write_report``.
@@ -2582,9 +2630,9 @@ class TaskMetrics:
             self._settle_trees()
             if bill_cpu:
                 self._bill_cpu()
-                # Everything a control that released the engine used is posted
-                # now: its entry goes (never after a split that failed part way)
-                self._prune_controls()
+            # Every report forgets a control that released the engine with
+            # nothing left to post (never after a split that failed part way)
+            self._prune_controls()
         except Exception as e:
             error(f'[TaskMetrics] Error splitting the engine CPU: {e}')
 
@@ -2792,17 +2840,18 @@ class TaskMetrics:
                     # Sample current metrics
                     if self._sampler is not None:
                         self._apply_sampler_reading(reading)
+                        read = reading is not None
                     else:
-                        self._sample_cpu_memory()
+                        read = self._sample_cpu_memory()
                     self._sample_gpu()
 
-                    # Accumulate into totals; a sampler with no reading left the last
-                    # values in place, which are not billed again: the next reading bills
-                    # the gap. So does a pod's reading averaged over a window that ended
-                    # before readiness; its values are shown and kept in the peaks.
-                    # Readiness may have come during the wait or the read: only the time
-                    # after it is billed
-                    billed = self._sampler is None or (reading is not None and not self._ended_before_ready(reading))
+                    # Accumulate into totals; a sampler with no reading, or a process
+                    # psutil cannot read, left the last values in place, which are not
+                    # billed again: the next reading bills the gap. So does a pod's
+                    # reading averaged over a window that ended before readiness; its
+                    # values are shown and kept in the peaks. Readiness may have come
+                    # during the wait or the read: only the time after it is billed
+                    billed = read and (self._sampler is None or not self._ended_before_ready(reading))
                     if billed:
                         self._accumulate_sample(self._ready_seconds(last_sample_time, current_time))
                     elif reading is not None:
@@ -3595,12 +3644,16 @@ class TaskMetrics:
         Taken only when the loop took a sample (that is its starting point),
         and once. A runtime's sampler is read as the loop reads it, and no
         reading, or a pod's averaged over a window that ended before
-        readiness, bills nothing; a process that has already exited cannot be
-        read by psutil and measures nothing: an under-charge, never more.
+        readiness, bills nothing; nor does a process psutil cannot read, as
+        one that has already exited: an under-charge, never more. When this
+        sample bills nothing, the final split also weighs no request's time
+        after the loop's last sample (``_read_window``).
         """
         last, self._last_sample_time = self._last_sample_time, None
         if last is None:
             return
+        # Until this sample is accumulated (which clears it), nothing after the loop's last one is measured
+        self._end_unmeasured = True
         try:
             reading = await self._sampler.sample() if self._sampler is not None else None
             # As in the loop: readiness in this interval bills only the time after it
@@ -3613,8 +3666,8 @@ class TaskMetrics:
                     # As in the loop: shown and kept in the peaks, not billed
                     self._track_peaks()
                     return
-            else:
-                self._sample_cpu_memory()
+            elif not self._sample_cpu_memory():
+                return
             self._accumulate_sample(interval)
         except Exception as e:
             # The final report still runs on what was sampled before
