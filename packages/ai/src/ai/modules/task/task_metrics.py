@@ -1110,7 +1110,8 @@ class TaskMetrics:
         # of its share of a shared engine's CPU. A control that released the
         # engine is dropped once everything it used is posted; the time it
         # ended is kept while a late claim of one of its trees can still
-        # arrive, so an entry made again for it is dropped too
+        # arrive, or a split can still take its work, so an entry made again
+        # for it is dropped too
         self._controls: Dict[str, ControlUsage] = {}
         self._ended: Dict[str, float] = {}
         # The controls that had a tree open at the last split
@@ -2007,8 +2008,9 @@ class TaskMetrics:
         in-flight time or requests no split has taken yet (a window that waits
         for a reading), stays. The end of a control is remembered while a
         late claim of one of its trees can still land (an orphaned bucket's
-        grace, then the closed-tree window), so an entry that claim makes
-        again is dropped in turn. A pruned control's shown figures (its "so
+        grace, then the closed-tree window), and while it has work no split
+        has taken, so an entry that claim or that split makes again is
+        dropped in turn. A pruned control's shown figures (its "so
         far" tokens and its usage not charged) are kept aside, so if it holds
         the engine again it shows them, never less (F75; display only, the
         most recent ``CONST_CARRIED_CONTROLS_MAX`` controls). An entry a
@@ -2018,14 +2020,15 @@ class TaskMetrics:
         """
         now = time.time()
         window = CONST_ORPHAN_BUCKET_SECONDS + CONST_CLOSED_TREE_SECONDS
-        for key in [key for key, ended in self._ended.items() if now - ended >= window]:
-            del self._ended[key]
         # A control with a request in flight, or in-flight time or requests not split yet, keeps its entry and figures
         busy = {
             key
             for key, record in self._in_flight.items()
             if record.in_flight > 0 or record.window_ms > 0 or record.requests > 0
         }
+        # And its end, so an entry the split that takes them makes (_known_control) is ended too
+        for key in [key for key, ended in self._ended.items() if now - ended >= window and key not in busy]:
+            del self._ended[key]
         for key in [
             key
             for key, control in self._controls.items()
