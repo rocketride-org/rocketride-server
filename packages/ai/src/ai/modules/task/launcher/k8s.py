@@ -1188,13 +1188,16 @@ class K8sLaunch(Launch):
         task = asyncio.ensure_future(sending())
         self._signals.add(task)
         task.add_done_callback(self._signals.discard)
-        # A delete the cluster did not take has no one to tell: the watch reports the end
+        # A delete the cluster did not take is logged by the delete: the watch reports the end
         task.add_done_callback(lambda done: done.cancelled() or done.exception())
 
     async def _delete_pod(self, *how: str) -> None:
-        """Ask the cluster to delete the pod; its end comes with the watch."""
+        """Ask the cluster to delete the pod; its end comes with the watch, and a refusal goes to the log."""
         self._deleting = True
-        await self._cli.run(['delete', 'pod', self._pod.name, *how, '--wait=false'], check=False)
+        try:
+            await self._cli.run(['delete', 'pod', self._pod.name, *how, '--ignore-not-found', '--wait=false'])
+        except (OSError, K8sError) as e:
+            debug(f'[k8s] could not delete pod {self._pod.name}: {e}')
 
     async def _kill(self) -> None:
         """
@@ -1618,7 +1621,7 @@ class K8sLauncher(Launcher):
             payload: The start stream.
 
         Raises:
-            K8sError: If the CLI does not take it in time.
+            K8sError: If the CLI does not take it in time, or ends before it has taken it; then with what it said.
         """
         timeout = float(self.config['start_timeout'])
         process.stdin.write(payload)
@@ -1626,6 +1629,15 @@ class K8sLauncher(Launcher):
             await asyncio.wait_for(process.stdin.drain(), timeout)
         except asyncio.TimeoutError:
             raise K8sError(f'kubectl attach did not take the task within {timeout:g} s') from None
+        except OSError:
+            # A broken pipe says nothing; the attach's stderr says why, a role without pods/attach for one
+            await _stop(process)
+            try:
+                said = (await asyncio.wait_for(process.stderr.read(), CONST_LOOK_TIMEOUT)).decode(errors='replace')
+            except asyncio.TimeoutError:
+                said = ''
+            said = said.strip()[-4000:]
+            raise K8sError(f'kubectl attach ended before it took the task: {said or "no message"}') from None
 
     async def _forward(self, pod: str, port: int) -> asyncio.subprocess.Process:
         """
