@@ -59,8 +59,10 @@ Everything else is set in the engine's environment or its `.env` file:
 | `RR_DOCKER_INSTANCE`   | `<hostname>:<engine port>`  | Labels the engine's containers. It must stay the same across restarts so the engine can remove containers an earlier run left behind.                                                                                     |
 | `RR_DOCKER_UV_OFFLINE` | `true`                      | `true` starts each task with `UV_OFFLINE=1`: its nodes' packages come from the image's wheel cache, with no package index (see [Node packages](#node-packages)). `false` lets a task download what the cache lacks.       |
 
-The engine's server configuration can set the same values under its `docker`
-key, named as the variables are without `RR_DOCKER_` and in lower case
+Started from the command line, as above, the engine reads these settings only
+from the variables. A program that starts the engine itself, by calling
+`run(config)` in `ai/eaas.py`, can also set them under a `docker` key of that
+`config`, named as the variables are without `RR_DOCKER_` and in lower case
 (`image`, `memory` and so on). A value there wins over the variable.
 
 ## How the engine reaches a task
@@ -159,11 +161,11 @@ sets `UV_INDEX_URL` or `UV_DEFAULT_INDEX` to another index than PyPI's own
 runtime is not ready, each task start fails with an error naming the variable,
 and containers an earlier run left behind stay until the engine starts with a
 setting it can use. Set `RR_DOCKER_UV_OFFLINE` (or `RR_K8S_UV_OFFLINE`) to
-`false` to have tasks download from that index; where the server configuration
-sets `uv_offline` under its `docker` (or `k8s`) key, set it there, since it wins
-over the variable. Or remove the index variable. An index added to PyPI's
-(`UV_EXTRA_INDEX_URL`, `UV_INDEX`) and `UV_FIND_LINKS` leave offline installs
-working.
+`false` to have tasks download from that index; where a program that starts the
+engine itself sets `uv_offline` under the `docker` (or `k8s`) key of its
+`config`, set it there, since it wins over the variable. Or remove the index
+variable. An index added to PyPI's (`UV_EXTRA_INDEX_URL`, `UV_INDEX`) and
+`UV_FIND_LINKS` leave offline installs working.
 
 An image of your own (`RR_DOCKER_IMAGE`, `RR_K8S_IMAGE`) needs such a cache too,
 holding its nodes' packages at the image's `UV_CACHE_DIR`; without one, set
@@ -369,8 +371,10 @@ Everything else is set in the engine's environment or its `.env` file:
 | `RR_K8S_TTL`                                  | `600`                                              | Seconds the cluster keeps a finished Job the engine did not remove itself.                                                                                                                                                                                    |
 | `RR_K8S_UV_OFFLINE`                           | `true`                                             | As `RR_DOCKER_UV_OFFLINE` under docker: `true` starts each task with `UV_OFFLINE=1`, so its pod installs its nodes' packages with no package index (see [Node packages](#node-packages)).                                                                     |
 
-The engine's server configuration can set the same values under its `k8s`
-key, named as the variables are without `RR_K8S_` and in lower case
+Started from the command line, as above, the engine reads these settings only
+from the variables. A program that starts the engine itself, by calling
+`run(config)` in `ai/eaas.py`, can also set them under a `k8s` key of that
+`config`, named as the variables are without `RR_K8S_` and in lower case
 (`namespace`, `image_pull_policy` and so on). A value there wins over the
 variable.
 
