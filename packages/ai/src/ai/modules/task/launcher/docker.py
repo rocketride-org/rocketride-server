@@ -162,6 +162,8 @@ HOST_ONLY_ENV_NAMES = frozenset(
         # uv's and pip's settings the image makes, folders, logs, config and certificate files. Not a name whose
         # value may be a URL (an index, find-links), nor the requirement and constraint files: a URL there works
         'UV_CACHE_DIR',
+        # The host's choice to skip its own cache: a task installs from the image's
+        'UV_NO_CACHE',
         'UV_LINK_MODE',
         'UV_CONFIG_FILE',
         'UV_ENV_FILE',
@@ -276,7 +278,45 @@ DEFAULT_CONFIG: Dict[str, str] = {
     'mounts': '',
     'log_driver': 'none',
     'instance': '',
+    # 'true': a task installs its nodes' packages from the image's wheel cache only, with no package index
+    'uv_offline': 'true',
 }
+
+# Names that put another package index in PyPI's place. Offline, uv reads only the cache of the index it uses, and
+# the image's was filled from PyPI: a task finds nothing. An index added to PyPI's (UV_EXTRA_INDEX_URL, UV_INDEX)
+# or UV_FIND_LINKS leaves that cache in reach
+UV_OFFLINE_INDEX_NAMES = ('UV_INDEX_URL', 'UV_DEFAULT_INDEX')
+# PyPI's own index, spelled as uv spells it: the cache was filed under it. With a trailing slash it is another
+# cache key, and a task finds nothing
+PYPI_INDEX_URL = 'https://pypi.org/simple'
+
+
+def refuse_an_index_offline(environ: Mapping[str, str], runtime: str, configured: bool) -> None:
+    """
+    Refuse a package index in PyPI's place while tasks install offline from the image's wheel cache.
+
+    Args:
+        environ: The engine's environment.
+        runtime: ``docker`` or ``k8s``: names the setting and its variable in the message.
+        configured: Whether the server config sets ``uv_offline``: it wins over the variable, so the message names
+            the config's key in its place.
+
+    Raises:
+        ValueError: If ``UV_INDEX_URL`` or ``UV_DEFAULT_INDEX`` names an index other than PyPI's; the message
+            names the variable, never its value.
+    """
+    named = ' and '.join(name for name in UV_OFFLINE_INDEX_NAMES if environ.get(name, '') not in ('', PYPI_INDEX_URL))
+    if named:
+        setting = (
+            f'{runtime}.uv_offline to false in the server configuration'
+            if configured
+            else f'RR_{runtime.upper()}_UV_OFFLINE=false'
+        )
+        raise ValueError(
+            f"{runtime}.uv_offline is true, but the engine's environment sets {named}, a package index in PyPI's "
+            "place: a task installs offline from the node image's wheel cache, filled from PyPI, and would find "
+            f'nothing. Set {setting} to have tasks download from that index, or unset {named}'
+        )
 
 
 class DockerError(RuntimeError):
@@ -307,7 +347,8 @@ def docker_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict
         Every key of ``DEFAULT_CONFIG``, filled in.
 
     Raises:
-        ValueError: If ``publish`` is not auto, true or false.
+        ValueError: If ``network`` is not the task's own, ``publish`` is not auto, true or false, or
+            ``uv_offline`` is not true or false, or is true with a package index in PyPI's place.
     """
     merged = dict(DEFAULT_CONFIG)
     for key in DEFAULT_CONFIG:
@@ -326,6 +367,11 @@ def docker_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict
     merged['publish'] = merged['publish'].strip().lower()
     if merged['publish'] not in ('auto', 'true', 'false'):
         raise ValueError(f'docker.publish must be auto, true or false, not {merged["publish"]!r}')
+    merged['uv_offline'] = merged['uv_offline'].strip().lower()
+    if merged['uv_offline'] not in ('true', 'false'):
+        raise ValueError(f'docker.uv_offline must be true or false, not {merged["uv_offline"]!r}')
+    if merged['uv_offline'] == 'true':
+        refuse_an_index_offline(environ, 'docker', (config.get('docker') or {}).get('uv_offline') not in (None, ''))
     if not merged['image']:
         merged['image'] = f'rocketride/node:{engine_version()}'
     # Stable across restarts, or the startup sweep finds nothing to remove
@@ -1229,8 +1275,9 @@ class DockerLauncher(Launcher):
         """
         The task's environment as the container gets it.
 
-        Host-only variables stay out, and the runtime's own values (the mounted directories, the model cache) go on
-        top. No database DSN is in it: a task's environment carries none (``TaskEngine._build_subprocess_env``).
+        Host-only variables stay out, and the runtime's own values (the mounted directories, the model cache,
+        ``UV_OFFLINE``) go on top. No database DSN is in it: a task's environment carries none
+        (``TaskEngine._build_subprocess_env``).
 
         Args:
             spec: What to launch.
@@ -1243,6 +1290,9 @@ class DockerLauncher(Launcher):
         env = {name: value for name, value in spec.env.items() if not is_host_only(name) and not is_cli_name(name)}
         if self.config['models']:
             env['HF_HOME'] = '/models'
+        # Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV lists it
+        if self.config['uv_offline'] == 'true':
+            env['UV_OFFLINE'] = '1'
         env.update(overrides)
         return env
 
