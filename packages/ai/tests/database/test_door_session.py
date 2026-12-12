@@ -737,7 +737,7 @@ def test_a_json_bool_reaches_a_postgresql_boolean_column_as_a_bool():
     The insert lane turns a bool into 1/0 (``_prepare_value``); before the door SQLAlchemy's Boolean bind
     processor, on the reflected table, turned it back. Fails before this change: ``True`` was bound as ``1``
     under an untyped placeholder, and PostgreSQL refused the batch ("column "active" is of type boolean but
-    expression is of type integer"), which the answers lane only logs.
+    expression is of type integer"), which the answers lane only logged.
     """
     recording = _postgres_door(
         [

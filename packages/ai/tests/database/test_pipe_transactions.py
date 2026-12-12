@@ -856,14 +856,50 @@ def test_a_refused_insert_batch_inside_a_transaction_undoes_only_itself(glb, mon
     pipe.begin({})
     pipe.execute({'sql': "INSERT INTO t (id, v) VALUES (1, 'earlier')"})
 
-    # The second row repeats the key: the whole batch is undone, the first row of it included
-    pipe.writeAnswers(_answers([{'id': 2, 'v': 'batch'}, {'id': 1, 'v': 'duplicate'}]))
+    # The second row repeats the key: the whole batch is undone, the first row of it included, and the lane says so
+    with pytest.raises(RuntimeError, match='UNIQUE constraint failed'):
+        pipe.writeAnswers(_answers([{'id': 2, 'v': 'batch'}, {'id': 1, 'v': 'duplicate'}]))
 
     # The database's words are logged; the transaction is usable and holds its own write alone
     assert any('UNIQUE constraint failed' in message for message in errors)
     assert _values(pipe) == ['earlier'] and pipe._session.in_transaction
     pipe.commit({})
     assert _committed(glb) == ['earlier']
+    pipe.endInstance()
+
+
+def test_a_refused_insert_batch_outside_a_transaction_fails_the_lane(glb):
+    """Outside a transaction a refused batch fails the lane with the database's sentence; nothing of it is kept."""
+    pipe = _pipe(glb)
+    pipe.execute({'sql': "INSERT INTO t (id, v) VALUES (1, 'kept')"})
+
+    with pytest.raises(RuntimeError, match='Insert into "t" failed: .*UNIQUE constraint failed'):
+        pipe.writeAnswers(_answers([{'id': 2, 'v': 'batch'}, {'id': 1, 'v': 'duplicate'}]))
+    with pytest.raises(RuntimeError, match='Insert into "t" failed: .*UNIQUE constraint failed'):
+        pipe.writeTable('| id | v |\n| --- | --- |\n| 1 | again |\n')
+
+    assert _committed(glb) == ['kept']
+    pipe.endInstance()
+
+
+def test_a_connect_that_fails_fails_the_lane_and_its_text_stays_in_the_log(glb, monkeypatch):
+    """A connect that fails fails the lane in a fixed sentence; the driver's text is logged, not raised."""
+    errors = []
+    monkeypatch.setattr('ai.common.database.db_instance_base.error', errors.append)
+    pipe = _pipe(glb)
+    # The database is gone when the lane connects: a directory stands where SQLite's file was
+    glb._path.unlink()
+    glb._path.mkdir()
+
+    with pytest.raises(RuntimeError, match='Insert into "t" failed') as failed:
+        pipe.writeAnswers(_answers([{'v': 'x'}]))
+
+    # SQLite's own words for the failed connect are logged and are no part of what the caller gets
+    driver_text = 'unable to open database file'
+    assert any(driver_text in message for message in errors)
+    assert driver_text not in str(failed.value)
+    assert failed.value.__cause__ is None and failed.value.__suppress_context__
+    monkeypatch.undo()
     pipe.endInstance()
 
 
@@ -986,8 +1022,9 @@ def test_an_aborted_transaction_refuses_the_insert_lanes_batch_in_its_own_words(
     pipe.begin({})
     monkeypatch.setattr(db_connection_module, '_transaction_aborted', lambda conn: True)
 
-    # The batch never runs: the lane logs the refusal, which names the way out
-    pipe.writeAnswers(_answers([{'v': 'lane'}]))
+    # The batch never runs: the lane raises the refusal, which names the way out, and logs it
+    with pytest.raises(TransactionAbortedError, match='roll it back'):
+        pipe.writeAnswers(_answers([{'v': 'lane'}]))
     assert any('roll it back' in message for message in errors)
     monkeypatch.undo()
     pipe.rollback({})
