@@ -461,12 +461,21 @@ export class WorkspaceStore {
 		clearTimeout(this.appSaveTimers.get(partition));
 		this.appSaveTimers.delete(partition);
 		if (!this.canSave() || this.provisional.has(partition) || this.appWrites.has(partition)) return;
+		this.writeAppPartition(partition, this.client!);
+	}
+
+	/**
+	 * Starts one write of the partition's latest snapshot and keeps it in
+	 * `appWrites` until it settles, so no other write to the same file can
+	 * overlap it — including one queued from `dispose()`.
+	 */
+	private writeAppPartition(partition: Partition, client: RocketRideClient): void {
 		const pending = this.dirtyAppPartitions.get(partition);
 		const slice = this.partitions[partition];
 		if (pending === undefined || !slice) return;
 
 		const revision = this.connectionRevision;
-		const write = this.client!.fsWriteJson(partitionPath(this.workspaceDir, partition), slice);
+		const write = client.fsWriteJson(partitionPath(this.workspaceDir, partition), slice);
 		this.appWrites.set(partition, write);
 		const finish = (succeeded: boolean) => {
 			if (this.appWrites.get(partition) !== write) return; // workspace replaced
@@ -847,23 +856,25 @@ export class WorkspaceStore {
 	public dispose(): void {
 		// flushAppWrite skips a partition whose earlier write is still in
 		// flight, and detaching would strand the newer edit. Queue one more
-		// write per such partition on the same client, in sequence with that
-		// write; the revision guard leaves a replacement workspace untouched.
+		// write per such partition behind the in-flight one — whether that one
+		// succeeds or fails. The queued write is tracked in `appWrites` like
+		// any other, so a reconnect serializes behind it instead of writing
+		// the same file concurrently; the revision guard leaves a replacement
+		// workspace untouched.
 		const client = this.client;
 		const revision = this.workspaceRevision;
-		const stranded = [...this.dirtyAppPartitions.keys()].filter((partition) => this.appWrites.has(partition));
+		const stranded = [...this.dirtyAppPartitions.keys()]
+			.filter((partition) => this.appWrites.has(partition))
+			.map((partition) => [partition, this.appWrites.get(partition)!] as const);
 		this.flushNow();
-		for (const partition of stranded) {
-			const inFlight = this.appWrites.get(partition);
-			if (!inFlight || !client) continue;
-			void inFlight.then(
-				() => {
-					if (revision !== this.workspaceRevision) return;
-					const slice = this.partitions[partition];
-					if (slice) void client.fsWriteJson(partitionPath(this.workspaceDir, partition), slice).catch(() => {});
-				},
-				() => {}
-			);
+		for (const [partition, inFlight] of stranded) {
+			if (!client) continue;
+			const drain = () => {
+				if (revision !== this.workspaceRevision) return;
+				if (this.appWrites.has(partition)) return; // a reconnect already queued it
+				this.writeAppPartition(partition, client);
+			};
+			void inFlight.then(drain, drain);
 		}
 		// Invalidate old reads, but allow the same store to be reattached after
 		// a StrictMode effect replay.

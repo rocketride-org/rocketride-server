@@ -556,6 +556,63 @@ test('dispose drains an edit that arrived while its write was in flight', async 
 	assert.deepEqual(writes.get(file), { prefs: { activeView: 'saved-view' }, appState: { firstEdit: 42, secondEdit: 43 } });
 });
 
+test('dispose still drains the latest edit when the in-flight write fails', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const file = '.workspace/test.app.workspace.json';
+	const { store, client, writes } = await makeStore({ [file]: { prefs: { activeView: 'saved-view' }, appState: {} } });
+	let failFirst!: (error: Error) => void;
+	const firstWrite = new Promise<void>((_, reject) => {
+		failFirst = reject;
+	});
+	let attempts = 0;
+	client.fsWriteJson = async (path, body) => {
+		if (++attempts === 1) await firstWrite;
+		writes.set(path, body);
+	};
+
+	store.setAppStateKey(store.activePartition, 'firstEdit', 42);
+	store.flushNow();
+	store.setAppStateKey(store.activePartition, 'secondEdit', 43);
+	store.dispose();
+	failFirst(new Error('write failed'));
+	await settle();
+	await settle();
+
+	assert.equal(attempts, 2, 'a failed write does not strand the edit queued behind it');
+	assert.deepEqual(writes.get(file), { prefs: { activeView: 'saved-view' }, appState: { firstEdit: 42, secondEdit: 43 } });
+});
+
+test('a reconnect write waits for the disposal drain instead of overlapping it', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const file = '.workspace/test.app.workspace.json';
+	const { store, client, writes } = await makeStore({ [file]: { prefs: { activeView: 'saved-view' }, appState: {} } });
+	let acknowledge!: () => void;
+	const firstWrite = new Promise<void>((resolve) => {
+		acknowledge = resolve;
+	});
+	let attempts = 0;
+	client.fsWriteJson = async (path, body) => {
+		if (++attempts === 1) await firstWrite;
+		writes.set(path, body);
+	};
+
+	store.setAppStateKey(store.activePartition, 'firstEdit', 42);
+	store.flushNow();
+	store.setAppStateKey(store.activePartition, 'secondEdit', 43);
+	store.dispose();
+	store.setConnection(client, true);
+	t.mock.timers.tick(500);
+	assert.equal(attempts, 1, 'the reconnect does not start a second write to the same file');
+
+	acknowledge();
+	await settle();
+	t.mock.timers.tick(500);
+	await settle();
+
+	assert.equal(attempts, 2);
+	assert.deepEqual(writes.get(file), { prefs: { activeView: 'saved-view' }, appState: { firstEdit: 42, secondEdit: 43 } });
+});
+
 test('a completion from a replaced workspace does not affect its new writes', async (t) => {
 	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const file = '.workspace/test.app.workspace.json';
