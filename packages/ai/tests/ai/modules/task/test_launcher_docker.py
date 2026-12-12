@@ -38,6 +38,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import sys
 import tarfile
 from types import SimpleNamespace
@@ -70,6 +71,7 @@ from ai.modules.task.task_home import CONST_MODEL_CACHE_NAMES, CONST_TASK_HOME_N
 from ai.modules.task.types import EngineState
 
 from .test_launch_line import EGRESS, _secrets_in, _Stdin
+from .test_task_engine import _stop_while_starting
 
 LINUX_ENGINE = {'OSType': 'linux', 'OperatingSystem': 'Ubuntu 22.04.4 LTS'}
 DOCKER_DESKTOP = {'OSType': 'linux', 'OperatingSystem': 'Docker Desktop (containerized)'}
@@ -1393,6 +1395,80 @@ async def test_a_failure_after_create_removes_the_container(failing, monkeypatch
     with pytest.raises((DockerError, OSError)):
         await _launcher(cli).start(_spec())
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
+
+
+async def test_a_stop_while_the_container_starts_cancels_the_start_and_removes_it(monkeypatch):
+    """A daemon slow to take the task file: the stop does not wait out the CLI's timeout for each step (#3503)."""
+    cli = FakeCli()
+    reached = asyncio.Event()
+    original = cli.run
+
+    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
+        """The fake CLI, with the copy of the task file into the container never coming back."""
+        result = await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
+        if args[0] == 'cp':
+            reached.set()
+            await asyncio.Event().wait()
+        return result
+
+    cli.run = run
+    await _stop_while_starting(_launcher(cli), reached, monkeypatch)
+    assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
+
+
+@pytest.mark.parametrize('cut', ['stop', 'timeout'])
+async def test_a_create_cut_short_removes_the_container_the_daemon_made(cut, monkeypatch):
+    """The daemon makes the container, but its docker create is cut short - a stop, or the CLI's timeout - and no id
+    comes back: the rollback removes the container by the name it was created under (#3503).
+    """
+    cli = FakeCli()
+    reached = asyncio.Event()
+    # The daemon's containers, by name and by id
+    made = set()
+    original = cli.run
+
+    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
+        """The fake CLI over a fake daemon, whose create makes the container but never answers."""
+        result = await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
+        if args[0] == 'create':
+            made.update({'c0ffee', args[args.index('--name') + 1] if '--name' in args else 'c0ffee'})
+            if cut == 'timeout':
+                raise DockerError('docker create timed out after 60 s')
+            reached.set()
+            await asyncio.Event().wait()
+        if args[0] == 'rm' and made.intersection(args[2:]):
+            made.clear()
+        return result
+
+    cli.run = run
+    server = _server()
+    launcher = _launcher(cli, server=server, publish='true')
+    if cut == 'stop':
+        await _stop_while_starting(launcher, reached, monkeypatch)
+    else:
+        with pytest.raises(DockerError, match='timed out'):
+            await launcher.start(_spec())
+    assert not made, 'the container the daemon made is left'
+    create = cli.call('create').args
+    assert cli.calls[-1].args == ['rm', '-f', create[create.index('--name') + 1]]
+    server.release_port.assert_called_once_with(20009)
+
+
+async def test_a_create_the_daemon_refuses_leaves_nothing_to_remove():
+    """The daemon answered no: there is no container, and no rm -f follows."""
+    cli = FakeCli(create=CliResult(1, '', 'Error response from daemon: network tasks not found'))
+    with pytest.raises(DockerError, match=r'docker create failed \(exit 1\): .*network tasks not found'):
+        await _launcher(cli).start(_spec())
+    assert cli.commands()[-1] == 'create'
+
+
+def test_each_container_gets_a_name_of_its_own_from_its_task():
+    """Known before docker create runs, a name a container can take, and new for each run of a task."""
+    first, second = dk.container_name('proj 1/src:a'), dk.container_name('proj 1/src:a')
+    assert first != second
+    assert re.fullmatch(r'rr-proj-1-src-a-[0-9a-f]{12}', first)
+    assert re.fullmatch(r'rr-task-[0-9a-f]{12}', dk.container_name('/:/'))
+    assert re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]+', dk.container_name('x' * 300))
 
 
 # ---------------------------------------------------------------------------

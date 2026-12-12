@@ -741,26 +741,30 @@ class WatchedPod:
         """
         self.name, self.phase, self.waiting = name, phase, waiting
         self.ip = ip or self.ip
-        if self.exit_code is None:
-            self.exit_code, self.end_reason = exit_code, end_reason
+        if exit_code is not None:
+            self.exited(exit_code, end_reason)
         if gone:
             self.lost()
         self._changed.set()
 
     def exited(self, exit_code: int, end_reason: str) -> None:
         """
-        Take the exit code a look at the pod showed before the watch did.
+        Take the exit code the watch or a look at the pod showed.
+
+        The first one stays. It replaces the lost marker: a resync's listing can
+        miss the pod before the new watch shows its end, or while a look is on
+        its way.
 
         Args:
             exit_code: Its container's exit code.
             end_reason: Why its container ended, or ''; it comes with the exit code.
         """
-        if self.exit_code is None:
-            self.exit_code, self.end_reason = exit_code, end_reason
+        if self.exit_code is None or self.vanished:
+            self.exit_code, self.end_reason, self.vanished = exit_code, end_reason, False
         self._changed.set()
 
     def lost(self) -> None:
-        """The pod is gone: without an exit code by now, none will come."""
+        """The pod is gone: without an exit code by now, it gets the lost marker until one is shown."""
         if self.exit_code is None:
             self.exit_code = CONST_LOST_EXIT_CODE
             self.vanished = True
@@ -1196,6 +1200,11 @@ class K8sLaunch(Launch):
         return self._pod.end_reason == 'OOMKilled'
 
     @property
+    def ended_before_kill(self) -> bool:
+        """Whether the pod showed its end (a late watch, the kill's look) before the engine asked to delete it."""
+        return self._pod.exit_code is not None and not self._deleting
+
+    @property
     def lost(self) -> Optional[str]:
         """
         What the launch saw of a pod it lost.
@@ -1252,12 +1261,12 @@ class K8sLaunch(Launch):
             )
         except (OSError, K8sError):
             shown = None
-        if pod.exit_code is not None:
-            # The watch showed the end while the look was on its way
-            return
         code, _, reason = shown.stdout.strip().partition('|') if shown is not None else ('', '', '')
         if shown is not None and shown.returncode == 0 and code.lstrip('-').isdigit():
             pod.exited(int(code), reason)
+            return
+        if pod.exit_code is not None:
+            # The watch showed the end while the look was on its way
             return
         if shown is not None and shown.returncode != 0 and '(NotFound)' in shown.stderr:
             pod.lost()

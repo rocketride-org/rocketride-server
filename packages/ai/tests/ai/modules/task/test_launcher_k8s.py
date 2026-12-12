@@ -49,7 +49,7 @@ import tarfile
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -81,6 +81,7 @@ from ai.modules.task.types import EngineState
 
 from .test_launch_line import EGRESS, _secrets_in
 from .test_launcher_docker import _LAUNCH_HOME_NAMES, _running_engine
+from .test_task_engine import _console, _ending_task, _stop_while_starting
 
 TOKEN_SHA = 'a' * 64
 SELECTOR = 'rocketride.eas=host-a_5565-7fbe1a96'
@@ -1737,6 +1738,22 @@ async def test_a_watch_that_cannot_be_started_again_is_tried_again(monkeypatch):
     assert settle == k8.CONST_WATCH_SETTLE
 
 
+async def test_a_pod_counted_lost_takes_the_code_and_reason_the_new_watch_shows_after_the_listing(monkeypatch):
+    """The listing can come back before the new watch's lines about a pod that has gone since (#3503)."""
+    _no_waiting(monkeypatch)
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    cli.responses['get'] = CliResult(0, 'some-other-pod', '')
+    cli.watches[0].exit(1)
+    assert await launch.wait() == -9
+    cli.emit('Failed', exit_code='137', reason='OOMKilled')
+    cli.emit('Failed', exit_code='137', reason='OOMKilled', event='DELETED')
+    await _settle()
+    assert launch.returncode == 137
+    assert await launch.oom_killed()
+    assert launch.lost is None
+
+
 async def test_a_pod_that_went_while_the_watch_was_down_is_lost(monkeypatch):
     """The new watch lists the pods that exist and says nothing of one that is gone."""
     _no_waiting(monkeypatch)
@@ -1804,6 +1821,25 @@ async def test_kill_leaves_a_pod_whose_end_the_watch_showed_during_the_look():
     assert await launch.wait() == 7
     assert cli.deletes('pod') == []
     assert launch.lost is None
+    assert launch.ended_before_kill
+
+
+async def test_kill_keeps_the_code_its_look_found_while_a_resync_counted_the_pod_lost():
+    """A resync can count the pod lost while the look is on its way: the code the look found stands (#3503)."""
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+
+    def look(args, stdin):
+        """The pod has ended for the look; the listing of a resync misses it before the answer is back."""
+        launch._pod.lost()
+        return CliResult(0, '7|Error', '')
+
+    cli.responses['get'] = look
+    launch.kill()
+    await asyncio.gather(*launch._signals)
+    assert launch.returncode == 7
+    assert launch.lost is None
+    assert cli.deletes('pod') == []
 
 
 @pytest.mark.parametrize(
@@ -1824,6 +1860,61 @@ async def test_kill_keeps_the_reason_a_pod_that_has_ended_shows(reason, oom_kill
     assert await launch.oom_killed() is oom_killed
     assert launch.lost == lost
     assert cli.deletes('pod') == []
+
+
+async def _end_with_a_late_watch(cli, monkeypatch):
+    """
+    Start a pod task and end its run while the watch shows nothing: the engine's wait runs out and it kills (#3503).
+
+    Returns:
+        The engine, its teardown done.
+    """
+    monkeypatch.setattr(task_engine, 'CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.2)
+    t = _ending_task(None)
+    del t._process_exit_code
+    t._launcher = SimpleNamespace(isolated=True)
+    t._launch = await _launcher(cli).start(_spec())
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': AsyncMock()}
+    await TaskEngine._terminated(t)
+    return t
+
+
+@pytest.mark.parametrize(
+    'reason, crash',
+    [
+        ('OOMKilled', "SIGKILL (code 9): the kernel's out-of-memory killer ended the task (OOMKilled)"),
+        ('Error', 'SIGKILL (code 9)'),
+    ],
+    ids=['oom-killed', 'killed-from-outside'],
+)
+async def test_a_pod_the_kill_finds_ended_is_judged_by_its_own_code(reason, crash, monkeypatch):
+    """The watch shows the end later than the engine's wait: the kill's look finds it, and the kill ended nothing.
+
+    The 137 is the pod's own, so it reads as the SIGKILL it was, not as the engine's kill.
+    """
+    cli = FakeKubectl(get=CliResult(0, f'137|{reason}', ''))
+    t = await _end_with_a_late_watch(cli, monkeypatch)
+    assert (t._status.status, t._status.exitCode) == ('Stopped unexpectedly', 137)
+    assert _console(t) == [f'Unexpected termination: {crash}\n']
+    assert cli.deletes('pod') == []
+
+
+async def test_a_pod_the_kill_deletes_is_the_engines_stop_whatever_its_end_shows(monkeypatch):
+    """The look finds the pod running and the engine deletes it: its 137 is the engine's kill, and no OOM question."""
+
+    def delete(args, stdin):
+        """The cluster takes the delete, and the watch then shows the end."""
+        cli.emit('Failed', exit_code='137', reason='OOMKilled')
+        return CliResult(0, '', '')
+
+    cli = FakeKubectl(get=CliResult(0, '', ''), **{'delete pod': delete})
+    oom_killed = AsyncMock(return_value=True)
+    monkeypatch.setattr(k8.K8sLaunch, 'oom_killed', oom_killed)
+    t = await _end_with_a_late_watch(cli, monkeypatch)
+    assert len(cli.deletes('pod')) == 1
+    assert (t._status.status, t._status.exitCode) == ('Stopped', 137)
+    assert _console(t) == []
+    oom_killed.assert_not_awaited()
 
 
 def _timed_out(args, stdin):
@@ -2088,6 +2179,17 @@ async def test_a_start_that_is_cancelled_deletes_the_job():
     with pytest.raises(asyncio.CancelledError):
         await starting
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+
+
+async def test_a_stop_while_the_pod_is_pending_cancels_the_start_and_deletes_the_job(monkeypatch):
+    """No room in the cluster, or an image still pulling: the stop does not wait out the start's timeout (#3503)."""
+    cli = FakeKubectl()
+    cli.pod_events = [('Pending', '', '', 'ContainerCreating')]
+    reached = asyncio.Event()
+    create = cli.responses['create']
+    cli.responses['create'] = lambda args, stdin: reached.set() or create(args, stdin)
+    await _stop_while_starting(_launcher(cli), reached, monkeypatch)
+    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
 
 
 # ---------------------------------------------------------------------------

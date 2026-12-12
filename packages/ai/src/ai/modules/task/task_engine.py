@@ -2011,6 +2011,9 @@ class TaskEngine(DAPBase):
     # holder reads the end (holder_exit_text) goes by it, not by a stop asked for after the end; None before an end
     _ended_stop: Optional[Tuple[Optional[str]]] = None
 
+    # The runtime's start while it runs (start_task): a stop cancels it, and the runtime removes what it made
+    _launching: Optional[asyncio.Task] = None
+
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
 
@@ -3750,6 +3753,9 @@ class TaskEngine(DAPBase):
                     await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
                 except (ProcessLookupError, asyncio.TimeoutError):
                     pass
+                # The kill found the task ended (a pod's end the watch showed late): its code is its own, an OOM's too
+                if engine.ended_before_kill:
+                    self._process_killed = False
         return engine.returncode
 
     async def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
@@ -5633,8 +5639,8 @@ class TaskEngine(DAPBase):
     def left_running(self) -> bool:
         """True from a stop's give-up until the launch has an exit code or the engine has ended.
 
-        A give-up while the launch was still starting counts: the launch the start brings, which the
-        start's guard kills, is the one left running.
+        A give-up while the launch was still starting counts: its cancelled start may still be removing
+        what the runtime made.
         """
         if self.state is not EngineState.STOPPING or not self._gave_up:
             return False
@@ -6399,7 +6405,7 @@ class TaskEngine(DAPBase):
                 raise RuntimeError('the task was stopped before it started')
 
             # The one place the runtimes differ: a child process or a container
-            self._launch = await self._launcher.start(
+            starting = self._launcher.start(
                 LaunchSpec(
                     task_id=self.id,
                     task_file=task_file,
@@ -6420,6 +6426,30 @@ class TaskEngine(DAPBase):
                     nodes=[os.path.join(node_release.nodes_dir(), name) for name in nodes],
                 )
             )
+            # A task of its own, which a stop cancels: a pod can stay Pending for the whole start timeout
+            self._launching = asyncio.create_task(starting)
+            try:
+                # Shielded: a cancel of this start reaches the runtime's only through _cancel_launching, once
+                self._launch = await asyncio.shield(self._launching)
+            except asyncio.CancelledError:
+                if not asyncio.current_task().cancelling():
+                    raise RuntimeError('the task was stopped before it started') from None
+                # This start itself was cancelled (the server stopping): so is the runtime's; a launch it made is ended
+                self._cancel_launching()
+                # Waited for through further cancels (a server stop cancels a listener restart twice): the run ends,
+                # and a launch it brings is killed, only once the runtime's start has ended
+                while not self._launching.done():
+                    try:
+                        await asyncio.wait([self._launching])
+                    except asyncio.CancelledError:
+                        pass
+                if not self._launching.cancelled() and self._launching.exception() is None:
+                    self._launch = self._launching.result()
+                    self._process_killed = True
+                    self._launch.kill()
+                raise
+            finally:
+                self._launching = None
             del task_file, launch_line
 
             # A stop that arrived while the runtime started the task found
@@ -6527,6 +6557,11 @@ class TaskEngine(DAPBase):
             self.debug_message(f'Task startup failed: {e!r}')
             raise
 
+    def _cancel_launching(self) -> None:
+        """Cancel the runtime's start once: a second cancel would cut short its removal of what it made."""
+        if self._launching is not None and not self._launching.cancelling():
+            self._launching.cancel()
+
     async def stop_task(self, reason: str = 'user') -> None:
         """
         Initiate graceful task termination with resource cleanup.
@@ -6534,7 +6569,8 @@ class TaskEngine(DAPBase):
         Returns when the run has ended, or ``CONST_STOP_WAIT_TIMEOUT`` after
         the signals when its runtime did not take them: the engine then stays
         stopping (``left_running``), the task runs on, and a later stop signals
-        it again.
+        it again. A launch still starting is cancelled, once: its runtime
+        removes what it made, and the start ends the run.
 
         Args:
             reason: WHY the stop happens — 'user' (explicit request) or
@@ -6553,6 +6589,8 @@ class TaskEngine(DAPBase):
                 self._stop_count += 1
                 self._stop_reason = reason
                 self._is_terminating = True
+
+                self._cancel_launching()
 
                 # Handle subprocess termination
                 if engine is not None and engine.returncode is None:

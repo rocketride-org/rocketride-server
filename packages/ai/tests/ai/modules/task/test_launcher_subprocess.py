@@ -47,6 +47,8 @@ from ai.modules.task.launcher import LaunchSpec, SubprocessLauncher
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.subprocess import file_checksum
 
+from .test_task_engine import _stop_while_starting
+
 
 def _spec(**overrides) -> LaunchSpec:
     """A LaunchSpec for one start, overridable per test."""
@@ -221,6 +223,26 @@ async def test_a_failed_start_gives_back_what_it_took(monkeypatch, tmp_path):
         await SubprocessLauncher(server).start(_spec())
 
     assert written and not os.path.exists(written[0])
+    server.release_port.assert_called_once_with(20007)
+
+
+async def test_a_stop_while_the_child_starts_cancels_the_start_and_gives_back_what_it_took(monkeypatch, tmp_path):
+    """The engine's start cancels the runtime's on a stop, whichever runtime it is (#3503)."""
+    reached = asyncio.Event()
+
+    async def held_exec(*argv, **kwargs):
+        """A child that is still being created when the stop comes."""
+        reached.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(spawn.asyncio, 'create_subprocess_exec', held_exec)
+    monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
+    monkeypatch.setattr(SubprocessLauncher, 'task_data_path', str(tmp_path))
+    server = _server()
+
+    await _stop_while_starting(SubprocessLauncher(server), reached, monkeypatch)
+
+    assert os.listdir(tmp_path) == []
     server.release_port.assert_called_once_with(20007)
 
 

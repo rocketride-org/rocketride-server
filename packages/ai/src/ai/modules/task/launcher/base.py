@@ -314,6 +314,14 @@ class Launch(abc.ABC):
         """
         return False
 
+    @property
+    def ended_before_kill(self) -> bool:
+        """Whether the task had ended by itself when the engine's kill came, so its exit code is its own.
+
+        Only a runtime that looks before it kills can tell; the others say no.
+        """
+        return False
+
     @abc.abstractmethod
     async def wait(self) -> int:
         """Wait for the task to exit and return its exit code."""
