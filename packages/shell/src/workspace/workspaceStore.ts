@@ -845,7 +845,26 @@ export class WorkspaceStore {
 	 * partition writes.
 	 */
 	public dispose(): void {
+		// flushAppWrite skips a partition whose earlier write is still in
+		// flight, and detaching would strand the newer edit. Queue one more
+		// write per such partition on the same client, in sequence with that
+		// write; the revision guard leaves a replacement workspace untouched.
+		const client = this.client;
+		const revision = this.workspaceRevision;
+		const stranded = [...this.dirtyAppPartitions.keys()].filter((partition) => this.appWrites.has(partition));
 		this.flushNow();
+		for (const partition of stranded) {
+			const inFlight = this.appWrites.get(partition);
+			if (!inFlight || !client) continue;
+			void inFlight.then(
+				() => {
+					if (revision !== this.workspaceRevision) return;
+					const slice = this.partitions[partition];
+					if (slice) void client.fsWriteJson(partitionPath(this.workspaceDir, partition), slice).catch(() => {});
+				},
+				() => {}
+			);
+		}
 		// Invalidate old reads, but allow the same store to be reattached after
 		// a StrictMode effect replay.
 		this.setConnection(null, false);

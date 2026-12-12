@@ -530,6 +530,32 @@ test('a successful write does not clear a newer dirty edit', async (t) => {
 	assert.deepEqual(writes.get(file), { prefs: { activeView: 'saved-view' }, appState: { firstEdit: 42, secondEdit: 43 } });
 });
 
+test('dispose drains an edit that arrived while its write was in flight', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const file = '.workspace/test.app.workspace.json';
+	const { store, client, writes } = await makeStore({ [file]: { prefs: { activeView: 'saved-view' }, appState: {} } });
+	let acknowledge!: () => void;
+	const firstWrite = new Promise<void>((resolve) => {
+		acknowledge = resolve;
+	});
+	let attempts = 0;
+	client.fsWriteJson = async (path, body) => {
+		if (++attempts === 1) await firstWrite;
+		writes.set(path, body);
+	};
+
+	store.setAppStateKey(store.activePartition, 'firstEdit', 42);
+	store.flushNow();
+	store.setAppStateKey(store.activePartition, 'secondEdit', 43);
+	store.dispose();
+	acknowledge();
+	await settle();
+	await settle();
+
+	assert.equal(attempts, 2, 'the edit queued behind the in-flight write is written before detaching');
+	assert.deepEqual(writes.get(file), { prefs: { activeView: 'saved-view' }, appState: { firstEdit: 42, secondEdit: 43 } });
+});
+
 test('a completion from a replaced workspace does not affect its new writes', async (t) => {
 	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const file = '.workspace/test.app.workspace.json';
