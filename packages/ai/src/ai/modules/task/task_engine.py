@@ -1434,6 +1434,28 @@ CONST_SHARED_ENGINE_LABEL_HASH = 16
 # Signals that end a task process as a crash: the engine's crash signals and an OOM kill
 CONST_CRASH_SIGNALS = ('SIGSEGV', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGABRT', 'SIGKILL')
 
+# Linux's numbers of the first fifteen signals, the same on x86 and Arm. A task in a container or a pod is a Linux
+# process whatever the engine's platform, and its runtime reports a signal that ended it as 128 plus one of them;
+# the engine's own Python can name other numbers (SIGBUS is 10 on macOS, SIGABRT 22 on Windows) or none (no 9 on
+# Windows). The names go to CONST_CRASH_SIGNALS, which decides what is a crash
+CONST_LINUX_SIGNALS = {
+    1: 'SIGHUP',
+    2: 'SIGINT',
+    3: 'SIGQUIT',
+    4: 'SIGILL',
+    5: 'SIGTRAP',
+    6: 'SIGABRT',
+    7: 'SIGBUS',
+    8: 'SIGFPE',
+    9: 'SIGKILL',
+    10: 'SIGUSR1',
+    11: 'SIGSEGV',
+    12: 'SIGUSR2',
+    13: 'SIGPIPE',
+    14: 'SIGALRM',
+    15: 'SIGTERM',
+}
+
 # Windows exception codes that end a task process as a crash
 CONST_CRASH_EXCEPTIONS = {
     0xC0000005: 'STATUS_ACCESS_VIOLATION',
@@ -3730,7 +3752,7 @@ class TaskEngine(DAPBase):
                     pass
         return engine.returncode
 
-    def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
+    async def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
         """Record the subprocess exit code when the task sent no >EXIT event this run.
 
         ``stop_reason`` is the stop asked for before the run ended (read once
@@ -3744,7 +3766,11 @@ class TaskEngine(DAPBase):
 
         A process that reported no crash but ended by a crash signal, an OOM
         kill or, on Windows, a crash exception code crashed before its handlers
-        could say so, unless the server killed it.
+        could say so, unless the server killed it. A child process's signal is
+        its negative code; a container's or a pod's is its code less 128, by
+        Linux's numbers whatever the engine's platform. Of a SIGKILL the
+        runtime is asked whether the kernel's out-of-memory killer sent it
+        (``Launch.oom_killed``), and the console says so.
 
         A task in a container or a pod that left with code 0 was cut off from
         the engine: a task reports every end it reaches by itself, and leaves
@@ -3768,14 +3794,22 @@ class TaskEngine(DAPBase):
             if exit_code is None or self._process_killed:
                 return
             if exit_code < 0:
+                number = -exit_code
                 try:
-                    name = signal.Signals(-exit_code).name
+                    name = signal.Signals(number).name
                 except ValueError:
                     return
-                if name in CONST_CRASH_SIGNALS:
-                    self._crash = f'{name} (code {-exit_code})'
-            elif exit_code in CONST_CRASH_EXCEPTIONS:
-                self._crash = f'{CONST_CRASH_EXCEPTIONS[exit_code]} (code 0x{exit_code:08x})'
+            elif self._launcher.isolated and exit_code - 128 in CONST_LINUX_SIGNALS:
+                number = exit_code - 128
+                name = CONST_LINUX_SIGNALS[number]
+            else:
+                if exit_code in CONST_CRASH_EXCEPTIONS:
+                    self._crash = f'{CONST_CRASH_EXCEPTIONS[exit_code]} (code 0x{exit_code:08x})'
+                return
+            if name in CONST_CRASH_SIGNALS:
+                self._crash = f'{name} (code {number})'
+                if name == 'SIGKILL' and self._launch and await self._launch.oom_killed():
+                    self._crash += ": the kernel's out-of-memory killer ended the task (OOMKilled)"
 
     async def _terminated(self) -> None:
         """
@@ -3883,7 +3917,7 @@ class TaskEngine(DAPBase):
                 self._settling_stop = None
 
         reported = self._crash
-        self._apply_process_exit_code(exit_code, stop_reason)
+        await self._apply_process_exit_code(exit_code, stop_reason)
 
         # The engine reported nothing: the console still shows the crash. It is
         # engine-level output, so it reaches the holders of a private engine

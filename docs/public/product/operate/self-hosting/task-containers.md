@@ -57,6 +57,7 @@ Everything else is set in the engine's environment or its `.env` file:
 | `RR_DOCKER_MOUNTS`     | none                        | Comma-separated names of variables that name host directories a task needs; each is mounted read-only at `/opt/mounts/<name>`, and the variable points there inside the container. The node tests use it for their mocks. |
 | `RR_DOCKER_LOG_DRIVER` | `none`                      | The containers' log driver. Task output always reaches the engine; `json-file` also makes `docker logs` work while a task runs.                                                                                           |
 | `RR_DOCKER_INSTANCE`   | `<hostname>:<engine port>`  | Labels the engine's containers. It must stay the same across restarts so the engine can remove containers an earlier run left behind.                                                                                     |
+| `RR_DOCKER_UV_OFFLINE` | `true`                      | `true` starts each task with `UV_OFFLINE=1`: its nodes' packages come from the image's wheel cache, with no package index (see [Node packages](#node-packages)). `false` lets a task download what the cache lacks.       |
 
 The engine's server configuration can set the same values under its `docker`
 key, named as the variables are without `RR_DOCKER_` and in lower case
@@ -122,12 +123,64 @@ the task only when `RR_DOCKER_MOUNTS` or `RR_K8S_MOUNTS` names it. The task
 keeps the image's own home, new with each container. A task whose
 `RR_DOCKER_MOUNTS` or `RR_K8S_MOUNTS` names one of the variables that stay out
 is not started. Values reach the container by name, never on a command line.
+A task also gets `UV_OFFLINE=1` unless `RR_DOCKER_UV_OFFLINE` or
+`RR_K8S_UV_OFFLINE` is `false` (see [Node packages](#node-packages)): uv then
+downloads nothing, so what an index or find-links URL named here would serve
+must already be in its cache. It never gets
+the engine's `UV_NO_CACHE`: the cache it installs from is the image's.
 
 Every variable a task gets is visible to anyone who can run `docker inspect` on
 its container. Treat access to the Docker daemon as access to those values.
 This launch's egress token is not among them: as for a child process, the
 engine writes it to the task's standard input once the container has started,
 so neither the container's settings nor its task file hold it.
+
+## Node packages
+
+The node image holds a cache of the wheels its nodes need (`/opt/uv-cache`),
+not the packages installed. A task installs the packages of the nodes it loads
+from that cache into its own container as they load: a second or two for
+`llm_openai`'s. By default it does so with `UV_OFFLINE=1`, so uv takes every
+package from the cache and asks no package index: installing the nodes'
+packages needs no internet access, and a network that drops its traffic
+instead of refusing it does not hold the install. `UV_OFFLINE` is uv's setting,
+not a network control: code in a task that calls pip, or clears the variable,
+still reaches whatever the network allows. With `RR_DOCKER_UV_OFFLINE` (or
+`RR_K8S_UV_OFFLINE`) set to `false`, a task downloads what the cache lacks on
+every start, from PyPI or the index the engine passes it (see
+[Environment](#environment)); a run that names a published node gets the
+engine's index only when `RR_SUBPROCESS_ENV` lists its name exactly. The task
+then gets `UV_OFFLINE` only if the engine passes one.
+
+The cache was filled from PyPI, and offline, uv looks only in the cache of the
+index it uses. So with `true`, no task starts while the engine's environment
+sets `UV_INDEX_URL` or `UV_DEFAULT_INDEX` to another index than PyPI's own
+`https://pypi.org/simple` (spelled exactly so): the engine logs that the task
+runtime is not ready, each task start fails with an error naming the variable,
+and containers an earlier run left behind stay until the engine starts with a
+setting it can use. Set `RR_DOCKER_UV_OFFLINE` (or `RR_K8S_UV_OFFLINE`) to
+`false` to have tasks download from that index; where the server configuration
+sets `uv_offline` under its `docker` (or `k8s`) key, set it there, since it wins
+over the variable. Or remove the index variable. An index added to PyPI's
+(`UV_EXTRA_INDEX_URL`, `UV_INDEX`) and `UV_FIND_LINKS` leave offline installs
+working.
+
+An image of your own (`RR_DOCKER_IMAGE`, `RR_K8S_IMAGE`) needs such a cache too,
+holding its nodes' packages at the image's `UV_CACHE_DIR`; without one, set
+`uv_offline` to `false`.
+
+The cache leaves out the local inference runtimes, torch and onnxruntime: a
+task is meant to run its models on a model server (`--modelserver`). Without
+one, these nodes run their model in the task, and with `UV_OFFLINE=1` they
+fail to load, uv saying that a package needs to be downloaded from a registry:
+`anonymize`, `audio_transcribe`, `audio_tts`, `background_removal`,
+`caption`, `depth_estimate`, `detect`, `detect_segment`, `embedding_image`,
+`embedding_transformer`, `embedding_video`, `face_detection`, `ner`, `ocr`
+and `pose_estimation`. Give such tasks a model server, or set the variable to
+`false` where tasks can reach an index: torch alone is several gigabytes,
+downloaded again by every task. A run that names a published node whose
+packages the cache lacks is refused before it starts, the error naming the node
+as one that cannot be installed with the server; only `false` helps there.
 
 ## Files and storage
 
@@ -171,10 +224,26 @@ Each container is removed when its task ends. When the engine starts, it
 removes containers labelled with its `RR_DOCKER_INSTANCE` that an earlier run
 left behind.
 
+## When a task ends without reporting it
+
+A task that a crash signal or `SIGKILL` ends before it can report its end (the
+kernel's out-of-memory killer, `docker kill`, a crash past the engine's
+handlers) ends as `Stopped unexpectedly`, with the signal in its console, as
+without containers. Its container's exit code says which: 128 plus the signal's
+number on Linux, which the engine reads whatever its own platform, and which
+stays on record (137 for `SIGKILL`, 134 for `SIGABRT`). When docker saw the
+kernel's out-of-memory killer end the container (its `oom` event), or the pod's
+container ended as `OOMKilled`, the console says so:
+
+```text
+Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ended the task (OOMKilled)
+```
+
 ## Known limits
 
 - No GPU reaches a task container, so a node that would compute on a local GPU
-  runs on the CPU. Use a model server for GPU work.
+  runs on the CPU, and only where the task may download torch (see
+  [Node packages](#node-packages)). Use a model server for GPU work.
 - Nodes that work on the engine host's own files see only the container's.
 - A task runs the nodes in the image and the packaged nodes its run loads. A
   custom node that only the engine's own `nodes/` directory holds is not
@@ -182,11 +251,16 @@ left behind.
 - A task's crash dump stays in its container. When the engine runs with
   `--dumps`, a task that crashes writes one and its console names the file,
   but the container is removed when the task ends, and the dump with it.
-- A task that is killed from outside the engine without reporting it (by the
-  kernel's out-of-memory killer, for example) ends as `Stopped` with the
-  container's exit code, 137 for `SIGKILL`, not as `Stopped unexpectedly`. A
-  crash the engine reports itself ends as `Stopped unexpectedly`, as without
-  containers.
+- A task that a signal ended keeps its container's exit code, 128 plus the
+  signal's number (137 for `SIGKILL`), where a task without containers records
+  the negative number (-9). A node whose own code ends the process with such a
+  code, `os._exit(137)` for example, reads as that signal
+  ([above](#when-a-task-ends-without-reporting-it)).
+- Under docker the out-of-memory words are best-effort: the engine asks for the
+  container's `oom` event once, for at most 2 seconds, by its own clock. A query
+  that fails or times out, or a daemon whose clock is off from the engine's (as
+  a VM's can be after its host slept), leaves them out of the console; the task
+  still ends as `Stopped unexpectedly` with `SIGKILL (code 9)`.
 - A task whose input closes stops at once (`--autoterm`): its input is the
   `docker start -a -i` or `kubectl attach -i` process, which ends when the
   engine ends, and the task does not run on without the engine. It ends as
@@ -293,6 +367,7 @@ Everything else is set in the engine's environment or its `.env` file:
 | `RR_K8S_RUNTIME_CLASS`                        | none                                               | The pods' runtime class.                                                                                                                                                                                                                                      |
 | `RR_K8S_START_TIMEOUT`                        | `120`                                              | Seconds a task's pod may take to run before the start fails.                                                                                                                                                                                                  |
 | `RR_K8S_TTL`                                  | `600`                                              | Seconds the cluster keeps a finished Job the engine did not remove itself.                                                                                                                                                                                    |
+| `RR_K8S_UV_OFFLINE`                           | `true`                                             | As `RR_DOCKER_UV_OFFLINE` under docker: `true` starts each task with `UV_OFFLINE=1`, so its pod installs its nodes' packages with no package index (see [Node packages](#node-packages)).                                                                     |
 
 The engine's server configuration can set the same values under its `k8s`
 key, named as the variables are without `RR_K8S_` and in lower case
@@ -344,8 +419,10 @@ pods an IPv4 address.
 - **A pod that goes away.** A pod that someone else deletes while its task
   runs is told to stop first: the task reports its cancel and ends as
   `Stopped`. A pod that is gone before it showed an exit code, with no word
-  from its task, ends as `Stopped unexpectedly`. So does a task whose output
-  has ended while its pod shows no exit code; the engine then deletes the pod.
+  from its task, ends as `Stopped unexpectedly`, and so does one whose
+  container the kubelet could not locate (`ContainerStatusUnknown`, with an
+  exit code of 137 the kubelet gives it). So does a task whose output has ended
+  while its pod shows no exit code; the engine then deletes the pod.
 - **Cleanup.** The engine deletes each Job, and its pod with it, when the task
   ends, and at start it removes the Jobs labelled with its `RR_K8S_INSTANCE`
   that an earlier run left behind. A finished Job it never got to is removed
@@ -354,11 +431,10 @@ pods an IPv4 address.
 The other [known limits](#known-limits) above hold here too: no GPU, no files
 of the engine host, no database doors, no outbound proxy or CA bundle (the
 engine refuses to start with them set), no custom node the image lacks, a
-crash dump that stays in the container, a task whose container is killed from outside the engine
-without a report ends as `Stopped` with the container's exit code, while one
-whose pod is gone before it showed an exit code ends as `Stopped unexpectedly`
-(above), and a task that loses its connection to the engine ends as
-`Stopped unexpectedly`. The network one is docker's: a pod reaches whatever the
+crash dump that stays in the container, an exit code that is the container's
+(137 for `SIGKILL`), a pod that is gone before it showed an exit code ending as
+`Stopped unexpectedly` (above), and a task that loses its connection to the
+engine ending as `Stopped unexpectedly`. The network one is docker's: a pod reaches whatever the
 cluster's network allows, so restrict its egress with a NetworkPolicy in the
 tasks' namespace if tasks must not reach your internal network. A NetworkPolicy
 has an effect only where the cluster's network plugin enforces it: check that

@@ -323,7 +323,8 @@ async function runSlowTests(options, execOpts) {
 	}
 	// One node id a line, relative to the rootdir (packages/ai); a warnings summary may name one again, so each is
 	// taken once
-	const lines = listed.split(/\r?\n/).map((line) => line.trim());
+	// No output at all is a listing that cannot be read: the count check below stops the step on it
+	const lines = String(listed || '').split(/\r?\n/).map((line) => line.trim());
 	const ids = new Set(lines.filter((line) => /^\S+\.py::\S/.test(line)));
 	// pytest's own count ("N tests collected" or "N/M tests collected (K deselected)"): the ids must be all of them,
 	// so a listing in another format fails here instead of running nothing

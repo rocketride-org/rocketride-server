@@ -60,7 +60,7 @@ from ai.modules.task.launcher import LaunchSpec, create_launcher
 from ai.modules.task.launcher import k8s as k8
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.base import CONST_LAUNCH_LINE_FLAG, LaunchLine
-from ai.modules.task.launcher.docker import CliResult
+from ai.modules.task.launcher.docker import UV_OFFLINE_INDEX_NAMES, CliResult
 from ai.modules.task.launcher.k8s import (
     BOOTSTRAP,
     K8sError,
@@ -224,10 +224,10 @@ class FakeKubectl:
         """The name of that Job's pod."""
         return f'{self.job}-x7k2p'
 
-    def emit(self, phase='Running', ip='10.1.0.7', exit_code='', waiting='', event='MODIFIED', job=None):
-        """One line of the watch about a Job's pod."""
+    def emit(self, phase='Running', ip='10.1.0.7', exit_code='', waiting='', event='MODIFIED', job=None, reason=''):
+        """One line of the watch about a Job's pod; ``reason`` is why its container ended."""
         job = job or self.job
-        self.watches[-1].stdout.feed(f'{event}|{job}-x7k2p|{job}|{phase}|{ip}|{exit_code}|{waiting}\n')
+        self.watches[-1].stdout.feed(f'{event}|{job}-x7k2p|{job}|{phase}|{ip}|{exit_code}|{waiting}|{reason}\n')
 
     async def run(self, args, *, stdin=None, check=True, timeout=None):
         self.calls.append(SimpleNamespace(args=list(args), stdin=stdin, timeout=timeout))
@@ -395,6 +395,22 @@ def test_config_takes_server_config_over_environment_over_defaults(monkeypatch):
     assert cfg['image_pull_policy'] == 'Never'
 
 
+def test_config_installs_offline_unless_told_otherwise(monkeypatch):
+    """uv_offline is true by default; RR_K8S_UV_OFFLINE or the server config turn it off, in any case."""
+    monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
+    assert k8s_config({}, {})['uv_offline'] == 'true'
+    assert k8s_config({}, {'RR_K8S_UV_OFFLINE': ' False '})['uv_offline'] == 'false'
+    assert k8s_config({'k8s': {'uv_offline': False}}, {})['uv_offline'] == 'false'
+    # An index in PyPI's place goes with false only; one added to PyPI's keeps the image's cache in reach
+    mirror = 'https://mirror.example/simple'
+    assert k8s_config({}, {'UV_INDEX_URL': mirror, 'RR_K8S_UV_OFFLINE': 'false'})['uv_offline'] == 'false'
+    # The server config wins over the variable: the way out it names is the config's key
+    with pytest.raises(ValueError, match='k8s.uv_offline to false in the server configuration') as refused:
+        k8s_config({'k8s': {'uv_offline': 'true'}}, {'UV_INDEX_URL': mirror, 'RR_K8S_UV_OFFLINE': 'false'})
+    assert 'RR_K8S_UV_OFFLINE' not in str(refused.value)
+    assert k8s_config({}, {'UV_EXTRA_INDEX_URL': mirror, 'UV_INDEX': mirror})['uv_offline'] == 'true'
+
+
 def test_config_never_pulls_the_default_image(monkeypatch):
     """No registry publishes rocketride/node under that name: only an image of another name is pulled."""
     monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
@@ -430,6 +446,7 @@ def test_config_defaults(monkeypatch):
         'runtime_class': '',
         'start_timeout': '120',
         'ttl': '600',
+        'uv_offline': 'true',
     }
 
 
@@ -461,6 +478,9 @@ def test_config_takes_the_pull_policy_in_any_case(monkeypatch):
         ({'RR_K8S_TOLERATIONS': '{"key": "dedicated"}'}, 'tolerations'),
         ({'RR_K8S_NODE': 'same'}, 'NODE_NAME'),
         ({'RR_K8S_INSTANCE': '...'}, 'instance'),
+        ({'RR_K8S_UV_OFFLINE': 'yes'}, 'uv_offline'),
+        ({'UV_INDEX_URL': 'https://mirror.example/simple'}, 'UV_INDEX_URL.*RR_K8S_UV_OFFLINE=false'),
+        ({'UV_DEFAULT_INDEX': 'https://mirror.example/simple'}, 'UV_DEFAULT_INDEX.*RR_K8S_UV_OFFLINE=false'),
     ],
 )
 def test_config_refuses_what_it_cannot_use(monkeypatch, environ, named):
@@ -557,7 +577,7 @@ async def test_prepare_sweeps_this_instances_leftovers_then_watches():
     ]
 
 
-def test_the_watch_prints_one_line_of_seven_fields_per_event():
+def test_the_watch_prints_one_line_of_eight_fields_per_event():
     """Its type first (--output-watch-events wraps the pod in .object), then what a launch needs of its pod."""
     fields = k8.WATCH_FORMAT.removesuffix('{"\\n"}').split('|')
     assert fields == [
@@ -568,6 +588,7 @@ def test_the_watch_prints_one_line_of_seven_fields_per_event():
         '{.object.status.podIPs[*].ip}',
         '{.object.status.containerStatuses[?(@.name=="task")].state.terminated.exitCode}',
         '{.object.status.containerStatuses[?(@.name=="task")].state.waiting.reason}',
+        '{.object.status.containerStatuses[?(@.name=="task")].state.terminated.reason}',
     ]
     # The look before a kill reads the same exit code; a sidecar listed first is not the task
     assert k8.EXIT_CODE_PATH == '.status.containerStatuses[?(@.name=="task")].state.terminated.exitCode'
@@ -1220,6 +1241,24 @@ async def test_task_file_and_environment_go_in_on_the_attach_stdin():
     assert env['MULTI'] == 'line one\nline two'
 
 
+async def test_a_task_installs_its_packages_offline_by_default():
+    """UV_OFFLINE=1 is in the start stream, whether the engine passed another value or none: uv uses the image's cache."""
+    cli = FakeKubectl()
+    await _launcher(cli).start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    assert cli.task_environment()['UV_OFFLINE'] == '1'
+
+
+async def test_uv_offline_false_leaves_the_engines_own_choice():
+    """Turned off, the launcher sets nothing: the pod gets the engine's UV_OFFLINE, if it passes one."""
+    told = FakeKubectl()
+    await _launcher(told, uv_offline='false').start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    assert told.task_environment()['UV_OFFLINE'] == '0'
+
+    untold = FakeKubectl()
+    await _launcher(untold, uv_offline='false').start(_spec())
+    assert 'UV_OFFLINE' not in untold.task_environment()
+
+
 async def test_host_only_variables_stay_out():
     spec = _spec()
     # Every home and model-cache name task_home knows: a pod keeps the image's home
@@ -1239,10 +1278,11 @@ async def test_host_only_variables_stay_out():
     )
     spec.env.update({name: f'/host/{name}' for name in host_paths})
     spec.env['PIP_INDEX_URL'] = 'https://pypi.example.com/simple'
+    spec.env['UV_NO_CACHE'] = '1'
     cli = FakeKubectl()
     await _launcher(cli).start(spec)
     env = cli.task_environment()
-    for host_only in ('PATH', 'HOME', 'UV_CACHE_DIR', 'XDG_CACHE_HOME'):
+    for host_only in ('PATH', 'HOME', 'UV_CACHE_DIR', 'UV_NO_CACHE', 'XDG_CACHE_HOME'):
         assert host_only not in env
     assert [name for name in _LAUNCH_HOME_NAMES if name in env] == []
     assert [name for name in host_paths if name in env] == []
@@ -1564,6 +1604,47 @@ async def test_the_first_exit_code_stays():
     assert launch.returncode == 7
 
 
+# Why the pod's container ended (#3397): the kubelet says it beside the code, on the same watch line. Measured on
+# Kubernetes 1.36 (3 of 3 each): an OOM kill 137 OOMKilled, a SIGKILL from outside 137 Error, abort() 134 Error
+async def test_a_pod_the_kernel_killed_for_memory_says_so():
+    """The reason comes with the first code and stays as the code does when the pod goes."""
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    cli.emit('Running', exit_code='137', reason='OOMKilled')
+    cli.emit('Failed', exit_code='137', event='DELETED')
+    await _settle()
+    assert launch.returncode == 137
+    assert await launch.oom_killed()
+    assert launch.lost is None
+
+
+async def test_a_pod_a_signal_ended_was_not_killed_for_memory():
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    cli.emit('Failed', exit_code='137', reason='Error')
+    await _settle()
+    assert launch.returncode == 137
+    assert not await launch.oom_killed()
+    assert launch.lost is None
+
+
+@pytest.mark.parametrize(
+    'stopped, lost',
+    [(False, "the cluster could not locate the task's container (ContainerStatusUnknown)"), (True, None)],
+    ids=['by-itself', 'after-a-stop'],
+)
+async def test_a_container_the_kubelet_could_not_locate_was_lost(stopped, lost):
+    """Its 137 is the kubelet's own (pkg/kubelet/kubelet_pods.go), not a signal anybody sent; a stop deleted it."""
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    if stopped:
+        launch.terminate()
+        await asyncio.gather(*launch._signals)
+    cli.emit('Failed', exit_code='137', reason='ContainerStatusUnknown')
+    assert await launch.wait() == 137
+    assert launch.lost == lost
+
+
 REMOVED = "the task's pod was removed before it showed an exit code"
 
 
@@ -1697,12 +1778,12 @@ async def test_terminate_and_kill_delete_the_pod():
 
 async def test_kill_keeps_the_exit_code_of_a_pod_that_has_ended():
     """The watch can be late: a pod that has ended is not deleted by force, and its own exit code stays."""
-    cli = FakeKubectl(get=CliResult(0, '3', ''))
+    cli = FakeKubectl(get=CliResult(0, '3|Error', ''))
     launch = await _launcher(cli).start(_spec())
     launch.kill()
     assert await launch.wait() == 3
     look = cli.call('get')
-    assert look.args[:3] == ['get', 'pod', cli.pod]
+    assert look.args == ['get', 'pod', cli.pod, '-o', f'jsonpath={{{k8.EXIT_CODE_PATH}}}|{{{k8.END_REASON_PATH}}}']
     # The engine waits five seconds for the end after a kill: the look must be shorter
     assert look.timeout == 3.0
     assert cli.deletes('pod') == []
@@ -1715,7 +1796,7 @@ async def test_kill_leaves_a_pod_whose_end_the_watch_showed_during_the_look():
 
     def look(args, stdin):
         """The pod still runs for the look; the watch shows its end before the answer is back."""
-        launch._pod.seen(cli.pod, 'Failed', '', '', 7, False)
+        launch._pod.seen(cli.pod, 'Failed', '', '', 7, '', False)
         return CliResult(0, '', '')
 
     cli.responses['get'] = look
@@ -1723,6 +1804,26 @@ async def test_kill_leaves_a_pod_whose_end_the_watch_showed_during_the_look():
     assert await launch.wait() == 7
     assert cli.deletes('pod') == []
     assert launch.lost is None
+
+
+@pytest.mark.parametrize(
+    'reason, oom_killed, lost',
+    [
+        ('OOMKilled', True, None),
+        ('ContainerStatusUnknown', False, "the cluster could not locate the task's container (ContainerStatusUnknown)"),
+    ],
+    ids=['oom-killed', 'not-located'],
+)
+async def test_kill_keeps_the_reason_a_pod_that_has_ended_shows(reason, oom_killed, lost):
+    """A late watch leaves the look to find the end: the reason comes with the code, and a later watch event changes neither."""
+    cli = FakeKubectl(get=CliResult(0, f'137|{reason}', ''))
+    launch = await _launcher(cli).start(_spec())
+    launch.kill()
+    assert await launch.wait() == 137
+    launch._pod.seen(cli.pod, 'Failed', '', '', 137, 'Error', False)
+    assert await launch.oom_killed() is oom_killed
+    assert launch.lost == lost
+    assert cli.deletes('pod') == []
 
 
 def _timed_out(args, stdin):
@@ -2556,7 +2657,7 @@ def test_k8s_is_a_runtime_and_never_the_default():
 @pytest.fixture
 def _no_k8s_environment(monkeypatch):
     """Settings exported in the developer's shell do not reach the launcher."""
-    for name in [n for n in os.environ if n.startswith('RR_K8S_')]:
+    for name in [n for n in os.environ if n.startswith('RR_K8S_') or n in UV_OFFLINE_INDEX_NAMES]:
         monkeypatch.delenv(name)
 
 
