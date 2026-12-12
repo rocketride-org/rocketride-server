@@ -5748,6 +5748,58 @@ async def test_a_report_while_readings_are_missing_forgets_a_released_control_wi
     assert _by_user(written) == pytest.approx({'user-a': 0.1, 'user-b': 0.075, 'user-c': 0.225})
 
 
+@pytest.mark.parametrize(
+    'pending, requests', [('admitted', 1), ('answered', 0), ('in flight', 0)], ids=['admitted', 'answered', 'in-flight']
+)
+async def test_a_control_released_with_work_not_split_is_forgotten_after_readings_missing_past_its_claim_window(
+    fake_psutil, no_gpu, monkeypatch, pending, requests
+):
+    """CodeRabbit (#4347): a control's end is kept while it has work no split has taken, however long readings are missing.
+
+    A releases the engine before any of its trees reached a snapshot, with
+    work only a split takes: a binding admitted (its open failed), a frame
+    answered, or a frame still in flight. No reading comes for longer than
+    a late claim's window. The next reading's split makes A's entry from its
+    own attribution, ended, and the same report forgets it. On the code
+    before, a report with no reading dropped A's end after the window, the
+    split made the entry not ended, and it stayed, with its in-flight
+    figures, until the engine ended.
+    """
+    reading = (200.0, 256 * 1024 * 1024)
+    gap = task_metrics.CONST_ORPHAN_BUCKET_SECONDS + task_metrics.CONST_CLOSED_TREE_SECONDS + _TICK
+    tm, _, clock, sampler = _on_clock(fake_psutil, monkeypatch, [(_TICK, reading), (gap, None), (_TICK, reading)])
+    written = _billed_shared(tm, monkeypatch)
+    tm.set_service_up(True)
+    # A report is due at every pass
+    tm._report_interval_seconds = 0.5 * _TICK
+    read = sampler.sample
+
+    async def sample():
+        """A's work and release come before the missing reading; a frame still in flight is answered after it."""
+        if len(sampler.steps) == 2:
+            if pending == 'admitted':
+                tm.open_binding('a', _owned_by('a'))
+            else:
+                tm.request_began('a')
+                if pending == 'answered':
+                    clock[0] += _TICK
+                    tm.request_ended('a')
+            tm.release_control('a')
+        elif len(sampler.steps) == 1 and pending == 'in flight':
+            tm.request_ended('a')
+        return await read()
+
+    sampler.sample = sample
+
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+    left = (set(tm._controls), set(tm._in_flight), set(tm._ended))
+    await tm.stop_monitoring()
+
+    assert left == (set(), set(), set())
+    assert _by_user(written, 'request_count') == {'user-a': requests}
+
+
 async def test_a_long_gap_is_billed_whole_by_the_next_reading(fake_psutil, no_gpu, monkeypatch):
     """Five missed readings: the next reading bills the whole 5-interval gap and its own interval."""
     reading = (80.0, 256 * 1024 * 1024)
