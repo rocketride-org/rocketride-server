@@ -4,6 +4,10 @@
 	//		The displayable name of this node
 	//
 	"title": "Discord Bot",
+	//
+	// Optional:
+	//		The version of this node, as its publisher names it
+	//
 	"version": "1.0.0",
 	//
 	// Required:
