@@ -61,7 +61,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import quote
 
-from rocketlib import debug
+from rocketlib import debug, warning
 
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
@@ -1055,34 +1055,65 @@ class PodMetrics:
         """
         return self._ends.get(pod)
 
+    async def check(self) -> None:
+        """
+        List the pods once, as a reading does, without keeping what it lists.
+
+        Raises:
+            K8sError: If they cannot be listed: no metrics API, a role without ``list`` on it, no answer in time, or
+                an answer that is no list of pods.
+            OSError: If kubectl cannot be started.
+        """
+        await self._fetch()
+
+    async def _fetch(self) -> List[Any]:
+        """
+        The one request for the pods' metrics, which every reading and the check make.
+
+        Returns:
+            The pods listed; none when ``items`` is missing or null, as for an empty list.
+
+        Raises:
+            K8sError: If kubectl failed or did not end in time, or answered no list of pods.
+            OSError: If kubectl cannot be started.
+        """
+        result = await self._cli.run(['get', '--raw', self._path], timeout=CONST_CLI_TIMEOUT)
+        try:
+            items = json.loads(result.stdout).get('items')
+            if items is None or isinstance(items, list):
+                return items or []
+        except (ValueError, AttributeError):
+            pass
+        raise K8sError('kubectl get --raw answered no list of pods')
+
     async def _list(self) -> None:
         """List the pods once; a list that cannot be read leaves every task without a reading until the next one."""
         usages: Dict[str, List[Dict[str, Any]]] = {}
         ends: Dict[str, float] = {}
         started = time.monotonic()
         try:
-            result = await self._cli.run(['get', '--raw', self._path], check=False)
-            if result.returncode == 0:
-                for item in json.loads(result.stdout).get('items') or []:
-                    try:
-                        containers = item.get('containers') or []
-                        pod = [container.get('usage', {}) for container in containers]
-                        if not all(isinstance(usage, dict) for usage in pod):
-                            continue
-                        name = item['metadata']['name']
-                        usages[name] = pod
-                        # The usage is an average over [timestamp - window, timestamp]
-                        end = parse_time(item.get('timestamp'))
-                        if end is not None:
-                            ends[name] = end
-                    except (AttributeError, KeyError, TypeError):
-                        # One pod that cannot be read does not cost the others their reading
+            for item in await self._fetch():
+                try:
+                    containers = item.get('containers') or []
+                    pod = [container.get('usage', {}) for container in containers]
+                    if not all(isinstance(usage, dict) for usage in pod):
                         continue
-            elif not self._refused:
+                    name = item['metadata']['name']
+                    usages[name] = pod
+                    # The usage is an average over [timestamp - window, timestamp]
+                    end = parse_time(item.get('timestamp'))
+                    if end is not None:
+                        ends[name] = end
+                except (AttributeError, KeyError, TypeError):
+                    # One pod that cannot be read does not cost the others their reading
+                    continue
+        except K8sError as e:
+            usages, ends = {}, {}
+            if not self._refused:
                 # Said once: a cluster without a metrics API, or a role without `list`, answers the same every time
                 self._refused = True
-                debug(f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {result.stderr.strip()}')
-        except (OSError, ValueError, AttributeError, K8sError):
+                debug(f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {e}')
+        except (OSError, ValueError, AttributeError):
             usages, ends = {}, {}
         finally:
             # Whatever happened, the next task that asks starts a new listing. Its age counts from
@@ -1347,6 +1378,8 @@ class K8sLauncher(Launcher):
         self._selector = f'{LABEL_EAS}={label_value(self.config["instance"])}'
         self._watcher = PodWatcher(self._cli, self._selector)
         self.pod_metrics = PodMetrics(self._cli, self.config['namespace'], self._selector)
+        # The background metrics look of an engine that is not hosted, held so it is not collected mid-run
+        self._metrics_look: Optional[asyncio.Future] = None
         # Dial a forwarded port (True) or the pod IP (False)
         self.forwarded = self.forward_mode()
 
@@ -1372,12 +1405,12 @@ class K8sLauncher(Launcher):
 
     async def prepare(self) -> None:
         """
-        The startup sweep and the pod watch, once per process.
+        The startup sweep, the metrics check and the pod watch, once per process.
 
         ``TaskServer`` runs this at start and every ``start()`` waits for it,
         so the sweep happens before the first task and never again. A failure
-        (no kubectl, no cluster) is raised to each caller and retried by the
-        next one.
+        (no kubectl, no cluster, no pod metrics on a hosted engine) is raised
+        to each caller and retried by the next one.
 
         Raises:
             K8sError: If the cluster cannot be used.
@@ -1393,15 +1426,63 @@ class K8sLauncher(Launcher):
             raise
 
     async def _prepare(self) -> None:
-        """Sweep, then start watching the instance's pods."""
+        """Sweep, look whether the pods' CPU and memory can be read, then start watching the instance's pods."""
         try:
             await self._sweep()
+            await self._check_metrics()
             await self._watcher.start()
         except OSError as e:
             raise K8sError(f'No usable kubectl for --runtime=k8s: {e}') from e
         debug(
             f'[k8s] namespace {self.config["namespace"]}, context {self.config["context"] or "(current)"}; '
             f'tasks dialled at {"a forwarded port" if self.forwarded else "the pod IP"}'
+        )
+
+    async def _check_metrics(self) -> None:
+        """
+        Look whether the pods' CPU and memory can be read: a hosted engine bills a task by its CPU.
+
+        A hosted engine waits for the answer; any other engine looks in the
+        background (``_warn_without_metrics``), so a metrics API that does not
+        answer holds up no start there.
+
+        Raises:
+            K8sError: On a hosted engine, if they cannot be read.
+            OSError: On a hosted engine, if kubectl cannot be started.
+        """
+        from ..task_engine import _is_saas_engine
+
+        if not _is_saas_engine():
+            self._metrics_look = asyncio.ensure_future(self._warn_without_metrics())
+            return
+        try:
+            await self.pod_metrics.check()
+        except K8sError as e:
+            raise K8sError(f'A hosted engine bills a task by its CPU, and {self._metrics_unread(e)}') from e
+
+    async def _warn_without_metrics(self) -> None:
+        """Say in a warning when the pods' CPU and memory cannot be read."""
+        try:
+            await self.pod_metrics.check()
+        except K8sError as e:
+            warning(f'[k8s] Tasks read zero CPU and memory: {self._metrics_unread(e)}')
+        except OSError:
+            # Not the metrics' fault: the start that needs kubectl names it
+            pass
+
+    def _metrics_unread(self, error: K8sError) -> str:
+        """
+        Why tasks read no CPU and memory, and how to give them their readings.
+
+        Args:
+            error: What the metrics look failed with.
+
+        Returns:
+            The advice, with what kubectl said.
+        """
+        return (
+            f'the pod metrics (metrics.k8s.io) cannot be read: install metrics-server in the cluster, or grant '
+            f'list on pods.metrics.k8s.io in namespace {self.config["namespace"]} to the account kubectl uses ({error})'
         )
 
     async def _sweep(self) -> None:
