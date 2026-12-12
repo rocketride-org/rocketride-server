@@ -70,6 +70,9 @@ CONST_TASK_DATA_PORT_CONTAINER = 5570
 # never answers would otherwise hang every task start
 CONST_CLI_TIMEOUT = 60.0
 
+# Seconds the look for an oom event may take; the engine asks it while it ends a task that crashed
+CONST_OOM_LOOK_TIMEOUT = 2.0
+
 # Container IPs route only from the daemon's own Linux host: an engine on macOS or
 # Windows reaches the containers of a daemon in a VM through published ports alone
 ENGINE_ON_LINUX = sys.platform.startswith('linux')
@@ -912,6 +915,39 @@ class DockerLaunch(Launch):
     def returncode(self) -> Optional[int]:
         """The container's exit code, or None while it runs."""
         return self._returncode
+
+    async def oom_killed(self) -> bool:
+        """
+        Whether the daemon saw the kernel kill the container for lack of memory: its ``oom`` event.
+
+        The daemon's events keep it after ``--rm`` removed the container and
+        ``inspect`` no longer finds it; with no ``--since`` it answers from all
+        it keeps, and ``--until`` now ends the answer at once (measured on
+        Docker Engine 29.9, 0.2 s). The daemon reads ``--until`` by its own
+        clock: one ahead of the engine's misses the event, one behind holds
+        the answer to the timeout. An answer that does not come counts as no
+        oom; the SIGKILL alone already says the task crashed.
+
+        Returns:
+            Whether an oom event was seen.
+        """
+        args = [
+            'events',
+            '--until',
+            f'{time.time():.3f}',
+            '--filter',
+            f'container={self.container_id}',
+            '--filter',
+            'event=oom',
+            '--format',
+            '{{.Action}}',
+        ]
+        try:
+            result = await self._cli.run(args, check=False, timeout=CONST_OOM_LOOK_TIMEOUT)
+        except (OSError, DockerError) as e:
+            debug(f'[docker] the oom events of {self.container_id[:12]} could not be read: {e}')
+            return False
+        return 'oom' in result.stdout.split()
 
     async def wait(self) -> int:
         """Wait for the container to exit; a timeout around this does not stop the watch."""

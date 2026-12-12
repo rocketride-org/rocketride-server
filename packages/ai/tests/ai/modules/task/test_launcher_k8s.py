@@ -224,10 +224,10 @@ class FakeKubectl:
         """The name of that Job's pod."""
         return f'{self.job}-x7k2p'
 
-    def emit(self, phase='Running', ip='10.1.0.7', exit_code='', waiting='', event='MODIFIED', job=None):
-        """One line of the watch about a Job's pod."""
+    def emit(self, phase='Running', ip='10.1.0.7', exit_code='', waiting='', event='MODIFIED', job=None, reason=''):
+        """One line of the watch about a Job's pod; ``reason`` is why its container ended."""
         job = job or self.job
-        self.watches[-1].stdout.feed(f'{event}|{job}-x7k2p|{job}|{phase}|{ip}|{exit_code}|{waiting}\n')
+        self.watches[-1].stdout.feed(f'{event}|{job}-x7k2p|{job}|{phase}|{ip}|{exit_code}|{waiting}|{reason}\n')
 
     async def run(self, args, *, stdin=None, check=True, timeout=None):
         self.calls.append(SimpleNamespace(args=list(args), stdin=stdin, timeout=timeout))
@@ -557,7 +557,7 @@ async def test_prepare_sweeps_this_instances_leftovers_then_watches():
     ]
 
 
-def test_the_watch_prints_one_line_of_seven_fields_per_event():
+def test_the_watch_prints_one_line_of_eight_fields_per_event():
     """Its type first (--output-watch-events wraps the pod in .object), then what a launch needs of its pod."""
     fields = k8.WATCH_FORMAT.removesuffix('{"\\n"}').split('|')
     assert fields == [
@@ -568,6 +568,7 @@ def test_the_watch_prints_one_line_of_seven_fields_per_event():
         '{.object.status.podIPs[*].ip}',
         '{.object.status.containerStatuses[?(@.name=="task")].state.terminated.exitCode}',
         '{.object.status.containerStatuses[?(@.name=="task")].state.waiting.reason}',
+        '{.object.status.containerStatuses[?(@.name=="task")].state.terminated.reason}',
     ]
     # The look before a kill reads the same exit code; a sidecar listed first is not the task
     assert k8.EXIT_CODE_PATH == '.status.containerStatuses[?(@.name=="task")].state.terminated.exitCode'
@@ -1564,6 +1565,47 @@ async def test_the_first_exit_code_stays():
     assert launch.returncode == 7
 
 
+# Why the pod's container ended (#3397): the kubelet says it beside the code, on the same watch line. Measured on
+# Kubernetes 1.36 (3 of 3 each): an OOM kill 137 OOMKilled, a SIGKILL from outside 137 Error, abort() 134 Error
+async def test_a_pod_the_kernel_killed_for_memory_says_so():
+    """The reason comes with the first code and stays as the code does when the pod goes."""
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    cli.emit('Running', exit_code='137', reason='OOMKilled')
+    cli.emit('Failed', exit_code='137', event='DELETED')
+    await _settle()
+    assert launch.returncode == 137
+    assert await launch.oom_killed()
+    assert launch.lost is None
+
+
+async def test_a_pod_a_signal_ended_was_not_killed_for_memory():
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    cli.emit('Failed', exit_code='137', reason='Error')
+    await _settle()
+    assert launch.returncode == 137
+    assert not await launch.oom_killed()
+    assert launch.lost is None
+
+
+@pytest.mark.parametrize(
+    'stopped, lost',
+    [(False, "the cluster could not locate the task's container (ContainerStatusUnknown)"), (True, None)],
+    ids=['by-itself', 'after-a-stop'],
+)
+async def test_a_container_the_kubelet_could_not_locate_was_lost(stopped, lost):
+    """Its 137 is the kubelet's own (pkg/kubelet/kubelet_pods.go), not a signal anybody sent; a stop deleted it."""
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    if stopped:
+        launch.terminate()
+        await asyncio.gather(*launch._signals)
+    cli.emit('Failed', exit_code='137', reason='ContainerStatusUnknown')
+    assert await launch.wait() == 137
+    assert launch.lost == lost
+
+
 REMOVED = "the task's pod was removed before it showed an exit code"
 
 
@@ -1697,12 +1739,12 @@ async def test_terminate_and_kill_delete_the_pod():
 
 async def test_kill_keeps_the_exit_code_of_a_pod_that_has_ended():
     """The watch can be late: a pod that has ended is not deleted by force, and its own exit code stays."""
-    cli = FakeKubectl(get=CliResult(0, '3', ''))
+    cli = FakeKubectl(get=CliResult(0, '3|Error', ''))
     launch = await _launcher(cli).start(_spec())
     launch.kill()
     assert await launch.wait() == 3
     look = cli.call('get')
-    assert look.args[:3] == ['get', 'pod', cli.pod]
+    assert look.args == ['get', 'pod', cli.pod, '-o', f'jsonpath={{{k8.EXIT_CODE_PATH}}}|{{{k8.END_REASON_PATH}}}']
     # The engine waits five seconds for the end after a kill: the look must be shorter
     assert look.timeout == 3.0
     assert cli.deletes('pod') == []
@@ -1715,7 +1757,7 @@ async def test_kill_leaves_a_pod_whose_end_the_watch_showed_during_the_look():
 
     def look(args, stdin):
         """The pod still runs for the look; the watch shows its end before the answer is back."""
-        launch._pod.seen(cli.pod, 'Failed', '', '', 7, False)
+        launch._pod.seen(cli.pod, 'Failed', '', '', 7, '', False)
         return CliResult(0, '', '')
 
     cli.responses['get'] = look
@@ -1723,6 +1765,26 @@ async def test_kill_leaves_a_pod_whose_end_the_watch_showed_during_the_look():
     assert await launch.wait() == 7
     assert cli.deletes('pod') == []
     assert launch.lost is None
+
+
+@pytest.mark.parametrize(
+    'reason, oom_killed, lost',
+    [
+        ('OOMKilled', True, None),
+        ('ContainerStatusUnknown', False, "the cluster could not locate the task's container (ContainerStatusUnknown)"),
+    ],
+    ids=['oom-killed', 'not-located'],
+)
+async def test_kill_keeps_the_reason_a_pod_that_has_ended_shows(reason, oom_killed, lost):
+    """A late watch leaves the look to find the end: the reason comes with the code, and a later watch event changes neither."""
+    cli = FakeKubectl(get=CliResult(0, f'137|{reason}', ''))
+    launch = await _launcher(cli).start(_spec())
+    launch.kill()
+    assert await launch.wait() == 137
+    launch._pod.seen(cli.pod, 'Failed', '', '', 137, 'Error', False)
+    assert await launch.oom_killed() is oom_killed
+    assert launch.lost == lost
+    assert cli.deletes('pod') == []
 
 
 def _timed_out(args, stdin):

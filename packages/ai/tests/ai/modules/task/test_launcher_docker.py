@@ -1036,6 +1036,51 @@ async def test_terminate_and_kill_go_through_the_daemon():
     gate.set()
 
 
+# ---------------------------------------------------------------------------
+# Whether the kernel's out-of-memory killer ended the container (#3397)
+# ---------------------------------------------------------------------------
+
+
+async def test_the_daemon_is_asked_for_the_containers_oom_event(monkeypatch):
+    """Its events keep a container's oom after --rm removed it (measured: inspect no longer finds it)."""
+    cli = FakeCli(wait=CliResult(0, '137\n', ''), events=CliResult(0, 'oom\n', ''))
+    launch = await _launcher(cli).start(_spec())
+    await launch.wait()
+    monkeypatch.setattr(dk.time, 'time', lambda: 1765400000.25)
+    assert await launch.oom_killed()
+    look = cli.call('events')
+    # Up to now, as the daemon keeps them: a later --until makes the daemon stream until then
+    assert look.args == [
+        'events',
+        '--until',
+        '1765400000.250',
+        '--filter',
+        'container=c0ffee',
+        '--filter',
+        'event=oom',
+        '--format',
+        '{{.Action}}',
+    ]
+    assert look.timeout == 2.0
+
+
+def _events_timed_out(args):
+    """A docker events that did not answer in time."""
+    raise DockerError('docker events timed out after 2 s')
+
+
+@pytest.mark.parametrize(
+    'events',
+    [CliResult(0, '', ''), CliResult(1, '', 'Cannot connect to the Docker daemon'), _events_timed_out],
+    ids=['no-oom-event', 'events-failed', 'events-timed-out'],
+)
+async def test_a_container_with_no_oom_event_to_show_was_not_killed_for_memory(events):
+    """A docker kill -s KILL from outside, or an answer docker cannot give: the SIGKILL alone decides."""
+    launch = await _launcher(FakeCli(wait=CliResult(0, '137\n', ''), events=events)).start(_spec())
+    await launch.wait()
+    assert not await launch.oom_killed()
+
+
 def _running_engine(launch):
     """A running TaskEngine over ``launch``, with only what stop_task reads."""
     engine = TaskEngine.__new__(TaskEngine)

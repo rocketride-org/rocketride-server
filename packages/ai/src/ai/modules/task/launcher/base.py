@@ -307,6 +307,13 @@ class Launch(abc.ABC):
         """
         return None
 
+    async def oom_killed(self) -> bool:
+        """Whether the kernel's out-of-memory killer ended the task, as only a container's runtime can tell.
+
+        Asked only of a task that ended by SIGKILL without reporting it.
+        """
+        return False
+
     @abc.abstractmethod
     async def wait(self) -> int:
         """Wait for the task to exit and return its exit code."""
@@ -342,7 +349,8 @@ class Launcher(abc.ABC):
     delivers_launch_line: bool = False
 
     # The task cannot see the engine's files, so TaskEngine says what it needs from them.
-    # A CLI process carries its stdio, so the task can be cut off from the engine while it runs
+    # A CLI process carries its stdio, so the task can be cut off from the engine while it runs.
+    # Its runtime reports a signal that ended the task, a Linux process, as 128 plus the signal's number
     isolated: bool = False
 
     async def prepare(self) -> None:
