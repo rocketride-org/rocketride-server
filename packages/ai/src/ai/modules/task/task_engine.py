@@ -988,6 +988,9 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
 CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
 
+# Nodes that read or write files on the engine's host (filesys, local-text-output): refused in a container or a pod
+CONST_HOST_FILES_CAPABILITY = 'filesystem'
+
 # The capability pair that marks a test node (test_crash, test_doors and test_doors_source carry both; no shipped
 # node does). A test node does what no shipped node may do for a stranger, so it runs only in a development layout
 # (_development_layout), whatever engine its folder is copied onto (refused_test_node)
@@ -1646,6 +1649,47 @@ def refused_test_node(pipeline: Dict[str, Any], get_service: Callable[[str], Any
     return None
 
 
+def isolated_runtime_refusal(pipeline: Dict[str, Any], get_service: Callable[[str], Any]) -> Optional[str]:
+    """
+    Why a task in a container or a pod must refuse ``pipeline``, or None.
+
+    A node with the :data:`CONST_HOST_FILES_CAPABILITY` capability reads or writes paths on the engine's host;
+    in a container or a pod they would be the task's own files, which go with it.
+
+    Args:
+        pipeline: The spec as it will run.
+        get_service: The service definition of a provider, or None.
+
+    Returns:
+        The refusal, naming the first such component, or None.
+    """
+    for component in pipeline.get('components', []) or []:
+        provider = str(component.get('provider') or '')
+        service = get_service(provider) if provider else None
+        if CONST_HOST_FILES_CAPABILITY in _service_capabilities(service):
+            label = component.get('name') or component.get('id') or provider
+            return (
+                f'Node "{label}" ({provider}) reads or writes files on the server\'s machine, which a task in a '
+                'container or a pod cannot reach.'
+            )
+    return None
+
+
+def _service_of(provider: str) -> Any:
+    """
+    The service definition of ``provider``: the engine's own, else one EaaS serves (not in the engine's registry).
+
+    Args:
+        provider: The provider's name.
+
+    Returns:
+        The definition, or None.
+    """
+    from rocketlib import getServiceDefinition
+
+    return getServiceDefinition(provider) or node_store.served(provider)
+
+
 def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """
     Why the engine must refuse ``pipeline`` before launch, or None when it may run.
@@ -1673,12 +1717,9 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     Returns:
         The refusal, or None.
     """
-    from rocketlib import getServiceDefinition
-
     # A node EaaS serves is not in the engine's registry, and the gate must see it too
     # (its config resolves through node_config, which falls back to the node store itself)
-    def get_service(provider: str) -> Any:
-        return getServiceDefinition(provider) or node_store.served(provider)
+    get_service = _service_of
 
     # Step 1: the engine's own environment, and a test node outside a development layout, on every engine
     refusal = engine_env_violation(pipeline, get_service, os.environ if environ is None else environ)
@@ -6271,6 +6312,12 @@ class TaskEngine(DAPBase):
             # control's own config before it holds it
             if not self.shared:
                 refusal = hosted_refusal(checked)
+                if refusal:
+                    raise ValueError(refusal)
+
+            # A container or a pod sees none of the host's files; a shared engine's shape still names its nodes
+            if self._launcher.isolated:
+                refusal = isolated_runtime_refusal(checked, _service_of)
                 if refusal:
                     raise ValueError(refusal)
 

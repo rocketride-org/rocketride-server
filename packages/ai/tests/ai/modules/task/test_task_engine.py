@@ -42,6 +42,8 @@ from rocketride import TASK_STATE
 
 from ai.constants import CONST_STATUS_HISTORY_LIMIT
 from ai.modules.task.launcher import SubprocessLauncher
+from ai.modules.task.launcher.docker import DockerLauncher
+from ai.modules.task.launcher.k8s import K8sLauncher
 from ai.modules.task.launcher.subprocess import SubprocessLaunch
 from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
@@ -1721,6 +1723,104 @@ async def test_the_runtime_is_given_the_folders_of_the_nodes_its_run_loads(monke
 
     spec = t._launcher.start.call_args.args[0]
     assert spec.nodes == [str(tmp_path / 'embed_y'), str(tmp_path / 'llm_x')]
+
+
+#: The services a run below names, as the engine defines them: two work on the server's files (#3508)
+_FILE_NODES = {
+    'webhook': {'capabilities': [], 'path': 'nodes.webhook'},
+    'filesys': {'capabilities': ['filesystem', 'noremote', 'security', 'nosaas'], 'path': 'nodes.filesys'},
+    'local-text-output': {'capabilities': ['nosaas', 'filesystem', 'security'], 'path': 'nodes.local_text_output'},
+}
+
+
+class _Launched(Exception):
+    """What the fake runtime raises when it is asked to start the task."""
+
+
+async def _start_in(monkeypatch, runtime, provider, *, saas=False, shared=False, served=None):
+    """
+    Start a run of webhook and ``provider`` on ``runtime``'s kind of launch (its ``isolated``).
+
+    Returns:
+        The start's refusal (None when the runtime was asked to start it), the fake launcher, and the
+        ``isolated`` of each ``node_store.place`` call.
+    """
+    import rocketlib
+
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda p: _FILE_NODES.get(p.lower()))
+    monkeypatch.setattr(engine.node_store, 'served', lambda p: (served or {}).get(p.lower()))
+    placed = []
+    monkeypatch.setattr(engine.node_store, 'place', lambda pipeline, isolated=False: placed.append(isolated) or [])
+    components = [
+        {'id': 'src', 'provider': 'webhook'},
+        {'id': 'out_1', 'name': 'Report', 'provider': provider, 'input': [{'lane': 'text', 'from': 'src'}]},
+    ]
+    t = _env_task(pipeline={'schema': 2, 'components': components})
+    t.source = 'src'
+    t.shared = shared
+    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
+    t._launch_args = {}
+    t._server = MagicMock(_config={})
+    t._is_debugging = lambda: False
+    t._task_file_bytes = MagicMock(return_value=b'{}')
+    t._send_status_update = AsyncMock()
+    t._terminated = AsyncMock()
+    t._launcher = MagicMock(
+        isolated=runtime.isolated, task_data_path='/opt/data', start=AsyncMock(side_effect=_Launched)
+    )
+    try:
+        await TaskEngine.start_task(t)
+    except _Launched:
+        return None, t._launcher, placed
+    except ValueError as e:
+        return str(e), t._launcher, placed
+    raise AssertionError('the fake runtime always raises')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('runtime', [DockerLauncher, K8sLauncher], ids=['docker', 'k8s'])
+@pytest.mark.parametrize(
+    'provider, served',
+    [
+        ('filesys', None),
+        ('local-text-output', None),
+        # A node EaaS serves is judged by its own definition
+        ('custom_out', {'custom_out': {'capabilities': ['filesystem']}}),
+    ],
+    ids=['filesys', 'local_text_output', 'served'],
+)
+@pytest.mark.parametrize('shared', [False, True], ids=['private', 'shared'])
+async def test_a_container_or_pod_task_refuses_a_node_that_works_on_the_servers_files(
+    monkeypatch, runtime, provider, served, shared
+):
+    """Refused by name before any node is placed or anything started: its files would be the task's own, which go
+    with the container or the pod. A shared engine's shape still names its nodes. The same run starts under spawn.
+    """
+    refusal, launcher, placed = await _start_in(monkeypatch, runtime, provider, shared=shared, served=served)
+
+    assert refusal == (
+        f'Node "Report" ({provider}) reads or writes files on the server\'s machine, which a task in a container or '
+        'a pod cannot reach.'
+    )
+    assert placed == []
+    launcher.start.assert_not_awaited()
+
+    refusal, launcher, placed = await _start_in(monkeypatch, SubprocessLauncher, provider, shared=shared, served=served)
+    assert refusal is None and placed == [False]
+    launcher.start.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('runtime', [DockerLauncher, K8sLauncher, SubprocessLauncher], ids=['docker', 'k8s', 'spawn'])
+async def test_a_hosted_engine_refuses_such_a_node_in_the_hosted_policys_words_on_every_runtime(monkeypatch, runtime):
+    """Both shipped nodes are nosaas: a tenant reads that, never a word about the server's runtime."""
+    refusal, launcher, _ = await _start_in(monkeypatch, runtime, 'local-text-output', saas=True)
+
+    assert refusal == 'Node "Report" (local-text-output) is not available on RocketRide Cloud.'
+    launcher.start.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

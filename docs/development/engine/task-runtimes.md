@@ -243,8 +243,9 @@ For the Python, `ruff check` and `ruff format --check`, as in
 
 Expect the same counts as under spawn, except the database door tests (those
 with a `rig` fixture): a task in a container or a pod has no doors yet, so
-they skip. Unless `--taskserver` names one, the
-builder starts a test server of its own and prints
+they skip. So does the case of each node with the `filesystem` capability
+(`local_text_output`): such a task refuses it before it starts. Unless
+`--taskserver` names one, the builder starts a test server of its own and prints
 `Server ready on port <port> (mocks enabled, runtime <name>)`.
 
 Under `docker` and `k8s` the builder does three more things:

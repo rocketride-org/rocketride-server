@@ -90,7 +90,12 @@ engine's container.
 
 Inside a container, `127.0.0.1` is the container itself. A loopback address in
 `--modelserver` is therefore rewritten to `host.docker.internal`, which every
-task container can resolve.
+task container can resolve. That is `localhost` and the names under it
+(`models.localhost`), with or without a trailing dot, any `127.x.y.z` address
+in every spelling the C library reads (`127.1`, `0x7f000001`, `2130706433`),
+`[::1]`, the unspecified `0.0.0.0` and `[::]`, and these IPv4 addresses
+written as IPv6 (`[::ffff:127.0.0.1]`). Another host name is not resolved
+first, so one your hosts file maps to `127.0.0.1` stays as it is.
 
 - On Docker Desktop that name reaches services listening on the host's
   loopback.
@@ -246,10 +251,20 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
 - No GPU reaches a task container, so a node that would compute on a local GPU
   runs on the CPU, and only where the task may download torch (see
   [Node packages](#node-packages)). Use a model server for GPU work.
-- Nodes that work on the engine host's own files see only the container's.
+- A node that reads or writes the engine host's own files, Local File System
+  (`filesys`) and Local Text Output (`local-text-output`), refuses the start
+  of a task in a container or a pod, naming the node: there it would see only
+  the task's own files, which go with the container. Run such a pipeline on an
+  engine that runs its tasks as child processes (`--runtime=spawn`, the
+  default).
 - A task runs the nodes in the image and the packaged nodes its run loads. A
   custom node that only the engine's own `nodes/` directory holds is not
-  available in a task container.
+  available in a task container. While the server cannot read its node index,
+  or the index is for another engine version (its log says
+  `NODE_REGISTRY_UNAVAILABLE: the node index could not be used` or
+  `NODE_VERSION_MISMATCH`), it cannot tell which nodes a task needs copied in,
+  so every task in a container or a pod is refused with that error until the
+  server is restarted with a usable index.
 - A task's crash dump stays in its container. When the engine runs with
   `--dumps`, a task that crashes writes one and its console names the file,
   but the container is removed when the task ends, and the dump with it.
