@@ -338,7 +338,7 @@ enforces the `restricted` Pod Security Standard.
 | `pods`                    | `get`, `list`, `watch`, `delete` | Following a task's pod, and stopping it.                                                                               |
 | `pods/attach`             | `create`, `get`                  | The task's input and output.                                                                                           |
 | `pods/portforward`        | `create`, `get`                  | Tasks dialled through a forwarded port: `RR_K8S_REACH=forward`, or `auto` with the engine outside the cluster (below). |
-| `pods` (`metrics.k8s.io`) | `list`                           | Only CPU and memory readings; optional.                                                                                |
+| `pods` (`metrics.k8s.io`) | `list`                           | CPU and memory readings: required on a hosted engine (`--saas`), optional elsewhere.                                   |
 
 ### Start the engine with it
 
@@ -393,7 +393,16 @@ pods an IPv4 address.
   skipped unless `RR_SUBPROCESS_ENV` lists it. The file-system and skills
   tools reach the store through the engine, as under docker.
 - **CPU and memory readings.** They come from the cluster's metrics API, about
-  every 15 seconds. Without a metrics server they read zero.
+  every 15 seconds. Before its first task the engine lists them once: without
+  a metrics server, or without `list` on `pods.metrics.k8s.io`, tasks read
+  zero. A hosted engine (`--saas`), which bills a task by its CPU, waits for
+  that list and starts no task until it can be read; any other engine starts
+  its tasks without waiting and logs a warning when the list fails. The check
+  shows only that the list can be read: a metrics server that answers but
+  cannot read the nodes the tasks run on passes it, and those tasks still
+  read zero. Docker Desktop's cluster has no metrics server, and
+  metrics-server there also needs `--kubelet-insecure-tls`, or its API
+  answers 503: a hosted engine on it starts no task, any other only warns.
 - **Task output.** It reaches the engine and its clients as it does today. The
   node also keeps it as the container's log, so `kubectl logs` shows it while
   the pod exists, as far as the node's log rotation keeps it: the oldest output
