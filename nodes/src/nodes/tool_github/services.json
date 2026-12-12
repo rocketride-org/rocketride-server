@@ -1,5 +1,6 @@
 {
 	"title": "GitHub",
+	"version": "1.0.0",
 	"protocol": "tool_github://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
