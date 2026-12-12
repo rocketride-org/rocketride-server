@@ -130,11 +130,16 @@ CONST_WATCH_SETTLE = 2.0
 ANNOTATION_TASK = 'rocketride.task-id'
 ANNOTATION_EAS = 'rocketride.eas-instance'
 
-# One line per watch event: its type, then the pod's name, Job, phase, IPs, exit code and waiting reason
+# One line per watch event: its type, then the pod's name, Job, phase, IPs, exit code, waiting reason and why the
+# container ended
 # The task container's status, by name: a sidecar a mesh injects can be listed before it
 TASK_STATUS_PATH = f'.status.containerStatuses[?(@.name=="{CONST_CONTAINER_NAME}")]'
 # Where a pod shows its task's exit code: the watch reads it, and so does the look before a kill
 EXIT_CODE_PATH = f'{TASK_STATUS_PATH}.state.terminated.exitCode'
+# Why the container ended, beside its code: OOMKilled when the kernel killed it for lack of memory, Error for the
+# other non-zero codes, a SIGKILL from outside included (measured on Kubernetes 1.36), and ContainerStatusUnknown,
+# with a code of 137 the kubelet makes up, when it could not locate the container (read in the kubelet's source)
+END_REASON_PATH = f'{TASK_STATUS_PATH}.state.terminated.reason'
 
 # Seconds the look before a kill may take; the engine waits five for the task's end after it
 CONST_LOOK_TIMEOUT = 3.0
@@ -143,7 +148,8 @@ WATCH_FORMAT = (
     '{.type}|{.object.metadata.name}|{.object.metadata.labels.job-name}'
     '|{.object.status.phase}|{.object.status.podIPs[*].ip}'
     f'|{{.object{EXIT_CODE_PATH}}}'
-    f'|{{.object{TASK_STATUS_PATH}.state.waiting.reason}}{{"\\n"}}'
+    f'|{{.object{TASK_STATUS_PATH}.state.waiting.reason}}'
+    f'|{{.object{END_REASON_PATH}}}{{"\\n"}}'
 )
 WATCH_EVENTS = frozenset({'ADDED', 'MODIFIED', 'DELETED'})
 
@@ -692,6 +698,8 @@ class WatchedPod:
         # Why the container is not running yet: ContainerCreating, ErrImageNeverPull, ...
         self.waiting = ''
         self.exit_code: Optional[int] = None
+        # Why the container ended, shown with its exit code: OOMKilled, Error, ...
+        self.end_reason = ''
         # Gone without ever showing an exit code
         self.vanished = False
         self._changed = asyncio.Event()
@@ -701,7 +709,16 @@ class WatchedPod:
         """Whether the pod is over: it has an exit code, or a phase nothing follows."""
         return self.exit_code is not None or self.phase in ('Succeeded', 'Failed')
 
-    def seen(self, name: str, phase: str, ip: str, waiting: str, exit_code: Optional[int], gone: bool) -> None:
+    def seen(
+        self,
+        name: str,
+        phase: str,
+        ip: str,
+        waiting: str,
+        exit_code: Optional[int],
+        end_reason: str,
+        gone: bool,
+    ) -> None:
         """
         Take one watch event.
 
@@ -711,25 +728,27 @@ class WatchedPod:
             ip: Its IP, or ''.
             waiting: Its container's waiting reason, or ''.
             exit_code: Its container's exit code, or None.
+            end_reason: Why its container ended, or ''; it comes with the exit code.
             gone: The event is the pod's deletion.
         """
         self.name, self.phase, self.waiting = name, phase, waiting
         self.ip = ip or self.ip
         if self.exit_code is None:
-            self.exit_code = exit_code
+            self.exit_code, self.end_reason = exit_code, end_reason
         if gone:
             self.lost()
         self._changed.set()
 
-    def exited(self, exit_code: int) -> None:
+    def exited(self, exit_code: int, end_reason: str) -> None:
         """
         Take the exit code a look at the pod showed before the watch did.
 
         Args:
             exit_code: Its container's exit code.
+            end_reason: Why its container ended, or ''; it comes with the exit code.
         """
         if self.exit_code is None:
-            self.exit_code = exit_code
+            self.exit_code, self.end_reason = exit_code, end_reason
         self._changed.set()
 
     def lost(self) -> None:
@@ -923,16 +942,16 @@ class PodWatcher:
             Whether it was an event.
         """
         fields = line.split('|')
-        if len(fields) != 7 or fields[0] not in WATCH_EVENTS:
+        if len(fields) != 8 or fields[0] not in WATCH_EVENTS:
             return False
-        event, name, job, phase, ips, exit_code, waiting = fields
+        event, name, job, phase, ips, exit_code, waiting, end_reason = fields
         pod = self._pods.get(job)
         if pod is not None:
             code = int(exit_code) if exit_code.lstrip('-').isdigit() else None
             # The task listens on IPv4 only: a dual-stack pod's IPv4 address, else its first, which pod mode refuses
             addresses = ips.split()
             ip = next((a for a in addresses if ':' not in a), addresses[0] if addresses else '')
-            pod.seen(name, phase, ip, waiting, code, gone=event == 'DELETED')
+            pod.seen(name, phase, ip, waiting, code, end_reason, gone=event == 'DELETED')
         return True
 
     async def _resync(self) -> None:
@@ -1164,16 +1183,24 @@ class K8sLaunch(Launch):
         """The exit code of the pod's container, or None while it runs."""
         return self._pod.exit_code
 
+    async def oom_killed(self) -> bool:
+        """Whether the pod showed its container's end as OOMKilled."""
+        return self._pod.end_reason == 'OOMKilled'
+
     @property
     def lost(self) -> Optional[str]:
         """
         What the launch saw of a pod it lost.
 
         Either the pod showed no exit code although its stream had ended, or it
-        went without an exit code and the engine had not deleted it.
+        went without an exit code and the engine had not deleted it, or its
+        code is the 137 the kubelet gives a container it could not locate.
         """
-        if self._lost is None and self._pod.vanished and not self._deleting:
-            return "the task's pod was removed before it showed an exit code"
+        if self._lost is None and not self._deleting:
+            if self._pod.vanished:
+                return "the task's pod was removed before it showed an exit code"
+            if self._pod.end_reason == 'ContainerStatusUnknown':
+                return "the cluster could not locate the task's container (ContainerStatusUnknown)"
         return self._lost
 
     async def wait(self) -> int:
@@ -1211,7 +1238,7 @@ class K8sLaunch(Launch):
         pod = self._pod
         try:
             shown = await self._cli.run(
-                ['get', 'pod', pod.name, '-o', f'jsonpath={{{EXIT_CODE_PATH}}}'],
+                ['get', 'pod', pod.name, '-o', f'jsonpath={{{EXIT_CODE_PATH}}}|{{{END_REASON_PATH}}}'],
                 check=False,
                 timeout=CONST_LOOK_TIMEOUT,
             )
@@ -1220,8 +1247,9 @@ class K8sLaunch(Launch):
         if pod.exit_code is not None:
             # The watch showed the end while the look was on its way
             return
-        if shown is not None and shown.returncode == 0 and shown.stdout.strip().lstrip('-').isdigit():
-            pod.exited(int(shown.stdout))
+        code, _, reason = shown.stdout.strip().partition('|') if shown is not None else ('', '', '')
+        if shown is not None and shown.returncode == 0 and code.lstrip('-').isdigit():
+            pod.exited(int(code), reason)
             return
         if shown is not None and shown.returncode != 0 and '(NotFound)' in shown.stderr:
             pod.lost()
