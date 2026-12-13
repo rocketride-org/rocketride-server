@@ -57,7 +57,7 @@ from rocketlib import error
 
 from ai.common.list_rows import paginate_rows
 
-from .store import IStore, StorageError, VersionMismatchError
+from .store import IStore, StorageError, StorageNotFoundError, VersionMismatchError
 
 # How many CAS retries a meta.json read-modify-write attempts before failing.
 # Mirrors the store's own retry posture for read-modify-write records.
@@ -218,6 +218,31 @@ def artifact_path(org_id: str, project_id: str, version: int, sha256: str) -> st
     ``artifactPath``.
     """
     return f'orgs/{org_id}/files/.deployments/{project_id}/v{version:06d}-{sha256[:8]}.json'
+
+
+# Fields of a registry entry or publish row that name where the content lives in
+# the object store. The engine reads them; a caller is never sent them (#3522).
+STORAGE_KEY_FIELDS = ('artifactPath',)
+
+
+def without_storage_keys(value: Any) -> Any:
+    """A registry entry or publish row as a caller may see it, without its storage keys.
+
+    Deploy, build and serving read ``artifactPath`` from the stored entry, so
+    the registry keeps it; only what a response carries leaves it out.
+
+    Args:
+        value: One entry or row (a dict), or a list of them. Anything else is
+            returned as it is.
+
+    Returns:
+        A shallow copy without the ``STORAGE_KEY_FIELDS``; the input is not changed.
+    """
+    if isinstance(value, list):
+        return [without_storage_keys(item) for item in value]
+    if isinstance(value, dict):
+        return {key: item for key, item in value.items() if key not in STORAGE_KEY_FIELDS}
+    return value
 
 
 def artifact_sha256(data: str) -> str:
@@ -1178,7 +1203,14 @@ class FileDeploymentBackend:
         entry = next((v for v in (meta or {}).get('versions', []) if v['version'] == version), None)
         if entry is None:
             raise StorageError(f'{project_id} v{version}: not in the registry')
-        data = await self._store.read_file(entry['artifactPath'])
+        # The store's own errors name the path it read, which is the storage key:
+        # say which version failed instead
+        try:
+            data = await self._store.read_file(entry['artifactPath'])
+        except StorageNotFoundError:
+            raise StorageNotFoundError(f'{project_id} v{version}: the artifact is missing from the store') from None
+        except StorageError:
+            raise StorageError(f'{project_id} v{version}: the artifact could not be read from the store') from None
         if artifact_sha256(data) != entry['sha256']:
             raise StorageError(f'{project_id} v{version}: artifact sha256 mismatch — refusing to load')
         artifact = json.loads(data)
@@ -1324,4 +1356,4 @@ class FileDeploymentBackend:
         }
 
 
-__all__ = ['FileDeploymentBackend', 'artifact_path', 'artifact_sha256']
+__all__ = ['FileDeploymentBackend', 'STORAGE_KEY_FIELDS', 'artifact_path', 'artifact_sha256', 'without_storage_keys']

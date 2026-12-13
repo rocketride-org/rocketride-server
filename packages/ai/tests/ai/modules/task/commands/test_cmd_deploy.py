@@ -782,3 +782,39 @@ class TestPreview:
         conn = _make_conn(_account_info())
         resp = await conn._deploy_preview({}, {'schedule': 'manual'})
         assert resp['body'] == {'valid': True, 'next': []}
+
+
+# ============================================================================
+# storage keys stay on the server (#3522)
+# ============================================================================
+
+_KEY = 'orgs/org-1/files/.deployments/proj-1/v000003-abcdef12.json'
+
+
+class TestStorageKeysStayOnTheServer:
+    """A registry entry names its object-store key (artifactPath); no response carries it."""
+
+    @pytest.mark.asyncio
+    async def test_add_returns_the_entry_without_its_storage_key(self, account_stub):
+        stored = {'version': 3, 'sha256': 'abc', 'artifactPath': _KEY}
+        account_stub.deployments_publish.return_value = stored
+        conn = _make_conn(_account_info())
+
+        resp = await conn._deploy_add_pipe({}, {'pipeline': PIPE})
+
+        assert resp['body']['artifact'] == {'version': 3, 'sha256': 'abc'}
+        # The registry's own entry keeps it: deploy, build and serving read it
+        assert stored['artifactPath'] == _KEY
+
+    @pytest.mark.asyncio
+    async def test_versions_lists_entries_without_their_storage_keys(self, account_stub):
+        """Any org member can list versions, so the keys must not ride the list."""
+        account_stub.deployments_versions.return_value = [
+            {'version': 3, 'artifactPath': _KEY},
+            {'version': 2, 'artifactPath': _KEY.replace('v000003', 'v000002')},
+        ]
+        conn = _make_conn(_account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': []}]))
+
+        result = await conn._deploy_versions({}, {'projectId': 'proj-1'})
+
+        assert result['body']['rows'] == [{'version': 3}, {'version': 2}]

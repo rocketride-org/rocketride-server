@@ -54,6 +54,7 @@
 from typing import TYPE_CHECKING, Any, Dict, List
 
 from ai.account import account
+from ai.account.deployment_backend import without_storage_keys
 from ai.account.models import resolve_team_permissions
 from ai.common.dap import DAPConn, TransportBase
 from ai.common.list_rows import paginate_rows
@@ -365,7 +366,8 @@ class DeployCommands(_DeployBase):
         # The resolved org rides every deploy response (B1 transparency):
         # the caller always sees which organization the registry write
         # landed in — cross-org targeting goes through an org switch.
-        body: Dict[str, Any] = {'artifact': entry, 'orgId': org_id}
+        # The entry names its storage key (artifactPath); the caller gets the entry without it
+        body: Dict[str, Any] = {'artifact': without_storage_keys(entry), 'orgId': org_id}
         await self._notify_deploy_changed(org_id, '', project_id, 'add')
         if args.get('deployTo'):
             # One-step add+deploy — same checks as rrext_deploy_pipe deploy,
@@ -395,7 +397,8 @@ class DeployCommands(_DeployBase):
 
         # Registry reads need org membership only (_org_id raises without
         # one) — any user in the org can see what is deployed.
-        versions = await account.deployments_versions(self._org_id(), project_id)
+        # Each entry names its storage key (artifactPath), which no caller is sent
+        versions = without_storage_keys(await account.deployments_versions(self._org_id(), project_id))
         # Envelope over the (per-project, bounded) registry list.
         body = paginate_rows(
             versions,
