@@ -48,6 +48,7 @@ Usage::
     server.run()  # blocking — use server.serve() inside an async context
 """
 
+import mimetypes
 import os
 import signal
 import sys
@@ -94,6 +95,26 @@ __all__ = ['WebServer', 'AccountInfo']
 # Shared definition: the task node prints the same art at launch so the run
 # log's console opens with it.
 from ai.logo import LOGO as logo
+
+# The engine image (python:3.12-slim) ships no /etc/mime.types, and Python's own table lacks these before 3.13,
+# so every guess_type caller (FileResponse, the /apps build route) sent them as application/octet-stream.
+WEB_MEDIA_TYPES = {
+    '.webp': 'image/webp',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+    '.ttf': 'font/ttf',
+    '.otf': 'font/otf',
+    '.map': 'application/json',
+}
+
+
+def register_web_media_types() -> None:
+    """Add the web types a slim host lacks to the process-wide ``mimetypes`` table."""
+    for ext, media_type in WEB_MEDIA_TYPES.items():
+        mimetypes.add_type(media_type, ext)
+
+
+register_web_media_types()
 
 
 def _is_restorable_signal_handler(handler: Any) -> bool:
