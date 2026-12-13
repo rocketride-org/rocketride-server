@@ -1,0 +1,9 @@
+# Auth0 access-token verification helper
+
+`token_validator.py` is a trusted-server helper, not an agent tool or a registered pipeline service. Configure the exact HTTPS Auth0 issuer ending in `/` and a **dedicated API audience** distinct from any OAuth client ID, then call `AccessTokenValidator.verify()` on the bearer access token presented to the trusted server. It validates RS256 using the issuer's JWKS, issuer, audience, expiry and subject, and returns only issuer and subject. Verification failures raise `IdentityError`; callers must reject the request. It does not determine a user's document permissions.
+
+PyJWT's required cryptographic dependencies are listed in the node's root `requirements.txt` and in this helper's `requirements.txt`; use RocketRide's constrained `depends()` workflow. By default each verification fetches JWKS from the configured Auth0-managed domain without redirects. A host can cache signing keys for up to 60 seconds with `signing_key_ttl`. A removed key may remain usable until the cache expires. An unknown key ID triggers a refresh, and a failed refresh denies access. Custom domains, token caching, non-RS256 tokens and opaque access tokens are not supported. Configure an API audience that cannot also be used as the ID-token client audience: signature verification alone cannot distinguish tokens with identical issuer and audience.
+
+The returned dataclass is not a capability or an unforgeable proof: only trusted code should invoke the helper and pass its result directly through an authenticated request context. This module does not bind Auth0 identity to a RocketRide task. Never trust a browser-supplied subject, a pipeline parameter, or an agent-provided identity in place of verification.
+
+References: [Auth0 access-token formats](https://support.auth0.com/center/s/article/opaque-versus-jwt-access-token), [Auth0 access and ID tokens](https://support.auth0.com/center/s/article/Access-token-vs-ID-token).
