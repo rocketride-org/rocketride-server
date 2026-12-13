@@ -781,6 +781,29 @@ test('a provider whose node cannot be read is left out of that read alone, and t
 	assert.equal(asked.length, 6, 'the complete read is kept');
 });
 
+test('a send to a provider whose node could not be read fails as retryable, and one the engine lacks does not', async (t) => {
+	t.mock.method(console, 'log', () => undefined);
+	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
+	const reads = nodeReads(SERVICES, [], new Set(['llm_openai']));
+	const client = { ...MODEL_READS, getServices: reads.getServices, getService: reads.getService };
+	const failureOf = async (provider: string) =>
+		openChatModel({ provider, model: 'any' } as never, () => client as never)
+			.send({ kind: 'text', spec: question })
+			.catch((error: unknown) => error);
+
+	const unread = await failureOf('openai');
+	assert.ok(unread instanceof ModelFailure);
+	assert.deepEqual({ message: unread.message, retryable: unread.retryable }, { message: "The agent could not read the engine's openai models.", retryable: true });
+
+	// A read that left nothing out: a provider it does not hold is one the engine lacks
+	const whole = nodeReads(SERVICES);
+	const absent = await openChatModel({ provider: 'nosuch', model: 'any' } as never, () => ({ ...MODEL_READS, getServices: whole.getServices, getService: whole.getService }) as never)
+		.send({ kind: 'text', spec: question })
+		.catch((error: unknown) => error);
+	assert.ok(absent instanceof ModelFailure);
+	assert.equal(absent.retryable, false);
+});
+
 // =============================================================================
 // THE CONVERSATION'S MODEL
 // =============================================================================

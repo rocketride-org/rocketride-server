@@ -110,7 +110,13 @@ function modelsOf(provider: ProviderId, field: ServiceProperty | undefined): Pro
 }
 
 /** Each client's providers: read once, as the canvas reads its node list, since the engine's nodes do not change under a page. */
-const providerReads = new WeakMap<RocketRideClient, Promise<readonly Provider[]>>();
+const providerReads = new WeakMap<RocketRideClient, Promise<ProviderRead>>();
+
+/** One read of the engine's providers; not `complete` when a provider's node could not be read and so was left out. */
+interface ProviderRead {
+	readonly providers: readonly Provider[];
+	readonly complete: boolean;
+}
 
 /** One node's full definition, by name, or undefined when it cannot be read: that provider alone is then left out. */
 async function readDefinition(c: RocketRideClient, name: string): Promise<[string, ServiceDefinition] | undefined> {
@@ -138,19 +144,22 @@ async function readProviderList(c: RocketRideClient): Promise<{ providers: Provi
  * The engine's providers, read once per client. A failed read is tried again on the next call, and so
  * is a read that left a provider out because its node's definition could not be read.
  */
-function readProviders(c: RocketRideClient): Promise<readonly Provider[]> {
+function readProviderRead(c: RocketRideClient): Promise<ProviderRead> {
 	let read = providerReads.get(c);
 	if (!read) {
-		const reading = readProviderList(c);
-		read = reading.then(({ providers }) => providers);
+		read = readProviderList(c);
 		providerReads.set(c, read);
 		const forget = () => providerReads.delete(c);
-		reading.then(({ complete }) => complete || forget(), forget);
 		// A caller that fails before it awaits this read (its other reads throw first) must not
 		// leave the read's own failure unhandled; a caller that does await it still gets it
-		read.catch(() => undefined);
+		read.then(({ complete }) => complete || forget(), forget);
 	}
 	return read;
+}
+
+/** The engine's providers alone (`readProviderRead`), for a caller that shows what could be read. */
+async function readProviders(c: RocketRideClient): Promise<readonly Provider[]> {
+	return (await readProviderRead(c)).providers;
 }
 
 /**
@@ -454,15 +463,17 @@ export function openChatModel(choice: ModelChoice, client: ClientGetter): ChatMo
 
 /** The engine's provider of a choice, or the failure that stops its send. */
 async function providerFor(c: RocketRideClient, id: ProviderId): Promise<Provider> {
-	let providers: readonly Provider[];
+	let read: ProviderRead;
 	try {
-		providers = await readProviders(c);
+		read = await readProviderRead(c);
 	} catch (error) {
 		throw new ModelFailure(`The agent could not read the engine's models: ${messageOf(error)}`, { retryable: true, billed: false });
 	}
-	const provider = providers.find((p) => p.id === id);
-	if (!provider) throw new ModelFailure(`This engine has no ${id} models. Pick another model.`, { retryable: false, billed: false });
-	return provider;
+	const provider = read.providers.find((p) => p.id === id);
+	if (provider) return provider;
+	// A provider left out because its node could not be read is not a provider the engine lacks: the next read may have it
+	if (!read.complete) throw new ModelFailure(`The agent could not read the engine's ${id} models.`, { retryable: true, billed: false });
+	throw new ModelFailure(`This engine has no ${id} models. Pick another model.`, { retryable: false, billed: false });
 }
 
 // =============================================================================

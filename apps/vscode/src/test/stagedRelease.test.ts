@@ -8,7 +8,16 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { commitStagedRelease, renameRetrying } from '../engine/shared/staged-release';
+import { commitStagedRelease, refuseArchiveBackedRelease, renameRetrying } from '../engine/shared/staged-release';
+
+test('a release that names a node archive is refused, and one that does not is let through', () => {
+	const staged = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-staged-'));
+	fs.mkdirSync(path.join(staged, 'nodes', 'core'), { recursive: true });
+	refuseArchiveBackedRelease(staged, 'server-v9.9.9');
+
+	fs.writeFileSync(path.join(staged, 'nodes', 'index.json'), '{"archive":"rocketride-nodes-v3.6.0.zip"}');
+	assert.throws(() => refuseArchiveBackedRelease(staged, 'server-v3.6.0'), /server-v3\.6\.0 reads its nodes from a separate node archive/);
+});
 
 test('a staged release replaces the server files and keeps the PID files', async () => {
 	const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-install-'));
