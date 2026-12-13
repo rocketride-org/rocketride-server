@@ -224,10 +224,14 @@ class Chat(ChatBase):
         """
         Determine if the error is retryable.
         """
-        if isinstance(error, (AuthenticationError, APIError)):
+        # RateLimitError and APIConnectionError subclass APIError, so they are checked first
+        if isinstance(error, AuthenticationError):
             return False
         if isinstance(error, (RateLimitError, APIConnectionError)):
-            return True
+            # Hosted models send each request once: the backend charges each request it takes
+            return not self._hosted_models
+        if isinstance(error, APIError):
+            return False
         return super().is_retryable_error(error)
 
     def map_exception(self, error):
@@ -236,10 +240,10 @@ class Chat(ChatBase):
         """
         if isinstance(error, AuthenticationError):
             return ValueError('Invalid API key.')
-        if isinstance(error, APIError):
-            return ValueError('An error occurred with the API.')
         if isinstance(error, RateLimitError):
             return ValueError('Rate limit exceeded. Please try again later.')
         if isinstance(error, APIConnectionError):
             return ValueError('Failed to connect to the API.')
+        if isinstance(error, APIError):
+            return ValueError('An error occurred with the API.')
         return super().map_exception(error)

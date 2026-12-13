@@ -85,14 +85,15 @@ class Chat(ChatBase):
         """
         Determine if the error is retryable.
         """
+        # RateLimitError and APIConnectionError subclass APIError, so they are checked first
         if isinstance(error, AuthenticationError):
-            return False
-        elif isinstance(error, APIError):
             return False
         elif isinstance(error, RateLimitError):
             return True
         elif isinstance(error, APIConnectionError):
             return True
+        elif isinstance(error, APIError):
+            return False
         else:
             return False
 
@@ -102,11 +103,11 @@ class Chat(ChatBase):
         """
         if isinstance(error, AuthenticationError):
             return ValueError('Invalid DashScope API key.')
-        elif isinstance(error, APIError):
-            return ValueError('An error occurred with the DashScope API.')
         elif isinstance(error, RateLimitError):
             return ValueError('Rate limit exceeded. Please try again later.')
         elif isinstance(error, APIConnectionError):
             return ValueError('Failed to connect to the DashScope API.')
+        elif isinstance(error, APIError):
+            return ValueError('An error occurred with the DashScope API.')
         else:
             return super().map_exception(error)
