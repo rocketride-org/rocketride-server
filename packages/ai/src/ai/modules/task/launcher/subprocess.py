@@ -39,7 +39,7 @@ import sys
 import tempfile
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
-from rocketlib import debug
+from rocketlib import debug, nodesSourceDir
 
 from ai import CONST_AI_NODE_SCRIPT
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT, CONST_TASK_DATA_PATH
@@ -296,7 +296,8 @@ class SubprocessLauncher(Launcher):
             port = self._server.assign_port()
             process = await asyncio.create_subprocess_exec(
                 exec_path,
-                *task_argv(spec, CONST_AI_NODE_SCRIPT, taskpath, port, '127.0.0.1', spec.modelserver),
+                # A task on this host sees the server's folders, so it is given the server's node sources
+                *task_argv(spec, CONST_AI_NODE_SCRIPT, taskpath, port, '127.0.0.1', spec.modelserver, nodesSourceDir()),
                 cwd=os.path.dirname(exec_path),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,

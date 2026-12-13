@@ -52,6 +52,22 @@ ROCKETRIDE_CORE_API bool hosted() noexcept;
 
 //-----------------------------------------------------------------------------
 /// @details
+///		The folder of node sources this process was started with:
+///		`--nodes=<folder>` on the command line, or RR_NODES=<folder> in its
+///		environment (for a test binary, whose command line belongs to its
+///		test runner). The folder holds one folder per node, and is named
+///		`nodes` (a node imports as nodes.<name>), such as a source tree's
+///		nodes/src/nodes. A node found there is used before one installed
+///		beside the engine. Empty when the option is not given: every node
+///		then comes from the installed nodes folder, as in an image. The
+///		server passes the option on to the runs it starts.
+///		Two places ask: Python's path setup (the folder's parent goes on
+///		the path) and the services scan (the folder is scanned first)
+//-----------------------------------------------------------------------------
+ROCKETRIDE_CORE_API file::Path nodesSourceDir() noexcept;
+
+//-----------------------------------------------------------------------------
+/// @details
 ///		SEALS THE ENVIRONMENT AGAINST EXPANSION, once and for the whole
 ///		process. Called at the end of a hosted engine's own start, after the
 ///		command line, the user file's variables and the paths have been read.
@@ -98,7 +114,7 @@ const file::Path &projectDir() noexcept;
 // The server's own source tree under a dev build's project directory:
 // <project>/rocketride-server when the project holds the server as that
 // submodule, else <project> itself; empty for an empty project. The one place
-// this rule is decided (python/init.cpp's paths, IServices::nodesRoot)
+// this rule is decided (python/init.cpp's paths)
 file::Path serverSourceDir(const file::Path &project) noexcept;
 
 TextView buildHash() noexcept;

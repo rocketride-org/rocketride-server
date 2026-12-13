@@ -156,13 +156,18 @@ async def test_a_malformed_app_id_starts_nothing(catalog, engines, deployments, 
 async def test_an_unknown_and_unsubscribed_app_still_runs_and_no_entitlement_is_asked(
     catalog, engines, deployments, no_questions
 ):
-    """Attribution, not a grant: an id nothing publishes runs, and the account is asked nothing about it."""
+    """Attribution, not a grant: an id nothing publishes runs, and the account is asked nothing about it.
+
+    The account is asked about the pipeline's nodes, which resolve on the rail under the platform's
+    namespace; no question names the app or its publisher.
+    """
     ts = _server()
     body = await _execute(_conn(ts, _caller()), pipeline=_pipeline(), appId='nobody.nothing')
     assert (body['appId'], body['address']) == ('nobody.nothing', 'nobody.docBrain.webhook_1')
     assert ts._task_control[body['token']].app_id == 'nobody.nothing'
     for question in no_questions:
-        assert question.await_count == 0
+        for asked in question.await_args_list:
+            assert 'nobody' not in repr(asked), asked
 
 
 # =============================================================================

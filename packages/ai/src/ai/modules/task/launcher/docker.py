@@ -27,13 +27,13 @@ The docker runtime: each task runs in its own container from ``rocketride/node``
 The ``docker`` CLI drives it through ``asyncio.create_subprocess_exec``, never a
 library: ``docker start -a -i`` is a real process whose stdout, stderr and stdin
 are the container's, so the stdio reader and ``--autoterm`` work as they do for
-a subprocess. A run is five commands — ``create -i``, ``cp -`` (twice when the
-run has packaged nodes), ``start -a -i``, ``wait``, ``rm -f`` — and the exit code
-comes from ``docker wait``, not from the
+a subprocess. A run is five commands — ``create -i``, ``cp -``, ``start -a -i``,
+``wait``, ``rm -f`` — and the exit code comes from ``docker wait``, not from the
 CLI, which can die before the container does; the CLI's code stands only when
 the daemon cannot say (see ``_wait_for_exit``). The launch line, when the
 launch has one, goes to the attached stdin once the container has started, as
-a child's goes to its own.
+a child's goes to its own. Nothing copies nodes in: the run downloads the
+nodes its pipeline names from the server over its own channel after it starts.
 """
 
 from __future__ import annotations
@@ -79,13 +79,6 @@ ENGINE_ON_LINUX = sys.platform.startswith('linux')
 
 # The engine's data directory inside the image (engine-base: mkdir /opt/data)
 CONST_CONTAINER_DATA_PATH = '/opt/data'
-
-# The folder the task's start-up scan loads nodes from (WORKDIR /opt/rocketride)
-CONST_CONTAINER_NODES_PATH = '/opt/rocketride/nodes'
-
-# The most a run's packaged nodes may take, headers included: they are read into memory at every start.
-# Today's largest node is about 6 MiB, all of them together about 16 MiB
-CONST_NODES_SIZE_LIMIT = 64 * 1024 * 1024
 
 # Where the host directories named in docker.mounts are mounted inside a container
 CONST_CONTAINER_MOUNT_ROOT = '/opt/mounts'
@@ -676,52 +669,6 @@ def add_directory(
         if tar.offset > end:
             break
     return end - tar.offset
-
-
-def add_nodes(tar: tarfile.TarFile, folders: Sequence[str], uid: int, gid: int, under: str = '') -> None:
-    """
-    Put the run's node folders into a tar stream for a task.
-
-    Each folder goes in under its own name with its digest file, so the task's
-    scan loads it and ``depends()`` keeps it out of the lock's hash, as on the
-    engine's disk.
-
-    Args:
-        tar: The archive being written.
-        folders: The node folders on the engine's disk.
-        uid: The task's uid.
-        gid: The task's gid.
-        under: The archive path the folders go under, with its trailing slash.
-
-    Raises:
-        ValueError: If they take more than ``CONST_NODES_SIZE_LIMIT``.
-        OSError: If one of them cannot be read.
-    """
-    budget = CONST_NODES_SIZE_LIMIT
-    for folder in folders:
-        budget = add_directory(tar, folder, under + os.path.basename(folder), budget, uid, gid)
-        if budget < 0:
-            raise ValueError(
-                f"The run's nodes take more than {CONST_NODES_SIZE_LIMIT // 2**20} MiB; they are copied in as it starts"
-            )
-
-
-def nodes_tar(folders: Sequence[str], uid: int, gid: int) -> bytes:
-    """
-    The run's node folders as a tar stream for ``docker cp -`` into the image's nodes folder (see ``add_nodes``).
-
-    Args:
-        folders: The node folders on the engine's disk.
-        uid: The task's uid.
-        gid: The task's gid.
-
-    Returns:
-        The tar archive.
-    """
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode='w') as tar:
-        add_nodes(tar, folders, uid, gid)
-    return buffer.getvalue()
 
 
 _SIZE_UNITS = {
@@ -1538,7 +1485,7 @@ class DockerLauncher(Launcher):
 
     async def start(self, spec: LaunchSpec) -> DockerLaunch:
         """
-        ``create -i``, ``cp -`` (task file, then nodes), ``start -a -i``; on any failure remove what was made and raise.
+        ``create -i``, ``cp -`` (the task file), ``start -a -i``; on any failure remove what was made and raise.
 
         The launch line is checked before anything is taken (``check_launch_line``)
         and written once the container has started, by a task of its own
@@ -1552,7 +1499,6 @@ class DockerLauncher(Launcher):
 
         Raises:
             DockerError: If the daemon or the image cannot be used.
-            ValueError: If the run's nodes take more than ``CONST_NODES_SIZE_LIMIT``.
             RuntimeError: If the launch line is over its cap.
         """
         check_launch_line(self, spec.launch_line)
@@ -1579,12 +1525,6 @@ class DockerLauncher(Launcher):
                 ['cp', '-', f'{container_id}:{CONST_CONTAINER_DATA_PATH}'],
                 stdin=task_tar(spec.task_file, *owner),
             )
-            # The image holds only the server's own nodes: the packaged ones the run loads go in before it starts
-            if spec.nodes:
-                await self._cli.run(
-                    ['cp', '-', f'{container_id}:{CONST_CONTAINER_NODES_PATH}'],
-                    stdin=await asyncio.to_thread(nodes_tar, spec.nodes, *owner),
-                )
             process = await self._cli.attach(['start', '-a', '-i', container_id])
             try:
                 # Counted looks that each answer slowly would stretch a start without end

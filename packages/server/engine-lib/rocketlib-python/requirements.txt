@@ -26,5 +26,4 @@ safetensors
 Cython
 versioneer
 
-# Installed by ai/__init__.py for every `nodes` root: `nodes` is a namespace
-# package, so no __init__.py runs here.
+# Installed on the run path by ai.install_node_baseline(), from beside the engine.

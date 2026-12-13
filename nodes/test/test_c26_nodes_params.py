@@ -109,7 +109,7 @@ def test_authoritative_overlay_checks_each_call_against_its_own_company(monkeypa
         return [1.0]
 
     monkeypatch.setattr(importlib.import_module(f'{node}.IInstance'), 'query_sec', query_sec)
-    glb = _control(node, 'authoritative-overlay')
+    glb = _control(node, 'authoritative_overlay')
     fact = {'concept': 'AccountsPayableCurrent', 'value': '$1', 'form': '10-K', 'fy': 2025}
     for params in ({}, {'cik': '789019'}, {}):
         instance = _call(node, glb, params)

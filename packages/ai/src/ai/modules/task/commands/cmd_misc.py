@@ -174,7 +174,7 @@ class MiscCommands(DAPConn):
     definitions, schemas, and other configuration information.
 
     Key Features:
-    - Service definition retrieval (single or all services)
+    - Service retrieval: the list of the nodes a caller is served, or one node
     - DAP-compliant request/response handling
     - Access to connector schemas and UI configuration
 
@@ -207,55 +207,58 @@ class MiscCommands(DAPConn):
 
     async def on_rrext_services(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Handle DAP 'rrext_services' command to retrieve service definitions.
+        Handle DAP 'rrext_services' command: the list of the nodes the caller is served, or one node.
 
-        Serves the cached service catalog (see ``services_catalog``): the
-        bulk call returns each service's SUMMARY — display fields plus the
-        deduplicated ``icons`` table (each summary's ``icon`` field is an
-        id into it) — which is everything a client needs to render the
-        canvas. The single-service call returns the FULL entry with the
-        configuration schema, fetched by the configure panel on demand.
+        Two forms (see ``services_catalog``). With no argument: the SUMMARY
+        of every node the rail serves the caller, built from the rail's
+        rows alone — display fields, ``credentials`` or ``secrets``, and an
+        ``icon`` id into the deduplicated ``icons`` table — everything a
+        client needs to render the canvas. With ``service``: that one node's
+        FULL entry with its configuration schema, as the rail serves it to
+        the caller, fetched by the configure panel on demand. No form
+        returns several nodes' full entries.
 
         Args:
             request (Dict[str, Any]): DAP request containing:
                 - arguments (Dict[str, Any], optional):
-                    - service (str, optional): Name of specific service to retrieve
-                    - definitions (bool, optional): Return every service's FULL
-                      entry (configuration schema included) instead of the
-                      summary view; no icon table
+                    - service (str, optional): Name of the one node to retrieve
 
         Returns:
             Dict[str, Any]: DAP response containing:
-                - body: If service specified, that service's full entry
+                - body: If service specified, that node's full entry
                   (config schema included); otherwise
                   ``{'services': {name: summary}, 'icons': {id: svg}, 'version': N}``.
 
         Raises:
-            Exception: If the specified service is not found
+            TaskError: TASK_INVALID_ARGUMENT for ``definitions``, the bulk form, which is removed.
+            ValueError: The node is unknown, or not served to the caller.
 
         Usage Examples:
-        - Get all summaries: { "command": "rrext_services" }
+        - Get the list: { "command": "rrext_services" }
         - Get one full entry: { "command": "rrext_services", "arguments": { "service": "ocr" } }
         """
         try:
             # Extract optional service name from request arguments
-            args = request.get('arguments', {})
+            args = request.get('arguments', {}) or {}
             service = args.get('service', None)
 
+            if 'definitions' in args:
+                # Every node's full entry at once is no question a client can ask: the list, or one node
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    'definitions is removed: ask for the list of nodes (no argument) or one node by its service name',
+                    field='definitions',
+                )
             if service:
-                # Retrieve the full cached entry (config schema included), a node published to the caller included
-                nodes = await node_store.resolve(self._account_info, {'components': [{'provider': service}]})
-                schema = await services_catalog.get_service(service, nodes)
+                # The one node's full entry (config schema included), as the rail serves it to the caller
+                schema = await services_catalog.get_service(service, self._account_info)
 
                 # Validate the service exists
                 if not schema:
                     raise ValueError(f"Service '{service}' not found. Please check the service name and try again.")
-            elif args.get('definitions'):
-                # Every full entry at once (credential discovery)
-                schema = await services_catalog.get_definitions(await node_store.resolve(self._account_info))
             else:
-                # The cached summary view: display fields + inline icons
-                schema = await services_catalog.get_summary(await node_store.resolve(self._account_info))
+                # The list: each served node's summary and the icon table, from the rail's rows alone
+                schema = await services_catalog.get_summary(self._account_info)
 
             # Return successful response with service definition(s)
             return self.build_response(request, body=schema)
@@ -361,7 +364,8 @@ class MiscCommands(DAPConn):
             if isinstance(pipeline.get('pipeline'), dict):
                 pipeline = pipeline['pipeline']
 
-            # The nodes published to the caller that it names: every lookup below sees their definitions
+            # The nodes it names, seeded and published, as the rail serves them to the caller: every lookup below
+            # sees their definitions
             node_store.use(await node_store.resolve(self._account_info, pipeline))
 
             # A whole pipeline carries its format marker, or nothing reads it; an app's
@@ -722,7 +726,7 @@ class MiscCommands(DAPConn):
             if not isinstance(config, dict):
                 raise ValueError('config must be an object')
 
-            # A node published to the caller resolves too
+            # The node as the rail serves it to the caller (the engine answers for one it has itself)
             node_store.use(await node_store.resolve(self._account_info, {'components': [{'provider': provider}]}))
             view = resolve_node_config(provider, config)
 

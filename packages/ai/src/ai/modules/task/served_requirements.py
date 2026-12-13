@@ -213,24 +213,67 @@ async def _served(
     return kind, served, withheld
 
 
-def _needs(pipeline: Any) -> List[Dict[str, Any]]:
-    """A stored pipeline's requirements, read as a run reads it."""
+def _flat(pipeline: Any) -> Optional[Dict[str, Any]]:
+    """A stored pipeline as a run reads it: flat, or the one wrapped under ``pipeline``; None for no object."""
     if not isinstance(pipeline, Mapping):
-        return []
+        return None
     flat = pipeline.get('pipeline') if isinstance(pipeline.get('pipeline'), Mapping) else pipeline
-    return pipeline_requirements(dict(flat))
+    return dict(flat)
 
 
-def _needs_or_none(read: Any, what: str) -> Optional[List[Dict[str, Any]]]:
+def _needs(pipeline: Any) -> List[Dict[str, Any]]:
+    """A stored pipeline's requirements, read as a run reads it, by the nodes the request being served resolved."""
+    flat = _flat(pipeline)
+    return pipeline_requirements(flat) if flat is not None else []
+
+
+def _platform_part(flat: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    The components of a stored pipeline that name a platform node.
+
+    A recompute runs for no person, and no one's uploaded node
+    (``<developerId>.<name>``) is served to no caller: only the platform's
+    nodes are resolved for it.
+
+    Args:
+        flat: The stored pipeline, flat (:func:`_flat`).
+
+    Returns:
+        ``{'components': [...]}``, the form ``node_store.resolve`` takes.
+    """
+    from ai.account.node_deploy import pipeline_node_name
+
+    components = flat.get('components')
+    return {
+        'components': [
+            component
+            for component in (components if isinstance(components, list) else [])
+            if isinstance(component, dict) and '.' not in str(pipeline_node_name(component.get('provider')))
+        ]
+    }
+
+
+async def _needs_or_none(read: Any, what: str) -> Optional[List[Dict[str, Any]]]:
     """
     :func:`_needs` of one served version, or None when that version cannot be read (logged by type only).
 
-    One version whose bytes do not parse or convert must not make every other
-    served version of the artifact unreadable: it is left out, and its key is
-    then never emptied on its account (review M4).
+    Its nodes' declarations are read from their definitions as the rail serves
+    them with no caller (the platform's public nodes, ``node_store.resolve``):
+    the recompute runs for no person. One version whose bytes do not parse or
+    convert, or whose nodes cannot be read, must not make every other served
+    version of the artifact unreadable: it is left out, and its key is then
+    never emptied on its account (review M4).
     """
+    from . import node_store
+
     try:
-        return _needs(read() if callable(read) else read)
+        pipeline = read() if callable(read) else read
+        flat = _flat(pipeline)
+        # Strict: a platform node whose definition cannot be read or expanded raises, so the version is
+        # unknown. Left out instead, its needs would read as none and the rows it holds would be cleared
+        nodes = await node_store.resolve(None, _platform_part(flat)) if flat is not None else {}
+        with node_store.using(nodes):
+            return _needs(pipeline)
     except Exception as exc:
         warning(f'The needs of {what} could not be read: {type(exc).__name__}; that version is left out')
         return None
@@ -251,7 +294,7 @@ async def _pipe_needs(
     unknown: Set[str] = set()
     for version in versions:
         stored = await account.deployments_artifact(org_id, pipe_id, version)
-        needs = _needs_or_none(stored, f'version {version} of {pipe_id}')
+        needs = await _needs_or_none(stored, f'version {version} of {pipe_id}')
         if needs is None:
             unknown.add(pipe_id)
             continue
@@ -304,7 +347,7 @@ async def _app_needs(
                 warning(f'A pipe of version {version} of {app_id} is not the file it shipped: its needs are not read')
                 unknown.add(key)
                 continue
-            needs = _needs_or_none(lambda raw=raw: json.loads(raw), f'a pipe of version {version} of {app_id}')
+            needs = await _needs_or_none(lambda raw=raw: json.loads(raw), f'a pipe of version {version} of {app_id}')
             if needs is None:
                 unknown.add(key)
                 continue

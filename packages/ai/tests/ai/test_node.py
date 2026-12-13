@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import threading
 import time
@@ -826,82 +827,405 @@ def test_a_server_that_ends_before_listening_is_never_announced(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# _solve_published_requirements — a run solves its published nodes' requirements
+# _install_nodes — a run installs the nodes the rail serves it, over its data channel
 # ---------------------------------------------------------------------------
 
 
-def _published(monkeypatch, folders):
-    """What the server sets for the run: its published folders and their digests."""
-    if folders is None:
-        monkeypatch.delenv('RR_PUBLISHED_NODES', raising=False)
+def _node_files(module):
+    """The files of one version of a node folder: the same for every definition the folder holds."""
+    return {'services.json': json.dumps({'path': f'nodes.{module}'}).encode('utf-8'), 'IGlobal.py': b''}
+
+
+def _rail(monkeypatch, tmp_path, served, required, sources=None, fail=None):
+    """
+    The run's data channel to a server that serves ``served`` (provider -> node folder) to this run's owner.
+
+    ``node.manifests`` answers the manifest of each named provider the rail serves, ``node.fetch`` writes that
+    version's package; ``fail`` maps a command to the error it raises instead.
+
+    Returns:
+        A namespace: ``asked`` (each command and its arguments), ``manifests`` and ``packages`` by provider,
+        and ``nodes_dir``, the nodes folder the run installs into (not made here).
+    """
+    import rocketlib
+
+    from ai.common import node_packages
+    from ai.modules.data import channel
+
+    manifests, packages = {}, {}
+    for provider, module in served.items():
+        files = _node_files(module)
+        sha256 = node_packages.content_digest(files)
+        manifests[provider] = {'provider': provider, 'module': module, 'sha256': sha256, 'version': 1}
+        packages[provider] = node_packages.pack(module, files)
+    asked = []
+
+    def request_sync(command, arguments=None, *, data=None, sink=None, timeout=None):
+        asked.append((command, dict(arguments or {})))
+        if fail and command in fail:
+            raise fail[command]
+        if command == 'node.manifests':
+            named = arguments['nodes']
+            nodes = [manifest for provider, manifest in manifests.items() if provider in named]
+            return channel.ChannelReply(body={'nodes': nodes, 'notServed': [n for n in named if n not in manifests]})
+        sink.write(packages[arguments['provider']])
+        return channel.ChannelReply(body={})
+
+    nodes_dir = tmp_path / 'nodes'
+    monkeypatch.setattr(channel.task_channel, 'available', True)
+    monkeypatch.setattr(channel.task_channel, 'request_sync', request_sync)
+    monkeypatch.setattr(node, '_required_nodes', lambda: list(required))
+    monkeypatch.setattr(node, '_nodes_dir', lambda: str(nodes_dir))
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: str(sources) if sources else '', raising=False)
+    monkeypatch.setattr(rocketlib, 'monitorStatus', lambda message: None, raising=False)
+    monkeypatch.setattr(node, 'debug', lambda *a, **kw: None)
+    return SimpleNamespace(asked=asked, manifests=manifests, packages=packages, nodes_dir=nodes_dir)
+
+
+def test_a_run_installs_the_nodes_the_rail_serves_it_and_names_their_folders(monkeypatch, tmp_path):
+    from ai.common import node_packages
+
+    served = {'llm_x': 'llm_x', 'acme.echo': 'acme__echo'}
+    rail = _rail(monkeypatch, tmp_path, served, ['llm_x', 'acme.echo', 'webhook'])
+
+    modules = node._install_nodes()
+
+    # Every node the rail serves the run, in the server's order; webhook is not served, so it is the engine's own
+    assert modules == ['llm_x', 'acme__echo']
+    assert rail.asked == [
+        ('node.manifests', {'nodes': ['llm_x', 'acme.echo', 'webhook']}),
+        ('node.fetch', {'provider': 'llm_x'}),
+        ('node.fetch', {'provider': 'acme.echo'}),
+    ]
+    for provider, module in (('llm_x', 'llm_x'), ('acme.echo', 'acme__echo')):
+        assert node_packages.digest_of(str(rail.nodes_dir / module)) == rail.manifests[provider]['sha256']
+    # No lock and no staging folder is left beside them
+    assert sorted(os.listdir(rail.nodes_dir)) == ['acme__echo', 'llm_x']
+
+
+@pytest.mark.parametrize('installed', ['this-version', 'another-version'])
+def test_a_node_in_the_nodes_folder_is_kept_only_at_the_version_served(monkeypatch, tmp_path, installed):
+    from ai.common import node_packages
+
+    rail = _rail(monkeypatch, tmp_path, {'llm_x': 'llm_x', 'acme.echo': 'acme__echo'}, ['llm_x', 'acme.echo'])
+    # An earlier run installed llm_x: at the version the rail serves now, or at another
+    if installed == 'this-version':
+        package, sha256 = rail.packages['llm_x'], rail.manifests['llm_x']['sha256']
     else:
-        monkeypatch.setenv('RR_PUBLISHED_NODES', json.dumps({folder: 'sha' for folder in folders}))
+        older = {'services.json': b'{"path": "nodes.llm_x", "old": true}'}
+        package, sha256 = node_packages.pack('llm_x', older), node_packages.content_digest(older)
+    node_packages.unpack('llm_x', package, sha256, str(rail.nodes_dir))
+
+    modules = node._install_nodes()
+
+    # Named either way: the run loads its folder
+    assert modules == ['llm_x', 'acme__echo']
+    fetched = [arguments['provider'] for command, arguments in rail.asked if command == 'node.fetch']
+    assert fetched == (['acme.echo'] if installed == 'this-version' else ['llm_x', 'acme.echo'])
+    assert node_packages.digest_of(str(rail.nodes_dir / 'llm_x')) == rail.manifests['llm_x']['sha256']
 
 
-def _published_node(tmp_path, monkeypatch, module):
-    """A published node unpacked where place() puts it: nodes/<developerId>__<name>."""
-    folder = tmp_path / 'nodes' / module
-    folder.mkdir(parents=True)
-    (folder / '__init__.py').write_text('')
-    monkeypatch.syspath_prepend(str(tmp_path))
-    return str(folder)
+def test_a_folder_that_holds_two_of_the_runs_nodes_is_fetched_and_named_once(monkeypatch, tmp_path):
+    served = {'tool_mail': 'tool_suite', 'tool_cal': 'tool_suite'}
+    rail = _rail(monkeypatch, tmp_path, served, ['tool_mail', 'tool_cal'])
+
+    assert node._install_nodes() == ['tool_suite']
+    assert [command for command, _ in rail.asked] == ['node.manifests', 'node.fetch']
 
 
-def test_a_run_solves_the_requirements_of_the_published_nodes_the_server_names(monkeypatch, tmp_path):
-    import depends
+def test_a_folder_served_at_two_versions_to_one_run_refuses_the_run(monkeypatch, tmp_path):
+    from ai.common import node_packages
 
-    echo = _published_node(tmp_path, monkeypatch, 'acme__echo')
-    _published_node(tmp_path, monkeypatch, 'acme__other')
-    _published(monkeypatch, ['acme__echo', 'acme__gone'])
-    solved = []
-    monkeypatch.setattr(depends, 'ensure_run_constraints', solved.append)
+    served = {'tool_mail': 'tool_suite', 'tool_cal': 'tool_suite'}
+    rail = _rail(monkeypatch, tmp_path, served, ['tool_mail', 'tool_cal'])
+    # The rail serves tool_cal at another version of the folder the two share: a whole, valid package of it
+    other = {'services.json': b'{"path": "nodes.tool_suite", "other": true}'}
+    rail.manifests['tool_cal']['sha256'] = node_packages.content_digest(other)
+    rail.packages['tool_cal'] = node_packages.pack('tool_suite', other)
 
-    node._solve_published_requirements()
+    # Never the second version unpacked over the first, with one of the two nodes run on the other's files
+    with pytest.raises(node.TaskNodesError, match='^Refusing to run: node tool_cal .* tool_suite .* two versions'):
+        node._install_nodes()
 
-    assert solved == [[echo]]
-
-
-@pytest.mark.parametrize('value', [None, '', '{}', '[]', 'not json'])
-def test_a_run_the_server_names_no_published_node_solves_nothing_and_reads_no_task_file(monkeypatch, tmp_path, value):
-    import depends
-
-    if value is None:
-        _published(monkeypatch, None)
-    else:
-        monkeypatch.setenv('RR_PUBLISHED_NODES', value)
-    # A task file the engine's own parser would refuse is never opened here
-    monkeypatch.setattr(sys, 'argv', ['node.py', str(tmp_path / 'missing.json')])
-    monkeypatch.setattr(depends, 'ensure_run_constraints', lambda dirs: pytest.fail('nothing to solve'))
-
-    node._solve_published_requirements()
+    # Refused before anything is installed
+    assert [command for command, _ in rail.asked] == ['node.manifests']
+    assert not rail.nodes_dir.exists()
 
 
-def test_a_run_whose_published_nodes_cannot_be_installed_together_stops_and_names_them(monkeypatch, tmp_path):
-    import depends
+def test_a_node_of_the_node_sources_is_used_from_there_unless_it_is_compiled(monkeypatch, tmp_path):
+    from ai.common import node_packages
 
-    _published_node(tmp_path, monkeypatch, 'acme__a')
-    _published(monkeypatch, ['acme__a'])
+    # The node sources (--nodes=<folder>): a Python node, a C++ one, whose sources hold no library, and a
+    # folder that defines no node (what a branch switch leaves of a node the branch does not have)
+    sources = tmp_path / 'sources'
+    (sources / 'llm_x').mkdir(parents=True)
+    (sources / 'llm_x' / 'services.json').write_text('{}')
+    (sources / 'ocr_c').mkdir()
+    (sources / 'ocr_c' / 'services.json').write_text('{}')
+    (sources / 'ocr_c' / 'CMakeLists.txt').write_text('project(ocr_c)\n')
+    (sources / 'llm_gone' / '__pycache__').mkdir(parents=True)
+    served = {'llm_x': 'llm_x', 'ocr_c': 'ocr_c', 'llm_gone': 'llm_gone'}
+    rail = _rail(monkeypatch, tmp_path, served, list(served), sources=sources)
 
-    def conflict(dirs):
-        raise depends.RequirementsConflict('acme__a cannot be installed with the server: Because shared==1')
+    modules = node._install_nodes()
 
-    monkeypatch.setattr(depends, 'ensure_run_constraints', conflict)
+    assert modules == ['llm_x', 'ocr_c', 'llm_gone']
+    assert rail.asked[1:] == [('node.fetch', {'provider': 'ocr_c'}), ('node.fetch', {'provider': 'llm_gone'})]
+    assert not (rail.nodes_dir / 'llm_x').exists()
+    assert node_packages.digest_of(str(rail.nodes_dir / 'ocr_c')) == rail.manifests['ocr_c']['sha256']
+    assert node_packages.digest_of(str(rail.nodes_dir / 'llm_gone')) == rail.manifests['llm_gone']['sha256']
+
+
+def test_a_nodes_folder_the_run_cannot_write_to_refuses_the_run_by_the_nodes_name(monkeypatch, tmp_path):
+    rail = _rail(monkeypatch, tmp_path, {'acme.echo': 'acme__echo'}, ['acme.echo'])
+    # A file where the nodes folder goes: neither the folder nor the node's lock can be made
+    rail.nodes_dir.write_bytes(b'')
+
+    with pytest.raises(node.TaskNodesError, match=r'^Refusing to run: node acme\.echo could not be installed'):
+        node._install_nodes()
+
+    assert [command for command, _ in rail.asked] == ['node.manifests']
+
+
+def test_a_fetch_that_is_still_going_keeps_its_lock_from_looking_abandoned(monkeypatch, tmp_path):
+    from ai.modules.data import channel
+
+    rail = _rail(monkeypatch, tmp_path, {'llm_x': 'llm_x'}, ['llm_x'])
+    lock = rail.nodes_dir / '.rrnode-lock-llm_x'
+    answer = channel.task_channel.request_sync
+    ages = []
+
+    def slow_fetch(command, arguments=None, *, data=None, sink=None, timeout=None):
+        if command != 'node.fetch':
+            return answer(command, arguments, data=data, sink=sink, timeout=timeout)
+        # The transfer has run for longer than a lock may age before another run takes it
+        long_ago = time.time() - 2 * node._NODE_LOCK_STALE_SECONDS
+        os.utime(lock, (long_ago, long_ago))
+        reply = answer(command, arguments, data=data, sink=sink, timeout=timeout)
+        ages.append(time.time() - os.path.getmtime(lock))
+        return reply
+
+    monkeypatch.setattr(channel.task_channel, 'request_sync', slow_fetch)
+
+    assert node._install_nodes() == ['llm_x']
+
+    # The chunk that arrived renewed the lock: a run waiting on it does not take it from a live install
+    assert len(ages) == 1 and ages[0] < node._NODE_LOCK_STALE_SECONDS
+
+
+@pytest.mark.parametrize('why', ['no-channel', 'no-required-nodes'])
+def test_a_run_with_no_manifests_to_ask_for_installs_nothing_and_answers_none(monkeypatch, tmp_path, why):
+    from ai.modules.data import channel
+
+    required = [] if why == 'no-required-nodes' else ['llm_x']
+    rail = _rail(monkeypatch, tmp_path, {'llm_x': 'llm_x'}, required)
+    if why == 'no-channel':
+        monkeypatch.setattr(channel.task_channel, 'available', False)
     warned = []
     monkeypatch.setattr(node, 'warning', warned.append)
 
+    assert node._install_nodes() is None
+
+    assert not rail.nodes_dir.exists()
+    assert rail.asked == [] and warned == []
+
+
+@pytest.mark.parametrize('broken', ['no-server', 'manifests', 'fetch', 'digest'])
+def test_a_node_the_run_cannot_install_refuses_the_run(monkeypatch, tmp_path, broken):
+    from ai.common import node_packages
+    from ai.modules.data import channel
+
+    fail = {
+        # No answer at all: another version of the node may be on disk, and is not taken for the one served
+        'no-server': {'node.manifests': channel.ChannelUnavailable('the engine has not connected')},
+        'manifests': {'node.manifests': channel.ChannelError('node.manifests', 'refused')},
+        'fetch': {'node.fetch': channel.ChannelError('node.fetch', 'not served')},
+        'digest': None,
+    }[broken]
+    rail = _rail(monkeypatch, tmp_path, {'acme.echo': 'acme__echo'}, ['acme.echo'], fail=fail)
+    if broken == 'digest':
+        # A package whose files are not the version the manifest names
+        rail.packages['acme.echo'] = node_packages.pack('acme__echo', {'IGlobal.py': b'tampered'})
+
+    with pytest.raises(node.TaskNodesError, match='^Refusing to run: '):
+        node._install_nodes()
+
+    assert not (rail.nodes_dir / 'acme__echo').exists()
+    # The node's lock goes whatever failed
+    assert not rail.nodes_dir.exists() or not [n for n in os.listdir(rail.nodes_dir) if n.startswith('.rrnode-lock-')]
+
+
+def test_a_stale_node_lock_that_cannot_be_removed_is_waited_on_to_the_deadline(monkeypatch, tmp_path):
+    lock = tmp_path / '.rrnode-lock-llm_x'
+    lock.write_bytes(b'')
+    attempts = []
+
+    def remove(path):
+        attempts.append(path)
+        if len(attempts) > 3:
+            pytest.fail('the run spins on a lock it cannot remove, past its deadline')
+        raise PermissionError(13, 'Permission denied', path)
+
+    # The lock is stale at once, cannot be removed, and the wait for it is already over
+    monkeypatch.setattr(node, '_NODE_LOCK_STALE_SECONDS', -1.0)
+    monkeypatch.setattr(node, '_NODE_LOCK_WAIT_SECONDS', 0.0)
+    monkeypatch.setattr(node.os, 'remove', remove)
+
+    with pytest.raises(node.TaskNodesError, match=r'another run is still installing \.rrnode-lock-llm_x'):
+        node._acquire_node_lock(str(lock))
+    assert attempts == [str(lock)]
+
+
+def test_the_start_up_phase_ends_whatever_the_install_did(monkeypatch, tmp_path):
+    signals = []
+    monkeypatch.setattr(node, '_channel_signal', lambda *args: signals.append(args))
+    listening = SimpleNamespace(server=SimpleNamespace(started=True))
+
+    monkeypatch.setattr(node, '_install_nodes', lambda: signals.append('install') or ['acme__echo'])
+    assert node._open_channel_and_install(listening) == ['acme__echo']
+    assert signals == [('1',), 'install', ('2',)]
+
+    signals.clear()
+
+    def refused():
+        signals.append('install')
+        raise node.TaskNodesError('Refusing to run: node acme.echo could not be fetched (node.fetch: not served)')
+
+    monkeypatch.setattr(node, '_install_nodes', refused)
+    # What the run unpacked before the refusal is taken away again: its requirements were never compiled with
+    # the nodes already there, and every later engine start compiles from the whole folder
+    unpacked = tmp_path / 'acme__first'
+    unpacked.mkdir()
+    monkeypatch.setattr(node, '_installed_now', [str(unpacked)])
+    with pytest.raises(node.TaskNodesError):
+        node._open_channel_and_install(listening)
+    assert signals == [('1',), 'install', ('2',)]
+    assert not unpacked.exists()
+
+
+def test_a_listener_not_up_yet_is_announced_later_and_the_run_installs_nothing(monkeypatch):
+    calls = []
+    monkeypatch.setattr(node, '_announce_channel', lambda server, future: calls.append('announce'))
+    monkeypatch.setattr(node, '_install_nodes', lambda: calls.append('install') or [])
+
+    assert node._open_channel_and_install(SimpleNamespace(server=SimpleNamespace(started=False))) is None
+    assert calls == ['announce']
+
+
+# ---------------------------------------------------------------------------
+# _compile_requirements — a run compiles the constraints of the nodes on disk before they load
+# ---------------------------------------------------------------------------
+
+
+def test_a_run_compiles_the_constraints_of_the_nodes_on_disk_with_no_file_to_install(monkeypatch):
+    import depends
+
+    calls = []
+    monkeypatch.setattr(depends, 'depends', lambda *args, **kwargs: calls.append((args, kwargs)))
+    named = []
+    monkeypatch.setattr(depends, 'use_node_folders', named.append)
+    monkeypatch.setattr(rocketlib_engine(), 'nodesSourceDir', lambda: '', raising=False)
+
+    node._compile_requirements(['llm_x'])
+
+    # Only the constraints: no requirements file of any node is installed here, and with no node
+    # sources no folder is named to the installer
+    assert calls == [((), {})] and named == []
+
+
+def rocketlib_engine():
+    """The rocketlib module node.py reads ``nodesSourceDir`` from."""
+    import rocketlib
+
+    return rocketlib
+
+
+def test_a_run_names_the_nodes_it_loads_from_the_node_sources_to_the_installer(monkeypatch, tmp_path):
+    import depends
+
+    order = []
+    monkeypatch.setattr(depends, 'depends', lambda *args, **kwargs: order.append('compile'))
+    monkeypatch.setattr(depends, 'use_node_folders', lambda folders: order.append(('folders', list(folders))))
+    monkeypatch.setattr(rocketlib_engine(), 'nodesSourceDir', lambda: str(tmp_path), raising=False)
+
+    node._compile_requirements(['llm_x', 'acme__echo'])
+
+    # Named before the compile, so the one compile covers their requirement files
+    assert order == [
+        ('folders', [os.path.join(str(tmp_path), 'llm_x'), os.path.join(str(tmp_path), 'acme__echo')]),
+        'compile',
+    ]
+
+    # A run with no manifests to go by names none
+    order.clear()
+    node._compile_requirements(None)
+    assert order == ['compile']
+
+
+def test_a_run_whose_nodes_cannot_be_installed_together_stops_and_names_them(monkeypatch):
+    import depends
+
+    def conflict(*args, **kwargs):
+        raise depends.RequirementsConflict('acme__a and acme__b cannot be installed together: Because shared==1')
+
+    monkeypatch.setattr(depends, 'depends', conflict)
+    warned = []
+    monkeypatch.setattr(node, 'warning', warned.append)
+
+    with pytest.raises(node.TaskRequirementsError, match='^Refusing to run: acme__a and acme__b '):
+        node._compile_requirements(None)
+
+    assert warned == ['Refusing to run: acme__a and acme__b cannot be installed together: Because shared==1']
+
+
+def test_a_run_whose_nodes_cannot_be_installed_takes_away_the_folders_it_unpacked(monkeypatch, tmp_path):
+    """Left there, the folder would fail the compile of every later engine start, the server's too."""
+    import depends
+
+    def conflict(*args, **kwargs):
+        raise depends.RequirementsConflict('acme__b cannot be installed with the engine: Because shared==1')
+
+    monkeypatch.setattr(depends, 'depends', conflict)
+    monkeypatch.setattr(node, 'warning', lambda message: None)
+    before, brought = tmp_path / 'acme__a', tmp_path / 'acme__b'
+    for folder in (before, brought):
+        folder.mkdir()
+        (folder / 'requirements.txt').write_text('shared==1\n')
+    monkeypatch.setattr(node, '_installed_now', [str(brought)])
+
     with pytest.raises(node.TaskRequirementsError):
-        node._solve_published_requirements()
+        node._compile_requirements(None)
 
-    assert warned == ['Refusing to run: acme__a cannot be installed with the server: Because shared==1']
+    assert not brought.exists(), 'the folder this run unpacked is gone'
+    assert before.exists(), 'a folder that was there before the run stays'
+    assert node._installed_now == []
 
 
-def test_a_run_solves_its_requirements_before_the_engine_loads_its_nodes(monkeypatch):
+def test_a_compile_that_fails_naming_no_node_refuses_the_run_too(monkeypatch):
+    import depends
+
+    def unreachable(*args, **kwargs):
+        raise RuntimeError('Failed to compile constraints: the index cannot be reached')
+
+    monkeypatch.setattr(depends, 'depends', unreachable)
+    warned = []
+    monkeypatch.setattr(node, 'warning', warned.append)
+
+    # Without constraints no install of this run could be made: it ends here, saying why, with the
+    # non-zero exit a refused run has, not as a run that completed
+    with pytest.raises(node.TaskRequirementsError, match='the index cannot be reached'):
+        node._compile_requirements(None)
+
+    assert warned == ['Refusing to run: Failed to compile constraints: the index cannot be reached']
+
+
+def _run_in_order(monkeypatch, order, server):
+    """Stand in for what run() calls around the node install, each recording itself in ``order``."""
     import types
 
     import ai
     import rocketlib
 
-    order = []
     # The real guard imports the model stack; only its install call matters here
     monkeypatch.setitem(
         sys.modules, 'ai.common.models.gpu_guard', types.SimpleNamespace(install_gpu_guard=lambda: None)
@@ -909,10 +1233,13 @@ def test_a_run_solves_its_requirements_before_the_engine_loads_its_nodes(monkeyp
     monkeypatch.setattr(node, '_proc_private_error', None)
     monkeypatch.setattr(node, '_start_event_loop', lambda: None)
     monkeypatch.setattr(node, '_stop_event_loop', lambda: None)
-    monkeypatch.setattr(node, '_setup_shared_web_server', lambda: (None, None))
+    monkeypatch.setattr(node, '_setup_shared_web_server', lambda: (server, None))
     monkeypatch.setattr(node, '_teardown_shared_web_server', lambda server, future: None)
     monkeypatch.setattr(node, '_announce_channel', lambda server, future: order.append('announce'))
-    monkeypatch.setattr(node, '_solve_published_requirements', lambda: order.append('solve'))
+    monkeypatch.setattr(node, '_compile_requirements', lambda modules: order.append(('requirements', modules)))
+    monkeypatch.setattr(
+        rocketlib, 'loadInstalledNodes', lambda folders=None: order.append(('nodes', folders)), raising=False
+    )
     monkeypatch.setattr(ai, 'install_node_baseline', lambda: order.append('baseline'), raising=False)
     monkeypatch.setattr(rocketlib, 'monitorStatus', lambda message: None, raising=False)
     monkeypatch.setattr(rocketlib, 'processArguments', lambda argv: order.append('load'), raising=False)
@@ -921,6 +1248,33 @@ def test_a_run_solves_its_requirements_before_the_engine_loads_its_nodes(monkeyp
 
     monkeypatch.setattr(rocketlib.gateway, '_seal_test_gateway', lambda: None)
 
+
+def test_a_run_compiles_its_requirements_before_the_engine_loads_its_nodes(monkeypatch):
+    # No listener (no --data_port): the channel is announced, nothing is installed, and the engine loads
+    # every node on disk (None)
+    order = []
+    _run_in_order(monkeypatch, order, None)
+
     node.run()
 
-    assert order == ['announce', 'solve', 'baseline', 'load']
+    assert order == ['announce', ('requirements', None), ('nodes', None), 'baseline', 'load']
+
+
+def test_a_run_loads_the_folders_of_the_nodes_it_installed_and_no_other(monkeypatch):
+    order = []
+    _run_in_order(monkeypatch, order, SimpleNamespace(server=SimpleNamespace(started=True)))
+    monkeypatch.setattr(node, '_channel_signal', lambda *args: order.append(('signal',) + args))
+    installed = ['llm_x', 'acme__echo']
+    monkeypatch.setattr(node, '_install_nodes', lambda: order.append('install') or list(installed))
+
+    node.run()
+
+    assert order == [
+        ('signal', '1'),
+        'install',
+        ('signal', '2'),
+        ('requirements', installed),
+        ('nodes', installed),
+        'baseline',
+        'load',
+    ]

@@ -208,16 +208,18 @@ function(rocketride_add_node targetName)
         target_compile_options(${targetName} PRIVATE /wd4275)
     endif()
 
-    # The loader resolves a node library relative to the engine executable, so
-    # it has to land in dist/server/nodes/<node-dir>
+    # A node's library is part of its seed: it lands in
+    # dist/server/seed/nodes/<node-dir>, beside the node's definition files.
+    # The seed step publishes the folder, and a run downloads the node into
+    # nodes/<node-dir> beside the engine, where the loader resolves the library
     get_filename_component(nodeDir ${CMAKE_CURRENT_SOURCE_DIR} NAME)
-    set(distDir "${ROCKETRIDE_DIST_DIR}/nodes/${nodeDir}")
+    set(distDir "${ROCKETRIDE_DIST_DIR}/seed/nodes/${nodeDir}")
 
     if(ROCKETRIDE_CMAKE_KITS)
         add_custom_command(TARGET ${targetName} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory "${distDir}"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:${targetName}> "${distDir}/"
-            COMMENT "Copying $<TARGET_FILE_NAME:${targetName}> to dist/server/nodes/${nodeDir}")
+            COMMENT "Copying $<TARGET_FILE_NAME:${targetName}> to dist/server/seed/nodes/${nodeDir}")
     endif()
 
     # On *nix the node resolves engineMod out of the engine's own directory,

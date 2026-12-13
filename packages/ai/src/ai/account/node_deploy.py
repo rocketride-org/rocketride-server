@@ -28,27 +28,28 @@ stores it as the next registry version of ``<developerId>.<name>``. Publishing
 a version to a rung is the rail's pointer move, as for any other kind.
 """
 
+import asyncio
+import contextvars
 import io
 import os
 import re
 import stat
 import zipfile
+from collections import OrderedDict
 from xml.etree import ElementTree
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import json5
+from rocketlib import warning
 
 from ai.common.node_packages import NodePackageInvalid, content_digest, node_files
 from ai.constants import CONST_NODES_CONTRACT
 
 from .app_deploy import _ZIP_MAX_ZIPPED, _zip_guard
-from .deployment_backend import artifact_content_dir
+from .deployment_backend import DEFAULT_REVIEW_STATE, artifact_content_dir
 from .roots import KIND_ORG, format_root
 
 PACKAGE_FILE = 'package.rrnode'
-
-# Off unless set: a published node runs user code, which needs the per-run container
-RAIL_ENV = 'RR_NODE_RAIL_ENABLED'
 
 # A requirement line that names an index, a direct reference (name @ ...), a URL or a local path, instead of a package
 _UNSAFE_REQUIREMENT = re.compile(r'^\s*[-.~]|[/\\@]|\bfile:', re.IGNORECASE)
@@ -213,6 +214,60 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     }
 
 
+def own_definition(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    The definition of an uploaded node's own service: the one whose protocol is the node's id.
+
+    Args:
+        node: The version's ``metadata.node`` (``inspect_package``'s result): ``nodeId``, ``services``.
+
+    Returns:
+        The definition as authored, or None when the row holds none of that protocol.
+    """
+    node_id = str(node.get('nodeId') or '').lower()
+    services = node.get('services') if isinstance(node.get('services'), dict) else {}
+    for name in sorted(services):
+        definition = services[name]
+        if isinstance(definition, dict) and str(definition.get('protocol', '')).split(':')[0].lower() == node_id:
+            return definition
+    return None
+
+
+def summary_record(node: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The summary and the credential declaration of an uploaded node, for its rail row.
+
+    Computed from the row's own ``services`` and ``icons``, as the engine expands the node's own definition
+    (``ai.common.node_summary``). A blocking engine call.
+
+    Args:
+        node: The version's ``metadata.node`` (``inspect_package``'s result).
+
+    Returns:
+        ``{summary}``, with ``declaration`` when the definition's credentials block declares a form.
+
+    Raises:
+        NodePackageInvalid: The row holds no definition of the node's own protocol, or the engine refuses it.
+    """
+    from ai.common.node_summary import declaration_of, summary_from_definition
+
+    definition = own_definition(node)
+    if definition is None:
+        raise NodePackageInvalid(f'The package defines no service of protocol {node.get("nodeId")}://')
+    icons = node.get('icons') if isinstance(node.get('icons'), dict) else {}
+    icon = definition.get('icon')
+    icon_svg = icons.get(icon) if isinstance(icon, str) else None
+    try:
+        summary = summary_from_definition(definition, icon_svg if isinstance(icon_svg, str) else None)
+    except Exception as e:  # noqa: BLE001 - the engine's sentence is the refusal
+        raise NodePackageInvalid(f'The engine refuses the definition of {node.get("nodeId")}: {e}') from None
+    record: Dict[str, Any] = {'summary': summary}
+    declaration = declaration_of(definition)
+    if declaration is not None:
+        record['declaration'] = declaration
+    return record
+
+
 def _text(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> str:
     """A file of the package as UTF-8 text."""
     try:
@@ -314,74 +369,442 @@ async def read_package(node: Dict[str, Any]) -> bytes:
     return await fs.read(package_path(node['orgId'], node))
 
 
-async def _published_to(account_info: Any) -> List[str]:
-    """The ids of the nodes published to the caller: on @me, one of their teams or @org, and the store's."""
-    from ai.account import account
+#: The artifact kind of a node on the rail
+KIND_NODE = 'node'
 
-    from .audience import PUBLIC_AUDIENCE, audience_fields, org_audience, team_audience, user_audience
-    from .pipe_deploy import teams_to_probe
-
-    org_id = str((getattr(account_info, 'organization', None) or {}).get('id') or '')
-    if not org_id:
-        return []
-    user_id = str(getattr(account_info, 'userId', '') or '')
-    slots = [user_audience(user_id)] if user_id else []
-    slots += [team_audience(team) for team in teams_to_probe(account_info)] + [org_audience(org_id)]
-    rows = await account.publish_list(org_id, 'node', [audience_fields(slot) for slot in slots])
-    # The public rung of a SaaS server is listed under '' (every org), as the app store reads it
-    public_org = '' if 'saas' in getattr(account, 'capabilities', ()) else org_id
-    rows += await account.publish_list(public_org, 'node', [audience_fields(PUBLIC_AUDIENCE)])
-    return sorted({str(row.get('projectId') or '').lower() for row in rows if row.get('projectId')})
+#: The developer id the seeded nodes are seeded under (``seed_nodes``): a seeded node is ``rocketride.<type>``
+PLATFORM_NAMESPACE = 'rocketride'
 
 
-async def resolve_nodes(account_info: Any, providers: Optional[Iterable[str]] = None) -> Dict[str, Dict[str, Any]]:
+def platform_node_id(provider: str) -> str:
+    """The rail id of a seeded node: the provider a pipeline names it by, under the platform's namespace."""
+    return f'{PLATFORM_NAMESPACE}.{provider}'
+
+
+def pipeline_node_name(provider: Any) -> Any:
     """
-    The version of each published node among ``providers`` the caller's rungs serve.
+    The name a pipeline's component names its node by, in its one form.
 
-    A published node's provider is its id, ``<developerId>.<name>``; a release node's holds no dot.
+    A node of the platform's namespace has two spellings in a pipeline: its type alone (``llm_openai``) and
+    its rail id (``rocketride.llm_openai``). They name the same node, and the type alone is the form the
+    engine loads it by, so the rail id is rewritten to it. Every other provider is returned as given: a
+    published node's ``<developerId>.<name>``, and a name of more than two segments, which is no node's id.
 
     Args:
-        account_info: The caller.
-        providers: The providers a pipeline names, in lower case; None for every node the caller is served.
+        provider: A component's ``provider``.
 
     Returns:
-        provider -> the version's ``metadata.node`` with its ``version``, ``orgId`` and ``artifactPath``;
-        empty with the rail off and no published node named.
+        The provider, with the platform's namespace removed from a platform node's rail id.
+    """
+    if not isinstance(provider, str):
+        return provider
+    namespace, _, name = provider.partition('.')
+    if namespace.lower() == PLATFORM_NAMESPACE and name and '.' not in name:
+        return name
+    return provider
 
-    Raises:
-        PermissionError: No rung serves the caller one of them, the run has no caller, or the rail is off.
+
+def with_node_names(pipeline: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    A pipeline with every component's node named in its one form (``pipeline_node_name``).
+
+    Args:
+        pipeline: The pipeline as a caller gave it.
+
+    Returns:
+        The same pipeline when no component names a platform node by its rail id; otherwise a copy whose
+        components do not.
+    """
+    components = pipeline.get('components') if isinstance(pipeline, dict) else None
+    if not isinstance(components, list):
+        return pipeline
+    renamed = [
+        {**component, 'provider': pipeline_node_name(component.get('provider'))}
+        if isinstance(component, dict) and pipeline_node_name(component.get('provider')) != component.get('provider')
+        else component
+        for component in components
+    ]
+    if all(new is old for new, old in zip(renamed, components)):
+        return pipeline
+    return {**pipeline, 'components': renamed}
+
+
+async def resolve_platform_nodes(account_info: Any, providers: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    """
+    The version of each seeded node among ``providers`` that the rail serves the caller.
+
+    A seeded node is ``rocketride.<type>`` on the rail, seeded under the platform's org and bound to the
+    public audience (``seed_nodes``). It is resolved as any node is: the caller's rungs in order (``@me``, a
+    team, ``@org``, ``@public``), so the caller is handed the version they are served and no other. A run
+    with no caller is served the public binding.
+
+    A provider no rung serves is left out, not refused: it is one the engine has on disk (the shared core, a
+    node of its node sources) or one that does not exist, which the engine says when it loads the pipeline.
+
+    Args:
+        account_info: The caller the nodes are resolved for, or None for a run with no caller.
+        providers: The providers a pipeline names, in lower case. Published ones (``<developerId>.<name>``)
+            are skipped: ``resolve_nodes`` resolves those.
+
+    Returns:
+        provider -> the version's ``metadata.node`` (``module``, ``sha256``, ...) with its ``version``,
+        ``orgId`` and ``artifactPath``: the shape ``read_package`` takes.
+    """
+    nodes: Dict[str, Dict[str, Any]] = {}
+    for provider in sorted({str(p) for p in providers or [] if p and '.' not in str(p)}):
+        row = await _served_row(account_info, platform_node_id(provider))
+        node = _node_of_row(row) if row is not None else None
+        if node is not None:
+            nodes[provider] = node
+    return nodes
+
+
+# The rail rows the request being served has read, by caller and node id, or None outside ``begin_rail_reads``.
+# One request asks the rail the same question more than once (a start checks its plans, then builds its
+# spec): within the request the first answer stands, so each node's rows are read once
+_rail_reads: contextvars.ContextVar[Optional[Dict[Tuple[Any, ...], Optional[Dict[str, Any]]]]] = contextvars.ContextVar(
+    'node_rail_reads', default=None
+)
+
+
+def begin_rail_reads() -> contextvars.Token:
+    """
+    Start keeping, for the request being served, the rail rows it reads for its nodes.
+
+    Until ``end_rail_reads``, a node resolved again for the same caller is answered from the row read the
+    first time. Nothing is kept beyond the request: the next one reads the rail anew.
+
+    Returns:
+        The token ``end_rail_reads`` takes.
+    """
+    return _rail_reads.set({})
+
+
+def end_rail_reads(token: contextvars.Token) -> None:
+    """
+    Forget the rail rows the request kept (``begin_rail_reads``).
+
+    Args:
+        token: What ``begin_rail_reads`` returned.
+    """
+    _rail_reads.reset(token)
+
+
+def _caller_key(account_info: Any) -> Tuple[Any, ...]:
+    """What decides which rows serve a caller: their org, namespace, user and team order; ``()`` for no caller."""
+    from .pipe_deploy import _org_of, teams_to_probe
+
+    if account_info is None:
+        return ()
+    org_id, developer_id = _org_of(account_info)
+    return (org_id, developer_id, str(getattr(account_info, 'userId', '') or ''), tuple(teams_to_probe(account_info)))
+
+
+async def _served_row(account_info: Any, node_id: str) -> Optional[Dict[str, Any]]:
+    """
+    The publish row of one node that serves the caller, as the request being served first read it.
+
+    Args:
+        account_info: The caller, or None for no caller.
+        node_id: The node's rail id, ``<developerId>.<name>``.
+
+    Returns:
+        The serving row (``_read_served_row``), or None when no rung serves the caller.
+    """
+    kept = _rail_reads.get()
+    if kept is None:
+        return await _read_served_row(account_info, node_id)
+    key = (_caller_key(account_info), node_id.lower())
+    if key not in kept:
+        kept[key] = await _read_served_row(account_info, node_id)
+    return kept[key]
+
+
+async def _read_served_row(account_info: Any, node_id: str) -> Optional[Dict[str, Any]]:
+    """
+    The publish row of one node that serves the caller, with its version's node record on it.
+
+    The rungs are read in the order ``pipe_deploy.resolve_pins`` reads them: ``@me``, the caller's teams in
+    ``teams_to_probe`` order and ``@org``, all rows of the caller's own org and only for an id in the
+    caller's own developer namespace; then ``@public``, the row of the org that owns the id's namespace. A
+    row serves when ``pipe_serving_block_of`` finds nothing in its way (a public one needs its version
+    ``ready``).
+
+    The node's rows are read ONCE (``publish_of_app``: every binding of the node, each carrying its
+    version's node record), and once more only when another org publishes the node. Nothing else is read:
+    the version, its store path and its node record are on the row.
+
+    Args:
+        account_info: The caller, or None for no caller: the platform org's public row alone.
+        node_id: The node's rail id, ``<developerId>.<name>``.
+
+    Returns:
+        The serving row, or None when no rung serves the caller.
     """
     from ai.account import account
 
-    from .pipe_deploy import resolve_pins
+    from .audience import PUBLIC_AUDIENCE, audience_of_fields, org_audience, team_audience, user_audience
+    from .pipe_deploy import _org_of, pipe_serving_block_of, teams_to_probe
 
-    if os.environ.get(RAIL_ENV) != '1':
-        # A copy an earlier run unpacked stays in nodes/, so naming one is refused, never left to the scan
-        named = sorted(p for p in providers or [] if '.' in p)
-        if named:
-            raise PermissionError(f'Node {named[0]} is not served: this server runs without {RAIL_ENV}=1')
-        return {}
+    def serving(rows: List[Dict[str, Any]], slot: str, public: bool) -> Optional[Dict[str, Any]]:
+        for row in rows:
+            if audience_of_fields(row.get('audience') or {}) != slot or not isinstance(row.get('version'), int):
+                continue
+            artifact_state = str(row.get('artifactState') or DEFAULT_REVIEW_STATE)
+            if not pipe_serving_block_of(str(row.get('state') or ''), artifact_state, public):
+                return row
+        return None
+
+    namespace = node_id.partition('.')[0]
+    if account_info is None:
+        # No caller: a seeded node's public row; nobody else's node is served to no one
+        if namespace.lower() != PLATFORM_NAMESPACE:
+            return None
+        rows = await _node_rows(account.platform_org_id(), node_id)
+        return serving(rows or [], PUBLIC_AUDIENCE, True)
+
     # A key's endpoints scope names the pipelines it may call, never the nodes they use
     if getattr(account_info, 'endpoints', None) is not None:
         account_info = account_info.model_copy(update={'endpoints': None})
-    listing = providers is None
-    if listing:
-        providers = await _published_to(account_info)
+    org_id, developer_id = _org_of(account_info)
+    own = bool(developer_id) and namespace == developer_id and bool(org_id)
+    rows = await _node_rows(org_id, node_id) if own else []
+    if own:
+        user_id = str(getattr(account_info, 'userId', '') or '')
+        slots = [user_audience(user_id)] if user_id else []
+        slots += [team_audience(team) for team in teams_to_probe(account_info)]
+        slots.append(org_audience(org_id))
+        for slot in slots:
+            row = serving(rows, slot, False)
+            if row is not None:
+                return row
+    publisher = org_id if own else await account.get_org_of_developer_id(namespace)
+    if not publisher:
+        return None
+    if not own:
+        rows = await _node_rows(publisher, node_id)
+    return serving(rows, PUBLIC_AUDIENCE, True)
+
+
+# The reads of a node's rows under way, by org and node id
+_row_reads: Dict[Tuple[str, str], 'asyncio.Future[List[Dict[str, Any]]]'] = {}
+
+
+async def _node_rows(org_id: str, node_id: str) -> List[Dict[str, Any]]:
+    """
+    Every live publish row of one node in one org, each carrying its version's node record.
+
+    Requests that ask for one node at the same moment share ONE read of its rows: many runs started
+    together name the same nodes, and each would otherwise read the same record. Nothing is kept once the
+    read has answered: the next request reads the rail anew.
+
+    Args:
+        org_id: The org whose rows are read.
+        node_id: The node's rail id.
+
+    Returns:
+        The rows (publish_of_app); empty when the node has none.
+    """
+    from ai.account import account
+
+    key = (org_id, node_id.lower())
+    reading = _row_reads.get(key)
+    if reading is None:
+        reading = asyncio.ensure_future(account.publish_of_app(org_id, KIND_NODE, node_id))
+        _row_reads[key] = reading
+        reading.add_done_callback(lambda done: _row_reads.pop(key, None))
+    # Shielded: one request that is cancelled does not take the read from the others waiting on it
+    return (await asyncio.shield(reading)) or []
+
+
+def _node_of_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    A serving publish row as a resolved node: its version's node record with where the version is.
+
+    Args:
+        row: A publish row of kind ``node`` (``_served_row``).
+
+    Returns:
+        The node record with ``version``, ``orgId`` and ``artifactPath``, or None for a row whose version
+        records no node or no store path.
+    """
+    node = row.get('node')
+    if not isinstance(node, dict) or not row.get('artifactPath'):
+        return None
+    return {
+        **node,
+        'version': int(row['version']),
+        'orgId': str(row.get('orgId') or ''),
+        'artifactPath': str(row['artifactPath']),
+    }
+
+
+#: How many summaries computed for uploaded rows that hold none are kept, by content digest
+SUMMARY_CACHE_SIZE = 512
+
+# Content digest -> the summary computed for an uploaded row that holds none (``summary_record``); a version
+# never changes, so an entry is never stale
+_summaries: 'OrderedDict[str, Dict[str, Any]]' = OrderedDict()
+
+
+async def _summary_of_row(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    The summary a node version's row holds; for an uploaded row that holds none, computed from its definition.
+
+    Args:
+        node: The version's ``metadata.node``.
+
+    Returns:
+        The summary, or None when the row holds none and none can be computed (logged).
+    """
+    summary = node.get('summary')
+    if isinstance(summary, dict):
+        return summary
+    if not isinstance(node.get('services'), dict):
+        return None
+    digest = str(node.get('sha256') or '')
+    cached = _summaries.get(digest) if digest else None
+    if cached is not None:
+        _summaries.move_to_end(digest)
+        return cached
+    try:
+        summary = (await asyncio.to_thread(summary_record, node))['summary']
+    except Exception as e:  # noqa: BLE001 - one node that cannot be summarized is left out, named
+        warning(f'NODE_SUMMARY_UNAVAILABLE: {node.get("nodeId")} is not listed: {e}')
+        return None
+    if digest:
+        _summaries[digest] = summary
+        while len(_summaries) > SUMMARY_CACHE_SIZE:
+            _summaries.popitem(last=False)
+    return summary
+
+
+async def list_nodes(account_info: Any) -> Dict[str, Dict[str, Any]]:
+    """
+    Every node the rail serves the caller, from the publish rows and their versions' node records alone.
+
+    The rows are picked by the rules ``pipe_deploy.resolve_pins`` applies to one name: ``@me``, the caller's
+    teams in ``teams_to_probe`` order (the first team with a serving row answers), and ``@org`` are the
+    caller's own org's rows, for ids in the caller's own developer namespace; ``@public`` is the row of the
+    org that owns the id's namespace. A row serves when ``pipe_serving_block_of`` finds nothing in its way
+    (a public one needs its version ``ready``). Per id the first rung in that order answers. No definition
+    file is read: each row carries its version's ``metadata.node`` (``publish_list``).
+
+    Args:
+        account_info: The caller, or None for no caller: the platform org's public rows only.
+
+    Returns:
+        provider (the name a pipeline uses, ``pipeline_node_name``, in lower case) -> ``{nodeId, module,
+        sha256, version, orgId, artifactPath, definition, summary, declaration, rung}``, and an uploaded
+        node's ``services`` and ``icons``. A row with no node record, and an uploaded one with no summary
+        that cannot be computed, are left out.
+    """
+    from ai.account import account
+
+    from .audience import PUBLIC_AUDIENCE, audience_fields, audience_of_fields, org_audience, team_audience
+    from .audience import user_audience
+    from .pipe_deploy import _org_of, pipe_serving_block_of, teams_to_probe
+
+    # A key's endpoints scope names the pipelines it may call, never the nodes they use
+    if account_info is not None and getattr(account_info, 'endpoints', None) is not None:
+        account_info = account_info.model_copy(update={'endpoints': None})
+
+    def serves(row: Dict[str, Any], public: bool) -> bool:
+        state = str(row.get('state') or '')
+        artifact_state = str(row.get('artifactState') or DEFAULT_REVIEW_STATE)
+        return isinstance(row.get('version'), int) and not pipe_serving_block_of(state, artifact_state, public)
+
+    # node id (lower case) -> (rung, row): the first rung that serves it
+    picked: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    org_id, developer_id = _org_of(account_info) if account_info is not None else ('', '')
+
+    # Step 1: @me, the teams in order, @org: the caller's own org, the caller's own namespace
+    if org_id and developer_id:
+        user_id = str(getattr(account_info, 'userId', '') or '')
+        slots = [('me', user_audience(user_id))] if user_id else []
+        slots += [('team', team_audience(team)) for team in teams_to_probe(account_info)]
+        slots.append(('org', org_audience(org_id)))
+        rows = await account.publish_list(org_id, KIND_NODE, [audience_fields(slot) for _, slot in slots])
+        by_slot: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        for row in rows or []:
+            node_id = str(row.get('projectId') or '')
+            if str(row.get('orgId') or org_id) != org_id or node_id.partition('.')[0] != developer_id:
+                continue
+            if serves(row, public=False):
+                by_slot.setdefault(audience_of_fields(row.get('audience') or {}), {}).setdefault(node_id.lower(), row)
+        for rung, slot in slots:
+            for node_id, row in by_slot.get(slot, {}).items():
+                picked.setdefault(node_id, (rung, row))
+
+    # Step 2: @public, the row of the org that owns the id's namespace. A SaaS server lists every org's
+    # public rows under '' (the store is global); a standalone one lists its own org's
+    platform_org = account.platform_org_id()
+    saas = 'saas' in tuple(getattr(account, 'capabilities', ()) or ())
+    public_org = '' if saas else (org_id or platform_org)
+    rows = await account.publish_list(public_org, KIND_NODE, [audience_fields(PUBLIC_AUDIENCE)])
+    owners: Dict[str, Optional[str]] = {}
+    for row in rows or []:
+        node_id = str(row.get('projectId') or '')
+        if not node_id or node_id.lower() in picked or not serves(row, public=True):
+            continue
+        namespace = node_id.partition('.')[0]
+        if account_info is None:
+            owner: Optional[str] = platform_org
+        else:
+            if namespace not in owners:
+                own = bool(developer_id) and namespace == developer_id and bool(org_id)
+                owners[namespace] = org_id if own else await account.get_org_of_developer_id(namespace)
+            owner = owners[namespace]
+        if owner and str(row.get('orgId') or public_org) == owner:
+            picked[node_id.lower()] = ('public', row)
+
+    # Step 3: each picked row's version, as its node record holds it
+    nodes: Dict[str, Dict[str, Any]] = {}
+    for node_id, (rung, row) in sorted(picked.items()):
+        node = row.get('node')
+        if not isinstance(node, dict):
+            continue
+        summary = await _summary_of_row(node)
+        if summary is None:
+            continue
+        provider = str(pipeline_node_name(str(row.get('projectId') or node_id))).lower()
+        nodes[provider] = {
+            **node,
+            'definition': node.get('definition'),
+            'summary': summary,
+            'declaration': node.get('declaration'),
+            'version': int(row['version']),
+            'orgId': str(row.get('orgId') or ''),
+            'artifactPath': str(row.get('artifactPath') or ''),
+            'rung': rung,
+        }
+    return nodes
+
+
+async def resolve_nodes(account_info: Any, providers: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    """
+    The version of each published node among ``providers`` the caller's rungs serve.
+
+    A published node's provider is its id, ``<developerId>.<name>``; a seeded node's holds no dot.
+
+    Args:
+        account_info: The caller.
+        providers: The providers a pipeline names, in lower case.
+
+    Returns:
+        provider -> the version's ``metadata.node`` (``sha256``, ``services``, ``icons``, ``summary`` ...)
+        with its ``version``, ``orgId`` and ``artifactPath``.
+
+    Raises:
+        PermissionError: No rung serves the caller one of them, or the run has no caller.
+    """
     nodes: Dict[str, Dict[str, Any]] = {}
     for provider in sorted(p for p in providers if '.' in p):
-        pin = (await resolve_pins('node', account_info, provider)).first
-        if pin is None:
-            # A listed node no rung serves (withdrawn, in review) is left out; one a pipeline names is refused
-            if listing:
-                continue
+        row = await _served_row(account_info, provider)
+        if row is None:
             raise PermissionError(f'Node {provider} is not published to you')
-        ref = pin.deployment
-        entries = await account.deployments_versions(ref.org_id, ref.project_id)
-        entry = next((e for e in entries if int(e.get('version', 0)) == pin.version), {})
-        node = (entry.get('metadata') or {}).get('node')
-        if not node:
-            if listing:
-                continue
-            raise PermissionError(f'Node {provider} v{pin.version} has no package on the rail')
-        nodes[provider] = {**node, 'version': pin.version, 'orgId': ref.org_id, 'artifactPath': entry['artifactPath']}
+        node = _node_of_row(row)
+        if node is None:
+            raise PermissionError(f'Node {provider} v{row.get("version")} has no package on the rail')
+        nodes[provider] = node
     return nodes

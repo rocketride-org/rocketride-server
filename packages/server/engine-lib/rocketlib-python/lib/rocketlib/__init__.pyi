@@ -1441,6 +1441,18 @@ def getServiceDefinition(logicalType: str) -> Dict[str, Any]:
     """Return the service definition for the given logical type name."""
     ...
 
+def loadInstalledNodes(folders: Optional[List[str]] = None) -> None:
+    """Load nodes into the engine: the node sources (--nodes=<folder>) once, then the shared core and the installed node folders named (every installed folder for None); adds the node types not registered yet."""
+    ...
+
+def nodesSourceDir() -> str:
+    """The folder of node sources the engine was started with (--nodes=<folder>, resolved), or '' for none."""
+    ...
+
+def requiredNodes(task: Dict[str, Any]) -> List[str]:
+    """The nodes a task's pipeline needs: every node type its components name, lower case, sorted, each once."""
+    ...
+
 def getServiceDefinitions(custom: List[Dict[str, Any]] = ..., internal: bool = ...) -> Dict[str, Any]:
     """Return all registered service definitions, plus the custom ones passed in; internal ones only when asked for."""
     ...

@@ -67,6 +67,11 @@ CONST_DATA_TOKEN_FLAG = '--data_token_sha256='
 # (engLib/core/init.cpp): it waits for the line, and refuses to run without it
 CONST_LAUNCH_LINE_FLAG = '--launch-line'
 
+#: The folder of node sources a node is looked for in before the installed nodes: apLib application/api.cpp
+#: (C++ option, first wins). The server passes on the folder it was started with; a pipeline's own copy would
+#: have its task load code from a folder the pipeline names, so it never reaches the task
+CONST_NODES_SOURCE_FLAG = '--nodes='
+
 # The launch line's format; the engine refuses any other version
 LAUNCH_LINE_VERSION = 1
 
@@ -88,6 +93,7 @@ CONST_ENGINE_SET_ARGS = frozenset(
         MEDIA_FFMPEG_FLAG,
         MEDIA_FFMPEG_TIMEOUT_FLAG,
         CONST_LAUNCH_LINE_FLAG,
+        CONST_NODES_SOURCE_FLAG,
     )
 )
 
@@ -182,8 +188,6 @@ class LaunchSpec:
     # The launch line (LaunchLine.encode), written to the task's stdin right
     # after it starts; None when the launch has none. Never logged
     launch_line: Optional[bytes] = field(default=None, repr=False)
-    # The folders of the packaged nodes the run loads (node_store.place), for a task that cannot see the engine's nodes/
-    nodes: List[str] = field(default_factory=list)
 
 
 def check_launch_line(launcher: 'Launcher', line: Optional[bytes]) -> None:
@@ -220,7 +224,13 @@ def check_launch_line(launcher: 'Launcher', line: Optional[bytes]) -> None:
 
 
 def task_argv(
-    spec: LaunchSpec, script: str, task_file: str, port: int, host: str, modelserver: Optional[str]
+    spec: LaunchSpec,
+    script: str,
+    task_file: str,
+    port: int,
+    host: str,
+    modelserver: Optional[str],
+    nodes_source: Optional[str] = None,
 ) -> List[str]:
     """
     The task's argv after the executable.
@@ -232,6 +242,8 @@ def task_argv(
         port: The port the task's ``/task/data`` listens on.
         host: The address it binds.
         modelserver: The model server address as the task dials it, if any.
+        nodes_source: The folder of node sources the server was started with (``--nodes=<folder>``), as the
+            task sees it; None or '' when it was given none, or the task cannot see the folder (a container).
 
     Returns:
         The argument list: the engine's own options first, the pipeline's (``spec.args``) last. Every parser
@@ -253,6 +265,9 @@ def task_argv(
         args.append(CONST_SHARED_HOST_CHILD_FLAG)
     if modelserver:
         args.append(f'{MODEL_SERVER_FLAG}{modelserver}')
+    # The node sources the server looks in first: its tasks look in the same folder
+    if nodes_source:
+        args.append(f'{CONST_NODES_SOURCE_FLAG}{nodes_source}')
     # The server's settings for its tasks, each only when the operator set it
     for flag, value in (
         (OAUTH_BROKER_FLAG, spec.oauth_broker),

@@ -2574,7 +2574,9 @@ class TaskServer(DAPBase):
         return source, source in {c.get('id') for c in components}
 
     @staticmethod
-    def _drives_itself(components: List[Dict[str, Any]], source: str) -> bool:
+    def _drives_itself(
+        components: List[Dict[str, Any]], source: str, nodes: Optional[Dict[str, Dict[str, Any]]] = None
+    ) -> bool:
         """
         Whether an artifact's entry source drives itself (a listener or a scan), read as its engine will read it.
 
@@ -2592,18 +2594,56 @@ class TaskServer(DAPBase):
         Args:
             components: The artifact's components.
             source: The entry source's component id.
+            nodes: The resolved nodes (``node_store.resolve``) the source's provider is read from when the
+                engine does not have it; None reads it from the nodes the request being served resolved.
 
         Returns:
             True for a listener or a scan, or a source whose kind cannot be read.
         """
+        from ai.account.node_deploy import pipeline_node_name
+
         component = next((c for c in components if c.get('id') == source), None)
         if component is None:
             return True
+        # A stored pipeline may name a platform node by its rail id (``rocketride.webhook``); the engine and
+        # the resolved nodes know it by its one form, and an unknown name would read as a source of no kind
+        provider = str(pipeline_node_name(component.get('provider')) or '')
         try:
-            kind = provider_source_kind(str(component.get('provider') or ''))
+            if nodes is None:
+                kind = provider_source_kind(provider)
+            else:
+                with node_store.using(nodes):
+                    kind = provider_source_kind(provider)
         except Exception:
             return True
         return kind != CONST_REQUEST_SOURCE_KIND
+
+    @staticmethod
+    def _require_control_of_self_driven(
+        control: TaskControl, shape: EngineShape, account_info: Optional[AccountInfo]
+    ) -> None:
+        """
+        Refuse a caller without ``task.control`` a team-rung spec whose source drives itself, as the spec was built.
+
+        ``_start_from_pin`` reads the source's kind before its awaits, from the node version the rail served
+        the caller then. The spec is built later (``_build_spec``), from the version the rail serves at that
+        moment: a node promoted in between may have turned a request source into a listener or a scan. This
+        reads the kind the engine is keyed by (``EngineShape.self_driven``), from the very nodes the run is
+        handed, so a start's permission is checked against what runs. (A repoint moves no run to such a
+        spec at all: ``_repoint_superseded``.)
+
+        Args:
+            control: The control the spec was built on (its rung and owner set).
+            shape: What ``_build_spec`` answered for it.
+            account_info: The caller the spec was built for, or None for a run with no caller.
+
+        Raises:
+            PermissionError: The source drives itself and the caller has no ``task.control`` on the team.
+        """
+        if not shape.self_driven or control.rung != 'team' or account_info is None:
+            return
+        if 'task.control' not in resolve_task_permissions(account_info, control.owner_id):
+            raise PermissionError("Permission 'task.control' denied for this task")
 
     async def _read_pin(self, pin: Pin, parsed: Address) -> Optional[Dict[str, Any]]:
         """
@@ -2724,7 +2764,10 @@ class TaskServer(DAPBase):
         address = build_address(parsed.developer_id, parsed.pipe_id, source)
         endpoints = getattr(account_info, 'endpoints', None)
         check_endpoint_scope(endpoints, address)
-        self_driven = self._drives_itself(components, source)
+        # The source's node, as the rail serves it to the caller: what kind of source it is is its definition's
+        source_component = next(c for c in components if c.get('id') == source)
+        source_nodes = await node_store.resolve(account_info, {'component': source_component}, strict=False)
+        self_driven = self._drives_itself(components, source, source_nodes)
 
         # Step 2: the run's row of the rung table, and a team member's permission
         attribution = caller_attribution(
@@ -2775,7 +2818,11 @@ class TaskServer(DAPBase):
             if running:
                 superseded = running[0]
                 # The run as it is and the version it would move to: either driving itself keeps it on its version
-                was_self_driven = self._drives_itself((superseded.pipeline or {}).get('components') or [], source)
+                was_self_driven = self._drives_itself(
+                    (superseded.pipeline or {}).get('components') or [],
+                    source,
+                    {**superseded.platform_nodes, **superseded.nodes},
+                )
                 if not self_driven and not was_self_driven:
                     repointed = await self._repoint_superseded(
                         superseded, pin, parsed, {**pipeline, 'source': source}, listing, confirmed_at, account_info
@@ -2866,7 +2913,8 @@ class TaskServer(DAPBase):
             account_info: The caller's account.
 
         Returns:
-            The repointed control, or None when the rung no longer publishes ``pin.version``.
+            The repointed control, or None when the rung no longer publishes ``pin.version`` or the version's
+            source, as its spec was built, drives itself.
 
         Raises:
             TaskError, PermissionError, ValueError: The new version's spec is refused, or the control is ending.
@@ -2898,6 +2946,11 @@ class TaskServer(DAPBase):
             owner_account=account_info,
             told=account_info,
         )
+        # The caller read the source's kind before the awaits; the spec was built from the node the rail serves
+        # now. A source that drives itself as built is not repointed, whoever calls: the call is refused as
+        # superseded, and the version starts (with a start's permission check) once this run has stopped
+        if shape.self_driven:
+            return None
 
         # Step 3: whatever holds the control's barrier finishes first (a restart, a submit's values, a request
         # telling its run began), then the control as it is after the awaits
@@ -5549,9 +5602,9 @@ class TaskServer(DAPBase):
                 )
 
         # The checks every spec passes, a restart's included: the source
-        # stamped, the project id required, the address grammar, the
-        # format marker and the parameters map; the address
-        # and the source's provider come from the pipeline that passed
+        # stamped, the project id required, the address grammar and the
+        # format marker; the address and the source's provider come from the
+        # pipeline that passed (the parameters map is checked with its nodes)
         self._admit_spec(control)
 
         # The rung and the handle. The rung is STAMPED from the audience that
@@ -5599,6 +5652,9 @@ class TaskServer(DAPBase):
         # the global key and the hosted policy. A node's cloud database is not
         # among them: it is authorized per handle at its open (R7 §7.5)
         shape = await self._build_spec(control, args, owner_account=owner_account, told=owner_account)
+        # A name call's start (``_start_from_pin``) checked the source's kind before the nodes were resolved for the
+        # run: checked again on the spec as built, before anything is acquired
+        self._require_control_of_self_driven(control, shape, owner_account)
         key = shape.key
 
         def _same_spec(existing: TaskControl) -> bool:
@@ -5808,9 +5864,10 @@ class TaskServer(DAPBase):
         stored copy and a started one compare equal; its ``project_id`` is
         required; the project id, the source and every component id are held
         to the address grammar; the pipeline must carry its format marker
-        (the root ``schema: 2``); the ``parameters`` map is checked. A
-        ``${...}`` in the pipeline is text, passed on as written. The address and the source component's
-        provider are set from the pipeline that passed.
+        (the root ``schema: 2``). A ``${...}`` in the pipeline is text, passed
+        on as written. The address and the source component's provider are
+        set from the pipeline that passed. The ``parameters`` map is checked
+        by ``_build_spec``, once the nodes it targets are resolved.
 
         Args:
             control: The control the spec is checked on (a new one, or a
@@ -5818,8 +5875,8 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a missing ``project_id``
-                (``field='project_id'``), a broken address grammar, a
-                pipeline without its format marker or a malformed parameters map.
+                (``field='project_id'``), a broken address grammar or a
+                pipeline without its format marker.
             ValueError: The source component is not in the pipeline.
         """
         # Step 1: the resolved source stamped, and a config for the source
@@ -5839,11 +5896,9 @@ class TaskServer(DAPBase):
 
         # Step 3: the address grammar (single dot-free segments), then the
         # format marker (a deployment run and a run of an app's own pipe run
-        # a registry version, as validate of that pipe says), then the
-        # parameters map
+        # a registry version, as validate of that pipe says)
         validate_component_ids(control.pipeline)
         _require_format(control.pipeline, version=_runs_a_version(control))
-        _require_valid_parameters(control.pipeline)
 
         # Step 4: the address, and the provider of the source component
         control.address = build_address(control.developer_id, control.project_id, control.source)
@@ -5863,6 +5918,7 @@ class TaskServer(DAPBase):
         owner_account: Optional[AccountInfo],
         told: Optional[AccountInfo] = None,
         roots: Optional[Tuple[Any, ...]] = None,
+        nodes: Optional[Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]] = None,
         record: bool = True,
     ) -> EngineShape:
         """
@@ -5889,6 +5945,11 @@ class TaskServer(DAPBase):
                 them, kept as they are instead of resolved through
                 ``owner_account``: a restart by another person of the same
                 pipeline (``restart_task``). None resolves them.
+            nodes: The run's published and seeded nodes (``TaskControl.nodes``,
+                ``TaskControl.platform_nodes``) as its person was served them,
+                kept instead of resolved through ``owner_account``'s rungs: a
+                restart by another person of the same pipeline. None resolves
+                them.
             record: Whether the credential resolution records the run's
                 requirements (``resolve_credentials``): False for a restart by
                 another person (``restart_task``), which runs the run's own
@@ -5899,23 +5960,39 @@ class TaskServer(DAPBase):
             arguments and whether its source drives itself.
 
         Raises:
-            TaskError: TASK_INVALID_ARGUMENT for a root the owner cannot reach,
-                or a pipeline writing the server's ``credential`` key;
-                TASK_ENGINE_START_FAILED for a spec that cannot be keyed;
-                TASK_AUTH_REQUIRED naming every node no keyring row can be
-                chosen for.
+            TaskError: TASK_INVALID_ARGUMENT for a malformed parameters map, a
+                root the owner cannot reach, or a pipeline writing the server's
+                ``credential`` key; TASK_ENGINE_START_FAILED for a spec that
+                cannot be keyed; TASK_AUTH_REQUIRED naming every node no keyring
+                row can be chosen for.
             OutOfCreditsError: A dev run whose org may not spend.
             ValueError: A pre-launch refusal (a node's variable
                 still set on the engine, the hosted policy, or on a hosted
                 engine a pipeline argument its launch would refuse) refuses the
                 spec, or a node's credential cannot be served (a type the
                 server does not know).
-            PermissionError: A spec on ``@public`` declares roots.
+            PermissionError: A spec on ``@public`` declares roots, or names a
+                published node no rung serves its owner.
         """
-        # Step 0: the published nodes the pipeline names, as the owner's rungs serve them; every lookup
-        # of this request sees their definitions, and no other request does
-        control.nodes = await node_store.resolve(owner_account, control.pipeline)
-        node_store.use(control.nodes)
+        from ai.account.node_deploy import with_node_names
+
+        # Step 0: a node of the platform's namespace is named in one form from here on: `rocketride.<type>`
+        # and `<type>` are the same node, and the engine loads it by its type
+        control.pipeline = with_node_names(control.pipeline)
+
+        # The nodes the pipeline names, as the owner's rungs serve them: the published ones (``nodes``,
+        # whose versions the server keeps apart on one disk) and the seeded ones (``platform_nodes``), both
+        # handed to the run when it asks for its nodes over its data channel (node_fetch). Every lookup of
+        # this request sees both kinds' definitions, and no other request does. Another person's restart
+        # keeps the versions the run's person was served, never the ones the restarter's rungs serve
+        if nodes is not None:
+            control.nodes, control.platform_nodes = dict(nodes[0]), dict(nodes[1])
+        else:
+            control.nodes, control.platform_nodes = await node_store.resolve_kinds(owner_account, control.pipeline)
+        node_store.use({**control.platform_nodes, **control.nodes})
+
+        # Step 0b: the parameters map against the nodes it targets, now that their definitions are known
+        _require_valid_parameters(control.pipeline)
 
         # Step 1: the parameters map the pipeline declares (and the caches
         # built for another pipeline go)
@@ -6013,6 +6090,7 @@ class TaskServer(DAPBase):
             launch_args=launch_args,
             self_driven=content.self_driven,
             nodes=control.nodes,
+            platform_nodes=control.platform_nodes,
         )
 
     @staticmethod
@@ -6532,6 +6610,7 @@ class TaskServer(DAPBase):
             self_driven=shape.self_driven,
             app_id=control.app_id,
             nodes=shape.nodes,
+            platform_nodes=shape.platform_nodes,
         )
         return engine
 
@@ -6555,6 +6634,7 @@ class TaskServer(DAPBase):
             launch_args=engine._launch_args or {},
             self_driven=engine.self_driven,
             nodes=engine.nodes,
+            platform_nodes=engine.platform_nodes,
         )
 
     @staticmethod
@@ -6714,7 +6794,9 @@ class TaskServer(DAPBase):
         # about to start with. A shared engine's own start sees only its shape, so this is the check between a
         # dormant control and its new engine; the rules are read now (the engine's environment, the node
         # definitions, whether it is hosted), not when the control was first admitted. No await since the wait
-        # above, so the spec checked is the one captured below
+        # above, so the spec checked is the one captured below. The node definitions are the ones the control
+        # resolved at its start: this request resolved none
+        node_store.use({**control.platform_nodes, **control.nodes})
         refusal = hosted_refusal(control.pipeline)
         if refusal:
             raise ValueError(refusal)
@@ -7085,16 +7167,25 @@ class TaskServer(DAPBase):
             # and ``ttl`` are ignored, and the reply names them (``ignored``).
             # A run with no person (an unattended team, org or public run)
             # has no personal layer to keep
+            from ai.account.node_deploy import with_node_names
+
             launch_args = args
             kept_roots = None
+            kept_nodes = None
             compared: Optional[str] = None
             ignored: Optional[List[str]] = None
             if not self._restarts_as_own_person(control, account_info):
+                # The control's pipeline names its nodes in their one form (``_build_spec``, step 0): the body
+                # is compared in that form, so ``rocketride.<type>`` for ``<type>`` is no change
                 compared = _canonical_pipeline(control.pipeline)
-                if _canonical_pipeline(candidate.pipeline) != compared:
+                if _canonical_pipeline(with_node_names(candidate.pipeline)) != compared:
                     raise TaskPermissionDenied(CONST_RESTART_OTHERS_CHANGED)
                 launch_args = self._spec_launch_args(control)
                 kept_roots = control.roots
+                # The nodes too stay as the run's person was served them: resolved through the restarter's
+                # rungs, the run could be handed another version (the restarter's own @me one) of a node
+                # that runs on the person's connections
+                kept_nodes = (control.nodes, control.platform_nodes)
                 ignored = [name for name in CONST_RESTART_KEPT_FIELDS if name in args]
 
             # Step 3: everything a start resolves for it, the new engine key
@@ -7115,6 +7206,7 @@ class TaskServer(DAPBase):
                 # The restarting person, another person included: the refusal goes to them
                 told=account_info,
                 roots=kept_roots,
+                nodes=kept_nodes,
                 record=compared is None,
             )
 
@@ -7164,6 +7256,7 @@ class TaskServer(DAPBase):
             if compared is not None and (
                 _canonical_pipeline(control.pipeline) != compared
                 or control.roots != kept_roots
+                or (control.nodes, control.platform_nodes) != kept_nodes
                 or self._spec_launch_args(control) != launch_args
             ):
                 raise TaskPermissionDenied(CONST_RESTART_OTHERS_MOVED)

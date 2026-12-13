@@ -233,15 +233,58 @@ public:
 
     //-----------------------------------------------------------------
     ///	@details
-    ///		The nodes tree init() serves. In a dev build (projectDir
-    ///		set): the server's own source tree's nodes/src/nodes, which
-    ///		is the rocketride-server submodule's in a project that holds
-    ///		the server as one (application::serverSourceDir), when that
-    ///		folder exists. Otherwise execDir/nodes, the packaged nodes.
-    ///		Public so a test can give it a fixture layout
+    ///		Loads nodes into this engine. An engine starts with none:
+    ///		init() scans nothing. Each call scans the node sources (the
+    ///		first call only, and only in an engine started
+    ///		--nodes=<folder>: application::nodesSourceDir) and then
+    ///		installed nodes, under execDir/nodes. It registers the node
+    ///		types that are not registered yet and keeps the ones that
+    ///		are, so it can be called again after more nodes are
+    ///		installed, and the sources win over an installed copy.
+    ///
+    ///		With folders, the installed nodes it loads are the shared
+    ///		core and the folders named, and no other: a run names the
+    ///		nodes its pipeline uses, once they are in place and before
+    ///		the pipeline is loaded, so a folder another run installed
+    ///		beside them can neither change a type nor refuse its start;
+    ///		the server names none and so loads the core alone. A folder
+    ///		named that is not there is skipped: its node is one of the
+    ///		node sources, or is refused by name when the pipeline loads.
+    ///		Without folders, every folder under execDir/nodes is
+    ///		loaded: the load of a process that was handed no list (a
+    ///		test, a tool, an engine started by hand)
     //-----------------------------------------------------------------
-    static Path nodesRoot(const Path &projectDir,
-                          const Path &execDir) noexcept;
+    static Error loadInstalled() noexcept;
+    static Error loadInstalled(const std::vector<Text> &folders) noexcept;
+
+    //-----------------------------------------------------------------
+    ///	@details
+    ///		Walks the shared core and the node folders named under a
+    ///		nodes directory, and no other folder of it, and registers
+    ///		what it found, keeping what is registered already. A folder
+    ///		named that is not there is skipped; a name that is not a
+    ///		plain folder name is refused. loadInstalled runs it over
+    ///		execDir/nodes; public so a fixture directory can be loaded
+    ///		in a test
+    //-----------------------------------------------------------------
+    static Error loadNodeFolders(const Path &root,
+                                 const std::vector<Text> &folders) noexcept;
+
+    //-----------------------------------------------------------------
+    ///	@details
+    ///		Makes the first load when none has been made yet. Every read
+    ///		of the registry calls it first, so a process that never
+    ///		asked for a load (a test, a tool, a C++ task) still sees the
+    ///		nodes on disk. A load that fails is logged once and the read
+    ///		goes on with what was registered
+    //-----------------------------------------------------------------
+    static void ensureLoaded() noexcept;
+
+    //-----------------------------------------------------------------
+    ///	@details
+    ///		The installed nodes of an engine: execDir/nodes
+    //-----------------------------------------------------------------
+    static Path installedNodesRoot(const Path &execDir) noexcept;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -253,9 +296,13 @@ public:
     ///		undeclared type refused) and only then is anything
     ///		registered, so a refused directory registers nothing.
     ///		init() runs it over the nodes tree; public so a fixture
-    ///		directory can be loaded in a test
+    ///		directory can be loaded in a test. With keepRegistered, a
+    ///		node type or shared field that is registered already is
+    ///		left as it is and the directory's own definition of it is
+    ///		dropped: the scan of a second root adds, it never replaces
     //-----------------------------------------------------------------
-    static Error loadServices(const Path &path, const Text &mask) noexcept;
+    static Error loadServices(const Path &path, const Text &mask,
+                              bool keepRegistered = false) noexcept;
 
     static ErrorOr<IServices::ServiceDefinitionPtr> getServiceDefinition(
         const Text &type) noexcept;
@@ -354,16 +401,13 @@ private:
     ///		What one directory walk found, registered only once the
     ///		credential types are settled: the global property
     ///		definitions and the service definitions, whose own forms
-    ///		settle the types. root is the directory the walk starts at.
-    ///		digests is what the build's index under root
-    ///		(index.json) names for each node, read once when the walk
-    ///		first meets a folder the node store unpacked (isThisRelease)
+    ///		settle the types. root is the nodes directory the walk is
+    ///		under
     //-----------------------------------------------------------------
     struct Scan {
         Path root;
         ServiceFields fields;
         ServiceDefinitions services;
-        std::optional<std::map<Text, Text>> digests;
     };
 
     //-------------------------------------------------------------
@@ -428,7 +472,8 @@ private:
     static Error readSharedFile(const json::Value &definition,
                                 const Path &definitionPath, Scan &scan);
     static Error settleCredentialTypes(Scan &scan);
-    static bool isThisRelease(Scan &scan, const Text &folder);
+    static Error registerScan(Scan &scan, bool keepRegistered);
+    static Error loadSources();
     static ErrorOr<json::Value> resolveNodeForm(ServiceDefinition &def,
                                                 const ServiceFields &fields,
                                                 const json::Value &block);
@@ -458,6 +503,7 @@ private:
     static Error charge(ServiceContext &context, size_t count) noexcept;
     static Error updateDefinitions(ServiceDefinitions &services,
                                    size_t *total = nullptr);
+    static Error resolveRegistered();
     static ErrorOr<std::optional<ServiceDefinition>> parseDefinition(
         json::Value serviceInfo, const Path &definitionPath);
     static Error registerFactories(const ServiceDefinition &def) noexcept;
