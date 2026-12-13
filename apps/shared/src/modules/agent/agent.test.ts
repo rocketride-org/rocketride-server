@@ -39,7 +39,7 @@ import { StagedFileSystem } from '../vfs/stagedFileSystem';
 import { AgentSession } from './agent';
 import { setAgentHost, type AgentHost } from './host';
 import { CURRENT_MODELS, DEFAULT_MODEL, ModelFailure, modelAmong } from './model';
-import { openChatModel, providersOf, readModelOffers } from './modelEngine';
+import { openChatModel, providersOf, readModelOffers, turnModel } from './modelEngine';
 import type { AgentSessionFile } from './sessions';
 import { FilesystemTools } from './toolkits/filesystem';
 import type { UndoRecord } from './toolkits/undo';
@@ -802,6 +802,22 @@ test('a send to a provider whose node could not be read fails as retryable, and 
 		.catch((error: unknown) => error);
 	assert.ok(absent instanceof ModelFailure);
 	assert.equal(absent.retryable, false);
+});
+
+test("a turn keeps the conversation's model when its provider's node could not be read, and moves to the last pick when a whole read lacks the provider", async (t) => {
+	t.mock.method(console, 'log', () => undefined);
+	const own = { provider: 'openai', model: 'gpt-5.4' } as const;
+	const last = { provider: 'anthropic', model: 'claude-opus-5' } as const;
+
+	const failing = nodeReads(SERVICES, [], new Set(['llm_openai']));
+	const unread = { ...MODEL_READS, getServices: failing.getServices, getService: failing.getService };
+	assert.deepEqual((await turnModel(() => unread as never, [own, last])).choice, own, 'not moved to the last pick over a failed read');
+
+	// A whole read without the provider: the engine has none, so the turn asks the last pick
+	const { llm_openai: _dropped, ...withoutOpenAi } = SERVICES;
+	const whole = nodeReads(withoutOpenAi);
+	const lacking = { ...MODEL_READS, getServices: whole.getServices, getService: whole.getService };
+	assert.deepEqual((await turnModel(() => lacking as never, [own, last])).choice, last);
 });
 
 // =============================================================================
