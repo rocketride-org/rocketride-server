@@ -21,6 +21,8 @@
 // SOFTWARE.
 // =============================================================================
 
+#pragma once
+
 #if ROCKETRIDE_PLAT_WIN
 #define _u16(x) L##x
 #else

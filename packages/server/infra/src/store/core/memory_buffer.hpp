@@ -21,6 +21,8 @@
 // SOFTWARE.
 // =============================================================================
 
+#pragma once
+
 #include <infra.h>
 
 namespace engine::store {

@@ -14,7 +14,7 @@ template <typename D, typename Key, typename Container, typename Compare,
           typename = void>
 class flat_multimap_base
     : public flat_container_base<D, Key, Container, Compare> {
-#include "impl/container_traits.hpp"
+#include "impl/container_traits.ipp"
     using mapped_type = typename value_type::second_type;
     using B = flat_container_base<D, Key, Container, Compare>;
     D const *self() const { return static_cast<D const *>(this); }
@@ -64,7 +64,7 @@ template <typename D, typename Key, typename Container, typename Compare>
 class flat_multimap_base<D, Key, Container, Compare,
                          std::void_t<typename Compare::is_transparent>>
     : public flat_multimap_base<D, Key, Container, Compare, int> {
-#include "impl/container_traits.hpp"
+#include "impl/container_traits.ipp"
     using mapped_type = typename value_type::second_type;
     using B = flat_multimap_base<D, Key, Container, Compare, int>;
     D const *self() const { return static_cast<D const *>(this); }
@@ -100,7 +100,7 @@ class flat_multimap
           typename Container::value_type::first_type, Container, Compare> {
 #define FLATNAME flat_multimap
 #define FLATKEY typename Container::value_type::first_type
-#include "impl/class_def.hpp"
+#include "impl/class_def.ipp"
 #undef FLATNAME
 #undef FLATKEY
 };

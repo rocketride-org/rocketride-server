@@ -190,7 +190,7 @@ struct first_compare {
 template <typename D, typename Key, typename Container, typename Compare,
           typename = void>
 class flat_container_base {
-#include "container_traits.hpp"
+#include "container_traits.ipp"
     D const *self() const { return static_cast<D const *>(this); }
     D *self() { return static_cast<D *>(this); }
 
@@ -386,7 +386,7 @@ template <typename D, typename Key, typename Container, typename Compare>
 class flat_container_base<D, Key, Container, Compare,
                           std::void_t<typename Compare::is_transparent>>
     : public flat_container_base<D, Key, Container, Compare, int> {
-#include "container_traits.hpp"
+#include "container_traits.ipp"
     D const *self() const { return static_cast<D const *>(this); }
     D *self() { return static_cast<D *>(this); }
     using B = flat_container_base<D, Key, Container, Compare, int>;
