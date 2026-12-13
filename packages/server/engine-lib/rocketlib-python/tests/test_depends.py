@@ -2465,10 +2465,19 @@ class TestRunEnvironment:
                 modes.append('failed')
 
         monkeypatch.setattr(depends.subprocess, 'Popen', AlwaysFails)
-        with pytest.raises(RuntimeError, match='Failed to install'):
+        with pytest.raises(RuntimeError, match='Failed to install') as online_failure:
             depends.install_nodes()
 
         assert modes == ['offline', 'online', 'failed']
+        assert depends._FROM_CACHE_ALONE not in str(online_failure.value), 'it was never tried from the cache alone'
+
+        # Offline again and failing both times: the error carries the failure from the wheel cache alone too
+        monkeypatch.setenv('UV_OFFLINE', '1')
+        with pytest.raises(RuntimeError, match='Failed to install') as both_failed:
+            depends.install_nodes()
+
+        assert modes == ['offline', 'online', 'failed', 'failed', 'failed']
+        assert f' | {depends._FROM_CACHE_ALONE}Failed to install' in str(both_failed.value)
 
     def test_the_joint_resolve_starts_from_the_wheel_cache_again_when_the_run_was_offline(self, run, monkeypatch):
         """The compile under the base failed and its retry with the network cleared UV_OFFLINE: it is set
@@ -2653,15 +2662,57 @@ class TestRunEnvironment:
         self._node(run, 'llm_x')
         self._installed(run.site, 'pyjwt', '2.13.0')
         run.fail.add('nodes-under-base')
-        events = []
-        monkeypatch.setattr(depends, '_heartbeat_thread', None)
-        monkeypatch.setattr(depends, '_start_heartbeat', lambda: events.append(('heartbeat', bool(run.held))))
-        monkeypatch.setattr(depends, 'bootstrap', lambda: events.append(('bootstrap', bool(run.held))))
+        events = self._track_heartbeat(run, monkeypatch)
 
         depends.install_nodes()
 
-        assert events[:2] == [('heartbeat', False), ('bootstrap', True)]
+        # One heartbeat over all of it: started before the lock is taken, stopped after the install, and no
+        # step inside starts or stops another
+        assert events == [('start', False), ('bootstrap', True), ('stop', 1)]
+        assert depends._heartbeat_thread is None
         assert self._kinds(run) == ['base', 'nodes', 'joint', 'nodes', 'moved']
         assert [call.locked for call in run.calls] == [True, False, False, False, False]
         assert [install.locked for install in run.installs] == [False]
         assert run.held == []
+
+    def test_a_files_own_install_runs_under_one_heartbeat_started_once_the_lock_is_released(self, run, monkeypatch):
+        """depends(<own file>) in an environment: one heartbeat over the resolve, the moved base packages and
+        the file's closure, stopped after the last install; no step inside starts or stops another.
+        """
+        depends.use_environment(str(run.env))
+        node_requirements = self._node(run, 'llm_x')
+        self._installed(run.site, 'pyjwt', '2.13.0')
+        run.fail.add('nodes-under-base')
+        run.file_pins = 'alpha==2.0\n'
+        events = self._track_heartbeat(run, monkeypatch)
+
+        depends.depends(str(node_requirements))
+
+        assert events == [('bootstrap', True), ('start', False), ('stop', 2)]
+        assert depends._heartbeat_thread is None
+        assert self._kinds(run) == ['base', 'nodes', 'joint', 'nodes', 'moved', 'file']
+        assert [install.lines for install in run.installs] == [['pyjwt==2.0.0'], ['alpha==2.0']]
+
+    @staticmethod
+    def _track_heartbeat(run, monkeypatch):
+        """Replace the heartbeat with one that is seen running, as the real one is, and record its events.
+
+        A start sets ``depends._heartbeat_thread`` and a stop clears it, so a step that owns a heartbeat only
+        when none runs behaves as it does for real. Returns the events: ('start', lock held),
+        ('bootstrap', lock held), ('stop', installs done by then).
+        """
+        events = []
+
+        def start():
+            events.append(('start', bool(run.held)))
+            depends._heartbeat_thread = object()
+
+        def stop():
+            events.append(('stop', len(run.installs)))
+            depends._heartbeat_thread = None
+
+        monkeypatch.setattr(depends, '_heartbeat_thread', None)
+        monkeypatch.setattr(depends, '_start_heartbeat', start)
+        monkeypatch.setattr(depends, '_stop_heartbeat', stop)
+        monkeypatch.setattr(depends, 'bootstrap', lambda: events.append(('bootstrap', bool(run.held))))
+        return events

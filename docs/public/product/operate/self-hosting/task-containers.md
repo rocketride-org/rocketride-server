@@ -147,8 +147,8 @@ so neither the container's settings nor its task file hold it.
 The node image holds a cache of the wheels its nodes need (`/opt/uv-cache`),
 not the packages installed. The image build fills it one node at a time: the
 packages the engine itself installs, then, for each node, what a task that
-uses that node alone installs. torch is in it too, at the build the engine
-pins.
+uses that node alone installs. The local inference runtimes, torch and
+onnxruntime, are not in it.
 
 A task works out the versions of the packages its own nodes need as it starts,
 before it loads anything. What a node adds is installed into a folder of the
@@ -156,8 +156,9 @@ task's own when the node asks for it.
 The image ships the versions of the engine's own packages worked out, and a
 node is installed under them. A node that needs another version of one of
 those packages gets that version in the task's own folder, for that task
-alone. Two nodes of one pipeline that cannot be installed together are
-refused, by name. By default a task starts
+alone; working that out takes the network (see below), since the engine's
+own packages are then worked out again with it. Two nodes of one pipeline
+that cannot be installed together are refused, by name. By default a task starts
 with
 `UV_OFFLINE=1`, so uv first takes everything from the cache and asks no package
 index: a second or two for `llm_openai`'s packages, with no internet access,
