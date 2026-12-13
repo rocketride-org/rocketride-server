@@ -58,6 +58,7 @@ import mimetypes
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from ..core import DAPClient, PipeException
+from ..core.constants import SUBMIT_INLINE_MAX
 from ..types import PIPELINE_RESULT, PipelineTraceLevel, UPLOAD_RESULT
 
 # A just-registered pipeline's per-pipe data listener can occasionally still be
@@ -309,11 +310,12 @@ class DataMixin(DAPClient):
             if body.get('controlId'):
                 self._token = body['controlId']
 
-            # If an SSE callback was provided, subscribe (the server narrows by
-            # slot) and register under the request tree: the slot is reused by
-            # the next binding once this pipe closes, the traceId never is
+            # If an SSE callback was provided, register it under the request
+            # tree: the slot is reused by the next binding once this pipe
+            # closes, the traceId never is. No subscription is sent: the
+            # server delivers a tree's events to the connection that opened
+            # it, whatever that connection subscribed to
             if self._on_sse is not None and self._pipe_id is not None and self._trace_id is not None:
-                await self._client.set_events(self._token, ['SSE'], pipe_id=self._pipe_id)
                 self._client._register_sse_pipe(self._trace_id, self._on_sse)
 
             return self
@@ -413,13 +415,9 @@ class DataMixin(DAPClient):
             finally:
                 self._closed = True
 
-                # Unregister SSE callback and scoped monitor subscription
+                # Unregister the SSE callback
                 if self._on_sse is not None and self._pipe_id is not None and self._trace_id is not None:
                     self._client._unregister_sse_pipe(self._trace_id)
-                    try:
-                        await self._client.set_events(self._token, [], pipe_id=self._pipe_id)
-                    except Exception:
-                        pass  # Best-effort cleanup
 
         async def cancel(self) -> None:
             """
@@ -689,6 +687,17 @@ class DataMixin(DAPClient):
         else:
             raise ValueError('data must be either a string or bytes')
 
+        # A small payload goes in ONE request: the server opens, writes and
+        # closes for it (a streamed pipe is three round trips for the same
+        # result). A larger payload, and a server that does not know the
+        # request, keep the pipe below
+        if len(buffer) <= SUBMIT_INLINE_MAX and not getattr(self, '_process_unsupported', False):
+            sent, body = await self._process(
+                token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, buffer, params, on_sse
+            )
+            if sent:
+                return body
+
         # Create and use a temporary pipe for the data
         pipe = await self.pipe(
             token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, on_sse=on_sse, params=params
@@ -707,6 +716,73 @@ class DataMixin(DAPClient):
                 except Exception:
                     pass  # Ignore cleanup errors
             raise
+
+    async def _process(
+        self,
+        token: str,
+        objinfo: Optional[Dict[str, Any]],
+        mimetype: Optional[str],
+        buffer: bytes,
+        params: Optional[Dict[str, Any]] = None,
+        on_sse=None,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """
+        Send a whole small payload in one ``process`` request: what a pipe's open, write and close do together.
+
+        The request's SSE events reach ``on_sse`` by the request's own
+        number: the callback is registered under it before the request is
+        sent, and the server stamps the number on this connection's copy of
+        each event (``requestSeq``), so none is missed while the request runs.
+
+        Args:
+            token: The control id, or an address the server resolves as an open does.
+            objinfo: The object info as the pipe's open would send it.
+            mimetype: The MIME type; None is ``application/octet-stream``, the pipe's own default.
+            buffer: The payload.
+            params: Per-call parameter values by public name.
+            on_sse: async ``callback(type, data)`` for the request's SSE events, or None.
+
+        Returns:
+            ``(True, body)`` with the close body when the server ran the request; ``(False, {})`` when the
+            server does not know the request (an older one): nothing ran there, the caller streams through a
+            pipe, and this client asks no more.
+
+        Raises:
+            PipeException: The server refused the request or the pipeline failed it.
+        """
+        request = self.build_request(
+            'rrext_process',
+            arguments={
+                'subcommand': 'process',
+                'object': objinfo if objinfo is not None else {},
+                'mimeType': mimetype or 'application/octet-stream',
+                **({'params': params} if params else {}),
+                'data': buffer,
+            },
+            token=token,
+        )
+        seq = request.get('seq')
+        if on_sse is not None and isinstance(seq, int):
+            self._register_sse_request(seq, on_sse)
+        try:
+            response = await self.request(request)
+        finally:
+            if on_sse is not None and isinstance(seq, int):
+                self._unregister_sse_request(seq)
+        if not self.did_fail(response):
+            # The server runs one-frame requests and stamps their events: submit() may
+            # deliver inline with an SSE callback from now on (ExecutionMixin.submit)
+            self._process_supported = True
+            return True, response.get('body', {})
+        message = response.get('message')
+        message = '' if message is None else str(message)
+        # A server from before the request existed refuses the subcommand before any pipe is taken
+        if 'Invalid subcommand' in message and 'process' in message:
+            self._process_unsupported = True
+            return False, {}
+        response = dict(response)
+        response['message'] = message or 'Failed to process the data.'
+        raise PipeException(response)
 
     async def send_files(
         self,

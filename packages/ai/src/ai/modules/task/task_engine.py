@@ -3302,8 +3302,8 @@ class TaskEngine(DAPBase):
         # Get the arguments
         args = data.get('arguments', {})
 
-        # See if a provider was specified
-        if args.get('subcommand', '') == 'open':
+        # See if a provider was specified (on the frame that takes the pipe: an open, or a one-frame process)
+        if args.get('subcommand', '') in ('open', 'process'):
             # Get the specified provider (if any)
             provider = args.get('provider', None)
 
@@ -3448,6 +3448,24 @@ class TaskEngine(DAPBase):
             str: The wire traceId.
         """
         return f'{self._server.node_id}.{self.engine_id}.{trace_id}'
+
+    def next_trace(self) -> int:
+        """
+        The bare trace id of the next request this server sends the engine: 1, 2, 3 ...
+
+        The server numbers its requests itself, so a request's tree has its
+        owner (``trace_owners.claim``) before the request runs and every event
+        its pipe emits carries a number the server already holds. The engine
+        starts the tree under the number (``getPipe(traceId=)``) and numbers
+        the trees it starts itself from 2^40, so the two never meet. The
+        count runs on across a relaunch: with the launch's prefix
+        (``trace_ref``) a number is never used twice.
+
+        Returns:
+            int: The number.
+        """
+        self._trace_numbers = getattr(self, '_trace_numbers', 0) + 1
+        return self._trace_numbers
 
     def admit_binding(
         self, correlation_id: str, control_key: str, caller: Optional['AccountInfo'], *, dispatch: bool = False

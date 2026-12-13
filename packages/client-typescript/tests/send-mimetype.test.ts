@@ -26,8 +26,8 @@
  * A string with no `mimetype` opened the pipe as `application/octet-stream` — the pipe's own
  * default, for data nothing has looked at — so a node that branches on text took the branch for
  * bytes, on the one call shape where the type is not a guess: a string IS text, and `send()` has
- * just encoded it as UTF-8. These cases read the type off the open frame, which is what the server
- * sees, rather than off the DataPipe's field. The Python client changes with this one.
+ * just encoded it as UTF-8. These cases read the type off the frame that takes the pipe, which is
+ * what the server sees, rather than off the DataPipe's field. The Python client changes with this one.
  */
 
 import { describe, expect, it } from '@jest/globals';
@@ -36,37 +36,46 @@ import { RocketRideClient } from '../src/client/client';
 
 type Packet = Record<string, unknown>;
 
-/** Send one payload through a client whose requests are answered from here, and read the open frame. */
-async function openFrameType(data: string | Uint8Array, mimetype?: string): Promise<unknown> {
+/**
+ * Send one payload through a client whose requests are answered from here, and read the type off
+ * the frame that takes the pipe: the one `process` frame a small payload goes in, or (`streamed`)
+ * the open frame of the pipe a client streams through to a server that does not know that request.
+ */
+async function openFrameType(data: string | Uint8Array, mimetype?: string, streamed = false): Promise<unknown> {
 	const sent: Packet[] = [];
 	const client = new RocketRideClient({ uri: 'ws://127.0.0.1:9', auth: 'test' });
 	(client as unknown as { request: (request: Packet) => Promise<Packet> }).request = async (request: Packet) => {
+		if (streamed && (request.arguments as Packet).subcommand === 'process') {
+			return { success: false, message: 'Invalid subcommand process' };
+		}
 		sent.push(request);
 		return { success: true, body: { pipeId: 7 } };
 	};
 
 	await client.send('acme.docBrain', data, {}, mimetype);
 
-	expect((sent[0].arguments as Packet).subcommand).toBe('open');
+	expect((sent[0].arguments as Packet).subcommand).toBe(streamed ? 'open' : 'process');
 	return (sent[0].arguments as Packet).mimeType;
 }
 
-describe('the type send() opens a pipe as', () => {
+describe.each([false, true])('the type send() opens a pipe as (streamed: %s)', (streamed) => {
 	it('sends a string as text', async () => {
-		expect(await openFrameType('Analyse this text for sentiment')).toBe('text/plain');
+		expect(await openFrameType('Analyse this text for sentiment', undefined, streamed)).toBe('text/plain');
 	});
 
 	it('still obeys an explicit type', async () => {
 		// Detection is a default, not an override
-		expect(await openFrameType('{"name":"John"}', 'application/json')).toBe('application/json');
+		expect(await openFrameType('{"name":"John"}', 'application/json', streamed)).toBe('application/json');
 	});
 
 	it('still sends binary as octet-stream', async () => {
 		// The control: nothing can be detected from bytes without reading them, so the old default
 		// stands, and the detection must not widen into "everything is text"
-		expect(await openFrameType(new Uint8Array([0, 1, 2]))).toBe('application/octet-stream');
+		expect(await openFrameType(new Uint8Array([0, 1, 2]), undefined, streamed)).toBe('application/octet-stream');
 	});
+});
 
+describe('the type a pipe opens as', () => {
 	it('still opens a pipe given no type as octet-stream', async () => {
 		// The second control: `pipe()` is opened before anything is written, so it has nothing to
 		// detect from, and this change is about the one entry point that holds the payload already

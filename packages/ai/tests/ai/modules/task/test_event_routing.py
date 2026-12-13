@@ -656,6 +656,97 @@ async def test_a_borrowed_tool_pipe_is_claimed_and_released_in_one_frame(catalog
 
 
 @pytest.mark.asyncio
+async def test_a_one_frame_requests_tree_is_its_controls_before_the_frame_goes_out(catalog, engines, monkeypatch):
+    """The server numbers the tree, so it is claimed (with the opener's own number) while the engine still runs it."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    during = {}
+
+    async def send(self, request):
+        """The engine: the tree runs under the number the server's ``_caller`` named."""
+        arguments = request['arguments']
+        tree = self.trace_ref(arguments['_caller']['traceId'])
+        owner = ts.trace_owners.owner(tree)
+        during.update(tree=tree, owner=(owner.control_key, owner.conn_id, owner.request_seq, owner.late))
+        during['stamped'] = ts._for_opener({'event': 'apaevt_sse', 'body': {'traceId': tree, 'type': 'x'}}, 1)
+        during['other'] = ts._for_opener({'event': 'apaevt_sse', 'body': {'traceId': tree, 'type': 'x'}}, 2)
+        during['frame'] = (arguments['subcommand'], arguments['data'], arguments['correlationId'])
+        return {'body': {'objects': 1, 'traceId': tree}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+    request = {
+        'command': 'rrext_process',
+        'seq': 41,
+        'arguments': {'subcommand': 'process', 'object': {'name': 'x'}, 'mimeType': 'text/plain', 'data': b'12345'},
+    }
+    body = (await DataCommands.on_rrext_process(conn, request))['body']
+
+    # While the frame ran: the tree was the control's, under the opener's number of the request
+    assert during['owner'] == (control.key, 1, 41, False)
+    assert during['frame'][:2] == ('process', b'12345') and during['frame'][2]
+    # Only the opener's copy of an event names the request by that number
+    assert during['stamped']['body'] == {'traceId': during['tree'], 'type': 'x', 'requestSeq': 41}
+    assert 'requestSeq' not in during['other']['body']
+    # Answered as an open is (its control) with the close's body; the binding counted once and its tree released
+    assert (body['objects'], body['traceId'], body['controlId']) == (1, during['tree'], control.control_id)
+    assert (control.stats.totalCount, control.stats.completedCount, control.stats.completedSize) == (1, 1, 5)
+    assert ts.trace_owners.owner(during['tree']).late is True
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_the_engine_fails_counts_failed_and_releases_its_tree(catalog, engines, monkeypatch):
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    seen = {}
+
+    async def send(self, request):
+        seen['tree'] = self.trace_ref(request['arguments']['_caller']['traceId'])
+        raise RuntimeError('gone')
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+
+    with pytest.raises(RuntimeError):
+        await _frame(conn, subcommand='process', object={'name': 'x'}, mimeType='text/plain', data=b'123')
+    assert (control.stats.totalCount, control.stats.failedCount, control.stats.failedSize) == (1, 1, 3)
+    assert ts.trace_owners.owner(seen['tree']).late is True
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_names_no_pipe(catalog, engines, engine_log):
+    """It opens, writes and closes its own: a pipeId would land it on another request's."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain')
+    sent = len(engine_log)
+
+    with pytest.raises(ValueError, match='names no pipeId'):
+        await _frame(conn, subcommand='process', pipeId=1, object={'name': 'x'}, mimeType='text/plain', data=b'1')
+    assert len(engine_log) == sent
+
+
+@pytest.mark.asyncio
+async def test_an_open_on_an_engine_that_numbers_its_own_trees_is_claimed_under_the_id_it_answered(
+    catalog, engines, engine_log
+):
+    """An engine from before the server's numbers answers its own id: that one is the control's, the server's is let go."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+
+    await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain')
+
+    served = engine_log[0]['_caller']['traceId']
+    numbered = ts.trace_owners.owner(f'1.1.{served}')
+    assert served != 7 and (numbered is None or numbered.late is True)
+    assert ts.trace_owners.owner('1.1.7').late is False
+
+
+@pytest.mark.asyncio
 async def test_a_controls_copy_of_an_event_carries_its_publications_audience(catalog, engines):
     """A deployment row's teamId is its audience; the events of the run it started carry the same string (plan 2.5)."""
     from ai.modules.task.task_control import DeploymentRef

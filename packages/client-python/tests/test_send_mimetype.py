@@ -26,11 +26,15 @@ What type ``send()`` opens the pipe as, which the documentation has always promi
 A string with no ``mimetype`` opened the pipe as ``application/octet-stream`` -- the pipe's own
 default, for data nothing has looked at -- so a node that branches on text took the branch for
 bytes, on the one call shape where the type is not a guess: a str IS text, and ``send()`` has just
-encoded it as UTF-8. These cases read the type off the open frame, which is what the server sees,
-rather than off the DataPipe's field.
+encoded it as UTF-8. These cases read the type off the frame that takes the pipe, which is what the
+server sees, rather than off the DataPipe's field: the one ``process`` frame a small payload goes
+in, and the open frame of the pipe a client streams through against a server that does not know
+that request.
 """
 
 import asyncio
+
+import pytest
 
 from rocketride.mixins.data import DataMixin
 
@@ -61,11 +65,20 @@ class _Scripted:
         await self.client.on_receive(response)
 
 
-def _open_frame_type(data, mimetype=None):
-    """Send one payload and return the ``mimeType`` the open frame carried."""
+def _frame_type(data, mimetype=None, streamed=False):
+    """
+    Send one payload and return the ``mimeType`` of the frame that takes the pipe.
+
+    Args:
+        data: The payload.
+        mimetype: The type the caller names, or None.
+        streamed: True for a client that streams through a pipe (its server does not know the
+            one-frame request): the frame is the pipe's open. Otherwise it is the ``process`` frame.
+    """
     transport = _Scripted()
     client = DataMixin(module='TEST', transport=transport)
     transport.client = client
+    client._process_unsupported = streamed
 
     loop = asyncio.new_event_loop()
     try:
@@ -73,26 +86,81 @@ def _open_frame_type(data, mimetype=None):
     finally:
         loop.close()
 
-    assert transport.sent[0]['arguments']['subcommand'] == 'open'
+    assert transport.sent[0]['arguments']['subcommand'] == ('open' if streamed else 'process')
     return transport.sent[0]['arguments']['mimeType']
 
 
-def test_a_string_is_sent_as_text():
+@pytest.mark.parametrize('streamed', [False, True])
+def test_a_string_is_sent_as_text(streamed):
     """The promise the docstring makes ("auto-detected if not specified"), kept."""
-    assert _open_frame_type('Analyse this text for sentiment') == 'text/plain'
+    assert _frame_type('Analyse this text for sentiment', streamed=streamed) == 'text/plain'
 
 
-def test_an_explicit_type_still_wins_over_the_detection():
+@pytest.mark.parametrize('streamed', [False, True])
+def test_an_explicit_type_still_wins_over_the_detection(streamed):
     """Detection is a default, not an override: a caller who names the type is obeyed."""
-    assert _open_frame_type('{"name": "John"}', 'application/json') == 'application/json'
+    assert _frame_type('{"name": "John"}', 'application/json', streamed=streamed) == 'application/json'
 
 
-def test_bytes_are_still_sent_as_octet_stream():
+@pytest.mark.parametrize('streamed', [False, True])
+def test_bytes_are_still_sent_as_octet_stream(streamed):
     """Nothing can be detected from bytes without reading them, so the old default stands.
 
     The control for the case above: the detection must not widen into "everything is text".
     """
-    assert _open_frame_type(b'\x00\x01\x02binary') == 'application/octet-stream'
+    assert _frame_type(b'\x00\x01\x02binary', streamed=streamed) == 'application/octet-stream'
+
+
+def test_a_small_payload_goes_in_one_frame_with_its_data():
+    """What an open, a write and a close carried, in the one request: the object info, the type and the data."""
+    transport = _Scripted()
+    client = DataMixin(module='TEST', transport=transport)
+    transport.client = client
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(client.send(CONTROL_ID, 'hello', {'name': 'q'}, params={'tone': 'dry'}))
+    finally:
+        loop.close()
+
+    assert len(transport.sent) == 1
+    arguments = transport.sent[0]['arguments']
+    assert arguments['subcommand'] == 'process' and arguments['token'] == CONTROL_ID
+    assert arguments['object'] == {'name': 'q', 'size': 5} and arguments['data'] == b'hello'
+    assert arguments['params'] == {'tone': 'dry'}
+
+
+def test_a_server_that_does_not_know_the_request_gets_the_pipe_and_is_not_asked_again():
+    """An older server refuses the subcommand before any pipe is taken: the payload streams, now and after."""
+
+    class _Older(_Scripted):
+        async def send(self, message) -> None:
+            if message['arguments']['subcommand'] != 'process':
+                await super().send(message)
+                return
+            self.sent.append(message)
+            await self.client.on_receive(
+                {
+                    'type': 'response',
+                    'request_seq': message['seq'],
+                    'success': False,
+                    'message': 'Invalid subcommand process',
+                }
+            )
+
+    transport = _Older()
+    client = DataMixin(module='TEST', transport=transport)
+    transport.client = client
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(client.send(CONTROL_ID, 'one'))
+        loop.run_until_complete(client.send(CONTROL_ID, 'two'))
+    finally:
+        loop.close()
+
+    sent = [message['arguments']['subcommand'] for message in transport.sent]
+    assert sent == ['process', 'open', 'write', 'close', 'open', 'write', 'close']
 
 
 def test_a_pipe_opened_with_no_type_is_still_octet_stream():

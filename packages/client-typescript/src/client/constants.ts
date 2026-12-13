@@ -67,7 +67,7 @@ export const CONST_SOCKET_TIMEOUT = 180;
 
 /**
  * submit() data up to this many bytes travels inline in ONE request; larger
- * payloads (and every call with onSSE) stream through pipe open/write/close.
+ * payloads stream through pipe open/write/close. send() and chat() send a payload of that size in ONE request too.
  * One shared constant with the server and the Python SDK (1 MiB).
  */
 export const SUBMIT_INLINE_MAX = 1024 * 1024;

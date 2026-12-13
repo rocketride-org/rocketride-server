@@ -152,8 +152,8 @@ def test_a_late_event_of_a_closed_pipe_never_reaches_the_next_pipe_on_its_slot()
     assert list(client._sse_pipe_callbacks) == ['n.e.2']
 
 
-def test_the_subscription_still_names_the_slot_and_close_releases_the_tree():
-    """The server narrows an SSE subscription by slot; the callback is gone once the pipe closes."""
+def test_a_pipe_asks_for_no_subscription_and_close_releases_the_tree():
+    """The server sends a request's SSE to the connection that opened it; the callback is gone once the pipe closes."""
     client, _ = _make_client([{'pipeId': 7, 'traceId': 'n.e.1'}, {}])
 
     async def on_sse(kind, data):
@@ -166,5 +166,64 @@ def test_the_subscription_still_names_the_slot_and_close_releases_the_tree():
         await pipe.close()
 
     _run(run())
-    assert client.subscriptions == [('tok', ['SSE'], 7), ('tok', [], 7)]
+    assert client.subscriptions == []
     assert client._sse_pipe_callbacks == {}
+
+
+def test_a_one_frame_requests_events_reach_its_callback_by_the_requests_number():
+    """
+    A one-frame request is answered only when it has run, so its events arrive before its traceId is known.
+
+    The server stamps the opener's copy of each with the number the request went out under; the callback is
+    in place before the frame is sent and gone once it is answered, so a late event reaches nobody.
+    """
+
+    class _Running(ScriptedTransport):
+        """Deliver two events of the request, in order, before its answer."""
+
+        async def send(self, message):
+            for kind in ('first', 'second'):
+                event = _sse(3, 'n.e.9', kind)
+                event['body']['requestSeq'] = message['seq']
+                await self.client.on_event(event)
+            await super().send(message)
+
+    transport = _Running([{'answer': 'ok', 'traceId': 'n.e.9'}])
+    client = _SseClient(module='TEST', transport=transport)
+    transport.client = client
+    seen = []
+
+    async def on_sse(kind, data):
+        seen.append(kind)
+
+    async def run():
+        result = await client.send('tok', 'hello', on_sse=on_sse)
+        late = _sse(3, 'n.e.9', 'late')
+        late['body']['requestSeq'] = transport.sent[0]['seq']
+        await client.on_event(late)
+        return result
+
+    result = _run(run())
+    assert [message['arguments']['subcommand'] for message in transport.sent] == ['process']
+    assert result == {'answer': 'ok', 'traceId': 'n.e.9'}
+    assert seen == ['first', 'second']
+    assert client._sse_request_callbacks == {} and client.subscriptions == []
+
+
+def test_an_event_naming_another_requests_number_reaches_nobody():
+    """The number is the request's own: an event stamped for a different request finds no callback."""
+    client, _ = _make_client([])
+    seen = []
+
+    async def on_sse(kind, data):
+        seen.append(kind)
+
+    async def run():
+        client._register_sse_request(5, on_sse)
+        for stamp in (6, True, '5', None):
+            event = _sse(3, 'n.e.9', 'chunk')
+            event['body']['requestSeq'] = stamp
+            await client.on_event(event)
+
+    _run(run())
+    assert seen == []

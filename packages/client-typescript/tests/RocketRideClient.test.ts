@@ -2325,12 +2325,61 @@ describe('RocketRideClient SSE dispatch', () => {
 		expect(seen).toEqual(['second:chunk']);
 		expect(Array.from(client._ssePipeCallbacks.keys())).toEqual([7]);
 		expect(Array.from(client._sseTraceCallbacks.keys())).toEqual(['n.e.2']);
-		// The server still narrows each subscription by slot
-		expect(setEvents.mock.calls).toEqual([
-			['=control/1234abcd', ['SSE'], 7],
-			['=control/1234abcd', [], 7],
-			['=control/1234abcd', ['SSE'], 7],
-		]);
+		// No subscription is asked for: the server sends a request's events to the connection that opened it
+		expect(setEvents.mock.calls).toEqual([]);
+	});
+
+	it("routes a one-frame request's events by the number the frame went out under", async () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		const seen: string[] = [];
+		const frames: DAPMessage[] = [];
+		jest.spyOn(client, 'request').mockImplementation(async (request: DAPMessage) => {
+			// As request() does: the frame is numbered when it is sent, not when it is built
+			request.seq = 4242;
+			frames.push(request);
+			// The request's events arrive while it runs, before its answer names the tree
+			const body = { pipeId: 3, traceId: 'n.e.9', requestSeq: 4242, data: {} };
+			await client.onEvent({ type: 'event', seq: 1, event: 'apaevt_sse', body: { ...body, type: 'first' } });
+			await client.onEvent({ type: 'event', seq: 2, event: 'apaevt_sse', body: { ...body, type: 'second' } });
+			return { type: 'response', seq: 0, success: true, body: { answer: 'ok', traceId: 'n.e.9' } };
+		});
+
+		const result = await client.send('=control/1234abcd', 'hello', {}, 'text/plain', async (type) => {
+			seen.push(type);
+		});
+
+		expect(frames.map((frame) => (frame.arguments as Record<string, unknown>).subcommand)).toEqual(['process']);
+		expect(result).toEqual({ answer: 'ok', traceId: 'n.e.9' });
+		expect(seen).toEqual(['first', 'second']);
+
+		// The callback is gone once the request is answered: a late event reaches nobody
+		await client.onEvent({ type: 'event', seq: 3, event: 'apaevt_sse', body: { traceId: 'n.e.9', requestSeq: 4242, type: 'late', data: {} } });
+		expect(seen).toEqual(['first', 'second']);
+	});
+
+	it('streams through a pipe to a server that does not know the one-frame request, and asks no more', async () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		const sent: string[] = [];
+		jest.spyOn(client, 'request').mockImplementation(async (request: DAPMessage) => {
+			const subcommand = String((request.arguments as Record<string, unknown>).subcommand);
+			sent.push(subcommand);
+			if (subcommand === 'process') {
+				return { type: 'response', seq: 0, success: false, message: 'Invalid subcommand process' };
+			}
+			return { type: 'response', seq: 0, success: true, body: { pipeId: 7 } };
+		});
+
+		await client.send('=control/1234abcd', 'one');
+		await client.send('=control/1234abcd', 'two');
+
+		expect(sent).toEqual(['process', 'open', 'write', 'close', 'open', 'write', 'close']);
+	});
+
+	it('fails a one-frame request the server refuses for any other reason', async () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		jest.spyOn(client, 'request').mockImplementation(async () => ({ type: 'response', seq: 0, success: false, message: 'the parser refused it' }));
+
+		await expect(client.send('=control/1234abcd', 'one')).rejects.toThrow('the parser refused it');
 	});
 });
 
