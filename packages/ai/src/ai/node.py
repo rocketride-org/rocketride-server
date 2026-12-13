@@ -567,7 +567,9 @@ def _install_nodes() -> Optional[List[str]]:
                 node_packages.unpack(module, package.getvalue(), sha256, nodes_dir)
             except (node_packages.NodePackageInvalid, OSError) as e:
                 raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
-            _installed_now.append(folder)
+            # Only a folder this run wrote: unpack keeps a folder with no digest mark (the engine's own copy)
+            if node_packages.digest_of(folder) == sha256:
+                _installed_now.append(folder)
             debug(f'installed node {provider} v{node.get("version")} into {folder}')
         finally:
             try:
@@ -623,6 +625,11 @@ def _open_channel_and_install(server: Optional[Any], future: Optional[Any] = Non
     _channel_signal('1')
     try:
         return _install_nodes()
+    except TaskNodesError:
+        # The run is refused before its nodes' requirements were ever compiled together: what it unpacked
+        # so far is taken away again, as after a compile that fails (``_remove_installed``)
+        _remove_installed()
+        raise
     finally:
         # Whatever happened, the start-up phase ends: the engine must not wait on it
         _channel_signal('2')

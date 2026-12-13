@@ -376,8 +376,10 @@ class TestEnsureConstraints:
 
         assert events == (['compile'] if outer else ['start', 'compile', 'stop'])
 
-    def test_the_heartbeat_stops_when_a_side_file_cannot_be_removed(self, exe_dir, monkeypatch):
-        """The cleanup of the side files failing must not leave this compile's own heartbeat running."""
+    def test_a_side_file_that_cannot_be_removed_hides_no_refusal_and_stops_the_heartbeat(self, exe_dir, monkeypatch):
+        """The cleanup of the side files failing leaves the compile's own refusal, which the caller acts on, and
+        does not leave this compile's own heartbeat running.
+        """
         _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
         events = []
         monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
@@ -399,7 +401,7 @@ class TestEnsureConstraints:
 
         monkeypatch.setattr(depends.os, 'remove', remove)
 
-        with pytest.raises(PermissionError):
+        with pytest.raises(RuntimeError, match='Failed to compile constraints'):
             depends.ensure_constraints()
 
         assert events == ['start', 'stop']

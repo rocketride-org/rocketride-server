@@ -2600,15 +2600,20 @@ class TaskServer(DAPBase):
         Returns:
             True for a listener or a scan, or a source whose kind cannot be read.
         """
+        from ai.account.node_deploy import pipeline_node_name
+
         component = next((c for c in components if c.get('id') == source), None)
         if component is None:
             return True
+        # A stored pipeline may name a platform node by its rail id (``rocketride.webhook``); the engine and
+        # the resolved nodes know it by its one form, and an unknown name would read as a source of no kind
+        provider = str(pipeline_node_name(component.get('provider')) or '')
         try:
             if nodes is None:
-                kind = provider_source_kind(str(component.get('provider') or ''))
+                kind = provider_source_kind(provider)
             else:
                 with node_store.using(nodes):
-                    kind = provider_source_kind(str(component.get('provider') or ''))
+                    kind = provider_source_kind(provider)
         except Exception:
             return True
         return kind != CONST_REQUEST_SOURCE_KIND

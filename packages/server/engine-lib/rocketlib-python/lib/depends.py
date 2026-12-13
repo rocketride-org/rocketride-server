@@ -1284,9 +1284,14 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
                 f'{_COMPILE_FAILED}{e.filename} went away while the constraints were compiled; start again'
             ) from e
         finally:
+            # A side file that cannot be removed is only left behind (the next compile writes over it):
+            # raised here, it would take the place of the compile's own refusal, which the caller acts on
             for leftover in (combined_next, overrides_next):
-                if os.path.exists(leftover):
-                    os.remove(leftover)
+                try:
+                    if os.path.exists(leftover):
+                        os.remove(leftover)
+                except OSError as e:
+                    debug(f'  Could not remove {leftover}: {e}')
     finally:
         # Outside the cleanup above: a side file that cannot be removed must not leave the heartbeat running
         if own_heartbeat:

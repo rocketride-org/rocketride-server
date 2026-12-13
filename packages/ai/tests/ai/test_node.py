@@ -1076,7 +1076,7 @@ def test_a_stale_node_lock_that_cannot_be_removed_is_waited_on_to_the_deadline(m
     assert attempts == [str(lock)]
 
 
-def test_the_start_up_phase_ends_whatever_the_install_did(monkeypatch):
+def test_the_start_up_phase_ends_whatever_the_install_did(monkeypatch, tmp_path):
     signals = []
     monkeypatch.setattr(node, '_channel_signal', lambda *args: signals.append(args))
     listening = SimpleNamespace(server=SimpleNamespace(started=True))
@@ -1092,9 +1092,15 @@ def test_the_start_up_phase_ends_whatever_the_install_did(monkeypatch):
         raise node.TaskNodesError('Refusing to run: node acme.echo could not be fetched (node.fetch: not served)')
 
     monkeypatch.setattr(node, '_install_nodes', refused)
+    # What the run unpacked before the refusal is taken away again: its requirements were never compiled with
+    # the nodes already there, and every later engine start compiles from the whole folder
+    unpacked = tmp_path / 'acme__first'
+    unpacked.mkdir()
+    monkeypatch.setattr(node, '_installed_now', [str(unpacked)])
     with pytest.raises(node.TaskNodesError):
         node._open_channel_and_install(listening)
     assert signals == [('1',), 'install', ('2',)]
+    assert not unpacked.exists()
 
 
 def test_a_listener_not_up_yet_is_announced_later_and_the_run_installs_nothing(monkeypatch):
