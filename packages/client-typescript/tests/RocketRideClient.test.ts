@@ -2396,7 +2396,7 @@ describe('RocketRideClient SSE dispatch', () => {
 
 		await client.onEvent({ type: 'event', seq: 1, event: 'apaext_account', body: { userId: 'u' } });
 
-		expect(client._oneFrame()).toBe(true);
+		expect(client._oneFrame).toBe(true);
 	});
 
 	it('fails a one-frame request the server refuses', async () => {

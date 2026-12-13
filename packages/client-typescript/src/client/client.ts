@@ -325,7 +325,7 @@ export class DataPipe {
 		// connection subscribed to, so no subscription is sent; any other
 		// server narrows a subscription by slot
 		if (this._onSSE !== undefined && this._pipeId !== undefined && this._traceId !== undefined) {
-			if (!this._client._oneFrame()) {
+			if (!this._client._oneFrame) {
 				try {
 					await this._client.setEvents(this._token, ['SSE'], this._pipeId);
 					this._subscribed = true;
@@ -680,7 +680,7 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * @returns True when the server named the feature at this login
 	 */
-	_oneFrame(): boolean {
+	get _oneFrame(): boolean {
 		return (this._connectResult?.serverFeatures ?? []).includes(FEATURE_ONE_FRAME);
 	}
 
@@ -2198,7 +2198,7 @@ export class RocketRideClient extends DAPClient {
 		// with an SSE callback goes inline only to a server that stamps a
 		// one-frame request's events with the request's number (it names the
 		// feature in its login answer); to any other it streams, as it always did
-		const sseInline = onSSE === undefined || this._oneFrame();
+		const sseInline = onSSE === undefined || this._oneFrame;
 		const inline = data !== undefined && sseInline && data.length <= SUBMIT_INLINE_MAX;
 		if (inline) {
 			arguments_.data = data;
@@ -2479,7 +2479,7 @@ export class RocketRideClient extends DAPClient {
 		// closes for it (a streamed pipe is three round trips for the same
 		// result). A larger payload, and a server that does not name the
 		// request among its features, keep the pipe below
-		if (buffer.length <= SUBMIT_INLINE_MAX && this._oneFrame()) {
+		if (buffer.length <= SUBMIT_INLINE_MAX && this._oneFrame) {
 			// The retired option is refused here as the pipe's constructor refuses it
 			refuseTeamOption(team);
 			return await this._process(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, buffer, params, onSSE);
@@ -2781,7 +2781,7 @@ export class RocketRideClient extends DAPClient {
 			// opens, writes and closes for it, and its SSE events reach onSSE by the request's
 			// number. A larger one, and a server that does not name the request among its
 			// features, keep the pipe below
-			if (questionBytes.length <= SUBMIT_INLINE_MAX && this._oneFrame()) {
+			if (questionBytes.length <= SUBMIT_INLINE_MAX && this._oneFrame) {
 				return await this._process(token, objinfo, 'application/rocketride-question', questionBytes, undefined, onSSE);
 			}
 

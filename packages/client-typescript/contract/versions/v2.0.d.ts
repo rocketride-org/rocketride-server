@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 75adab173fa4d230cb8f55fd8be1771b3dd5cede
+// Source commit: 75f3976a909b009a62cfe3001d33bb7f0e98a17a
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -7379,7 +7379,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @returns True when the server named the feature at this login
      */
-    _oneFrame(): boolean;
+    get _oneFrame(): boolean;
     /**
      * Creates a new RocketRideClient instance.
      *
