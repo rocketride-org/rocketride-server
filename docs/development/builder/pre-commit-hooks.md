@@ -19,7 +19,10 @@ When you `git commit`, Lefthook runs these checks **sequentially** on staged fil
 | **gitleaks**    | staged   | Scans for leaked secrets/keys     |
 | **ruff check**  | `*.py`   | Lints Python                      |
 | **ruff format** | `*.py`   | Checks Python formatting          |
+| **clang-format** | `*.{h,hpp,c,cc,cpp,ipp,inl}` | Checks C/C++ formatting against `.clang-format` |
 | **eslint-scripts** | `**/scripts/**/*.{js,cjs,mjs}` | Lints build scripts (the builder and every module's `scripts/` tree) |
+
+`clang-format` is mirrored in CI by the `clang-format` job, which checks every tracked C/C++ source; third-party sources are listed in `.clang-format-ignore`. The hook needs the pinned version on `PATH`: `pip install clang-format==23.1.5` (or `pipx install clang-format==23.1.5`). Other versions format differently, so the clang-format bundled with Visual Studio or the VS Code C/C++ extension can disagree with the check.
 
 `eslint-scripts` is mirrored in CI by the `eslint-scripts` job; run the same check over every build script with `pnpm run lint:scripts`. Build scripts are limited to 120 columns (tabs count as 4); Prettier wraps code to that width (`npx prettier --write <file>`), and long strings, template literals and comments have to be split by hand.
 
@@ -42,6 +45,9 @@ npx prettier --write <file>
 # Fix Python
 ruff check --fix <file>
 ruff format <file>
+
+# Fix C/C++
+clang-format -i <file>
 
 # Re-stage and commit
 git add <file>
