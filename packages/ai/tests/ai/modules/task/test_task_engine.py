@@ -1307,6 +1307,9 @@ _PIPELINE_COPIES = {
     '--dumps': None,
     # The launch line's flag: this launch has no line, so the engine sets none and a pipeline's copy leaves none
     '--launch-line': None,
+    # The folder of node sources: this server was started with none, so the engine sets none, and a
+    # pipeline's copy, which would have its task load code from a folder the pipeline names, leaves none
+    '--nodes': '/tmp/evil-nodes',
 }
 
 
@@ -1594,25 +1597,30 @@ def test_hosted_refusal_asks_the_gate_for_the_shared_host_on_a_hosted_engine_onl
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('available', [True, False])
-async def test_start_puts_the_pipelines_nodes_on_disk_before_the_spawn(monkeypatch, available):
-    """The nodes a pipeline names that the server lacks are unpacked before the
-    engine starts, so its start-up scan loads them; one that cannot be had
-    refuses the launch and nothing is spawned.
+async def test_start_unpacks_none_of_the_pipelines_nodes_before_the_spawn(monkeypatch):
+    """The server puts no node of the pipeline on disk before it starts the
+    engine: the run asks for its nodes itself, over its data channel, once it
+    has started (node_fetch), so the launch goes straight to the spawn. A
+    published node is no exception, under a runtime that shares the server's
+    host as under any other.
     """
+    from ai.account import node_deploy
+    from ai.common import node_packages
+
     import ai.modules.task.task_engine as engine
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     order = []
 
-    def place(pipeline, isolated=False):
-        order.append(('place', [c['provider'] for c in pipeline['components']]))
-        if not available:
-            raise FileNotFoundError('llm_x.rrnode is not in releases server-v1')
-        return ['llm_x']
+    # The two steps that would put a node's files on the server's disk: reading its package and unpacking it
+    async def read_package(node):
+        order.append(('read', node.get('module')))
+        return b''
 
-    monkeypatch.setattr(engine.node_store, 'place', place)
+    monkeypatch.setattr(node_deploy, 'read_package', read_package)
+    monkeypatch.setattr(node_packages, 'unpack', lambda name, *args: order.append(('unpack', name)))
     t = _task(source='src', pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'llm_x'}]})
+    t.nodes = {'acme.echo': {'module': 'acme__echo', 'sha256': 'a' * 64, 'version': 1}}
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._server = MagicMock(_config={})
     t._launch_args = {}
@@ -1633,10 +1641,10 @@ async def test_start_puts_the_pipelines_nodes_on_disk_before_the_spawn(monkeypat
         raise Launched()
 
     monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
-    with pytest.raises(Launched if available else RuntimeError, match=None if available else "pipeline's nodes"):
+    with pytest.raises(Launched):
         await TaskEngine.start_task(t)
 
-    assert order == ([('place', ['llm_x']), ('spawn',)] if available else [('place', ['llm_x'])])
+    assert order == [('spawn',)]
     # A start that fails ends the run, whichever step refused it
     t._terminated.assert_awaited_once()
 
@@ -1690,37 +1698,6 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
         assert (spec.hosted, spec.shared_host) == (True, True)
         assert not {'HOME', 'USERPROFILE'} & set(spec.env)
     assert list(_launch_homes_in_tmp_path.iterdir()) == []
-
-
-@pytest.mark.asyncio
-async def test_the_runtime_is_given_the_folders_of_the_nodes_its_run_loads(monkeypatch, tmp_path):
-    """The runtime is given the folder of each node place() names: a container
-    or a pod cannot see the engine's nodes/, so its runtime copies them in.
-    """
-    import ai.modules.task.task_engine as engine
-
-    monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
-    monkeypatch.setattr(engine.node_store, 'place', lambda pipeline, isolated: ['embed_y', 'llm_x'] if isolated else [])
-    monkeypatch.setattr(engine.node_release, 'nodes_dir', lambda: str(tmp_path))
-    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
-    t.source = 'src'
-    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
-    t._launch_args = {}
-    t._server = MagicMock(_config={})
-    t._is_debugging = lambda: False
-    t._task_file_bytes = MagicMock(return_value=b'{}')
-    t._send_status_update = AsyncMock()
-    t._terminated = AsyncMock()
-
-    class Launched(Exception):
-        pass
-
-    t._launcher = MagicMock(isolated=True, task_data_path='/opt/data', start=AsyncMock(side_effect=Launched))
-    with pytest.raises(Launched):
-        await TaskEngine.start_task(t)
-
-    spec = t._launcher.start.call_args.args[0]
-    assert spec.nodes == [str(tmp_path / 'embed_y'), str(tmp_path / 'llm_x')]
 
 
 # ---------------------------------------------------------------------------
@@ -3573,9 +3550,9 @@ def test_saas_gate_matches_the_node_not_the_provider_name(component):
     assert problem and 'stdio MCP transport' in problem
 
 
-def test_saas_gate_sees_a_nosaas_node_that_only_eaas_serves(monkeypatch):
-    """A node EaaS serves is not in the engine's registry; the hosted gate
-    still reads its capabilities and refuses it.
+def test_saas_gate_sees_a_nosaas_node_that_the_request_resolved_from_the_rail(monkeypatch):
+    """A node the rail serves is not in the engine's registry; the hosted gate
+    still reads its capabilities, as the request resolved it, and refuses it.
     """
     import rocketlib
 
@@ -3586,12 +3563,13 @@ def test_saas_gate_sees_a_nosaas_node_that_only_eaas_serves(monkeypatch):
     pipeline = {'schema': 2, 'components': [{'id': 'src', 'provider': 'text_output'}]}
 
     # Unknown to both: refused, the gate fails closed (whether the node is nosaas cannot be read)
-    monkeypatch.setattr(engine.node_store, '_definitions', {})
-    refusal = engine.hosted_refusal(pipeline)
+    with engine.node_store.using({}):
+        refusal = engine.hosted_refusal(pipeline)
     assert refusal and 'not known to this server' in refusal
 
-    monkeypatch.setattr(engine.node_store, '_definitions', {'text_output': {'capabilities': ['nosaas']}})
-    refusal = engine.hosted_refusal(pipeline)
+    resolved = {'text_output': {'definition': {'capabilities': ['nosaas']}, 'entry': {}, 'schema': {}}}
+    with engine.node_store.using(resolved):
+        refusal = engine.hosted_refusal(pipeline)
     assert refusal and 'not available on RocketRide Cloud' in refusal
 
 
@@ -4832,6 +4810,8 @@ def _startable_task(monkeypatch):
         node_id=1,
         # No egress proxy runs: the launch gets no egress block
         egress_admit=lambda engine, runtime: None,
+        # No other engine runs: no version of a published node is held by another (_check_node_versions)
+        engines={},
     )
     t._launcher = SubprocessLauncher(t._server)
     # start() creates the task data directory: one that exists, not the one next to the interpreter
@@ -5097,7 +5077,6 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
     monkeypatch.setattr(
         task_engine.node_store, 'served', lambda name: {'sourceKind': kind} if name == 'discord' else None
     )
-    monkeypatch.setattr(task_engine.node_store, 'place', lambda pipeline, isolated=False: [])
     metrics = MagicMock()
     monkeypatch.setattr(task_engine, 'TaskMetrics', metrics)
 
@@ -5532,9 +5511,8 @@ async def test_an_engine_running_a_published_node_passes_exact_names_only(monkey
     monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: False)
     t = _env_task()
 
-    monkeypatch.setenv('RR_PUBLISHED_NODES', '{"acme__echo": "forged"}')
     shared = await _build_env(t)
-    t.nodes = {'acme.echo': {'sha256': 'sha-1', 'module': 'acme__echo'}}
+    t.nodes = {'acme.echo': {'sha256': 'sha-1', 'module': 'acme__echo', 'version': 1}}
     published = await _build_env(t)
 
     # Self-hosted, the opt-in prefixes pass them (ROCKETRIDE_* never passes); a published node's engine
@@ -5543,6 +5521,7 @@ async def test_an_engine_running_a_published_node_passes_exact_names_only(monkey
     assert not {'HF_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'ROCKETRIDE_X'} & set(published)
     assert published['PATH'] == '/usr/bin'
 
-    # The engine's scan loads the version the run resolved, never one the operator's environment names
-    assert 'RR_PUBLISHED_NODES' not in shared
-    assert json.loads(published['RR_PUBLISHED_NODES']) == {'acme__echo': 'sha-1'}
+    # The server hands the run no list of its published nodes: the run asks for its nodes over its data
+    # channel (node_fetch). The engine running one gets no name the other does not, and no value names them
+    assert set(published) <= set(shared)
+    assert not [name for name, value in published.items() if 'acme__echo' in value or 'sha-1' in value]

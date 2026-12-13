@@ -2674,10 +2674,13 @@ async def test_a_restart_that_resolves_another_version_of_a_published_node_moves
     """The version a restart resolves is the control's from then on; its next request starts that version's engine."""
     versions = iter(['sha-1', 'sha-2'])
 
-    async def resolve(account_info, pipeline):
-        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        # A start's resolution (the published nodes, then the seeded ones); a lookup's reads none here
+        if not engine_rows:
+            return {}, {}
+        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}, {}
 
-    monkeypatch.setattr(task_server_module.node_store, 'resolve', resolve)
+    monkeypatch.setattr(task_server_module.node_store, 'resolve_kinds', resolve_kinds)
     ts = _server()
     control = await _start(ts, _pipeline())
 

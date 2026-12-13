@@ -294,5 +294,5 @@ CONST_SCALE_DOWN_DRAIN_TIME_S = 2  # scale down if drain time below this (second
 CONST_SCALE_DOWN_DELAY_S = 300  # ...sustained for this long (5 min)
 CONST_REPLICA_MANAGER_INTERVAL_S = 10  # seconds between auto-scaling checks
 
-# The node index format this engine reads (nodes/scripts/tasks.js NODES_CONTRACT)
+# The format of an uploaded node package this server reads: the `contract` its .rrnode marker names
 CONST_NODES_CONTRACT = 2

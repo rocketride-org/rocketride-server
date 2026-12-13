@@ -3121,6 +3121,14 @@ class _Deployments:
         self.artifacts: Dict[tuple, Dict[str, Any]] = {}
         self.developer_orgs = {'acme': 'org-1'}
 
+    def platform_org_id(self):
+        """The org the platform's seeds are under: none is seeded here, so no node resolves from it."""
+        return 'local'
+
+    async def publish_get(self, org_id, kind, app_id, audience):
+        """One publish binding: none in memory (a run with no caller asks the public binding of each node)."""
+        return None
+
     async def check_spend(self, org_id):
         """No balance in memory: the org may always open a pipe."""
         return None
@@ -3169,6 +3177,9 @@ class _Deployments:
         # from the one publish table — the team and personal pointers and the
         # public row alike, each with its audience and the review state of
         # the version it points at
+        if kind == 'node':
+            # This rail holds no node: a start that asks for the rows of a node its pipeline names finds none
+            return []
         assert kind == 'pipe'
         rows = []
         for (org, slot, project), dep in self.deployments.items():
@@ -3692,10 +3703,13 @@ async def test_two_versions_of_a_published_node_run_on_two_engines(catalog, engi
     """Each control's spec resolves its callers' version of a published node: one version shares, two do not."""
     versions = iter(['sha-1', 'sha-2', 'sha-1'])
 
-    async def resolve(account_info, pipeline):
-        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        # A start's resolution (the published nodes, then the seeded ones); a lookup's reads none here
+        if not engine_rows:
+            return {}, {}
+        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}, {}
 
-    monkeypatch.setattr(task_server.node_store, 'resolve', resolve)
+    monkeypatch.setattr(task_server.node_store, 'resolve_kinds', resolve_kinds)
     ts = _server()
     a = await _publish(ts, _pipeline(), user='user-a', org='org-a')
     b = await _publish(ts, _pipeline(), user='user-b', org='org-b')

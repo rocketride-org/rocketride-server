@@ -15,7 +15,6 @@ Primary Responsibilities:
 
 Modules:
 --------
-- services: Service discovery and registration
 - pipe: Pipeline management
 - chat: Chat/conversation handling
 - dropper: File drop handling
@@ -355,18 +354,19 @@ async def run(config: Dict[str, Any] = None) -> None:
     await _require_store()
 
     # Add our modules
-    server.use('services')
     server.use('clients')
     # The egress service starts with the task module: enabled and not startable,
     # the boot stops here, naming why, as the checks above do
     from ai.modules.task.task_server import EgressStartError
 
-    # The nodes the server does not carry: their definitions now, their code on demand. Read before the task
-    # module starts its scheduler: an installed server's Python nodes are these, so a schedule due while the
-    # account starts must find them in the catalogue (the node index is the build's own; it needs no account)
-    from ai.modules.task import node_store
+    # An engine starts with no node, and the server scans no installed node: it loads the shared core alone,
+    # which holds the field definitions a node's settings form is resolved with, and each request resolves
+    # the nodes it needs from the rail. A server started --nodes=<folder> (a developer's, a test suite's)
+    # also reads that folder of node sources, so a node that exists only there, a test node or one being
+    # written, can be run: such a node is the engine's own
+    from rocketlib import loadInstalledNodes
 
-    node_store.start()
+    loadInstalledNodes([])
 
     try:
         server.use('task')
@@ -382,6 +382,12 @@ async def run(config: Dict[str, Any] = None) -> None:
     from ai.account import account
 
     await account.init_account(server)
+
+    # The credential declarations of the platform's public nodes, from the rail's rows: the credential types
+    # are settled from them. After init_account, which makes the rail readable and, on OSS, seeds it
+    from ai.modules.task import node_store
+
+    await node_store.refresh_declarations()
 
     # The hold releases of the other server processes, on the bus
     # init_account just installed (SaaS's Redis one; OSS keeps the in-process

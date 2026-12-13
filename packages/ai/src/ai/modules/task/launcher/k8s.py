@@ -36,10 +36,11 @@ whatever the task did; a pod gone before it showed one gets
 
 Nothing of a task is kept in the cluster: the Job's manifest holds neither the
 task file nor a value of the environment. Both travel in one tar stream on the
-attach's stdin, with the run's packaged nodes, which the container's command
-(``BOOTSTRAP``) unpacks before it becomes the engine. What follows the archive on that stdin is the engine's
+attach's stdin, which the container's command (``BOOTSTRAP``) unpacks before it
+becomes the engine. What follows the archive on that stdin is the engine's
 own: the launch line, when the launch has one, written after the archive; its staying open is
-what ``--autoterm`` watches.
+what ``--autoterm`` watches. Nothing copies nodes in: the run downloads the nodes
+its pipeline names from the server over its own channel after it starts.
 """
 
 from __future__ import annotations
@@ -69,7 +70,6 @@ from .base import Launch, Launcher, LaunchSpec, check_launch_line
 from .docker import (
     CONST_CLI_TIMEOUT,
     CONST_CONTAINER_DATA_PATH,
-    CONST_CONTAINER_NODES_PATH,
     CONST_IMAGE_GID,
     CONST_IMAGE_UID,
     CONST_TASK_DATA_PORT_CONTAINER,
@@ -78,7 +78,6 @@ from .docker import (
     CliResult,
     DockerLauncher,
     add_directory,
-    add_nodes,
     engine_version,
     is_host_only,
     rewrite_loopback,
@@ -100,9 +99,6 @@ CONST_MOUNT_DIR = 'mounts'
 
 # The most those directories may take, headers included: they travel in the start stream of every task
 CONST_MOUNT_SIZE_LIMIT = 16 * 1024 * 1024
-
-# Where the run's packaged nodes land, under the data directory, before the bootstrap moves them into the image's
-CONST_NODES_DIR = '.rr-nodes'
 
 # The exit code of a task whose pod is gone before it showed one, as after SIGKILL
 CONST_LOST_EXIT_CODE = -9
@@ -162,10 +158,8 @@ ENV_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 # is the engine's and stays open. A stream that ends early (nobody attached within `t`
 # seconds and `timeout` ended the wait, or the attach dropped) fails tar or lacks its last
 # member, the environment file, and the pod fails without starting the engine. What is
-# unpacked is private (umask 077); the engine gets the image's own umask back. The run's
-# packaged nodes then move into the image's nodes folder, each in place of a folder of its
-# name, after the environment file is gone. After `exec` it is tini's child: tini passes
-# SIGTERM on and reaps what the task leaves.
+# unpacked is private (umask 077); the engine gets the image's own umask back. After `exec`
+# it is tini's child: tini passes SIGTERM on and reaps what the task leaves.
 BOOTSTRAP = '\n'.join(
     [
         'set -eu',
@@ -174,14 +168,10 @@ BOOTSTRAP = '\n'.join(
         'timeout "$t" head -c "$n" | tar -xf - -C {data}',
         '[ -f {data}/{env} ] || {{ echo "rr-task: the start stream ended early" >&2; exit 1; }}',
         'set -a; . {data}/{env}; set +a; rm -f {data}/{env}',
-        'if [ -d {data}/{nodes} ]; then for d in {data}/{nodes}/*; do rm -rf {image_nodes}/"${{d##*/}}";'
-        ' mv "$d" {image_nodes}/; done; rmdir {data}/{nodes}; fi',
         'umask 022',
         'exec "$@"',
     ]
-).format(
-    data=CONST_CONTAINER_DATA_PATH, env=CONST_ENV_FILE, nodes=CONST_NODES_DIR, image_nodes=CONST_CONTAINER_NODES_PATH
-)
+).format(data=CONST_CONTAINER_DATA_PATH, env=CONST_ENV_FILE)
 
 # k8s.* settings, their RR_K8S_* variables and defaults ('' = derived, or not set)
 DEFAULT_CONFIG: Dict[str, str] = {
@@ -396,30 +386,25 @@ def env_file(env: Mapping[str, str]) -> bytes:
     return ''.join(lines).encode('utf-8', 'surrogateescape')
 
 
-def payload_tar(
-    task_file: bytes, env: Mapping[str, str], directories: Mapping[str, str], nodes: Sequence[str] = ()
-) -> bytes:
+def payload_tar(task_file: bytes, env: Mapping[str, str], directories: Mapping[str, str]) -> bytes:
     """
     The start stream: what a task's pod reads from stdin before it becomes the engine.
 
     One tar archive with ``task.json``, each directory of ``k8s.mounts`` under
-    ``mounts/<NAME>``, the run's packaged nodes under ``.rr-nodes/<name>``,
-    and last the environment file, which the bootstrap needs before it starts
-    the engine; both files are 0600. It has no member for the root: unpacking
-    one would change ``/opt/data`` itself.
+    ``mounts/<NAME>``, and last the environment file, which the bootstrap needs
+    before it starts the engine; both files are 0600. It has no member for the
+    root: unpacking one would change ``/opt/data`` itself.
 
     Args:
         task_file: The task file.
         env: The task's environment.
         directories: Host directories, by the name of the variable that names each.
-        nodes: The node folders the run loads, on the engine's disk.
 
     Returns:
         The tar archive.
 
     Raises:
         K8sError: If the directories take more than ``CONST_MOUNT_SIZE_LIMIT``, or one cannot be read.
-        ValueError: If the nodes take more than ``CONST_NODES_SIZE_LIMIT``.
     """
     buffer = io.BytesIO()
     # GNU headers: a long path stays one member for any tar
@@ -439,7 +424,6 @@ def payload_tar(
                     f'The directories named in k8s.mounts take more than {CONST_MOUNT_SIZE_LIMIT // 2**20} MiB '
                     f'(at {source}); they are sent to every task as it starts'
                 )
-        add_nodes(tar, nodes, CONST_IMAGE_UID, CONST_IMAGE_GID, f'{CONST_NODES_DIR}/')
         # Last: a stream cut short lacks this file or fails tar, and the bootstrap does not start the engine
         environment = env_file(env)
         tar.addfile(tar_member(CONST_ENV_FILE, 0o600, len(environment)), io.BytesIO(environment))
@@ -1683,7 +1667,6 @@ class K8sLauncher(Launcher):
 
         Raises:
             K8sError: If the cluster or the image cannot be used, or an address of this host has no alias.
-            ValueError: If the run's nodes take more than ``CONST_NODES_SIZE_LIMIT``.
             RuntimeError: If the launch line is over its cap.
         """
         check_launch_line(self, spec.launch_line)
@@ -1693,9 +1676,7 @@ class K8sLauncher(Launcher):
             spec, spec.modelserver and self.host_address(spec.modelserver, '--modelserver')
         )
         directories, overrides = self.mounted_directories(spec)
-        payload = await asyncio.to_thread(
-            payload_tar, spec.task_file, self.task_env(spec, overrides), directories, spec.nodes
-        )
+        payload = await asyncio.to_thread(payload_tar, spec.task_file, self.task_env(spec, overrides), directories)
 
         job = job_name(spec.task_id)
         # Followed before it exists, so no event of its pod is missed

@@ -398,7 +398,8 @@ def quiet_push(monkeypatch):
 
 
 # Standard team roster used across tests: caller is in team t1 ('Development')
-_TEAMS = [{'id': 't1', 'name': 'Development'}]
+# The caller's team, on which they may publish apps (a team rung needs app.publish on that team)
+_TEAMS = [{'id': 't1', 'name': 'Development', 'permissions': ['app.publish']}]
 
 AUD_USER = {'type': 'user', 'id': 'u1'}
 AUD_TEAM = {'type': 'team', 'id': 't1'}

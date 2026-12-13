@@ -1,0 +1,517 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+# =============================================================================
+# SEED NODES — edition-neutral seeding of the seeded nodes
+#
+# nodes.json is the SEED, as apps.json is for apps (seed_apps.py). The build
+# writes it beside the node folders, under the seed root:
+#
+#   <engine_dir>/seed/nodes.json            one entry per definition file
+#   <engine_dir>/seed/nodes/<moduleId>/     the node's folder
+#
+# Each entry becomes ONE ordinary rail row (kind 'node', state 'ready', the
+# entry as metadata.manifest, and metadata.node: the node's id, folder, digest,
+# definition file name, summary and credential declaration) plus ONE public
+# publish binding. The version holds, in the store:
+#
+#   <content dir>/package.rrnode    the node's folder as a package: what a
+#                                   run downloads and unpacks into its nodes/
+#   <content dir>/dist/<file>       the files a browser is served: the
+#                                   definition, the readme and the icons
+#
+# A folder can hold several definitions (tool_google_workspace defines Gmail,
+# Calendar and more), so several ids can carry the same folder's package.
+#
+# Everything runs through the account's upper-level deploy and publish
+# functions, so the same code seeds the SaaS database edition and the OSS
+# file edition. Who runs it differs: the saas:seed tool on SaaS, the server's
+# start on OSS.
+# =============================================================================
+
+"""Edition-neutral seeding of the seeded nodes from nodes.json."""
+
+import asyncio
+import json
+import os
+import sys
+import time
+from typing import Any, Dict, List, Optional
+
+from rocketlib import debug, warning
+
+from ai.common.node_packages import content_digest, pack
+
+from .seed_apps import (
+    PUBLIC_AUDIENCE,
+    SEED_COMMENT,
+    _tree_files,
+    manifest_changed,
+    public_serves_user_deploy,
+    seed_root,
+)
+
+# The artifact kind of a node on the rail.
+KIND = 'node'
+
+# The file names a browser is served from a node version: its readme, and
+# (by extension) its icons. The definition file the entry names is served too.
+_README = 'README.md'
+_IMAGE_SUFFIXES = ('.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp')
+
+# Never part of a node: what an interpreter that once imported the folder left.
+_PYCACHE = '__pycache__'
+
+# The marker at the top of a packed node: ``{"name": <folder>}``.
+MARKER_FILE = '.rrnode'
+
+
+# =============================================================================
+# MANIFEST DISCOVERY
+# =============================================================================
+
+
+def find_nodes_json() -> str:
+    """
+    Locate nodes.json: ``<engine_dir>/seed/nodes.json``.
+
+    Returns:
+        Absolute path to nodes.json.
+
+    Raises:
+        FileNotFoundError: If the build wrote none.
+    """
+    path = os.path.join(seed_root(), 'nodes.json')
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f'nodes.json not found at {path}')
+    return os.path.abspath(path)
+
+
+def load_manifest_entries() -> List[Dict[str, Any]]:
+    """
+    Read nodes.json and return its node entries.
+
+    Returns:
+        The manifest's entry list ([] when the manifest is empty).
+
+    Raises:
+        FileNotFoundError: If nodes.json cannot be found (broken build).
+    """
+    nodes_json_path = find_nodes_json()
+    debug(f'[seed_nodes] loading {nodes_json_path}')
+    with open(nodes_json_path, 'r', encoding='utf-8') as handle:
+        data = json.load(handle)
+    return data.get('nodes', [])
+
+
+# =============================================================================
+# THE NODE FOLDER — its files, its digest, its package
+# =============================================================================
+
+
+def _local_node_root(module_id: str) -> str:
+    """Where the build puts a node's seed: ``<engine_dir>/seed/nodes/<module_id>/``."""
+    return os.path.join(seed_root(), 'nodes', module_id)
+
+
+def local_node_files(module_id: str) -> Dict[str, bytes]:
+    """
+    The files of a node's seed folder, keyed by their path inside the node.
+
+    Read once per seed: the digest, the package and the served files all come
+    from the same bytes.
+
+    Args:
+        module_id: The node's folder name.
+
+    Returns:
+        ``{path with '/' separators: bytes}``; ``{}`` when there is no folder.
+
+    Raises:
+        OSError: When the folder or one of its files cannot be read: a seed
+            must not record a digest that misses a file the node ships.
+    """
+    root = _local_node_root(module_id)
+    if not os.path.isdir(root):
+        return {}
+    files: Dict[str, bytes] = {}
+    for rel, abs_path in _tree_files(root):
+        if _PYCACHE in rel.split('/'):
+            continue
+        with open(abs_path, 'rb') as handle:
+            files[rel] = handle.read()
+    if files:
+        # The package's marker, as the build writes it into a packed node
+        # (nodes/scripts/tasks.js packageNode): with it the digest here is the
+        # one the build computes for the same folder
+        files[MARKER_FILE] = json.dumps({'name': module_id}, separators=(',', ':')).encode('utf-8')
+    return files
+
+
+def node_digest(files: Dict[str, bytes]) -> Optional[str]:
+    """
+    The digest of a node's files, or None when there are none.
+
+    The one ``node_packages.content_digest`` gives: a run compares it with the
+    digest of the copy in its ``nodes/`` folder to decide whether to download.
+
+    Args:
+        files: ``local_node_files``'s result.
+
+    Returns:
+        The digest, or None for a node with no files to seed from.
+    """
+    return content_digest(files) if files else None
+
+
+def served_files(entry: Dict[str, Any], files: Dict[str, bytes]) -> Dict[str, bytes]:
+    """
+    The files of a node a browser is served: the definition, the readme and the icons.
+
+    The node's code is not among them. It travels in the package, which only
+    a run is handed.
+
+    Args:
+        entry: The node's nodes.json entry; ``services`` names its definition file.
+        files: ``local_node_files``'s result.
+
+    Returns:
+        ``{path: bytes}`` of the served subset.
+    """
+    definition = str(entry.get('services') or '')
+    served: Dict[str, bytes] = {}
+    for rel, data in files.items():
+        if rel in (definition, _README) or rel.lower().endswith(_IMAGE_SUFFIXES):
+            served[rel] = data
+    return served
+
+
+def node_summary_of(entry: Dict[str, Any], files: Dict[str, bytes]) -> Dict[str, Any]:
+    """
+    What a seeded node's rail row holds of its definition: its summary, and its credential declaration.
+
+    The list of the nodes a caller is served is built from the summaries alone, and the credential types
+    from the declarations alone (``ai.common.node_summary``). The definition itself stays in the version's
+    ``dist/`` files, where a lookup of the one node reads it. The engine expands the definition here: one
+    it refuses fails the node's seed with the engine's sentence. A blocking engine call.
+
+    Args:
+        entry: The node's nodes.json entry; ``services`` names its definition file.
+        files: ``local_node_files``'s result.
+
+    Returns:
+        ``{summary}``, with ``declaration`` when the definition's credentials block declares a form.
+
+    Raises:
+        ValueError: The definition file is missing from the folder or is not a JSON object.
+        Exception: The engine refuses the definition.
+    """
+    from ai.common.node_summary import declaration_of, summary_from_definition
+
+    name = str(entry.get('services') or '')
+    if name not in files:
+        raise ValueError(f'{entry.get("moduleId")}: definition file {name!r} is not in the node folder')
+    # A definition may carry comments, as every services.json does. Imported here: the module is
+    # imported for its constants before the server's requirements are resolved
+    import json5
+
+    definition = json5.loads(files[name].decode('utf-8'))
+    if not isinstance(definition, dict):
+        raise ValueError(f'{entry.get("moduleId")}/{name} is not a JSON object')
+    icon_svg: Optional[str] = None
+    icon = definition.get('icon')
+    if isinstance(icon, str) and icon.lower().endswith('.svg') and icon in files:
+        # utf-8-sig: an icon file may carry a BOM
+        icon_svg = files[icon].decode('utf-8-sig')
+    record: Dict[str, Any] = {'summary': summary_from_definition(definition, icon_svg)}
+    declaration = declaration_of(definition)
+    if declaration is not None:
+        record['declaration'] = declaration
+    return record
+
+
+# =============================================================================
+# THE PRIMITIVE — mint one seed version, store its package and served files
+# =============================================================================
+
+
+def seed_artifact_of(entry: Dict[str, Any], digest: str) -> Dict[str, Any]:
+    """
+    The kind='node' artifact record of one nodes.json entry.
+
+    Args:
+        entry: The nodes.json entry.
+        digest: The digest of the node's files.
+
+    Returns:
+        The artifact, in the shape an uploaded node's has (``cmd_deploy``).
+    """
+    node_id = str(entry['id'])
+    return {
+        'kind': KIND,
+        'nodeId': node_id,
+        'module': str(entry['moduleId']),
+        'sha256': digest,
+        'name': str(entry.get('name') or node_id),
+    }
+
+
+async def _write_version_files(
+    org_id: str, registered: Dict[str, Any], package: bytes, served: Dict[str, bytes]
+) -> None:
+    """
+    Store a seeded version's package and its served files.
+
+    Args:
+        org_id: The owning org.
+        registered: The version's registry entry (its ``artifactPath`` names where).
+        package: The node's package.
+        served: ``served_files``'s result, written under the version's ``dist/``.
+    """
+    from ai.account.deployment_backend import artifact_content_dir
+    from ai.account.node_deploy import write_package
+    from ai.account.store import Store
+
+    # The package, where read_package finds it for a run
+    await write_package(org_id, org_id, registered, package)
+
+    # The served files, in the version's dist/ tree as an app's bundle is
+    dest_root = f'{artifact_content_dir(str(registered.get("artifactPath") or ""))}/dist'
+    store = Store.instance()._store
+    for rel, data in served.items():
+        await store.write_bytes(f'{dest_root}/{rel}', data)
+
+
+async def seed_node(
+    account: Any, org_id: str, entry: Dict[str, Any], actor: Dict[str, Any], files: Dict[str, bytes], digest: str
+) -> Dict[str, Any]:
+    """
+    Mint one nodes.json entry as a fresh, pre-approved rail version.
+
+    Registers the version (born 'ready'), then stores its package and served
+    files. A store write that fails stamps the version's build FAILED before
+    the error goes on, so the version is never bound and the next seed mints
+    a new one.
+
+    Args:
+        account: The active Account (either edition).
+        org_id: Owning org: the platform org on SaaS, 'local' on OSS.
+        entry: One nodes.json entry.
+        actor: Audit actor for the registry rows.
+        files: ``local_node_files``'s result for the entry's folder.
+        digest: ``node_digest(files)``.
+
+    Returns:
+        The new registry entry.
+    """
+    node_id = str(entry['id'])
+    module_id = str(entry['moduleId'])
+    build: Dict[str, Any] = {'status': 'ok', 'seeded': True, 'endedAt': time.time(), 'bundleSha256': digest}
+    # The summary and the declaration, from the definition as the engine expands it (a blocking call)
+    node = {
+        'nodeId': node_id,
+        'module': module_id,
+        'sha256': digest,
+        'definition': str(entry.get('services') or ''),
+        **(await asyncio.to_thread(node_summary_of, entry, files)),
+    }
+    registered = await account.deployments_publish(
+        org_id,
+        node_id,
+        seed_artifact_of(entry, digest),
+        actor,
+        comment=SEED_COMMENT,
+        metadata={'manifest': dict(entry), 'build': build, 'node': node},
+        state='ready',
+    )
+    try:
+        await _write_version_files(org_id, registered, pack(module_id, files), served_files(entry, files))
+    except Exception as exc:
+        broken = {
+            'status': 'failed',
+            'seeded': True,
+            'errors': [f'seed node copy failed: {exc}'],
+            'endedAt': time.time(),
+        }
+        try:
+            await account.deployments_set_build(org_id, node_id, int(registered.get('version', 0)), broken)
+        except Exception as stamp_exc:
+            debug(f'[seed_nodes] {node_id}: failed-build stamp failed: {stamp_exc}')
+        registered.setdefault('metadata', {})['build'] = broken
+        raise
+    return registered
+
+
+# =============================================================================
+# ONE ENTRY — current check, mint, bind
+# =============================================================================
+
+
+def _seed_is_current(row: Dict[str, Any], entry: Dict[str, Any], digest: str) -> bool:
+    """
+    Whether a seed row records this entry and this folder, with its files stored.
+
+    Args:
+        row: The newest seed row of the node.
+        entry: The nodes.json entry.
+        digest: The digest of the node's files.
+
+    Returns:
+        True when the row needs no new version.
+    """
+    metadata = row.get('metadata') if isinstance(row.get('metadata'), dict) else {}
+    if manifest_changed(metadata, entry):
+        return False
+    # A row that holds no summary of the node was seeded in an older shape: it is seeded again
+    node = metadata.get('node') if isinstance(metadata.get('node'), dict) else {}
+    if not isinstance(node.get('summary'), dict):
+        return False
+    build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+    return str(build.get('status') or '') == 'ok' and build.get('bundleSha256') == digest
+
+
+async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict[str, Any]) -> bool:
+    """
+    Register one nodes.json entry: a rail version and its public binding.
+
+    - No seed version yet: version 1, bound to the public audience.
+    - The newest seed version records this entry and this folder: nothing,
+      except restoring a missing public binding.
+    - The entry or the folder changed: the next version, and the public
+      binding moves to it. Older versions stay.
+
+    The public binding is left alone while it serves a version someone
+    deployed on purpose: a build never repoints that.
+
+    Args:
+        account: The active Account (either edition).
+        org_id: Owning org: the platform org on SaaS, 'local' on OSS.
+        entry: One nodes.json entry.
+        actor: Audit actor for the registry rows.
+
+    Returns:
+        True when a version was minted or a binding restored, False when nothing was done.
+
+    Raises:
+        RuntimeError: The version lookup failed. A failed lookup must not read
+            as an empty rail (it would mint a duplicate version).
+    """
+    from ai.account.app_deploy import manifest_snapshot
+
+    node_id = str(entry['id'])
+    module_id = str(entry['moduleId'])
+
+    # Step 1: the folder this build seeds from
+    files = local_node_files(module_id)
+    digest = node_digest(files)
+    if digest is None:
+        warning(f'[seed_nodes] no node folder at {_local_node_root(module_id)}: {node_id} is not seeded (rebuild)')
+        return False
+
+    # Step 2: what the rail holds
+    try:
+        rows = await account.deployments_versions(org_id, node_id)
+    except Exception as exc:
+        raise RuntimeError(f'{node_id}: version lookup failed, refusing to seed') from exc
+    public = await account.publish_get(org_id, KIND, node_id, PUBLIC_AUDIENCE)
+    seeds = [row for row in rows or [] if row.get('comment') == SEED_COMMENT]
+    artifact = seed_artifact_of(entry, digest)
+
+    if seeds and _seed_is_current(seeds[0], entry, digest):
+        if public is not None:
+            return False
+        # The version is there and its pointer is not: bind it
+        version = int(seeds[0].get('version', 1))
+        await account.publish_set(
+            org_id, KIND, node_id, PUBLIC_AUDIENCE, version, manifest_snapshot(seeds[0], artifact), actor
+        )
+        debug(f'[seed_nodes] restored the public binding of {node_id} v{version}')
+        return True
+
+    # Step 3: mint the version
+    registered = await seed_node(account, org_id, entry, actor, files, digest)
+    version = int(registered.get('version', 1))
+
+    # Step 4: bind the public audience, unless it serves a deliberate deploy.
+    # A binding an admin disabled stays disabled across the move
+    if public_serves_user_deploy(rows, public):
+        debug(f'[seed_nodes] {node_id}: the public binding serves a direct deploy and is left alone')
+        return True
+    state = 'disabled' if public is not None and public.get('state') == 'disabled' else 'enabled'
+    await account.publish_set(
+        org_id, KIND, node_id, PUBLIC_AUDIENCE, version, manifest_snapshot(registered, artifact), actor, state=state
+    )
+    return True
+
+
+# =============================================================================
+# THE WALK — shared loop over nodes.json
+# =============================================================================
+
+
+async def seed_nodes_from_manifest(account: Any, org_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Walk nodes.json and seed every node that is absent or changed.
+
+    Safe to run again: a node whose newest seed version matches the build is
+    left as it is. One node's failure is reported and does not stop the rest.
+
+    Args:
+        account: The active Account (either edition).
+        org_id: Owning org: the platform org on SaaS, 'local' on OSS.
+        actor: Audit actor for the registry rows.
+
+    Returns:
+        ``{total, seeded, skipped, failed}`` counts, plus ``error`` when the
+        manifest itself is missing: a broken build must not read as a clean
+        all-zero seed.
+    """
+    try:
+        entries = load_manifest_entries()
+    except FileNotFoundError as exc:
+        debug(f'[seed_nodes] skipping: {exc}')
+        return {'total': 0, 'seeded': 0, 'skipped': 0, 'failed': 0, 'error': str(exc)}
+
+    from ai.common.node_summary import NotOffered
+
+    seeded = 0
+    skipped = 0
+    failed = 0
+    for entry in entries:
+        try:
+            if await seed_manifest_node(account, org_id, entry, actor):
+                seeded += 1
+            else:
+                skipped += 1
+        except NotOffered as exc:
+            # A node this engine does not offer (a debug-only node in a release engine) is not put on the
+            # rail, as it was never in this engine's catalogue: left out, and no failure of the seed
+            skipped += 1
+            debug(f'[seed_nodes] {entry.get("id", "?")} is not offered by this engine and is not seeded: {exc}')
+        except Exception as exc:
+            failed += 1
+            debug(f'[seed_nodes] FAILED to seed {entry.get("id", "?")}: {exc}')
+            # Where the operator who ran the seed is looking
+            print(f'seed FAILED: {entry.get("id", "?")}: {exc}', file=sys.stderr)
+
+    debug(f'[seed_nodes] seeded {seeded} node(s), {skipped} already on the rail or not offered, {failed} failed')
+    return {'total': len(entries), 'seeded': seeded, 'skipped': skipped, 'failed': failed}

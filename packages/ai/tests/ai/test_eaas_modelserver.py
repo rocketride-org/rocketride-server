@@ -35,6 +35,8 @@ def test_a_bare_port_reaches_a_task_container_through_the_host_gateway():
 
 async def test_run_gives_the_server_the_full_address(monkeypatch):
     """run() normalizes --modelserver: the server, and so every task, gets host:port."""
+    import rocketlib
+
     from ai.account import account
     from ai.modules import shell
     from ai.modules.task import node_store
@@ -63,8 +65,13 @@ async def test_run_gives_the_server_the_full_address(monkeypatch):
     monkeypatch.setattr(eaas, '_make_engine_private', lambda: None)
     monkeypatch.setattr(account, 'init_account', AsyncMock())
     monkeypatch.setattr(shell, 'register_public_pages', AsyncMock())
-    monkeypatch.setattr(node_store, 'start', lambda: None)
+    # The credential declarations are not read from a rail here; run() reads them once the account is up
+    refreshed = AsyncMock()
+    monkeypatch.setattr(node_store, 'refresh_declarations', refreshed)
+    # The engine loads no node folder in this test process
+    monkeypatch.setattr(rocketlib, 'loadInstalledNodes', lambda folders=None: None, raising=False)
 
     await eaas.run()
 
     assert seen['modelserver'] == 'localhost:5590'
+    refreshed.assert_awaited_once_with()

@@ -65,7 +65,14 @@ def _account_info(*, teams=None, dev_team='team-1', user_id='user-1'):
             'permissions': [],
             'teams': teams
             if teams is not None
-            else [{'id': 'team-1', 'name': 'Development', 'permissions': ['task.control', 'task.monitor']}],
+            else [
+                {
+                    'id': 'team-1',
+                    'name': 'Development',
+                    # Runs and their monitoring, and publishing pipelines to the team's rung
+                    'permissions': ['task.control', 'task.monitor', 'pipeline.publish'],
+                }
+            ],
         },
         sysPermissions=[],
     )
@@ -1688,7 +1695,7 @@ def kinds(monkeypatch, account_stub):
     """The deployed version holds one source of each kind; the catalog answers their declared kinds."""
     import ai.modules.task.services_catalog as services_catalog
 
-    async def get_service(name):
+    async def get_service(name, account_info=None):
         """The catalog entry of ``name``: its declared kind, or nothing for a provider it does not know."""
         # A provider the catalog does not know answers None
         return {'sourceKind': SOURCE_KINDS[name]} if name in SOURCE_KINDS else None
@@ -1901,8 +1908,10 @@ def _pin(rung='team', team_id='=team/team-1', version=2, org='org-1', project='d
 
 
 def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat'):
-    """A registered control holding the spec it submitted."""
-    return SimpleNamespace(rung=rung, owner_id=owner_id, address=address, pipeline=ARTIFACT)
+    """A registered control holding the spec it submitted, and the nodes it resolved at its start (none on the rail)."""
+    return SimpleNamespace(
+        rung=rung, owner_id=owner_id, address=address, pipeline=ARTIFACT, nodes={}, platform_nodes={}
+    )
 
 
 def _answers(conn, *candidates, address='acme.docBrain'):
@@ -1961,15 +1970,17 @@ ARTIFACT = {
 
 @pytest.fixture
 def interfaces_stub(monkeypatch, account_stub):
-    """The artifact above behind the registry, the catalog above behind the lookup."""
+    """The artifact above behind the registry, the catalog above behind the lookup, and no node on the rail."""
+    import ai.modules.task.node_store as node_store
     import ai.modules.task.services_catalog as services_catalog
 
     account_stub.deployments_artifact = AsyncMock(return_value=ARTIFACT)
 
-    async def get_service(name):
+    async def entry_in(name, nodes):
         return CATALOG.get(name)
 
-    monkeypatch.setattr(services_catalog, 'get_service', get_service)
+    monkeypatch.setattr(services_catalog, 'entry_in', entry_in)
+    monkeypatch.setattr(node_store, 'resolve', AsyncMock(return_value={}))
 
 
 def _data_account():

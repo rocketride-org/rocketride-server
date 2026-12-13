@@ -103,6 +103,9 @@ task.monitor        Allow turning on/off monitoring for a specific task
 task.data           Allow submitting data to a specific task
 task.control        Allow execute/terminate
 task.debug          Kept for a new use; nothing checks it since the launch command went
+app.publish         Allow publishing an app (ai.account.models.PUBLISH_PERMISSIONS)
+pipeline.publish    Allow publishing a pipeline
+node.publish        Allow publishing a node
 """
 
 

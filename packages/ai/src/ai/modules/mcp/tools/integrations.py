@@ -4,9 +4,10 @@
 Surfaces the credential catalog (`..credentials`) as a caller-facing
 readiness report -- distinct from `list_components`, which only lists
 components already usable. Bare calls give a compact per-integration
-status row; a `name` argument gives full field detail plus setup
-instructions (`credentials.setup_block`) so the agent can relay concrete
-next steps to the caller instead of a bare "not configured".
+status row, read from the services list alone; a `name` argument gives full
+field detail plus setup instructions (`credentials.setup_block`), read from
+that one node's full definition, so the agent can relay concrete next steps
+to the caller instead of a bare "not configured".
 
 A node that runs on a keyring connection (a `credentials` block) is listed
 with its credential type and a readiness read from the caller's connections
@@ -32,15 +33,17 @@ from ._common import engine_call
 
 
 async def _list_integrations(client, tasks, args: Dict[str, Any]) -> dict:
-    services, err = await engine_call(client.get_services(definitions=True), 'list_integrations')
-    if err:
-        return err
-    definitions = (services or {}).get('services') or {}
-    catalog = credentials_mod.catalog_from_definitions(definitions)
     name = args.get('name')
 
     if name is not None:
-        spec = catalog.get(name)
+        if not isinstance(name, str) or not name:
+            return _bad(f'Unknown integration: {name}', 'call list_integrations for valid names')
+        # The detail reads that one node's full definition: its secret
+        # settings come from the resolved properties
+        service, err = await engine_call(client.get_service(name), 'list_integrations')
+        if err:
+            return err
+        spec = credentials_mod.catalog_from_definitions({name: service}).get(name)
         if spec is None:
             return _bad(f'Unknown integration: {name}', 'call list_integrations for valid names')
 
@@ -58,8 +61,13 @@ async def _list_integrations(client, tasks, args: Dict[str, Any]) -> dict:
         result.update(credentials_mod.describe_state(spec, state))
         return result
 
-    # The catalog is built from this engine's own definitions, so every entry
-    # already has a matching node here.
+    # The services list: each node's summary carries its credential needs, so
+    # the catalog is built from it alone, and every entry already has a
+    # matching node here.
+    services, err = await engine_call(client.get_services(), 'list_integrations')
+    if err:
+        return err
+    catalog = credentials_mod.catalog_from_summaries((services or {}).get('services') or {})
     specs = list(catalog.values())
     kinds = credentials_mod.connection_kinds(specs)
     connections = await credentials_mod.fetch_connections(client, kinds) if kinds else None
