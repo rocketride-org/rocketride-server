@@ -175,13 +175,11 @@ class ChatMixin(DAPClient):
 
             # A question goes in ONE request, as send() sends a small payload: the server opens,
             # writes and closes for it, and its SSE events reach on_sse by the request's number.
-            # A larger one, and a server that does not know the request, keep the pipe below
-            if len(question_data) <= SUBMIT_INLINE_MAX and not getattr(self, '_process_unsupported', False):
-                sent, result = await self._process(
+            # A larger one, and a server that does not name the request among its features, keep the pipe below
+            if len(question_data) <= SUBMIT_INLINE_MAX and self._one_frame():
+                return await self._process(
                     token, objinfo, 'application/rocketride-question', question_data, None, on_sse
                 )
-                if sent:
-                    return result
 
             # Set up a data pipe to send the question to the AI system.
             # No provider filter — chat() works with chat, webhook, and dropper sources.

@@ -39,15 +39,14 @@ type Packet = Record<string, unknown>;
 /**
  * Send one payload through a client whose requests are answered from here, and read the type off
  * the frame that takes the pipe: the one `process` frame a small payload goes in, or (`streamed`)
- * the open frame of the pipe a client streams through to a server that does not know that request.
+ * the open frame of the pipe a client streams through to a server that does not name that request.
  */
 async function openFrameType(data: string | Uint8Array, mimetype?: string, streamed = false): Promise<unknown> {
 	const sent: Packet[] = [];
 	const client = new RocketRideClient({ uri: 'ws://127.0.0.1:9', auth: 'test' });
+	// What the server named at login: one-frame requests, or nothing
+	(client as unknown as { _connectResult: Packet })._connectResult = streamed ? {} : { serverFeatures: ['process'] };
 	(client as unknown as { request: (request: Packet) => Promise<Packet> }).request = async (request: Packet) => {
-		if (streamed && (request.arguments as Packet).subcommand === 'process') {
-			return { success: false, message: 'Invalid subcommand process' };
-		}
 		sent.push(request);
 		return { success: true, body: { pipeId: 7 } };
 	};

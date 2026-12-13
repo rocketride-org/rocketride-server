@@ -365,6 +365,25 @@ class SubmitCommands(DAPConn):
             try:
                 answered = await task._send_data(_stamped(process_arguments))
                 closed_body = dict(answered.get('body') or {})
+                # The tree ran under another id than the one claimed (the
+                # engine was relaunched between the claim and the send, so its
+                # prefix changed, or it numbers its own trees): the id it
+                # answered is this control's too, for what still arrives late
+                ran_as = str(closed_body.get('traceId') or '')
+                if ran_as and ran_as != trace_id:
+                    owners.claim(
+                        ran_as,
+                        control.key,
+                        self._connection_id,
+                        billing=control.billing,
+                        address=control.address,
+                        rung=control.rung or '',
+                        team=team,
+                        version=version,
+                        app_id=control.app_id,
+                    )
+                    owners.release(ran_as)
+                    task.bind_tree(correlation_id, ran_as)
                 # The frame answers normally for an object the pipeline
                 # failed: its error rides the body, and the binding counts as
                 # failed. A write or close the engine refused raised above:

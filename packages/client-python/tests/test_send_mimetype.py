@@ -40,6 +40,9 @@ from rocketride.mixins.data import DataMixin
 
 CONTROL_ID = '=control/' + '1234abcd' * 4
 
+# The login answer of a server that runs a whole small request in one frame
+ONE_FRAME_SERVER = {'serverFeatures': ['process']}
+
 
 class _Scripted:
     """Answer open, write and close, and keep every frame that was sent."""
@@ -78,7 +81,7 @@ def _frame_type(data, mimetype=None, streamed=False):
     transport = _Scripted()
     client = DataMixin(module='TEST', transport=transport)
     transport.client = client
-    client._process_unsupported = streamed
+    client._connect_result = {} if streamed else ONE_FRAME_SERVER
 
     loop = asyncio.new_event_loop()
     try:
@@ -116,6 +119,7 @@ def test_a_small_payload_goes_in_one_frame_with_its_data():
     transport = _Scripted()
     client = DataMixin(module='TEST', transport=transport)
     transport.client = client
+    client._connect_result = ONE_FRAME_SERVER
 
     loop = asyncio.new_event_loop()
     try:
@@ -130,37 +134,81 @@ def test_a_small_payload_goes_in_one_frame_with_its_data():
     assert arguments['params'] == {'tone': 'dry'}
 
 
-def test_a_server_that_does_not_know_the_request_gets_the_pipe_and_is_not_asked_again():
-    """An older server refuses the subcommand before any pipe is taken: the payload streams, now and after."""
-
-    class _Older(_Scripted):
-        async def send(self, message) -> None:
-            if message['arguments']['subcommand'] != 'process':
-                await super().send(message)
-                return
-            self.sent.append(message)
-            await self.client.on_receive(
-                {
-                    'type': 'response',
-                    'request_seq': message['seq'],
-                    'success': False,
-                    'message': 'Invalid subcommand process',
-                }
-            )
-
-    transport = _Older()
+@pytest.mark.parametrize('answer', [None, {}, {'serverFeatures': []}, {'serverFeatures': ['other']}])
+def test_a_server_that_does_not_name_the_request_is_never_sent_it(answer):
+    """An older server would refuse the frame, or resolve its token as no open is: the payload streams."""
+    transport = _Scripted()
     client = DataMixin(module='TEST', transport=transport)
     transport.client = client
+    client._connect_result = answer
 
     loop = asyncio.new_event_loop()
     try:
-        loop.run_until_complete(client.send(CONTROL_ID, 'one'))
-        loop.run_until_complete(client.send(CONTROL_ID, 'two'))
+        loop.run_until_complete(client.send('acme.docBrain', 'one'))
     finally:
         loop.close()
 
-    sent = [message['arguments']['subcommand'] for message in transport.sent]
-    assert sent == ['process', 'open', 'write', 'close', 'open', 'write', 'close']
+    assert [message['arguments']['subcommand'] for message in transport.sent] == ['open', 'write', 'close']
+
+
+class _Starting(_Scripted):
+    """A pipeline whose data listener is still binding: the first ``failures`` frames find no one there."""
+
+    def __init__(self, failures: int, message: str = 'Connect call failed') -> None:
+        super().__init__()
+        self.failures = failures
+        self.message = message
+
+    async def send(self, message) -> None:
+        if len(self.sent) >= self.failures:
+            await super().send(message)
+            return
+        self.sent.append(message)
+        await self.client.on_receive(
+            {'type': 'response', 'request_seq': message['seq'], 'success': False, 'message': self.message}
+        )
+
+
+def _send_to(transport):
+    """Send one small payload to a one-frame server over ``transport``; return the result or the error."""
+    from rocketride.mixins import data as data_module
+
+    client = DataMixin(module='TEST', transport=transport)
+    transport.client = client
+    client._connect_result = ONE_FRAME_SERVER
+
+    loop = asyncio.new_event_loop()
+    backoff = data_module._PIPE_OPEN_RETRY_BACKOFF_SECONDS
+    data_module._PIPE_OPEN_RETRY_BACKOFF_SECONDS = 0
+    try:
+        return loop.run_until_complete(client.send(CONTROL_ID, 'hello'))
+    except Exception as error:
+        return error
+    finally:
+        data_module._PIPE_OPEN_RETRY_BACKOFF_SECONDS = backoff
+        loop.close()
+
+
+def test_a_one_frame_request_to_a_listener_still_starting_is_sent_once_more():
+    """What a pipe's open does for the same answer: the frame never reached the pipeline, so nothing ran."""
+    transport = _Starting(failures=1)
+
+    assert _send_to(transport) == {'pipeId': 7, 'controlId': CONTROL_ID}
+    assert [message['arguments']['subcommand'] for message in transport.sent] == ['process', 'process']
+    # Each attempt is a request of its own
+    assert transport.sent[0]['seq'] != transport.sent[1]['seq']
+
+
+def test_a_one_frame_request_is_not_sent_a_third_time_nor_again_for_any_other_failure():
+    """The retry is one, and only for the listener's own signature: any other refusal may have run."""
+    from rocketride.core import PipeException
+
+    starting = _Starting(failures=5)
+    assert isinstance(_send_to(starting), PipeException) and len(starting.sent) == 2
+
+    refused = _Starting(failures=5, message='the parser refused it')
+    error = _send_to(refused)
+    assert isinstance(error, PipeException) and 'the parser refused it' in str(error) and len(refused.sent) == 1
 
 
 def test_a_pipe_opened_with_no_type_is_still_octet_stream():

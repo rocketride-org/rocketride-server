@@ -31,6 +31,8 @@ late event finds no callback instead of reaching the next caller's.
 
 import asyncio
 
+import pytest
+
 from rocketride.mixins.data import DataMixin
 from rocketride.mixins.events import EventMixin
 
@@ -79,11 +81,12 @@ class ScriptedTransport:
         await self.client.on_receive({'type': 'response', 'request_seq': message['seq'], 'success': True, 'body': body})
 
 
-def _make_client(bodies):
-    """A client over a scripted transport."""
+def _make_client(bodies, one_frame=True):
+    """A client over a scripted transport, logged in to a server that names one-frame requests or one that does not."""
     transport = ScriptedTransport(bodies)
     client = _SseClient(module='TEST', transport=transport)
     transport.client = client
+    client._connect_result = {'serverFeatures': ['process']} if one_frame else {}
     return client, transport
 
 
@@ -152,9 +155,15 @@ def test_a_late_event_of_a_closed_pipe_never_reaches_the_next_pipe_on_its_slot()
     assert list(client._sse_pipe_callbacks) == ['n.e.2']
 
 
-def test_a_pipe_asks_for_no_subscription_and_close_releases_the_tree():
-    """The server sends a request's SSE to the connection that opened it; the callback is gone once the pipe closes."""
-    client, _ = _make_client([{'pipeId': 7, 'traceId': 'n.e.1'}, {}])
+@pytest.mark.parametrize('one_frame, subscriptions', [(True, []), (False, [('tok', ['SSE'], 7), ('tok', [], 7)])])
+def test_a_pipe_subscribes_only_on_a_server_that_needs_it_and_close_releases_the_tree(one_frame, subscriptions):
+    """
+    A server that names one-frame requests sends a request's SSE to the connection that opened it.
+
+    Any other server narrows a subscription by slot, taken at the open and given back at the close. Either way the
+    callback is gone once the pipe closes.
+    """
+    client, _ = _make_client([{'pipeId': 7, 'traceId': 'n.e.1'}, {}], one_frame)
 
     async def on_sse(kind, data):
         pass
@@ -166,7 +175,7 @@ def test_a_pipe_asks_for_no_subscription_and_close_releases_the_tree():
         await pipe.close()
 
     _run(run())
-    assert client.subscriptions == []
+    assert client.subscriptions == subscriptions
     assert client._sse_pipe_callbacks == {}
 
 
@@ -191,6 +200,7 @@ def test_a_one_frame_requests_events_reach_its_callback_by_the_requests_number()
     transport = _Running([{'answer': 'ok', 'traceId': 'n.e.9'}])
     client = _SseClient(module='TEST', transport=transport)
     transport.client = client
+    client._connect_result = {'serverFeatures': ['process']}
     seen = []
 
     async def on_sse(kind, data):

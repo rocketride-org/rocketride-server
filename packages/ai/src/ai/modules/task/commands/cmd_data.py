@@ -329,6 +329,15 @@ class DataCommands(DAPConn):
                 elif subcommand == 'process' and isinstance(body, dict):
                     body['controlId'] = control.control_id
                     body['address'] = control.address
+                    # The tree ran under another id than the one claimed (the
+                    # engine was relaunched between the claim and the send, so
+                    # its prefix changed, or it numbers its own trees): the id
+                    # it answered is this control's too, for what arrives late
+                    ran_as = _answered_trace(body)
+                    if ran_as and ran_as != claimed:
+                        self._claim(control, ran_as, publication)
+                        self._server.trace_owners.release(ran_as)
+                        frame.engine.bind_tree(frame.correlation_id, ran_as)
             finally:
                 # A new binding that is not open now (a standalone tool call, a
                 # failed open) has ended: its nodes reach no state or files after it

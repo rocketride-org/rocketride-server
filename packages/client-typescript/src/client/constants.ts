@@ -73,6 +73,16 @@ export const CONST_SOCKET_TIMEOUT = 180;
 export const SUBMIT_INLINE_MAX = 1024 * 1024;
 
 /**
+ * What a server names in its login answer's `serverFeatures` when it runs a
+ * whole small request in one `process` frame: it numbers its request trees and
+ * sends a tree's SSE events to the connection that opened it, stamped with the
+ * request's own number. A server that does not name it gets a pipe (open,
+ * write, close) and the pipe's own SSE subscription.
+ * One shared constant with the server and the Python SDK.
+ */
+export const FEATURE_ONE_FRAME = 'process';
+
+/**
  * The wire protocol major this SDK speaks. It is sent as `protocol` in the login
  * arguments; the server refuses a login whose protocol it does not speak.
  * One shared constant with the server and the Python SDK.

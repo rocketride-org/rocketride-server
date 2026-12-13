@@ -101,7 +101,7 @@ def test_small_data_travels_inline_in_one_request():
     assert client.sent == []
 
 
-def test_on_sse_goes_inline_once_the_server_is_known_to_run_one_frame_requests():
+def test_on_sse_goes_inline_to_a_server_that_names_one_frame_requests():
     """The callback is registered under the request's number while it runs, and gone once it is answered."""
 
     class _Numbered(_Client):
@@ -117,7 +117,7 @@ def test_on_sse_goes_inline_once_the_server_is_known_to_run_one_frame_requests()
             self.registered.append(('out', seq))
 
     client = _Numbered()
-    client._process_supported = True
+    client._connect_result = {'serverFeatures': ['process']}
 
     async def on_sse(kind, body):
         return None
@@ -129,7 +129,7 @@ def test_on_sse_goes_inline_once_the_server_is_known_to_run_one_frame_requests()
     assert result['answers'] == ['inline']
 
 
-def test_on_sse_streams_to_a_server_not_yet_known_to_run_one_frame_requests():
+def test_on_sse_streams_to_a_server_that_names_no_such_feature():
     """An older server would send the inline request's events under no number this client knows."""
     client = _Client()
 

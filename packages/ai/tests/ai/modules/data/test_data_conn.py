@@ -2712,6 +2712,10 @@ def _make_process_conn(monkeypatch, pipe):
     conn._begin = lambda conn_pipe: None
     conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
     monkeypatch.setattr(data_conn, 'getObject', lambda obj: MagicMock(hasSize=False))
+    # The real open counts the pipe out and binds its tree; the put-back that undoes both is stood in for here,
+    # so both tables are this test's own and nothing is left in the module's
+    monkeypatch.setattr(data_conn, '_REQUEST_PIPES', MagicMock())
+    monkeypatch.setattr(data_conn, '_TRACE_BINDINGS', {})
     conn.steps = []
     conn._write_sync = lambda conn_pipe, data: conn.steps.append(('write', data))
     conn._flush_text = lambda conn_pipe: conn.steps.append(('flush',))
@@ -2873,3 +2877,36 @@ async def test_a_one_frame_request_missing_a_part_is_refused_before_any_pipe_is_
 
     target.getPipe.assert_not_called()
     assert conn._pipe_sem._value == 2
+
+
+# =============================================================================
+# THE DATA PATH'S WORKER POOL
+# =============================================================================
+
+
+class _PoolLoop:
+    """A loop that records each default executor it is given, and shuts it down at once."""
+
+    def __init__(self):
+        self.sizes = []
+
+    def set_default_executor(self, executor):
+        self.sizes.append(executor._max_workers)
+        executor.shutdown(wait=False)
+
+
+def test_the_worker_pool_is_two_per_engine_thread_and_never_smaller_than_asyncios_own(monkeypatch):
+    """64 engine threads get 128 workers; a task of 4 keeps the workers asyncio would have given it."""
+    monkeypatch.setattr(data_conn, '_worker_pool_size', 0)
+    monkeypatch.setattr(data_conn.os, 'cpu_count', lambda: 24)
+    loop = _PoolLoop()
+
+    data_conn._size_worker_pool(loop, 4)
+    data_conn._size_worker_pool(loop, 64)
+    # The same or a smaller count changes nothing, and neither does a count that is not one
+    data_conn._size_worker_pool(loop, 64)
+    data_conn._size_worker_pool(loop, 8)
+    for not_a_count in (0, -1, True, None, '64'):
+        data_conn._size_worker_pool(loop, not_a_count)
+
+    assert loop.sizes == [28, 128]

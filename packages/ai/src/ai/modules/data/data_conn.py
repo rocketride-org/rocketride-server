@@ -21,6 +21,7 @@ processing operations, enabling remote data pipeline control and monitoring.
 import asyncio
 import codecs
 import json
+import os
 import re
 import threading
 import time
@@ -368,7 +369,9 @@ def _size_worker_pool(loop: asyncio.AbstractEventLoop, thread_count: Any) -> Non
     global _worker_pool_size
     if not isinstance(thread_count, int) or isinstance(thread_count, bool) or thread_count < 1:
         return
-    wanted = WORKERS_PER_ENGINE_THREAD * thread_count
+    # Never fewer than the executor asyncio would have made by itself: a task of few engine threads keeps the
+    # workers its other to_thread calls had
+    wanted = max(WORKERS_PER_ENGINE_THREAD * thread_count, min(32, (os.cpu_count() or 1) + 4))
     if wanted <= _worker_pool_size:
         return
     loop.set_default_executor(ThreadPoolExecutor(max_workers=wanted, thread_name_prefix='asyncio'))
@@ -1901,25 +1904,28 @@ class DataConn(DAPConn):
         caller = args.pop('_caller', None)
         trace_level = (caller or {}).get('traceLevel')
 
-        # Step 2: a request runs once: a second frame for one still running is refused
+        # Step 2: a request runs once: a second frame for one still running is
+        # refused. The id is taken with no await after the check, so a second
+        # frame that arrives while this one waits for its slot is refused too
         correlation_id = args.get('correlationId') or None
-        if correlation_id is not None and correlation_id in self._processing:
-            raise ValueError('The request is already running')
-
-        # Step 3: a slot, as an open takes one (see _ensure_pipe_sem)
-        pipe_sem = await self._ensure_pipe_sem()
-        await pipe_sem.acquire()
         if correlation_id is not None:
+            if correlation_id in self._processing:
+                raise ValueError('The request is already running')
             self._processing.add(correlation_id)
         try:
-            # Step 4: the whole request in one worker job
-            results = await asyncio.to_thread(
-                self._process_sync, obj, mime_type, caller, trace_level, correlation_id, data
-            )
-            return self.build_response(request, body=results)
+            # Step 3: a slot, as an open takes one (see _ensure_pipe_sem)
+            pipe_sem = await self._ensure_pipe_sem()
+            await pipe_sem.acquire()
+            try:
+                # Step 4: the whole request in one worker job
+                results = await asyncio.to_thread(
+                    self._process_sync, obj, mime_type, caller, trace_level, correlation_id, data
+                )
+                return self.build_response(request, body=results)
+            finally:
+                pipe_sem.release()
         finally:
             self._processing.discard(correlation_id)
-            pipe_sem.release()
 
     def _process_sync(
         self,

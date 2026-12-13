@@ -672,6 +672,8 @@ async def test_a_one_frame_requests_tree_is_its_controls_before_the_frame_goes_o
         during['stamped'] = ts._for_opener({'event': 'apaevt_sse', 'body': {'traceId': tree, 'type': 'x'}}, 1)
         during['other'] = ts._for_opener({'event': 'apaevt_sse', 'body': {'traceId': tree, 'type': 'x'}}, 2)
         during['frame'] = (arguments['subcommand'], arguments['data'], arguments['correlationId'])
+        during['engine'] = self
+        during['bound'] = self.binding_control(arguments['correlationId']) is control
         return {'body': {'objects': 1, 'traceId': tree}}
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
@@ -693,6 +695,40 @@ async def test_a_one_frame_requests_tree_is_its_controls_before_the_frame_goes_o
     assert (body['objects'], body['traceId'], body['controlId']) == (1, during['tree'], control.control_id)
     assert (control.stats.totalCount, control.stats.completedCount, control.stats.completedSize) == (1, 1, 5)
     assert ts.trace_owners.owner(during['tree']).late is True
+    # The binding was the control's on the engine while the frame ran, and ended only once it was answered
+    assert during['bound'] is True
+    assert during['engine'].binding_control(during['frame'][2]) is None
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_that_ran_under_another_id_than_the_one_claimed_is_still_its_controls(
+    catalog, engines, monkeypatch
+):
+    """
+    The engine was relaunched between the claim and the send, so the tree ran under the new launch's prefix.
+
+    The id claimed ahead is let go, and the one the engine answered is the control's for what still arrives late
+    (billing, the last lines of its log); it was never claimed live, so it carries no opener's number.
+    """
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    seen = {}
+
+    async def send(self, request):
+        seen['claimed'] = self.trace_ref(request['arguments']['_caller']['traceId'])
+        return {'body': {'objects': 1, 'traceId': '1.999.1'}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+
+    body = await _frame(conn, subcommand='process', object={'name': 'x'}, mimeType='text/plain', data=b'123')
+
+    assert body['traceId'] == '1.999.1' and seen['claimed'] != '1.999.1'
+    ran = ts.trace_owners.owner('1.999.1')
+    assert (ran.control_key, ran.late, ran.request_seq) == (control.key, True, None)
+    assert ts.trace_owners.owner(seen['claimed']).late is True
+    assert control.stats.totalCount == 1
 
 
 @pytest.mark.asyncio

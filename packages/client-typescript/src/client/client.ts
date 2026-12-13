@@ -29,7 +29,7 @@ import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
 import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinitionsResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
-import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
+import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
@@ -196,6 +196,8 @@ export class DataPipe {
 	private _traceId?: string;
 	private _opened = false;
 	private _closed = false;
+	/** True while this pipe holds the SSE subscription a server without one-frame requests needs. */
+	private _subscribed = false;
 	private _onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
 	private _params?: Record<string, unknown>;
 	private _pipelineTraceLevel?: PipelineTraceLevel;
@@ -318,14 +320,32 @@ export class DataPipe {
 
 		// If an SSE callback was provided, register it under the request tree:
 		// the slot is reused by the next binding once this pipe closes, the
-		// traceId never is. No subscription is sent: the server delivers a
+		// traceId never is. A server that names one-frame requests delivers a
 		// tree's events to the connection that opened it, whatever that
-		// connection subscribed to
+		// connection subscribed to, so no subscription is sent; any other
+		// server narrows a subscription by slot
 		if (this._onSSE !== undefined && this._pipeId !== undefined && this._traceId !== undefined) {
+			if (!this._client._oneFrame()) {
+				try {
+					await this._client.setEvents(this._token, ['SSE'], this._pipeId);
+					this._subscribed = true;
+				} catch (err) {
+					// Roll back: don't leave the pipe half-open on the server.
+					try {
+						await this.close();
+					} catch {
+						// Best-effort cleanup
+					}
+					const errMsg = err instanceof Error ? err.message : String(err);
+					const msg = `Failed to subscribe to SSE events for this data pipe.\n\n${errMsg}`;
+					throw new PipeException({ message: msg });
+				}
+			}
 			this._client._ssePipeCallbacks.set(this._pipeId, this._onSSE);
 			this._client._sseTraceCallbacks.set(this._traceId, this._onSSE);
 		}
 
+		// Only mark opened after the server-side pipe is fully consistent (including SSE setup).
 		this._opened = true;
 
 		return this;
@@ -477,12 +497,20 @@ export class DataPipe {
 			this._closed = true;
 			this._opened = false;
 
-			// Unregister the SSE callback
+			// Unregister the SSE callback, and the subscription an older server needed
 			if (this._onSSE !== undefined && this._pipeId !== undefined && this._traceId !== undefined) {
 				if (this._client._ssePipeCallbacks.get(this._pipeId) === this._onSSE) {
 					this._client._ssePipeCallbacks.delete(this._pipeId);
 				}
 				this._client._sseTraceCallbacks.delete(this._traceId);
+				if (this._subscribed) {
+					this._subscribed = false;
+					try {
+						await this._client.setEvents(this._token, [], this._pipeId);
+					} catch {
+						// Best-effort cleanup
+					}
+				}
 			}
 		}
 	}
@@ -642,15 +670,19 @@ export class RocketRideClient extends DAPClient {
 	 */
 	private readonly _sseRequestCallbacks = new Map<number, (type: string, data: Record<string, unknown>) => Promise<void>>();
 
-	/** True once the server has refused a `process` request as unknown: every later payload streams through a pipe. */
-	private _processUnsupported = false;
-
 	/**
-	 * True once the server has answered a `process` request: it runs one-frame
-	 * requests and stamps their events, so submit() may deliver inline with an
-	 * SSE callback.
+	 * Whether the connected server runs a whole small request in one `process`
+	 * frame. It says so in its login answer (`serverFeatures`). Such a server
+	 * numbers its request trees and delivers a tree's SSE events to the
+	 * connection that opened it, stamped with the request's own number. A
+	 * server that does not say so gets a pipe (open, write, close) and the
+	 * pipe's own SSE subscription.
+	 *
+	 * @returns True when the server named the feature at this login
 	 */
-	private _processSupported = false;
+	_oneFrame(): boolean {
+		return (this._connectResult?.serverFeatures ?? []).includes(FEATURE_ONE_FRAME);
+	}
 
 	// Desired state model — replaces old flag soup
 	private _desiredState: 'detached' | 'attached' | 'authenticated' = 'detached';
@@ -2056,9 +2088,9 @@ export class RocketRideClient extends DAPClient {
 	 * Data up to `SUBMIT_INLINE_MAX` bytes
 	 * travels inline in the one request; larger data streams through a pipe on
 	 * the control the server answered with. A call with `onSSE` goes inline
-	 * once the server has answered a `process` request on this connection (it
-	 * then stamps the request's events with the request's number); until
-	 * then it streams.
+	 * to a server that names one-frame requests among its login answer's
+	 * `serverFeatures` (it stamps the request's events with the request's
+	 * number); to any other it streams.
 	 *
 	 * @param options.name - The pipeline's address (XOR with pipeline/filepath)
 	 * @param options.pipeline - An inline flat PipelineConfig (XOR; `project_id` required)
@@ -2163,11 +2195,10 @@ export class RocketRideClient extends DAPClient {
 		}
 
 		// Step 3: inline in one request, unless the SDK must stream. A call
-		// with an SSE callback goes inline only to a server known to stamp a
-		// one-frame request's events with the request's number (one that has
-		// answered a `process` request on this connection); to any other it
-		// streams, as it always did, and its send() learns which the server is
-		const sseInline = onSSE === undefined || this._processSupported;
+		// with an SSE callback goes inline only to a server that stamps a
+		// one-frame request's events with the request's number (it names the
+		// feature in its login answer); to any other it streams, as it always did
+		const sseInline = onSSE === undefined || this._oneFrame();
 		const inline = data !== undefined && sseInline && data.length <= SUBMIT_INLINE_MAX;
 		if (inline) {
 			arguments_.data = data;
@@ -2446,15 +2477,12 @@ export class RocketRideClient extends DAPClient {
 
 		// A small payload goes in ONE request: the server opens, writes and
 		// closes for it (a streamed pipe is three round trips for the same
-		// result). A larger payload, and a server that does not know the
-		// request, keep the pipe below
-		if (buffer.length <= SUBMIT_INLINE_MAX && !this._processUnsupported) {
+		// result). A larger payload, and a server that does not name the
+		// request among its features, keep the pipe below
+		if (buffer.length <= SUBMIT_INLINE_MAX && this._oneFrame()) {
 			// The retired option is refused here as the pipe's constructor refuses it
 			refuseTeamOption(team);
-			const processed = await this._process(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, buffer, params, onSSE);
-			if (processed.sent) {
-				return processed.body;
-			}
+			return await this._process(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, buffer, params, onSSE);
 		}
 
 		// Create and use a temporary pipe for the data
@@ -2492,13 +2520,10 @@ export class RocketRideClient extends DAPClient {
 	 * @param buffer - The payload
 	 * @param params - Per-call parameter values by public name
 	 * @param onSSE - Callback for the request's SSE events
-	 * @returns `sent: true` with the close body when the server ran the request;
-	 *   `sent: false` when the server does not know the request (an older one):
-	 *   nothing ran there, the caller streams through a pipe, and this client
-	 *   asks no more
+	 * @returns The close body
 	 * @throws PipeException when the server refused the request or the pipeline failed it
 	 */
-	private async _process(token: string, objinfo: Record<string, unknown>, mimetype: string | undefined, buffer: Uint8Array, params?: Record<string, unknown>, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<{ sent: boolean; body?: PIPELINE_RESULT }> {
+	private async _process(token: string, objinfo: Record<string, unknown>, mimetype: string | undefined, buffer: Uint8Array, params?: Record<string, unknown>, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<PIPELINE_RESULT> {
 		const request = this.buildRequest('rrext_process', {
 			arguments: {
 				subcommand: 'process',
@@ -2511,16 +2536,9 @@ export class RocketRideClient extends DAPClient {
 		});
 		const response = await this._requestListening(request, onSSE);
 		if (!this.didFail(response)) {
-			this._processSupported = true;
-			return { sent: true, body: (response.body ?? {}) as PIPELINE_RESULT };
+			return (response.body ?? {}) as PIPELINE_RESULT;
 		}
-		const message = String(response.message ?? '');
-		// A server from before the request existed refuses the subcommand before any pipe is taken
-		if (message.includes('Invalid subcommand') && message.includes('process')) {
-			this._processUnsupported = true;
-			return { sent: false };
-		}
-		throw new PipeException({ ...response, message: message || 'Failed to process the data.' });
+		throw new PipeException({ ...response, message: String(response.message ?? '') || 'Failed to process the data.' });
 	}
 
 	/**
@@ -2761,15 +2779,10 @@ export class RocketRideClient extends DAPClient {
 
 			// A question goes in ONE request, as send() sends a small payload: the server
 			// opens, writes and closes for it, and its SSE events reach onSSE by the request's
-			// number. A larger one, and a server that does not know the request, keep the pipe below
-			if (questionBytes.length <= SUBMIT_INLINE_MAX && !this._processUnsupported) {
-				const processed = await this._process(token, objinfo, 'application/rocketride-question', questionBytes, undefined, onSSE);
-				if (processed.sent) {
-					if (!processed.body) {
-						throw new Error('No response received from AI');
-					}
-					return processed.body;
-				}
+			// number. A larger one, and a server that does not name the request among its
+			// features, keep the pipe below
+			if (questionBytes.length <= SUBMIT_INLINE_MAX && this._oneFrame()) {
+				return await this._process(token, objinfo, 'application/rocketride-question', questionBytes, undefined, onSSE);
 			}
 
 			// Create pipe instance — no provider filter so chat() works with chat, webhook,
@@ -2906,7 +2919,8 @@ export class RocketRideClient extends DAPClient {
 
 		// Update cached ConnectResult when the server pushes a full account refresh
 		if (eventType === 'apaext_account') {
-			this._connectResult = eventBody as unknown as ConnectResult;
+			// What the server does is said once, at login: a refresh of the account keeps it
+			this._connectResult = { ...(eventBody as unknown as ConnectResult), serverFeatures: this._connectResult?.serverFeatures };
 			if (this._connectResult?.userToken) {
 				this._apikey = this._connectResult.userToken;
 			}
