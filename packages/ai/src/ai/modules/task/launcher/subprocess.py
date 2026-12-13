@@ -96,8 +96,10 @@ async def write_task_file(task_id: str, data: bytes) -> str:
         # Part of the resolved secrets may already be in it, and no caller has the path
         try:
             os.remove(taskpath)
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError as e:
+            debug(f'Could not remove the task file {taskpath}: {e}')
         raise
     return taskpath
 
@@ -230,6 +232,8 @@ def _release(server: 'TaskServer', taskpath: Optional[str], port: Optional[int])
     """
     Remove a task file and give a port back, ignoring what is already gone.
 
+    A task file that stays holds the run's resolved secrets: it is named in the log.
+
     Args:
         server: The server whose pool the port came from.
         taskpath: The task file, or None.
@@ -238,8 +242,10 @@ def _release(server: 'TaskServer', taskpath: Optional[str], port: Optional[int])
     if taskpath:
         try:
             os.remove(taskpath)
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError as e:
+            debug(f'Could not remove the task file {taskpath}: {e}')
     if port:
         server.release_port(port)
 
