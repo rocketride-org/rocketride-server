@@ -24,9 +24,9 @@
 #pragma once
 
 #if defined(ROCKETRIDE_PLAT_WIN)
-#include "win/Event.hpp"
+#include "win/event.hpp"
 #elif defined(ROCKETRIDE_PLAT_UNX)
-#include "unx/Event.hpp"
+#include "unx/event.hpp"
 #else
 // not supported
 #endif

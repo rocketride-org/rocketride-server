@@ -35,9 +35,9 @@
 // anything instantiates std::char_traits<unsigned char>
 
 #include "outlook/constants.hpp"
-#include "msConnector/MsConnector.hpp"
-#include "msConnector/MsSharepointConnector/MsSharepointConnector.hpp"
-#include "msConnector/MsEmailConnector/MsEmailConnector.hpp"
-#include "msConnector/MsEmailConnector/MsEmailContainer.hpp"
+#include "ms_connector/ms_connector.hpp"
+#include "ms_connector/ms_sharepoint_connector/ms_sharepoint_connector.hpp"
+#include "ms_connector/ms_email_connector/ms_email_connector.hpp"
+#include "ms_connector/ms_email_connector/ms_email_container.hpp"
 #include "sharepoint/base.hpp"
 #include "outlook/base.hpp"

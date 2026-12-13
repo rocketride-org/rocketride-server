@@ -185,7 +185,7 @@ void Monitor::object(TextView object, uint64_t size) noexcept {}
 
 //-------------------------------------------------------------------------
 /// @details
-///		Determines if this is an --monitor=app. App.hpp overrides
+///		Determines if this is an --monitor=app. app.hpp overrides
 ///		this
 //-------------------------------------------------------------------------
 bool Monitor::isAppMonitor() noexcept { return false; }

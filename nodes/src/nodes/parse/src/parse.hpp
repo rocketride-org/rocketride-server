@@ -212,7 +212,7 @@ private:
         Utf16 text;
     };
 
-    // In parse-instance.cpp or a common header that defines callback data
+    // In parse_instance.cpp or a common header that defines callback data
     // types.
     class ImageData {
     public:
@@ -226,7 +226,7 @@ private:
             : action(a), mimeType(mt), binaryData(data) {}
     };
 
-    // In parse-instance.cpp or a common header that defines callback data
+    // In parse_instance.cpp or a common header that defines callback data
     // types.
     class AudioData {
     public:

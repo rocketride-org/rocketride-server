@@ -27,7 +27,7 @@
 // These need to go after catch/test.h. Without this comment
 // the vscode reformatter puts these above
 #include <application/mainstub.ipp>
-#include <testMain.ipp>
+#include <test_main.ipp>
 #include <sstream>
 
 application::Opt NodeId{"--nodeId", "node"};

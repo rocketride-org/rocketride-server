@@ -222,7 +222,7 @@ DEBUGINFOD_URLS= lldb --batch \
 ```text
 Core file '/tmp/core_tests.3.3.0.9999.tiger.20260729T163801Z.1642339.dmp' (x86_64) was loaded.
 * thread #1, stop reason = signal SIGSEGV
-  * frame #0: 0x00006116339340be core_tests`ap::application::TestMain() at testMain.ipp:106:16
+  * frame #0: 0x00006116339340be core_tests`ap::application::TestMain() at test_main.ipp:106:16
     frame #1: 0x000061163393364a core_tests`main [inlined] ap::application::Main() at main.cpp:31:27
     ...
     frame #9: 0x00006116334b7715 core_tests`_start + 37

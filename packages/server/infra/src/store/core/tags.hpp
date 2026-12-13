@@ -85,21 +85,21 @@ enum TAG_ATTRIBUTES : Dword {
 };
 }  // namespace engine::store
 
-#include "./tags/TAG.hpp"
-#include "./tags/TAG_DATA.hpp"
-#include "./tags/TAG_VALUE_STRING.hpp"
-#include "./tags/TAG_VALUE_DATA.hpp"
-#include "./tags/TAG_OBJECT_BEGIN.hpp"
-#include "./tags/TAG_OBJECT_METADATA.hpp"
-#include "./tags/TAG_OBJECT_STREAM_BEGIN.hpp"
-#include "./tags/TAG_OBJECT_STREAM_DATA.hpp"
-#include "./tags/TAG_OBJECT_STREAM_END.hpp"
-#include "./tags/TAG_OBJECT_STREAM_ENCRYPTED.hpp"
-#include "./tags/TAG_OBJECT_END.hpp"
-#include "./tags/TAG_ENCRYPTION_KEY.hpp"
-#include "./tags/TAG_ENCRYPTED.hpp"
-#include "./tags/TAG_COMPRESSED.hpp"
-#include "./tags/TAG_HASH.hpp"
+#include "./tags/tag.hpp"
+#include "./tags/tag_data.hpp"
+#include "./tags/tag_value_string.hpp"
+#include "./tags/tag_value_data.hpp"
+#include "./tags/tag_object_begin.hpp"
+#include "./tags/tag_object_metadata.hpp"
+#include "./tags/tag_object_stream_begin.hpp"
+#include "./tags/tag_object_stream_data.hpp"
+#include "./tags/tag_object_stream_end.hpp"
+#include "./tags/tag_object_stream_encrypted.hpp"
+#include "./tags/tag_object_end.hpp"
+#include "./tags/tag_encryption_key.hpp"
+#include "./tags/tag_encrypted.hpp"
+#include "./tags/tag_compressed.hpp"
+#include "./tags/tag_hash.hpp"
 
 namespace engine::store {
 static_assert(sizeof(TAG_ID) == sizeof(Dword),

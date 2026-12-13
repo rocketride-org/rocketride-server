@@ -3472,7 +3472,7 @@ Value const *Value::find(char const *key, char const *cend) const {
     return &(*it).second;
 }
 
-#include "jsonCpp_Ext.ipp"
+#include "jsoncpp_ext.ipp"
 
 #ifdef JSON_USE_CPPTL
 Value &Value::operator[](const CppTL::ConstString &key) {
