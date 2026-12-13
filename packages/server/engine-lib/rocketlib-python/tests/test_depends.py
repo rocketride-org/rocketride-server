@@ -2403,3 +2403,131 @@ class TestRunEnvironment:
 
         assert installs[1] == (str(loader), str(run.cache / 'base-constraints.txt'))
         assert self._kinds(run)[compiled:] == ['base']
+
+    def test_in_an_environment_a_file_of_no_base_and_no_node_is_the_processs_own(self, run, exe_dir, monkeypatch):
+        """Neither a base file nor under a named node folder: resolved with ensure_constraints and installed
+        into the run's own folder, never through the shared site-packages install.
+        """
+        depends.use_environment(str(run.env))
+        tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('not the shared install'))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+
+        depends.depends(str(tool))
+
+        assert self._kinds(run) == ['base', 'nodes']
+        assert 'beta' in run.calls[1].requirements
+        assert run.calls[1].base_path == str(run.cache / 'base-constraints.txt')
+        (install,) = run.installs
+        assert install.lines == ['alpha==1.0']
+        assert install.args[install.args.index('--target') + 1] == str(run.env / 'site-libs')
+        assert (run.env / 'cache' / 'constraints.txt').read_text(encoding='utf-8') == self.BASE_PINS + self.NODES_PINS
+
+    def test_without_an_environment_a_file_that_does_not_resolve_under_the_base_gets_a_private_folder(
+        self, run, exe_dir, monkeypatch
+    ):
+        """The compile under the base fails: the process adopts a temporary folder, first on sys.path, the file
+        is resolved again with the base files and installed there; the engine's packages are not installed into.
+        """
+        import shutil
+        import tempfile
+
+        tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
+        run.fail.add('nodes-under-base')
+        monkeypatch.setattr(tempfile, 'tempdir', str(exe_dir))
+        monkeypatch.setattr(sys, 'path', list(sys.path))
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('not the shared install'))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+
+        try:
+            depends.depends(str(tool))
+
+            adopted = depends._env_dir
+            assert adopted is not None and os.path.dirname(adopted) == str(exe_dir)
+            target = os.path.join(adopted, 'site-libs')
+            assert depends.target_dir() == target
+            assert sys.path[0] == target and os.path.isdir(target)
+            # Under the base (refused), then in the folder: under the base again, with the base files, the closure
+            assert self._kinds(run) == ['base', 'nodes', 'nodes', 'joint', 'nodes']
+            assert 'beta' in run.calls[3].requirements and 'pyjwt' in run.calls[3].requirements
+            with open(os.path.join(adopted, 'cache', 'constraints.txt'), encoding='utf-8') as f:
+                assert f.read() == self.JOINT_PINS
+            (install,) = run.installs
+            assert install.lines == ['alpha==2.0']
+            assert install.args[install.args.index('--target') + 1] == target
+            assert not (run.cache / 'constraints.txt').exists(), 'the shared constraints are not written'
+        finally:
+            if depends._env_dir is not None:
+                shutil.rmtree(depends._env_dir, ignore_errors=True)
+
+    def test_without_an_environment_a_file_that_resolves_under_the_base_installs_as_before(
+        self, run, exe_dir, monkeypatch
+    ):
+        """Nothing fails: the shared constraints, the shared site-packages install, and no folder is adopted."""
+        tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
+        path_before = list(sys.path)
+        installs = []
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: installs.append(a))
+        monkeypatch.setattr(depends, '_adopt_private_environment', lambda: pytest.fail('no folder may be adopted'))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+
+        depends.depends(str(tool))
+
+        assert installs == [(str(tool), str(run.cache / 'constraints.txt'))]
+        assert self._kinds(run) == ['base', 'nodes']
+        assert depends._env_dir is None and depends.target_dir() is None
+        assert run.installs == [], 'nothing is installed with --target'
+        assert sys.path == path_before
+
+    def test_without_an_environment_depends_with_no_file_raises_and_adopts_nothing(self, run, monkeypatch):
+        """No file is being installed: a failed compile is the caller's error, and no folder is adopted."""
+        run.fail.add('base')
+        monkeypatch.setattr(depends, '_adopt_private_environment', lambda: pytest.fail('no folder may be adopted'))
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('nothing may be installed'))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints'):
+            depends.depends()
+
+        assert self._kinds(run) == ['base']
+        assert depends._env_dir is None
+        assert run.installs == []
+
+    def test_install_nodes_holds_the_engines_lock_for_the_base_only(self, run, monkeypatch):
+        """The base constraints are compiled under install.lock; the nodes are resolved and installed with it released."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        held = []
+        seen = []
+
+        class TrackedLock(depends.FileLock):
+            def __enter__(self):
+                entered = super().__enter__()
+                held.append(self.lock_path)
+                return entered
+
+            def __exit__(self, *args):
+                held.remove(self.lock_path)
+                return super().__exit__(*args)
+
+        compile_fake = depends._compile_constraints
+        install_pins = depends._install_node_pins
+
+        def tracked_compile(constraints_path, combined_path, overrides_path, base_path=None):
+            seen.append(('compile', bool(held)))
+            return compile_fake(constraints_path, combined_path, overrides_path, base_path)
+
+        def tracked_install(scope_path, target):
+            seen.append(('install', bool(held)))
+            return install_pins(scope_path, target)
+
+        monkeypatch.setattr(depends, 'FileLock', TrackedLock)
+        monkeypatch.setattr(depends, '_compile_constraints', tracked_compile)
+        monkeypatch.setattr(depends, '_install_node_pins', tracked_install)
+
+        depends.install_nodes()
+
+        assert self._kinds(run) == ['base', 'nodes']
+        assert seen == [('compile', True), ('compile', False), ('install', False)]
+        assert held == []
+        assert len(run.installs) == 1

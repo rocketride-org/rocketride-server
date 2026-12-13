@@ -130,9 +130,19 @@ MAX_BIND_DEPTH = 64
 #: server hands it on purpose (``CONST_SUBPROCESS_ENV_NAMES`` in task_engine.py;
 #: ``RR_MOCK`` is the test-mock directory the node-test launcher sets, and the
 #: two crash-reporting overrides pass when the server has them), and
-#: ``RR_BASE_URL``, which the engine's own web server sets to its own address.
+#: ``RR_BASE_URL``, which the engine's own web server sets to its own address,
+#: and ``RR_ENV_DIR``, the launch's own folder for its nodes and their packages, which every runtime names
+#: to its task.
 ENGINE_RR_NAMES = frozenset(
-    {'RR_CORS_ORIGINS', 'RR_PROC_PRIVATE', 'RR_MOCK', 'RR_BASE_URL', 'RR_CRASHPAD_HANDLER', 'RR_CRASHDB_DIR'}
+    {
+        'RR_CORS_ORIGINS',
+        'RR_PROC_PRIVATE',
+        'RR_MOCK',
+        'RR_BASE_URL',
+        'RR_CRASHPAD_HANDLER',
+        'RR_CRASHDB_DIR',
+        'RR_ENV_DIR',
+    }
 )
 
 #: The database plumbing the server removes from an engine's environment by name.

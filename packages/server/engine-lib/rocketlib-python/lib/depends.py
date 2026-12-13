@@ -394,6 +394,36 @@ def use_environment(env_dir: str) -> None:
     os.makedirs(os.path.join(_env_dir, 'cache'), exist_ok=True)
 
 
+def _adopt_private_environment() -> None:
+    """
+    Give a process that has no folder of its own a temporary one, first on its import path.
+
+    A run is given its folder by the server and names it before it imports
+    anything. Any other process (a test process, a tool, an engine started by
+    hand) installs into the engine's own packages, under the engine's
+    versions, until a file it installs needs another version of one of them:
+    then it gets a folder here, removed when the process ends, and the
+    engine's packages stay as every other process has them loaded. A package
+    this process already imported keeps the version it imported.
+    """
+    import atexit
+    import shutil
+    import tempfile
+
+    folder = tempfile.mkdtemp(prefix='rr-env-')
+    atexit.register(shutil.rmtree, folder, True)
+    use_environment(folder)
+    target = target_dir()
+    os.makedirs(target, exist_ok=True)
+    sys.path.insert(0, target)
+
+
+def _is_base_file(path: str) -> bool:
+    """Whether a requirements file is one of the base set's (``_find_requirement_files``)."""
+    absolute = os.path.normcase(os.path.abspath(path))
+    return any(os.path.normcase(os.path.abspath(found)) == absolute for found in _find_requirement_files())
+
+
 def _run_cache_dir() -> str:
     """The folder of this process's own constraints, key and verdicts: the run's cache, else the engine's."""
     if _env_dir is None:
@@ -2544,17 +2574,36 @@ def depends(requirements: Optional[str] = None):
         bootstrap()
 
         # Phase 2: Ensure constraints, the file being installed among their inputs
-        if _env_dir is not None and requirements and not _in_named_node_folder(requirements):
-            # A file that is no node's of this run (the engine's baseline, a model loader's) installs into
-            # the SHARED site-packages: against the base constraints, never the run's own, which may hold
-            # other versions of base packages (install_nodes' joint resolve)
+        own = False
+        if requirements and _is_base_file(requirements):
+            # A file of the engine's own set (its baseline, a model loader's) installs into the SHARED
+            # site-packages: against the base constraints, never a run's own, which may hold other
+            # versions of base packages (the joint resolve)
             constraints_path = _ensure_base_constraints(_find_requirement_files(), _find_override_files())
-        else:
+        elif _env_dir is not None and requirements:
+            # Any other file is this process's own: resolved with its nodes, installed into its folder
             constraints_path = ensure_constraints(requirements)
+            own = True
+        else:
+            try:
+                constraints_path = ensure_constraints(requirements)
+            except RuntimeError as e:
+                if not requirements:
+                    raise
+                # The file does not resolve under the engine's versions, and this process has no folder
+                # of its own (a test process, a tool, an engine started by hand). The engine's packages
+                # are not changed for it: it gets a folder, and what the file needs goes there
+                debug(f'  {os.path.basename(requirements)} does not resolve with the engine ({e}); own folder')
+                _adopt_private_environment()
+                constraints_path = ensure_constraints(requirements)
+                own = True
 
         # Phase 3: Install if requirements provided
         if requirements:
-            _install_requirements(requirements, constraints_path)
+            if own:
+                _install_node_pins(_get_scope_path(), target_dir())
+            else:
+                _install_requirements(requirements, constraints_path)
             _processed.add(requirements)
             debug(f'  Completed: {os.path.basename(requirements)}')
 
