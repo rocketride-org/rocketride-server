@@ -50,8 +50,9 @@ import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, ownName, TurnError, turnCard
 // =============================================================================
 
 /**
- * A node's definition as `getServices({ definitions: true })` serves it: an LLM chat node unless told
- * otherwise. Its model field lists `models` (id to title), or takes any name when there are none.
+ * A node's full definition as `getService(name)` serves it: an LLM chat node unless told otherwise.
+ * Its model field lists `models` (id to title), or takes any name when there are none. Its summary in
+ * the services list is the same without `properties` (summariesOf).
  */
 function node(o: { title: string; credentials?: string; models?: Record<string, string>; default?: string; classType?: string[]; lanes?: Record<string, string[]> }): Record<string, unknown> {
 	const listed = o.models && { default: o.default, enum: Object.fromEntries(Object.entries(o.models).map(([model, title]) => [model, { title, properties: [] }])) };
@@ -77,6 +78,26 @@ const SERVICES = {
 	search_exa: node({ title: 'Exa', credentials: 'exa', classType: ['search'], lanes: { questions: ['answers', 'text'] } }),
 };
 
+/** The services list as `getServices()` serves it: each node's summary, which holds no `properties`. */
+function summariesOf(services: Record<string, Record<string, unknown>>): Record<string, Record<string, unknown>> {
+	return Object.fromEntries(Object.entries(services).map(([name, definition]) => [name, Object.fromEntries(Object.entries(definition).filter(([key]) => key !== 'properties'))]));
+}
+
+/**
+ * The engine's node calls: the services list, and one node's full definition. Each single-node
+ * request is recorded in `asked`; `failing` names the nodes whose request fails.
+ */
+function nodeReads(services: Record<string, Record<string, unknown>>, asked: string[] = [], failing: ReadonlySet<string> = new Set()): { getServices: () => Promise<{ services: Record<string, Record<string, unknown>> }>; getService: (name: string) => Promise<Record<string, unknown>> } {
+	return {
+		getServices: async () => ({ services: summariesOf(services) }),
+		getService: async (name: string) => {
+			asked.push(name);
+			if (failing.has(name) || !Object.hasOwn(services, name)) throw new Error(`no ${name} node`);
+			return services[name];
+		},
+	};
+}
+
 /** One active connection of the person's, as `credentials.list` gives it. */
 function connection(scope: 'user' | 'team' | 'org', scopeId: string, type: string, problem?: string): Record<string, unknown> {
 	return { id: `${scope}-${type}`, scope, scopeId, scopeName: scopeId, type, name: type, origin: '', status: 'active', fields: {}, scopes: [], createdAt: null, updatedAt: null, canEdit: true, ...(problem ? { problem } : {}) };
@@ -87,7 +108,7 @@ const HOME_TEAM = { id: 'team-home', name: 'Home' };
 
 /** The client calls a turn reads its model with: the engine's nodes, and the person's own Anthropic and OpenAI connections. */
 const MODEL_READS = {
-	getServices: async () => ({ services: SERVICES }),
+	...nodeReads(SERVICES),
 	credentials: { list: async () => [connection('user', 'u1', 'anthropic'), connection('user', 'u1', 'openai')], context: async () => ({ homeTeam: HOME_TEAM }), agents: async () => [] },
 	validate: async () => ({ errors: [], warnings: [] }),
 };
@@ -583,7 +604,7 @@ test('a refusal a restarted control repeats ends on the refused card, and after 
 
 test("a provider's listed models share one pipeline that holds no key and takes the model per call, a typed name is its config's model too, and a refusal naming no agent points at the provider's", async () => {
 	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
-	for (const { id: provider, title, models } of providersOf(SERVICES as never)) {
+	for (const { id: provider, title, models } of providersOf(summariesOf(SERVICES) as never, SERVICES as never)) {
 		const picked = models.kind === 'listed' ? models.offers.slice(0, 2).map(({ model }) => model) : ['my-llama', 'my-qwen'];
 		const sent: Submitted[] = [];
 		const client = { ...MODEL_READS, submit: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: ['Hello.'] }) };
@@ -612,7 +633,8 @@ test("a provider's listed models share one pipeline that holds no key and takes 
 });
 
 test("a provider is a chat node that takes a connection, and offers its current models as its node lists them, else its node's default alone: vision nodes, nodes with the key in their config and other answering nodes are not providers", () => {
-	const providers = providersOf({ ...SERVICES, llm_kimi: node({ title: 'Kimi', credentials: 'kimi', default: 'kimi-k2.6', models: { 'kimi-k2': 'Kimi K2', 'kimi-k2.6': 'Kimi K2.6' } }) } as never);
+	const services = { ...SERVICES, llm_kimi: node({ title: 'Kimi', credentials: 'kimi', default: 'kimi-k2.6', models: { 'kimi-k2': 'Kimi K2', 'kimi-k2.6': 'Kimi K2.6' } }) };
+	const providers = providersOf(summariesOf(services) as never, services as never);
 	assert.deepEqual(
 		providers.map(({ id, title, credentialType }) => [id, title, credentialType]),
 		[
@@ -694,8 +716,9 @@ test("the picker has a tab per provider with a usable connection at the person's
 		connection('user', 'u1', 'xai', 'saved with an address of its own'),
 	];
 	const validated: string[] = [];
+	const asked: string[] = [];
 	const client = {
-		getServices: async () => ({ services }),
+		...nodeReads(services, asked),
 		credentials: {
 			list: async () => connections,
 			context: async () => ({ homeTeam: HOME_TEAM }),
@@ -714,6 +737,7 @@ test("the picker has a tab per provider with a usable connection at the person's
 	);
 	await readModelOffers(() => client as never);
 	assert.deepEqual(validated, ['rocket-agent-anthropic', 'rocket-agent-gemini', 'rocket-agent-mistral'], 'each agent is registered once per page');
+	assert.deepEqual(asked, ['llm_anthropic', 'llm_openai', 'llm_openai_api', 'llm_gemini', 'llm_mistral', 'llm_xai'], "only the providers' nodes are read singly, once per page");
 	connections = [];
 	assert.deepEqual(await readModelOffers(() => client as never), [], 'no usable connection, no tab');
 	const offline = {
@@ -726,6 +750,35 @@ test("the picker has a tab per provider with a usable connection at the person's
 		},
 	};
 	assert.equal(await readModelOffers(() => offline as never), null);
+});
+
+test('a provider whose node cannot be read is left out of that read alone, and the next read asks for it again; a failed services list is read again too', async (t) => {
+	const logged: string[] = [];
+	t.mock.method(console, 'log', (message: string) => void logged.push(message));
+	const asked: string[] = [];
+	const failing = new Set(['llm_openai']);
+	let listFails = true;
+	const reads = nodeReads(SERVICES, asked, failing);
+	const client = {
+		...MODEL_READS,
+		getServices: async () => {
+			if (listFails) throw new Error('services unavailable');
+			return reads.getServices();
+		},
+		getService: reads.getService,
+	};
+	assert.equal(await readModelOffers(() => client as never), null, 'no services list, no picker');
+	assert.deepEqual(asked, [], 'no node is read without the list');
+	listFails = false;
+	const partial = await readModelOffers(() => client as never);
+	assert.deepEqual(partial?.map(({ id }) => id), ['anthropic'], "OpenAI's node could not be read, so only it is missing");
+	assert.ok(logged.includes('[agent] could not read the llm_openai node: no llm_openai node'), 'the failed node is logged');
+	failing.clear();
+	const whole = await readModelOffers(() => client as never);
+	assert.deepEqual(whole?.map(({ id }) => id), ['anthropic', 'openai']);
+	assert.deepEqual(asked, ['llm_anthropic', 'llm_openai', 'llm_openai_api', 'llm_anthropic', 'llm_openai', 'llm_openai_api'], 'the incomplete read was not kept');
+	await readModelOffers(() => client as never);
+	assert.equal(asked.length, 6, 'the complete read is kept');
 });
 
 // =============================================================================
@@ -768,7 +821,7 @@ test("a conversation keeps its model: a turn asks it, it is saved with it, and a
 });
 
 test("the model a turn asks: the conversation's own while reachable, then the last pick, then Sonnet 5.5 while Anthropic shows, then the first provider at its current default", () => {
-	const [anthropic, openai, typed] = providersOf(SERVICES as never);
+	const [anthropic, openai, typed] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
 	const own = { provider: 'openai', model: 'gpt-6-sol' };
 	const last = { provider: 'anthropic', model: 'claude-opus-5' };
 	assert.deepEqual(modelAmong([anthropic, openai], [own, last]), own);

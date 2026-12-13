@@ -3,36 +3,69 @@
 # the installs. Used by `container:test` and by the release workflow
 # before the image is signed.
 #
-#   docker/test-node-image.sh <image>
+#   docker/test-node-image.sh <image> <seed nodes folder>
+#
+# The folder is the one the image's wheel cache was warmed from (the build's
+# dist/server/seed/nodes). The image holds none of those nodes, so a node's file
+# is installed with the node's folder mounted where a run that downloaded it
+# has it, nodes/<name>/.
 set -eu
 
-image=${1:?usage: test-node-image.sh <image>}
+usage='usage: test-node-image.sh <image> <seed nodes folder>'
+image=${1:?$usage}
+seed_nodes=$(cd "${2:?$usage}" && pwd)
 
 run() {
     docker run --rm --pull never --cap-drop ALL "$@"
 }
 
 # The engine is non-dumpable (it needs the dropped capabilities a task has), and
-# the constraints lock it ships covers every requirement file in the image. A
-# line the lock lacks is resolved by every task that installs it, against
-# whatever PyPI holds that day, and the cache stops matching what tasks install.
+# a task can write its data folder.
 echo "Probing the engine in $image..."
 run "$image" ./engine -c "
 import os
-from depends import check_lock, _shipped_lock_path
 assert os.stat('/proc/self/environ').st_uid == 0, 'engine is dumpable'
 import tempfile
 from ai.constants import CONST_TASK_DATA_PATH
 tempfile.NamedTemporaryFile(dir=CONST_TASK_DATA_PATH).close()
-assert check_lock(_shipped_lock_path()) == 0, 'the shipped constraints lock does not cover the image'
 print('image probe ok')
 "
+
+# The node of the seed folder a warmed file $1 belongs to; nothing for a file
+# the image holds itself.
+seed_node() {
+    case "$1" in
+        nodes/*/*)
+            node=${1#nodes/}
+            node=${node%%/*}
+            if [ -d "$seed_nodes/$node" ]; then
+                echo "$node"
+            fi
+            ;;
+    esac
+}
+
+# Installs warmed file $1 with no network, as a run does: a node's file with the
+# node's folder mounted read-only where a run that downloaded it has it. The
+# rest of the arguments go to docker run.
+install_offline() {
+    req=$1
+    shift
+    node=$(seed_node "$req")
+    if [ -n "$node" ]; then
+        set -- "$@" -v "$seed_nodes/$node:/opt/rocketride/nodes/$node:ro"
+    fi
+    run --network none -e UV_OFFLINE=1 "$@" "$image" ./engine -c \
+        "from depends import depends; depends('$req')"
+}
 
 # Every requirement file the cache was warmed from must install with no network:
 # a miss would reach for PyPI and fail. In production a miss is only slower, which
 # is exactly why nothing else would notice one. The list is what the warm step
 # wrote into the image, so new nodes are covered and files that never resolved
-# (listed in the build log) are not expected to.
+# (listed in the build log) are not expected to. A node's file is installed with
+# that node alone beside the engine's own, so the engine compiles the constraints
+# of that set first, as a run that uses that node does: from the cache too.
 # shellcheck disable=SC2016 # expands inside the container, where the image sets it
 warmed=$(run "$image" sh -c 'cat "$UV_CACHE_DIR/warmed.txt"')
 if [ -z "$warmed" ]; then
@@ -45,8 +78,7 @@ missed=0
 failed=''
 for req in $warmed; do
     total=$((total + 1))
-    if ! out=$(run --network none -e UV_OFFLINE=1 "$image" ./engine -c \
-            "from depends import depends; depends('$req')" 2>&1); then
+    if ! out=$(install_offline "$req" 2>&1); then
         echo "  not from the cache: $req"
         # Its last lines say why: as a rule, the package uv found no wheel for
         printf '%s\n' "$out" | tail -n 15 | sed 's/^/    | /'
@@ -59,14 +91,26 @@ if [ -n "$failed" ]; then
     echo "FATAL: $missed of $total requirement files did not install offline:"
     for req in $failed; do echo "  $req"; done
     echo "Rerun one for its whole output: docker run --rm --pull never --network none -e UV_OFFLINE=1 $image ./engine -c \"from depends import depends; depends('<file>')\""
+    echo "For a node's file nodes/<name>/..., add: -v $seed_nodes/<name>:/opt/rocketride/nodes/<name>:ro"
     exit 1
 fi
 
 # A task runs as the engine's own uid in the image's group (the launcher's --user
 # and --group-add), and that uid is not always 1000: whatever a run writes must
-# be the group's to write, and an install must work as that uid.
+# be the group's to write, and an install must work as that uid. The file
+# installed is the first of the engine's own.
 echo "Probing $image as another uid in the image's group..."
-first=$(echo "$warmed" | head -n 1)
+first=''
+for req in $warmed; do
+    if [ -z "$(seed_node "$req")" ]; then
+        first=$req
+        break
+    fi
+done
+if [ -z "$first" ]; then
+    echo "FATAL: the image lists no warmed requirement file of the engine's own"
+    exit 1
+fi
 run --user 4321:4321 --group-add 1000 --network none -e UV_OFFLINE=1 "$image" ./engine -c "
 import os, sysconfig, tempfile
 from ai.constants import CONST_TASK_DATA_PATH

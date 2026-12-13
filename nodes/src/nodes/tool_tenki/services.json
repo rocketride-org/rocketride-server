@@ -1,5 +1,6 @@
 {
 	"title": "Luxor Sandbox",
+	"version": "1.0.0",
 	"protocol": "tool_tenki://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

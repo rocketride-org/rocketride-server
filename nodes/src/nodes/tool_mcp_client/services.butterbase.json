@@ -1,5 +1,6 @@
 {
 	"title": "Butterbase MCP Client",
+	"version": "1.0.0",
 	"protocol": "tool_butterbase://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

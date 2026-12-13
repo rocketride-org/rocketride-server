@@ -32,7 +32,7 @@
  */
 
 import { Answer, PIPELINE_FORMAT_SCHEMA, Question, agentConnectionsSection } from 'rocketride';
-import type { AgentConnections, AnswerError, CredentialRecord, PIPELINE_RESULT, PipelineConfig, RocketRideClient, ServiceDefinition, ServiceProperty, SUBMIT_RESULT } from 'rocketride';
+import type { AgentConnections, AnswerError, CredentialRecord, PIPELINE_RESULT, PipelineConfig, RocketRideClient, ServiceDefinition, ServiceProperty, ServiceSummary, SUBMIT_RESULT } from 'rocketride';
 
 import { isAuthRequiredRefusal, pipelineKeyOf } from '../../tools/pipelines/authRequired';
 import { CURRENT_MODELS, listsModel, ModelFailure, modelAmong, modelSetting, type ChatModel, type ModelChoice, type ModelRequest, type ModelResponse, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
@@ -47,28 +47,48 @@ import { readTokens, type Tokens } from './usage';
 const SERVICE_PREFIX = 'llm_';
 
 /**
- * The providers among the engine's service definitions: every chat node (an LLM whose questions lane
- * gives answers) that declares a credential type, by title. A node that still takes its key in its
- * config declares none, and joins once it takes a connection.
+ * The credential type of a provider's node, read from its summary in the services list: a chat node
+ * (an LLM whose questions lane gives answers) named `llm_*` that declares a credential type. A node
+ * that still takes its key in its config declares none, and joins once it takes a connection.
+ *
+ * @returns The credential type, or undefined when the node is not a provider's.
  */
-export function providersOf(services: Readonly<Record<string, ServiceDefinition>>): Provider[] {
-	return Object.entries(services)
-		.flatMap(([name, service]) => {
-			const provider = providerOf(name, service);
+function providerCredentialOf(name: string, summary: ServiceSummary): string | undefined {
+	const chats = name.startsWith(SERVICE_PREFIX) && summary.classType?.includes('llm') && summary.lanes?.questions?.includes('answers');
+	const credentialType = summary.credentials?.type;
+	return chats && typeof credentialType === 'string' && credentialType !== '' ? credentialType : undefined;
+}
+
+/** The names of the providers' nodes among the engine's service summaries: the nodes whose full definitions are read. */
+function providerNodesOf(services: Readonly<Record<string, ServiceSummary>>): string[] {
+	return Object.entries(services).flatMap(([name, summary]) => (providerCredentialOf(name, summary) ? [name] : []));
+}
+
+/**
+ * The providers, by title: each provider's node of the services list (`summaries`) whose full
+ * definition was read (`definitions`), with the models its `model` property offers. A node whose
+ * definition is missing is left out.
+ *
+ * @param summaries - The services list, as `getServices()` serves it.
+ * @param definitions - The full definitions of the providers' nodes, by name, as `getService(name)` serves each.
+ */
+export function providersOf(summaries: Readonly<Record<string, ServiceSummary>>, definitions: Readonly<Record<string, ServiceDefinition>>): Provider[] {
+	return Object.entries(summaries)
+		.flatMap(([name, summary]) => {
+			const definition = Object.hasOwn(definitions, name) ? definitions[name] : undefined;
+			const provider = definition && providerOf(name, summary, definition);
 			return provider ? [provider] : [];
 		})
 		.sort((a, b) => a.title.localeCompare(b.title));
 }
 
-function providerOf(name: string, service: ServiceDefinition): Provider | undefined {
-	const chats = name.startsWith(SERVICE_PREFIX) && service.classType?.includes('llm') && service.lanes?.questions?.includes('answers');
-	const credentials: unknown = service.credentials;
-	const credentialType = credentials && typeof credentials === 'object' && 'type' in credentials ? credentials.type : undefined;
-	if (!chats || typeof credentialType !== 'string' || credentialType === '') return undefined;
+function providerOf(name: string, summary: ServiceSummary, definition: ServiceDefinition): Provider | undefined {
+	const credentialType = providerCredentialOf(name, summary);
+	if (!credentialType) return undefined;
 	const id = name.slice(SERVICE_PREFIX.length);
-	const field = service.properties?.find((property) => property.name === 'model');
+	const field = definition.properties?.find((property) => property.name === 'model');
 	const models = modelsOf(id, field);
-	return models && { id, title: service.title || name, credentialType, models };
+	return models && { id, title: summary.title || name, credentialType, models };
 }
 
 /**
@@ -92,13 +112,43 @@ function modelsOf(provider: ProviderId, field: ServiceProperty | undefined): Pro
 /** Each client's providers: read once, as the canvas reads its node list, since the engine's nodes do not change under a page. */
 const providerReads = new WeakMap<RocketRideClient, Promise<readonly Provider[]>>();
 
-/** The engine's providers, from one read of every service's definition. A failed read is tried again on the next call. */
+/** One node's full definition, by name, or undefined when it cannot be read: that provider alone is then left out. */
+async function readDefinition(c: RocketRideClient, name: string): Promise<[string, ServiceDefinition] | undefined> {
+	try {
+		return [name, await c.getService(name)];
+	} catch (err) {
+		console.log(`[agent] could not read the ${name} node: ${messageOf(err)}`);
+		return undefined;
+	}
+}
+
+/**
+ * The engine's providers: one read of the services list, then each provider's node's full definition,
+ * read singly and in parallel. A node whose definition cannot be read is left out, and the read is
+ * not complete.
+ */
+async function readProviderList(c: RocketRideClient): Promise<{ providers: Provider[]; complete: boolean }> {
+	const { services } = await c.getServices();
+	const read = await Promise.all(providerNodesOf(services).map((name) => readDefinition(c, name)));
+	const definitions = read.filter((entry): entry is [string, ServiceDefinition] => entry !== undefined);
+	return { providers: providersOf(services, Object.fromEntries(definitions)), complete: definitions.length === read.length };
+}
+
+/**
+ * The engine's providers, read once per client. A failed read is tried again on the next call, and so
+ * is a read that left a provider out because its node's definition could not be read.
+ */
 function readProviders(c: RocketRideClient): Promise<readonly Provider[]> {
 	let read = providerReads.get(c);
 	if (!read) {
-		read = c.getServices({ definitions: true }).then(({ services }) => providersOf(services));
+		const reading = readProviderList(c);
+		read = reading.then(({ providers }) => providers);
 		providerReads.set(c, read);
-		read.catch(() => providerReads.delete(c));
+		const forget = () => providerReads.delete(c);
+		reading.then(({ complete }) => complete || forget(), forget);
+		// A caller that fails before it awaits this read (its other reads throw first) must not
+		// leave the read's own failure unhandled; a caller that does await it still gets it
+		read.catch(() => undefined);
 	}
 	return read;
 }

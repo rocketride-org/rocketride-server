@@ -254,17 +254,19 @@ without a `ttl` run until terminated.
 ## Discover services
 
 `getServices()` returns lightweight **summaries** of every service the server
-supports (plus a deduplicated icon table and the server version). For a full
-definition — the resolved `properties` (every leaf with its stored `path`) and the
-`params` descriptors included — fetch one by name with `getService(name)`, which
-returns a `ServiceDefinition` and **throws** on failure (it never resolves to
-`undefined`), or every service at once with `getServices({ definitions: true })`,
-which returns a `ServiceDefinitionsResponse` (no icon table in that form).
+supports (plus a deduplicated icon table and the server version). A summary says
+what its node needs to run: `credentials` (the credential type of the connection
+it runs on) or, for a node without one, `secrets` (the settings of its own config
+that hold a secret), so the list alone tells which nodes need a credential. For a
+full definition — the resolved `properties` (every leaf with its stored `path`)
+and the `params` descriptors included — fetch one by name with
+`getService(name)`, which returns a `ServiceDefinition` and **throws** on failure
+(it never resolves to `undefined`).
 
 ```typescript
-const services = await client.getServices();
+const { services } = await client.getServices();
+const needConnection = Object.entries(services).filter(([, s]) => s.credentials);
 const ocr = await client.getService('ocr'); // throws if unknown
-const all = await client.getServices({ definitions: true });
 ```
 
 ## Liveness

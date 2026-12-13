@@ -476,9 +476,9 @@ result = await client.validate(pipeline, source='webhook_1')
 
 A whole pipeline without its format marker (`"schema": 2` at its root) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
 
-### `async get_services(*, definitions: bool = False) -> SERVICES_RESPONSE`
+### `async get_services() -> SERVICES_RESPONSE`
 
-Retrieve all service (component/connector) summaries from the server. Returns a dict with `services` (logical type -> summary), `icons` (icon id -> raw SVG, deduplicated; each summary's `icon` field indexes into it), and `version`. With `definitions=True` every entry is the FULL definition (configuration schema included) and there is no `icons` table: the bulk form of `get_service()`.
+Retrieve all service (component/connector) summaries from the server. Returns a dict with `services` (logical type -> summary), `icons` (icon id -> raw SVG, deduplicated; each summary's `icon` field indexes into it), and `version`. A summary carries no configuration schema; it carries what a node needs to run, where that applies: `credentials` (`{type, label?, scopes?}`: the node runs on a connection of that credential type) or, for a node with no `credentials` block, `secrets` (`[{path, title, required}]`: the settings of its own config that hold a secret). So the list alone answers which nodes need a credential, and of which type. A node's full definition is requested singly with `get_service()`.
 
 ### `async get_service(service: str) -> SERVICE_DEFINITION`
 

@@ -132,9 +132,9 @@ so neither the container's settings nor its task file hold it.
 ## Files and storage
 
 The task file is streamed into the container and goes with it; the engine
-writes no copy to disk. The packaged nodes the run loads go in the same way,
-64 MiB at most, from the engine's own `nodes/` directory, before the task
-starts: the task loads the same copies a child process would.
+writes no copy to disk. Nothing copies nodes in: the run downloads the
+packaged nodes its pipeline names from the engine, over its own connection to
+it, after it starts, and unpacks them into the container's `nodes/` directory.
 
 Pipelines that use the file-system tool (`tool_filesystem`), or the skills
 tool (`tool_skills`) with a skills folder, reach the account's file store
@@ -176,9 +176,9 @@ left behind.
 - No GPU reaches a task container, so a node that would compute on a local GPU
   runs on the CPU. Use a model server for GPU work.
 - Nodes that work on the engine host's own files see only the container's.
-- A task runs the nodes in the image and the packaged nodes its run loads. A
-  custom node that only the engine's own `nodes/` directory holds is not
-  available in a task container.
+- A task runs the nodes in the image and the packaged nodes its run downloads
+  from the engine. A custom node that only the engine's own `nodes/` directory
+  holds is not available in a task container.
 - A task's crash dump stays in its container. When the engine runs with
   `--dumps`, a task that crashes writes one and its console names the file,
   but the container is removed when the task ends, and the dump with it.
@@ -312,11 +312,12 @@ pods an IPv4 address.
 ### How it differs from docker
 
 - **Files and storage.** A pod shares no filesystem with the engine, and
-  nothing is mounted into it: only the packaged nodes the run loads, 64 MiB at
-  most, and the directories named in `RR_K8S_MOUNTS` are copied in, when the
-  task starts; as under docker, a variable a child process would not get is
-  skipped unless `RR_SUBPROCESS_ENV` lists it. The file-system and skills
-  tools reach the store through the engine, as under docker.
+  nothing is mounted into it: only the directories named in `RR_K8S_MOUNTS`
+  are copied in, when the task starts; as under docker, a variable a child
+  process would not get is skipped unless `RR_SUBPROCESS_ENV` lists it. As
+  under docker, the run downloads the packaged nodes its pipeline names from
+  the engine over its own connection after it starts. The file-system and
+  skills tools reach the store through the engine, as under docker.
 - **CPU and memory readings.** They come from the cluster's metrics API, about
   every 15 seconds. Without a metrics server they read zero.
 - **Task output.** It reaches the engine and its clients as it does today. The

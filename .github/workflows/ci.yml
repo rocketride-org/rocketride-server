@@ -90,6 +90,7 @@ jobs:
               - 'packages/ai/**/requirement*.txt'
               - 'packages/ai/**/overrides.txt'
               - 'packages/server/engine-lib/rocketlib-python/lib/depends.py'
+              - 'packages/server/engine-lib/rocketlib-python/requirements.txt'
               - 'packages/server/scripts/tasks.js'
               - '.github/workflows/_build.yaml'
               - 'packages/ai/src/ai/modules/task/launcher/**'

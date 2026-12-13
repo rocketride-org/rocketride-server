@@ -56,10 +56,11 @@ After editing Python, refresh the image, which takes seconds:
 
 The check `container:test` makes on the image is a shell script, and it runs
 alone against a daemon that has the image (on Windows, run it in the WSL
-distribution):
+distribution). It takes the seeded nodes the image's cache was warmed from, the
+build's `dist/server/seed/nodes`:
 
 ```bash
-sh docker/test-node-image.sh rocketride/node:<version>         # the engine as a task gets it, offline installs
+sh docker/test-node-image.sh rocketride/node:<version> dist/server/seed/nodes   # the engine as a task gets it, offline installs
 ```
 
 #### On Windows: the image comes from WSL
