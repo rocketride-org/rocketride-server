@@ -92,11 +92,12 @@ CONST_ENGINE_IDLE_TTL = 15 * 60  # seconds an engine runs with no activity befor
 CONST_ENGINE_RESTART_BACKOFF = 5.0  # seconds before a crashed listener engine restarts; doubles per attempt
 CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per engine key per rolling hour, then it stays stopped
 CONST_TASK_CANCELLED_CODE = 'TASK_CANCELLED'  # DAP error code of a request the caller cancelled (pipe.cancel())
-CONST_SUBMIT_CLOSE_SECONDS = (
-    5.0  # bound on the CLEANUP close after a failed submit() write; the write's failure is what the caller sees
-)
 CONST_SUBMIT_INLINE_MAX = 1024 * 1024  # bytes: submit() data delivered inline in one request (plan 3.1)
 CONST_WIRE_PROTOCOL = 2  # the wire protocol major this server speaks; the probe advertises it (plan 11.2)
+# What the login answer names in `serverFeatures`. 'process': a whole small request runs in one rrext_process
+# frame (cmd_data), and a request's SSE events reach the connection that opened it with no subscription,
+# stamped with the request's own number. The SDKs share the name (FEATURE_ONE_FRAME)
+CONST_SERVER_FEATURES = ('process',)
 CONST_ACCEPT_PROTOCOL_1 = (
     True  # a login with no `protocol` is protocol 1, translated at the connection (plan 11.3); False refuses it
 )

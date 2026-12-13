@@ -676,7 +676,7 @@ async def test_a_submit_that_sends_an_env_on_a_request_source_runs_on_the_same_c
     assert 'env' not in first['ignored'] and 'env' in second['ignored']
 
     # Both opens went to that engine under the one global key, which nothing released
-    opens = [(sent_to, arguments) for sent_to, sub, arguments in data_path if sub == 'open']
+    opens = [(sent_to, arguments) for sent_to, sub, arguments in data_path if sub == 'process']
     assert [sent_to for sent_to, _ in opens] == [engine, engine]
     assert [arguments['_caller']['globalKey'] for _, arguments in opens] == [old_key, old_key]
     assert all('env' not in arguments['_caller'] for _, arguments in opens)
@@ -1155,43 +1155,31 @@ async def test_a_submit_whose_engine_a_restart_moved_off_while_it_waited_for_run
 
 
 @pytest.mark.asyncio
-async def test_a_cleanup_close_that_outlives_its_submit_settles_the_drain_when_it_finishes(
+async def test_a_submit_that_fails_while_its_control_moves_settles_the_drain_when_it_returns(
     catalog, engines, deployments, monkeypatch
 ):
-    """No further request is needed: the close ending is the last binding on the engine the control moved off."""
+    """No further request is needed: the frame ending is the last binding on the engine the control moved off."""
     ts = _server()
-    monkeypatch.setattr(cmd_submit, 'CONST_SUBMIT_CLOSE_SECONDS', 0.05)
-    closing = asyncio.Event()
     seen: Dict[str, Any] = {}
 
     async def send(self, request):
-        """The engine: a restart lands during the write, which fails; the cleanup close waits."""
+        """The engine: a restart lands while the request runs, and the request fails."""
         arguments = request['arguments']
-        sub = arguments['subcommand']
-        if sub == 'write':
-            # The control moves while its request is open here: this engine drains it
-            seen['engine'] = self
-            seen['control'] = ts._task_control[arguments['_caller']['controlId']]
-            await _restart(ts, seen['control'], _rewired())
-            raise TaskError(TaskError.CANCELLED, 'Pipe 1: the request was cancelled')
-        if sub == 'close':
-            await closing.wait()
-        return {'body': {'pipeId': 1}}
+        # The control moves while its request is open here: this engine drains it
+        seen['engine'] = self
+        seen['control'] = ts._task_control[arguments['_caller']['controlId']]
+        await _restart(ts, seen['control'], _rewired())
+        # Its one binding is still open on the drained engine, which keeps the hold meanwhile
+        seen['held'] = seen['control'].finishing_on(self) and self.holds == {seen['control'].key}
+        raise TaskError(TaskError.CANCELLED, 'the request was cancelled')
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
     with pytest.raises(TaskError):
         await submit_tests._submit(submit_tests._conn(ts, _caller()), pipeline=_pipeline(), data=b'x')
 
-    # The submit returned with its close still running: the drained engine keeps the hold
+    # The submit returned: its binding ended and the drain let go, with no request through the control
     old, control = seen['engine'], seen['control']
-    assert control.finishing_on(old) and old.holds == {control.key} and engines == []
-
-    # The close finishes: its binding ends and the drain lets go, with no request through the control
-    closing.set()
-    for _ in range(100):
-        if engines:
-            break
-        await asyncio.sleep(0.01)
+    assert seen['held']
     await global_key_tests._drain(ts)
     assert engines == [(old, 'restart')] and control.draining == [] and old.holds == frozenset()
 

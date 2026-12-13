@@ -351,6 +351,20 @@ public:
                                          uint64_t traceId = 0) noexcept;
     virtual ErrorOr<ServicePipe> getPipe() noexcept;
 
+    // Hands out a pipe that starts a request tree under an id its CALLER
+    // chose: the server numbers its requests itself (1, 2, 3 ... per
+    // engine), so it knows a request's id before the request runs. The id
+    // is below CONST_ENGINE_TRACE_BASE and no busy pipe holds it.
+    ErrorOr<ServicePipe> getPipeAs(PIPELINE_TRACE_LEVEL traceLevel,
+                                   uint64_t newTraceId) noexcept;
+
+    // The one implementation the forms above run: join the live tree
+    // traceId, or start a tree as newTraceId, or (both 0) start one under
+    // the engine's own next id
+    ErrorOr<ServicePipe> bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
+                                  uint64_t traceId,
+                                  uint64_t newTraceId) noexcept;
+
     // Runs before getPipe() hands out a pipe; an error refuses it
     static inline std::function<Error()> pipeGate;
     virtual Error putPipe(ServicePipe &pipe) noexcept;
@@ -463,11 +477,22 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		Source of trace ids - one counter for the whole process,
-    ///		so a trace id is unique across every endpoint the engine
-    ///		holds and is never reused while the process lives
+    ///		Where the engine's own trace ids start. The ids below it are
+    ///		the server's: it numbers the requests it sends from 1
+    ///		(getPipeAs), and the trees the engine starts itself (a
+    ///		source's scan, a pipe taken with no id named) are numbered from
+    ///		here, so the two never meet. 2^40: far above any count of
+    ///		requests, and exact as a JSON number
     //-----------------------------------------------------------------
-    static inline std::atomic<uint64_t> s_nextTraceId{1};
+    static constexpr uint64_t CONST_ENGINE_TRACE_BASE = 1ull << 40;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Source of the engine's own trace ids - one counter for the
+    ///		whole process, so a trace id is unique across every endpoint
+    ///		the engine holds and is never reused while the process lives
+    //-----------------------------------------------------------------
+    static inline std::atomic<uint64_t> s_nextTraceId{CONST_ENGINE_TRACE_BASE};
 
     //-----------------------------------------------------------------
     // These are valid to be called during beginFilterGlobal and

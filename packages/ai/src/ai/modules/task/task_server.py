@@ -3376,7 +3376,11 @@ class TaskServer(DAPBase):
         if opener_conn is not None:
             try:
                 await self._send_within(
-                    opener, opener_conn.send_task_event(event_type, key=key, event=event, direct=True), what
+                    opener,
+                    opener_conn.send_task_event(
+                        event_type, key=key, event=self._for_opener(event, opener), direct=True
+                    ),
+                    what,
                 )
             except PermissionError:
                 pass
@@ -3399,6 +3403,33 @@ class TaskServer(DAPBase):
             except Exception as e:
                 # Log individual monitor failures but continue broadcasting
                 self.debug_message(f'Failed to broadcast event to connection: {e}')
+
+    def _for_opener(self, event: Dict[str, Any], opener: int) -> Dict[str, Any]:
+        """
+        The opener's copy of an event: stamped with its own number of the request, for a one-frame request.
+
+        A request sent in one frame is answered only when it has run, so its
+        opener cannot know the tree's ``traceId`` while its events arrive.
+        The copy names the request by the number the opener sent it under
+        (``requestSeq``, its DAP ``seq``; ``TraceOwner.request_seq``), which
+        is how its SDK finds the callback. Only the opener's copy carries it:
+        the number means nothing on another connection or in the run log.
+
+        Args:
+            event: The event as every connection receives it.
+            opener: The connection that opened the event's binding.
+
+        Returns:
+            ``event``, or a copy whose body adds ``requestSeq``.
+        """
+        body = event.get('body')
+        trace_id = body.get('traceId') if isinstance(body, dict) else None
+        if not isinstance(trace_id, str) or not trace_id:
+            return event
+        owner = self.trace_owners.owner(trace_id)
+        if owner is None or owner.request_seq is None or owner.conn_id != opener:
+            return event
+        return {**event, 'body': {**body, 'requestSeq': owner.request_seq}}
 
     # ==== Holds ===================================================================
 
