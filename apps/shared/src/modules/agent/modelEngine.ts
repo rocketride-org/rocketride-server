@@ -112,10 +112,10 @@ function modelsOf(provider: ProviderId, field: ServiceProperty | undefined): Pro
 /** Each client's providers: read once, as the canvas reads its node list, since the engine's nodes do not change under a page. */
 const providerReads = new WeakMap<RocketRideClient, Promise<ProviderRead>>();
 
-/** One read of the engine's providers; not `complete` when a provider's node could not be read and so was left out. */
+/** One read of the engine's providers, and the providers left out of it because their node could not be read. */
 interface ProviderRead {
 	readonly providers: readonly Provider[];
-	readonly complete: boolean;
+	readonly unread: readonly ProviderId[];
 }
 
 /** One node's full definition, by name, or undefined when it cannot be read: that provider alone is then left out. */
@@ -130,14 +130,16 @@ async function readDefinition(c: RocketRideClient, name: string): Promise<[strin
 
 /**
  * The engine's providers: one read of the services list, then each provider's node's full definition,
- * read singly and in parallel. A node whose definition cannot be read is left out, and the read is
- * not complete.
+ * read singly and in parallel. A node whose definition cannot be read is left out, and its provider
+ * is named in `unread`.
  */
-async function readProviderList(c: RocketRideClient): Promise<{ providers: Provider[]; complete: boolean }> {
+async function readProviderList(c: RocketRideClient): Promise<ProviderRead> {
 	const { services } = await c.getServices();
-	const read = await Promise.all(providerNodesOf(services).map((name) => readDefinition(c, name)));
+	const names = providerNodesOf(services);
+	const read = await Promise.all(names.map((name) => readDefinition(c, name)));
 	const definitions = read.filter((entry): entry is [string, ServiceDefinition] => entry !== undefined);
-	return { providers: providersOf(services, Object.fromEntries(definitions)), complete: definitions.length === read.length };
+	const unread = names.filter((_, index) => read[index] === undefined).map((name) => name.slice(SERVICE_PREFIX.length));
+	return { providers: providersOf(services, Object.fromEntries(definitions)), unread };
 }
 
 /**
@@ -152,7 +154,7 @@ function readProviderRead(c: RocketRideClient): Promise<ProviderRead> {
 		const forget = () => providerReads.delete(c);
 		// A caller that fails before it awaits this read (its other reads throw first) must not
 		// leave the read's own failure unhandled; a caller that does await it still gets it
-		read.then(({ complete }) => complete || forget(), forget);
+		read.then(({ unread }) => unread.length === 0 || forget(), forget);
 	}
 	return read;
 }
@@ -171,17 +173,17 @@ interface Reach {
 	readonly all: readonly Provider[];
 	readonly reachable: readonly Provider[];
 	readonly homeTeamId: string | undefined;
-	/** False when a provider's node could not be read, so `all` may lack a provider the engine has. */
-	readonly complete: boolean;
+	/** The providers `all` lacks because their node could not be read: the engine has them. */
+	readonly unread: readonly ProviderId[];
 }
 
 /** One read of the engine's providers and the person's connections, or null when either cannot be read. Connections are read fresh, so one added since counts. */
 async function readReach(c: RocketRideClient): Promise<Reach | null> {
 	try {
-		const [{ providers: all, complete }, connections, { homeTeam }] = await Promise.all([readProviderRead(c), c.credentials.list({ status: 'active' }), c.credentials.context()]);
+		const [{ providers: all, unread }, connections, { homeTeam }] = await Promise.all([readProviderRead(c), c.credentials.list({ status: 'active' }), c.credentials.context()]);
 		const homeTeamId = homeTeam?.id;
 		const types = new Set(connections.filter((connection) => usable(connection, homeTeamId)).map((connection) => connection.type));
-		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), homeTeamId, complete };
+		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), homeTeamId, unread };
 	} catch (err) {
 		console.log(`[agent] could not read the providers or connections: ${messageOf(err)}`);
 		return null;
@@ -201,7 +203,7 @@ export async function turnModel(client: ClientGetter, wanted: readonly [ModelCho
 	const reach = c ? await readReach(c) : null;
 	// A conversation's provider that is missing only because its node could not be read keeps the
 	// conversation's model: the send reads again, and fails as retryable if the node is still unreadable
-	const unread = reach !== null && !reach.complete && !reach.all.some((p) => p.id === wanted[0].provider);
+	const unread = reach !== null && reach.unread.includes(wanted[0].provider);
 	const choice = (!unread && reach && modelAmong(reach.reachable, wanted)) || wanted[0];
 	const provider = reach?.all.find((p) => p.id === choice.provider);
 	return { choice, listed: provider !== undefined && listsModel(provider, choice.model) };
@@ -473,7 +475,7 @@ async function providerFor(c: RocketRideClient, id: ProviderId): Promise<Provide
 	const provider = read.providers.find((p) => p.id === id);
 	if (provider) return provider;
 	// A provider left out because its node could not be read is not a provider the engine lacks: the next read may have it
-	if (!read.complete) throw new ModelFailure(`The agent could not read the engine's ${id} models.`, { retryable: true, billed: false });
+	if (read.unread.includes(id)) throw new ModelFailure(`The agent could not read the engine's ${id} models.`, { retryable: true, billed: false });
 	throw new ModelFailure(`This engine has no ${id} models. Pick another model.`, { retryable: false, billed: false });
 }
 
