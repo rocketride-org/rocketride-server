@@ -34,10 +34,10 @@ used is reported with ``warning()`` and skipped; the others still load.
 
 from __future__ import annotations
 
-import asyncio
 import json
 
 from ai.common.config import Config
+from ai.common.utils import run_sync
 from rocketlib import IGlobalBase, OPEN_MODE, warning
 
 from .skill_catalog import SkillCatalog, load_folder, skills_from_config
@@ -96,7 +96,7 @@ class IGlobal(IGlobalBase):
         if self.file_store is None:
             return [], [f'the skills folder {folder!r} was not read: no running task with an identity to read files as']
         try:
-            return run_async(load_folder, self.file_store, folder)
+            return run_sync(load_folder(self.file_store, folder))
         except Exception as e:
             return [], [f'the skills folder {folder!r} could not be read: {e}']
 
@@ -117,18 +117,3 @@ def _parse_rows(raw) -> list:
         warning('tool_skills: the skills list is malformed and was ignored')
         return []
     return parsed if isinstance(parsed, list) else []
-
-
-def run_async(async_fn, *args, **kwargs):
-    """Run an async file store call from the engine's synchronous node methods.
-
-    The engine calls ``beginGlobal`` and ``@tool_function`` methods on threads
-    with no running event loop (see ``tool_filesystem``'s ``_run_async``).
-    """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        pass
-    else:
-        raise RuntimeError('tool_skills: run_async must not be called from a thread with a running event loop')
-    return asyncio.run(async_fn(*args, **kwargs))

@@ -34,7 +34,8 @@ Public surface:
   ``canonicalize_url``, ``url_has_dot_segments`` — the URL form to match
   them against (and send).
 - ``register_debugger_thread`` — register an engine render thread with pydevd.
-
+- ``run_sync`` — run an async coroutine synchronously, whether or not the
+  calling thread already drives an event loop.
 Implementations live in submodules (``string_utils``, ``content_blocks``,
 ``tool_args``,
 ``config_utils``, ``agent_tools``, ``file_utils``, ``cuda_utils``, ``hardware``,
@@ -44,6 +45,7 @@ the canonical import path is ``from ai.common.utils import <name>``.
 """
 
 from .agent_tools import langchain_messages_to_transcript, normalize_bound_tools
+from .async_utils import run_sync
 from .config_utils import config_int, parse_bool
 from .content_blocks import flatten_content_blocks
 from .file_utils import decode_data_url, guess_filename
@@ -116,6 +118,7 @@ __all__ = [
     'require_str_list',
     'resolve_pipeline_device',
     'resolve_public_addresses',
+    'run_sync',
     'safe_str',
     'source_quality',
     'url_has_dot_segments',

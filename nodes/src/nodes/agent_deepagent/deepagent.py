@@ -37,7 +37,7 @@ from ai.common.agent import AgentBase, AgentContext
 from ai.common.agent.types import AgentRunResult
 from ai.common.schema import Question
 
-from ai.common.utils import langchain_messages_to_transcript, normalize_bound_tools
+from ai.common.utils import langchain_messages_to_transcript, normalize_bound_tools, run_sync
 from ai.common.utils import safe_str
 
 
@@ -377,12 +377,12 @@ class DeepAgentDriver(AgentBase):
             # RocketRideToolCallingChatModel._agenerate bridge the blocking engine
             # RPCs off the event loop via asyncio.to_thread.
             #
-            # asyncio.run is safe here because the caller chain is sync:
+            # run_sync is safe here because the caller chain is sync:
             # AgentBase.run_agent -> IInstance.writeQuestions (plain def, called
             # from the engine's C++ side).  If a future change makes any caller
             # async, this needs to switch to `await agent.ainvoke(...)` and _run
             # itself must become async.
-            state = asyncio.run(
+            state = run_sync(
                 agent.ainvoke(
                     {'messages': [HumanMessage(content=safe_str(question.getPrompt() or ''))]},
                     config={'callbacks': [_SSECallbackHandler(_send_sse)]},

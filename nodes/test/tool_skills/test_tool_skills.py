@@ -349,8 +349,11 @@ def test_relative_file_path(raw, expected):
 # ---------------------------------------------------------------------------
 
 
+from ai.common.utils import run_sync
+
+
 def _run(coro_fn, *args):
-    return glb_mod.run_async(coro_fn, *args)
+    return run_sync(coro_fn(*args))
 
 
 def test_load_folder_reads_one_skill_per_subfolder_with_its_files():

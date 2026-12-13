@@ -90,6 +90,7 @@ def _install_stubs():
     stubs['ai.common.schema'].Question = object
     stubs['ai.common.utils'].langchain_messages_to_transcript = lambda m: ''
     stubs['ai.common.utils'].normalize_bound_tools = lambda t: t
+    stubs['ai.common.utils'].run_sync = lambda coro: coro
     stubs['ai.common.utils'].safe_str = lambda v: '' if v is None else str(v)
     stubs['langchain_core.messages'].AIMessage = FakeAIMessage
 
