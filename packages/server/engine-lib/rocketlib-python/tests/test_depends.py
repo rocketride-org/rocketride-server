@@ -29,6 +29,7 @@ def exe_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(depends, '_imported_ai_root', lambda: None, raising=False)
     monkeypatch.setattr(depends, '_get_lib_dir', lambda: str(tmp_path / 'lib'), raising=False)
     monkeypatch.setattr(depends, '_node_folders', [])
+    monkeypatch.setattr(depends, '_env_dir', None)
     return tmp_path
 
 
@@ -1978,3 +1979,427 @@ class TestCacheFirst:
         depends._install_requirements(str(requirements), str(exe_dir / 'constraints.txt'))
 
         assert modes == ['offline', 'online']
+
+
+class TestRunEnvironment:
+    """A run with a folder of its own keeps its constraints there and installs its nodes' packages into it."""
+
+    #: What the recorder's compiles write: the base, the nodes under the base, the base and nodes together,
+    #: and the nodes under that joint result
+    BASE_PINS = 'pyjwt==2.13.0\n'
+    NODES_PINS = 'alpha==1.0\n'
+    JOINT_PINS = 'pyjwt==2.0.0\nalpha==2.0\n'
+    JOINT_NODES_PINS = 'alpha==2.0\n'
+
+    @pytest.fixture
+    def run(self, exe_dir, monkeypatch):
+        """An engine with ai's requirements, a run folder, a compile recorder and an install recorder.
+
+        Each compile is recorded with its ``kind`` ('base': the base set's own; 'joint': any other compile
+        given no constraints to keep; 'nodes': one compiled under constraints), the requirements it read,
+        the constraints it was given and their text while it ran. A kind named in ``fail`` does not resolve
+        ('nodes-under-base' fails only the nodes' compile under the base constraints). Each uv install is
+        recorded with its arguments and the lines of the file it was handed.
+        """
+        state = SimpleNamespace(
+            env=exe_dir / 'run',
+            cache=exe_dir / 'cache',
+            site=exe_dir / 'engine-site',
+            calls=[],
+            installs=[],
+            fail=set(),
+            base_pins=self.BASE_PINS,
+            nodes_pins=self.NODES_PINS,
+            joint_pins=self.JOINT_PINS,
+            joint_nodes_pins=self.JOINT_NODES_PINS,
+        )
+        base_constraints = str(state.cache / 'base-constraints.txt')
+
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None):
+            if os.path.basename(combined_path) == 'base-combined.txt':
+                kind = 'base'
+            else:
+                kind = 'nodes' if base_path else 'joint'
+            with open(combined_path, encoding='utf-8') as f:
+                requirements = f.read()
+            base_text = None
+            if base_path:
+                with open(base_path, encoding='utf-8') as f:
+                    base_text = f.read()
+            state.calls.append(
+                SimpleNamespace(kind=kind, requirements=requirements, base_path=base_path, base_text=base_text)
+            )
+            if kind in state.fail or (base_path == base_constraints and 'nodes-under-base' in state.fail):
+                raise RuntimeError('Failed to compile constraints: no solution found')
+            if kind == 'base':
+                pins = state.base_pins
+            elif kind == 'joint':
+                pins = state.joint_pins
+            else:
+                pins = state.nodes_pins if base_path == base_constraints else state.joint_nodes_pins
+            with open(constraints_path, 'w', encoding='utf-8') as f:
+                f.write(pins)
+
+        class FakeInstall:
+            returncode = 0
+            stdout = iter(())
+
+            def __init__(self, args, **kwargs):
+                with open(args[args.index('-r') + 1], encoding='utf-8') as f:
+                    state.installs.append(SimpleNamespace(args=args, lines=f.read().splitlines()))
+
+            def wait(self):
+                return 0
+
+        monkeypatch.setattr(depends, '_compile_constraints', fake_compile)
+        monkeypatch.setattr(depends.subprocess, 'Popen', FakeInstall)
+        monkeypatch.setattr(depends, '_get_site_packages', lambda: str(state.site))
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends, 'bootstrap', lambda: None)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+        monkeypatch.setattr(depends, '_start_heartbeat', lambda: None)
+        monkeypatch.setattr(depends, '_stop_heartbeat', lambda: None)
+        monkeypatch.setattr(depends, '_processed', set())
+        state.ai_requirements = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        return state
+
+    @staticmethod
+    def _node(run, name, requirements='alpha\n'):
+        """A node folder of the run, under its own nodes/, named by this process; returns its requirements file."""
+        folder = run.env / 'nodes' / name
+        requirements_file = _write(folder / 'requirements.txt', requirements)
+        depends.use_node_folders([str(folder)])
+        return requirements_file
+
+    @staticmethod
+    def _installed(site, name, version):
+        """A distribution installed in a site-packages folder: its dist-info with the metadata uv writes."""
+        folder = f'{name.replace("-", "_")}-{version}.dist-info'
+        _write(site / folder / 'METADATA', f'Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n')
+
+    @staticmethod
+    def _kinds(run):
+        """Which compiles ran, in order."""
+        return [call.kind for call in run.calls]
+
+    def test_the_runs_constraints_key_and_combined_files_are_under_its_cache_and_the_shared_cache_keeps_the_base(
+        self, run
+    ):
+        """With an environment the run's files are written under <env>/cache; the shared cache holds the base files only."""
+        depends.use_environment(str(run.env))
+        node_requirements = self._node(run, 'llm_x')
+
+        constraints = depends.ensure_constraints()
+
+        env_cache = run.env / 'cache'
+        assert constraints == str(env_cache / 'constraints.txt')
+        assert (env_cache / 'constraints.txt').read_text(encoding='utf-8') == self.BASE_PINS + self.NODES_PINS
+        assert (env_cache / 'requirements.hash').read_text(encoding='utf-8') != ''
+        assert 'alpha' in (env_cache / 'combined.txt').read_text(encoding='utf-8')
+        assert (env_cache / 'overrides-combined.txt').exists()
+        assert sorted(os.listdir(run.cache)) == [
+            'base-combined.txt',
+            'base-constraints.txt',
+            'base-overrides.txt',
+            'base.hash',
+        ]
+        assert depends.target_dir() == str(run.env / 'site-libs')
+        # A node's verdict is the run's; that of a file of no node of the run stays shared
+        assert depends._verdict_path(str(node_requirements)).startswith(str(env_cache / 'satisfied'))
+        assert depends._verdict_path(str(run.ai_requirements)).startswith(str(run.cache / 'satisfied'))
+
+    def test_without_an_environment_everything_stays_in_the_shared_cache(self, run):
+        """No use_environment: the constraints, the key and the verdicts are where they were, and there is no target."""
+        node_requirements = self._node(run, 'llm_x')
+
+        constraints = depends.ensure_constraints()
+
+        assert constraints == str(run.cache / 'constraints.txt')
+        assert (run.cache / 'requirements.hash').exists()
+        assert (run.cache / 'combined.txt').exists()
+        assert depends._verdict_path(str(node_requirements)).startswith(str(run.cache / 'satisfied'))
+        assert depends.target_dir() is None
+        assert not (run.env / 'cache').exists()
+
+    def test_install_nodes_without_an_environment_is_refused(self, run):
+        """install_nodes has no folder to install into until use_environment named one."""
+        with pytest.raises(RuntimeError, match='use_environment'):
+            depends.install_nodes()
+
+        assert run.calls == [] and run.installs == []
+
+    def test_nodes_that_resolve_under_the_base_are_compiled_once_under_it(self, run):
+        """One base compile, one node compile under the base constraints; the run's constraints are base then nodes."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+
+        depends.install_nodes()
+
+        assert self._kinds(run) == ['base', 'nodes']
+        assert run.calls[1].base_path == str(run.cache / 'base-constraints.txt')
+        assert 'alpha' in run.calls[1].requirements and 'pyjwt' not in run.calls[1].requirements
+        constraints = (run.env / 'cache' / 'constraints.txt').read_text(encoding='utf-8')
+        assert constraints == self.BASE_PINS + self.NODES_PINS
+        assert [install.lines for install in run.installs] == [['alpha==1.0']]
+
+    def test_a_second_run_compiles_its_nodes_and_never_the_base_and_an_unchanged_one_compiles_nothing(self, run):
+        """The base key is shared and current, so another run compiles its nodes only; the run's own key stops a repeat."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        depends.install_nodes()
+        self._installed(run.env / 'site-libs', 'alpha', '1.0')
+
+        depends.install_nodes()
+        depends.ensure_constraints()
+
+        assert self._kinds(run) == ['base', 'nodes']
+        assert len(run.installs) == 1, 'what the run folder holds already is not installed again'
+
+        depends.use_environment(str(run.env.parent / 'run2'))
+        depends.install_nodes()
+
+        assert self._kinds(run) == ['base', 'nodes', 'nodes']
+
+    def test_a_run_with_no_node_compiles_only_the_base_and_installs_nothing(self, run):
+        """No node folder named: the base set is brought up to date, nothing is resolved for the run and uv installs nothing."""
+        depends.use_environment(str(run.env))
+
+        depends.install_nodes()
+
+        assert self._kinds(run) == ['base']
+        assert not (run.env / 'cache' / 'constraints.txt').exists()
+        assert run.installs == []
+
+    def test_nodes_that_do_not_resolve_under_the_base_are_resolved_with_the_base_files(self, run):
+        """The joint compile keeps no constraints and reads both sets; its result is the run's constraints,
+        and the nodes' closure is then compiled under it.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        run.fail.add('nodes-under-base')
+
+        depends.install_nodes()
+
+        assert self._kinds(run) == ['base', 'nodes', 'joint', 'nodes']
+        joint, closure = run.calls[2], run.calls[3]
+        assert joint.base_path is None
+        assert 'pyjwt' in joint.requirements and 'alpha' in joint.requirements
+        assert (run.env / 'cache' / 'constraints.txt').read_text(encoding='utf-8') == self.JOINT_PINS
+        assert closure.base_text == self.JOINT_PINS
+        assert 'alpha' in closure.requirements and 'pyjwt' not in closure.requirements
+        assert [install.lines for install in run.installs] == [['alpha==2.0']]
+        # The base the other processes install against is untouched
+        assert (run.cache / 'base-constraints.txt').read_text(encoding='utf-8') == self.BASE_PINS
+        assert sorted(name for name in os.listdir(run.env / 'cache') if name.endswith(('.tmp', '.joint'))) == []
+
+    def test_a_joint_compile_that_fails_names_the_node_the_probes_found(self, run, monkeypatch):
+        """Neither under the base nor with it: the node is refused by name, probed with no base constraints."""
+        depends.use_environment(str(run.env))
+        node_requirements = self._node(run, 'llm_x')
+        run.fail.update({'nodes-under-base', 'joint'})
+        probed = []
+
+        def fake_conflict(req_files, override_files, base_path=None):
+            probed.append((req_files, base_path))
+            return 'llm_x cannot be installed with the engine: no solution found'
+
+        monkeypatch.setattr(depends, '_conflict', fake_conflict)
+
+        with pytest.raises(depends.RequirementsConflict, match='llm_x cannot be installed with the engine'):
+            depends.install_nodes()
+
+        assert probed == [([str(run.ai_requirements), str(node_requirements)], None)]
+        assert not (run.env / 'cache' / 'constraints.txt').exists()
+        assert not (run.env / 'cache' / 'requirements.hash').exists()
+        assert run.installs == []
+
+    def test_a_joint_compile_that_fails_with_no_node_named_raises_the_resolver_error(self, run, monkeypatch):
+        """The probes name nothing: the joint compile's own RuntimeError is what the caller gets."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        run.fail.update({'nodes-under-base', 'joint'})
+        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None: None)
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints') as failed:
+            depends.install_nodes()
+
+        assert type(failed.value) is RuntimeError
+        assert self._kinds(run) == ['base', 'nodes', 'joint']
+        assert run.installs == []
+
+    def test_only_what_the_engine_lacks_is_installed_into_the_runs_own_folder(self, run, exe_dir):
+        """A pin the engine holds at that version is dropped, as is an excluded name; another version and a new
+        package are installed, with --no-deps, into <env>/site-libs.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        _write(exe_dir / '_depends_hooks.py', 'def excludes(packages): return ["Hooked_Pkg"]\n')
+        self._installed(run.site, 'Same_Pkg', '1.0')
+        self._installed(run.site, 'other', '1.0')
+        run.nodes_pins = (
+            '--index-url https://pypi.org/simple\n'
+            'same-pkg==1.0\n'
+            '    # via alpha\n'
+            'other==2.0\n'
+            'fresh==3.0\n'
+            'opencv-python==4.10.0\n'
+            'hooked-pkg==1.0\n'
+        )
+
+        depends.install_nodes()
+
+        (install,) = run.installs
+        assert install.lines == ['--index-url https://pypi.org/simple', 'other==2.0', 'fresh==3.0']
+        args = install.args
+        assert args[:3] == ['uv', 'pip', 'install']
+        assert '--no-deps' in args
+        assert args[args.index('--target') + 1] == str(run.env / 'site-libs')
+        assert args[args.index('--link-mode') + 1] == 'copy'
+        assert args[args.index('--index-strategy') + 1] == 'unsafe-best-match'
+
+    def test_nodes_whose_packages_the_engine_holds_run_no_install(self, run):
+        """Every pin is installed in the engine's site-packages at its version: uv is not run."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+
+        assert self._kinds(run) == ['base', 'nodes']
+        assert run.installs == []
+
+    def test_a_base_package_the_joint_resolve_moved_is_installed_though_no_node_depends_on_it(self, run):
+        """The engine holds pyjwt at the base's version and the joint result pins another: the run's folder
+        gets the joint pin, its whole line with the marker, beside the nodes' own closure.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        self._installed(run.site, 'PyJWT', '2.13.0')
+        run.fail.add('nodes-under-base')
+        run.joint_pins = "--index-url https://pypi.org/simple\npyjwt==2.0.0 ; python_version >= '3.8'\nalpha==2.0\n"
+
+        depends.install_nodes()
+
+        (install,) = run.installs
+        assert install.lines == [
+            '--index-url https://pypi.org/simple',
+            'alpha==2.0',
+            "pyjwt==2.0.0 ; python_version >= '3.8'",
+        ]
+
+    def test_nodes_resolved_under_the_base_install_nothing_beyond_their_own_closure(self, run):
+        """No joint resolve: the constraints' base part is the base's own, so no base pin is added, even one
+        the engine holds at another version than the base pins.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        self._installed(run.site, 'pyjwt', '2.0.0')
+
+        depends.install_nodes()
+
+        assert self._kinds(run) == ['base', 'nodes']
+        assert [install.lines for install in run.installs] == [['alpha==1.0']]
+
+    def test_a_moved_base_package_the_engine_does_not_hold_is_not_installed(self, run):
+        """Of two base packages the joint resolve moved, only the one in the engine's site-packages is installed."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        self._installed(run.site, 'pyjwt', '2.13.0')
+        run.fail.add('nodes-under-base')
+        # The base pins both and the joint result moves both; requests is installed nowhere yet
+        run.base_pins = 'pyjwt==2.13.0\nrequests==2.32.4\n'
+        run.joint_pins = 'pyjwt==2.0.0\nrequests==2.31.0\nalpha==2.0\n'
+
+        depends.install_nodes()
+
+        (install,) = run.installs
+        assert install.lines == ['alpha==2.0', 'pyjwt==2.0.0']
+
+    def test_a_moved_base_package_the_nodes_closure_holds_is_listed_once(self, run):
+        """The node depends on the moved package: its pin comes with the closure and is not added again."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        self._installed(run.site, 'pyjwt', '2.13.0')
+        run.fail.add('nodes-under-base')
+        run.joint_nodes_pins = 'alpha==2.0\npyjwt==2.0.0\n'
+
+        depends.install_nodes()
+
+        (install,) = run.installs
+        assert install.lines == ['alpha==2.0', 'pyjwt==2.0.0']
+
+    def test_a_failed_install_is_raised_and_run_again_with_the_network_when_the_run_was_offline(self, run, monkeypatch):
+        """A uv failure raises 'Failed to install'; from the wheel cache first, it is run once more with the network."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        modes = []
+
+        class OfflineFails:
+            stdout = iter(())
+
+            def __init__(self, args, **kwargs):
+                self.returncode = 1 if os.environ.get('UV_OFFLINE') else 0
+                modes.append('offline' if self.returncode else 'online')
+
+            def wait(self):
+                return self.returncode
+
+        monkeypatch.setattr(depends.subprocess, 'Popen', OfflineFails)
+        monkeypatch.setenv('UV_OFFLINE', '1')
+
+        depends.install_nodes()
+
+        assert modes == ['offline', 'online']
+
+        class AlwaysFails(OfflineFails):
+            def __init__(self, args, **kwargs):
+                self.returncode = 1
+                modes.append('failed')
+
+        monkeypatch.setattr(depends.subprocess, 'Popen', AlwaysFails)
+        with pytest.raises(RuntimeError, match='Failed to install'):
+            depends.install_nodes()
+
+        assert modes == ['offline', 'online', 'failed']
+
+    def test_after_install_nodes_a_nodes_own_depends_does_nothing(self, run, monkeypatch):
+        """The node's requirements file is marked done: its depends() neither compiles nor installs."""
+        depends.use_environment(str(run.env))
+        node_requirements = self._node(run, 'llm_x')
+        depends.install_nodes()
+        compiled, installed = len(run.calls), len(run.installs)
+        monkeypatch.setattr(depends, 'bootstrap', lambda: pytest.fail('a done file must not reach the install'))
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('nothing may be installed'))
+
+        depends.depends(str(node_requirements))
+
+        assert (len(run.calls), len(run.installs)) == (compiled, installed)
+
+    def test_a_file_of_no_node_of_the_run_installs_against_the_base_constraints_not_the_runs(self, run, monkeypatch):
+        """The run's constraints came from the joint resolve: an ai file, installed into the shared
+        site-packages, is installed against the base constraints, and nothing is compiled for it.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        run.fail.add('nodes-under-base')
+        depends.install_nodes()
+        assert (run.env / 'cache' / 'constraints.txt').read_text(encoding='utf-8') == self.JOINT_PINS
+        compiled = len(run.calls)
+        installs = []
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: installs.append(a))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+
+        depends.depends(str(run.ai_requirements))
+
+        assert installs == [(str(run.ai_requirements), str(run.cache / 'base-constraints.txt'))]
+        assert len(run.calls) == compiled, 'the base key is current: nothing is compiled'
+        # Installs into the shared site-packages read the base set's overrides, never the run's
+        assert depends._install_overrides_path() == str(run.cache / 'base-overrides.txt')
+
+        # A base file added since (a model loader's) compiles the base again, and still installs against it
+        loader = _write(run.ai_requirements.parent / 'common' / 'models' / 'requirements.txt', 'requests\n')
+        depends.depends(str(loader))
+
+        assert installs[1] == (str(loader), str(run.cache / 'base-constraints.txt'))
+        assert self._kinds(run)[compiled:] == ['base']

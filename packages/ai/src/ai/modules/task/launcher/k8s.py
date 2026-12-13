@@ -66,7 +66,7 @@ from rocketlib import debug, warning
 
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
-from .base import Launch, Launcher, LaunchSpec, check_launch_line
+from .base import CONST_ENV_DIR_ENV, Launch, Launcher, LaunchSpec, check_launch_line
 from .docker import (
     CONST_CLI_TIMEOUT,
     CONST_CONTAINER_DATA_PATH,
@@ -1552,8 +1552,9 @@ class K8sLauncher(Launcher):
         """
         The task's environment as the pod gets it, in the start stream and nowhere else.
 
-        Host-only variables stay out, and the runtime's own values (the mounted directories, ``UV_OFFLINE``) go on
-        top. No database DSN is in it: a task's environment carries none (``TaskEngine._build_subprocess_env``).
+        Host-only variables stay out, and the runtime's own values (the mounted directories, ``UV_OFFLINE``, and
+        last the launch's own folder, ``RR_ENV_DIR``) go on top. No database DSN is in it: a task's environment
+        carries none (``TaskEngine._build_subprocess_env``).
 
         Args:
             spec: What to launch.
@@ -1567,6 +1568,9 @@ class K8sLauncher(Launcher):
         if self.config['uv_offline'] == 'true':
             env['UV_OFFLINE'] = '1'
         env.update(overrides)
+        # Last: the launch's folder is the runtime's to name, never the engine's environment's or a mount's
+        if spec.env_dir:
+            env[CONST_ENV_DIR_ENV] = spec.env_dir
         return env
 
     def mounted_directories(self, spec: LaunchSpec) -> Tuple[Dict[str, str], Dict[str, str]]:

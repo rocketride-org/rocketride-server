@@ -18,9 +18,11 @@
 # - The engine's own files (the baseline, ai's, the nodes the image holds)
 #   against the constraints the image ships.
 # - Each node of the folder on its own, as a run that uses that node alone gets
-#   it: the node's folder is put in nodes/, the engine compiles the constraints
-#   of that larger set, and the node's files install against them. The folder
-#   goes again after, and the image keeps the constraints it shipped with.
+#   it: the node's folder is put in nodes/ and resolved in a run folder of its
+#   own (under the engine's versions, or with the engine's files when the node
+#   needs another version of one), and the node's files install against that
+#   result. The folder goes again after, and the image keeps the constraints it
+#   shipped with.
 #
 # - The engine is the interpreter: cp312 / manylinux wheels for this glibc.
 # - torch is warmed too, at the build the engine pins (ai/common/torch): it is
@@ -175,12 +177,19 @@ for dir in "$seed_nodes"/*/; do
     # Writable whatever the modes it came with, so it can go again below
     cp -R "$dir" "nodes/$name"
     chmod -R u+w "nodes/$name"
-    # Named to the installer as a run names its pipeline's nodes: resolved by itself, under the
-    # versions the engine's own set resolved to
-    if ./engine -c "from depends import ensure_constraints, use_node_folders; use_node_folders(['nodes/$name']); ensure_constraints()"; then
+    # Resolved as a run that uses this node resolves it: in a run folder of its own, the node named to
+    # the installer, under the versions the engine's own set resolved to or, when the node needs another
+    # version of one of those, together with the engine's own files. The files then install against the
+    # constraints of that run folder
+    run_env=$(mktemp -d)
+    if ./engine -c "from depends import ensure_constraints, use_environment, use_node_folders; use_environment('$run_env'); use_node_folders(['nodes/$name']); ensure_constraints()"; then
+        constraints=$run_env/cache/constraints.txt
+        overrides=$run_env/cache/overrides-combined.txt
         for file in $files; do
             warm "nodes/$name/$file"
         done
+        constraints=cache/constraints.txt
+        overrides=cache/overrides-combined.txt
     else
         echo "The requirements of $name cannot be compiled with the engine's."
         for file in $files; do
@@ -188,7 +197,7 @@ for dir in "$seed_nodes"/*/; do
             failed="$failed nodes/$name/$file"
         done
     fi
-    rm -rf "nodes/$name"
+    rm -rf "$run_env" "nodes/$name"
 done
 rm -f "$excludes"
 

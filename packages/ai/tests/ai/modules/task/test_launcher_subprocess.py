@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import shutil
 import stat
 import sys
 from types import SimpleNamespace
@@ -130,6 +131,140 @@ async def test_cleanup_removes_the_file_and_gives_the_port_back_once(launches):
 
     assert not os.path.exists(taskpath)
     server.release_port.assert_called_once_with(20007)
+
+
+# ---------------------------------------------------------------------------
+# The launch's own folder
+# ---------------------------------------------------------------------------
+
+
+async def test_a_launch_gets_its_own_folder_and_looks_for_its_nodes_there(launches, monkeypatch, tmp_path):
+    """A server with no node sources: RR_ENV_DIR names the folder, --nodes= its nodes folder, made before the start."""
+    monkeypatch.setattr(spawn, 'nodesSourceDir', lambda: '')
+    env_dir = str(tmp_path / 'envs' / '7')
+    nodes_dir = os.path.join(env_dir, 'nodes')
+    seen = []
+    recorded = spawn.asyncio.create_subprocess_exec
+
+    async def fake_exec(*argv, **kwargs):
+        """Whether the nodes folder is there when the process is started."""
+        seen.append(os.path.isdir(nodes_dir))
+        return await recorded(*argv, **kwargs)
+
+    monkeypatch.setattr(spawn.asyncio, 'create_subprocess_exec', fake_exec)
+    # A value of the engine's own environment never names the folder
+    spec = _spec(env_dir=env_dir, env={'PATH': '/usr/bin', 'RR_ENV_DIR': '/somewhere/else'}, args=['--nodes=/pipe'])
+
+    launch = await SubprocessLauncher(_server()).start(spec)
+    try:
+        ((argv, kwargs),) = launches
+        assert seen == [True]
+        assert kwargs['env'] == {'PATH': '/usr/bin', 'RR_ENV_DIR': env_dir}
+        # Ahead of the pipeline's own arguments: the first --nodes= is the one the engine takes
+        assert [a for a in argv if a.startswith('--nodes=')] == [f'--nodes={nodes_dir}', '--nodes=/pipe']
+        # The spec's own environment is not written to
+        assert spec.env == {'PATH': '/usr/bin', 'RR_ENV_DIR': '/somewhere/else'}
+    finally:
+        await launch.cleanup()
+
+
+async def test_a_server_with_node_sources_passes_them_and_still_names_the_launchs_folder(
+    launches, monkeypatch, tmp_path
+):
+    """The task looks for its nodes in the server's sources, as before; its folder is made and named all the same."""
+    monkeypatch.setattr(spawn, 'nodesSourceDir', lambda: '/repo/nodes/src/nodes')
+    env_dir = str(tmp_path / 'envs' / '8')
+
+    launch = await SubprocessLauncher(_server()).start(_spec(env_dir=env_dir))
+    try:
+        ((argv, kwargs),) = launches
+        assert [a for a in argv if a.startswith('--nodes=')] == ['--nodes=/repo/nodes/src/nodes']
+        assert kwargs['env']['RR_ENV_DIR'] == env_dir
+        assert os.path.isdir(os.path.join(env_dir, 'nodes'))
+    finally:
+        await launch.cleanup()
+
+
+async def test_a_launchs_folder_is_removed_once_its_process_has_ended_and_never_before(launches, monkeypatch, tmp_path):
+    """The cleanup of a launch whose process still runs leaves the folder it reads; the one after its end removes it."""
+    monkeypatch.setattr(spawn, 'nodesSourceDir', lambda: '')
+    env_dir = tmp_path / 'envs' / '9'
+    other = tmp_path / 'envs' / '10' / 'nodes'
+    other.mkdir(parents=True)
+    launch = await SubprocessLauncher(_server()).start(_spec(env_dir=str(env_dir)))
+    # What a run leaves in its folder: installed packages, unpacked nodes
+    (env_dir / 'nodes' / 'acme__echo').mkdir()
+    (env_dir / 'nodes' / 'acme__echo' / 'IGlobal.py').write_text('x')
+
+    # The process is alive
+    await launch.cleanup()
+    assert (env_dir / 'nodes' / 'acme__echo' / 'IGlobal.py').is_file()
+
+    # It has ended
+    launch.process.returncode = 0
+    await launch.cleanup()
+    assert not env_dir.exists()
+    # Only that launch's folder: another launch's stays
+    assert other.is_dir()
+
+
+async def test_a_start_that_fails_leaves_no_launch_folder(monkeypatch, tmp_path):
+    """No process runs in it, so the folder made for the launch goes with the task file and the port."""
+
+    async def failing_exec(*argv, **kwargs):
+        """A process that cannot start."""
+        raise OSError('no engine')
+
+    monkeypatch.setattr(spawn.asyncio, 'create_subprocess_exec', failing_exec)
+    monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
+    monkeypatch.setattr(SubprocessLauncher, 'task_data_path', str(tmp_path))
+    env_dir = tmp_path / 'envs' / '11'
+
+    with pytest.raises(OSError, match='no engine'):
+        await SubprocessLauncher(_server()).start(_spec(env_dir=str(env_dir)))
+
+    assert not env_dir.exists()
+
+
+async def test_a_launch_without_a_folder_is_started_as_before(launches, monkeypatch):
+    """No env_dir: no RR_ENV_DIR, and no --nodes= on a server with no node sources."""
+    monkeypatch.setattr(spawn, 'nodesSourceDir', lambda: '')
+    launch = await SubprocessLauncher(_server()).start(_spec())
+    try:
+        ((argv, kwargs),) = launches
+        assert kwargs['env'] == {'PATH': '/usr/bin'}
+        assert not [a for a in argv if a.startswith('--nodes=')]
+    finally:
+        await launch.cleanup()
+
+
+async def test_the_server_start_removes_the_launch_folders_no_live_server_owns(monkeypatch, tmp_path):
+    """Several servers run from one engine folder: a start removes its own leftovers and a dead server's, no live one's."""
+    import psutil
+
+    engine = tmp_path / 'engine' / 'engine.exe'
+    envs = engine.parent / 'envs'
+    own, alive, gone = str(os.getpid()), '424242', '434343'
+    for left in (f'{own}/3/nodes/acme__echo', f'{own}/12', f'{alive}/1/site-libs', f'{gone}/1', 'not-a-server'):
+        (envs / left).mkdir(parents=True)
+    (envs / own / '3' / 'nodes' / 'acme__echo' / 'IGlobal.py').write_text('x')
+    (engine.parent / 'nodes').mkdir()
+    # The folder under the engine executable's, as the runtime itself names it
+    monkeypatch.undo()
+    monkeypatch.setattr(spawn.sys, 'executable', str(engine))
+    monkeypatch.setattr(psutil, 'pid_exists', lambda pid: pid == int(alive))
+    assert spawn.envs_root() == str(envs / own)
+
+    await SubprocessLauncher(_server()).prepare()
+
+    # Another server that is still running keeps its launches' folders
+    assert sorted(os.listdir(envs)) == [alive]
+    assert (envs / alive / '1' / 'site-libs').is_dir()
+    # Nothing else beside the engine is touched
+    assert (engine.parent / 'nodes').is_dir()
+    shutil.rmtree(envs)
+    # A server that never launched has no such folder, and its start is no error
+    await SubprocessLauncher(_server()).prepare()
 
 
 # ---------------------------------------------------------------------------

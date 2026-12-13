@@ -52,15 +52,14 @@ install_offline() {
     req=$1
     shift
     node=$(seed_node "$req")
-    named=''
     if [ -n "$node" ]; then
-        set -- "$@" -v "$seed_nodes/$node:/opt/rocketride/nodes/$node:ro"
-        # A run names the folders of its pipeline's nodes: the node is resolved whole, under the
-        # engine's own versions, as the warm step resolved it
-        named="use_node_folders(['nodes/$node']); "
+        # A run installs its nodes' packages into a folder of its own, the node's folder named to
+        # the installer: resolved whole, as the warm step resolved it
+        run --network none -e UV_OFFLINE=1 "$@" -v "$seed_nodes/$node:/opt/rocketride/nodes/$node:ro" "$image" ./engine -c \
+            "import tempfile; from depends import install_nodes, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/$node']); install_nodes()"
+    else
+        run --network none -e UV_OFFLINE=1 "$@" "$image" ./engine -c "from depends import depends; depends('$req')"
     fi
-    run --network none -e UV_OFFLINE=1 "$@" "$image" ./engine -c \
-        "from depends import depends, use_node_folders; ${named}depends('$req')"
 }
 
 # Every requirement file the cache was warmed from must install with no network:
@@ -95,7 +94,7 @@ if [ -n "$failed" ]; then
     echo "FATAL: $missed of $total requirement files did not install offline:"
     for req in $failed; do echo "  $req"; done
     echo "Rerun one for its whole output: docker run --rm --pull never --network none -e UV_OFFLINE=1 $image ./engine -c \"from depends import depends; depends('<file>')\""
-    echo "For a node's file nodes/<name>/..., add: -v $seed_nodes/<name>:/opt/rocketride/nodes/<name>:ro"
+    echo "For a node's file nodes/<name>/..., add: -v $seed_nodes/<name>:/opt/rocketride/nodes/<name>:ro, and run instead: \"import tempfile; from depends import install_nodes, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/<name>']); install_nodes()\""
     exit 1
 fi
 

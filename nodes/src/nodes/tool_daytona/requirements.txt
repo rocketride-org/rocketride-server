@@ -1,4 +1,5 @@
-# Within 2: the SDK this node is written against. It was held at 0.140.0 while every node's packages
-# were solved together (crewai's opentelemetry pin excluded anything newer); a run now resolves only its
-# own nodes, and 0.140.0 requires websockets<16, older than the engine's own
-daytona>=2,<3
+# Newest version importable next to agent_crewai: crewai pins opentelemetry-sdk
+# ~=1.34 (semconv 0.55b) while daytona>=0.141 requires
+# opentelemetry-instrumentation-aiohttp-client>=0.59b0 (semconv >=0.59b0),
+# which makes the engine-wide constraints solve unsatisfiable.
+daytona==0.140.0

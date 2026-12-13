@@ -3,6 +3,7 @@ import glob
 import io
 import json
 import os
+import shutil
 import sys
 import asyncio
 import threading
@@ -346,9 +347,161 @@ def _is_listening(server: Optional[Any]) -> bool:
     return bool(getattr(getattr(server, 'server', None), 'started', False))
 
 
+#: The run's own folder once its nodes' packages are installed there (``_prepare_environment``), else None
+_env_dir: Optional[str] = None
+
+#: True when the run's nodes are unpacked into its own folder too (it was started ``--nodes=<env>/nodes``);
+#: False for a run of a server with node sources, whose downloaded nodes go beside the engine as before
+_env_holds_nodes: bool = False
+
+
 def _nodes_dir() -> str:
-    """The folder this engine's installed nodes are in: ``nodes`` beside the executable."""
+    """The folder this run's downloaded nodes are unpacked into.
+
+    The run's own ``<env>/nodes`` when it was started with that folder as its
+    node folder (``_prepare_environment``), so two runs hold two versions of
+    a node side by side. Otherwise ``nodes`` beside the executable.
+    """
+    if _env_dir and _env_holds_nodes:
+        return os.path.join(_env_dir, 'nodes')
     return os.path.join(os.path.dirname(os.path.abspath(sys.executable)), 'nodes')
+
+
+def _same_folder(one: str, other: str) -> bool:
+    """Whether two paths name one folder, however each is spelled."""
+    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
+
+
+def _read_task_file() -> Dict[str, Any]:
+    """The task file the engine was started with, as JSON; empty when there is none or it cannot be read.
+
+    Read with the standard library only: the first reader is
+    ``_prepare_environment``, before any third-party package may load. A file
+    that cannot be read is reported by the engine itself when it loads it.
+    """
+    from ai.task_file import task_file_path
+
+    path = task_file_path(sys.argv)
+    if not path:
+        return {}
+    try:
+        with open(path, encoding='utf-8') as handle:
+            task = json.load(handle)
+    except (OSError, ValueError) as e:
+        debug(f'the task file {path} could not be read: {e}')
+        return {}
+    return task if isinstance(task, dict) else {}
+
+
+def _write_requirement_files(nodes_dir: str, module: str, files: Dict[str, Any]) -> str:
+    """Write one node's requirement files into the run's folder, each exactly as the task file carries it.
+
+    The text is not read: it is written where the node's package is later
+    unpacked (``<nodes_dir>/<module>/<path>``), so the installer finds the
+    files in the node's folder and the node's own later install of the same
+    file is one already done.
+
+    Args:
+        nodes_dir: The run's node folder (``<env>/nodes``).
+        module: The node's folder name.
+        files: ``{path inside the node, with '/': text}``.
+
+    Returns:
+        The node's folder.
+
+    Raises:
+        TaskRequirementsError: The folder name or a path would leave the node's folder.
+    """
+    if not module or module in ('.', '..') or any(char in module for char in '/\\:'):
+        raise TaskRequirementsError(
+            f'Refusing to run: the task file names a node folder that is not a name ({module!r})'
+        )
+    folder = os.path.join(nodes_dir, module)
+    for relative, text in files.items():
+        parts = str(relative).split('/')
+        if any(part in ('', '.', '..') or '\\' in part or ':' in part for part in parts):
+            raise TaskRequirementsError(
+                f'Refusing to run: the task file carries a requirement file outside its node ({module}: {relative!r})'
+            )
+        path = os.path.join(folder, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        # newline='': the text as it sits on the rail, its line ends included
+        with open(path, 'w', encoding='utf-8', newline='') as handle:
+            handle.write(str(text))
+    return folder
+
+
+def _prepare_environment() -> None:
+    """Install the packages of this run's nodes into the run's own folder, before anything else is imported.
+
+    The server gives every launch a folder of its own (``RR_ENV_DIR``) and
+    writes the requirement files of the pipeline's nodes into the task file
+    (``nodeRequirements``: ``{node folder: {path: text}}``), each as the
+    version it serves this run holds it. Here, before the run imports any
+    third-party package:
+
+    1. the files are written to ``<env>/nodes/<folder>/``, where the node is
+       later unpacked. A node the node sources define (a server started
+       ``--nodes=<sources>``) is read from its source folder instead;
+    2. ``<env>/site-libs`` goes first on the import path;
+    3. the installer resolves those nodes and installs what they add into
+       ``site-libs`` (``depends.install_nodes``). A node that needs another
+       version of a package the engine holds gets it there, for this run
+       alone: nothing is loaded yet, so the run imports that version.
+
+    A run that was given no folder (an engine started by hand) skips all of
+    it and installs as a node asks, into the engine's own packages.
+
+    Raises:
+        TaskRequirementsError: The task file carries a path outside a node's folder, a node cannot be
+            installed with the engine, two nodes cannot be installed together, or the install failed.
+    """
+    global _env_dir, _env_holds_nodes
+    import engLib
+
+    env_dir = os.environ.get('RR_ENV_DIR') or ''
+    sources = engLib.nodesSourceDir()
+    if not env_dir or not sources:
+        return
+    env_dir = os.path.abspath(env_dir)
+    env_nodes = os.path.join(env_dir, 'nodes')
+    site_libs = os.path.join(env_dir, 'site-libs')
+    holds_nodes = _same_folder(sources, env_nodes)
+
+    carried = _read_task_file().get('nodeRequirements')
+    folders: List[str] = []
+    try:
+        os.makedirs(env_nodes, exist_ok=True)
+        os.makedirs(site_libs, exist_ok=True)
+        for module, files in (carried if isinstance(carried, dict) else {}).items():
+            module = str(module)
+            if holds_nodes:
+                folders.append(_write_requirement_files(env_nodes, module, files if isinstance(files, dict) else {}))
+            elif _has_definition(sources, module) and not _is_compiled_source(sources, module):
+                # The node sources define it: that folder is the one that runs, with its own files
+                folders.append(os.path.join(sources, module))
+            # Any other node of a server with node sources is unpacked beside the engine and installs
+            # as it loads, into the engine's own packages
+    except OSError as e:
+        message = f"Refusing to run: the run's folder {env_dir} could not be written ({e})"
+        warning(message)
+        raise TaskRequirementsError(message) from e
+
+    # First on the path: a package a node brought at another version is the one this run imports
+    sys.path.insert(0, site_libs)
+
+    from depends import install_nodes, use_environment, use_node_folders
+
+    use_environment(env_dir)
+    use_node_folders(folders)
+    try:
+        install_nodes()
+    except RuntimeError as e:
+        # RequirementsConflict names the node, or the two nodes; any other failure refuses the run as well
+        message = f'Refusing to run: {e}'
+        warning(message)
+        raise TaskRequirementsError(message) from e
+    _env_dir, _env_holds_nodes = env_dir, holds_nodes
 
 
 def _acquire_node_lock(path: str) -> None:
@@ -460,18 +613,9 @@ def _required_nodes() -> List[str]:
         The node names (``rocketlib.requiredNodes``); empty when the engine was given no task file or it
         cannot be read, which the engine itself reports when it loads it.
     """
-    from ai.modules.data.data_server import task_file_path
     from rocketlib import requiredNodes
 
-    path = task_file_path(sys.argv)
-    if not path:
-        return []
-    try:
-        with open(path, encoding='utf-8') as handle:
-            return requiredNodes(json.load(handle))
-    except (OSError, ValueError) as e:
-        debug(f'the task file {path} could not be read for its nodes: {e}')
-        return []
+    return requiredNodes(_read_task_file())
 
 
 def _install_nodes() -> Optional[List[str]]:
@@ -557,6 +701,10 @@ def _install_nodes() -> Optional[List[str]]:
             # Another run may have installed it while this one waited
             if node_packages.digest_of(folder) == sha256:
                 continue
+            if _env_dir and _env_holds_nodes and node_packages.digest_of(folder) is None:
+                # The run's own folder holds only the node's requirement files so far
+                # (_prepare_environment); the package brings the same files with the rest of the node
+                shutil.rmtree(folder, ignore_errors=True)
             monitorStatus(f'Installing node {provider}')
             package = _HeldPackage(lock)
             try:
@@ -591,8 +739,6 @@ def _remove_installed() -> None:
     them, not only this run, until someone deleted the folder by hand: the run that brought it takes it
     away again. A folder that was there before this run stays.
     """
-    import shutil
-
     while _installed_now:
         folder = _installed_now.pop()
         shutil.rmtree(folder, ignore_errors=True)
@@ -802,7 +948,11 @@ def run():
         warning(message)
         raise TaskNotPrivateError(message)
 
-    # The engine's metrics first, before any node code is loaded: importing
+    # The packages of this run's nodes, into the run's own folder. Before every import below: a node may
+    # bring another version of a package they load, and this run must import that one
+    _prepare_environment()
+
+    # The engine's metrics next, before any node code is loaded: importing
     # them hands the engine its snapshot and task hooks once, and an
     # engine whose C++ and Python halves do not match fails here, at its start
     import ai.web.metrics  # noqa: F401
@@ -872,15 +1022,20 @@ def run():
     # nodes the pipeline names that are not on disk at the version the rail serves
     modules = _open_channel_and_install(shared_web_server, _shared_web_server_future)
 
-    # The run's nodes are on disk; compile the constraints they install against before they load
-    _compile_requirements(modules)
+    # The run's nodes are on disk. A run with a folder of its own installed their packages before it
+    # imported anything (_prepare_environment); any other compiles the constraints they install against here
+    if not _env_dir:
+        _compile_requirements(modules)
 
     # An engine starts with no node. Now that this run's are installed, load
-    # them: the node sources (--nodes=<folder>) first, then the shared core
-    # and this run's own folders of the nodes folder, and no other run's
+    # them: the node folder it was started with (--nodes=<folder>) first, then
+    # the shared core and this run's own folders of the nodes folder beside the
+    # engine, and no other run's. A run whose nodes are all in its own folder
+    # names none beside the engine: a folder of that name there is another
+    # run's version
     from rocketlib import loadInstalledNodes
 
-    loadInstalledNodes(modules)
+    loadInstalledNodes([] if _env_dir and _env_holds_nodes and modules is not None else modules)
 
     # Block direct GPU library imports (torch, tensorflow, etc.) when running
     # in model server mode — all GPU inference goes through ModelClient RPC

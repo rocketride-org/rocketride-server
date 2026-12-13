@@ -16,8 +16,7 @@ idna>=3.10
 requests
 urllib3
 numpy
-# Below 0.29, as in ai/requirements.txt: weaviate-client (store_weaviate) requires httpx<0.29.0
-httpx<0.29
+httpx
 fastapi
 uvicorn
 pydantic

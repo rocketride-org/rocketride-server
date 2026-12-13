@@ -41,6 +41,7 @@ const {
 	syncDir,
 	formatSyncStats,
 	DIST_ROOT,
+	NODE_SOURCES_DIR,
 } = require('../../../scripts/lib');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
@@ -298,7 +299,9 @@ async function runSlowTests(options, execOpts) {
 	const base = ['-m', 'pytest', '--rootdir', PACKAGE_DIR, '-p', 'no:cacheprovider', '--no-cov', '-m', 'slow'];
 	// Options from the environment (PYTEST_ADDOPTS) would change the listing's format or turn coverage back on, so
 	// this phase runs without them; the main pass keeps them
-	const env = { ...execOpts.env };
+	// The node sources, as the main pass names them to the engine (runPytest): a test file that imports a node
+	// is collected here too, and the engine holds no node but the shared core
+	const env = { RR_NODES: NODE_SOURCES_DIR, ...execOpts.env };
 	delete env.PYTEST_ADDOPTS;
 	const slowOpts = { ...execOpts, env };
 	// The listing must print one node id a line: the repository's addopts carry -v and a caller's -v or -q would

@@ -57,6 +57,7 @@ from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from ai.modules.task import launcher as launcher_pkg
 from ai.modules.task import task_engine
 from ai.modules.task.launcher import LaunchSpec, create_launcher
+from ai.modules.task.launcher import docker as docker_runtime
 from ai.modules.task.launcher import k8s as k8
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.base import CONST_LAUNCH_LINE_FLAG, LaunchLine
@@ -1404,6 +1405,48 @@ async def test_a_variable_named_in_mounts_travels_and_points_at_its_copy(tmp_pat
     await _launcher(cli, mounts='RR_MOCK').start(spec)
     assert cli.payload().extractfile('mounts/RR_MOCK/mock.py').read() == b'mock = True\n'
     assert cli.task_environment()['RR_MOCK'] == '/opt/data/mounts/RR_MOCK'
+
+
+POD_ENV_DIR = '/opt/rocketride/envs/7'
+
+
+async def test_a_pod_is_told_its_launch_folder_and_looks_for_its_nodes_there(monkeypatch, tmp_path):
+    """A server with no node sources: RR_ENV_DIR is in the start stream, --nodes=<env dir>/nodes ahead of the pipeline's."""
+    # The pod's command line is the docker runtime's, which asks the engine for its node sources
+    monkeypatch.setattr(docker_runtime, 'nodesSourceDir', lambda: '')
+    cli = FakeKubectl()
+    # Neither the engine's environment nor a mount names the folder: the runtime does, last
+    env = {**_spec().env, 'RR_ENV_DIR': str(tmp_path)}
+    spec = _spec(env_dir=POD_ENV_DIR, env=env, args=['--nodes=/pipe'])
+
+    await _launcher(cli, mounts='RR_ENV_DIR').start(spec)
+
+    assert cli.task_environment()['RR_ENV_DIR'] == POD_ENV_DIR
+    argv = cli.container()['args']
+    assert [a for a in argv if a.startswith('--nodes=')] == [f'--nodes={POD_ENV_DIR}/nodes', '--nodes=/pipe']
+    # The pod makes its folder itself: nothing is made on the server's host
+    assert os.listdir(tmp_path) == []
+
+
+async def test_a_pod_of_a_server_with_node_sources_is_passed_no_nodes_folder_and_still_its_launch_folder(monkeypatch):
+    """A pod cannot see the server's sources, so it is passed none, as before; RR_ENV_DIR is still set."""
+    monkeypatch.setattr(docker_runtime, 'nodesSourceDir', lambda: '/repo/nodes/src/nodes')
+    cli = FakeKubectl()
+
+    await _launcher(cli).start(_spec(env_dir=POD_ENV_DIR))
+
+    assert cli.task_environment()['RR_ENV_DIR'] == POD_ENV_DIR
+    assert not [a for a in cli.container()['args'] if a.startswith('--nodes=')]
+
+
+async def test_a_pod_launch_without_a_folder_is_started_as_before(monkeypatch):
+    monkeypatch.setattr(docker_runtime, 'nodesSourceDir', lambda: '')
+    cli = FakeKubectl()
+
+    await _launcher(cli).start(_spec())
+
+    assert 'RR_ENV_DIR' not in cli.task_environment()
+    assert not [a for a in cli.container()['args'] if a.startswith('--nodes=')]
 
 
 async def test_a_variable_not_named_in_mounts_stays_a_host_path(tmp_path):

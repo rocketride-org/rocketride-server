@@ -1,5 +1,3 @@
-# The majors the engine's own video code resolves to (ai/common/avi): the engine's packages are fixed for
-# every node, so a node asks for the same ones
-av>=19,<20
-imageio-ffmpeg>=0.8,<0.9
+av>=18,<19
+imageio-ffmpeg>=0.6,<0.7
 numpy>=2,<3

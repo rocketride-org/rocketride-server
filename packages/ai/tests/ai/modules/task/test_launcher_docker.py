@@ -679,6 +679,54 @@ async def test_a_task_installs_its_packages_offline_by_default():
     assert _launcher().container_env(_spec(), {})['UV_OFFLINE'] == '1'
 
 
+CONTAINER_ENV_DIR = '/opt/rocketride/envs/7'
+
+
+async def test_a_container_is_told_its_launch_folder_and_looks_for_its_nodes_there(monkeypatch, tmp_path):
+    """A server with no node sources: RR_ENV_DIR goes in by name, --nodes=<env dir>/nodes ahead of the pipeline's."""
+    monkeypatch.setattr(dk, 'nodesSourceDir', lambda: '')
+    cli = FakeCli()
+    # Neither the engine's environment nor a mount names the folder: the runtime does, last
+    env = {**_spec().env, 'RR_ENV_DIR': str(tmp_path)}
+    spec = _spec(env_dir=CONTAINER_ENV_DIR, env=env, args=['--nodes=/pipe'])
+
+    await _launcher(cli, mounts='RR_ENV_DIR').start(spec)
+
+    create = cli.call('create')
+    names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
+    assert 'RR_ENV_DIR' in names
+    assert create.env['RR_ENV_DIR'] == CONTAINER_ENV_DIR
+    argv = create.args[create.args.index('rocketride/node:3.4.0') + 1 :]
+    assert [a for a in argv if a.startswith('--nodes=')] == [f'--nodes={CONTAINER_ENV_DIR}/nodes', '--nodes=/pipe']
+    # The container makes its folder itself: nothing is made on the server's host
+    assert os.listdir(tmp_path) == []
+
+
+async def test_a_container_of_a_server_with_node_sources_is_passed_no_nodes_folder_and_still_its_launch_folder(
+    monkeypatch,
+):
+    """A container cannot see the server's sources, so it is passed none, as before; RR_ENV_DIR is still set."""
+    monkeypatch.setattr(dk, 'nodesSourceDir', lambda: '/repo/nodes/src/nodes')
+    cli = FakeCli()
+
+    await _launcher(cli).start(_spec(env_dir=CONTAINER_ENV_DIR))
+
+    create = cli.call('create')
+    assert create.env['RR_ENV_DIR'] == CONTAINER_ENV_DIR
+    assert not [a for a in create.args if a.startswith('--nodes=')]
+
+
+async def test_a_container_launch_without_a_folder_is_started_as_before(monkeypatch):
+    monkeypatch.setattr(dk, 'nodesSourceDir', lambda: '')
+    cli = FakeCli()
+
+    await _launcher(cli).start(_spec())
+
+    create = cli.call('create')
+    assert 'RR_ENV_DIR' not in create.env
+    assert not [a for a in create.args if a.startswith('--nodes=')]
+
+
 async def test_uv_offline_false_leaves_the_engines_own_choice():
     """Turned off, the launcher sets nothing: the task gets the engine's UV_OFFLINE, if it passes one."""
     told = FakeCli()

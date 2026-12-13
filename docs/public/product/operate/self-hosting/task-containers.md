@@ -151,9 +151,12 @@ uses that node alone installs. torch is in it too, at the build the engine
 pins.
 
 A task works out the versions of the packages its own nodes need as it starts,
-and installs them into its own container. The versions of the engine's own
-packages are fixed, and the image ships them worked out: a node that needs
-another version of one of them is refused, by name. By default a task starts
+before it loads anything, and installs what they add into a folder of its own.
+The image ships the versions of the engine's own packages worked out, and a
+node is installed under them. A node that needs another version of one of
+those packages gets that version in the task's own folder, for that task
+alone. Two nodes of one pipeline that cannot be installed together are
+refused, by name. By default a task starts
 with
 `UV_OFFLINE=1`, so uv first takes everything from the cache and asks no package
 index: a second or two for `llm_openai`'s packages, with no internet access,

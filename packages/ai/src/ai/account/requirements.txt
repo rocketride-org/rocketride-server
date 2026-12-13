@@ -1,8 +1,7 @@
 # Core dependencies for Store
 aiofiles
 
-# Retry logic for cloud storage providers (s3, azure). Below 9.2, as in ai/requirements.txt: google-genai
-# (the Gemini nodes) requires tenacity<9.2.0
+# Retry logic for cloud storage providers (s3, azure). Below 9.2, as in ai/requirements.txt
 tenacity<9.2
 
 # Cloud storage backends auto-install their own deps on first import:

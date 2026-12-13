@@ -72,6 +72,19 @@ CONST_LAUNCH_LINE_FLAG = '--launch-line'
 #: have its task load code from a folder the pipeline names, so it never reaches the task
 CONST_NODES_SOURCE_FLAG = '--nodes='
 
+#: The variable every runtime sets for its task: the launch's own folder, as the task sees it
+#: (``LaunchSpec.env_dir``). Set by the runtime last, so no value from the engine's environment replaces it
+CONST_ENV_DIR_ENV = 'RR_ENV_DIR'
+
+#: The folder under the engine's that holds one folder per launch: ``<engine dir>/envs/<engine id>/``
+CONST_ENVS_DIR = 'envs'
+
+#: The folder inside a launch's own that its nodes are unpacked into: ``<env dir>/nodes``
+CONST_ENV_NODES_DIR = 'nodes'
+
+#: The engine's folder inside the task image (its WORKDIR): a container's or a pod's launch folder is under it
+CONST_CONTAINER_ENGINE_DIR = '/opt/rocketride'
+
 # The launch line's format; the engine refuses any other version
 LAUNCH_LINE_VERSION = 1
 
@@ -188,6 +201,10 @@ class LaunchSpec:
     # The launch line (LaunchLine.encode), written to the task's stdin right
     # after it starts; None when the launch has none. Never logged
     launch_line: Optional[bytes] = field(default=None, repr=False)
+    # The launch's own folder as the task sees it, ``<engine dir>/envs/<engine id>``: the task installs its
+    # packages and unpacks its nodes there, so no two launches share either. The runtime tells the task
+    # with RR_ENV_DIR. None leaves the task as it was started before launches had one
+    env_dir: Optional[str] = None
 
 
 def check_launch_line(launcher: 'Launcher', line: Optional[bytes]) -> None:
@@ -242,8 +259,9 @@ def task_argv(
         port: The port the task's ``/task/data`` listens on.
         host: The address it binds.
         modelserver: The model server address as the task dials it, if any.
-        nodes_source: The folder of node sources the server was started with (``--nodes=<folder>``), as the
-            task sees it; None or '' when it was given none, or the task cannot see the folder (a container).
+        nodes_source: The folder the task looks for a node in first (``--nodes=<folder>``), as the task sees
+            it: the node sources the server was started with, or, for a server started with none, the
+            launch's own nodes folder (``<env dir>/nodes``). None or '' passes no folder.
 
     Returns:
         The argument list: the engine's own options first, the pipeline's (``spec.args``) last. Every parser
@@ -265,7 +283,8 @@ def task_argv(
         args.append(CONST_SHARED_HOST_CHILD_FLAG)
     if modelserver:
         args.append(f'{MODEL_SERVER_FLAG}{modelserver}')
-    # The node sources the server looks in first: its tasks look in the same folder
+    # The node sources the server looks in first: its tasks look in the same folder. A server with none
+    # passes the launch's own nodes folder
     if nodes_source:
         args.append(f'{CONST_NODES_SOURCE_FLAG}{nodes_source}')
     # The server's settings for its tasks, each only when the operator set it

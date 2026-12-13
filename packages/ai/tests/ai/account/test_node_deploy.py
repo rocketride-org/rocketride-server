@@ -1037,69 +1037,62 @@ async def test_the_config_panel_resolves_the_node_published_to_its_caller(engine
     assert view['body']['resolved'] == {'properties': {'p': 1}}
 
 
-def _engine_of(nodes, state, pool, isolated=False):
-    """A TaskEngine that runs ``nodes`` (``resolve``) in ``state``, on a server whose engines are ``pool``.
+@pytest.mark.asyncio
+async def test_an_uploaded_versions_requirement_files_are_stored_apart_from_its_package_unchanged(engine, monkeypatch):
+    """They are in the version's dist/ folder byte for byte, and a run's are read from there, not the package."""
+    from ai.account.deployment_backend import artifact_content_dir
 
-    Not isolated unless asked: the runs of a child-process runtime share one nodes folder, which is where one
-    version of a node at a time is the rule.
-    """
-    from ai.modules.task.task_engine import TaskEngine
+    # Line ends a text read would change; a file that is no requirement file
+    files = {'requirements.txt': 'requests>=2\r\nhttpx\r\n', 'overrides.txt': 'numpy<2\n', 'notes.txt': 'requests\n'}
+    await _add(_conn(), _package(files=files), deployTo='@me')
 
-    built = TaskEngine.__new__(TaskEngine)
-    built.nodes, built.state, built._server = nodes, state, SimpleNamespace(engines=pool, _engines_stopping=set())
-    built._launcher = SimpleNamespace(isolated=isolated)
-    return built
+    (entry,) = await _versions()
+    dist = f'{artifact_content_dir(entry["artifactPath"])}/dist/'
+    raw = Store.instance()._store
+    assert await raw.list_files(dist) == [f'{dist}overrides.txt', f'{dist}requirements.txt']
+    assert await raw.read_bytes(f'{dist}requirements.txt') == b'requests>=2\r\nhttpx\r\n'
+    assert await raw.read_bytes(f'{dist}overrides.txt') == b'numpy<2\n'
+
+    # The version a run resolves is read from those files
+    monkeypatch.setattr(engine, '_requirements', OrderedDict())
+    monkeypatch.setattr(node_deploy, 'read_package', AsyncMock(side_effect=AssertionError('the package was read')))
+    nodes = await engine.resolve(_caller('u1', []), PIPELINE)
+    assert await engine.requirement_files(nodes['acme.echo']) == {
+        'overrides.txt': 'numpy<2\n',
+        'requirements.txt': 'requests>=2\r\nhttpx\r\n',
+    }
 
 
 @pytest.mark.asyncio
-async def test_an_engine_never_starts_a_version_of_a_node_while_another_engine_runs_another(engine):
-    """The runs on the server's disk share one nodes folder, and a node's folder there holds one version."""
-    from ai.modules.task.types import EngineState
+async def test_a_version_stored_before_its_requirement_files_were_kept_apart_is_read_from_its_package(
+    engine, monkeypatch
+):
+    from ai.account.deployment_backend import artifact_content_dir
 
-    await _add(_conn(), _package(), deployTo='@me')
-    first = await engine.resolve(_caller('u1', []), PIPELINE)
-    await _add(_conn(), _package(services={'title': 'v2'}), deployTo='@me')
-    second = await engine.resolve(_caller('u1', []), PIPELINE)
-    assert first['acme.echo']['sha256'] != second['acme.echo']['sha256']
+    await _add(_conn(), _package(files={'requirements.txt': 'requests>=2\r\n'}), deployTo='@me')
+    (entry,) = await _versions()
+    # As an upload stored it before: the package alone
+    raw = Store.instance()._store
+    dist = f'{artifact_content_dir(entry["artifactPath"])}/dist/'
+    await raw.delete_file(f'{dist}requirements.txt')
+    assert await raw.list_files(dist) == []
 
-    pool = {}
-    running = pool['a'] = _engine_of(first, EngineState.RUNNING, pool)
-    starting = pool['b'] = _engine_of(second, EngineState.NEW, pool)
-
-    # The version the running engine loads stays the one on disk
-    with pytest.raises(RuntimeError, match=r'acme\.echo v1 is running on this server; v2 runs once it stops'):
-        starting._check_node_versions()
-
-    # Another run of the same version is not refused
-    del pool['b']
-    assert _engine_of(first, EngineState.NEW, pool)._check_node_versions() is None
-
-    # Once it stopped (or failed), the next version starts
-    for ended in (EngineState.STOPPED, EngineState.FAILED):
-        running.state = ended
-        assert starting._check_node_versions() is None
-
-    # An engine still starting the other version holds it as a running one does
-    pool['c'] = _engine_of(first, EngineState.STARTING, pool)
-    with pytest.raises(RuntimeError, match=r'acme\.echo v1 is running on this server; v2 runs once it stops'):
-        _engine_of(second, EngineState.NEW, pool)._check_node_versions()
+    monkeypatch.setattr(engine, '_requirements', OrderedDict())
+    nodes = await engine.resolve(_caller('u1', []), PIPELINE)
+    assert await engine.requirement_files(nodes['acme.echo']) == {'requirements.txt': 'requests>=2\r\n'}
 
 
 @pytest.mark.asyncio
-async def test_a_published_node_runs_under_whichever_runtime_the_operator_chose(engine):
-    """The runtime is the operator's choice (--runtime): a published node is not held to a container."""
-    from ai.modules.task.types import EngineState
+async def test_a_version_uploaded_with_no_requirement_file_stores_none_and_has_none(engine, monkeypatch):
+    from ai.account.deployment_backend import artifact_content_dir
 
     await _add(_conn(), _package(), deployTo='@me')
-    resolved = await engine.resolve(_caller('u1', []), PIPELINE)
-    # Another engine runs, with no published node in common
-    pool = {'other': _engine_of({}, EngineState.RUNNING, {})}
 
-    # A run with no published node, and one with a published node on the server's host (a subprocess) or in
-    # a container, all start
-    assert _engine_of({}, EngineState.NEW, pool, isolated=False)._check_node_versions() is None
-    assert _engine_of(resolved, EngineState.NEW, pool, isolated=False)._check_node_versions() is None
-    assert _engine_of(resolved, EngineState.NEW, pool, isolated=True)._check_node_versions() is None
+    (entry,) = await _versions()
+    assert await Store.instance()._store.list_files(f'{artifact_content_dir(entry["artifactPath"])}/dist/') == []
+    monkeypatch.setattr(engine, '_requirements', OrderedDict())
+    nodes = await engine.resolve(_caller('u1', []), PIPELINE)
+    assert await engine.requirement_files(nodes['acme.echo']) == {}
 
 
 @pytest.mark.asyncio

@@ -53,10 +53,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
-from rocketlib import debug
+from rocketlib import debug, nodesSourceDir
 
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
+from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
 from .base import Launch, Launcher, LaunchSpec, check_launch_line, task_argv
 from .subprocess import write_launch_line
 
@@ -1217,6 +1218,10 @@ class DockerLauncher(Launcher):
         The data port is fixed and bound on every interface of the container's
         own network namespace.
 
+        A server started with no node sources has the task look for its nodes in the launch's own nodes
+        folder (``<env dir>/nodes``), which the task makes. A server started with node sources passes no
+        folder, as before: a container cannot see the server's.
+
         Args:
             spec: What to launch.
             modelserver: The model server address as the container dials it, if any.
@@ -1224,6 +1229,9 @@ class DockerLauncher(Launcher):
         Returns:
             The argv after the image name.
         """
+        nodes_source = None
+        if spec.env_dir and not nodesSourceDir():
+            nodes_source = f'{spec.env_dir}/{CONST_ENV_NODES_DIR}'
         return [
             CONST_CONTAINER_ENGINE,
             *task_argv(
@@ -1233,6 +1241,7 @@ class DockerLauncher(Launcher):
                 CONST_TASK_DATA_PORT_CONTAINER,
                 '0.0.0.0',
                 modelserver,
+                nodes_source,
             ),
         ]
 
@@ -1241,8 +1250,8 @@ class DockerLauncher(Launcher):
         The task's environment as the container gets it.
 
         Host-only variables stay out, and the runtime's own values (the mounted directories, the model cache,
-        ``UV_OFFLINE``) go on top. No database DSN is in it: a task's environment carries none
-        (``TaskEngine._build_subprocess_env``).
+        ``UV_OFFLINE``, and last the launch's own folder, ``RR_ENV_DIR``) go on top. No database DSN is in
+        it: a task's environment carries none (``TaskEngine._build_subprocess_env``).
 
         Args:
             spec: What to launch.
@@ -1259,6 +1268,9 @@ class DockerLauncher(Launcher):
         if self.config['uv_offline'] == 'true':
             env['UV_OFFLINE'] = '1'
         env.update(overrides)
+        # Last: the launch's folder is the runtime's to name, never the engine's environment's or a mount's
+        if spec.env_dir:
+            env[CONST_ENV_DIR_ENV] = spec.env_dir
         return env
 
     def cli_env(self, container_env: Mapping[str, str]) -> Dict[str, str]:

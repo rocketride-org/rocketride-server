@@ -6,16 +6,13 @@ requests
 # Single source for the pydantic version: depends compiles all requirement files into one
 # constraint set, so everything inherits this pin — a divergent pin elsewhere fails the compile.
 pydantic==2.12.5
-# Below 0.29: weaviate-client (store_weaviate) requires httpx<0.29.0
-httpx<0.29
-# Below 2026.2: crewai (agent_crewai) requires regex<2026.2. Nothing of the engine's own asks for regex by
-# name; it comes in through libraries of the model loaders, so its version is held here
-regex<2026.2
+httpx
 # HTTP/2 for httpx clients built with http2=True (nodes whose provider offers it)
 h2
 psutil
-# Below 9.2: google-genai (the Gemini nodes), 2.33 and later and all of 3.x, requires tenacity<9.2.0. The
-# engine's own packages are fixed for every node, so with a newer one those nodes could not be installed
+# Below 9.2: google-genai (the Gemini nodes), 2.33 and later and all of 3.x, requires tenacity<9.2.0. With
+# the engine on a newer one a run of those nodes would bring its own copy every time, and the node tests,
+# which import google-genai beside the engine's packages, could not install it
 tenacity<9.2
 nvidia-ml-py
 croniter

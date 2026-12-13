@@ -55,6 +55,7 @@ from typing import Any, Dict, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import rocketlib
 from rocketride import EVENT_TYPE
 from rocketride.types.task import TASK_STATE
 
@@ -2668,15 +2669,26 @@ async def test_a_restart_that_resolves_another_version_of_a_published_node_moves
             return {}, {}
         return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}, {}
 
+    async def requirement_files(node):
+        # The rail's files of a version, which the stand-in rows above have no store path for
+        return {'requirements.txt': f'echo-of-{node["sha256"]}\n'}
+
     monkeypatch.setattr(task_server_module.node_store, 'resolve_kinds', resolve_kinds)
+    monkeypatch.setattr(task_server_module.node_store, 'requirement_files', requirement_files)
+    # A server started with no node sources: every node's files are its rail version's
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
     ts = _server()
     control = await _start(ts, _pipeline())
+    assert control.node_requirements == {'acme__echo': {'requirements.txt': 'echo-of-sha-1\n'}}
 
     await _restart(ts, control, _pipeline())
 
     assert control.nodes['acme.echo']['sha256'] == 'sha-2' and control.moved
+    # The requirement files move with the version
+    assert control.node_requirements == {'acme__echo': {'requirements.txt': 'echo-of-sha-2\n'}}
     new = await ts.ensure_engine(control)
     assert new.nodes == control.nodes
+    assert new.node_requirements == control.node_requirements
 
 
 @pytest.mark.asyncio
@@ -2692,17 +2704,33 @@ async def test_another_persons_restart_keeps_the_nodes_its_person_was_served(cat
         asked.append(user)
         return {'acme.echo': {'sha256': f'sha-of-{user}', 'module': 'acme__echo'}}, {}
 
+    read = []
+
+    async def requirement_files(node):
+        # The rail's files of a version, which the stand-in rows above have no store path for
+        read.append(node['sha256'])
+        return {'requirements.txt': f'echo-of-{node["sha256"]}\n'}
+
     monkeypatch.setattr(task_server_module.node_store, 'resolve_kinds', resolve_kinds)
+    monkeypatch.setattr(task_server_module.node_store, 'requirement_files', requirement_files)
+    # A server started with no node sources: every node's files are its rail version's
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
     ts = _server()
     control = await _team_run(ts, _pipeline())
     served = copy.deepcopy(control.nodes)
+    held = served['acme.echo']['sha256']
+    assert control.node_requirements == {'acme__echo': {'requirements.txt': f'echo-of-{held}\n'}}
     asked.clear()
+    read.clear()
 
     result = await _restart_as(ts, control, _pipeline(), _person('user-b'))
 
     # Nothing was resolved through user-b's rungs, and the run holds the version it held
     assert result['token'] == control.control_id
     assert asked == [] and control.nodes == served
+    # With that version's requirement files, gathered again from the rows it kept
+    assert read == [held]
+    assert control.node_requirements == {'acme__echo': {'requirements.txt': f'echo-of-{held}\n'}}
 
     # The person's own restart resolves through their rungs, as before
     await _restart_as(ts, control, _pipeline(), _person('user-a'))

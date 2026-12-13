@@ -51,6 +51,10 @@ import base64
 import contextlib
 import contextvars
 import copy
+import io
+import os
+import re
+import zipfile
 from collections import OrderedDict
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
@@ -252,6 +256,257 @@ def _report_declaration(definition: Dict[str, Any], schema: Dict[str, Any]) -> N
         return
     for problem in problems:
         warning(f'NODE_CREDENTIALS_INVALID: {problem}')
+
+
+# ==== One node version's requirement files =======================================
+
+#: How many node versions' requirement files are kept in this process, the least recently used dropped first
+REQUIREMENTS_CACHE_SIZE = 512
+
+# (content digest, node id) -> {path inside the node: text}: one node version's requirement and override
+# files. A version never changes, so an entry is never stale
+_requirements: 'OrderedDict[Tuple[str, str], Dict[str, str]]' = OrderedDict()
+
+
+async def requirement_files(node: Dict[str, Any]) -> Dict[str, str]:
+    """
+    The requirement and override files of one node version, as text.
+
+    A run installs its Python packages before it has any node, so the server writes these into its task
+    file. They are read from the version's ``dist/`` folder in the store, where a seed and an upload put
+    them apart from the package (``seed_nodes.served_files``, ``node_deploy.write_requirement_files``). A
+    version stored before they were kept there has none in ``dist/``: its package is read instead. The
+    result is kept by the version's content digest and id, so a version is read once.
+
+    Args:
+        node: The version's row as ``resolve_kinds`` returns it (``artifactPath``, ``sha256``, ``nodeId``,
+            ``module``, ``orgId``).
+
+    Returns:
+        ``{path inside the node: text}`` of every ``requirement*.txt`` and ``overrides.txt``, each exactly
+        as stored; ``{}`` for a node with none. The caller's own copy.
+
+    Raises:
+        UnicodeDecodeError: One of the files is not UTF-8 text.
+        Exception: The store cannot list or read the files, or the package cannot be read.
+    """
+    key = _expansion_key(node)
+    found = _requirements.get(key) if key[0] else None
+    if found is not None:
+        _requirements.move_to_end(key)
+        return dict(found)
+    files = await _read_requirement_files(node)
+    if key[0]:
+        _requirements[key] = files
+        while len(_requirements) > REQUIREMENTS_CACHE_SIZE:
+            _requirements.popitem(last=False)
+    return dict(files)
+
+
+async def _read_requirement_files(node: Dict[str, Any]) -> Dict[str, str]:
+    """Read a node version's requirement files: its ``dist/`` folder's, else its package's."""
+    from ai.account.deployment_backend import artifact_content_dir
+    from ai.account.node_deploy import read_package
+    from ai.account.store import Store
+    from ai.common.node_packages import is_requirement_file, node_files
+
+    # Step 1: the files kept apart from the package. The listing names every file under the folder by its
+    # path in the store
+    store = Store.instance()._store
+    root = f'{artifact_content_dir(str(node.get("artifactPath") or ""))}/dist/'
+    found: Dict[str, bytes] = {}
+    for path in await store.list_files(root):
+        if path.startswith(root) and is_requirement_file(path[len(root) :]):
+            found[path[len(root) :]] = await store.read_bytes(path)
+
+    # Step 2: none there: a version stored before they were kept apart, or a node that has none. The
+    # package holds the whole node folder, so it answers both
+    if not found:
+        with zipfile.ZipFile(io.BytesIO(await read_package(node))) as archive:
+            files = node_files(archive, str(node.get('module') or ''))
+        found = {rel: data for rel, data in files.items() if is_requirement_file(rel)}
+
+    # As stored: a file that is not UTF-8 raises, never a guess at its text
+    return {rel: found[rel].decode('utf-8') for rel in sorted(found)}
+
+
+# ==== The node sources' requirement files ========================================
+
+# The engine's definition of a node does not say which folder it came from, so the folders of the node
+# sources are read here, once per process:
+# node sources folder -> {provider: [(folder name, definition file)]}: the definition files whose text
+# names the provider as a protocol (``_scan_source_definitions``)
+_source_definitions: Dict[str, Dict[str, List[Tuple[str, str]]]] = {}
+# node sources folder -> {provider: folder name, or None}: each provider asked for, as its definition
+# file, parsed, settled it (``_source_module``)
+_source_modules: Dict[str, Dict[str, Optional[str]]] = {}
+
+# A protocol member in a definition's text, quoted either way or not at all: its scheme is a provider
+_PROTOCOL_MEMBER = re.compile(r"""["']?protocol["']?\s*:\s*["']([^"':/\s]+):""")
+
+
+def _scan_source_definitions(sources: str) -> Dict[str, List[Tuple[str, str]]]:
+    """
+    The definition files of a folder of node sources, by the provider each one's text names.
+
+    The files the engine's scan reads: ``<sources>/<folder>/services*.json``. Each is searched as text, not
+    parsed: a start waits for this, and parsing every definition takes seconds. What the text names is
+    settled by parsing the one file a provider needs (:func:`_source_module`). A compiled node's folder
+    (it holds a ``CMakeLists.txt``) is left out: what runs of it is the library its package carries, never
+    its sources. A file that cannot be read is left out too: the engine reports it when it scans.
+
+    Args:
+        sources: The folder of node sources.
+
+    Returns:
+        ``{provider in lower case: [(folder name, definition file path)]}``, in folder and file order.
+    """
+    found: Dict[str, List[Tuple[str, str]]] = {}
+    for folder in sorted(os.listdir(sources)):
+        root = os.path.join(sources, folder)
+        if not os.path.isdir(root) or os.path.isfile(os.path.join(root, 'CMakeLists.txt')):
+            continue
+        for name in sorted(os.listdir(root)):
+            if not re.fullmatch(r'services.*\.json', name):
+                continue
+            try:
+                with open(os.path.join(root, name), encoding='utf-8') as file:
+                    text = file.read()
+            except (OSError, ValueError):
+                continue
+            for provider in {match.lower() for match in _PROTOCOL_MEMBER.findall(text)}:
+                found.setdefault(provider, []).append((folder, os.path.join(root, name)))
+    return found
+
+
+def _source_module(sources: str, provider: str) -> Optional[str]:
+    """
+    The folder of the node sources that defines ``provider`` as a Python node, or None.
+
+    Args:
+        sources: The folder of node sources.
+        provider: A provider a pipeline names, in lower case.
+
+    Returns:
+        The folder's name: the first whose definition, parsed, has ``provider`` as its protocol. None when
+        the sources define no such node, or only as a compiled one.
+    """
+    import json5
+
+    if sources not in _source_definitions:
+        _source_definitions[sources] = _scan_source_definitions(sources)
+    settled = _source_modules.setdefault(sources, {})
+    if provider not in settled:
+        settled[provider] = None
+        for folder, path in _source_definitions[sources].get(provider, []):
+            # The text named the provider; the definition as the engine reads it (comments and all) decides
+            try:
+                with open(path, encoding='utf-8') as file:
+                    definition = json5.loads(file.read())
+            except (OSError, ValueError):
+                continue
+            protocol = definition.get('protocol') if isinstance(definition, dict) else None
+            if str(protocol or '').split(':')[0].lower() == provider:
+                settled[provider] = folder
+                break
+    return settled[provider]
+
+
+def _read_source_requirements(sources: str, modules: Iterable[str]) -> Dict[str, Dict[str, str]]:
+    """
+    The requirement and override files of node folders of the node sources, as they are on disk now.
+
+    Args:
+        sources: The folder of node sources.
+        modules: The node folders' names.
+
+    Returns:
+        ``{folder name: {path inside the folder, with '/': text}}``, an entry for every folder: ``{}`` for
+        one that has none.
+
+    Raises:
+        OSError: A file cannot be read.
+        UnicodeDecodeError: A file is not UTF-8 text.
+    """
+    from ai.common.node_packages import is_requirement_file
+
+    found: Dict[str, Dict[str, str]] = {}
+    for module in modules:
+        root = os.path.join(sources, module)
+        files: Dict[str, str] = {}
+        for folder, _, names in os.walk(root):
+            for name in names:
+                rel = os.path.relpath(os.path.join(folder, name), root).replace(os.sep, '/')
+                if is_requirement_file(rel):
+                    # newline='' keeps the file's own line ends: the text is the file's, unchanged
+                    with open(os.path.join(folder, name), encoding='utf-8', newline='') as file:
+                        files[rel] = file.read()
+        found[module] = dict(sorted(files.items()))
+    return found
+
+
+def source_requirement_files(providers: Iterable[str]) -> Dict[str, Dict[str, str]]:
+    """
+    The requirement files of the nodes among ``providers`` that the server's node sources define.
+
+    A server started ``--nodes=<folder>`` runs a node of that folder from the folder, whatever version the
+    rail holds, and may run one the rail does not hold at all. So such a node's requirement files are the
+    folder's, read at each start (sources change while a server runs). The keys also tell the run which
+    folder each of its nodes is in, before it has loaded anything. A compiled node is not among them: its
+    library comes from its package, so its rail version's files stand.
+
+    Args:
+        providers: The providers a pipeline names, in their one form and lower case (``_providers_of``).
+
+    Returns:
+        ``{folder name: {path inside the folder: text}}`` for each such node, ``{}`` for one with no
+        requirement or override file; nothing on a server started with no node sources.
+
+    Raises:
+        OSError: A file cannot be read.
+        UnicodeDecodeError: A file is not UTF-8 text.
+    """
+    # Imported here: tests replace the engine's answer on the module
+    from rocketlib import nodesSourceDir
+
+    sources = nodesSourceDir()
+    if not sources:
+        return {}
+    # Read in the caller's own turn, with no await: a few small local files, and starts that arrive
+    # together keep the order they arrived in
+    modules = {_source_module(sources, provider) for provider in sorted(providers)} - {None}
+    return _read_source_requirements(sources, sorted(modules))
+
+
+async def run_requirements(pipeline: Dict[str, Any], nodes: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
+    """
+    The requirement files a run of ``pipeline`` is handed in its task file, by node folder.
+
+    Each node comes from where the run loads it: a node the server's node sources define, from the sources
+    (:func:`source_requirement_files`); every other, from the version the rail serves the run's owner
+    (:func:`requirement_files`). The sources' files replace the rail version's of the same folder, and
+    name the nodes the rail does not serve at all (a test node, a node only in the sources).
+
+    Args:
+        pipeline: The run's pipeline (``components``).
+        nodes: The versions the rail serves the run's owner, seeded and published (``resolve_kinds``).
+
+    Returns:
+        ``{node folder: {path inside the folder: text}}``. Providers that share a folder share one entry,
+        and a node with no requirement file has none.
+
+    Raises:
+        Exception: A version's or a source folder's files cannot be read, or one is not UTF-8 text.
+    """
+    # The sources first: their answer stands for every folder they define, also when it is "none", and
+    # the rail's version of such a folder is not read at all
+    components = pipeline.get('components')
+    read = source_requirement_files(_providers_of(components if isinstance(components, list) else []))
+    for node in nodes:
+        module = str(node.get('module') or '')
+        if module and module not in read:
+            read[module] = await requirement_files(node)
+    return {module: files for module, files in read.items() if files}
 
 
 # ==== A request's nodes ==========================================================

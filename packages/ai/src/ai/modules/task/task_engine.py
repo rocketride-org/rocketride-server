@@ -136,6 +136,7 @@ from rocketride import (
 )
 from .dbg_stdio import DbgStdio
 from .launcher import Launch, Launcher, LaunchSpec
+from .launcher import subprocess as subprocess_runtime
 from .task_home import (
     CONST_TASK_HOME_NAMES,
     CONST_TASK_HOME_PREFIXES,
@@ -145,6 +146,7 @@ from .task_home import (
     task_home_env,
 )
 from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
+from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR
 from .launcher.base import LAUNCH_LINE_VERSION, LaunchLine, check_launch_line, is_secret_egress_key
 from .engine_key import (
     IndexMap,
@@ -2235,6 +2237,7 @@ class TaskEngine(DAPBase):
         app_id: str = '',
         nodes: Optional[Dict[str, Dict[str, Any]]] = None,
         platform_nodes: Optional[Dict[str, Dict[str, Any]]] = None,
+        node_requirements: Optional[Dict[str, Dict[str, str]]] = None,
         **kwargs,
     ) -> None:
         """
@@ -2284,6 +2287,9 @@ class TaskEngine(DAPBase):
                 keyed by it (``TaskServer._engine_shape``), so every control
                 it serves runs for that app and its owner's debit rows carry it
             nodes: The published nodes it runs (``EngineShape.nodes``)
+            platform_nodes: The seeded nodes it runs (``EngineShape.platform_nodes``)
+            node_requirements: The requirement files of its nodes, by node folder
+                (``EngineShape.node_requirements``): its task file carries them
             **kwargs: Additional DAP configuration (forwarded to DAPBase)
         """
         # A shared engine is nobody's (plan 7.2 "Shared-engine identity"): it
@@ -2325,6 +2331,11 @@ class TaskEngine(DAPBase):
         # The seeded nodes its pipeline names, as the rail serves its owner: what the run is handed when
         # it asks the server for its nodes (node_fetch); their definitions serve its start's lookups too
         self.platform_nodes = dict(platform_nodes or {})
+
+        # The requirement and override files of those nodes, {node folder: {path: text}}: written into
+        # the task file (``_build_task``), so the run installs before it has downloaded a node. They come
+        # from the rail and the server's node sources, never from a caller, so a shared engine keeps them
+        self.node_requirements = dict(node_requirements or {})
 
         # The digest of the configs a self-driven engine's task file carries
         # (``engine_key.written_config_digest``, set when the start writes
@@ -2892,6 +2903,12 @@ class TaskEngine(DAPBase):
             task['launchLine'] = LAUNCH_LINE_VERSION
             if line is not None:
                 line.egress = dict(egress)
+
+        # The requirement files of the run's nodes, by node folder: the run installs from them before it
+        # has downloaded a node. The engine reads only the members it knows, so this one is the Python
+        # side's alone (ai/node.py). Left out when no node has any
+        if self.node_requirements:
+            task['nodeRequirements'] = {module: dict(files) for module, files in self.node_requirements.items()}
         return task
 
     def _self_driven_configs(self, pipeline: Dict[str, Any]) -> Dict[str, Any]:
@@ -6219,39 +6236,6 @@ class TaskEngine(DAPBase):
             return False
         return source_kind(service) != 'listener'
 
-    def _check_node_versions(self) -> None:
-        """Refuse the start while another engine runs another version of one of this run's published nodes.
-
-        The server places no node: the run fetches every node its pipeline names over its data channel, from
-        the rail, once it has started (``node_fetch``, ``ai/node.py``), and unpacks it into its nodes folder.
-        The runs of a runtime that shares the server's disk share that folder, and a node's folder holds one
-        version, so a second version of a node starts once the run using the first has stopped. A container
-        or a pod (``launcher.isolated``) has a nodes folder of its own, and the server has one runtime, so
-        no run of such a server is refused here.
-
-        Which runtime a run uses (a subprocess, a container, a pod) is the operator's choice, made with
-        ``--runtime``. Nothing here limits a published node to one of them: an installation's rail holds what
-        its own people published, and the operator decides how their code is run.
-
-        Raises:
-            RuntimeError: Another engine runs another version of one of its published nodes.
-        """
-        if not self.nodes or self._launcher.isolated:
-            return
-        ended = (EngineState.STOPPED, EngineState.FAILED)
-        # An engine leaves the pool when its stop begins, and its process still reads its nodes until the
-        # stop ends: it holds its versions until then (``TaskServer._stop_engine_now``)
-        for engine in [*self._server.engines.values(), *self._server._engines_stopping]:
-            if engine is self or engine.state in ended:
-                continue
-            for provider, node in self.nodes.items():
-                running = engine.nodes.get(provider)
-                if running is not None and running['sha256'] != node['sha256']:
-                    raise RuntimeError(
-                        f'{provider} v{running["version"]} is running on this server; '
-                        f'v{node["version"]} runs once it stops'
-                    )
-
     async def start_task(self) -> None:
         """
         Launch subprocess and initialize communication interfaces.
@@ -6373,12 +6357,9 @@ class TaskEngine(DAPBase):
             # the secret has nowhere else to go
             check_launch_line(self._launcher, launch_line)
 
-            # The run fetches its own nodes once it has started. Every control that attaches later runs this
-            # engine's spec, so its nodes are these, at these versions
-            try:
-                self._check_node_versions()
-            except RuntimeError as e:
-                raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
+            # The run fetches its own nodes once it has started, into its launch's own folder: runs share
+            # no nodes folder, so two of them may run two versions of one node at once. Every control that
+            # attaches later runs this engine's spec, so its nodes are these, at these versions
             # Whether the run's own source is a scan, read from what is
             # launched. The answer alone is kept
             own_source = self._runs_own_source(checked)
@@ -6468,6 +6449,13 @@ class TaskEngine(DAPBase):
             if self._stop_reason is not None:
                 raise RuntimeError('the task was stopped before it started')
 
+            # This launch's own folder, as its task sees it: under the engine's folder on this host for a
+            # child process, under the image's for a container or a pod (which makes it itself)
+            if self._launcher.isolated:
+                env_dir = f'{CONST_CONTAINER_ENGINE_DIR}/{CONST_ENVS_DIR}/{self.engine_id}'
+            else:
+                env_dir = os.path.join(subprocess_runtime.envs_root(), str(self.engine_id))
+
             # The one place the runtimes differ: a child process or a container
             self._launch = await self._launcher.start(
                 LaunchSpec(
@@ -6487,6 +6475,7 @@ class TaskEngine(DAPBase):
                     shared_host=self._shares_host(),
                     debug_attach=debug_attach,
                     launch_line=launch_line,
+                    env_dir=env_dir,
                 )
             )
             del task_file, launch_line

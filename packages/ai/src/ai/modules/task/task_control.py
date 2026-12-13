@@ -696,6 +696,9 @@ class EngineShape:
     nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict, compare=False)
     # The seeded nodes the rail serves its owner (``TaskControl.platform_nodes``), which the run asks for
     platform_nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict, compare=False)
+    # The requirement files of those nodes (``TaskControl.node_requirements``), which its task file carries.
+    # Not in the key: they are part of the node versions the key and the rail already name
+    node_requirements: Dict[str, Dict[str, str]] = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True)
@@ -1007,6 +1010,11 @@ class TaskControl:
     # (node_store.resolve_kinds): what the run is handed when it asks for its nodes (node_fetch), each with
     # its definition and schema unless the engine has it
     platform_nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+    # The requirement and override files of the nodes above, published and seeded, by the node's folder
+    # name: {module: {path inside the node: text}} (node_store.requirement_files). The run's task file
+    # carries them, so the run installs before it has downloaded a node. A node with none has no entry
+    node_requirements: Dict[str, Dict[str, str]] = field(default_factory=dict)
 
     # The keyring rows a node's fetch served to a caller other than the control's own (their own row, chosen at
     # fetch time): a write of one reaches this control's IGlobals too (TaskServer.connection_changed)
@@ -1390,6 +1398,7 @@ class TaskControl:
         self.roots = spec.roots
         self.nodes = dict(spec.nodes)
         self.platform_nodes = dict(spec.platform_nodes)
+        self.node_requirements = dict(spec.node_requirements)
         self.credentials = {
             node: replace(credential, value={**copy.deepcopy(credential.value), 'control': self.control_id})
             for node, credential in spec.credentials.items()
