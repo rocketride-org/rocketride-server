@@ -985,6 +985,9 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
 CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
 
+# Nodes that read or write files on the engine's host (filesys, local-text-output): refused in a container or a pod
+CONST_HOST_FILES_CAPABILITY = 'filesystem'
+
 # The capability pair that marks a test node (test_crash, test_doors and test_doors_source carry both; no shipped
 # node does). A test node does what no shipped node may do for a stranger, so it runs only in a development layout
 # (_development_layout), whatever engine its folder is copied onto (refused_test_node)
@@ -1431,6 +1434,28 @@ CONST_SHARED_ENGINE_LABEL_HASH = 16
 # Signals that end a task process as a crash: the engine's crash signals and an OOM kill
 CONST_CRASH_SIGNALS = ('SIGSEGV', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGABRT', 'SIGKILL')
 
+# Linux's numbers of the first fifteen signals, the same on x86 and Arm. A task in a container or a pod is a Linux
+# process whatever the engine's platform, and its runtime reports a signal that ended it as 128 plus one of them;
+# the engine's own Python can name other numbers (SIGBUS is 10 on macOS, SIGABRT 22 on Windows) or none (no 9 on
+# Windows). The names go to CONST_CRASH_SIGNALS, which decides what is a crash
+CONST_LINUX_SIGNALS = {
+    1: 'SIGHUP',
+    2: 'SIGINT',
+    3: 'SIGQUIT',
+    4: 'SIGILL',
+    5: 'SIGTRAP',
+    6: 'SIGABRT',
+    7: 'SIGBUS',
+    8: 'SIGFPE',
+    9: 'SIGKILL',
+    10: 'SIGUSR1',
+    11: 'SIGSEGV',
+    12: 'SIGUSR2',
+    13: 'SIGPIPE',
+    14: 'SIGALRM',
+    15: 'SIGTERM',
+}
+
 # Windows exception codes that end a task process as a crash
 CONST_CRASH_EXCEPTIONS = {
     0xC0000005: 'STATUS_ACCESS_VIOLATION',
@@ -1621,6 +1646,47 @@ def refused_test_node(pipeline: Dict[str, Any], get_service: Callable[[str], Any
     return None
 
 
+def isolated_runtime_refusal(pipeline: Dict[str, Any], get_service: Callable[[str], Any]) -> Optional[str]:
+    """
+    Why a task in a container or a pod must refuse ``pipeline``, or None.
+
+    A node with the :data:`CONST_HOST_FILES_CAPABILITY` capability reads or writes paths on the engine's host;
+    in a container or a pod they would be the task's own files, which go with it.
+
+    Args:
+        pipeline: The spec as it will run.
+        get_service: The service definition of a provider, or None.
+
+    Returns:
+        The refusal, naming the first such component, or None.
+    """
+    for component in pipeline.get('components', []) or []:
+        provider = str(component.get('provider') or '')
+        service = get_service(provider) if provider else None
+        if CONST_HOST_FILES_CAPABILITY in _service_capabilities(service):
+            label = component.get('name') or component.get('id') or provider
+            return (
+                f'Node "{label}" ({provider}) reads or writes files on the server\'s machine, which a task in a '
+                'container or a pod cannot reach.'
+            )
+    return None
+
+
+def _service_of(provider: str) -> Any:
+    """
+    The service definition of ``provider``: the engine's own, else one EaaS serves (not in the engine's registry).
+
+    Args:
+        provider: The provider's name.
+
+    Returns:
+        The definition, or None.
+    """
+    from rocketlib import getServiceDefinition
+
+    return getServiceDefinition(provider) or node_store.served(provider)
+
+
 def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """
     Why the engine must refuse ``pipeline`` before launch, or None when it may run.
@@ -1648,13 +1714,10 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     Returns:
         The refusal, or None.
     """
-    from rocketlib import getServiceDefinition
-
     # A node the rail serves is not in the engine's registry, and the gate must see it too: the caller serves
     # the request the nodes its pipeline resolved (node_store.use), and its config resolves through node_config,
     # which falls back to the node store itself
-    def get_service(provider: str) -> Any:
-        return getServiceDefinition(provider) or node_store.served(provider)
+    get_service = _service_of
 
     # Step 1: the engine's own environment, and a test node outside a development layout, on every engine
     refusal = engine_env_violation(pipeline, get_service, os.environ if environ is None else environ)
@@ -3236,8 +3299,8 @@ class TaskEngine(DAPBase):
         # Get the arguments
         args = data.get('arguments', {})
 
-        # See if a provider was specified
-        if args.get('subcommand', '') == 'open':
+        # See if a provider was specified (on the frame that takes the pipe: an open, or a one-frame process)
+        if args.get('subcommand', '') in ('open', 'process'):
             # Get the specified provider (if any)
             provider = args.get('provider', None)
 
@@ -3382,6 +3445,24 @@ class TaskEngine(DAPBase):
             str: The wire traceId.
         """
         return f'{self._server.node_id}.{self.engine_id}.{trace_id}'
+
+    def next_trace(self) -> int:
+        """
+        The bare trace id of the next request this server sends the engine: 1, 2, 3 ...
+
+        The server numbers its requests itself, so a request's tree has its
+        owner (``trace_owners.claim``) before the request runs and every event
+        its pipe emits carries a number the server already holds. The engine
+        starts the tree under the number (``getPipe(traceId=)``) and numbers
+        the trees it starts itself from 2^40, so the two never meet. The
+        count runs on across a relaunch: with the launch's prefix
+        (``trace_ref``) a number is never used twice.
+
+        Returns:
+            int: The number.
+        """
+        self._trace_numbers = getattr(self, '_trace_numbers', 0) + 1
+        return self._trace_numbers
 
     def admit_binding(
         self, correlation_id: str, control_key: str, caller: Optional['AccountInfo'], *, dispatch: bool = False
@@ -3727,7 +3808,7 @@ class TaskEngine(DAPBase):
                     pass
         return engine.returncode
 
-    def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
+    async def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
         """Record the subprocess exit code when the task sent no >EXIT event this run.
 
         ``stop_reason`` is the stop asked for before the run ended (read once
@@ -3741,7 +3822,11 @@ class TaskEngine(DAPBase):
 
         A process that reported no crash but ended by a crash signal, an OOM
         kill or, on Windows, a crash exception code crashed before its handlers
-        could say so, unless the server killed it.
+        could say so, unless the server killed it. A child process's signal is
+        its negative code; a container's or a pod's is its code less 128, by
+        Linux's numbers whatever the engine's platform. Of a SIGKILL the
+        runtime is asked whether the kernel's out-of-memory killer sent it
+        (``Launch.oom_killed``), and the console says so.
 
         A task in a container or a pod that left with code 0 was cut off from
         the engine: a task reports every end it reaches by itself, and leaves
@@ -3765,14 +3850,22 @@ class TaskEngine(DAPBase):
             if exit_code is None or self._process_killed:
                 return
             if exit_code < 0:
+                number = -exit_code
                 try:
-                    name = signal.Signals(-exit_code).name
+                    name = signal.Signals(number).name
                 except ValueError:
                     return
-                if name in CONST_CRASH_SIGNALS:
-                    self._crash = f'{name} (code {-exit_code})'
-            elif exit_code in CONST_CRASH_EXCEPTIONS:
-                self._crash = f'{CONST_CRASH_EXCEPTIONS[exit_code]} (code 0x{exit_code:08x})'
+            elif self._launcher.isolated and exit_code - 128 in CONST_LINUX_SIGNALS:
+                number = exit_code - 128
+                name = CONST_LINUX_SIGNALS[number]
+            else:
+                if exit_code in CONST_CRASH_EXCEPTIONS:
+                    self._crash = f'{CONST_CRASH_EXCEPTIONS[exit_code]} (code 0x{exit_code:08x})'
+                return
+            if name in CONST_CRASH_SIGNALS:
+                self._crash = f'{name} (code {number})'
+                if name == 'SIGKILL' and self._launch and await self._launch.oom_killed():
+                    self._crash += ": the kernel's out-of-memory killer ended the task (OOMKilled)"
 
     async def _terminated(self) -> None:
         """
@@ -3880,7 +3973,7 @@ class TaskEngine(DAPBase):
                 self._settling_stop = None
 
         reported = self._crash
-        self._apply_process_exit_code(exit_code, stop_reason)
+        await self._apply_process_exit_code(exit_code, stop_reason)
 
         # The engine reported nothing: the console still shows the crash. It is
         # engine-level output, so it reaches the holders of a private engine
@@ -6240,6 +6333,12 @@ class TaskEngine(DAPBase):
             # control's own config before it holds it
             if not self.shared:
                 refusal = hosted_refusal(checked)
+                if refusal:
+                    raise ValueError(refusal)
+
+            # A container or a pod sees none of the host's files; a shared engine's shape still names its nodes
+            if self._launcher.isolated:
+                refusal = isolated_runtime_refusal(checked, _service_of)
                 if refusal:
                     raise ValueError(refusal)
 

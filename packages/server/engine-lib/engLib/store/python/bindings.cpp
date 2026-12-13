@@ -1853,7 +1853,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND_FUNCTION(
             getPipe,
             [](IServiceEndpoint &self, std::optional<std::string> traceLevel,
-               py::object parentObject, py::object callerObject) -> py::object {
+               py::object parentObject, py::object callerObject,
+               std::optional<uint64_t> traceId) -> py::object {
                 // The tree to join and the caller to carry, read off the
                 // parent in one pass; an empty one starts a tree
                 const ParentBinding parent = parentBinding(parentObject);
@@ -1886,6 +1887,15 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                 "open a sub-pipe with parent= to run for "
                                 "this request's caller");
 
+                // The id a new tree starts under is the server's to name,
+                // with the caller it names: the server numbers its requests,
+                // so it holds a request's id before the request runs. Named
+                // with no caller (node code, a sub-pipe) it is refused
+                if (traceId && callerObject.is_none())
+                    throw APERR(Ec::InvalidParam,
+                                "getPipe: traceId is the server's to set, "
+                                "with the caller of a new request tree");
+
                 // The binding's level: the wire name given, or the endpoint
                 // default when none (a joined tree keeps its own level)
                 auto level = self.config.pipelineTraceLevel;
@@ -1903,7 +1913,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // Retrieve the pipe, letting others run meanwhile
                 auto result = [&] {
                     engine::python::UnlockPython unlock;
-                    return self.getPipe(level, parent.traceId);
+                    return traceId ? self.getPipeAs(level, *traceId)
+                                   : self.getPipe(level, parent.traceId);
                 }();
                 pipeRefusal = nullptr;
                 if (refusal) throw *refusal;
@@ -1959,7 +1970,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 return makeBoundPipe(pipe, self.endpoint, generation);
             },
             py::arg("traceLevel") = py::none(), py::arg("parent") = py::none(),
-            py::arg("caller") = py::none())
+            py::arg("caller") = py::none(), py::arg("traceId") = py::none())
 
         .PYBIND_FUNCTION(
             putPipe,

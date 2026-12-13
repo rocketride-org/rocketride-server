@@ -94,14 +94,18 @@ async def _submit(conn, **arguments) -> Dict[str, Any]:
 
 @pytest.fixture
 def data_path(monkeypatch):
-    """The engine's data path, in memory."""
+    """
+    The engine's data path, in memory.
+
+    An inline submit's process frame is answered as the engine answers it: the close body, the tree under the
+    number the server's ``_caller`` named, in the wire form ``_send_data`` returns.
+    """
 
     async def send(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        subcommand = request['arguments']['subcommand']
-        if subcommand == 'open':
-            return {'body': {'pipeId': 1, 'traceId': 99}}
-        if subcommand == 'close':
-            return {'body': {'objects': 1, 'answer': 'ok'}}
+        arguments = request['arguments']
+        if arguments['subcommand'] == 'process':
+            tree = self.trace_ref(arguments['_caller']['traceId'])
+            return {'body': {'objects': 1, 'answer': 'ok', 'traceId': tree}}
         return {'body': {}}
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
@@ -246,9 +250,9 @@ async def test_the_caller_pays_with_an_app_exactly_as_without(catalog, engines, 
     conn = _conn(ts, caller)
 
     plain = await _submit(conn, pipeline=_pipeline(), data=b'hello')
-    plain_owner = ts.trace_owners.owner('99')
+    plain_owner = ts.trace_owners.owner(plain['traceId'])
     body = await _submit(conn, pipeline=_pipeline(), appId=APP, data=b'hello')
-    owner = ts.trace_owners.owner('99')
+    owner = ts.trace_owners.owner(body['traceId'])
 
     # Step 1: two controls, one payer: the caller's org, the caller, the caller's home team
     control = ts._task_control[body['token']]
@@ -327,7 +331,7 @@ async def test_a_submit_for_an_app_stamps_the_result_and_claims_its_tree_for_the
     body = await _submit(_conn(ts, _caller()), pipeline=_pipeline(), appId=APP, data=b'hello')
 
     assert (body['answer'], body['resolved'], body['appId'], body['address']) == ('ok', '@spec', APP, APP_ADDRESS)
-    owner = ts.trace_owners.owner('99')
+    owner = ts.trace_owners.owner(body['traceId'])
     assert (owner.app_id, owner.address, owner.rung) == (APP, APP_ADDRESS, 'spec')
 
 
@@ -374,7 +378,7 @@ async def test_a_name_call_ignores_the_app_and_says_so(catalog, engines, deploym
     body = await _submit(_conn(ts, _caller()), name=ADDRESS, appId='not an app id', data=b'hello')
     assert body['ignored'] == ['appId'] and 'appId' not in body
     control = ts._task_control[body['token']]
-    assert control.app_id == '' and ts.trace_owners.owner('99').app_id == ''
+    assert control.app_id == '' and ts.trace_owners.owner(body['traceId']).app_id == ''
 
 
 @pytest.mark.asyncio

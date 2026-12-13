@@ -42,6 +42,8 @@ from rocketride import TASK_STATE
 
 from ai.constants import CONST_STATUS_HISTORY_LIMIT
 from ai.modules.task.launcher import SubprocessLauncher
+from ai.modules.task.launcher.docker import DockerLauncher
+from ai.modules.task.launcher.k8s import K8sLauncher
 from ai.modules.task.launcher.subprocess import SubprocessLaunch
 from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
@@ -1698,6 +1700,100 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
         assert (spec.hosted, spec.shared_host) == (True, True)
         assert not {'HOME', 'USERPROFILE'} & set(spec.env)
     assert list(_launch_homes_in_tmp_path.iterdir()) == []
+
+
+#: The services a run below names, as the engine defines them: two work on the server's files (#3508)
+_FILE_NODES = {
+    'webhook': {'capabilities': [], 'path': 'nodes.webhook'},
+    'filesys': {'capabilities': ['filesystem', 'noremote', 'security', 'nosaas'], 'path': 'nodes.filesys'},
+    'local_text_output': {'capabilities': ['nosaas', 'filesystem', 'security'], 'path': 'nodes.local_text_output'},
+}
+
+
+class _Launched(Exception):
+    """What the fake runtime raises when it is asked to start the task."""
+
+
+async def _start_in(monkeypatch, runtime, provider, *, saas=False, shared=False, served=None):
+    """
+    Start a run of webhook and ``provider`` on ``runtime``'s kind of launch (its ``isolated``).
+
+    Returns:
+        The start's refusal (None when the runtime was asked to start it), and the fake launcher.
+    """
+    import rocketlib
+
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda p: _FILE_NODES.get(p.lower()))
+    monkeypatch.setattr(engine.node_store, 'served', lambda p: (served or {}).get(p.lower()))
+    components = [
+        {'id': 'src', 'provider': 'webhook'},
+        {'id': 'out_1', 'name': 'Report', 'provider': provider, 'input': [{'lane': 'text', 'from': 'src'}]},
+    ]
+    t = _env_task(pipeline={'schema': 2, 'components': components})
+    t.source = 'src'
+    t.shared = shared
+    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
+    t._launch_args = {}
+    t._server = MagicMock(_config={})
+    t._is_debugging = lambda: False
+    t._task_file_bytes = MagicMock(return_value=b'{}')
+    t._send_status_update = AsyncMock()
+    t._terminated = AsyncMock()
+    t._launcher = MagicMock(
+        isolated=runtime.isolated, task_data_path='/opt/data', start=AsyncMock(side_effect=_Launched)
+    )
+    try:
+        await TaskEngine.start_task(t)
+    except _Launched:
+        return None, t._launcher
+    except ValueError as e:
+        return str(e), t._launcher
+    raise AssertionError('the fake runtime always raises')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('runtime', [DockerLauncher, K8sLauncher], ids=['docker', 'k8s'])
+@pytest.mark.parametrize(
+    'provider, served',
+    [
+        ('filesys', None),
+        ('local_text_output', None),
+        # A node EaaS serves is judged by its own definition
+        ('custom_out', {'custom_out': {'capabilities': ['filesystem']}}),
+    ],
+    ids=['filesys', 'local_text_output', 'served'],
+)
+@pytest.mark.parametrize('shared', [False, True], ids=['private', 'shared'])
+async def test_a_container_or_pod_task_refuses_a_node_that_works_on_the_servers_files(
+    monkeypatch, runtime, provider, served, shared
+):
+    """Refused by name before anything is started: its files would be the task's own, which go with the container
+    or the pod. A shared engine's shape still names its nodes. The same run starts under spawn.
+    """
+    refusal, launcher = await _start_in(monkeypatch, runtime, provider, shared=shared, served=served)
+
+    assert refusal == (
+        f'Node "Report" ({provider}) reads or writes files on the server\'s machine, which a task in a container or '
+        'a pod cannot reach.'
+    )
+    launcher.start.assert_not_awaited()
+
+    refusal, launcher = await _start_in(monkeypatch, SubprocessLauncher, provider, shared=shared, served=served)
+    assert refusal is None
+    launcher.start.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('runtime', [DockerLauncher, K8sLauncher, SubprocessLauncher], ids=['docker', 'k8s', 'spawn'])
+async def test_a_hosted_engine_refuses_such_a_node_in_the_hosted_policys_words_on_every_runtime(monkeypatch, runtime):
+    """Both shipped nodes are nosaas: a tenant reads that, never a word about the server's runtime."""
+    refusal, launcher = await _start_in(monkeypatch, runtime, 'local_text_output', saas=True)
+
+    assert refusal == 'Node "Report" (local_text_output) is not available on RocketRide Cloud.'
+    launcher.start.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -3823,33 +3919,37 @@ def _exit_task(exit_event_seen=False):
     return t
 
 
-def test_process_exit_code_used_when_no_exit_event():
+@pytest.mark.asyncio
+async def test_process_exit_code_used_when_no_exit_event():
     """A task that exits before it can report (a refusal) is not recorded as exit 0."""
     t = _exit_task()
-    TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
+    await TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
     assert t._status.exitCode == 1
     assert t._status.exitMessage == 'Stopped'
 
 
-def test_exit_event_wins_over_process_exit_code():
+@pytest.mark.asyncio
+async def test_exit_event_wins_over_process_exit_code():
     t = _exit_task(exit_event_seen=True)
     t._status.exitMessage = 'Completed'
-    TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
+    await TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
     assert (t._status.exitCode, t._status.exitMessage) == (0, 'Completed')
 
 
-def test_requested_stop_keeps_its_exit_code():
+@pytest.mark.asyncio
+async def test_requested_stop_keeps_its_exit_code():
     """The kill signal of a user stop is not a task failure (no dashboard task_error)."""
     t = _exit_task()
     t._stop_reason = 'user'
-    TaskEngine._apply_process_exit_code(t, -9, t._stop_reason)
+    await TaskEngine._apply_process_exit_code(t, -9, t._stop_reason)
     assert t._status.exitCode == 0
 
 
-def test_unknown_process_exit_code_is_not_success():
+@pytest.mark.asyncio
+async def test_unknown_process_exit_code_is_not_success():
     """The process did not exit in time: that is not a completed task."""
     t = _exit_task()
-    TaskEngine._apply_process_exit_code(t, None, t._stop_reason)
+    await TaskEngine._apply_process_exit_code(t, None, t._stop_reason)
     assert t._status.exitCode == 1
 
 
@@ -3931,7 +4031,7 @@ async def test_a_process_that_does_not_exit_is_killed_and_reaped(monkeypatch):
     assert t._launch.killed
 
     # The server's own kill is not a crash
-    TaskEngine._apply_process_exit_code(t, -9, t._stop_reason)
+    await TaskEngine._apply_process_exit_code(t, -9, t._stop_reason)
     assert t._crash is None
 
 
@@ -4538,6 +4638,15 @@ async def test_a_stop_that_ends_a_process_still_alive_at_the_teardown_is_why_it_
     assert run_log.end_run.await_args.kwargs['reason'] == 'ttl'
 
 
+def _console(t):
+    """The console lines the engine itself sent for the run."""
+    return [
+        call.args[1]['body']['output']
+        for call in t._forward_task_event.await_args_list
+        if call.args[1].get('event') == 'output'
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_crash_the_engine_did_not_report_reaches_the_console():
     """A process ended by a crash signal with no >EXIT gets its console line from the server, through the engine-level route."""
@@ -4546,12 +4655,93 @@ async def test_a_crash_the_engine_did_not_report_reaches_the_console():
     t = _ending_task(-int(signal_module.SIGSEGV))
     await TaskEngine._terminated(t)
     assert t._status.status == 'Stopped unexpectedly'
-    outputs = [
-        call.args[1]['body']['output']
-        for call in t._forward_task_event.await_args_list
-        if call.args[1].get('event') == 'output'
-    ]
-    assert outputs == [f'Unexpected termination: SIGSEGV (code {int(signal_module.SIGSEGV)})\n']
+    assert _console(t) == [f'Unexpected termination: SIGSEGV (code {int(signal_module.SIGSEGV)})\n']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('code', [134, 137])
+async def test_a_child_process_that_exits_above_128_by_itself_is_no_signal(code):
+    """A child's signal is its negative code: 128 plus a number is a container's way only (#3397)."""
+    t = _ending_task(code)
+    await TaskEngine._terminated(t)
+    assert (t._status.status, t._status.exitCode) == ('Stopped', code)
+    assert _console(t) == []
+
+
+def _ending_container_task(code, oom_killed=False):
+    """An engine whose task in a container or a pod ended with ``code`` and no >EXIT; its runtime lost nothing."""
+    t = _ending_task(code)
+    t._launcher = SimpleNamespace(isolated=True)
+    t._launch = MagicMock(lost=None, oom_killed=AsyncMock(return_value=oom_killed), cleanup=AsyncMock())
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': AsyncMock()}
+    return t
+
+
+# A container's or a pod's code is 128 plus the Linux number of the signal that ended its task, whatever the engine's
+# platform: a Windows engine's Python knows no signal 9 and calls SIGABRT 22. Measured: docker and Kubernetes give 137
+# for an OOM kill and for a SIGKILL from outside, 134 for abort() (#3397)
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'code, crash',
+    [
+        (137, 'SIGKILL (code 9)'),
+        (134, 'SIGABRT (code 6)'),
+        (139, 'SIGSEGV (code 11)'),
+        (135, 'SIGBUS (code 7)'),
+        (136, 'SIGFPE (code 8)'),
+        (132, 'SIGILL (code 4)'),
+    ],
+)
+async def test_a_container_task_a_crash_signal_ended_stopped_unexpectedly(code, crash):
+    t = _ending_container_task(code)
+    run_log = t._run_logs['dev.user-1.acme.proj-test.src-id']
+    await TaskEngine._terminated(t)
+    # The container's own code stays on record
+    assert (t._status.status, t._status.exitCode, t._status.exitMessage) == (
+        'Stopped unexpectedly',
+        code,
+        'Stopped unexpectedly',
+    )
+    assert run_log.end_run.await_args.args[0] == 'error'
+    assert _console(t) == [f'Unexpected termination: {crash}\n']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'code, crash',
+    [
+        (137, "SIGKILL (code 9): the kernel's out-of-memory killer ended the task (OOMKilled)"),
+        # The killer sends SIGKILL only: a reason the pod gives beside another signal is about another process
+        (134, 'SIGABRT (code 6)'),
+    ],
+)
+async def test_a_container_task_the_out_of_memory_killer_ended_says_so(code, crash):
+    t = _ending_container_task(code, oom_killed=True)
+    await TaskEngine._terminated(t)
+    assert _console(t) == [f'Unexpected termination: {crash}\n']
+    assert t._launch.oom_killed.await_count == (code == 137)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('code', [143, 130, 1, 255])
+async def test_a_container_task_no_crash_signal_ended_stopped(code):
+    """SIGTERM and SIGINT, the engine's own exit 1, and a node's os._exit(-1), which is 255 and no signal."""
+    t = _ending_container_task(code)
+    await TaskEngine._terminated(t)
+    assert (t._status.status, t._status.exitCode) == ('Stopped', code)
+    assert _console(t) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop_reason, killed', [('user', False), (None, True)], ids=['stop', 'engines-own-kill'])
+async def test_a_container_task_the_engine_ended_is_not_asked_about_memory(stop_reason, killed):
+    t = _ending_container_task(137, oom_killed=True)
+    t._stop_reason = stop_reason
+    t._process_killed = killed
+    await TaskEngine._terminated(t)
+    assert t._status.status == 'Stopped'
+    assert _console(t) == []
+    t._launch.oom_killed.assert_not_awaited()
 
 
 @pytest.mark.asyncio
