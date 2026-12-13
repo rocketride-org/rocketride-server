@@ -803,7 +803,9 @@ function makeInstallTestDepsAction() {
 				ENGINE,
 				[
 					'-c',
-					'import sys; from depends import depends; depends(sys.argv[1])',
+					// shared: the packages are for the test run that follows, so they go into the
+					// engine's packages or this step fails
+					'import sys; from depends import depends; depends(sys.argv[1], shared=True)',
 					path.join(TEST_DIR, 'requirements.txt'),
 				],
 				{ task, cwd: PACKAGE_DIR }

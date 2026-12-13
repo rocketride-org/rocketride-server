@@ -2636,7 +2636,7 @@ def _install_node_pins(scope_path: str, target: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def depends(requirements: Optional[str] = None):
+def depends(requirements: Optional[str] = None, shared: bool = False):
     """
     Install dependencies from a requirements file.
 
@@ -2648,6 +2648,16 @@ def depends(requirements: Optional[str] = None):
     Args:
         requirements: Path to a requirements.txt file. If None, only
                       ensures the environment and constraints are ready.
+        shared: The file is installed for other processes (a build step that
+                installs a test run's packages): it goes into the engine's
+                packages or the call fails. Without it, a process that has no
+                folder of its own takes a temporary one for a file that does
+                not resolve under the engine's versions, which only that
+                process reads.
+
+    Raises:
+        RuntimeError: ``shared`` and the file does not resolve under the
+            engine's versions; the message carries the resolver's.
     """
     debug(f'depends({requirements})')
 
@@ -2689,9 +2699,20 @@ def depends(requirements: Optional[str] = None):
             except RuntimeError as e:
                 if not requirements:
                     raise
+                if shared:
+                    # Installed for other processes: a folder of this process's own is one they never read
+                    raise RuntimeError(
+                        f"{requirements} cannot be installed into the engine's packages: "
+                        f"it does not resolve under the engine's versions. {e}"
+                    ) from e
                 # The file does not resolve under the engine's versions, and this process has no folder
                 # of its own (a test process, a tool, an engine started by hand). The engine's packages
-                # are not changed for it: it gets a folder, and what the file needs goes there
+                # are not changed for it: it gets a folder, and what the file needs goes there. Said on
+                # stderr whatever the trace level: the packages land where no other process finds them
+                sys.stderr.write(
+                    f'depends: {requirements} does not resolve with the engine; it is installed for this '
+                    f'process alone. {e}\n'
+                )
                 debug(f'  {os.path.basename(requirements)} does not resolve with the engine ({e}); own folder')
                 _adopt_private_environment()
                 own = True
