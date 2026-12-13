@@ -2674,6 +2674,20 @@ class TestRunEnvironment:
         assert installs == [(str(tool), str(run.cache / 'constraints.txt'))]
         assert depends._env_dir is None and run.installs == []
 
+    def test_a_file_installed_for_other_processes_is_refused_by_a_process_with_a_folder_of_its_own(
+        self, run, exe_dir, monkeypatch
+    ):
+        """``shared`` in a process that named its folder: what it installs goes there, so the call is refused."""
+        depends.use_environment(str(run.env))
+        tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('nothing may be installed'))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+
+        with pytest.raises(RuntimeError, match='this process installs into a folder of its own'):
+            depends.depends(str(tool), shared=True)
+
+        assert run.installs == [] and str(tool) not in depends._processed
+
     def test_a_folder_taken_for_this_process_alone_is_said_on_stderr(self, run, exe_dir, monkeypatch, capsys):
         """Without ``shared`` the folder is taken, and stderr names the file and carries the resolver's message."""
         import shutil

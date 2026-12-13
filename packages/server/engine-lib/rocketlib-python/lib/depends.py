@@ -2689,6 +2689,12 @@ def depends(requirements: Optional[str] = None, shared: bool = False):
             # versions of base packages (the joint resolve)
             constraints_path = _ensure_base_constraints(_find_requirement_files(), _find_override_files())
         elif _env_dir is not None and requirements:
+            if shared:
+                # Installed for other processes: this process's own folder is one they never read
+                raise RuntimeError(
+                    f"{requirements} cannot be installed into the engine's packages: "
+                    f'this process installs into a folder of its own ({_env_dir})'
+                )
             # Any other file is this process's own: resolved with its nodes and installed into its folder,
             # below, once the engine's lock is released. Only the base set is brought up to date under it
             _ensure_base_constraints(_find_requirement_files(), _find_override_files())
