@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::async {
+namespace rocketride::async {
 
 // The context thread holds the thread name, and its cancellation flag.
 namespace {
@@ -74,12 +74,12 @@ void globalCancel() noexcept {
     // See if we're first
     if (globalCancelFlag().exchange(true)) {
         LOG(Init, Color::Red, "Global cancel already set, exiting");
-        application::quickExit(1);
+        app::quickExit(1);
     }
 
     if (!globalCancelFailsafe().load()) {
         LOG(Always, Color::Red, "Exiting due to immediate cancel request");
-        application::quickExit(1);
+        app::quickExit(1);
     }
 
     // Ok guarantee an exit within 10 seconds
@@ -93,7 +93,7 @@ void globalCancel() noexcept {
 
         // Timed out, force the issue
         LOG(Always, Color::Red, "Initiating fail safe shutdown");
-        application::quickExit(1);
+        app::quickExit(1);
     });
     ASSERTD_MSG(!g_failsafe->start(), "Failed to initiate fail safe shutdown");
 }
@@ -108,4 +108,4 @@ void deinit() noexcept {
     if (g_failsafe) g_failsafe->stop();
 }
 
-}  // namespace ap::async
+}  // namespace rocketride::async

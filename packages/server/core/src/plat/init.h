@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 void init() noexcept;
 void deinit() noexcept;
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

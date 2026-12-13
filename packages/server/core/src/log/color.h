@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 enum class Color {
     _begin,
@@ -55,4 +55,4 @@ Error __fromJson(Color& color, const JsonT& val) noexcept;
 template <typename JsonT>
 Error __toJson(const Color& color, JsonT& val) noexcept;
 
-}  // namespace ap
+}  // namespace rocketride

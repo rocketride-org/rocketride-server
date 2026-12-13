@@ -23,7 +23,7 @@
 
 #include "test.h"
 
-using namespace async;
+namespace rocketride::async {
 
 TEST_CASE("async::ThreadedQueue") {
     ThreadedQueue<int> queue;
@@ -67,3 +67,5 @@ TEST_CASE("async::ThreadedQueue") {
         // REQUIRE(queue.flush() == Error{});
     }
 }
+
+}  // namespace rocketride::async

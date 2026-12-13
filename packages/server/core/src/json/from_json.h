@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::json {
+namespace rocketride::json {
 
 template <typename T, typename... Args>
 ErrorOr<T> fromJsonEx(const Value &j, Args &&...args) noexcept;
@@ -40,16 +40,16 @@ T fromJson(const Value *j, Args &&...args) noexcept;
 template <typename T, typename... Args>
 Error fromJsonAssign(const Value &j, T &res, Args &&...args) noexcept;
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 // Aborts on error
-#define _fj ::ap::json::fromJson
+#define _fj ::rocketride::json::fromJson
 
 // Checked version, returns ErrorOr<Type>
-#define _fjc ::ap::json::fromJsonEx
+#define _fjc ::rocketride::json::fromJsonEx
 
 // Exception-aware version, returns Type but may throw
-#define _fje *::ap::json::fromJsonEx
+#define _fje *::rocketride::json::fromJsonEx
 
 // Type-inferring version; type inferred from assignment target
-#define _fja ::ap::json::fromJsonAssign
+#define _fja ::rocketride::json::fromJsonAssign

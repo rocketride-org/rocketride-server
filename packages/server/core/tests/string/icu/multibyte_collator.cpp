@@ -23,9 +23,11 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 TEST_CASE("string::icu::MultibyteCollator") {
     SECTION("Case") {
-        FlatSet<Text, string::icu::MultibyteCaseCollator> stuff;
+        FlatSet<Text, icu::MultibyteCaseCollator> stuff;
 
         stuff.insert(u8"??tepad");
         stuff.insert(u8"???????");
@@ -34,7 +36,7 @@ TEST_CASE("string::icu::MultibyteCollator") {
     }
 
     SECTION("NoCase") {
-        FlatSet<Text, string::icu::MultibyteNoCaseCollator> stuff;
+        FlatSet<Text, icu::MultibyteNoCaseCollator> stuff;
 
         stuff.insert(u8"??tepad");
         stuff.insert(u8"???????");
@@ -42,3 +44,5 @@ TEST_CASE("string::icu::MultibyteCollator") {
         LOG(Test, stuff);
     }
 }
+
+}  // namespace rocketride::string

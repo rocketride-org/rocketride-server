@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::unicode {
+namespace rocketride::string::unicode {
 
 // Byte order marks
 _const auto Utf16LeBomAsUtf8 = "\xFF\xFE"_tv;
@@ -134,4 +134,4 @@ struct UtfCharsEx : public UtfChars {
     }
 };
 
-}  // namespace ap::string::unicode
+}  // namespace rocketride::string::unicode

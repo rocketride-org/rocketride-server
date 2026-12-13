@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::plat {
+
 TEST_CASE("plat::CpuInfo") {
     // Parse /proc/cpuinfo
     auto processors = *plat::getProcessors();
@@ -35,3 +37,5 @@ TEST_CASE("plat::CpuInfo") {
     REQUIRE(proc.model == plat::cpuInfo().model());
     REQUIRE(proc.stepping == plat::cpuInfo().stepping());
 }
+
+}  // namespace rocketride::plat

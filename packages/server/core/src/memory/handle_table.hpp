@@ -20,7 +20,7 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
-namespace ap::memory {
+namespace rocketride::memory {
 
 // A table of slots, each containing a type, addressible by
 // a Handle, which is a combination of two numbers, a sequence (indicating the
@@ -754,4 +754,4 @@ private:
     Atomic<int> m_totalAllocated = {0};
 };
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

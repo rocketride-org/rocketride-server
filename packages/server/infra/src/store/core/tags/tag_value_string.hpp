@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Defines a tag which takes a variable string value
@@ -87,4 +87,4 @@ private:
     //-----------------------------------------------------------------
     TAG_VALUE_STRING() {};
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

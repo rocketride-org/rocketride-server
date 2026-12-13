@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace engine {
+namespace rocketride {
 
-// Our native types - engine::store uses these a lot for compat with porting
+// Our native types - rocketride::store uses these a lot for compat with porting
 // from the FPI engine
 using Bool = int32_t;
 using Byte = unsigned char;
@@ -76,4 +76,4 @@ struct DirEntry {
 // included by reference
 #define localfcn [&]
 
-}  // namespace engine
+}  // namespace rocketride

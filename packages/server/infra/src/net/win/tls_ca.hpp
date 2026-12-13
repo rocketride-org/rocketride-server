@@ -34,7 +34,7 @@
 #pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "cryptui.lib")
 
-namespace engine::net {
+namespace rocketride::net {
 
 // This class implements searches the os certificate authority for root
 // signing certificates used for trust chain validation.
@@ -123,4 +123,4 @@ private:
     Initializer &m_initalizer;
 };
 
-}  // namespace engine::net
+}  // namespace rocketride::net

@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 namespace py = pybind11;
 using namespace pybind11::literals;
 
@@ -361,4 +361,4 @@ private:
     //-------------------------------------------------------------
     Error m_boundError;
 };
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

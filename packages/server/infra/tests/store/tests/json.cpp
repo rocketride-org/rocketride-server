@@ -23,15 +23,17 @@
 
 #include "../store.h"
 
+namespace rocketride::store {
+
 /**
  * Pipeline that routes the json lane into the dedicated Return JSON response
  * node (response_json://), which writes each input lane into the object
  * results. The json values land in response["json"] as an array (one entry per
  * writeJson call), mirroring how the response node handles the table lane.
  */
-class JsonFilterTest : public IFilterTest {
+class JsonFilterTest : public test::IFilterTest {
 public:
-    JsonFilterTest() : IFilterTest({"response_json"}) {}
+    JsonFilterTest() : test::IFilterTest({"response_json"}) {}
 
     /// Returns the array of json values the response node captured, or a null
     /// value if the json lane was not written to the object results.
@@ -122,3 +124,5 @@ TEST_CASE("store::json") {
         REQUIRE(results[2]["index"] == 2);
     }
 }
+
+}  // namespace rocketride::store

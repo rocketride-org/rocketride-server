@@ -23,7 +23,7 @@
 
 #include "msservices.hpp"
 
-namespace engine::store::filter::outlook {
+namespace rocketride::store::filter::outlook {
 using namespace utility;
 
 //---------------------------------------------------------------------
@@ -85,4 +85,4 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     return !(0 == Utf8icmp(object.path(), actualPath));
 };
 
-};  // namespace engine::store::filter::outlook
+};  // namespace rocketride::store::filter::outlook

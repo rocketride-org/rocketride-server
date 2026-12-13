@@ -25,7 +25,7 @@
 
 #include <cpprest/http_client.h>
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 
 // Forward the xplat macro (we disable the U one explicitly)
 #define _w _XPLATSTR
@@ -51,4 +51,4 @@ inline ::web::json::value toVal(T &&arg) noexcept {
     return ::web::json::value{toStr(arg)};
 }
 
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

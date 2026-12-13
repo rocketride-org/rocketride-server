@@ -26,9 +26,9 @@
 //
 #pragma once
 
-namespace ap::globber {
+namespace rocketride::glob {
 
 // 	Alias a group of glob matchers as simply Globs
 using Globs = Group<Glob>;
 
-}  // namespace ap::globber
+}  // namespace rocketride::glob

@@ -17,7 +17,7 @@ set(CMAKE_VERBOSE_MAKEFILE ON)
 # Generate version.h from version.h.in, which contains the metadata for the build (version, git commit hash, etc.)
 configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/version.h.in
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/application/version.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/version.h
     @ONLY)
 rocketride_msg("Configured version.h")
 

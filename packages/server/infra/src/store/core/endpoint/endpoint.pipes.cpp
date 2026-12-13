@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 template <typename T>
 using Ptr = std::unique_ptr<T, void (*)(T *)>;
 
@@ -518,4 +518,4 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     return {};
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::test {
+namespace rocketride::test {
 
 // Use these so you can do:
 // REQUIRE_THROWS_WITH(..., Contains|EndsWith|...)
@@ -52,7 +52,7 @@ inline const Error &__toError(const ErrorOr<T> &val) {
 
 #define REQUIRE_NO_ERROR(cond)                     \
     do {                                           \
-        if (auto ccode = __toError(cond)) {        \
+        if (auto ccode = ::rocketride::test::__toError(cond)) { \
             INFO("REQUIRE_NO_ERROR( " #cond " )"); \
             FAIL_MSG(ccode);                       \
         }                                          \
@@ -60,7 +60,7 @@ inline const Error &__toError(const ErrorOr<T> &val) {
 
 #define REQUIRE_ERROR(COND, CODE, ...)                                       \
     do {                                                                     \
-        auto __actualError = __toError(COND);                                \
+        auto __actualError = ::rocketride::test::__toError(COND);            \
         auto __expectedError = APERR(CODE, __VA_ARGS__);                     \
         if (__actualError.code() != __expectedError.code() ||                \
             __expectedError.message() && !__actualError.message().contains(  \
@@ -83,11 +83,11 @@ inline const Error &__toError(const ErrorOr<T> &val) {
     } while (false)
 
 // Enable relevant logging for each unit test by default
-inline static application::Opt Diag{"--diag", "0"};
+inline static app::Opt Diag{"--diag", "0"};
 
 // Configure Catch to break into the debugger when a unit test fails (on by
 // default for debug builds)
-inline static application::Opt Break{"--break", plat::IsDebug ? "1" : "0"};
+inline static app::Opt Break{"--break", plat::IsDebug ? "1" : "0"};
 
 inline bool isDiagnosticLoggingEnabled() noexcept { return _fs<bool>(*Diag); }
 
@@ -99,8 +99,8 @@ inline Text currentTestName(bool normalizeForFilePath = false) noexcept {
 // Was the current Catch2 test requested explicitly at the command line?
 inline bool isCurrentTestSpecifiedExplicitly() noexcept {
     const auto testName = currentTestName();
-    for (size_t i = 1; i < application::cmdline().size(); ++i) {
-        auto param = application::cmdline().at(i);
+    for (size_t i = 1; i < app::cmdline().size(); ++i) {
+        auto param = app::cmdline().at(i);
         // Is it a flag?
         if (param.startsWith('-')) {
             // Is it one of ours?  If so, no test name was specified; bail
@@ -113,13 +113,13 @@ inline bool isCurrentTestSpecifiedExplicitly() noexcept {
 }
 
 inline auto datasetsPath() noexcept {
-    auto path = application::execDir() / "datasets";
+    auto path = app::execDir() / "datasets";
     ASSERTD_MSG(file::exists(path), "Datasets folder missing", path);
     return path;
 }
 
 inline auto newTestPath() {
-    return application::execDir() / "test_files" /
+    return app::execDir() / "test_files" /
            _ts(Format::HEX, crypto::randomNumber<uint16_t>());
 }
 
@@ -164,4 +164,4 @@ LogScope enableTestLogging(Levels &&...levels) noexcept {
     return log::enableLevelScope(levels...);
 }
 
-}  // namespace ap::test
+}  // namespace rocketride::test

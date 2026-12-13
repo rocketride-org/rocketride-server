@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::icu {
+namespace rocketride::string::icu {
 
 struct MultibyteCaseCollator {
     using is_transparent = std::true_type;
@@ -55,4 +55,4 @@ struct MultibyteCaseCollator {
     SharedPtr<Collator> m_collator;
 };
 
-}  // namespace ap::string::icu
+}  // namespace rocketride::string::icu

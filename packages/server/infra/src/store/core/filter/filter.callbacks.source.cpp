@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 // These are callbacks from python. If the endpoint is in target mode,
 // we forward off to the next binder. If we are in source mode, we call
@@ -37,7 +37,7 @@ void IServiceFilterInstance::cb_sendOpen(Entry &object) noexcept(false) {
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendOpen(*m_pTarget, object)) throw ccode;
     }
@@ -55,7 +55,7 @@ void IServiceFilterInstance::cb_sendTagMetadata(py::dict &metadata) noexcept(
         throw APERR(Ec::InvalidCommand, "Metadata has already been written");
 
     // Get the metadata passed into a json
-    auto value = engine::python::pyjson::dictToJson(metadata);
+    auto value = python::pyjson::dictToJson(metadata);
 
     // Merge it into the metdata values
     const auto members = value.getMemberNames();
@@ -63,7 +63,7 @@ void IServiceFilterInstance::cb_sendTagMetadata(py::dict &metadata) noexcept(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // Write it
         if (auto ccode = sendTagMetadata(*m_pTarget, m_metadata)) throw ccode;
@@ -78,7 +78,7 @@ void IServiceFilterInstance::cb_sendTagBeginObject() noexcept(false) {
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // Write it
         if (auto ccode = sendTagBeginObject(*m_pTarget)) throw ccode;
@@ -93,7 +93,7 @@ void IServiceFilterInstance::cb_sendTagBeginStream() noexcept(false) {
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // Write it
         if (auto ccode = sendTagBeginStream(*m_pTarget)) throw ccode;
@@ -109,7 +109,7 @@ void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
     // Send it
     const auto send = localfcn(size_t size, const void *pData) {
         // Unlock python and sent it along
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // Send the data, throw an error if it fails
         if (auto ccode = sendTagData(*m_pTarget, size, pData)) throw ccode;
@@ -123,7 +123,7 @@ void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
     // Send the metadata if we need to
     if (!m_metadataWritten) {
         // Unlock python and sent it along
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendTagMetadata(*m_pTarget, m_metadata)) throw ccode;
 
@@ -186,7 +186,7 @@ void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
     if (PyDict_Check(object)) {
         LOGT("Sending dict");
 
-        auto str = engine::python::pyjson::dictToJson(data).stringify();
+        auto str = python::pyjson::dictToJson(data).stringify();
         send(str.size(), str.c_str());
         return;
     }
@@ -195,7 +195,7 @@ void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
     if (PyList_Check(object)) {
         LOGT("Sending list");
 
-        auto str = engine::python::pyjson::dictToJson(data).stringify();
+        auto str = python::pyjson::dictToJson(data).stringify();
         send(str.size(), str.c_str());
         return;
     }
@@ -223,7 +223,7 @@ void IServiceFilterInstance::cb_sendText(const std::u16string &text) noexcept(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendText(*m_pTarget, text)) throw ccode;
     }
@@ -238,7 +238,7 @@ void IServiceFilterInstance::cb_sendTable(const std::u16string &text) noexcept(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendTable(*m_pTarget, text)) throw ccode;
     }
@@ -253,7 +253,7 @@ void IServiceFilterInstance::cb_sendJson(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendJson(*m_pTarget, *json.getJsonValue())) throw ccode;
     }
@@ -269,7 +269,7 @@ void IServiceFilterInstance::cb_sendAudio(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendAudio(*m_pTarget, action, mimeType, streamData))
             throw ccode;
@@ -286,7 +286,7 @@ void IServiceFilterInstance::cb_sendVideo(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendVideo(*m_pTarget, action, mimeType, streamData))
             throw ccode;
@@ -303,7 +303,7 @@ void IServiceFilterInstance::cb_sendImage(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendImage(*m_pTarget, action, mimeType, streamData))
             throw ccode;
@@ -319,7 +319,7 @@ void IServiceFilterInstance::cb_sendQuestions(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendQuestions(*m_pTarget, question)) throw ccode;
     }
@@ -334,7 +334,7 @@ void IServiceFilterInstance::cb_sendAnswers(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendAnswers(*m_pTarget, answers)) throw ccode;
     }
@@ -351,7 +351,7 @@ void IServiceFilterInstance::cb_sendClassifications(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendClassifications(*m_pTarget, classifications,
                                              classificationsPolicies,
@@ -370,7 +370,7 @@ void IServiceFilterInstance::cb_sendClassificationContext(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendClassificationContext(*m_pTarget, classifications))
             throw ccode;
@@ -386,7 +386,7 @@ void IServiceFilterInstance::cb_sendDocuments(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendDocuments(*m_pTarget, documents)) throw ccode;
     }
@@ -400,7 +400,7 @@ void IServiceFilterInstance::cb_sendTagEndStream() noexcept(false) {
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // Write it
         if (auto ccode = sendTagEndStream(*m_pTarget)) throw ccode;
@@ -415,7 +415,7 @@ void IServiceFilterInstance::cb_sendTagEndObject() noexcept(false) {
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // Write it
         if (auto ccode =
@@ -432,7 +432,7 @@ void IServiceFilterInstance::cb_sendClose() noexcept(false) {
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = sendClose(*m_pTarget)) throw ccode;
     }
@@ -450,7 +450,7 @@ int IServiceFilterInstance::cb_addPermissions(
                     "You must be in source mode to use addPermissions");
 
     // Get the permissions passed into a json
-    auto perms = engine::python::pyjson::dictToJson(dict);
+    auto perms = python::pyjson::dictToJson(dict);
 
     perms::PermissionSet permissionSet;
     Error err = _fja(perms, permissionSet);
@@ -462,7 +462,7 @@ int IServiceFilterInstance::cb_addPermissions(
 
     // Unlock python and sent it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         return endpoint->permissionInfo.add(_mv(permissionSet));
     }
@@ -544,7 +544,7 @@ bool IServiceFilterInstance::cb_addUserGroupInfo(
 
         // Unlock python and sent it along
         _block() {
-            engine::python::UnlockPython unlock;
+            python::UnlockPython unlock;
 
             if (isUser) {
                 perms::UserRecord userRecord{
@@ -597,4 +597,4 @@ bool IServiceFilterInstance::cb_addGroupInfo(
     return cb_addUserGroupInfo(false, id, authority, name, local, groupMembers);
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

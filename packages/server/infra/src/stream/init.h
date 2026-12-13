@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace engine::stream {
+namespace rocketride::stream {
 
 Error init() noexcept;
 void deinit() noexcept;
 
-}  // namespace engine::stream
+}  // namespace rocketride::stream

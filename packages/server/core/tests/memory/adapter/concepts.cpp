@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::memory {
+
 class TestInputAdapter {
 public:
     TestInputAdapter(const TestInputAdapter &, file::Path path,
@@ -63,7 +65,7 @@ private:
 };
 
 TEST_CASE("memory::adapter::concepts") {
-    using namespace memory::adapter;
+    using namespace adapter;
 
     SECTION("Input") {
         static_assert(concepts::IsInputV<Input<file::FileStream>>);
@@ -113,3 +115,5 @@ TEST_CASE("memory::adapter::concepts") {
                                               TestInputAdapter>{});
     }
 }
+
+}  // namespace rocketride::memory

@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 //-------------------------------------------------------------------------
 /// @details
 ///		Constructor - creates underlying python objects and binds them
@@ -136,7 +136,7 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
 //-------------------------------------------------------------------------
 IPythonInstanceBase::~IPythonInstanceBase() {
     _block() {
-        engine::python::LockPython lock;
+        python::LockPython lock;
 
         m_pyInstance = {};
     }
@@ -200,4 +200,4 @@ Error IPythonInstanceBase::endFilterInstance() noexcept {
 
     return checkCallParent(ccode) ? Parent::endFilterInstance() : ccode;
 }
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

@@ -25,7 +25,7 @@
 
 #include "indexer.hpp"
 
-namespace engine::store::filter::indexer {
+namespace rocketride::store::filter::indexer {
 //-------------------------------------------------------------------------
 /// @details
 ///		Returns the current batch id
@@ -443,4 +443,4 @@ Error IFilterInstance::writeIdsToBuffer(bool clearDocIds) noexcept {
     return {};
 }
 
-}  // namespace engine::store::filter::indexer
+}  // namespace rocketride::store::filter::indexer

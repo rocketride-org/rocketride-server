@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 APUTIL_DEFINE_ENUM(FsType, 0, 52, Auto = _begin, Adfs, Affs, Afpfs, Autofs,
                    BinfmtMisc, Bpf, Cifs, Coda, Cgroup, Configfs, Cramfs,
@@ -34,4 +34,4 @@ APUTIL_DEFINE_ENUM(FsType, 0, 52, Auto = _begin, Adfs, Affs, Afpfs, Autofs,
                    Sqashfs, Sysfs, Sysv, Tmpfs, Udf, Ufs, Umsdos, Vfat, Xfs,
                    Xiafs, Unknown);
 
-}  // namespace ap::file
+}  // namespace rocketride::file

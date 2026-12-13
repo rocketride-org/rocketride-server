@@ -23,9 +23,9 @@
 
 #include <infra.h>
 
-using namespace engine::net::rpc::v3::keystore;
+using namespace rocketride::net::rpc::v3::keystore;
 
-namespace engine::keystore {
+namespace rocketride::keystore {
 
 /**
  * @brief Dectructor
@@ -204,7 +204,7 @@ Error KeyStoreFile::dump() noexcept {
 
     // Get the file name
     auto errorOrLocalPath =
-        engine::stream::keystorefile::KeyStoreFile::localPath(m_url);
+        stream::keystorefile::KeyStoreFile::localPath(m_url);
     if (errorOrLocalPath.hasCcode()) return errorOrLocalPath.ccode();
     auto path = errorOrLocalPath.value();
 
@@ -226,7 +226,7 @@ Error KeyStoreFile::dump() noexcept {
  */
 Error KeyStoreFile::load(const Url &url) noexcept {
     auto errorOrLocalPath =
-        engine::stream::keystorefile::KeyStoreFile::localPath(url);
+        stream::keystorefile::KeyStoreFile::localPath(url);
     if (errorOrLocalPath.hasCcode()) return errorOrLocalPath.ccode();
     auto path = errorOrLocalPath.value();
 
@@ -257,4 +257,4 @@ Error KeyStoreFile::load(const Url &url) noexcept {
     return {};
 }
 
-}  // namespace engine::keystore
+}  // namespace rocketride::keystore

@@ -23,8 +23,10 @@
 
 #include "test.h"
 
+namespace rocketride::time {
+
 TEST_CASE("time::formatDateTime") {
-    using namespace ap::time;
+    using namespace rocketride::time;
 
     // Must be set as UTC for test portability
     _const SystemStamp timestamp =
@@ -47,3 +49,5 @@ TEST_CASE("time::formatDateTime") {
     // The formatted date-only version can't be converted back to the timestamp
     validate(ISO_8601_DATE_FMT, "2020-01-01T"_tv, false);
 }
+
+}  // namespace rocketride::time

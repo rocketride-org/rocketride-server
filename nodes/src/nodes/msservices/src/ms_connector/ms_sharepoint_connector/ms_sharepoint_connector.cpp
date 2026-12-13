@@ -23,7 +23,7 @@
 
 #include "msservices.hpp"
 
-namespace engine::store::filter::msNode::msSharepointNode {
+namespace rocketride::store::filter::msservices::sharepoint {
 MsSharepointNode::MsSharepointNode() : MsNode() {}
 
 MsSharepointNode::MsSharepointNode(std::shared_ptr<MsConfig> msConfig)
@@ -75,11 +75,11 @@ ErrorOr<Text> MsSharepointNode::getUploadSession(
     item[U_STRING_T("name")] =
         web::json::value::string(U_STRING_T(Text(filePath.fileName())));
     fileSystemInfo[U_STRING_T("lastModifiedDateTime")] =
-        web::json::value::string(U_STRING_T(ap::time::formatDateTime(
-            entry->modifyTime.get(), ap::time::ISO_8601_DATE_TIME_FMT)));
+        web::json::value::string(U_STRING_T(time::formatDateTime(
+            entry->modifyTime.get(), time::ISO_8601_DATE_TIME_FMT)));
     fileSystemInfo[U_STRING_T("createdDateTime")] =
-        web::json::value::string(U_STRING_T(ap::time::formatDateTime(
-            entry->createTime.get(), ap::time::ISO_8601_DATE_TIME_FMT)));
+        web::json::value::string(U_STRING_T(time::formatDateTime(
+            entry->createTime.get(), time::ISO_8601_DATE_TIME_FMT)));
     item[U_STRING_T("fileSystemInfo")] = fileSystemInfo;
     body[U_STRING_T("item")] = item;
 
@@ -141,7 +141,7 @@ Error MsSharepointNode::uploadFile(const Entry *entry, const Text &siteId,
     putRequest[U_STRING_T("url")] = web::json::value::string(U_STRING_T(
         Text("sites/" + siteId + "/drive/root:/" + encodedPath + ":/content")));
     putRequest[U_STRING_T("body")] = web::json::value::string(
-        U_STRING_T(ap::crypto::base64Encode(body.toTextView())));
+        U_STRING_T(crypto::base64Encode(body.toTextView())));
     web::json::value putHeader;
     putHeader[U_STRING_T("Content-Type")] =
         web::json::value::string(U_STRING_T("application/octet-stream"));
@@ -156,11 +156,11 @@ Error MsSharepointNode::uploadFile(const Entry *entry, const Text &siteId,
         U_STRING_T(Text("sites/" + siteId + "/drive/root:/" + encodedPath)));
     web::json::value fileSystemInfo;
     fileSystemInfo[U_STRING_T("lastModifiedDateTime")] =
-        web::json::value::string(U_STRING_T(ap::time::formatDateTime(
-            entry->modifyTime.get(), ap::time::ISO_8601_DATE_TIME_FMT)));
+        web::json::value::string(U_STRING_T(time::formatDateTime(
+            entry->modifyTime.get(), time::ISO_8601_DATE_TIME_FMT)));
     fileSystemInfo[U_STRING_T("createdDateTime")] =
-        web::json::value::string(U_STRING_T(ap::time::formatDateTime(
-            entry->createTime.get(), ap::time::ISO_8601_DATE_TIME_FMT)));
+        web::json::value::string(U_STRING_T(time::formatDateTime(
+            entry->createTime.get(), time::ISO_8601_DATE_TIME_FMT)));
     web::json::value test;
     test[U_STRING_T("fileSystemInfo")] = fileSystemInfo;
     patchRequest[U_STRING_T("body")] = test;
@@ -380,7 +380,7 @@ Error MsSharepointNode::uploadFileInParts(const Text &url,
 ///		Error or childfolders
 //-----------------------------------------------------------------
 Error MsSharepointNode::setConfig(
-    engine::store::IServiceConfig &serviceConfig) noexcept {
+    store::IServiceConfig &serviceConfig) noexcept {
     if (auto ccode = SharePointCppConfig::__fromJson(serviceConfig, m_msConfig))
         return ccode;
 
@@ -691,8 +691,8 @@ Text MsSharepointNode::findSiteId(web::json::value &value,
 Error MsSharepointNode::getItemsAndFolders(
     std::list<Entry> &entries, const DriveInfo &driveInfo, const Path &path,
     const Text &siteId, const ScanAddObject &callback,
-    const msNode::SetSyncTokenCallBack &setSyncToken,
-    const msNode::GetSyncTokenCallBack &getSyncToken) noexcept {
+    const msservices::SetSyncTokenCallBack &setSyncToken,
+    const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
     // Paths are /SiteName/path/
     if (!path.count()) return APERR(Ec::InvalidFormat, "SiteName missing");
 
@@ -846,8 +846,8 @@ ErrorOr<const std::list<SiteInfo>> MsSharepointNode::getAllSites() noexcept {
 //------------------------------------------------------------------
 Error MsSharepointNode::getAllSitesAndItems(
     const ScanAddObject &callback,
-    const msNode::SetSyncTokenCallBack &setSyncToken,
-    const msNode::GetSyncTokenCallBack &getSyncToken) noexcept {
+    const msservices::SetSyncTokenCallBack &setSyncToken,
+    const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
     auto sites = getAllSites();
     if (sites.hasCcode()) return sites.ccode();
     for (auto site : sites.value()) {
@@ -888,8 +888,8 @@ Error MsSharepointNode::getAllSitesAndItems(
 //------------------------------------------------------------------
 Error MsSharepointNode::getItems(
     const Path &path, const ScanAddObject &callback,
-    const msNode::SetSyncTokenCallBack &setSyncToken,
-    const msNode::GetSyncTokenCallBack &getSyncToken) noexcept {
+    const msservices::SetSyncTokenCallBack &setSyncToken,
+    const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
     if (path.count()) {
         // Get the sitename, path format "/siteName/filepath"
         Text siteName = path.at(SITENAME_POS);
@@ -1280,4 +1280,4 @@ ErrorOr<Entry> MsSharepointNode::getMetaDataUsingPath(
     if (itemEntry.size() == 1) return itemEntry.back();
     return {};
 }
-}  // namespace engine::store::filter::msNode::msSharepointNode
+}  // namespace rocketride::store::filter::msservices::sharepoint

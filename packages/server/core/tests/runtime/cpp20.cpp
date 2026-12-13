@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride {
+
 TEST_CASE("runtime") {
 #if ROCKETRIDE_PLAT_WIN
     SECTION("c++20") {
@@ -37,3 +39,5 @@ TEST_CASE("runtime") {
     }
 #endif
 }
+
+}  // namespace rocketride

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 class ViewAllocatorArena {
 public:
@@ -161,4 +161,4 @@ inline bool operator!=(const ViewAllocator<T1, R1> &x,
     return !(x == y);
 }
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

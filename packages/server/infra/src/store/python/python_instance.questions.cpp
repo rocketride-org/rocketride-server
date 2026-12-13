@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 Error IPythonInstanceBase::writeQuestions(
     const pybind11::object &question) noexcept {
     py::object result;
@@ -80,4 +80,4 @@ Error IPythonInstanceBase::writeAnswers(
     return ccode;
 }
 
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

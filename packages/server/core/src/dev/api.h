@@ -24,11 +24,11 @@
 #pragma once
 
 // Forward declare Error in the ap space
-namespace ap {
+namespace rocketride {
 class Error;
-}  // namespace ap
+}  // namespace rocketride
 
-namespace ap::dev {
+namespace rocketride::dev {
 
 template <typename... DebugInfo>
 void enterDebugger(Location location, DebugInfo&&... info) noexcept;
@@ -47,4 +47,4 @@ ROCKETRIDE_CORE_API void onFatality(Location location, const Error& ccode) noexc
 ROCKETRIDE_CORE_API bool& bugCheck() noexcept;
 ROCKETRIDE_CORE_API bool& fatalityExecuting() noexcept;
 
-}  // namespace ap::dev
+}  // namespace rocketride::dev

@@ -30,7 +30,7 @@
 //-----------------------------------------------------------------------------
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 //---------------------------------------------------------------------
 /// @details
 ///		Determines existence of the entry
@@ -49,7 +49,7 @@ ErrorOr<bool> IBaseInstance<LvlT>::stat(Entry &entry) noexcept {
     Text path;
     if (auto ccode = Url::osPath(entry.url(), path)) return ccode;
 
-    auto errorOrStatInfo = ap::file::stat(path);
+    auto errorOrStatInfo = file::stat(path);
     if (errorOrStatInfo.hasCcode()) {
         auto &errorCode = errorOrStatInfo.ccode();
         if (Parent::isFileMovedOrUnavailable(errorCode)) {
@@ -62,7 +62,7 @@ ErrorOr<bool> IBaseInstance<LvlT>::stat(Entry &entry) noexcept {
         return false;
     }
 
-    ap::file::StatInfo statInfo = *errorOrStatInfo;
+    file::StatInfo statInfo = *errorOrStatInfo;
 
     if (statInfo.isDir) {
         if (!m_endpoint.m_excludeSymlinks && entry.objectTags &&
@@ -108,7 +108,7 @@ Error IBaseInstance<LvlT>::isObjectUpdateNeeded(const Url &url) noexcept {
     if (ccode = Url::osPath(url, osPath)) return ccode;
     LOGT("Checking existence of file:", osPath);
 
-    auto errorOrStatInfo = ap::file::stat(osPath);
+    auto errorOrStatInfo = file::stat(osPath);
     if (errorOrStatInfo
             .hasCcode())  // if it is impossible to stat -> return success
         return {};
@@ -124,7 +124,7 @@ Error IBaseInstance<LvlT>::isObjectUpdateNeeded(const Url &url) noexcept {
         EXPORT_UPDATE_BEHAVIOR::UPDATE) {
         auto mtimeSys =
             time::fromTimeT<time::SystemStamp>(currentEntry->modifyTime());
-        ap::file::StatInfo statInfo = *errorOrStatInfo;
+        file::StatInfo statInfo = *errorOrStatInfo;
 
         if (mtimeSys != statInfo.modifyTime) {
             LOGT("Timestamp different: destination", statInfo.modifyTime,
@@ -143,4 +143,4 @@ Error IBaseInstance<LvlT>::isObjectUpdateNeeded(const Url &url) noexcept {
     return {};
 }
 
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

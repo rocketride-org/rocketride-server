@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::log {
+
 TEST_CASE("log::inplace") {
     LOG(Test, "\rIn place");
     LOG(Test, "\rIn p");
@@ -30,3 +32,5 @@ TEST_CASE("log::inplace") {
     LOG(Test, "non inplace");
     LOG(Test, "{,x,8}", 1234);
 }
+
+}  // namespace rocketride::log

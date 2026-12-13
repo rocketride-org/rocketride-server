@@ -24,7 +24,7 @@
 //-----------------------------------------------------------------------------
 //
 //	Unit tests for the audio/video stream descriptor builder
-//	(engine::store::buildStreamDescriptor). Drives the pure builder off a
+//	(rocketride::store::buildStreamDescriptor). Drives the pure builder off a
 //	dummy Entry so no pipeline / media corpus is needed. The descriptor shape
 //	is the wire contract shared with the Python parser
 //	(ai.common.avi.descriptor); its canonical key list lives in the guardrail
@@ -36,7 +36,7 @@
 
 #include <set>
 
-using engine::store::buildStreamDescriptor;
+namespace rocketride::store {
 
 TEST_CASE("store::media stream descriptor") {
     // The builder is pure, so the Entry is set up directly here rather than
@@ -171,7 +171,7 @@ TEST_CASE("store::media stream descriptor") {
     //-----------------------------------------------------------------
     SECTION("descriptor keys conform to the canonical fixture") {
         // The fixture is synced into the infra_tests datasets folder (testdata/contracts).
-        auto contents = file::fetchString(datasetsPath() / "descriptor_keys.json");
+        auto contents = file::fetchString(test::datasetsPath() / "descriptor_keys.json");
         REQUIRE(contents);
 
         json::Value fixture;
@@ -225,3 +225,5 @@ TEST_CASE("store::media stream descriptor") {
         }
     }
 }
+
+}  // namespace rocketride::store

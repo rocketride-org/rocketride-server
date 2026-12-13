@@ -30,7 +30,7 @@
 #include <memory>
 #include <sys/mount.h>
 
-namespace ap::file {
+namespace rocketride::file {
 
 template <typename InternalStatT>
 struct PlatStatInfoT final : public InternalStatT {
@@ -61,7 +61,7 @@ typedef PlatStatInfoT<InternalStatEx> PlatStatInfoEx;
 struct MntEntInfo;
 struct MntEntInfoCache;
 using MntEntInfoCachePtr = SharedPtr<MntEntInfoCache>;
-using MntEntInfoMap = std::map<dev_t, ap::file::MntEntInfo>;
+using MntEntInfoMap = std::map<dev_t, file::MntEntInfo>;
 
 struct MntEntInfoHolder {
     MntEntInfoCachePtr cache;
@@ -74,4 +74,4 @@ struct MntEntInfoCache final {
     MntEntInfoMap mapping;
 };
 
-}  // namespace ap::file
+}  // namespace rocketride::file

@@ -23,16 +23,16 @@
 
 #pragma once
 
-namespace engine::index::search {
+namespace rocketride::index::search {
 
-inline ErrorOr<globber::Glob> compileGlob(const Text &pattern) noexcept {
+inline ErrorOr<glob::Glob> compileGlob(const Text &pattern) noexcept {
     // Check for empty patterns (invalid)
     if (pattern.empty())
         return APERR(Ec::InvalidFormat,
                      "Glob search contained empty glob pattern");
 
     // Make the glob case-insensitive
-    globber::Glob glob(pattern, false);
+    glob::Glob glob(pattern, false);
     if (glob.failed() || !glob.valid())
         return APERR(Ec::InvalidFormat, "Glob pattern is invalid", pattern);
 
@@ -131,7 +131,7 @@ inline ErrorOr<Text> likePatternToGlob(TextView pattern) noexcept {
     return glob;
 }
 
-inline ErrorOr<globber::Glob> compileLikePattern(TextView pattern) noexcept {
+inline ErrorOr<glob::Glob> compileLikePattern(TextView pattern) noexcept {
     auto glob = likePatternToGlob(pattern);
     if (!glob) return glob.ccode();
 
@@ -139,4 +139,4 @@ inline ErrorOr<globber::Glob> compileLikePattern(TextView pattern) noexcept {
     return compileGlob(*glob);
 }
 
-}  // namespace engine::index::search
+}  // namespace rocketride::index::search

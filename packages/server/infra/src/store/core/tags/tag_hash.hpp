@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		TAG representing hash
@@ -86,4 +86,4 @@ private:
     //-----------------------------------------------------------------
     TAG_HASH() = delete;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::icu {
+namespace rocketride::string::icu {
 
 // Buffer for collecting UTF-8 text
 template <typename AllocT = std::allocator<Utf8Chr>>
@@ -68,4 +68,4 @@ protected:
     StrType m_buffer;
 };
 
-}  // namespace ap::string::icu
+}  // namespace rocketride::string::icu

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::icu {
+namespace rocketride::string::icu {
 
 // Convert from icu::UnicodeString to Text
 template <typename TraitsT = Case<Utf8Chr>,
@@ -44,4 +44,4 @@ inline Str<Utf16Chr, TraitsT, AllocT> toUtf16(
         _reCast<const Utf16Chr *>(source.getBuffer()), source.length(), alloc);
 }
 
-}  // namespace ap::string::icu
+}  // namespace rocketride::string::icu

@@ -28,13 +28,13 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store::filter::outlook {
+namespace rocketride::store::filter::outlook {
 using namespace utility;
 using namespace web::http;
 using namespace web::http::client;
-using namespace engine::store::filter::msNode;
-using namespace engine::store::filter::msNode::msEmailNode;
-using namespace engine::store::filter::msNode::msEmailContainer;
+using namespace rocketride::store::filter::msservices;
+using namespace rocketride::store::filter::msservices::email;
+using namespace rocketride::store::filter::msservices::email_container;
 
 //-------------------------------------------------------------------------
 ///	@details
@@ -306,4 +306,4 @@ private:
 
 // helper function
 time_t convertFromAzureDateTime(const utility::datetime &dt) noexcept;
-}  // namespace engine::store::filter::outlook
+}  // namespace rocketride::store::filter::outlook

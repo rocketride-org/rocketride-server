@@ -33,13 +33,13 @@ inline void __fromData(time_point<system_clock> &stamp,
     uint64_t timeT;
     in.read({_reCast<uint8_t *>(&timeT), sizeof(timeT)});
     stamp =
-        ::ap::time::fromTimeT<time_point<system_clock>>(_cast<time_t>(timeT));
+        ::rocketride::time::fromTimeT<time_point<system_clock>>(_cast<time_t>(timeT));
 }
 
 template <typename Out>
 inline void __toData(const time_point<system_clock> &stamp,
                      Out &out) noexcept(false) {
-    auto timeT = _cast<uint64_t>(::ap::time::toTimeT(stamp));
+    auto timeT = _cast<uint64_t>(::rocketride::time::toTimeT(stamp));
     out.write({_reCast<const uint8_t *>(&timeT), sizeof(timeT)});
 }
 

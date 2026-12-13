@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::scan {
+namespace rocketride::file::scan {
 
 // A scanner takes a generic type that implements a scan of something
 template <
@@ -97,4 +97,4 @@ private:
     ScannerType m_enum;
 };
 
-}  // namespace ap::file::scan
+}  // namespace rocketride::file::scan

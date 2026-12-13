@@ -23,7 +23,11 @@
 
 #include "test.h"
 
+namespace rocketride::dev {
+
 TEST_CASE("dev::BackTrace") {
     // LOG(Test, "Printing stack trace:");
     // LOG(Test, dev::Backtrace());
 }
+
+}  // namespace rocketride::dev

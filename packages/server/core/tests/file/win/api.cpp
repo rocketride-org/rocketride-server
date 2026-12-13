@@ -23,9 +23,11 @@
 
 #include "test.h"
 
+namespace rocketride::file {
+
 TEST_CASE("file::sizeOnDisk") {
     // Verify getDiskClusterSize works
-    file::Path testRoot = testPath();
+    Path testRoot = test::testPath();
     const auto diskClusterSize = *file::getDiskClusterSize(testRoot);
 
     // getSizeOnDisk should fail for directories
@@ -35,8 +37,8 @@ TEST_CASE("file::sizeOnDisk") {
 
     // Create an empty file
     const auto path = testRoot / "sizeOnDisk.dat";
-    file::stream::File file;
-    *file.open(path.plat(), file::Mode::WRITE);
+    stream::File file;
+    *file.open(path.plat(), Mode::WRITE);
 
     // getSizeOnDisk should return 0 for empty files
     stats = *file::stat(path);
@@ -63,3 +65,5 @@ TEST_CASE("file::sizeOnDisk") {
     // file::stat
     REQUIRE(sizeOnDisk == stats.sizeOnDisk);
 }
+
+}  // namespace rocketride::file

@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::error {
+
 TEST_CASE("Error") {
     SECTION("OS code compare") {
 #if ROCKETRIDE_PLAT_WIN
@@ -92,12 +94,14 @@ TEST_CASE("Error") {
         // ErorOr with error set should rethrow error
         _using(Error ec = APERR(Ec::InvalidParam)) {
             REQUIRE_THROWS_WITH(ec.rethrow(),
-                                ContainsSubstring("InvalidParam"));
+                                test::ContainsSubstring("InvalidParam"));
         }
 
         // Null ErrorOr should throw "error not set" error
         _using(Error ec) {
-            REQUIRE_THROWS_WITH(ec.rethrow(), ContainsSubstring("Bug"));
+            REQUIRE_THROWS_WITH(ec.rethrow(), test::ContainsSubstring("Bug"));
         }
     }
 }
+
+}  // namespace rocketride::error

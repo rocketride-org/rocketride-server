@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::xml {
+namespace rocketride::xml {
 
 // Alias some simple types from their explicit long form names
 using Document = tinyxml2::XMLDocument;
@@ -47,4 +47,4 @@ private:
     Callback m_cb;
 };
 
-}  // namespace ap::xml
+}  // namespace rocketride::xml

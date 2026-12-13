@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Path literals
 inline file::FilePath<char> operator""_pth(const char *str,
@@ -35,4 +35,4 @@ inline file::FilePath<Utf16Chr> operator""_pth(const Utf16Chr * str,
     return file::FilePath<Utf16Chr>(string::StrView<Utf16Chr>{str, count});
 }
 
-}  // namespace ap
+}  // namespace rocketride

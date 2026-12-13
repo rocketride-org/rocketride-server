@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::util {
+namespace rocketride::util {
 
 namespace {
 
@@ -515,16 +515,16 @@ inline auto searchIn(const Haystack &haystack, const Needle &needle,
         std::begin(needle), std::next(std::begin(needle), count));
 }
 
-}  // namespace ap::util
+}  // namespace rocketride::util
 
-#define _findIf ::ap::util::findIf
-#define _forEach ::ap::util::forEach
-#define _anyOf ::ap::util::anyOf
-#define _allOf ::ap::util::allOf
-#define _noneOf ::ap::util::noneOf
-#define _removeIf ::ap::util::removeIf
-#define _countIf ::ap::util::countIf
-#define _equalTo ::ap::util::equalTo
-#define _copyTo ::ap::util::copyTo
-#define _searchIn ::ap::util::searchIn
-#define _addTo ::ap::util::addTo
+#define _findIf ::rocketride::util::findIf
+#define _forEach ::rocketride::util::forEach
+#define _anyOf ::rocketride::util::anyOf
+#define _allOf ::rocketride::util::allOf
+#define _noneOf ::rocketride::util::noneOf
+#define _removeIf ::rocketride::util::removeIf
+#define _countIf ::rocketride::util::countIf
+#define _equalTo ::rocketride::util::equalTo
+#define _copyTo ::rocketride::util::copyTo
+#define _searchIn ::rocketride::util::searchIn
+#define _addTo ::rocketride::util::addTo

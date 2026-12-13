@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-namespace engine::java {
+namespace rocketride::java {
 //-----------------------------------------------------------------
 /// @details
 ///		Registers a native method within a class
@@ -83,4 +83,4 @@ void registerNativeCallbacks(const char *className,
         registerNativeCallback(clazz, functionTable[i]);
     }
 }
-}  // namespace engine::java
+}  // namespace rocketride::java

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::stream::datanet {
+namespace rocketride::stream::datanet {
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this component
@@ -284,4 +284,4 @@ private:
     Text m_hStream;
     uint64_t m_offset = 0;
 };
-}  // namespace engine::stream::datanet
+}  // namespace rocketride::stream::datanet

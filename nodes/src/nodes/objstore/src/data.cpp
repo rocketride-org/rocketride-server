@@ -28,4 +28,4 @@
 //-----------------------------------------------------------------------------
 #include "base.hpp"
 
-namespace engine::store::filter::baseObjectStore {}
+namespace rocketride::store::filter::objstore::base {}

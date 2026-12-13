@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::tag {
+namespace rocketride::tag {
 // Master tagging version list
 enum class Version : uint64_t {
     // V1 tags
@@ -86,4 +86,4 @@ inline decltype(auto) operator<<(std::ostream& stream,
     return stream << idName(arg);
 }
 
-}  // namespace engine::tag
+}  // namespace rocketride::tag

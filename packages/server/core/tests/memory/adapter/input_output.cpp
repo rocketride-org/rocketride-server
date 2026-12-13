@@ -23,21 +23,23 @@
 
 #include "test.h"
 
+namespace rocketride::memory {
+
 TEST_CASE("memory::adapter::InputOutput") {
     _const auto Payload =
         "Your time is limited, so don't waste it living someone else's life. Don't be trapped by dogma which is living with the results of other people's thinking. - Steve Jobs"_tv;
 
-    auto root = testPath();
+    auto root = test::testPath();
 
     auto write = [&](auto &&output) {
-        auto adapter = memory::adapter::makeOutput(output);
+        auto adapter = adapter::makeOutput(output);
         adapter.write(Payload);
     };
 
     auto read = [&](const auto &data) {
         Text result;
         result.resize(Payload.size());
-        auto adapter = memory::adapter::makeInput(data);
+        auto adapter = adapter::makeInput(data);
         auto len = adapter.read(result);
         REQUIRE(len == result.size());
         REQUIRE(result == Payload);
@@ -64,8 +66,8 @@ TEST_CASE("memory::adapter::InputOutput") {
     SECTION("copyString") {
         Text source = "Hi my name is John", dest;
 
-        auto in = memory::adapter::makeInput(source);
-        auto out = memory::adapter::makeOutput(dest);
+        auto in = adapter::makeInput(source);
+        auto out = adapter::makeOutput(dest);
 
         out << in;
 
@@ -93,8 +95,8 @@ TEST_CASE("memory::adapter::InputOutput") {
 
         crypto::Sha512 hasher;
 
-        auto in = memory::adapter::makeInput(source);
-        auto out = memory::adapter::makeOutput(dest);
+        auto in = adapter::makeInput(source);
+        auto out = adapter::makeOutput(dest);
 
         hasher << in;
         out << in;
@@ -110,3 +112,5 @@ TEST_CASE("memory::adapter::InputOutput") {
         REQUIRE(sourceHash == hasher.finalize());
     }
 }
+
+}  // namespace rocketride::memory

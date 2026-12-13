@@ -24,7 +24,7 @@
 #pragma once
 #include <string>
 #include <stdint.h>
-namespace ap::memory {
+namespace rocketride::memory {
 
 // A data view is just like a string view in that it itself doesn't
 // own the data its representing, it just proxies it along.
@@ -474,16 +474,16 @@ private:
     size_t m_size = 0;
 };
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory
 
 // Allow DataView to operate in a hash
 // Allow DataView to operate in a hash
 template <typename DataT>
-struct std::hash<::ap::memory::DataView<DataT>> {
+struct std::hash<::rocketride::memory::DataView<DataT>> {
     size_t operator()(
-        const ::ap::memory::DataView<DataT> &view) const noexcept {
+        const ::rocketride::memory::DataView<DataT> &view) const noexcept {
         // Cast to uint8_t string view for hashing
-        auto strView = _cast<::ap::string::StrView<uint8_t>>(view);
+        auto strView = _cast<::rocketride::string::StrView<uint8_t>>(view);
 
         // Custom hash implementation since
         // std::hash<std::basic_string_view<uint8_t>> is not provided by the

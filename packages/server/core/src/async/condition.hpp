@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // Lightweight interface only abstraction of std's condition_variable,
 // adds support for automatic rewinding when used with our types
@@ -145,4 +145,4 @@ private:
     std::condition_variable_any m_cond;
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

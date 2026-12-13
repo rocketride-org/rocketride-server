@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::crypto {
+
 TEST_CASE("crypto::lastError") {
     // No error should be set for this thread
     REQUIRE(ERR_peek_last_error() == 0);
@@ -38,9 +40,9 @@ TEST_CASE("crypto::lastError") {
 
 // Test encryption and decryption of data with embedded IV and key ID
 TEST_CASE("crypto::embedAndEncrypt") {
-    using namespace ap::crypto;
+    using namespace rocketride::crypto;
 
-    auto logScope = ap::test::enableTestLogging(Lvl::Crypto);
+    auto logScope = test::enableTestLogging(Lvl::Crypto);
 
     const auto masterKeyHexId = "fc94c0b1bda04a789a81a33deb2df843"_tv;
     const auto masterKeyId = hexDecode(masterKeyHexId);
@@ -106,3 +108,5 @@ TEST_CASE("crypto::embedAndEncrypt") {
     decryptCheck(keyId1, encrypt1, decrypt1);
     decryptCheck(keyId2, encrypt2, decrypt2);
 }
+
+}  // namespace rocketride::crypto

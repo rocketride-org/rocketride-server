@@ -21,10 +21,11 @@
 // SOFTWARE.
 // =============================================================================
 
-
 #include <pybind11/embed.h>
 
 #include "../store.h"
+
+namespace rocketride::store {
 
 namespace py = pybind11;
 
@@ -106,3 +107,5 @@ engLib.setPipeGate(refuse)
 
     REQUIRE_NO_ERROR(endpoint->endEndpoint());
 }
+
+}  // namespace rocketride::store

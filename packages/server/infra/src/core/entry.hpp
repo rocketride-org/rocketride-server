@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine {
+namespace rocketride {
 //-------------------------------------------------------------------------
 /// @details
 ///		Handles access to various fields
@@ -427,7 +427,7 @@ public:
     ///		passed directly into the java tika engine. See
     ///		TikaApi.java if these are changed!
     //----------------------------------------------------------------
-    class FLAGS : public ap::flags::ENTRY_FLAGS {};
+    class FLAGS : public flags::ENTRY_FLAGS {};
 
     //----------------------------------------------------------------
     /// @details
@@ -438,7 +438,7 @@ public:
     ///     See
     ///     https://bitbucket.org/rocketride/rocketride-app/src/92e3aba1d0dd4339fb91796f2ead0c1a9affa545/app/server/server/services/database/private/models/instances.ts#app/server/server/services/database/private/models/instances.ts-51
     //----------------------------------------------------------------
-    class IFLAGS : public ap::flags::ENTRY_IFLAGS {};
+    class IFLAGS : public flags::ENTRY_IFLAGS {};
 
     //----------------------------------------------------------------
     /// @details
@@ -858,4 +858,4 @@ public:
     }
 };
 
-}  // namespace engine
+}  // namespace rocketride

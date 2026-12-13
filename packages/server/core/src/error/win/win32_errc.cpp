@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap {
+namespace rocketride {
 
 // Define the Win32 error category, representing a platform
 // error on the windows subsystem
@@ -64,4 +64,4 @@ ErrorCode make_error_code(DWORD code) noexcept {
     return std::error_code{_cast<int>(code), ErrorCategory};
 }
 
-}  // namespace ap
+}  // namespace rocketride

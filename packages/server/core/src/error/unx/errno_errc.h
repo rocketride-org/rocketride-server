@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 ErrorCode make_error_code(int code) noexcept;
 
-}  // namespace ap
+}  // namespace rocketride

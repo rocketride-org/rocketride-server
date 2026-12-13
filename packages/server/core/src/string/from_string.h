@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 template <typename Arg, typename BufferType>
 ErrorOr<Arg> fromStringEx(const BufferType &buffer,
@@ -58,10 +58,10 @@ inline auto fromHexString(const BufferType &buffer,
     return fromStringOptions<Arg>(options + Format::HEX, buffer);
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string
 
 // Some handy shorthand usage macros
-#define _fs ::ap::string::fromString
-#define _fso ::ap::string::fromStringOptions
-#define _fsc ::ap::string::fromStringEx
-#define _fsh ::ap::string::fromHexString
+#define _fs ::rocketride::string::fromString
+#define _fso ::rocketride::string::fromStringOptions
+#define _fsc ::rocketride::string::fromStringEx
+#define _fsh ::rocketride::string::fromHexString

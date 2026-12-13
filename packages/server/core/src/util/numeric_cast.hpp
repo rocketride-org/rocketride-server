@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 namespace {
 // Custom overflow handler for boost::numeric_cast so we can intercept errors
@@ -87,4 +87,4 @@ inline To numericCast(From value) noexcept {
     return numericCast<To, From, NumericCastOverflowHandler>(value);
 }
 
-}  // namespace ap
+}  // namespace rocketride

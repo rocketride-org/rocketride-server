@@ -23,7 +23,7 @@
 
 #include "msservices.hpp"
 
-namespace engine::store::filter::sharepoint {
+namespace rocketride::store::filter::sharepoint {
 using namespace utility;
 
 //-------------------------------------------------------------------------
@@ -46,4 +46,4 @@ Error IFilterInstance::removeObject(Entry &object) noexcept {
     }
     return {};
 }
-}  // namespace engine::store::filter::sharepoint
+}  // namespace rocketride::store::filter::sharepoint

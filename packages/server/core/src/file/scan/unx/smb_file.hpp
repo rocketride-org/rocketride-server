@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::scan {
+namespace rocketride::file::scan {
 
 // Scanner for SMB
 template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>,
@@ -68,8 +68,8 @@ struct SmbFile final {
 
             name = *nameOr;
             if (name[0] == '.' && (!name[1] || name[1] == '.')) continue;
-            if (!globber::template glob<string::Case,
-                                        globber::GlobFlags::LEADING_DIR>(
+            if (!glob::template glob<string::Case,
+                                        glob::GlobFlags::LEADING_DIR>(
                     m_path.fileName(), name))
                 continue;
 
@@ -94,8 +94,8 @@ struct SmbFile final {
             name = *nameOr;
             if (name == "." || name == "..") continue;
 
-            if (!globber::template glob<string::Case,
-                                        globber::GlobFlags::LEADING_DIR>(
+            if (!glob::template glob<string::Case,
+                                        glob::GlobFlags::LEADING_DIR>(
                     m_path.fileName(), name))
                 continue;
 
@@ -135,8 +135,8 @@ template <typename ChrT, typename AllocT = std::allocator<ChrT>,
           Lvl LevelT = Lvl::File>
 using SmbFileScanner = Scanner<ChrT, AllocT, LevelT, SmbFile>;
 
-}  // namespace ap::file::scan
+}  // namespace rocketride::file::scan
 
-namespace ap::file {
+namespace rocketride::file {
 using SmbFileScanner = scan::SmbFileScanner<TextChr>;
 }

@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace ap::file::snap {
+namespace rocketride::file::snap {
 
 class LvmClient {};
 
-}  // namespace ap::file::snap
+}  // namespace rocketride::file::snap

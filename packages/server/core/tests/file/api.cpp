@@ -23,10 +23,10 @@
 
 #include "test.h"
 
-using namespace ap;
+namespace rocketride::file {
 
 TEST_CASE("file::api") {
-    auto root = testPath();
+    auto root = test::testPath();
 
     SECTION("Put/fetch") {
         // UTF-8
@@ -55,7 +55,7 @@ TEST_CASE("file::api") {
     }
 
     SECTION("cwd") {
-        LOG(Test, "Cwd:", file::cwd(), "Exec:", application::execDir());
+        LOG(Test, "Cwd:", file::cwd(), "Exec:", app::execDir());
         ASSERT(file::cwd());
     }
 
@@ -88,24 +88,24 @@ TEST_CASE("file::api") {
     }
 
     SECTION("type") {
-        REQUIRE(file::isFile(application::execPath()));
-        REQUIRE(!file::isFile(application::execDir()));
-        if (file::isFile(application::execDir())) FAIL();
+        REQUIRE(file::isFile(app::execPath()));
+        REQUIRE(!file::isFile(app::execDir()));
+        if (file::isFile(app::execDir())) FAIL();
 
-        REQUIRE(file::isDir(application::execDir()));
-        REQUIRE(!file::isDir(application::execPath()));
-        if (file::isDir(application::execPath())) FAIL();
+        REQUIRE(file::isDir(app::execDir()));
+        REQUIRE(!file::isDir(app::execPath()));
+        if (file::isDir(app::execPath())) FAIL();
     }
 
 #if ROCKETRIDE_PLAT_WIN
     SECTION("Root stat") { *file::stat("c:"); }
 #else
-    SECTION("Root stat") { file::StatInfo stat = *file::stat("/"); }
+    SECTION("Root stat") { StatInfo stat = *file::stat("/"); }
 
     SECTION("stat vs platStat") {
-        file::StatInfo stat = *file::stat("/");
+        StatInfo stat = *file::stat("/");
 
-        file::PlatStatInfo platStat;
+        PlatStatInfo platStat;
         REQUIRE(0 == ::lstat("/", &platStat));
 
         // REQUIRE(sizeof(stat.plat) == sizeof(platStat));
@@ -113,14 +113,16 @@ TEST_CASE("file::api") {
     }
 
     SECTION("platStat vs platStatEx") {
-        file::PlatStatInfo platStat;
+        PlatStatInfo platStat;
         REQUIRE(0 == ::lstat("/", &platStat));
 
         file::PlatStatInfoEx platStatEx;
         // REQUIRE(0 == ::statx(AT_FDCWD, "/", 0, STATX_ALL, &platStatEx));
 
-        file::PlatStatInfo platStatTr = _tr<file::PlatStatInfo>(platStatEx);
+        PlatStatInfo platStatTr = _tr<PlatStatInfo>(platStatEx);
         // REQUIRE(0 == ::memcmp(&platStat, &platStatTr, sizeof(platStat)));
     }
 #endif
 }
+
+}  // namespace rocketride::file

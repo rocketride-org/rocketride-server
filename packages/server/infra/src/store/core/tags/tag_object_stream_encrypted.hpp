@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		File system encrypted data stream
@@ -59,4 +59,4 @@ private:
     //-----------------------------------------------------------------
     TAG_OBJECT_STREAM_ENCRYPTED() = delete;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

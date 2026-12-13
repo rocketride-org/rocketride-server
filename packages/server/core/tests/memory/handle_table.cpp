@@ -24,6 +24,8 @@
 #include "test.h"
 #include <memory/handle_table.hpp>
 
+namespace rocketride::memory {
+
 struct MyAwesomeClass {
     MyAwesomeClass(int &_destructCount) : destructCount(_destructCount) {}
 
@@ -43,7 +45,7 @@ struct MyAwesomeClass {
     Ref<int> destructCount;
 };
 
-using TestTable = memory::HandleTable<MyAwesomeClass>;
+using TestTable = HandleTable<MyAwesomeClass>;
 
 TEST_CASE("memory::HandleTable") {
     SECTION("Basic") {
@@ -205,3 +207,5 @@ TEST_CASE("memory::HandleTable") {
         REQUIRE(destructCount == 1);
     }
 }
+
+}  // namespace rocketride::memory

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // The singleton class is a basic template that
 // provides a means for a class to define itself as a singleton.
@@ -45,4 +45,4 @@ private:
     static inline bool m_initialized = false;
 };
 
-}  // namespace ap
+}  // namespace rocketride

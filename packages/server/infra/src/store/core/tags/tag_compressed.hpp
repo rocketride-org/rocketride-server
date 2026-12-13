@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Compressed tag
@@ -93,4 +93,4 @@ private:
     //-----------------------------------------------------------------
     TAG_COMPRESSED() = delete;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

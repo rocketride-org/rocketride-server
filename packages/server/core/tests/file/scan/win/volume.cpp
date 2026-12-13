@@ -23,16 +23,18 @@
 
 #include "test.h"
 
+namespace rocketride::file {
+
 TEST_CASE("file::scan::VolumeScanner") {
     SECTION("Utf8") {
-        file::VolumeScanner scanner;
+        VolumeScanner scanner;
         *scanner.open();
         while (auto entry = scanner.next()) LOG(Test, "Enumed: {}", entry);
     }
 
     SECTION("Utf16") {
-        file::scan::Scanner<Utf16Chr, std::allocator<Utf16Chr>, Lvl::Test,
-                            file::scan::Volume>
+        scan::Scanner<Utf16Chr, std::allocator<Utf16Chr>, Lvl::Test,
+                            scan::Volume>
             scanner;
         *scanner.open();
         while (auto entry = scanner.next()) LOG(Test, "Enumed: {}", entry);
@@ -40,8 +42,8 @@ TEST_CASE("file::scan::VolumeScanner") {
 
     SECTION("Utf8 Stack allocator") {
         StackStrAllocator<Utf8Chr> allocator;
-        file::scan::Scanner<Utf8Chr, decltype(allocator), Lvl::Test,
-                            file::scan::Volume>
+        scan::Scanner<Utf8Chr, decltype(allocator), Lvl::Test,
+                            scan::Volume>
             scanner(allocator);
         *scanner.open();
         while (auto entry = scanner.next()) LOG(Test, "Enumed: {}", entry);
@@ -49,10 +51,12 @@ TEST_CASE("file::scan::VolumeScanner") {
 
     SECTION("Utf16 Stack allocator") {
         StackStrAllocator<Utf16Chr> allocator;
-        file::scan::Scanner<Utf16Chr, decltype(allocator), Lvl::Test,
-                            file::scan::Volume>
+        scan::Scanner<Utf16Chr, decltype(allocator), Lvl::Test,
+                            scan::Volume>
             scanner(allocator);
         *scanner.open();
         while (auto entry = scanner.next()) LOG(Test, "Enumed: {}", entry);
     }
 }
+
+}  // namespace rocketride::file

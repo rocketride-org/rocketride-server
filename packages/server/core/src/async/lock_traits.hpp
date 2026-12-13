@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // Declare lock traits structure, when instantiated it will tell you
 // everything you need to know about the lock type for your enable_if
@@ -47,4 +47,4 @@ struct LockTraits {
         traits::IsDetectedExact<bool, traits::DetectTryLock, Type>{};
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

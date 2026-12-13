@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::crypto {
+
 TEST_CASE("crypto::base64") {
     // RFC 4648 section 10 test vectors.
     SUBSECTION("Encodes the RFC 4648 vectors") {
@@ -80,3 +82,5 @@ TEST_CASE("crypto::base64") {
         REQUIRE_VALUE(crypto::base64Decode("Zm9v*bad"_tv), "foo"_tv);
     }
 }
+
+}  // namespace rocketride::crypto

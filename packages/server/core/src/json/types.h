@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Forward common types globally in the ap space
 using JsonValueVector = std::vector<json::Value>;
 
-}  // namespace ap
+}  // namespace rocketride

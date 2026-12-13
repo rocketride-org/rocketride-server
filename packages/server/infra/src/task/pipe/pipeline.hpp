@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace engine::task::pipeline {
-using namespace engine::store::scan;
+namespace rocketride::task::pipeline {
+using namespace rocketride::store::scan;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -113,4 +113,4 @@ private:
     //-----------------------------------------------------------------
     PIPELINE_MODE m_mode;
 };
-}  // namespace engine::task::pipeline
+}  // namespace rocketride::task::pipeline

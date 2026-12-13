@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 template <size_t BaseIndex = 0, char ContentChar = 'A'>
 struct FastDataFactory {
@@ -95,4 +95,4 @@ struct FastDataFactory {
     }
 };
 
-}  // namespace ap
+}  // namespace rocketride

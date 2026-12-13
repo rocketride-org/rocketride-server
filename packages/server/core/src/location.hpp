@@ -25,7 +25,7 @@
 
 #include <core.h>
 
-namespace ap {
+namespace rocketride {
 
 // This operator allows us to specify the next location
 // in the series, if the current one is empty, the next one will be used
@@ -105,4 +105,4 @@ inline std::string Location::fileName() const noexcept {
     }
 }
 
-}  // namespace ap
+}  // namespace rocketride

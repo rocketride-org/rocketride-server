@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::file {
+
 TEST_CASE("file::WinPath") {
     SECTION("Equality") {
         REQUIRE("c:/john/smith/"_pth == "C:/jOhn/Smith");
@@ -48,8 +50,8 @@ TEST_CASE("file::WinPath") {
         REQUIRE(path.parent().parent().parent() == "");
 
         SECTION("Absolute non-leaf paths") {
-            file::Path path{"C:/file/john/log.txt"};
-            REQUIRE(path.parent().type() == file::PathType::ABSOLUTE);
+            Path path{"C:/file/john/log.txt"};
+            REQUIRE(path.parent().type() == PathType::ABSOLUTE);
             REQUIRE(_ts(path.parent()) == "C:/file/john");
 
             // Joining them should retain the attributes even if the right is
@@ -72,8 +74,8 @@ TEST_CASE("file::WinPath") {
     }
 
     SECTION("Operator /") {
-        file::Path path = "C:/test";
-        file::Path joined = path / "log.txt";
+        Path path = "C:/test";
+        Path joined = path / "log.txt";
         REQUIRE(_ts(joined) == "C:/test/log.txt");
     }
 
@@ -154,20 +156,20 @@ TEST_CASE("file::WinPath") {
     }
 
     SECTION("Relative") {
-        REQUIRE(file::Path{"/"}.isAbsolute());
-        REQUIRE(file::Path{"\\"}.isAbsolute());
+        REQUIRE(Path{"/"}.isAbsolute());
+        REQUIRE(Path{"\\"}.isAbsolute());
 
-        REQUIRE(file::Path{"john"}.isRelative());
-        REQUIRE(file::Path{"john"}.isRelative());
+        REQUIRE(Path{"john"}.isRelative());
+        REQUIRE(Path{"john"}.isRelative());
 
-        REQUIRE(file::Path{"./john"}.isRelative());
-        REQUIRE(file::Path{"./john"}.isRelative());
+        REQUIRE(Path{"./john"}.isRelative());
+        REQUIRE(Path{"./john"}.isRelative());
 
-        REQUIRE(file::Path{"./john.txt"}.isRelative());
-        REQUIRE(file::Path{"./john.txt"}.isRelative());
+        REQUIRE(Path{"./john.txt"}.isRelative());
+        REQUIRE(Path{"./john.txt"}.isRelative());
     }
 
-    SECTION("Invalid") { REQUIRE(file::Path{"|:"}.valid() == false); }
+    SECTION("Invalid") { REQUIRE(Path{"|:"}.valid() == false); }
 
     SECTION("Empty/Prefix") {
         auto path = R"(\\?\Volume{1234}\windows\system32)"_pth;
@@ -196,3 +198,5 @@ TEST_CASE("file::WinPath") {
         REQUIRE(path.prefix() == "//?/");
     }
 }
+
+}  // namespace rocketride::file

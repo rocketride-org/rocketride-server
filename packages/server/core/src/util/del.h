@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::util {
+namespace rocketride::util {
 template <typename Item>
 void deleteNullifyItem(Item &&item) noexcept;
 
@@ -46,10 +46,10 @@ template <typename... Items>
 Error removeAll(Items &&...items) noexcept;
 
 // These are so handy we'll also shorthand them with some macros
-#define _del ::ap::util::deleteNullify
-#define _closeDel ::ap::util::closeDeleteNullify
-#define _closeRemDel ::ap::util::closeRemoveDeleteNullify
-#define _closeAll ::ap::util::closeAll
-#define _removeAll ::ap::util::removeAll
+#define _del ::rocketride::util::deleteNullify
+#define _closeDel ::rocketride::util::closeDeleteNullify
+#define _closeRemDel ::rocketride::util::closeRemoveDeleteNullify
+#define _closeAll ::rocketride::util::closeAll
+#define _removeAll ::rocketride::util::removeAll
 
-}  // namespace ap::util
+}  // namespace rocketride::util

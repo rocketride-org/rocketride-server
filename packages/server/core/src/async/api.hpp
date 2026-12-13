@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // Sleep for the given duration
 inline void sleep(time::Duration wait) noexcept {
@@ -139,4 +139,4 @@ inline auto getCurrentThreadName() noexcept {
     return ThreadApi::thisCtx()->name();
 }
 
-}  // namespace ap::async
+}  // namespace rocketride::async

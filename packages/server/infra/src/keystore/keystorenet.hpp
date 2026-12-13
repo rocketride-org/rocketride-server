@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::keystore {
+namespace rocketride::keystore {
 
 /**
  * @brief Definition of `KeyStoreNet`.
@@ -65,4 +65,4 @@ private:
     UniquePtr<net::rpc::Connection> m_cxn;
 };
 
-}  // namespace engine::keystore
+}  // namespace rocketride::keystore

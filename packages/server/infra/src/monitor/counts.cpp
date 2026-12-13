@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::monitor {
+namespace rocketride::monitor {
 //-------------------------------------------------------------------------
 /// @details
 ///		Start the rate timer
@@ -206,4 +206,4 @@ void Counts::stopCounters() noexcept {
     // Stop the rate timer
     m_rate.stop();
 }
-}  // namespace engine::monitor
+}  // namespace rocketride::monitor

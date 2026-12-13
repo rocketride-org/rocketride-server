@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::log {
+namespace rocketride::log {
 
 // Use the utility macros to declare an enumeration and an associated
 // array of strings matching the enumeration values all at compile time.
@@ -93,11 +93,11 @@ APUTIL_DEFINE_ENUM(
 
     Search, WordDb, Words);
 
-}  // namespace ap::log
+}  // namespace rocketride::log
 
-namespace ap {
+namespace rocketride {
 
 // Expose Lvl enum in the primary ap namespace for convenience
 using Lvl = log::Lvl;
 
-}  // namespace ap
+}  // namespace rocketride

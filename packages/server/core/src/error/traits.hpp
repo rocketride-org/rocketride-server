@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::error {
+namespace rocketride::error {
 template <typename T>
 using DetectDeref =
     std::negation<std::is_void<decltype(std::declval<T &>().operator->())>>;
@@ -43,4 +43,4 @@ struct ResultTraits {
     _const auto HasDeref = traits::IsDetected<DetectDeref, ResultT>{};
 };
 
-}  // namespace ap::error
+}  // namespace rocketride::error

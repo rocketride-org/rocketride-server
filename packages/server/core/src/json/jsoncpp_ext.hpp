@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::json {
+namespace rocketride::json {
 
 // Construct from a text view
 template <typename TraitsT>
@@ -89,4 +89,4 @@ inline ErrorOr<T> Value::lookupInternal(TextView path,
     }
 }
 
-}  // namespace ap::json
+}  // namespace rocketride::json

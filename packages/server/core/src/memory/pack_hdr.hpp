@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 _const auto PackSig = makeId("ApPack");
 
@@ -53,4 +53,4 @@ struct PackHdr final {
 };
 #pragma pack(pop)
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

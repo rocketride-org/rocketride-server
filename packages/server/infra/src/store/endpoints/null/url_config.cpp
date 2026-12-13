@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-namespace engine::store::filter::null {
+namespace rocketride::store::filter::null {
 //-----------------------------------------------------------------
 // Register the filesys protocol config with the Url system. This
 // allows call Url::toPath(...), Url::toUrl(...), etc
@@ -53,9 +53,9 @@ static url::UrlConfig urlConfig{
      //-------------------------------------------------------------
      .toUrl = [](const iTextView fromProtocol, const file::Path &fromPath,
                  Url &toUrl) -> Error {
-         using namespace ap::url;
+         using namespace rocketride::url;
 
          toUrl = builder() << protocol(Type) << fromPath;
          return {};
      }}};
-}  // namespace engine::store::filter::null
+}  // namespace rocketride::store::filter::null

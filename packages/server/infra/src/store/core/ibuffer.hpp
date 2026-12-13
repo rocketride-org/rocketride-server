@@ -23,8 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
-using namespace ap;
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		This is a base class for data buffers used by filters
@@ -58,4 +57,4 @@ public:
     //-------------------------------------------------------------------------
     virtual size_t size() const noexcept = 0;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

@@ -23,14 +23,14 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 namespace {
 
 template <typename Arg, typename BufferType>
 inline auto unpack(BufferType &&buffer, Arg &arg, FormatOptions opts) noexcept
     -> traits::IfPackAdapter<BufferType, Error> {
-    return internal::unpackSelector(arg, opts, buffer);
+    return detail::unpackSelector(arg, opts, buffer);
 }
 
 template <typename Arg, typename BufferType>
@@ -79,4 +79,4 @@ inline ErrorOr<Arg> fromStringEx(const BufferType &buffer,
     return arg;
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string

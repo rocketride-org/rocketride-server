@@ -26,9 +26,9 @@
 #include "msservices.hpp"
 
 extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
-    using namespace engine::store::filter;
+    using namespace rocketride::store::filter;
 
-    if (auto ccode = ap::Factory::registerFactory(
+    if (auto ccode = rocketride::Factory::registerFactory(
             // Outlook - enterprise and personal variants
             outlook::IFilterInstance::FactoryEnterprise,
             outlook::IFilterInstance::FactoryPersonal,
@@ -48,9 +48,9 @@ extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
 }
 
 extern "C" ROCKETRIDE_NODE_API void deinitializeNode() noexcept {
-    using namespace engine::store::filter;
+    using namespace rocketride::store::filter;
 
-    ap::Factory::deregisterFactory(
+    rocketride::Factory::deregisterFactory(
         // Outlook - enterprise and personal variants
         outlook::IFilterInstance::FactoryEnterprise,
         outlook::IFilterInstance::FactoryPersonal,

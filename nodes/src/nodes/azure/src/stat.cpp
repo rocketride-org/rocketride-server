@@ -29,7 +29,7 @@
 
 #include "azure.hpp"
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 //---------------------------------------------------------------------
 /// @details
 ///		Determines existence of the entry
@@ -78,4 +78,4 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     return false;
 }
 
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

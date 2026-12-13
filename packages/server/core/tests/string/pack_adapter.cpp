@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 TEST_CASE("string::PackAdapter") {
     using namespace string;
 
@@ -147,3 +149,5 @@ TEST_CASE("string::PackAdapter") {
             "Data adapter should detect string view in std::array<TextChr...");
     }
 }
+
+}  // namespace rocketride::string

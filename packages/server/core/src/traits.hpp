@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::traits {
+namespace rocketride::traits {
 
 // Remove deepest const removes the const from something like 'char const *'
 template <typename T>
@@ -86,7 +86,7 @@ constexpr auto IsSameTypeV = IsSameType<T, Y>::value;
                                              \
     template <typename... Types>             \
     constexpr bool Is##Name##V =             \
-        Is##Name<::ap::traits::StripT<Types...>>::value
+        Is##Name<::rocketride::traits::StripT<Types...>>::value
 
 #else
 
@@ -570,4 +570,4 @@ template <typename T>
 _const auto IsCopyableV =
     std::is_copy_constructible_v<T> || std::is_copy_assignable_v<T>;
 
-}  // namespace ap::traits
+}  // namespace rocketride::traits

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::java {
+namespace rocketride::java {
 
 using NativeHandle = int64_t;
 
@@ -854,4 +854,4 @@ protected:
     //-----------------------------------------------------------------
     JNIEnv *m_env = nullptr;
 };
-}  // namespace engine::java
+}  // namespace rocketride::java

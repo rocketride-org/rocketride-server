@@ -23,14 +23,14 @@
 
 #pragma once
 
-namespace ap {
-namespace internal {
+namespace rocketride {
+namespace detail {
 // So we can return refs, establish a null error singleton static api
 static const Error &NoErrSingleton() noexcept {
     static Error noerr;
     return noerr;
 }
-}  // namespace internal
+}  // namespace detail
 
 // ErrorOr is a variant that holds either an error, or a result. Its used
 // to eliminate a lot of the boiler error handling logic that is typical
@@ -213,7 +213,7 @@ public:
     // Check returns a ref to the held ccode, or a ref to the global singleton
     const Error &check() const & noexcept {
         if (hasCcode()) return ccode();
-        return internal::NoErrSingleton();
+        return detail::NoErrSingleton();
     }
 
     // Error casting (no non const ref access)
@@ -284,4 +284,4 @@ inline ErrorCode make_error_code(const ErrorOr<T> &code) noexcept {
     return {};
 }
 
-}  // namespace ap
+}  // namespace rocketride

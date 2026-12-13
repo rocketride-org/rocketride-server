@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::null {
+namespace rocketride::store::filter::null {
 //-----------------------------------------------------------------
 /// @details
 ///		Validate the the service configuration. This should pretty
@@ -37,4 +37,4 @@ namespace engine::store::filter::null {
 Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
     return Parent::validateConfig(syntaxOnly);
 }
-}  // namespace engine::store::filter::null
+}  // namespace rocketride::store::filter::null

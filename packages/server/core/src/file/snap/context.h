@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::snap {
+namespace rocketride::file::snap {
 
 // A snap context contains the mappings and the platform specific
 // snap client
@@ -56,4 +56,4 @@ struct Context {
     }
 };
 
-}  // namespace ap::file::snap
+}  // namespace rocketride::file::snap

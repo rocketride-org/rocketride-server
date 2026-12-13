@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // This is a generic specialization of std::basic_string which is used to
 // enable functionality that does not come in the standard, namely conversions
@@ -48,11 +48,11 @@ public:
     using SizeType = typename Parent::size_type;
 
     // Api implementation aliases
-    using Api = ::ap::string::StrApi<CharacterType, TraitsType, AllocatorType>;
+    using Api = string::StrApi<CharacterType, TraitsType, AllocatorType>;
     using NoCaseApi =
-        ::ap::string::StrApi<CharacterType, TraitsType, AllocatorType,
+        string::StrApi<CharacterType, TraitsType, AllocatorType,
                              NoCase<CharacterType>>;
-    using CaseApi = ::ap::string::StrApi<CharacterType, TraitsType,
+    using CaseApi = string::StrApi<CharacterType, TraitsType,
                                          AllocatorType, Case<CharacterType>>;
 
     // Expected STL types
@@ -1053,12 +1053,12 @@ inline Str<ChrT, TraitsT> operator+(const StrView<ChrT, TraitsT> &first,
     return res;
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string
 
 // Allow our string to operate in a hash
 template <typename CharacterType, typename Traits, typename Allocator>
-struct std::hash<::ap::string::Str<CharacterType, Traits, Allocator>> {
-    size_t operator()(const ::ap::string::Str<CharacterType, Traits, Allocator>
+struct std::hash<::rocketride::string::Str<CharacterType, Traits, Allocator>> {
+    size_t operator()(const ::rocketride::string::Str<CharacterType, Traits, Allocator>
                           &str) const noexcept {
         return std::hash<std::basic_string<CharacterType, Traits, Allocator>>{}(
             str);

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::util {
+namespace rocketride::util {
 
 // Rounds a floating point to a precision
 inline long double adjustPrecision(long double value,
@@ -92,4 +92,4 @@ _const auto split64(uint64_t val) noexcept {
     return makePair(_cast<Low>(val), _cast<High>(val >> 32));
 }
 
-}  // namespace ap::util
+}  // namespace rocketride::util

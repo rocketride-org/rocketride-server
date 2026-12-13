@@ -25,7 +25,7 @@
 
 #include "parse.hpp"
 
-namespace engine::store::filter::parse {
+namespace rocketride::store::filter::parse {
 IFilterInstance::IFilterInstance(const FactoryArgs &args)
     : Parent(args),
       m_tikaThread(_location,
@@ -471,7 +471,7 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
                     [&](const ImageData &imageData) noexcept -> Error {
                         // Ensure the current thread is attached to the Python
                         // interpreter
-                        engine::python::LockPython lock;
+                        rocketride::python::LockPython lock;
 
                         // Convert the vector of image data to a pybind11::bytes
                         // object
@@ -491,7 +491,7 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
                     [&](const AudioData &audioData) noexcept -> Error {
                         // Ensure the current thread is attached to the Python
                         // interpreter
-                        engine::python::LockPython lock;
+                        rocketride::python::LockPython lock;
 
                         pybind11::bytes streamData("");
                         if (audioData.binaryData.size() > 0) {
@@ -509,7 +509,7 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
                     [&](const VideoData &videoData) noexcept -> Error {
                         // Ensure the current thread is attached to the Python
                         // interpreter
-                        engine::python::LockPython lock;
+                        rocketride::python::LockPython lock;
 
                         pybind11::bytes streamData("");
                         if (videoData.binaryData.size() > 0) {
@@ -803,4 +803,4 @@ Error IFilterInstance::closing() noexcept {
     // Call the parent
     return Parent::closing() || ccode;
 }
-}  // namespace engine::store::filter::parse
+}  // namespace rocketride::store::filter::parse

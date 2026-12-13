@@ -23,6 +23,8 @@
 
 #include "store.h"
 
+namespace rocketride::store {
+
 namespace {
 auto indexConfig = R"(
 		{
@@ -41,7 +43,7 @@ auto indexConfig = R"(
 TEST_CASE("store::index") {
     // Creates a small subset of words
     SECTION("write a few words") {
-        IFilterTest filter({"indexer"_itv}, indexConfig);
+        test::IFilterTest filter({"indexer"_itv}, indexConfig);
         Error ccode;
 
         // Build and connect the endpoint
@@ -60,7 +62,7 @@ TEST_CASE("store::index") {
 
     // Adds a huge number of unique words
     SECTION("write lots of words") {
-        IFilterTest filter({"indexer"_itv}, indexConfig);
+        test::IFilterTest filter({"indexer"_itv}, indexConfig);
         Error ccode;
 
         // Build and connect the endpoint
@@ -98,3 +100,5 @@ TEST_CASE("store::index") {
         REQUIRE_NO_ERROR(filter.closeObject(*pipe));
     }
 }
+
+}  // namespace rocketride::store

@@ -23,12 +23,12 @@
 
 #pragma once
 
-namespace engine::store::filter::msNode::msEmailContainer {
+namespace rocketride::store::filter::msservices::email_container {
 
 using namespace utility;
 using namespace web::http;
 using namespace web::http::client;
-using namespace engine::store::filter::msNode;
+using namespace rocketride::store::filter::msservices;
 
 static const Text PROPERTY_ID_FOR_SIZE("Long 0xe08");
 
@@ -203,4 +203,4 @@ public:
         return m_entries;
     }
 };
-}  // namespace engine::store::filter::msNode::msEmailContainer
+}  // namespace rocketride::store::filter::msservices::email_container

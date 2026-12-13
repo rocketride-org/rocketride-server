@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index::db {
+namespace rocketride::index::db {
 //-------------------------------------------------------------------------
 ///	@details
 ///		Stats for a word store
@@ -571,4 +571,4 @@ using PolyWordNoCaseIndex =
 
 using WordAddCallback = Function<void(CountSize countSize)>;
 
-}  // namespace engine::index::db
+}  // namespace rocketride::index::db

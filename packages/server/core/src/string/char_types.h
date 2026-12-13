@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Define the underlying storage for a Utf16 character
 using Utf16Chr = std::conditional_t<sizeof(wchar_t) == 2, wchar_t, char16_t>;
@@ -46,4 +46,4 @@ using OsChr = wchar_t;
 using OsChr = char;
 #endif
 
-}  // namespace ap
+}  // namespace rocketride

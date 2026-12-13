@@ -28,8 +28,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store {
-using namespace ap;
+namespace rocketride::store {
 class Memory {
 public:
     //---------------------------------------------------------------------
@@ -39,4 +38,4 @@ public:
     static Error release(void *ppBlockIn);
     static Error resize(size_t size, void *ppBlockIn);
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

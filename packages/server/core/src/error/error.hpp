@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 // Construct the Error with a numeric code and optional location
 template <typename Code>
 inline Error::Error(Code errorCode, Location location) noexcept
@@ -116,4 +116,4 @@ inline void Error::makeChain(Error &&chain) noexcept {
         chain.reset();
 }
 
-}  // namespace ap
+}  // namespace rocketride

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 template <typename Callback>
 struct OutputStreamBuf : public std::streambuf {
@@ -45,4 +45,4 @@ private:
     Callback m_cb;
 };
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

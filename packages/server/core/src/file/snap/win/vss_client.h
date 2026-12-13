@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::snap {
+namespace rocketride::file::snap {
 
 class VssClient {
 public:
@@ -78,4 +78,4 @@ private:
     Opt<VSS_ID> m_setId;
 };
 
-}  // namespace ap::file::snap
+}  // namespace rocketride::file::snap

@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::async::work {
+namespace rocketride::async::work {
 
 // Construct with a name, the name is used for logging operations on
 // a specific executor
@@ -132,4 +132,4 @@ void Executor::serviceLoop() noexcept {
     }
 }
 
-}  // namespace ap::async::work
+}  // namespace rocketride::async::work

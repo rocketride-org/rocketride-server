@@ -30,13 +30,13 @@
 #error "Unsupported UNIX platform"
 #endif
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 void init() noexcept {
 #if ROCKETRIDE_PLAT_LIN
-    ap::plat::lin::init();
+    plat::lin::init();
 #elif ROCKETRIDE_PLAT_MAC
-    ap::plat::mac::init();
+    plat::mac::init();
 #else
 #error "Unsupported UNIX platform"
 #endif
@@ -44,12 +44,12 @@ void init() noexcept {
 
 void deinit() noexcept {
 #if ROCKETRIDE_PLAT_LIN
-    ap::plat::lin::deinit();
+    plat::lin::deinit();
 #elif ROCKETRIDE_PLAT_MAC
-    ap::plat::mac::deinit();
+    plat::mac::deinit();
 #else
 #error "Unsupported UNIX platform"
 #endif
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

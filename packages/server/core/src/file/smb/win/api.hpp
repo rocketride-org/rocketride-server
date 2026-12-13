@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::smb {
+namespace rocketride::file::smb {
 
 struct MountCtx {
     MountCtx() noexcept = default;
@@ -148,12 +148,12 @@ inline ErrorOr<std::vector<Text>> enumShares(const Share &share,
 
     std::vector<Text> shares;
     // Create a glob matcher
-    globber::Glob matcher;
-    if (auto ccode = globber::createPathMatcher(originalShareName, 0, matcher,
+    glob::Glob matcher;
+    if (auto ccode = glob::createPathMatcher(originalShareName, 0, matcher,
                                                 plat::PathCaseMode))
         return ccode;
 
-    globber::Globs includes;
+    glob::Globs includes;
     includes.add(_mv(matcher));
 
     Utf16 uncPath = string::format("\\\\{}", share.server);
@@ -245,4 +245,4 @@ inline ErrorOr<std::vector<Text>> enumShares(const Share &share,
     return shares;
 }
 
-}  // namespace ap::file::smb
+}  // namespace rocketride::file::smb

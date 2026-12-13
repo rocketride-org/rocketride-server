@@ -43,10 +43,10 @@
 //
 #define APUTIL_DEFINE_ENUM_ITER_COMMON(Declaration, T)                        \
                                                                               \
-    Declaration T operator++(T &e) noexcept { return e = ::ap::EnumNext(e); } \
+    Declaration T operator++(T &e) noexcept { return e = ::rocketride::EnumNext(e); } \
     Declaration T operator++(T &e, int) noexcept {                            \
         auto r = e;                                                           \
-        e = ::ap::EnumNext(e);                                                \
+        e = ::rocketride::EnumNext(e);                                                \
         return r;                                                             \
     }                                                                         \
     Declaration T operator*(T e) noexcept { return e; }                       \
@@ -93,8 +93,8 @@
                                                                              \
     _const size_t Max##Name##s = End;                                        \
                                                                              \
-    _const auto Name##Names = ::ap::string::view::tokenizeEnum<Begin, End>(  \
-        ::ap::string::StrView<char, ::ap::string::NoCase<char>>{             \
+    _const auto Name##Names = ::rocketride::string::view::tokenizeEnum<Begin, End>(  \
+        ::rocketride::string::StrView<char, ::rocketride::string::NoCase<char>>{             \
             APUTIL_MAKE_STR(__VA_ARGS__)});                                  \
                                                                              \
     Declaration decltype(auto) operator<<(std::ostream &stream,              \
@@ -106,7 +106,7 @@
                                           Name &arg) noexcept(false) {       \
         std::string name;                                                    \
         stream >> name;                                                      \
-        ::ap::string::StrView<char, ::ap::string::NoCase<char>> iname{name}; \
+        ::rocketride::string::StrView<char, ::rocketride::string::NoCase<char>> iname{name}; \
         if (auto pos =                                                       \
                 std::find(Name##Names.begin(), Name##Names.end(), iname);    \
             pos != Name##Names.end()) {                                      \

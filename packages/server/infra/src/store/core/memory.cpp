@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Allocate memory
@@ -107,4 +107,4 @@ Error Memory::resize(size_t size, void *ppBlockIn) {
     *ppBlock = pBlock;
     return {};
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

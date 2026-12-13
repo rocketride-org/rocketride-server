@@ -23,18 +23,20 @@
 
 #include "test.h"
 
+namespace rocketride::xml {
+
 TEST_CASE("xml::api") {
     _const auto Expected =
         R"xml(<?xml version="1.0" encoding="UTF-8"?><Root><Node1>Value1<ChildNode1>Value11</ChildNode1></Node1><Node2>6<ChildNode2>Value22</ChildNode2></Node2><Node3>1GB</Node3></Root>)xml";
 
     SECTION("declare") {
-        xml::Document doc;
+        Document doc;
         xml::declare(doc, R"(bobohi="HALLOW")");
         REQUIRE(xml::toString(doc, true) == R"(<?bobohi="HALLOW"?>)");
     }
 
     SECTION("addRender") {
-        xml::Document doc;
+        Document doc;
         xml::declare(doc);
         auto root = xml::add(doc, "Root");
         auto n1 = xml::add(doc, root, "Node1", "Value1");
@@ -46,7 +48,7 @@ TEST_CASE("xml::api") {
     }
 
     SECTION("parseFind") {
-        xml::Document doc;
+        Document doc;
         *xml::parse(Expected, doc);
         REQUIRE(xml::toString(doc, true) == Expected);
 
@@ -73,3 +75,5 @@ TEST_CASE("xml::api") {
         REQUIRE(*xml::value(n22) == "Value22");
     }
 }
+
+}  // namespace rocketride::xml

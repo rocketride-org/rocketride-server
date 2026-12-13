@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 // Contains cipher, key, and key identifiers
 class Key {
@@ -111,4 +111,4 @@ protected:
     Text m_id;
 };
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

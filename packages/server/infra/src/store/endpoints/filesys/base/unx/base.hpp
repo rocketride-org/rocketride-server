@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 // Helpers for file types
 template <log::Lvl LvlT>
 struct __TypeResolver {};
@@ -85,7 +85,7 @@ protected:
                              TAG *pTagBuffer, Entry &object) noexcept;
     Error sendTagEndStream(ServicePipe &target) noexcept override;
     Error sendTagMetadata(ServicePipe &target, const Text &osPath,
-                          const ap::file::StatInfo &stat,
+                          const file::StatInfo &stat,
                           Entry &object) noexcept;
     Error renderStandardFile(ServicePipe &target, const Text &osPath,
                              Entry &object) noexcept;
@@ -259,7 +259,7 @@ private:
     // We must have these implemented
     //-----------------------------------------------------------------
     Error processEntry(const Path &objectPath,
-                       const ap::file::StatInfo &statInfo, Entry &object,
+                       const file::StatInfo &statInfo, Entry &object,
                        const ScanAddObject &addObject) noexcept;
 };
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

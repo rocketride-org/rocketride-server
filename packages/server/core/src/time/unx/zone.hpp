@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::time {
+namespace rocketride::time {
 
 // Returns the offset duration this time zone is from UTC, handles
 // daylight savings mode by including that offset in the result
@@ -36,4 +36,4 @@ inline Duration localZoneOffset() noexcept {
     return duration_cast<seconds>(result);
 }
 
-}  // namespace ap::time
+}  // namespace rocketride::time

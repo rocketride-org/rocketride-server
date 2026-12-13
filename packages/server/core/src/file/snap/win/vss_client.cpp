@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::file::snap {
+namespace rocketride::file::snap {
 
 VssClient::~VssClient() noexcept {
     // Destroy if we are attached still
@@ -204,4 +204,4 @@ Error VssClient::destroy(const SnapMap &snaps) noexcept {
     return {};
 }
 
-}  // namespace ap::file::snap
+}  // namespace rocketride::file::snap

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Normal data block, actual data from the object
@@ -57,4 +57,4 @@ public:
     //-----------------------------------------------------------------
     TAG_OBJECT_STREAM_END() { build(this); }
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

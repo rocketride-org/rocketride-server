@@ -23,7 +23,7 @@
 
 #include "msservices.hpp"
 
-namespace engine::store::filter::outlook {
+namespace rocketride::store::filter::outlook {
 //-------------------------------------------------------------------------
 /// @details
 ///		Checks if the object has changed.
@@ -129,4 +129,4 @@ ErrorOr<std::list<Text>> IFilterInstance::outputPermissions() noexcept {
 
     return endpoint.outputPermissions();
 }
-}  // namespace engine::store::filter::outlook
+}  // namespace rocketride::store::filter::outlook

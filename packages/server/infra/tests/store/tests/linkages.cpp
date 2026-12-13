@@ -23,6 +23,8 @@
 
 #include "../store.h"
 
+namespace rocketride::store {
+
 //-----------------------------------------------------------------------------
 //
 // This set of tests focuses on the ability of a filter to pass things through
@@ -249,3 +251,5 @@ TEST_CASE("store::linkages") {
         endpoint.reset();
     };
 }
+
+}  // namespace rocketride::store

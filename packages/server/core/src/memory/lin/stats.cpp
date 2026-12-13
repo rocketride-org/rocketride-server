@@ -28,6 +28,8 @@
 #include "stdio.h"
 #include "string.h"
 
+namespace rocketride::memory {
+
 // This function extracts the kb value from the two primary
 // memory keys we use for stats, VMRss, VmSize, they are
 // expected to be in the form:
@@ -55,8 +57,6 @@ static size_t loadMemoryKey(StackText &status, TextView key) noexcept {
     return _fs<size_t>(TextView{&status.at(pos), end - pos}) * MemoryUnit;
 }
 
-namespace ap::memory {
-
 ErrorOr<Stats> stats() noexcept {
     Stats stats;
 
@@ -83,4 +83,4 @@ ErrorOr<Stats> stats() noexcept {
     return stats;
 }
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

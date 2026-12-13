@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::url {
+namespace rocketride::url {
 
 // <protocol>://<Prefix>/<authority>/<path>?<parameter1>&<parameter2>...
 struct Protocol : public Text {
@@ -59,4 +59,4 @@ struct ParameterDefinition {
     T def;
 };
 
-}  // namespace ap::url
+}  // namespace rocketride::url

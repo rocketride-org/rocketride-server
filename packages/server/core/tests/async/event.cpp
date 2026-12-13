@@ -23,7 +23,7 @@
 
 #include "test.h"
 
-using namespace async;
+namespace rocketride::async {
 
 // The test case is optional due to unstable failures on GitHub agents.
 // Moreover, the parse filter synchronization should be refactored
@@ -186,3 +186,5 @@ TEST_CASE("async::Event", "[.]") {
         REQUIRE(waitRes.ccode() == Ec::InvalidParam);
     }
 }
+
+}  // namespace rocketride::async

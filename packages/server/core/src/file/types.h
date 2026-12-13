@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 // We haven't completely replaced some useful apis in
 // std::filesystem so link a shortcut to it
@@ -38,4 +38,4 @@ _const auto Beg = std::ios::beg;
 _const auto End = std::ios::end;
 _const auto Cur = std::ios::cur;
 
-}  // namespace ap::file
+}  // namespace rocketride::file

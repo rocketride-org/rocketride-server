@@ -23,8 +23,7 @@
 
 #pragma once
 
-namespace engine::match {
-using namespace ap;
+namespace rocketride::match {
 //-------------------------------------------------------------------------
 /// @details
 ///		This struture is a location tracker keeping track of the position
@@ -162,4 +161,4 @@ using MatchedPolicies = std::vector<MatchedPolicy>;
 using MatchedRules = std::vector<match::MatchedRule>;
 using Matches = std::vector<Match>;
 
-}  // namespace engine::match
+}  // namespace rocketride::match

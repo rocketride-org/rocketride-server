@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::util {
+namespace rocketride::util {
 
 // Demangles the type name
 inline std::string demangle(std::string name) noexcept {
@@ -57,4 +57,4 @@ inline std::string typeName(const T &) noexcept {
     return typeName<T>();
 }
 
-}  // namespace ap::util
+}  // namespace rocketride::util

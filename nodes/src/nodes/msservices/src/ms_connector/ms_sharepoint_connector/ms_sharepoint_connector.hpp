@@ -23,11 +23,11 @@
 
 #pragma once
 
-namespace engine::store::filter::msNode::msSharepointNode {
+namespace rocketride::store::filter::msservices::sharepoint {
 using namespace utility;
 using namespace web::http;
 using namespace web::http::client;
-using namespace engine::store::filter::msNode;
+using namespace rocketride::store::filter::msservices;
 
 //-------------------------------------------------------------------------
 ///	@details
@@ -35,7 +35,7 @@ using namespace engine::store::filter::msNode;
 //-------------------------------------------------------------------------
 _const auto Level = Lvl::ServiceSharepoint;
 
-using Path = ap::file::Path;
+using Path = file::Path;
 using ScanAddObject = std::function<Error(Entry &)>;
 // Max retries
 static const unsigned short int SHAREPOINT_MAX_RETRIES = 10;
@@ -89,7 +89,7 @@ struct SharePointCppConfig : public MsConfig {
     ///		configuration object to set
     ///	@returns
     //---------------------------------------------------------------------
-    static Error __fromJson(engine::store::IServiceConfig &serviceConfig,
+    static Error __fromJson(store::IServiceConfig &serviceConfig,
                             std::shared_ptr<MsConfig> msConfig) noexcept {
         if (auto ccode = serviceConfig.parameters.lookupAssign(
                              "tenant", msConfig->m_tenantId) ||
@@ -123,7 +123,7 @@ public:
     MsSharepointNode(std::shared_ptr<MsConfig> msConfig);
     virtual ~MsSharepointNode();
 
-    Error setConfig(engine::store::IServiceConfig &serviceConfig) noexcept;
+    Error setConfig(store::IServiceConfig &serviceConfig) noexcept;
     Error createConnection() noexcept;
     ErrorOr<Text> getUploadSession(const Entry *entry, const Text &siteId,
                                    const file::Path &filePath) noexcept;
@@ -146,16 +146,16 @@ public:
     const size_t &getPartUploaded() const noexcept;
     void clearSizes() noexcept;
     Error getItems(const Path &path, const ScanAddObject &callback,
-                   const msNode::SetSyncTokenCallBack &,
-                   const msNode::GetSyncTokenCallBack &) noexcept;
+                   const msservices::SetSyncTokenCallBack &,
+                   const msservices::GetSyncTokenCallBack &) noexcept;
     Error getItemsAndFolders(std::list<Entry> &entries,
                              const DriveInfo &driveInfo, const Path &path,
                              const Text &siteId, const ScanAddObject &callback,
-                             const msNode::SetSyncTokenCallBack &,
-                             const msNode::GetSyncTokenCallBack &) noexcept;
+                             const msservices::SetSyncTokenCallBack &,
+                             const msservices::GetSyncTokenCallBack &) noexcept;
     Error getAllSitesAndItems(const ScanAddObject &callback,
-                              const msNode::SetSyncTokenCallBack &,
-                              const msNode::GetSyncTokenCallBack &) noexcept;
+                              const msservices::SetSyncTokenCallBack &,
+                              const msservices::GetSyncTokenCallBack &) noexcept;
     ErrorOr<Entry> getMetaData(const Text &userId,
                                const Text &messageId) noexcept;
     ErrorOr<Text> getItemPath(const Text &siteId, const Text &driveId,
@@ -326,4 +326,4 @@ private:
     //-----------------------------------------------------------------
     size_t m_totalSize;
 };
-}  // namespace engine::store::filter::msNode::msSharepointNode
+}  // namespace rocketride::store::filter::msservices::sharepoint

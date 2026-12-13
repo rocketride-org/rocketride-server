@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store::filter::parse::Tika {
+namespace rocketride::store::filter::parse::Tika {
 //-------------------------------------------------------------------------
 // We eventually need to add container sensitive text formatting to
 // determine, for example, on a zip file, which document within the
@@ -46,11 +46,11 @@ _const uint32_t SKIP_AUDIO = BIT(25);
 _const uint32_t SKIP_VIDEO = BIT(26);
 _const uint32_t SKIP_MEDIA = SKIP_IMAGES | SKIP_AUDIO | SKIP_VIDEO;
 static_assert((SKIP_MEDIA &
-               (ap::flags::ENTRY_FLAGS::INDEX | ap::flags::ENTRY_FLAGS::CLASSIFY |
-                ap::flags::ENTRY_FLAGS::OCR | ap::flags::ENTRY_FLAGS::MAGICK |
-                ap::flags::ENTRY_FLAGS::SIGNING | ap::flags::ENTRY_FLAGS::OCR_DONE |
-                ap::flags::ENTRY_FLAGS::PERMISSIONS |
-                ap::flags::ENTRY_FLAGS::VECTORIZE)) == 0,
+               (flags::ENTRY_FLAGS::INDEX | flags::ENTRY_FLAGS::CLASSIFY |
+                flags::ENTRY_FLAGS::OCR | flags::ENTRY_FLAGS::MAGICK |
+                flags::ENTRY_FLAGS::SIGNING | flags::ENTRY_FLAGS::OCR_DONE |
+                flags::ENTRY_FLAGS::PERMISSIONS |
+                flags::ENTRY_FLAGS::VECTORIZE)) == 0,
               "the tika skip bits overlap an entry flag");
 
 //-------------------------------------------------------------------------
@@ -260,4 +260,4 @@ private:
                                        jstring jMimeType,
                                        jbyteArray jBuffer) noexcept;
 };
-}  // namespace engine::store::filter::parse::Tika
+}  // namespace rocketride::store::filter::parse::Tika

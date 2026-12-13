@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory::adapter {
+namespace rocketride::memory::adapter {
 
 template <typename T>
 inline auto makeInput(T &&in, Opt<file::Path> path = {}) noexcept {
@@ -51,4 +51,4 @@ inline auto makeOutput(T &&out, Opt<file::Path> path = {}) noexcept {
         return Output<traits::StripT<T>>{std::forward<T>(out), _mv(path)};
 }
 
-}  // namespace ap::memory::adapter
+}  // namespace rocketride::memory::adapter

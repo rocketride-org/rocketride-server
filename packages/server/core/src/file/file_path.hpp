@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 // Get file extension
 template <typename ChrT, typename TraitsT>
@@ -750,4 +750,4 @@ inline bool operator<(const FilePath<LChrT, LAllocT> &lhs,
     return lhs < FilePath<LChrT, LAllocT>{rhs};
 }
 
-}  // namespace ap::file
+}  // namespace rocketride::file

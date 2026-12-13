@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::task::actionVerify {
+namespace rocketride::task::action::verify {
 
 //-----------------------------------------------------------------
 /// @details
@@ -84,4 +84,4 @@ Error Task::processItem(Entry &entry) noexcept {
     // And done
     return {};
 }
-}  // namespace engine::task::actionVerify
+}  // namespace rocketride::task::action::verify

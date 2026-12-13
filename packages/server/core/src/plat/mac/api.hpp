@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 inline ErrorOr<Text> osVersion() noexcept {
     char osProductVersion[256];
@@ -100,4 +100,4 @@ inline Text renderSoname(TextView libName, int version) noexcept {
     return _fmt("{}.{}.{}", libName, version, LibraryExtension);
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

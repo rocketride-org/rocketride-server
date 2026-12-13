@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index {
+namespace rocketride::index {
 
 // Render document text to buffer
 template <typename Buffer>
@@ -92,4 +92,4 @@ inline Error renderWordsToFile(const WordDbRead &db, DocId docId,
     return {};
 }
 
-}  // namespace engine::index
+}  // namespace rocketride::index

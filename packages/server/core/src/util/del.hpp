@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::util {
+namespace rocketride::util {
 
 // We do this alot, delete, then make null. This template makes this
 // easier.
@@ -224,4 +224,4 @@ inline Error removeAll(Items &&...items) noexcept {
     return ccode;
 }
 
-}  // namespace ap::util
+}  // namespace rocketride::util

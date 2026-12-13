@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory::adapter {
+namespace rocketride::memory::adapter {
 
 // Specialize for file::Stream
 template <typename StreamT>
@@ -111,4 +111,4 @@ private:
     Opt<file::Path> m_path;
 };
 
-}  // namespace ap::memory::adapter
+}  // namespace rocketride::memory::adapter

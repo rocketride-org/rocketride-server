@@ -23,12 +23,12 @@
 
 #pragma once
 
-namespace engine::config {
+namespace rocketride::config {
 
 ROCKETRIDE_CORE_SHARED Text &nodeId(bool verify = true) noexcept;
 ROCKETRIDE_CORE_SHARED Paths &paths() noexcept;
 ROCKETRIDE_CORE_SHARED util::Vars &vars() noexcept;
-ROCKETRIDE_CORE_SHARED Ptr<engine::monitor::Monitor> &monitor() noexcept;
+ROCKETRIDE_CORE_SHARED Ptr<monitor::Monitor> &monitor() noexcept;
 
 // Loads the optionally parsed json::Value from user.json, this file
 // must exist in the working directory, or the executable path (in that order)
@@ -42,4 +42,4 @@ inline bool isPath(iTextView name) noexcept {
 
 inline Text expand(TextView str) noexcept { return vars().expand(str); }
 
-}  // namespace engine::config
+}  // namespace rocketride::config

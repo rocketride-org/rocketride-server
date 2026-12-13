@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::scan {
+namespace rocketride::file::scan {
 
 // Windows version of the os directory enumerator
 template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>,
@@ -87,4 +87,4 @@ private:
     TextChr m_nextDrive;
 };
 
-}  // namespace ap::file::scan
+}  // namespace rocketride::file::scan

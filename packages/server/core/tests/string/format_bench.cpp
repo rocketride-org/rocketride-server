@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 TEST_CASE("string::format benchmark", "[.]") {
     SECTION("Render bench") {
         auto toString = [&] {
@@ -39,7 +41,7 @@ TEST_CASE("string::format benchmark", "[.]") {
 
         auto format = [&] {
             uint64_t value = 123456789;
-            _const auto fmt = string::FormatStr<>("{,c}");
+            _const auto fmt = FormatStr<>("{,c}");
             auto str = string::formatEx(fmt, value);
             ASSERTD(str == "123,456,789");
         };
@@ -85,7 +87,7 @@ TEST_CASE("string::format benchmark", "[.]") {
             auto start = time::now();
             util::Throughput rate;
             rate.start();
-            _const auto fmt = string::FormatStr<4>("{,c}{,c}");
+            _const auto fmt = FormatStr<4>("{,c}{,c}");
             while ((time::now() - start) < 10s) {
                 Text result;
                 auto ccode = string::formatEx(result, {}, fmt, 1234, 5678);
@@ -146,3 +148,5 @@ TEST_CASE("string::format benchmark", "[.]") {
         LOG(Test, "   std::stringstream: ", stringStreamTask.get());
     }
 }
+
+}  // namespace rocketride::string

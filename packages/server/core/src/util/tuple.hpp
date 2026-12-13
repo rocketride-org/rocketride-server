@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::util::tuple {
+namespace rocketride::util::tuple {
 
 // Utility get api to get, and verify the type from the tuple.
 template <typename T, typename V>
@@ -168,4 +168,4 @@ inline auto forEach(const Pair<Tuple<Ts1...>, Tuple<Ts2...>> &pair,
     return forEach(pair.first, pair.second, std::forward<F>(func));
 }
 
-}  // namespace ap::util::tuple
+}  // namespace rocketride::util::tuple

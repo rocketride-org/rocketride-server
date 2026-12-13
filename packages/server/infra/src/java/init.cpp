@@ -23,13 +23,13 @@
 
 #include <infra.h>
 
-namespace engine::java {
+namespace rocketride::java {
 //-----------------------------------------------------------------------------
 /// @details
 ///		Option to force into java or tika mode
 //-----------------------------------------------------------------------------
-application::Opt ExecJava{"--java"};
-application::Opt ExecTika{"--tika"};
+app::Opt ExecJava{"--java"};
+app::Opt ExecTika{"--tika"};
 
 namespace {
 //-------------------------------------------------------------------------
@@ -98,7 +98,7 @@ void processArguments(JNIEnv *env, jobject ins, jobjectArray args) {
     }
 
     // Run the tasks specified on the command line
-    auto ccode = engine::task::executeArguments(execArgs);
+    auto ccode = task::executeArguments(execArgs);
     return;
 }
 
@@ -126,7 +126,7 @@ void debugRegisterCallbacks() noexcept(false) {
     if (!main) return;
 
     // Register the callback
-    engine::java::registerNativeCallbacks("com/rocketride/dbgconn",
+    java::registerNativeCallbacks("com/rocketride/dbgconn",
                                           nativeMethodTable,
                                           std::size(nativeMethodTable));
 }
@@ -175,7 +175,7 @@ Error getJars() {
     file::Path path;
 
     // Scan for all jars in our general nodes directory
-    path = application::execDir() / "nodes";
+    path = app::execDir() / "nodes";
     scanFiles(path);
 
     // Scan for all jars in the java lib
@@ -524,7 +524,7 @@ void addDeinitCallback(DeinitCallback callback) noexcept {
 //---------------------------------------------------------------------
 bool isJava() noexcept {
     // Get the command line
-    auto &cmds = application::cmdline();
+    auto &cmds = app::cmdline();
 
     // If --java or --tika was specified, forces into java mode
     if (ExecJava || ExecTika) return true;
@@ -575,10 +575,10 @@ bool isJava() noexcept {
 Error execJava() noexcept {
     // Get the arguments - unlike python, we want the arguments
     // that we understand pulled out
-    auto args = application::args();
+    auto args = app::args();
 
     // Turn off status codes at end
-    engine::monitor::setShowExitCode(false);
+    monitor::setShowExitCode(false);
 
     // Execute the main class
     const auto javaExec = localfcn()->Error {
@@ -731,4 +731,4 @@ bool initialized() noexcept { return g_jvm ? true : false; }
 ///------------------------------------------------------------------------
 void deinit() noexcept { deinitJvm(); }
 
-}  // namespace engine::java
+}  // namespace rocketride::java

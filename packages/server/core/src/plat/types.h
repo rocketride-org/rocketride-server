@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 // This enumeration is defined so that we can use the platform
 // ids in various areas of our product that may have os specific
@@ -100,4 +100,4 @@ _const auto IsDebug = false;
 _const auto IsRelease = true;
 #endif
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

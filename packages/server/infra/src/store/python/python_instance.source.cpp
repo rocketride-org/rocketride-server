@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 //-------------------------------------------------------------------------
 /// @details
 ///		End the endpoint operation
@@ -228,4 +228,4 @@ Error IPythonInstanceBase::renderObject(ServicePipe &target,
     m_pTarget = nullptr;
     return ccode;
 }
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

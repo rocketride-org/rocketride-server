@@ -26,7 +26,7 @@
 #define USE_WORD_ID_LIST_PAGINATED
 // #define TEST_WORD_ID_LIST
 
-namespace engine::index::db {
+namespace rocketride::index::db {
 //-------------------------------------------------------------------------
 /// @details
 /// 	The word db abstracts the word write and word read (both local and
@@ -35,17 +35,17 @@ namespace engine::index::db {
 //-------------------------------------------------------------------------
 template <file::Mode ModeT>
 class WordDb;
-}  // namespace engine::index::db
+}  // namespace rocketride::index::db
 
-namespace engine {
+namespace rocketride {
 //-------------------------------------------------------------------------
 /// @details
 ///		Define our maximum word size
 //-------------------------------------------------------------------------
 const auto MaxWordSize = 256;
-}  // namespace engine
+}  // namespace rocketride
 
-namespace engine::index {
+namespace rocketride::index {
 //-------------------------------------------------------------------------
 /// @details
 ///		Define our reader/writer
@@ -60,7 +60,7 @@ using WordDbWrite = index::db::WordDb<file::Mode::WRITE>;
 //-------------------------------------------------------------------------
 using WordId = uint32_t;
 using WordIdList = std::vector<WordId>;
-using PaginatedWordIdList = ap::memory::PaginatedVector<WordId>;
+using PaginatedWordIdList = memory::PaginatedVector<WordId>;
 #if defined(USE_WORD_ID_LIST_PAGINATED)
 using WordIdListReturnType = PaginatedWordIdList;
 #else
@@ -78,4 +78,4 @@ using DocIdList = std::vector<DocId>;
 using DocIdListView = memory::DataView<const DocId>;
 using DocIdSet = std::set<DocId>;
 using DocIdSetView = memory::DataView<const DocId>;
-}  // namespace engine::index
+}  // namespace rocketride::index

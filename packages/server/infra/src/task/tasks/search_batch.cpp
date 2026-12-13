@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::task::searchBatch {
+namespace rocketride::task::search_batch {
 
 // Have not done a lot of refactoring here as it was not necessary
 // It does compiled and function correctly, but not necessarily
@@ -35,7 +35,7 @@ namespace engine::task::searchBatch {
 /// @param[in]	ops
 ///		The compiled ops
 //-------------------------------------------------------------------------
-Error Task::search(const engine::index::search::CompiledOps &ops) noexcept {
+Error Task::search(const index::search::CompiledOps &ops) noexcept {
     auto start = time::now();
 
     async::work::Group tasks;
@@ -56,9 +56,9 @@ Error Task::search(const engine::index::search::CompiledOps &ops) noexcept {
                 LOGT("Searching doc: {}", docId);
 
                 Error ccode;
-                engine::index::search::QueryCtx ctx(m_wordDb, docId,
+                index::search::QueryCtx ctx(m_wordDb, docId,
                                                     m_searchOpts);
-                if (engine::index::searchWords(ctx, ops, ccode)) {
+                if (index::searchWords(ctx, ops, ccode)) {
                     if (auto docHash = m_wordDb.lookupDocHash(docId)) {
                         json::Value match;
                         match["docHash"] = _ts(docHash);
@@ -141,13 +141,13 @@ Error Task::exec() noexcept {
     // Validate and compile the ops
     LOGT("Selecting documents to search");
     auto ops = _call([&] {
-        return engine::index::search::compileOps(m_wordDb, _mv(m_opCodes));
+        return index::search::compileOps(m_wordDb, _mv(m_opCodes));
     });
     if (!ops) return ops.ccode();
 
     // Select only the docs containing the words
     auto docs =
-        _call([&] { return engine::index::selectDocs(m_wordDb, *ops); });
+        _call([&] { return index::selectDocs(m_wordDb, *ops); });
     if (!docs) return docs.ccode();
 
     m_docs = _mv(docs);
@@ -170,4 +170,4 @@ Error Task::exec() noexcept {
     LOGT("Search completed in {}", time::now() - start);
     return {};
 }
-}  // namespace engine::task::searchBatch
+}  // namespace rocketride::task::search_batch

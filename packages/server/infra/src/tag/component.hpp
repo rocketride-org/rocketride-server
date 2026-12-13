@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::tag {
+namespace rocketride::tag {
 
 // Define the binary headers used to encode a component
 struct Component {
@@ -55,4 +55,4 @@ struct Component {
         HdrData<Hdr<Class::Component, Type::Signature>, crypto::Sha512Hash>;
 };
 
-}  // namespace engine::tag
+}  // namespace rocketride::tag

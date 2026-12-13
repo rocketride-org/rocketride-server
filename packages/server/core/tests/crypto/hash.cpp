@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::crypto {
+
 TEST_CASE("crypto::Hash") {
     _const auto Data = "1234456789"_tv;
     _const auto ExpectedSha512Hash =
@@ -33,35 +35,35 @@ TEST_CASE("crypto::Hash") {
         "69d52b3d5fa87f8fc3ccef73c394a80949e54f21e0978108a872550abe11b04c28280ecaafed9932151d00cfb2dc04c3"_tv;
 
     SECTION("Sha512") {
-        auto hash = crypto::Sha512::make(Data);
+        auto hash = Sha512::make(Data);
         auto str = _ts(hash);
         LOG(Test, str);
         REQUIRE(str == ExpectedSha512Hash);
 
-        auto hash2 = _fs<crypto::Sha512Hash>(str);
+        auto hash2 = _fs<Sha512Hash>(str);
         REQUIRE(hash2 == hash);
     }
 
     SECTION("Sha512File") {
-        auto path = testPath() / "file.txt";
+        auto path = test::testPath() / "file.txt";
         file::put(path, Data);
         file::FileStream stream(path, file::Mode::READ);
 
-        auto logScope = enableTestLogging(Lvl::FileStream);
+        auto logScope = test::enableTestLogging(Lvl::FileStream);
 
         // Memory map mode
         {
             LOG(Test, "Mapped mode");
             auto data = stream.mmap();
             LOG(Test, "1");
-            auto hash = crypto::Sha512::make(*data);
+            auto hash = Sha512::make(*data);
             LOG(Test, "2");
             auto str = _ts(hash);
             LOG(Test, "3");
             REQUIRE(str == ExpectedSha512Hash);
 
             LOG(Test, "4");
-            auto hash2 = _fs<crypto::Sha512Hash>(str);
+            auto hash2 = _fs<Sha512Hash>(str);
             LOG(Test, "5");
             REQUIRE(hash2 == hash);
         }
@@ -70,53 +72,55 @@ TEST_CASE("crypto::Hash") {
         {
             LOG(Test, "Adapter mode");
             auto hash =
-                crypto::Sha512::make(memory::adapter::makeInput(stream));
+                Sha512::make(memory::adapter::makeInput(stream));
             auto str = _ts(hash);
             REQUIRE(str == ExpectedSha512Hash);
 
-            auto hash2 = _fs<crypto::Sha512Hash>(str);
+            auto hash2 = _fs<Sha512Hash>(str);
             REQUIRE(hash2 == hash);
         }
     }
 
     SECTION("SHA3-224") {
-        auto hash = crypto::Sha224::make(Data);
+        auto hash = Sha224::make(Data);
         auto str = _ts(hash);
         LOG(Test, str);
         REQUIRE(str == ExpectedSha224Hash);
 
-        auto hash2 = _fs<crypto::Sha224Hash>(str);
+        auto hash2 = _fs<Sha224Hash>(str);
         REQUIRE(hash2 == hash);
     }
 
     SECTION("SHA3-384") {
-        auto hash = crypto::Sha384::make(Data);
+        auto hash = Sha384::make(Data);
         auto str = _ts(hash);
         LOG(Test, str);
         REQUIRE(str == ExpectedSha384Hash);
 
-        auto hash2 = _fs<crypto::Sha384Hash>(str);
+        auto hash2 = _fs<Sha384Hash>(str);
         REQUIRE(hash2 == hash);
     }
 
     SECTION("toString is lowercase and full width") {
-        auto hash = crypto::Sha512::make(Data);
+        auto hash = Sha512::make(Data);
         auto str = _ts(hash);
 
-        REQUIRE(str.size() == crypto::Sha512Hash::DigestLen * 2);
+        REQUIRE(str.size() == Sha512Hash::DigestLen * 2);
         for (auto chr : str) REQUIRE(!(chr >= 'A' && chr <= 'F'));
         REQUIRE(str == ExpectedSha512Hash);
     }
 
     SECTION("fromString rejects a wrong length") {
-        REQUIRE(!_fsc<crypto::Sha512Hash>("abcd"_tv));
+        REQUIRE(!_fsc<Sha512Hash>("abcd"_tv));
     }
 
     SECTION("fromString rejects an invalid hex character") {
         // Right length, one non-hex character. Valid inputs still round trip.
         Text bad{ExpectedSha512Hash};
         bad[0] = 'z';
-        REQUIRE(!_fsc<crypto::Sha512Hash>(bad));
-        REQUIRE(_fsc<crypto::Sha512Hash>(ExpectedSha512Hash));
+        REQUIRE(!_fsc<Sha512Hash>(bad));
+        REQUIRE(_fsc<Sha512Hash>(ExpectedSha512Hash));
     }
 }
+
+}  // namespace rocketride::crypto

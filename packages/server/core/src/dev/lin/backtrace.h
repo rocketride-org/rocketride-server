@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::dev {
+namespace rocketride::dev {
 
 class Backtrace {
 public:
@@ -49,4 +49,4 @@ private:
     async::Pid m_processId;
 };
 
-}  // namespace ap::dev
+}  // namespace rocketride::dev

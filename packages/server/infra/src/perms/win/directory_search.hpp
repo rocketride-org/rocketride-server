@@ -24,7 +24,7 @@
 #pragma once
 #pragma comment(lib, "Activeds.lib")
 
-namespace engine::perms::adsi {
+namespace rocketride::perms::adsi {
 
 _COM_SMARTPTR_TYPEDEF(IDirectorySearch, __uuidof(IDirectorySearch));
 
@@ -108,4 +108,4 @@ protected:
     ADS_SEARCH_HANDLE m_hSearch = {};
 };
 
-}  // namespace engine::perms::adsi
+}  // namespace rocketride::perms::adsi

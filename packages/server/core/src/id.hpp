@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Given a series of characters (up to 8), shifts each character and packs them
 // into a 64 bit signature id, this then will show up in memory dumps in the
@@ -76,4 +76,4 @@ Text idName(TagIdT tagId) noexcept {
     return idNameImpl(_cast<uint64_t>(tagId));
 }
 
-}  // namespace ap
+}  // namespace rocketride

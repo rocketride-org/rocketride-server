@@ -25,7 +25,7 @@
 
 #include "../parse.hpp"
 
-namespace engine::store::filter::parse::Tika {
+namespace rocketride::store::filter::parse::Tika {
 //-----------------------------------------------------------------
 /// @details
 ///		Initialize the jni
@@ -164,4 +164,4 @@ Error TikaInstance::extractTextFromBuffer(const file::Path &path,
 ///		Deinitialize the jni
 //-----------------------------------------------------------------
 Error TikaInstance::end() noexcept { return {}; }
-}  // namespace engine::store::filter::parse::Tika
+}  // namespace rocketride::store::filter::parse::Tika

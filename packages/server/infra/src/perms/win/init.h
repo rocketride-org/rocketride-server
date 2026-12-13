@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace engine::perms {
+namespace rocketride::perms {
 
 Error init() noexcept;
 ROCKETRIDE_CORE_API const Sid& machineSid() noexcept;
 
-}  // namespace engine::perms
+}  // namespace rocketride::perms

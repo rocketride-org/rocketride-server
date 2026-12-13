@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 //-----------------------------------------------------------------
 /// @details
 ///		Validate the the service configuration. This should pretty
@@ -38,4 +38,4 @@ template <log::Lvl LvlT>
 Error IBaseEndpoint<LvlT>::validateConfig(bool syntaxOnly) noexcept {
     return Parent::validateConfig(syntaxOnly);
 }
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

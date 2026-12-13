@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 inline Text env(const Text &key) noexcept {
 #if ROCKETRIDE_PLAT_WIN
@@ -74,4 +74,4 @@ inline Text domainFromUsername(TextView username) noexcept {
     return {};
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

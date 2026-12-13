@@ -23,10 +23,12 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 TEST_CASE("string::api") {
     SECTION("Case") {
-        using api = string::StrApi<char, std::char_traits<char>,
-                                   std::allocator<char>, string::Case<char>>;
+        using api = StrApi<char, std::char_traits<char>,
+                                   std::allocator<char>, Case<char>>;
 
         SECTION("toLower") {
             REQUIRE(api::toLower("JOHN") == "john");
@@ -130,8 +132,8 @@ TEST_CASE("string::api") {
     }
 
     SECTION("NoCase") {
-        using api = string::StrApi<char, std::char_traits<char>,
-                                   std::allocator<char>, string::NoCase<char>>;
+        using api = StrApi<char, std::char_traits<char>,
+                                   std::allocator<char>, NoCase<char>>;
 
         SECTION("toLower") {
             REQUIRE(api::toLower("JOHN") == "john");
@@ -409,3 +411,5 @@ TEST_CASE("string::api") {
         }
     }
 }
+
+}  // namespace rocketride::string

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::stream {
+namespace rocketride::stream {
 //-----------------------------------------------------------------
 // The iStream interface is main interface to a single stream
 //-----------------------------------------------------------------
@@ -316,4 +316,4 @@ protected:
     //-----------------------------------------------------------------
     stream::Mode m_mode = stream::Mode::NONE;
 };
-}  // namespace engine::stream
+}  // namespace rocketride::stream

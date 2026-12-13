@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 namespace py = pybind11;
 
 //-------------------------------------------------------------------------
@@ -539,7 +539,7 @@ protected:
 //-------------------------------------------------------------------------
 class ROCKETRIDE_CORE_API IServiceFilterGlobal {
 public:
-    using Path = ap::file::Path;
+    using Path = file::Path;
 
     //-----------------------------------------------------------------
     // Delete copy constructor and copy assignment operator. If you
@@ -641,4 +641,4 @@ protected:
     //-------------------------------------------------------------
     OPEN_MODE m_openMode;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

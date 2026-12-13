@@ -23,12 +23,12 @@
 
 #pragma once
 
-namespace engine::task::exec {
+namespace rocketride::task::exec {
 //-------------------------------------------------------------------------
 /// @details
 ///		Option to use a different pipeline file as the source.json file
 //-------------------------------------------------------------------------
-static application::Opt Pipeline{"--pipeline"};
+static app::Opt Pipeline{"--pipeline"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -170,7 +170,7 @@ public:
 
         // This may need to be expanded since it can also have a
         // reference within it
-        pipeline = engine::config::expand(pipeline);
+        pipeline = config::expand(pipeline);
 
         // Output parameters
         LOGT("Type        : ", type);
@@ -251,7 +251,7 @@ public:
                 if (!osPath) return osPath.ccode();
 
                 // If we did not find the file, stop
-                if (!ap::file::isFile(*osPath)) {
+                if (!file::isFile(*osPath)) {
                     // If we found at least one input file, no problem,
                     // we just reached the end of the list
                     if (iterCount > 0) break;
@@ -336,7 +336,7 @@ public:
             LOGT("Execute config", jobConfig());
 
             // Execute the task
-            if (auto ccode = engine::task::executeTask(taskPath, jobConfig()))
+            if (auto ccode = task::executeTask(taskPath, jobConfig()))
                 return ccode;
 
             // If we don't have an input set, there is only one
@@ -350,4 +350,4 @@ public:
         return {};
     }
 };
-}  // namespace engine::task::exec
+}  // namespace rocketride::task::exec

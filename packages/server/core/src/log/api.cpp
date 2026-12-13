@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::log {
+namespace rocketride::log {
 
 LvlStateArray &LvlState() noexcept {
     static LvlStateArray states = {};
@@ -48,26 +48,26 @@ Atomic<bool> &initialized() noexcept {
 
 // trace option, series of levels to enable:
 //	--trace=dev,job on dev,job levels
-application::Opt Trace{"--trace", plat::IsDebug ? "Dev" : ""};
+app::Opt Trace{"--trace", plat::IsDebug ? "Dev" : ""};
 
 // Turn a log option on/off
 // 	--log.<log option name>=<log option value>
 // 	--log.includeDateTime=true
 // 	--log.dateTimeFormat="%m/%d/%y"
-static application::Opt DateTimeFormat{"--log.dateTimeFormat"};
-static application::Opt DecorationColor{"--log.decorationColor"};
-static application::Opt DisableAllColors{"--log.disableAllColors"};
-static application::Opt ForceDecoration{"--log.forceDecoration"};
-static application::Opt IncludeDateTime{"--log.includeDateTime"};
-static application::Opt IncludeDiskLoad{"--log.includeDiskLoad"};
-static application::Opt IncludeFile{"--log.includeFile"};
-static application::Opt IncludeFunction{"--log.includeFunction"};
-static application::Opt IncludeMemory{"--log.includeMemory"};
-static application::Opt IncludeThreadId{"--log.includeThreadId"};
-static application::Opt IncludeThreadName{"--log.includeThreadName"};
-static application::Opt IsAtty{"--log.isAtty"};
-static application::Opt LogFile{"--log.file"};
-static application::Opt LogTruncate{"--log.truncate", "0"};
+static app::Opt DateTimeFormat{"--log.dateTimeFormat"};
+static app::Opt DecorationColor{"--log.decorationColor"};
+static app::Opt DisableAllColors{"--log.disableAllColors"};
+static app::Opt ForceDecoration{"--log.forceDecoration"};
+static app::Opt IncludeDateTime{"--log.includeDateTime"};
+static app::Opt IncludeDiskLoad{"--log.includeDiskLoad"};
+static app::Opt IncludeFile{"--log.includeFile"};
+static app::Opt IncludeFunction{"--log.includeFunction"};
+static app::Opt IncludeMemory{"--log.includeMemory"};
+static app::Opt IncludeThreadId{"--log.includeThreadId"};
+static app::Opt IncludeThreadName{"--log.includeThreadName"};
+static app::Opt IsAtty{"--log.isAtty"};
+static app::Opt LogFile{"--log.file"};
+static app::Opt LogTruncate{"--log.truncate", "0"};
 
 // Initializes the log subsystem
 void init() noexcept {
@@ -137,11 +137,11 @@ void deinit() noexcept {
 #if defined(ROCKETRIDE_PLAT_UNX)
     // On UNIX-like systems, SMB client is a singleton
     // Dump its contains before closing log output
-    ap::file::smb::client().printStatistics();
+    file::smb::client().printStatistics();
 #endif
     // Close log file if logging to file
     if (options().logFile != stdout) fclose(options().logFile);
     initialized() = false;
 }
 
-}  // namespace ap::log
+}  // namespace rocketride::log

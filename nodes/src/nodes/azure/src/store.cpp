@@ -23,7 +23,7 @@
 
 #include "azure.hpp"
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 //-------------------------------------------------------------------------
 /// Constants
 //-------------------------------------------------------------------------
@@ -145,7 +145,7 @@ Error IFilterInstance::close() noexcept {
             // create Unique blockId
             Azure::Core::Uuid blockUuid = Azure::Core::Uuid::CreateUuid();
             std::string blockId =
-                ap::crypto::base64Encode(blockUuid.ToString());
+                crypto::base64Encode(blockUuid.ToString());
 
             // Upload the block.
             Azure::Core::IO::MemoryBodyStream m_Stream(m_targetObjectDataBuffer,
@@ -207,7 +207,7 @@ Error IFilterInstance::processObjectStreamData(
 
         // create Unique blockId
         Azure::Core::Uuid blockUuid = Azure::Core::Uuid::CreateUuid();
-        std::string blockId = ap::crypto::base64Encode(blockUuid.ToString());
+        std::string blockId = crypto::base64Encode(blockUuid.ToString());
 
         // Upload the block.
         Azure::Core::IO::MemoryBodyStream m_Stream(m_targetObjectDataBuffer,
@@ -378,4 +378,4 @@ Error IFilterInstance::isObjectUpdateNeeded() noexcept {
     }
     return {};
 }
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

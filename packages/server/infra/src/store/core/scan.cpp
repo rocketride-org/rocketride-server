@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::scan {
+namespace rocketride::store::scan {
 //-------------------------------------------------------------------------
 /// @details
 ///     Add a directory to the work queue to be scanned
@@ -531,4 +531,4 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
 
     return ccode;
 }
-}  // namespace engine::store::scan
+}  // namespace rocketride::store::scan

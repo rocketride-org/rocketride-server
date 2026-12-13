@@ -23,8 +23,10 @@
 
 #include "test.h"
 
+namespace rocketride::monitor {
+
 TEST_CASE("monitor::counts") {
-    monitor::Counts counts, totals;
+    Counts counts, totals;
 
     auto verifyZero = [](const auto &c) {
         REQUIRE(c.total().count == 0);
@@ -65,3 +67,5 @@ TEST_CASE("monitor::counts") {
     counts.reset();
     verifyZero(counts);
 }
+
+}  // namespace rocketride::monitor

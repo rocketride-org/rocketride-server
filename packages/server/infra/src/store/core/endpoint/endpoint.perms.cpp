@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Return permission information
@@ -59,7 +59,7 @@ ErrorOr<std::list<Text>> IServiceEndpoint::outputPermissions() noexcept {
     }
 
     for (const auto &permSet : permsList) {
-        ErrorOr<Text> ccode = engine::perms::outputPermission(permSet);
+        ErrorOr<Text> ccode = perms::outputPermission(permSet);
         if (ccode.hasCcode())
             return ccode.ccode();
         else if (ccode.hasValue()) {
@@ -70,4 +70,4 @@ ErrorOr<std::list<Text>> IServiceEndpoint::outputPermissions() noexcept {
 
     return outputList;
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

@@ -23,17 +23,17 @@
 
 #pragma once
 
-namespace engine {
+namespace rocketride {
 APUTIL_DEFINE_ENUM(TaskEc, 0, 6, COMPLETED = 0, END_CODE_ERROR = 1,
                    END_CANCELLED = 2, END_CODE_FAILED_SPAWN = 3, RUNNING = 4,
                    PENDING = 5);
 ErrorCode make_error_code(TaskEc code) noexcept;
-}  // namespace engine
+}  // namespace rocketride
 
 namespace std {
 // Specialize the is_error_code_enum template to resolve to true for our error
 // codes
 template <>
-struct is_error_code_enum<engine::TaskEc> : true_type {};
+struct is_error_code_enum<rocketride::TaskEc> : true_type {};
 
 }  // namespace std

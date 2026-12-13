@@ -21,6 +21,8 @@
 // SOFTWARE.
 // =============================================================================
 
+namespace rocketride::test {
+
 struct Listener : Catch::EventListenerBase {
     using _this = Listener;
 
@@ -81,11 +83,13 @@ private:
 
 CATCH_REGISTER_LISTENER(Listener)
 
+}  // namespace rocketride::test
+
 #if ROCKETRIDE_PLAT_UNX
 #include <sys/wait.h>
 #endif
 
-namespace ap::application {
+namespace rocketride::app {
 
 Error TestMain() noexcept {
     // Crash-test hook: a fresh process re-exec'd by the "crashpad" test (see
@@ -132,17 +136,17 @@ Error TestMain() noexcept {
             int status{};
             if (pid < 0 || ::waitpid(pid, &status, 0) != pid
                 || !WIFSIGNALED(status))
-                ap::application::quickExit(1);
+                app::quickExit(1);
             crash();
         }
-        ap::application::quickExit(0);
+        app::quickExit(0);
     }
 #endif
 
     // Custom prefix hook, shows current test name
     auto& opts = log::options();
     opts.customPrefixCb = [](StackText& hdr) {
-        if (auto [guard, testName] = Listener::currentPrefix(); testName)
+        if (auto [guard, testName] = test::Listener::currentPrefix(); testName)
             hdr = _ts(Color::Blue, testName, Color::Reset, " ", hdr);
     };
     opts.noFlush = true;
@@ -154,8 +158,8 @@ Error TestMain() noexcept {
     log::enableLevel<true>(Lvl::Test, Lvl::Perf, Lvl::Dev);
 
     // Log some stats from application
-    LOG(Test, "Exec path:", application::execPath());
-    LOG(Test, "Args:", application::cmdline());
+    LOG(Test, "Exec path:", app::execPath());
+    LOG(Test, "Args:", app::cmdline());
 
     try {
         Catch::Session session;
@@ -165,7 +169,7 @@ Error TestMain() noexcept {
         // // context of the failure, making it very hard to troubleshoot.  On
         // by default in debug builds. if (_fs<bool>(*Break)) { 	LOG(Test,
         // "Configuring Catch2 to break into the debugger on test failure");
-        // 	const Text execPath = _ts(application::execPath());
+        // 	const Text execPath = _ts(app::execPath());
         // 	auto catch2Options = std::array<const char *, 3>{
         // 		execPath,	// Catch2 requires path as the first parameter (argv
         // style)
@@ -179,7 +183,7 @@ Error TestMain() noexcept {
         // }
 
         if (auto retCode =
-                session.run(application::argc(), application::argv()))
+                session.run(app::argc(), app::argv()))
             return APERR(Ec::Bug, "Unit test run failed with code:", retCode);
     } catch (const Error& e) {
         return APERRL(Always, Ec::Bug, e);
@@ -190,4 +194,4 @@ Error TestMain() noexcept {
     return {};
 }
 
-}  // namespace ap::application
+}  // namespace rocketride::app

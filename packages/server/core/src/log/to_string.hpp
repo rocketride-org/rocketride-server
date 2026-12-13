@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::log {
+namespace rocketride::log {
 
 // Specialize a from string hook to a single string to a single
 // level
@@ -63,4 +63,4 @@ inline void __toString(const Lvl &lvl, Buffer &buff) noexcept {
     buff << LvlNames[EnumIndex(lvl)];
 }
 
-}  // namespace ap::log
+}  // namespace rocketride::log

@@ -4,7 +4,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 // The MIT License (MIT)
 //
@@ -159,4 +159,4 @@ inline bool operator!=(const ShortAllocator<T, N, A1> &x,
 template <class T, std::size_t N, std::size_t Align = alignof(std::max_align_t)>
 using ShortArena = typename ShortAllocator<T, N, Align>::arena_type;
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

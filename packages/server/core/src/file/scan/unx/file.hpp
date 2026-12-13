@@ -23,7 +23,7 @@
 
 #pragma once
 #include <dirent.h>
-namespace ap::file::scan {
+namespace rocketride::file::scan {
 
 // A low level representation of a DIR used for
 // scanning the filesystem
@@ -63,8 +63,8 @@ struct File final {
             if (ent->d_name[0] == '.' &&
                 (!ent->d_name[1] || ent->d_name[1] == '.'))
                 continue;
-            if (!globber::template glob<string::Case,
-                                        globber::GlobFlags::LEADING_DIR>(
+            if (!glob::template glob<string::Case,
+                                        glob::GlobFlags::LEADING_DIR>(
                     m_path.fileName(), ent->d_name))
                 continue;
             name = ent->d_name;
@@ -104,4 +104,4 @@ private:
     bool m_dirOnly = false;
 };
 
-}  // namespace ap::file::scan
+}  // namespace rocketride::file::scan

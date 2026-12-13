@@ -23,8 +23,10 @@
 
 #include "test.h"
 
+namespace rocketride::task {
+
 namespace {
-class LifecycleTask final : public task::ITask {
+class LifecycleTask final : public ITask {
 public:
     LifecycleTask() : ITask({{}, json::Value()}) {}
 
@@ -86,3 +88,5 @@ TEST_CASE("task::execute does not end a task that failed to begin") {
     REQUIRE(task.executions == 0);
     REQUIRE(task.ends == 0);
 }
+
+}  // namespace rocketride::task

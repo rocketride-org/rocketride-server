@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::stream {
+namespace rocketride::stream {
 
 // Utility base class for a stream that wraps/filters another stream
 class DecoratedStream : public iStream {
@@ -65,4 +65,4 @@ protected:
     StreamPtr m_stream;
 };
 
-}  // namespace engine::stream
+}  // namespace rocketride::stream

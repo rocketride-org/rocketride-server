@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::time {
+namespace rocketride::time {
 
 // Compare two tm info structires with < operator
 inline bool operator<(const TmInfo &lhs, const TmInfo &rhs) noexcept {
@@ -68,4 +68,4 @@ inline bool operator>(const SystemStamp &stamp, const Duration &dur) noexcept {
     return Duration(stamp.time_since_epoch()) > dur;
 }
 
-}  // namespace ap::time
+}  // namespace rocketride::time

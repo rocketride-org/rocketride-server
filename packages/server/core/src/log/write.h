@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::log {
+namespace rocketride::log {
 
 // log output apis:
 // Prefix version take an arbitrary type and render it as a string to include
@@ -88,4 +88,4 @@ inline auto write(Location location, const FmtT &fmtType,
                             std::forward<Args>(args)...);
 }
 
-}  // namespace ap::log
+}  // namespace rocketride::log

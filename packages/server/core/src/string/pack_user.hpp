@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::internal {
+namespace rocketride::string::detail {
 
 // Method handlers
 template <typename T, typename B>
@@ -75,4 +75,4 @@ inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
     return _callChk([&] { return __toString(arg, buff, opts); });
 }
 
-}  // namespace ap::string::internal
+}  // namespace rocketride::string::detail

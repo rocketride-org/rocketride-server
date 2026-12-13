@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index {
+namespace rocketride::index {
 inline ErrorOr<std::vector<Text>> tokenize(TextView text) noexcept {
     // When tokenizing search terms, we want to strip symbols and whitespace
     // tokenizer.setText(text, parse::SymbolAndWhitespaceMode::STRIP);
@@ -32,7 +32,7 @@ inline ErrorOr<std::vector<Text>> tokenize(TextView text) noexcept {
 
 inline bool searchWords(search::QueryCtx &ctx,
                         const search::CompiledOps &ops) noexcept(false) {
-    using namespace engine::index::search;
+    using namespace rocketride::index::search;
 
     // Cache results per thread, to improve responsiveness as the result heap
     // will get re-used the next time the thread searches for something
@@ -124,7 +124,7 @@ inline bool searchWords(search::QueryCtx &ctx, const search::CompiledOps &ops,
 
 inline DocIdSet selectDocsContainingAllWords(
     const WordDbRead &db, const WordVariationList &variations) noexcept {
-    using namespace engine::index::search;
+    using namespace rocketride::index::search;
 
     // Empty set or any word missing variations; done
     if (variations.empty() || _anyOf(variations, [](const WordIdList &wordIds) {
@@ -175,8 +175,8 @@ inline DocIdSet selectDocsContainingAnyWordId(
 }
 
 inline DocIdSet selectDocsContainingGlobMatch(
-    const WordDbRead &db, const globber::Glob &glob) noexcept {
-    using namespace ap::globber;
+    const WordDbRead &db, const glob::Glob &glob) noexcept {
+    using namespace rocketride::glob;
 
     WordIdList matchingWordIds;
     switch (glob.mode()) {
@@ -281,7 +281,7 @@ inline DocIdSet selectDocsContainingRegexMatch(const WordDbRead &db,
 
 inline DocIdSet selectDocs(const WordDbRead &db,
                            const search::CompiledOps &ops) noexcept(false) {
-    using namespace engine::index::search;
+    using namespace rocketride::index::search;
 
     // Stack of sets of doc ID's
     std::stack<DocIdSet> docIdStack;
@@ -406,4 +406,4 @@ inline constexpr bool doesOpEvaluationRequireDocWords(
     return false;
 }
 
-}  // namespace engine::index
+}  // namespace rocketride::index

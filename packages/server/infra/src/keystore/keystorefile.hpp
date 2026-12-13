@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::keystore {
+namespace rocketride::keystore {
 
 /**
  * @brief Definition of `KeyStoreFile`.
@@ -71,4 +71,4 @@ private:
     Url m_url;
 };
 
-}  // namespace engine::keystore
+}  // namespace rocketride::keystore

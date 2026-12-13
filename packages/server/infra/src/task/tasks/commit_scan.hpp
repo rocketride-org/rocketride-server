@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::commitScan {
+namespace rocketride::task::commit_scan {
 //-------------------------------------------------------------------------
 /// @details
 ///		Defines the services task which outputs the defined services
@@ -87,4 +87,4 @@ protected:
         return ccode;
     }
 };
-}  // namespace engine::task::commitScan
+}  // namespace rocketride::task::commit_scan

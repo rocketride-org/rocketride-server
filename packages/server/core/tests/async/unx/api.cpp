@@ -25,7 +25,7 @@
 
 #include <time.h>
 
-using namespace async;
+namespace rocketride::async {
 
 namespace {
 
@@ -54,3 +54,5 @@ TEST_CASE("async::api") {
         REQUIRE(cpuMs < 50);
     }
 }
+
+}  // namespace rocketride::async

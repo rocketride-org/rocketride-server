@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 void __transform(TextView dateStr, time::TmInfo &timeInfo) noexcept;
 
-}  // namespace ap
+}  // namespace rocketride

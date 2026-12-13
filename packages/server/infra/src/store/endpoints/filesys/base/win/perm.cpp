@@ -23,12 +23,12 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 template <log::Lvl LvlT>
 class IBaseEndpoint;
 }
 
-namespace engine::permission {
+namespace rocketride::perms {
 Text LongUncGen("\\\\?\\UNC\\");
 
 //-----------------------------------------------------------------
@@ -326,4 +326,4 @@ Error permissions::getEffectivePermissions(
     return {};
 }
 
-}  // namespace engine::permission
+}  // namespace rocketride::perms

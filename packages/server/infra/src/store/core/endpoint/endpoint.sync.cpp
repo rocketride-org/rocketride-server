@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 
 _const auto StateKey = "sync-tokens.state"_tv;
 _const auto ConfigurationKey = "selection.configuration-hash"_tv;
@@ -245,4 +245,4 @@ Error IServiceEndpoint::isKeyStoreInitialized() const noexcept {
                               "Key store required, and is not specified");
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

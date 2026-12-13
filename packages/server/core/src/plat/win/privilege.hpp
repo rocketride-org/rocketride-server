@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 // Add privileges needed to grant permissions for successful
 // store/recover
@@ -62,4 +62,4 @@ inline Error addRights() noexcept {
            modifyPrivilege(SE_TIME_ZONE_NAME, true);
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

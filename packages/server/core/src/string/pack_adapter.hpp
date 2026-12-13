@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // A Pack adapter takes any kind of container, be it a DataView, TextView
 // vector, array, or Text, and at compile time turns into a generic interface
@@ -331,4 +331,4 @@ private:
     mutable bool m_writeCapped = false;
 };
 
-}  // namespace ap::string
+}  // namespace rocketride::string

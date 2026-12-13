@@ -25,8 +25,10 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 TEST_CASE("string::icu::Normalizer") {
-    using namespace string::icu;
+    using namespace icu;
 
     const Text utf8 = u8"RocketRide™";
     const auto expecteNomrmalizedUtf8 = "RocketRideTM"_tv;
@@ -69,3 +71,5 @@ TEST_CASE("string::icu::Normalizer") {
         REQUIRE(normalized.get_allocator() == alloc);
     }
 }
+
+}  // namespace rocketride::string

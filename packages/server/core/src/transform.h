@@ -26,12 +26,12 @@
 //
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 template <typename TargetType, typename SourceType, typename... Args>
 [[nodiscard]] TargetType transform(SourceType&& source,
                                    Args&&... args) noexcept;
 
-}  // namespace ap
+}  // namespace rocketride
 
-#define _tr ::ap::transform
+#define _tr ::rocketride::transform

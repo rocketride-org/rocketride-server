@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::scan {
+namespace rocketride::file::scan {
 
 // A low level representation of a DIR used for
 // scanning the filesystem
@@ -108,4 +108,4 @@ private:
     wil::unique_hfind m_hFind;
 };
 
-}  // namespace ap::file::scan
+}  // namespace rocketride::file::scan

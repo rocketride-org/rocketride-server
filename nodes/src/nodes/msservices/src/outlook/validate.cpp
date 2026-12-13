@@ -23,7 +23,7 @@
 
 #include "msservices.hpp"
 
-namespace engine::store::filter::outlook {
+namespace rocketride::store::filter::outlook {
 //-------------------------------------------------------------------------
 /// @details
 ///     Microsoft Graph application permission constants for Outlook validation
@@ -201,4 +201,4 @@ Error IFilterEndpoint::checkOutlookPermissions() noexcept {
     return {};
 }
 
-}  // namespace engine::store::filter::outlook
+}  // namespace rocketride::store::filter::outlook

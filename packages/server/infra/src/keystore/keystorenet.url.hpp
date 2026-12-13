@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::stream::keystorenet {
+namespace rocketride::stream::keystorenet {
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this component
@@ -98,4 +98,4 @@ static url::UrlConfig urlConfig{
      }}};
 #endif
 
-}  // namespace engine::stream::keystorenet
+}  // namespace rocketride::stream::keystorenet

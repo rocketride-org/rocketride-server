@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::task::actionRemove {
+namespace rocketride::task::action::remove {
 
 //-----------------------------------------------------------------
 /// @details
@@ -93,4 +93,4 @@ Error Task::processItem(Entry &entry) noexcept {
     // And done
     return {};
 }
-}  // namespace engine::task::actionRemove
+}  // namespace rocketride::task::action::remove

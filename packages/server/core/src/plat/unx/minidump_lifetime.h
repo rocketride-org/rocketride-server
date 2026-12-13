@@ -26,7 +26,7 @@
 // Façade for the out-of-process Crashpad handler shared by Linux and macOS.
 // Crashpad types stay confined to minidump_lifetime.cpp.
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 // Start the handler once, and only with --dumps. Idempotent.
 void minidumpRegister() noexcept;
@@ -34,4 +34,4 @@ void minidumpRegister() noexcept;
 // Releases client-side state only; the handler process lives until exit.
 void minidumpDeregister() noexcept;
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

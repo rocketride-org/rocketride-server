@@ -23,7 +23,7 @@
 
 #include "base.hpp"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 //-------------------------------------------------------------------------
 /// Constants
 //-------------------------------------------------------------------------
@@ -372,7 +372,7 @@ Error IBaseInstance::setMetadata() noexcept {
 #else
     metadata["mtime"] = currentEntry->modifyTime();
 #endif
-    auto metadataValue = ap::crypto::base64Encode(metadata.stringify(false));
+    auto metadataValue = crypto::base64Encode(metadata.stringify(false));
 
     if (auto ccode = ensureClient()) return ccode;
 
@@ -474,7 +474,7 @@ Error IBaseInstance::isObjectUpdateNeeded() noexcept {
 
         // decode corresponding tag
         ErrorOr<Buffer> errorOrDecoded =
-            ap::crypto::base64Decode(iter->GetValue());
+            crypto::base64Decode(iter->GetValue());
         if (errorOrDecoded.hasCcode()) {
             LOGT("Metadata tag couldn't be decoded", m_targetObjectUrl);
             return {};
@@ -514,4 +514,4 @@ Error IBaseInstance::isObjectUpdateNeeded() noexcept {
     return {};
 }
 
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // Options to setup the buffers
 struct BufferOptions {
@@ -288,4 +288,4 @@ private:
     async::MutexLock::Guard lock() const noexcept { return m_lock.acquire(); }
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

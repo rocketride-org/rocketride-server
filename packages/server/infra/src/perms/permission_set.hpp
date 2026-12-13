@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::perms {
+namespace rocketride::perms {
 
 static const Text NULL_SID = "S-1-0-0";
 static const Text WORLD_SID = "S-1-1-0";
@@ -223,7 +223,7 @@ private:
 _using(auto lock = lockObject.writeLock()) {
     where[what.id] = what;
 }
-};  // namespace engine::perms
+};  // namespace rocketride::perms
 
 private:
 PermissionSetBuilder m_builder;
@@ -244,4 +244,4 @@ mutable async::SharedLock m_lockGroups;
 }
 ;
 
-}  // namespace engine::perms
+}  // namespace rocketride::perms

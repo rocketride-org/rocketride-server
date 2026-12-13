@@ -29,7 +29,7 @@
 //-----------------------------------------------------------------------------
 #include "base.hpp"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 //-------------------------------------------------------------------------
 /// @details
 ///        Store an object
@@ -257,4 +257,4 @@ Error IBaseInstance::sendTagEndStream(ServicePipe &target) noexcept {
     return pDown->sendTag(target, &streamEndTag);
 };
 
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

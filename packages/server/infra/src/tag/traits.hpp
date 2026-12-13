@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace engine::tag {
+namespace rocketride::tag {
 
 APTRAIT_DEF(HdrData, HdrData);
 
-}  // namespace engine::tag
+}  // namespace rocketride::tag

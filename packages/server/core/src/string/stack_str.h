@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Common stack string definitions
 _const size_t StrStackSize = 4096;
@@ -57,4 +57,4 @@ using iStackUtf16 = StackStr<Utf16Chr, string::NoCase>;
 using StackUtf16Vector = string::StrVector<Utf16Chr, string::Case<Utf16Chr>,
                                            StackStrAllocator<Utf16Chr>>;
 
-}  // namespace ap
+}  // namespace rocketride

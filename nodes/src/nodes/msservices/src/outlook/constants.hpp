@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store::filter::outlook {
+namespace rocketride::store::filter::outlook {
 //-------------------------------------------------------------------------
 /// @details
 ///		Declare types of factories
@@ -36,4 +36,4 @@ namespace engine::store::filter::outlook {
 _const auto TypeEnterprise = "outlook-enterprise"_itv;
 _const auto TypePersonal = "outlook-personal"_itv;
 
-}  // namespace engine::store::filter::outlook
+}  // namespace rocketride::store::filter::outlook

@@ -23,7 +23,7 @@
 
 #include "msservices.hpp"
 
-namespace engine::store::filter::outlook {
+namespace rocketride::store::filter::outlook {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -291,4 +291,4 @@ Error IFilterInstance::getData(Entry &entry) noexcept {
     m_data.insert(m_data.begin(), values.begin(), values.end());
     return {};
 }
-}  // namespace engine::store::filter::outlook
+}  // namespace rocketride::store::filter::outlook

@@ -24,6 +24,8 @@
 #include "test.h"
 #include <locale>
 
+namespace rocketride::json {
+
 TEST_CASE("json::convert") {
     SECTION("list") {
         std::list<int> nums = {1, 2, 3, 4, 5};
@@ -55,25 +57,25 @@ TEST_CASE("json::convert") {
 
     SECTION("Optional") {
         // toJson on NullOpt should yield null json::Value
-        REQUIRE(_tj(Opt<Text>()).type() == json::ValueType::nullValue);
+        REQUIRE(_tj(Opt<Text>()).type() == ValueType::nullValue);
 
         // toJson on optional with a value should yield toJson on the held value
         REQUIRE(_tj(Opt<Text>("Text")) == "Text");
 
         // fromJson on a null json::Value should yield NullOpt
-        REQUIRE(_fj<Opt<Text>>(json::Value()) == NullOpt);
+        REQUIRE(_fj<Opt<Text>>(Value()) == NullOpt);
 
         // fromJson on a json::Value should yield an optional with the correct
         // held value
-        REQUIRE(*_fj<Opt<Text>>(json::Value("Text")) == "Text");
+        REQUIRE(*_fj<Opt<Text>>(Value("Text")) == "Text");
     }
 
     SECTION("Error propagation") {
-        json::Value json;
+        Value json;
 
         struct ReturnsSuccess {
             static Error __fromJson(ReturnsSuccess &,
-                                    const json::Value &) noexcept {
+                                    const Value &) noexcept {
                 return {};
             }
         };
@@ -81,14 +83,14 @@ TEST_CASE("json::convert") {
 
         struct ReturnsError {
             static Error __fromJson(ReturnsError &,
-                                    const json::Value &) noexcept {
+                                    const Value &) noexcept {
                 return APERR(Ec::InvalidJson, "Invalid");
             }
         };
         REQUIRE_FALSE(_fjc<ReturnsError>(json));
 
         struct ThrowsNothing {
-            static ThrowsNothing __fromJson(const json::Value &) noexcept(
+            static ThrowsNothing __fromJson(const Value &) noexcept(
                 false) {
                 return ThrowsNothing();
             }
@@ -96,7 +98,7 @@ TEST_CASE("json::convert") {
         REQUIRE(_fjc<ThrowsNothing>(json));
 
         struct ThrowsException {
-            static ThrowsException __fromJson(const json::Value &) noexcept(
+            static ThrowsException __fromJson(const Value &) noexcept(
                 false) {
                 APERR_THROW(Ec::InvalidJson, "Invalid");
             }
@@ -105,50 +107,50 @@ TEST_CASE("json::convert") {
     }
 
     SECTION("Codepoints to UTF-8") {
-        json::Value root;
-        json::Reader reader;
+        Value root;
+        Reader reader;
 
         // Test codepoints <= 0x7f
         REQUIRE(reader.parse("{ \"code\":\"\\u002a\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"*"});
+        REQUIRE(root["code"] == Value{"*"});
 
         REQUIRE(reader.parse("{ \"code\":\"\\u007e\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"~"});
+        REQUIRE(root["code"] == Value{"~"});
 
         REQUIRE(reader.parse("{ \"code\":\"\\u003f\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"?"});
+        REQUIRE(root["code"] == Value{"?"});
 
         // Test codepoints < 0x7ff
         REQUIRE(reader.parse("{ \"code\":\"\\u00fe\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"þ"});
+        REQUIRE(root["code"] == Value{"þ"});
 
         REQUIRE(reader.parse("{ \"code\":\"\\u07ee\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"߮"});
+        REQUIRE(root["code"] == Value{"߮"});
 
         REQUIRE(reader.parse("{ \"code\":\"\\u0111\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"đ"});
+        REQUIRE(root["code"] == Value{"đ"});
 
         // Test codepoints < 0xffff
         REQUIRE(reader.parse("{ \"code\":\"\\u2047\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"⁇"});
+        REQUIRE(root["code"] == Value{"⁇"});
 
         REQUIRE(reader.parse("{ \"code\":\"\\u1234\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"ሴ"});
+        REQUIRE(root["code"] == Value{"ሴ"});
 
         REQUIRE(reader.parse("{ \"code\":\"\\ua1b2\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"ꆲ"});
+        REQUIRE(root["code"] == Value{"ꆲ"});
 
         // Test codepoints < 0x10ffff
         // Seems like code is fixed to max 4 digits, see
         // Reader::decodeUnicodeEscapeSequence
         //  REQUIRE(reader.parse(R"({ "code":"\u10001" })", root, false));
-        //  REQUIRE(root["code"] == ap::Utf8{u8"𐀁"});
+        //  REQUIRE(root["code"] == rocketride::Utf8{u8"𐀁"});
 
         // REQUIRE(reader.parse(R"({ "code":"\u20000" })", root, false));
-        // REQUIRE(root["code"] == ap::Utf8{u8"𠀀"});
+        // REQUIRE(root["code"] == rocketride::Utf8{u8"𠀀"});
 
         // REQUIRE(reader.parse(R"({ "code":"\u1000F" })", root, false));
-        // REQUIRE(root["code"] == ap::Utf8{u8"𐀏"});
+        // REQUIRE(root["code"] == rocketride::Utf8{u8"𐀏"});
     }
 
     SECTION("Value to String") {
@@ -250,3 +252,5 @@ TEST_CASE("json::convert") {
         }
     }
 }
+
+}  // namespace rocketride::json

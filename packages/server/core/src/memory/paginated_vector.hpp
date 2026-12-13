@@ -27,7 +27,7 @@
 #include <memory>
 #include <cassert>
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 /**
  * Interface for data supplier that is going to be used with paginated vector.
@@ -350,4 +350,4 @@ private:
     std::shared_ptr<IPaginatedVectorDataSupplier<Type>> m_dataSupplier;
 };
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

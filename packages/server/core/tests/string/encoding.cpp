@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 TEST_CASE("string::encoding") {
     SECTION("Convert from wchar_t array") {
 #if WIN32
@@ -48,3 +50,5 @@ TEST_CASE("string::encoding") {
 #endif
     }
 }
+
+}  // namespace rocketride::string

@@ -24,9 +24,9 @@
 #include <infra.h>
 #include "test.h"
 
-using namespace engine::keystore;
+namespace rocketride::keystore {
 
-application::Opt optKeyStoreNetUrl{"--url.keystorenet"};
+app::Opt optKeyStoreNetUrl{"--url.keystorenet"};
 _const TextView defaultKeyStoreFile = "kvsfile://data/keystore.json"_tv;
 
 /**
@@ -45,7 +45,7 @@ _const TextView defaultKeyStoreFile = "kvsfile://data/keystore.json"_tv;
  */
 template <class KeystoreClass>
 void runKeyStoreTests(TextView keystoreName) {
-    auto logScope = enableTestLogging(Lvl::KeyStore, Lvl::Connection, Lvl::Tls);
+    auto logScope = test::enableTestLogging(Lvl::KeyStore, Lvl::Connection, Lvl::Tls);
 
     KeystoreClass keystore;
 
@@ -241,7 +241,7 @@ void runKeyStoreTests(TextView keystoreName) {
  */
 template <class KeystoreClass>
 void runKeyStoreServiceTests(TextView keystoreName) {
-    auto logScope = enableTestLogging(Lvl::KeyStore, Lvl::Connection, Lvl::Tls);
+    auto logScope = test::enableTestLogging(Lvl::KeyStore, Lvl::Connection, Lvl::Tls);
 
     auto errorOrKeystore = open(keystoreName);
     if (errorOrKeystore.hasCcode()) throw errorOrKeystore.ccode();
@@ -328,3 +328,5 @@ TEST_CASE("keystoreservice/net", "[.]") {
 TEST_CASE("keystoreservice/file") {
     runKeyStoreServiceTests<KeyStoreFile>(defaultKeyStoreFile);
 }
+
+}  // namespace rocketride::keystore

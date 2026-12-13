@@ -23,11 +23,13 @@
 
 #include "test.h"
 
+namespace rocketride::util {
+
 TEST_CASE("util::ConfigFile") {
-    auto path = _ts(testPath("smb.conf"));
+    auto path = _ts(test::testPath("smb.conf"));
 
     SECTION("Lookup") {
-        auto cfg = util::ConfigFile::open(path);
+        auto cfg = ConfigFile::open(path);
         REQUIRE(cfg);
         REQUIRE(cfg->lookup("[global] workgroup") == "SMITH");
         REQUIRE(cfg->lookup("[global] server string") ==
@@ -45,7 +47,7 @@ TEST_CASE("util::ConfigFile") {
     }
 
     SECTION("Apply") {
-        auto cfg = util::ConfigFile::open(path);
+        auto cfg = ConfigFile::open(path);
         REQUIRE(cfg);
         REQUIRE(cfg->lookup<bool>("[global] dns proxy") == true);
         cfg->apply("[global] dns proxy", false);
@@ -55,18 +57,18 @@ TEST_CASE("util::ConfigFile") {
         res = cfg->lookup<bool>("[global] dns proxy");
         REQUIRE(res == false);
         REQUIRE(!cfg->commit());
-        cfg = util::ConfigFile::open(path);
+        cfg = ConfigFile::open(path);
         res = cfg->lookup<bool>("[global] dns proxy");
         REQUIRE(res == false);
         cfg->apply("[global] dns proxy", true);
         REQUIRE(!cfg->commit());
-        cfg = util::ConfigFile::open(path);
+        cfg = ConfigFile::open(path);
         res = cfg->lookup<bool>("[global] dns proxy");
         REQUIRE(res == true);
     }
 
     SECTION("Remove") {
-        auto cfg = util::ConfigFile::open(path);
+        auto cfg = ConfigFile::open(path);
         REQUIRE(cfg);
         REQUIRE(!cfg->lookup<bool>("[FULL_ARCHIVE] guest ok", true));
         REQUIRE(cfg->lookup<Text>("[FULL_ARCHIVE] create mask") == "0666");
@@ -81,3 +83,5 @@ TEST_CASE("util::ConfigFile") {
         REQUIRE(!cfg->commit());
     }
 }
+
+}  // namespace rocketride::util

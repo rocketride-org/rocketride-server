@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::log {
+namespace rocketride::log {
 
 template <typename Buffer>
 Error unpackLogLevel(Lvl &lvl, const Buffer &buff) noexcept;
@@ -31,4 +31,4 @@ Error unpackLogLevel(Lvl &lvl, const Buffer &buff) noexcept;
 template <typename Buffer>
 void __toString(const Lvl &lvl, Buffer &buff) noexcept;
 
-}  // namespace ap::log
+}  // namespace rocketride::log

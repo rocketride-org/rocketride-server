@@ -23,10 +23,12 @@
 
 #include "test.h"
 
-TEST_CASE("async::Queue") {
-    auto logScope = enableTestLogging(Lvl::Thread);
+namespace rocketride::async {
 
-    async::Queue<int> queue;
+TEST_CASE("async::Queue") {
+    auto logScope = test::enableTestLogging(Lvl::Thread);
+
+    Queue<int> queue;
     REQUIRE(queue.size() == 0);
     REQUIRE(!queue.cancelled());
     queue.push(5);
@@ -54,7 +56,7 @@ TEST_CASE("async::Queue") {
         }
     };
 
-    std::vector<async::Thread> waiters;
+    std::vector<Thread> waiters;
     for (auto i = 0; i < 3; i++) {
         auto &thr =
             waiters.emplace_back(_location, _ts("Waiter #", i), waiterLoop);
@@ -74,3 +76,5 @@ TEST_CASE("async::Queue") {
     REQUIRE(_anyOf(poppedResults, 3));
     REQUIRE(_anyOf(poppedResults, 4));
 }
+
+}  // namespace rocketride::async

@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride {
+
 // Most cases here feed Location string literals, which is the ordinary way the class is
 // used: it holds string_views so that constructing one costs no allocation, and that is
 // only sound while the characters outlive every Error the location is copied into. A view
@@ -38,33 +40,33 @@
 
 TEST_CASE("Location::fileName") {
     SECTION("an unset location has no file name") {
-        ap::Location loc{};
+        Location loc{};
         REQUIRE(!loc);
         REQUIRE(loc.fileName().empty());
     }
 
     SECTION("the directory is stripped") {
-        ap::Location loc{"/usr/src/apLib/Location.hpp", 91, "fileName"};
+        Location loc{"/usr/src/apLib/Location.hpp", 91, "fileName"};
         REQUIRE(loc.fileName() == "Location.hpp");
     }
 
     SECTION("a bare name is its own file name") {
-        ap::Location loc{"Location.hpp", 1, "f"};
+        Location loc{"Location.hpp", 1, "f"};
         REQUIRE(loc.fileName() == "Location.hpp");
     }
 
     SECTION("a trailing separator leaves no file name") {
-        ap::Location loc{"/usr/src/apLib/", 1, "f"};
+        Location loc{"/usr/src/apLib/", 1, "f"};
         REQUIRE(loc.fileName().empty());
     }
 
     SECTION("a lone separator leaves no file name") {
-        ap::Location loc{"/", 1, "f"};
+        Location loc{"/", 1, "f"};
         REQUIRE(loc.fileName().empty());
     }
 
     SECTION("full path mode keeps the directory") {
-        ap::Location loc{"/usr/src/apLib/Location.hpp", 91, "fileName", true};
+        Location loc{"/usr/src/apLib/Location.hpp", 91, "fileName", true};
         REQUIRE(loc.fileName() == "/usr/src/apLib/Location.hpp");
     }
 
@@ -75,7 +77,7 @@ TEST_CASE("Location::fileName") {
         const std::string buffer{"/usr/src/apLib/Location.hpp and more text"};
         const std::string_view path =
             std::string_view{buffer}.substr(0, buffer.find(' '));
-        ap::Location loc{path, 91, "fileName"};
+        Location loc{path, 91, "fileName"};
         REQUIRE(loc.fileName() == "Location.hpp");
     }
 
@@ -83,25 +85,25 @@ TEST_CASE("Location::fileName") {
         const std::string buffer{"/usr/src/apLib/Location.hpp and more text"};
         const std::string_view path =
             std::string_view{buffer}.substr(0, buffer.find(' '));
-        ap::Location loc{path, 91, "fileName", true};
+        Location loc{path, 91, "fileName", true};
         REQUIRE(loc.fileName() == "/usr/src/apLib/Location.hpp");
     }
 
 #if ROCKETRIDE_PLAT_WIN
     SECTION("a backslash divides a path on Windows") {
-        ap::Location loc{"E:\\dev\\apLib\\Location.hpp", 91, "fileName"};
+        Location loc{"E:\\dev\\apLib\\Location.hpp", 91, "fileName"};
         REQUIRE(loc.fileName() == "Location.hpp");
     }
 
     SECTION("mixed separators split on the last one") {
-        ap::Location loc{"E:\\dev/apLib\\Location.hpp", 1, "f"};
+        Location loc{"E:\\dev/apLib\\Location.hpp", 1, "f"};
         REQUIRE(loc.fileName() == "Location.hpp");
     }
 
     // A drive with no separator after it: "C:Location.hpp" names a file relative to the
     // current directory *of drive C*, so the drive is part of the path and not of the name.
     SECTION("a drive-relative path keeps only the name") {
-        ap::Location loc{"C:Location.hpp", 1, "f"};
+        Location loc{"C:Location.hpp", 1, "f"};
         REQUIRE(loc.fileName() == "Location.hpp");
     }
 #endif
@@ -109,72 +111,72 @@ TEST_CASE("Location::fileName") {
 
 TEST_CASE("Location accessors") {
     SECTION("line and function are returned as given") {
-        ap::Location loc{"/usr/src/apLib/Location.hpp", 91, "fileName"};
+        Location loc{"/usr/src/apLib/Location.hpp", 91, "fileName"};
         REQUIRE(loc.line() == 91);
         REQUIRE(loc.function() == "fileName");
     }
 
     SECTION("an unset location is false, a set one is true") {
-        REQUIRE(!ap::Location{});
-        REQUIRE(ap::Location{"a.cpp", 1, "f"});
+        REQUIRE(!Location{});
+        REQUIRE(Location{"a.cpp", 1, "f"});
     }
 
     SECTION("locations compare on all three fields") {
-        const ap::Location loc{"a.cpp", 1, "f"};
-        REQUIRE(loc == ap::Location{"a.cpp", 1, "f"});
-        REQUIRE(loc != ap::Location{"a.cpp", 2, "f"});
-        REQUIRE(loc != ap::Location{"b.cpp", 1, "f"});
-        REQUIRE(loc != ap::Location{"a.cpp", 1, "g"});
+        const Location loc{"a.cpp", 1, "f"};
+        REQUIRE(loc == Location{"a.cpp", 1, "f"});
+        REQUIRE(loc != Location{"a.cpp", 2, "f"});
+        REQUIRE(loc != Location{"b.cpp", 1, "f"});
+        REQUIRE(loc != Location{"a.cpp", 1, "g"});
     }
 
     // Ordering exists so a location can key a container: same file sorts by line.
     SECTION("ordering groups by path then line") {
-        REQUIRE(ap::Location{"a.cpp", 1, "f"} < ap::Location{"a.cpp", 2, "f"});
-        REQUIRE(ap::Location{"a.cpp", 9, "f"} < ap::Location{"b.cpp", 1, "f"});
-        REQUIRE(!(ap::Location{"a.cpp", 2, "f"} < ap::Location{"a.cpp", 1, "f"}));
+        REQUIRE(Location{"a.cpp", 1, "f"} < Location{"a.cpp", 2, "f"});
+        REQUIRE(Location{"a.cpp", 9, "f"} < Location{"b.cpp", 1, "f"});
+        REQUIRE(!(Location{"a.cpp", 2, "f"} < Location{"a.cpp", 1, "f"}));
     }
 }
 
 TEST_CASE("Location::operator||") {
-    const ap::Location caller{"caller.cpp", 10, "caller"};
-    const ap::Location callee{"callee.cpp", 20, "callee"};
+    const Location caller{"caller.cpp", 10, "caller"};
+    const Location callee{"callee.cpp", 20, "callee"};
 
     SECTION("a set right-hand side wins") {
         REQUIRE((caller || callee) == callee);
     }
 
     SECTION("an unset right-hand side leaves the left in place") {
-        REQUIRE((caller || ap::Location{}) == caller);
+        REQUIRE((caller || Location{}) == caller);
     }
 
     SECTION("two unset locations stay unset") {
-        REQUIRE(!(ap::Location{} || ap::Location{}));
+        REQUIRE(!(Location{} || Location{}));
     }
 }
 
 TEST_CASE("Location::sanitizeFunctionName") {
     SECTION("an ordinary name is left alone") {
-        REQUIRE(ap::Location::sanitizeFunctionName("fileName") == "fileName");
+        REQUIRE(Location::sanitizeFunctionName("fileName") == "fileName");
     }
 
     // Lambda type names are long, unstable and useless in a log line, so everything from
     // the '<' onwards collapses to a marker.
     SECTION("a lambda collapses to a marker") {
-        REQUIRE(ap::Location::sanitizeFunctionName("pybind11_init::<lambda_96>::operator()") ==
+        REQUIRE(Location::sanitizeFunctionName("pybind11_init::<lambda_96>::operator()") ==
                 "pybind11_init::[lambda]");
     }
 
     SECTION("an unclosed angle bracket is not a lambda") {
-        REQUIRE(ap::Location::sanitizeFunctionName("operator<") == "operator<");
+        REQUIRE(Location::sanitizeFunctionName("operator<") == "operator<");
     }
 
     SECTION("an empty name stays empty") {
-        REQUIRE(ap::Location::sanitizeFunctionName("").empty());
+        REQUIRE(Location::sanitizeFunctionName("").empty());
     }
 }
 
 TEST_CASE("Location::toString") {
-    const ap::Location loc{"/usr/src/apLib/Location.hpp", 91, "renderLine"};
+    const Location loc{"/usr/src/apLib/Location.hpp", 91, "renderLine"};
 
     SECTION("file and function together") {
         Text buff;
@@ -201,16 +203,18 @@ TEST_CASE("Location::toString") {
     }
 
     SECTION("full path mode keeps the directory") {
-        const ap::Location loc{"/usr/src/apLib/Location.hpp", 91, "renderLine", true};
+        const Location loc{"/usr/src/apLib/Location.hpp", 91, "renderLine", true};
         Text buff;
         loc.toString(buff, true, true);
         REQUIRE(buff == "/usr/src/apLib/Location.hpp:91-renderLine");
     }
 
     SECTION("a lambda function name is sanitized in the rendered output") {
-        const ap::Location loc{"a.cpp", 1, "pybind11_init::<lambda_96>::operator()"};
+        const Location loc{"a.cpp", 1, "pybind11_init::<lambda_96>::operator()"};
         Text buff;
         loc.toString(buff, true, false);
         REQUIRE(buff == "pybind11_init::[lambda]");
     }
 }
+
+}  // namespace rocketride

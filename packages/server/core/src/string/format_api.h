@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Type safe prinft style formater api
 template <size_t MaxFields = Format::DefMaxFields, typename BufferType,
@@ -70,4 +70,4 @@ inline auto format(TextView fmt, Args &&...args) noexcept {
     return format(FormatOptions{}, fmt, std::forward<Args>(args)...);
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string

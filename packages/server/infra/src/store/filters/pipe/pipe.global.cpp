@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::pipe {
+namespace rocketride::store::filter::pipe {
 //-------------------------------------------------------------------------
 /// @details
 ///     In the PIPELINE mode, Loads the Python module 'ai.web.metrics',
@@ -142,4 +142,4 @@ Error IFilterGlobal::callMetrics(const Text &hookName, size_t pipeId,
 
     return callPython(python);
 }
-}  // namespace engine::store::filter::pipe
+}  // namespace rocketride::store::filter::pipe

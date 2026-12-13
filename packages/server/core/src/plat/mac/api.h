@@ -23,10 +23,10 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 ErrorOr<Text> osVersion() noexcept;
 std::vector<file::Path> getModulePaths() noexcept;
 Text renderSoname(TextView libName, int version) noexcept;
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

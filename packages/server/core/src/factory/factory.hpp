@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Generic factory create method forwards all args to the assumed
 // present static factory api in the type, and returns a wrapped
@@ -154,4 +154,4 @@ inline Ptr<T> Factory::objectWrapper(Location location, F *instance) noexcept {
     return Ptr<T>{_polyCast<T *>(instance), &Factory::objectDeleter};
 }
 
-}  // namespace ap
+}  // namespace rocketride

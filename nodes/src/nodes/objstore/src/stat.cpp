@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #include "base.hpp"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 //---------------------------------------------------------------------
 /// @details
 ///		Determines existence of the entry
@@ -62,4 +62,4 @@ ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
     if (objectsResp.IsSuccess()) return false;
     return true;
 }
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

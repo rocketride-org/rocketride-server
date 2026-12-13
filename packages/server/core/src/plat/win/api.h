@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 Text hostName() noexcept;
 uint32_t cpuCount() noexcept;
@@ -57,4 +57,4 @@ struct ProcessorIdentifier {
 };
 ErrorOr<ProcessorIdentifier> processorIdentifier() noexcept;
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

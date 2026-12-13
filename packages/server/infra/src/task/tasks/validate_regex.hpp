@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::validateRegex {
+namespace rocketride::task::validate_regex {
 //-------------------------------------------------------------------------
 /// @details
 ///		Validates a PCRE regex. Not implemented: the
@@ -57,4 +57,4 @@ protected:
     }
 };
 
-}  // namespace engine::task::validateRegex
+}  // namespace rocketride::task::validate_regex

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Size literals
 constexpr Size operator""_tb(long double count) noexcept {
@@ -62,4 +62,4 @@ inline Url operator""_url(const char *str, std::size_t count) noexcept {
     return {TextView{str, count}};
 }
 
-}  // namespace ap
+}  // namespace rocketride

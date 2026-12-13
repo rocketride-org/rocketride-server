@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::plat::lin {
+namespace rocketride::plat::lin {
 
 void init() noexcept {
     // Crashpad starts once, as early as possible, so a fault during startup is
@@ -49,4 +49,4 @@ void init() noexcept {
 
 void deinit() noexcept { minidumpDeregister(); }
 
-}  // namespace ap::plat::lin
+}  // namespace rocketride::plat::lin

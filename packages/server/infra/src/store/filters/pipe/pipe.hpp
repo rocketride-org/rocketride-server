@@ -31,7 +31,7 @@
 //-----------------------------------------------------------------------------
 // Define the types for the pipe
 //-----------------------------------------------------------------------------
-namespace engine::store::filter::pipe {
+namespace rocketride::store::filter::pipe {
 class IFilterGlobal;
 class IFilterInstance;
 
@@ -150,4 +150,4 @@ public:
     //-----------------------------------------------------------------
     Debugger debugger;
 };
-}  // namespace engine::store::filter::pipe
+}  // namespace rocketride::store::filter::pipe

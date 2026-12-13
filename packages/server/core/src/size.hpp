@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // The Size class represents a type safe Size, useful for ensuring the
 // arguments you pass to functions can be type safe, for instances
@@ -300,18 +300,18 @@ protected:
     ValueType m_byteValue;
 };
 
-}  // namespace ap
+}  // namespace rocketride
 
 namespace std {
 // Specialize std::numeric_limits for Size
 template <>
-class numeric_limits<::ap::Size> {
+class numeric_limits<::rocketride::Size> {
 public:
-    static constexpr ::ap::Size min() noexcept {
-        return {::ap::MinValue<::ap::Size::ValueType>};
+    static constexpr ::rocketride::Size min() noexcept {
+        return {::rocketride::MinValue<::rocketride::Size::ValueType>};
     }
-    static constexpr ::ap::Size max() noexcept {
-        return {::ap::MaxValue<::ap::Size::ValueType>};
+    static constexpr ::rocketride::Size max() noexcept {
+        return {::rocketride::MaxValue<::rocketride::Size::ValueType>};
     }
 };
 }  // namespace std

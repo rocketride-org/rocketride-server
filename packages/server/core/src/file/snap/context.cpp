@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::file::snap {
+namespace rocketride::file::snap {
 
 void Context::__toJson(json::Value &val) const noexcept {
     val = json::objectValue;
@@ -43,4 +43,4 @@ Error Context::__fromJson(Context &ctx, const json::Value &val) noexcept {
     return buildMaps(ctx.snaps, ctx.vols, ctx.mounts);
 }
 
-}  // namespace ap::file::snap
+}  // namespace rocketride::file::snap

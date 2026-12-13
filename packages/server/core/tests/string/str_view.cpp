@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 using ResultVector = std::vector<std::string_view>;
 
 TEST_CASE("string::StrView") {
@@ -187,7 +189,7 @@ TEST_CASE("string::StrView") {
     }
 
     SECTION("tokenize") {
-        using namespace string::view;
+        using namespace view;
 
 #if 0
 		SECTION("Tokenize trim space delimiter") {
@@ -318,7 +320,7 @@ TEST_CASE("string::StrView") {
 
                 CLASSIFY = 64);
 
-            auto result = tokenizeEnum<1, 256>(string::StrView{rawEnumtr});
+            auto result = tokenizeEnum<1, 256>(StrView{rawEnumtr});
             REQUIRE(result.size() == 256);
             REQUIRE(result[0] == "");
             REQUIRE(result[1] == "ERROR");
@@ -613,3 +615,5 @@ TEST_CASE("string::StrView") {
         REQUIRE_FALSE(""_tv == "abc"_tv);
     }
 }
+
+}  // namespace rocketride::string

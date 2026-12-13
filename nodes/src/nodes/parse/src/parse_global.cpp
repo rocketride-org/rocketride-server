@@ -25,7 +25,7 @@
 
 #include "parse.hpp"
 
-namespace engine::store::filter::parse {
+namespace rocketride::store::filter::parse {
 //-------------------------------------------------------------------------
 /// @details
 ///		Begins the filter operation
@@ -52,4 +52,4 @@ Error IFilterGlobal::endFilterGlobal() noexcept {
     return ccode;
 }
 
-}  // namespace engine::store::filter::parse
+}  // namespace rocketride::store::filter::parse

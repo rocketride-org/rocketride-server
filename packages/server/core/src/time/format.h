@@ -23,10 +23,10 @@
 
 #pragma once
 
-namespace ap::time {
+namespace rocketride::time {
 
 ROCKETRIDE_CORE_API Text formatDateTime(SystemStamp time, const Text &fmt = DEF_FMT) noexcept;
 ROCKETRIDE_CORE_API ErrorOr<SystemStamp> parseDateTime(const Text &date,
                                                        const Text &fmt) noexcept;
 
-}  // namespace ap::time
+}  // namespace rocketride::time

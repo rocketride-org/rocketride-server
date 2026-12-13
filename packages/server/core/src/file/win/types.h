@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 struct PlatStatInfo final : public ::WIN32_FIND_DATAW {
     PlatStatInfo(const ::WIN32_FIND_DATAW& info) noexcept {
@@ -40,4 +40,4 @@ struct PlatStatInfo final : public ::WIN32_FIND_DATAW {
 typedef struct {
 } PlatMntEntInfo;
 
-}  // namespace ap::file
+}  // namespace rocketride::file

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::flags {
+namespace rocketride::flags {
 //------------------------------------------------------------------------
 /// @details
 ///		Define the flags for objects - these flags are also
@@ -56,4 +56,4 @@ public:
     _const uint32_t DELETED = BIT(0);
     _const uint32_t SCANNED = BIT(1);
 };
-}  // namespace ap::flags
+}  // namespace rocketride::flags

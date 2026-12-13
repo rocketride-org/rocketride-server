@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory::adapter {
+namespace rocketride::memory::adapter {
 
 template <size_t HashT, typename IBackingT>
 inline decltype(auto) operator<<(crypto::Api<HashT> &out,
@@ -35,4 +35,4 @@ inline decltype(auto) operator<<(crypto::Api<HashT> &out,
     return in;
 }
 
-}  // namespace ap::memory::adapter
+}  // namespace rocketride::memory::adapter

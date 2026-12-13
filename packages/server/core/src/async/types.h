@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 using Tid = std::thread::id;
 using Pid = uint32_t;
@@ -45,4 +45,4 @@ using SystemTid = HANDLE;
 using SystemTid = pthread_t;
 #endif
 
-}  // namespace ap::async
+}  // namespace rocketride::async

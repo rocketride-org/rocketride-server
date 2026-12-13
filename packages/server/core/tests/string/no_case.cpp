@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 // Verify that equality is case-insensitive whether the iText or iTextView
 // occurs on the left-hand or right-hand side
 TEST_CASE("Case-insensitive equality") {
@@ -86,3 +88,5 @@ TEST_CASE("Case-insensitive inequality") {
         REQUIRE_FALSE(iText("cat") != iText("CAT"));
     }
 }
+
+}  // namespace rocketride::string

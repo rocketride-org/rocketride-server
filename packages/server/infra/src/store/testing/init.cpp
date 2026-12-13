@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::test {
+namespace rocketride::test {
 //-------------------------------------------------------------------------
 /// @details
 ///		Deinitialize the storage engine - removes all storage related
@@ -64,4 +64,4 @@ void init() noexcept {
 
     return;
 }
-}  // namespace engine::test
+}  // namespace rocketride::test

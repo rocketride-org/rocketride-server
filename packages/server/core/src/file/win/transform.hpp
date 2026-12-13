@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 inline void __transform(StatInfo &info, const ::WIN32_FIND_DATAW &platInfo,
                         const Path &path) noexcept {
@@ -143,4 +143,4 @@ inline void __toJson(const PlatStatInfo &info, json::Value &val) noexcept {
     val["cAlternateFileName"] = _tj(_ts(info.cAlternateFileName));
 }
 
-}  // namespace ap::file
+}  // namespace rocketride::file

@@ -23,14 +23,14 @@
 
 #pragma once
 
-namespace engine::python {
+namespace rocketride::python {
 namespace py = pybind11;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		Get the root directory where the python files are located
 //-------------------------------------------------------------------------
-inline file::Path rootDir() noexcept { return application::execDir(); }
+inline file::Path rootDir() noexcept { return app::execDir(); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -48,7 +48,7 @@ void setProcessCommandLineResults(Error &ccode) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
-///		Intern a file or function name for an ap::Location built from
+///		Intern a file or function name for an rocketride::Location built from
 ///		Python. Location holds string_views, so the text must live for
 ///		the process; the returned view is permanently valid. One pool
 ///		for the whole engine (see init.cpp for why it is leaked).
@@ -70,4 +70,4 @@ std::vector<Text> filterEngineOptions(const std::vector<Text> &args);
 
 ErrorOr<py::object> loadModule(const Text &module,
                                bool configureModule = false) noexcept;
-}  // namespace engine::python
+}  // namespace rocketride::python

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::monitor {
+namespace rocketride::monitor {
 //-------------------------------------------------------------------------
 // Counts is a generic class that tracks counts completed/faled, etc
 // these counts can be anything, they are job specific
@@ -253,4 +253,4 @@ private:
     //-------------------------------------------------------------
     mutable util::Throughput m_rate{200, 5s};
 };
-}  // namespace engine::monitor
+}  // namespace rocketride::monitor

@@ -28,7 +28,7 @@
 #include "pipetask.output.ipp"
 #include "pipetask.process.ipp"
 
-namespace engine::task {
+namespace rocketride::task {
 //-------------------------------------------------------------------------
 /// @details
 ///		Sets the number of threads that can be run through the
@@ -50,4 +50,4 @@ template class IPipeTask<Lvl::JobPermissions>;
 template class IPipeTask<Lvl::JobPipeline>;
 template class IPipeTask<Lvl::JobScan>;
 template class IPipeTask<Lvl::JobStat>;
-}  // namespace engine::task
+}  // namespace rocketride::task

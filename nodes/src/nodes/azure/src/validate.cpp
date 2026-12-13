@@ -23,7 +23,7 @@
 
 #include "azure.hpp"
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -173,4 +173,4 @@ Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
     // Run the test if needed
     return Parent::validateConfig(syntaxOnly);
 }
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

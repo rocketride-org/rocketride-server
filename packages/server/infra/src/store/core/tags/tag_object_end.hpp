@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Defines the object end tag
@@ -75,4 +75,4 @@ public:
     //-----------------------------------------------------------------
     TAG_OBJECT_END(Error ccode) { build(this, ccode); }
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

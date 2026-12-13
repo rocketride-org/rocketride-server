@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 template <typename Input>
 class InputStreamBuf : public std::streambuf, public ChildOf<Input> {
@@ -106,4 +106,4 @@ protected:
     }
 };
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

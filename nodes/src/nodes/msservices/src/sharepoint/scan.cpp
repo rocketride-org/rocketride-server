@@ -23,7 +23,7 @@
 
 #include "msservices.hpp"
 
-namespace engine::store::filter::sharepoint {
+namespace rocketride::store::filter::sharepoint {
 //-----------------------------------------------------------------
 /// @details
 ///        Perform a scan for objects Call the callback with each
@@ -37,10 +37,10 @@ namespace engine::store::filter::sharepoint {
 Error IFilterEndpoint::scanObjects(Path &path,
                                    const ScanAddObject &callback) noexcept {
     // Create getSyncToken callback
-    const msNode::GetSyncTokenCallBack getSyncTokenFn =
+    const msservices::GetSyncTokenCallBack getSyncTokenFn =
         [this](TextView key) -> ErrorOr<Text> { return getSyncToken(key); };
     // Create setSyncToken callback
-    const msNode::SetSyncTokenCallBack setSyncTokenFn =
+    const msservices::SetSyncTokenCallBack setSyncTokenFn =
         [this](TextView key, TextView value) -> Error {
         return setSyncToken(key, value);
     };
@@ -53,4 +53,4 @@ Error IFilterEndpoint::scanObjects(Path &path,
 
     return {};
 }
-}  // namespace engine::store::filter::sharepoint
+}  // namespace rocketride::store::filter::sharepoint

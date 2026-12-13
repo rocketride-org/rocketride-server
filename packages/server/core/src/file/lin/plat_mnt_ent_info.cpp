@@ -23,8 +23,8 @@
 
 #include <core.h>
 
-using namespace ap;
-using namespace ap::file;
+using namespace rocketride;
+using namespace rocketride::file;
 
 namespace {
 
@@ -36,7 +36,7 @@ _const auto MntSysBlockRemovablePostfix = "/removable"_tv;
 
 }  // namespace
 
-namespace ap::file {
+namespace rocketride::file {
 
 // Obtain refreshed information about the mounted file systems
 SharedPtr<MntEntInfoCache> refreshMounting() noexcept {
@@ -105,4 +105,4 @@ SharedPtr<MntEntInfoCache> refreshMounting() noexcept {
     return result;
 }
 
-}  // namespace ap::file
+}  // namespace rocketride::file

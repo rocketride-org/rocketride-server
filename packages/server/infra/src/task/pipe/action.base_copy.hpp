@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::actionBaseCopy {
+namespace rocketride::task::action::base_copy {
 //-------------------------------------------------------------------------
 /// @details
 ///		Defines the action.copy action
@@ -57,4 +57,4 @@ public:
     ErrorOr<Entry> processLine(TextView line,
                                const Url &parent) noexcept override;
 };
-}  // namespace engine::task::actionBaseCopy
+}  // namespace rocketride::task::action::base_copy

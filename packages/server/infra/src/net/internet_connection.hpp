@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::net {
+namespace rocketride::net {
 
 // Wraps both platform specific Socket implementation and TLS connection
 // implementation in a wrapper class to unify access to both classes which
@@ -100,4 +100,4 @@ private:
     Variant<Socket, TlsConnection> m_underlyingType;
 };
 
-}  // namespace engine::net
+}  // namespace rocketride::net

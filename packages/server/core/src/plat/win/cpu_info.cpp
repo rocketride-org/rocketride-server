@@ -24,7 +24,7 @@
 #include <core.h>
 #include <intrin.h>
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 std::array<uint32_t, 4> CpuInfo::cpuid(int leaf) noexcept {
     // Use __cpuidex instead of __cpuid because the latter clears the ECX
@@ -55,4 +55,4 @@ uint32_t CpuInfo::cpuidExMax() noexcept {
     return _cast<uint32_t>(ids[0]);
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

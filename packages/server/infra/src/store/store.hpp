@@ -45,7 +45,7 @@
 #endif
 
 //-----------------------------------------------------------------------------
-// Includes all the header files to support the engine::store namespace
+// Includes all the header files to support the rocketride::store namespace
 //-----------------------------------------------------------------------------
 #include "./core/types.hpp"
 #include "./core/tags.hpp"
@@ -85,7 +85,7 @@
 #include "./testing/init.hpp"
 #include "./testing/container.hpp"
 
-namespace engine::store {
+namespace rocketride::store {
 Error init() noexcept;
 void deinit() noexcept;
-}  // namespace engine::store
+}  // namespace rocketride::store

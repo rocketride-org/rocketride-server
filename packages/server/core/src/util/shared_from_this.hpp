@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // This simple class makes the standard shared from this class a little
 // easier to use
@@ -50,4 +50,4 @@ public:
     auto thisPtr() const noexcept { return thisWPtr().lock(); }
 };
 
-}  // namespace ap
+}  // namespace rocketride

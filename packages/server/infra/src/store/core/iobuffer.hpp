@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 ///	@details
 ///		Define our buffer queue item
@@ -58,4 +58,4 @@ struct IOBuffer {
     //-----------------------------------------------------------------
     Byte data[1];
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

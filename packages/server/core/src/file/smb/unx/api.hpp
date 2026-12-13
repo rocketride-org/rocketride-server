@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::smb {
+namespace rocketride::file::smb {
 
 inline Error init(const Text &username, const Text &password) noexcept {
     return client().init(username, password);
@@ -40,4 +40,4 @@ inline ErrorOr<std::vector<Text>> enumShares(
     return client().enumShares(share, originalShareName);
 }
 
-}  // namespace ap::file::smb
+}  // namespace rocketride::file::smb

@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 //-----------------------------------------------------------------
 /// @details
 ///		Begins the endpoint and does some checking to make sure
@@ -88,4 +88,4 @@ template <log::Lvl LvlT>
 ErrorOr<std::list<Text>> IBaseInstance<LvlT>::outputPermissions() noexcept {
     return permissions.outputPermissions(m_endpoint.permissionInfo, m_endpoint);
 }
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::time {
+namespace rocketride::time {
 
 // Convert a duration to a string
 template <typename Buffer>
@@ -82,4 +82,4 @@ inline Error Duration::__fromString(Duration &dur, const Buffer &buf) noexcept {
     return convertInterval(3);
 }
 
-}  // namespace ap::time
+}  // namespace rocketride::time

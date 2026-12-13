@@ -46,11 +46,13 @@
 
 #include "test.h"
 
+namespace rocketride::python {
+
 namespace py = pybind11;
 
 // Named rather than anonymous: a unity build puts this file in one unit with
 // profiler.cpp, whose anonymous namespace would then be this one too
-namespace thread_names {
+namespace {
 
 // Every wait is bounded: a deadlock in a GIL path must fail the run, not hang
 constexpr auto kTimeout = std::chrono::seconds(60);
@@ -63,7 +65,7 @@ struct Names {
 
 /// The calling thread's name in the engine
 std::string engineName() {
-    return std::string{ap::async::getCurrentThreadName()};
+    return std::string{async::getCurrentThreadName()};
 }
 
 /// The calling thread's name in Python; GIL must be held
@@ -142,7 +144,6 @@ Names fromPythonThread(const char *name, bool engineFirst) {
 import threading as _rr_threading
 import engtest_thread_names as _rr_thread_names
 
-
 def rr_thread_names_run(name, engine_first):
     seen = []
     # daemon: a worker stuck in a GIL path must not hold up Py_FinalizeEx()
@@ -166,23 +167,23 @@ def rr_thread_names_run(name, engine_first):
     return names;
 }
 
-}  // namespace thread_names
+}  // namespace
 
 // Called from a thread Python started: the engine side of that thread
 PYBIND11_EMBEDDED_MODULE(engtest_thread_names, m) {
     m.def("enter_engine", [](bool engineFirst) {
         if (engineFirst)
-            (void)thread_names::engineName();
+            (void)engineName();
 
-        thread_names::Names names;
+        Names names;
         {
             // The engine's entry from Python, as a pipe write takes it
-            engine::python::UnlockPython unlock;
-            names.engine = thread_names::engineName();
+            python::UnlockPython unlock;
+            names.engine = engineName();
 
             // On to a Python node, as the engine does, through the real seam
             if (callPython(localfcn()->Error {
-                    names.python = thread_names::pythonName();
+                    names.python = pythonName();
                     return {};
                 }))
                 names.python = "<callPython failed>";
@@ -195,7 +196,7 @@ PYBIND11_EMBEDDED_MODULE(engtest_thread_names, m) {
 // A thread Python started keeps Python's name, and the engine takes it too.
 //-----------------------------------------------------------------------------
 TEST_CASE("python::thread_names::python_thread") {
-    auto names = thread_names::fromPythonThread("rr-py-thread", false);
+    auto names = fromPythonThread("rr-py-thread", false);
 
     CHECK(names.engine == "rr-py-thread");
     CHECK(names.python == "rr-py-thread");
@@ -206,7 +207,7 @@ TEST_CASE("python::thread_names::python_thread") {
 // UnlockPython: the placeholder it started with gives way to Python's name.
 //-----------------------------------------------------------------------------
 TEST_CASE("python::thread_names::python_thread_engine_first") {
-    auto names = thread_names::fromPythonThread("rr-py-engine-first", true);
+    auto names = fromPythonThread("rr-py-engine-first", true);
 
     CHECK(names.engine == "rr-py-engine-first");
     CHECK(names.python == "rr-py-engine-first");
@@ -216,10 +217,10 @@ TEST_CASE("python::thread_names::python_thread_engine_first") {
 // A thread the engine started gives its name to Python.
 //-----------------------------------------------------------------------------
 TEST_CASE("python::thread_names::engine_thread") {
-    auto state = std::make_shared<thread_names::State>();
+    auto state = std::make_shared<State>();
     auto thread =
-        std::make_unique<ap::async::Thread>(_location, "rr-engine", [state] {
-            state->names = thread_names::bothNames();
+        std::make_unique<async::Thread>(_location, "rr-engine", [state] {
+            state->names = bothNames();
             state->done.signal();
         });
     REQUIRE_NO_ERROR(thread->start());
@@ -240,9 +241,9 @@ TEST_CASE("python::thread_names::engine_thread") {
 // A thread neither side started keeps the engine's placeholder on both sides.
 //-----------------------------------------------------------------------------
 TEST_CASE("python::thread_names::foreign_thread") {
-    auto state = std::make_shared<thread_names::State>();
+    auto state = std::make_shared<State>();
     std::thread thread([state] {
-        state->names = thread_names::bothNames();
+        state->names = bothNames();
         state->done.signal();
     });
 
@@ -256,3 +257,5 @@ TEST_CASE("python::thread_names::foreign_thread") {
     CHECK(state->names.engine == "External");
     CHECK(state->names.python == "External");
 }
+
+}  // namespace rocketride::python

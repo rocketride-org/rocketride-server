@@ -24,7 +24,9 @@
 
 #include "test.h"
 
-using namespace engine::store::pipeline;
+namespace rocketride::store {
+
+using namespace rocketride::store::pipeline;
 
 namespace {
 
@@ -172,3 +174,5 @@ TEST_CASE("PipelineConfig::resolveSecureParameters") {
         REQUIRE_FALSE(pipeline.root()["pipeline"].isMember("components"));
     }
 }
+
+}  // namespace rocketride::store

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index {
+namespace rocketride::index {
 // Do not continue matching multiword searches or gathering match context across
 // metadata boundaries
 inline bool isMultiwordBoundary(WordId value) noexcept {
@@ -164,4 +164,4 @@ match::MatchContext getMatchContext(const db::WordDb<WordDbModeT> &wordDb,
                            matchStart, matchLength, words, includeMatch, trim);
 }
 
-}  // namespace engine::index
+}  // namespace rocketride::index

@@ -23,7 +23,7 @@
 
 #include "test.h"
 
-using namespace time;
+namespace rocketride::time {
 
 TEST_CASE("time::Duration") {
     SECTION("To string") {
@@ -66,3 +66,5 @@ TEST_CASE("time::Duration") {
         REQUIRE(_fs<Duration>("-1.5h") == -90min);
     }
 }
+
+}  // namespace rocketride::time

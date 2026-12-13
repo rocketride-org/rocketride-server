@@ -23,10 +23,10 @@
 
 #include "catch.hpp"
 #include "test.h"
-#include <application/mainstub.ipp>
+#include <app/mainstub.ipp>
 #include "test_main.ipp"
 
-namespace ap::application {
+namespace rocketride::app {
 
 ErrorCode Main() {
     // This binary links core statically - a node would load a 2nd engine
@@ -35,4 +35,4 @@ ErrorCode Main() {
     return TestMain();
 }
 
-}  // namespace ap::application
+}  // namespace rocketride::app

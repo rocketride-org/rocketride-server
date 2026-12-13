@@ -23,10 +23,10 @@
 
 #pragma once
 
-namespace ap::memory::traits {
+namespace rocketride::memory::traits {
 
 // Bridge ap traits here
-using namespace ::ap::traits;
+using namespace ::rocketride::traits;
 
 // __toData user api hooks
 template <typename ArgType, typename BufferType>
@@ -60,4 +60,4 @@ _const auto HasValidateV =
     traits::IsDetectedExact<Error, traits::DetectValidateMethod, T>{} ||
     traits::IsDetectedExact<void, traits::DetectValidateMethod, T>{};
 
-}  // namespace ap::memory::traits
+}  // namespace rocketride::memory::traits

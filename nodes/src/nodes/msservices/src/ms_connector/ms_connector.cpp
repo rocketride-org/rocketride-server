@@ -23,7 +23,7 @@
 
 #include "msservices.hpp"
 
-namespace engine::store::filter::msNode {
+namespace rocketride::store::filter::msservices {
 using namespace utility;
 using namespace web::http;
 using namespace web::http::client;
@@ -936,11 +936,11 @@ void MsNode::waitBeforeNextRequestThrottled(http_response &response) noexcept {
 
     try {
         int value = std::stoi(waitInSec.c_str());
-        ap::async::sleep(time::seconds(value));
+        async::sleep(time::seconds(value));
     } catch (...) {
         // stoi failed, sleep for 60 seconds
-        ap::async::sleep(time::seconds(DEFAULT_THROTTLE_WAIT));
+        async::sleep(time::seconds(DEFAULT_THROTTLE_WAIT));
     }
 }
 
-}  // namespace engine::store::filter::msNode
+}  // namespace rocketride::store::filter::msservices

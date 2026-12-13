@@ -23,7 +23,7 @@
 
 #include "test.h"
 
-using namespace async;
+namespace rocketride::async {
 
 TEST_CASE("async::Lock") {
     SECTION("std::mutex") {
@@ -101,3 +101,5 @@ TEST_CASE("async::Lock") {
         REQUIRE(lock2.ownedByMe() == false);
     }
 }
+
+}  // namespace rocketride::async

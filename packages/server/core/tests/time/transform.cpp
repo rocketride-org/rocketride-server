@@ -23,8 +23,10 @@
 
 #include "test.h"
 
+namespace rocketride::time {
+
 TEST_CASE("timespec conversions") {
-    using namespace ap::time;
+    using namespace rocketride::time;
 
     // Verify lossless conversion between timespec and Duration
     _using(const Duration duration{date::days{7}}) {
@@ -59,7 +61,7 @@ TEST_CASE("timespec conversions") {
 }
 
 TEST_CASE("timeval conversions") {
-    using namespace ap::time;
+    using namespace rocketride::time;
 
     // Verify lossless conversion between timeval and Duration
     _using(const Duration duration{date::days{7}}) {
@@ -92,3 +94,5 @@ TEST_CASE("timeval conversions") {
         requireEquals(tv, tv2);
     }
 }
+
+}  // namespace rocketride::time

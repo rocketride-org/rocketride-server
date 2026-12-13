@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::icu {
+namespace rocketride::string::icu {
 
 // This is the base word rule for iterating word boundaries with the
 // icu break iterator. Its copied from the default rule set used with
@@ -173,4 +173,4 @@ public:
     }
 };
 
-}  // namespace ap::string::icu
+}  // namespace rocketride::string::icu

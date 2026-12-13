@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 Error DecryptCtx::reset() noexcept {
     if (!EVP_DecryptInit_ex(m_ctx, nullptr, nullptr, nullptr, nullptr))
@@ -70,4 +70,4 @@ ErrorOr<Buffer> DecryptCtx::decrypt(InputData in, size_t outLength) noexcept {
     return out;
 }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto
