@@ -449,6 +449,14 @@ export interface ConnectResult {
 	 */
 	endpoints?: string[] | null;
 
+	/**
+	 * What this server does beyond the wire protocol's base, by name; absent
+	 * from a server that names none. `'process'`: a whole small request runs
+	 * in one frame, and a request's SSE events reach the connection that
+	 * opened it with no subscription.
+	 */
+	serverFeatures?: string[];
+
 	/** Credit wallet balance snapshot — resource→balance pairs. */
 	credits?: Record<string, unknown>;
 

@@ -42,6 +42,9 @@ using FatalityHandler =
 [[nodiscard]] size_t registerFatalityHandler(
     FatalityHandler&& handler) noexcept;
 void deRegisterFatalityHandler(size_t slot) noexcept;
+// Whether a handler was ever registered: the monitor's, or on Linux with
+// --dumps Crashpad's, which plat::init registers before the monitor's
+ROCKETRIDE_CORE_API bool fatalityHandlerEverRegistered() noexcept;
 
 ROCKETRIDE_CORE_API void onFatality(Location location, const Error& ccode) noexcept;
 ROCKETRIDE_CORE_API bool& bugCheck() noexcept;

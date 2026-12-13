@@ -459,7 +459,7 @@ async def test_start_task_refuses_a_runtime_that_cannot_deliver_the_line_before_
     # A proxy runs: the launch's token makes a line due
     t._server.egress_admit = lambda engine, runtime: dict(EGRESS)
     start = AsyncMock()
-    t._launcher = SimpleNamespace(name='docker', task_data_path=t._launcher.task_data_path, start=start)
+    t._launcher = SimpleNamespace(name='docker', isolated=True, task_data_path=t._launcher.task_data_path, start=start)
 
     with pytest.raises(RuntimeError, match='the docker runtime cannot deliver the launch line'):
         await TaskEngine.start_task(t)

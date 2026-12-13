@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: f0d35fc7a68053fa535032fc4352a7593fcb4081
+// Source commit: 75f3976a909b009a62cfe3001d33bb7f0e98a17a
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -3249,6 +3249,13 @@ export interface ConnectResult {
      * unscoped key. Enforced server-side where a task address is resolved.
      */
     endpoints?: string[] | null;
+    /**
+     * What this server does beyond the wire protocol's base, by name; absent
+     * from a server that names none. `'process'`: a whole small request runs
+     * in one frame, and a request's SSE events reach the connection that
+     * opened it with no subscription.
+     */
+    serverFeatures?: string[];
     /** Credit wallet balance snapshot — resource→balance pairs. */
     credits?: Record<string, unknown>;
     /**
@@ -4887,10 +4894,19 @@ export declare const CONST_DEFAULT_SERVICE: string;
 export declare const CONST_SOCKET_TIMEOUT: number;
 /**
  * submit() data up to this many bytes travels inline in ONE request; larger
- * payloads (and every call with onSSE) stream through pipe open/write/close.
+ * payloads stream through pipe open/write/close. send() and chat() send a payload of that size in ONE request too.
  * One shared constant with the server and the Python SDK (1 MiB).
  */
 export declare const SUBMIT_INLINE_MAX: number;
+/**
+ * What a server names in its login answer's `serverFeatures` when it runs a
+ * whole small request in one `process` frame: it numbers its request trees and
+ * sends a tree's SSE events to the connection that opened it, stamped with the
+ * request's own number. A server that does not name it gets a pipe (open,
+ * write, close) and the pipe's own SSE subscription.
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const FEATURE_ONE_FRAME: string;
 /**
  * The wire protocol major this SDK speaks. It is sent as `protocol` in the login
  * arguments; the server refuses a login whose protocol it does not speak.
@@ -7354,6 +7370,17 @@ export declare class RocketRideClient extends DAPClient {
      */
     readonly _sseTraceCallbacks: Map<string, (type: string, data: Record<string, unknown>) => Promise<void>>;
     /**
+     * Whether the connected server runs a whole small request in one `process`
+     * frame. It says so in its login answer (`serverFeatures`). Such a server
+     * numbers its request trees and delivers a tree's SSE events to the
+     * connection that opened it, stamped with the request's own number. A
+     * server that does not say so gets a pipe (open, write, close) and the
+     * pipe's own SSE subscription.
+     *
+     * @returns True when the server named the feature at this login
+     */
+    get _oneFrame(): boolean;
+    /**
      * Creates a new RocketRideClient instance.
      *
      * `config.env` is copied as the configured environment map when provided;
@@ -7738,8 +7765,11 @@ export declare class RocketRideClient extends DAPClient {
      * preview has no version, so there the app passes `version` itself (as on
      * `use()`).
      * Data up to `SUBMIT_INLINE_MAX` bytes
-     * travels inline in the one request; larger data, and every call with
-     * `onSSE`, streams through a pipe on the control the server answered with.
+     * travels inline in the one request; larger data streams through a pipe on
+     * the control the server answered with. A call with `onSSE` goes inline
+     * to a server that names one-frame requests among its login answer's
+     * `serverFeatures` (it stamps the request's events with the request's
+     * number); to any other it streams.
      *
      * @param options.name - The pipeline's address (XOR with pipeline/filepath)
      * @param options.pipeline - An inline flat PipelineConfig (XOR; `project_id` required)
