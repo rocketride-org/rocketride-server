@@ -818,6 +818,11 @@ test("a turn keeps the conversation's model when its provider's node could not b
 	const whole = nodeReads(withoutOpenAi);
 	const lacking = { ...MODEL_READS, getServices: whole.getServices, getService: whole.getService };
 	assert.deepEqual((await turnModel(() => lacking as never, [own, last])).choice, last);
+
+	// Another provider's node failing says nothing about this one: the engine still has no OpenAI
+	const other = nodeReads(withoutOpenAi, [], new Set(['llm_openai_api']));
+	const otherUnread = { ...MODEL_READS, getServices: other.getServices, getService: other.getService };
+	assert.deepEqual((await turnModel(() => otherUnread as never, [own, last])).choice, last, 'an unrelated failed read does not hold the turn on a provider the engine lacks');
 });
 
 // =============================================================================
