@@ -69,26 +69,26 @@ using DetectUnpackMethodOpts = decltype(std::declval<ArgType &>().__fromString(
 
 // Constexpr functions that detect __toString pack hooks
 template <typename Result, typename ArgType, typename BufferType>
-_const bool detectPackMethod() noexcept {
+constexpr bool detectPackMethod() noexcept {
     return traits::IsDetectedExact<Result, DetectPackMethod, ArgType,
                                    BufferType>{};
 }
 
 template <typename Result, typename ArgType, typename BufferType>
-_const bool detectPackMethodOpts() noexcept {
+constexpr bool detectPackMethodOpts() noexcept {
     return traits::IsDetectedExact<Result, DetectPackMethodOpts, ArgType,
                                    BufferType>{};
 }
 
 // Constexpr functions that detect __fromString pack hooks
 template <typename Result, typename ArgType, typename BufferType>
-_const bool detectUnpackMethod() noexcept {
+constexpr bool detectUnpackMethod() noexcept {
     return traits::IsDetectedExact<Result, DetectUnpackMethod, ArgType,
                                    BufferType>{};
 }
 
 template <typename Result, typename ArgType, typename BufferType>
-_const bool detectUnpackMethodOpts() noexcept {
+constexpr bool detectUnpackMethodOpts() noexcept {
     return traits::IsDetectedExact<Result, DetectUnpackMethodOpts, ArgType,
                                    BufferType>{};
 }
@@ -116,26 +116,26 @@ using DetectUnpackFunctionOpts = decltype(__fromString(
     std::declval<const FormatOptions &>()));
 
 template <typename Result, typename ArgType, typename BufferType>
-_const bool detectPackFunction() noexcept {
+constexpr bool detectPackFunction() noexcept {
     return traits::IsDetectedExact<Result, DetectPackFunction, ArgType,
                                    BufferType>{};
 }
 
 template <typename Result, typename ArgType, typename BufferType>
-_const bool detectPackFunctionOpts() noexcept {
+constexpr bool detectPackFunctionOpts() noexcept {
     return traits::IsDetectedExact<Result, DetectPackFunctionOpts, ArgType,
                                    BufferType>{};
 }
 
 // Constexpr functions that detect __fromString pack hooks
 template <typename Result, typename ArgType, typename BufferType>
-_const bool detectUnpackFunction() noexcept {
+constexpr bool detectUnpackFunction() noexcept {
     return traits::IsDetectedExact<Result, DetectUnpackFunction, ArgType,
                                    BufferType>{};
 }
 
 template <typename Result, typename ArgType, typename BufferType>
-_const bool detectUnpackFunctionOpts() noexcept {
+constexpr bool detectUnpackFunctionOpts() noexcept {
     return traits::IsDetectedExact<Result, DetectUnpackFunctionOpts, ArgType,
                                    BufferType>{};
 }

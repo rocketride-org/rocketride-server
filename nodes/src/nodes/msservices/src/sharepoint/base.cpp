@@ -283,7 +283,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
                       dataVec.begin() + offset + sizeToRead, ptr);
 
             // Indicate end of TAG buffer
-            pDataTag->setDataSize(_cast<Dword>(sizeToRead));
+            pDataTag->setDataSize(static_cast<Dword>(sizeToRead));
 
             // Write the data stream
             if (ccode = pDown->sendTag(target, pDataTag)) return ccode;

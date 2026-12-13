@@ -58,7 +58,7 @@ namespace rocketride::crypto {
 // This is a wrapper around the OpenSSL EVP cipher API
 class CipherCtx {
 public:
-    _const auto LogLevel = Lvl::Crypto;
+    static constexpr auto LogLevel = Lvl::Crypto;
 
     // Do not allow moves or copies
     CipherCtx(const CipherCtx &) = delete;

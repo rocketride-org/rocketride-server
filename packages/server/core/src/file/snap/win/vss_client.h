@@ -27,19 +27,19 @@ namespace rocketride::file::snap {
 
 class VssClient {
 public:
-    _const auto LogLevel = Lvl::Snap;
-    _const auto PersistedType = VSS_CTX_BACKUP | VSS_CTX_NAS_ROLLBACK;
-    _const auto TempType = VSS_CTX_BACKUP | VSS_CTX_FILE_SHARE_BACKUP;
+    static constexpr auto LogLevel = Lvl::Snap;
+    static constexpr auto PersistedType = VSS_CTX_BACKUP | VSS_CTX_NAS_ROLLBACK;
+    static constexpr auto TempType = VSS_CTX_BACKUP | VSS_CTX_FILE_SHARE_BACKUP;
 
     VssClient() noexcept = default;
 
     VssClient(const VssClient&) = delete;
     VssClient& operator=(const VssClient&) = delete;
 
-    VssClient(VssClient&& client) noexcept { move(_mv(client)); }
+    VssClient(VssClient&& client) noexcept { move(std::move(client)); }
 
     decltype(auto) operator=(VssClient&& client) noexcept {
-        return move(_mv(client));
+        return move(std::move(client));
     }
 
     ~VssClient() noexcept;
@@ -65,17 +65,17 @@ public:
 private:
     VssClient& move(VssClient&& client) noexcept {
         if (&client == this) return *this;
-        m_type = _exch(client.m_type, {});
-        m_backup = _mv(client.m_backup);
+        m_type = std::exchange(client.m_type, {});
+        m_backup = std::move(client.m_backup);
         ASSERT(!client.m_backup);
-        m_setId = _mvOpt(client.m_setId);
+        m_setId = *std::exchange(client.m_setId, std::nullopt);
         ASSERT(!client.m_setId);
         return *this;
     }
 
     VSS_SNAPSHOT_CONTEXT m_type = {};
     CComPtr<IVssBackupComponents> m_backup;
-    Opt<VSS_ID> m_setId;
+    std::optional<VSS_ID> m_setId;
 };
 
 }  // namespace rocketride::file::snap

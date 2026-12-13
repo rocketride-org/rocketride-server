@@ -362,7 +362,7 @@ inline void __transform(TokenRange<ChrT, TraitsT, SplitT> range,
 // to move the position of that definition as needed.
 //
 // Example:
-// 	_const auto EnumStr = tokanizeEnum<2, 12>(
+// 	static constexpr auto EnumStr = tokanizeEnum<2, 12>(
 // 		"john = 2,"
 // 		"mark = 4,"
 // 		"bob = 5"_tv,
@@ -418,9 +418,9 @@ inline StrView<char> extractNext(size_t &cursor, StrView<char> _str,
     auto start = cursor;
 
     auto locate = [&str](auto delim, auto start,
-                         bool skipRedundant) noexcept -> Pair<size_t, size_t> {
+                         bool skipRedundant) noexcept -> std::pair<size_t, size_t> {
         // Locate the first non escaped delimiter
-        _forever() {
+        while (true) {
             // Sanity check
             if (start >= str.size()) return {string::npos, string::npos};
 
@@ -491,7 +491,7 @@ inline StrView<char> extractNext(size_t &cursor, StrView<char> _str,
 template <template <typename ChrT> typename TraitsT = Case>
 inline StrView<char> extractNext(size_t &cursor, StrView<char> _str,
                                  char firstDelim,
-                                 Opt<char> secondDelim = {}) noexcept {
+                                 std::optional<char> secondDelim = {}) noexcept {
     auto second = secondDelim.value_or(firstDelim);
     return extractNext<TraitsT>(cursor, _str, firstDelim, {&second, 1});
 }

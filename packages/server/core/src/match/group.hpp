@@ -43,7 +43,7 @@ public:
             return {Ec::InvalidParam, _location, "Invalid matcher", matcher};
 
         if (!util::anyOf(m_matchers, matcher))
-            m_matchers.emplace_back(_mv(matcher));
+            m_matchers.emplace_back(std::move(matcher));
 
         return {};
     }

@@ -43,7 +43,7 @@ inline CastTo *castPtr(Ptr<CastFrom> &ptr) noexcept {
     if constexpr (traits::IsSameTypeV<CastTo, CastFrom>)
         return ptr.get();
     else
-        return _polyCast<CastTo *>(ptr.get());
+        return boost::polymorphic_downcast<CastTo *>(ptr.get());
 }
 
 template <typename CastTo, typename CastFrom>
@@ -51,17 +51,17 @@ inline const CastTo *castPtr(const Ptr<CastFrom> &ptr) noexcept {
     if constexpr (traits::IsSameTypeV<CastTo, CastFrom>)
         return ptr.get();
     else
-        return _polyCast<const CastTo *>(ptr.get());
+        return boost::polymorphic_downcast<const CastTo *>(ptr.get());
 }
 
 // Calls you back to let you set it up yourself
 template <typename T, typename C>
 ErrorOr<Ptr<C>> makePtrSetup(Location location,
-                             const Function<Error(T &)> &setup) noexcept {
+                             const std::function<Error(T &)> &setup) noexcept {
     auto ptr = makePtr<T>(location);
     if (ptr) {
         if (auto ccode = setup(*ptr.get())) return ccode;
-        return castMovePtr<C>(_mv(*ptr));
+        return castMovePtr<C>(std::move(*ptr));
     }
     return ptr.ccode();
 }
@@ -73,7 +73,7 @@ inline ErrorOr<Ptr<C>> makePtrCast(Location location, Args &&...args) noexcept {
     auto res = makePtr<T>(location, std::forward<Args>(args)...);
     if (res)
         return Factory::objectWrapper<C, T, false>(location, res.release());
-    return _mv(res.ccode());
+    return std::move(res.ccode());
 }
 
 // Initializes a unique ptr to a null default state
@@ -84,8 +84,8 @@ inline Ptr<T> nullPtr() noexcept {
 
 // Initializes a shared ptr to a null default state
 template <typename T>
-inline SharedPtr<T> nullSharedPtr() noexcept {
-    return SharedPtr<T>{nullptr, &Factory::objectDeleter};
+inline std::shared_ptr<T> nullSharedPtr() noexcept {
+    return std::shared_ptr<T>{nullptr, &Factory::objectDeleter};
 }
 
 }  // namespace rocketride

@@ -26,8 +26,8 @@
 namespace rocketride {
 
 // Common stack string definitions
-_const size_t StrStackSize = 4096;
-_const auto StrStackAlign = alignof(std::max_align_t);
+inline constexpr size_t StrStackSize = 4096;
+inline constexpr auto StrStackAlign = alignof(std::max_align_t);
 
 // Define the generic base
 template <typename ChrT>

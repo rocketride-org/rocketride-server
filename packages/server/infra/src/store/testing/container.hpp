@@ -43,9 +43,9 @@ namespace rocketride::test {
 //-------------------------------------------------------------------------
 class FILTER_TEST_FLAGS {
 public:
-    _const uint32_t NONE = 0;
-    _const uint32_t SKIP_METADATA = BIT(0);
-    _const uint32_t SKIP_BEGINSTREAM = BIT(1);
+    static constexpr uint32_t NONE = 0;
+    static constexpr uint32_t SKIP_METADATA = BIT(0);
+    static constexpr uint32_t SKIP_BEGINSTREAM = BIT(1);
 };
 
 //-------------------------------------------------------------------------

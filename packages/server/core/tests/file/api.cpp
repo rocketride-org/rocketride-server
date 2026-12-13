@@ -73,8 +73,8 @@ TEST_CASE("file::api") {
         REQUIRE(!file::copy(path, target));
         REQUIRE(file::exists(path));
         REQUIRE(file::exists(target));
-        auto first = _mv(*file::fetch<TextChr>(path));
-        auto second = _mv(*file::fetch<TextChr>(target));
+        auto first = std::move(*file::fetch<TextChr>(path));
+        auto second = std::move(*file::fetch<TextChr>(target));
         REQUIRE(first == second);
     }
 

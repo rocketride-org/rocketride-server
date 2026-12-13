@@ -156,7 +156,7 @@ inline auto testPath(const file::Path &requiredFile) noexcept {
 }
 
 // Enable relevant logging for each unit if --diag=1 has been specified
-using LogScope = Opt<util::Scope>;
+using LogScope = std::optional<util::Scope>;
 template <typename... Levels>
 LogScope enableTestLogging(Levels &&...levels) noexcept {
     if (!isDiagnosticLoggingEnabled()) return {};

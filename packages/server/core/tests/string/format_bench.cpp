@@ -41,7 +41,7 @@ TEST_CASE("string::format benchmark", "[.]") {
 
         auto format = [&] {
             uint64_t value = 123456789;
-            _const auto fmt = FormatStr<>("{,c}");
+            static constexpr auto fmt = FormatStr<>("{,c}");
             auto str = string::formatEx(fmt, value);
             ASSERTD(str == "123,456,789");
         };
@@ -87,7 +87,7 @@ TEST_CASE("string::format benchmark", "[.]") {
             auto start = time::now();
             util::Throughput rate;
             rate.start();
-            _const auto fmt = FormatStr<4>("{,c}{,c}");
+            static constexpr auto fmt = FormatStr<4>("{,c}{,c}");
             while ((time::now() - start) < 10s) {
                 Text result;
                 auto ccode = string::formatEx(result, {}, fmt, 1234, 5678);

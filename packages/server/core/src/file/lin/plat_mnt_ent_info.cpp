@@ -29,18 +29,18 @@ using namespace rocketride::file;
 namespace {
 
 // Linux file system defaults for obtaining mounted file system information
-_const auto MntEntryPath = _PATH_MOUNTED;
-_const auto MntDevPrefix = "/dev/"_tv;
-_const auto MntSysBlockRemovablePrefix = "/sys/block/"_tv;
-_const auto MntSysBlockRemovablePostfix = "/removable"_tv;
+constexpr auto MntEntryPath = _PATH_MOUNTED;
+constexpr auto MntDevPrefix = "/dev/"_tv;
+constexpr auto MntSysBlockRemovablePrefix = "/sys/block/"_tv;
+constexpr auto MntSysBlockRemovablePostfix = "/removable"_tv;
 
 }  // namespace
 
 namespace rocketride::file {
 
 // Obtain refreshed information about the mounted file systems
-SharedPtr<MntEntInfoCache> refreshMounting() noexcept {
-    auto result = makeShared<MntEntInfoCache>();
+std::shared_ptr<MntEntInfoCache> refreshMounting() noexcept {
+    auto result = std::make_shared<MntEntInfoCache>();
 
     auto file = ::setmntent(MntEntryPath, "r");
     if (!file) {
@@ -55,7 +55,7 @@ SharedPtr<MntEntInfoCache> refreshMounting() noexcept {
             continue;
         }
         MntEntInfo info{*mnt};
-        info.deviceId = _cast<decltype(info.deviceId)>(devStat.st_dev);
+        info.deviceId = static_cast<decltype(info.deviceId)>(devStat.st_dev);
         info.name = mnt->mnt_fsname;
         info.mountPath = mnt->mnt_dir;
         info.mountOptions = string::split(mnt->mnt_opts, ",");

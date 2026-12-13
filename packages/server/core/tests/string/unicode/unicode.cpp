@@ -35,10 +35,10 @@ TEST_CASE("string::unicode::surrogates") {
     const auto television = u"TV"_tv;
 
     // Build a string where every 5th codepoint is a surrogate pair
-    _const size_t codepointsInTestString = 100;
-    _const size_t surrogatePairInterval = 5;
+    static constexpr size_t codepointsInTestString = 100;
+    static constexpr size_t surrogatePairInterval = 5;
     REQUIRE((codepointsInTestString % surrogatePairInterval) == 0);
-    _const size_t repeatedRunsInTestString =
+    static constexpr size_t repeatedRunsInTestString =
         codepointsInTestString / surrogatePairInterval;
 
     auto buildTestString = [&] {

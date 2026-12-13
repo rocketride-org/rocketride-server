@@ -124,9 +124,9 @@ Text projectVersion() noexcept {
 
 // One startup sequence for every entry point, over the platform's argv type
 #if ROCKETRIDE_PLAT_WIN
-int bootstrap(int argc, const Utf16Chr **argv, ErrorCode (*entry)()) noexcept
+int bootstrap(int argc, const Utf16Chr **argv, std::error_code (*entry)()) noexcept
 #else
-int bootstrap(int argc, const char **argv, ErrorCode (*entry)()) noexcept
+int bootstrap(int argc, const char **argv, std::error_code (*entry)()) noexcept
 #endif
 {
     // Set the global commandline

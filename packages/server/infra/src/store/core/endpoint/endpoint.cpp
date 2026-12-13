@@ -116,13 +116,13 @@ Error IServiceEndpoint::endEndpoint() noexcept {
     // even if we are not open
     while (!m_instanceStacks.empty()) {
         // Get the last stack
-        auto instanceStack = _mv(m_instanceStacks.back());
+        auto instanceStack = std::move(m_instanceStacks.back());
         m_instanceStacks.pop_back();
 
         // For each filter in this instance stack
         while (!instanceStack.empty()) {
             // Get the last filter
-            auto filter = _mv(instanceStack.back());
+            auto filter = std::move(instanceStack.back());
             instanceStack.pop_back();
 
             // Tell the filter to end
@@ -133,7 +133,7 @@ Error IServiceEndpoint::endEndpoint() noexcept {
     // Destroy all the globals, even if we are not open
     while (!m_globalStack.empty()) {
         // Get the last filter
-        auto filter = _mv(m_globalStack.back());
+        auto filter = std::move(m_globalStack.back());
         m_globalStack.pop_back();
 
         // Close it if we are not in config mode
@@ -273,7 +273,7 @@ ErrorOr<ServiceEndpoint> IServiceEndpoint::getEndpoint(
     if (!result) return result.ccode();
 
     // Move it to a shared ptr
-    ServiceEndpoint endpoint = _mv(*result);
+    ServiceEndpoint endpoint = std::move(*result);
 
     // Set the taskId
     endpoint->taskId = taskId;
@@ -369,11 +369,11 @@ Error IServiceEndpoint::insertFilter(const Text &filterName,
     filter.connConfig = filterConfig;
 
     // Ensure pipeStack is valid and insert the filter at the specified index
-    if (pipeStackIndex < 0 || _cast<size_t>(pipeStackIndex) > pipeStack.size())
+    if (pipeStackIndex < 0 || static_cast<size_t>(pipeStackIndex) > pipeStack.size())
         throw APERR(Ec::OutOfRange, "Invalid pipe stack index");
 
     // Insert the filter at the current index
-    pipeStack.insert(pipeStack.begin() + pipeStackIndex + 1, _mv(filter));
+    pipeStack.insert(pipeStack.begin() + pipeStackIndex + 1, std::move(filter));
 
     // Increment the index after the insertion
     pipeStackIndex++;
@@ -416,7 +416,7 @@ Error IServiceEndpoint::openKeyValueStorage() noexcept {
     if (auto ccode = keystore::open(keyStoreUrl, serviceKey); ccode.hasCcode())
         return ccode.ccode();
     else
-        m_keyStore = _mv(*ccode);
+        m_keyStore = std::move(*ccode);
 
     return {};
 }

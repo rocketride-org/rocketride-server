@@ -60,13 +60,13 @@ inline Str<LChrT, LTraitsT> operator+(StrView<LChrT, LTraitsT> lhs,
 // Allow equality comparison to string ptr of our character type
 // Assumes ptr is null terminated
 template <typename ChrT, typename TraitsT>
-_const bool operator==(StrView<ChrT, TraitsT> view, const ChrT *str) noexcept {
+inline constexpr bool operator==(StrView<ChrT, TraitsT> view, const ChrT *str) noexcept {
     if (!str) return false;
     return view.compare(str) == 0;
 }
 
 template <typename ChrT, typename TraitsT>
-_const bool operator==(const ChrT *str, StrView<ChrT, TraitsT> view) noexcept {
+inline constexpr bool operator==(const ChrT *str, StrView<ChrT, TraitsT> view) noexcept {
     if (!str) return false;
     return view.compare(str) == 0;
 }
@@ -74,12 +74,12 @@ _const bool operator==(const ChrT *str, StrView<ChrT, TraitsT> view) noexcept {
 // Allow inequality comparison to string ptr of our character type
 // Assumes ptr is null terminated
 template <typename ChrT, typename TraitsT>
-_const bool operator!=(StrView<ChrT, TraitsT> view, const ChrT *str) noexcept {
+inline constexpr bool operator!=(StrView<ChrT, TraitsT> view, const ChrT *str) noexcept {
     return !(operator==(view, str));
 }
 
 template <typename ChrT, typename TraitsT>
-_const bool operator!=(const ChrT *str, StrView<ChrT, TraitsT> view) noexcept {
+inline constexpr bool operator!=(const ChrT *str, StrView<ChrT, TraitsT> view) noexcept {
     return !(operator==(view, str));
 }
 

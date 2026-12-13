@@ -97,7 +97,7 @@ Error Client::init(const Text &username, const Text &password) noexcept {
     // Save the context and set it as the global libsmbclient context
     api->set_context(ctx);
     m_ctx = ctx;
-    m_api = _mv(*api);
+    m_api = std::move(*api);
     ctxCleanup.cancel();
 
     LOGT("SMB client library initialized:", m_api->version());
@@ -156,7 +156,7 @@ ErrorOr<std::vector<Text>> Client::enumShares(
         return ccode;
 
     glob::Globs includes;
-    includes.add(_mv(matcher));
+    includes.add(std::move(matcher));
 
     const auto url = renderSmbUrl(share.server, "");
     LOGT("Opening SMB root directory", url);

@@ -75,7 +75,7 @@ TEST_CASE("async::work") {
 
     SECTION("DestructJoin") {
         auto logScope = test::enableTestLogging(Lvl::Work, Lvl::WorkExec);
-        auto ptr = makeShared<int>(5);
+        auto ptr = std::make_shared<int>(5);
         auto scopedCall = [&] {
             async::sleep(1s);
             *ptr = 6;

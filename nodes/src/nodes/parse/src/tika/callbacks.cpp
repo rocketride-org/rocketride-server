@@ -67,7 +67,7 @@ bool TikaGlobal::onTextOrTableExtracted(JNIEnv *env, jclass clazz,
     if (!length) return true;
 
     // Convert the user data to our parse context
-    auto ctx = _reCast<TikaContext *>(userData);
+    auto ctx = reinterpret_cast<TikaContext *>(userData);
 
     // Access Java character array
     jchar *javaChars = env->GetCharArrayElements(text, nullptr);
@@ -78,7 +78,7 @@ bool TikaGlobal::onTextOrTableExtracted(JNIEnv *env, jclass clazz,
         [&] { env->ReleaseCharArrayElements(text, javaChars, JNI_ABORT); });
 
     // Convert Java character array to our UTF-16 view and log it
-    const Utf16View utf16(javaChars + offset, _cast<size_t>(length));
+    const Utf16View utf16(javaChars + offset, static_cast<size_t>(length));
 
     // Dump it out if needed
     if (log::isLevelEnabled<false>(Lvl::ExtractedText)) {
@@ -259,7 +259,7 @@ void TikaGlobal::onMetadataExtracted(JNIEnv *env, TikaContext *ctx,
                 LOG(Parse,
                     "Tika stopped parsing text from this document because the "
                     "maximum amount of text was reached");
-            metadata.set(_mv(name), _mv(value));
+            metadata.set(std::move(name), std::move(value));
         }
         // Set the metadata, even if it's empty
         ctx->onMetadata(metadata);
@@ -295,7 +295,7 @@ void TikaGlobal::onDocumentParsed(JNIEnv *env, jclass clazz, jlong userData,
     java::Jni jni(env);
 
     // Convert the user data to our parse context
-    auto ctx = _reCast<TikaContext *>(userData);
+    auto ctx = reinterpret_cast<TikaContext *>(userData);
 
     // Save the extracted metadata
     if (metadataPropertyNames && metadataPropertyValues)
@@ -338,7 +338,7 @@ jint TikaGlobal::onReadFromInputStream(JNIEnv *env, jclass clazz,
     if (!length) return 0;
 
     // Convert the user data to our parse context
-    auto pStream = _reCast<TikaStream *>(userData);
+    auto pStream = reinterpret_cast<TikaStream *>(userData);
 
     // Since overflow file was removed for TIKA (APPLAT-3930), reading and
     // processing data with TIKA began to work concurrently, there became many
@@ -357,7 +357,7 @@ jint TikaGlobal::onReadFromInputStream(JNIEnv *env, jclass clazz,
     ASSERTD_MSG(javaBytes, "GetByteArrayElements failed");
 
     // Setup a data view of the java stream buffer
-    auto dataView = OutputData(_cast<void *>(javaBytes), length);
+    auto dataView = OutputData(static_cast<void *>(javaBytes), length);
 
     // Read the data into it
     auto res = pStream->read(offset, dataView);
@@ -385,19 +385,19 @@ jint TikaGlobal::onReadFromInputStream(JNIEnv *env, jclass clazz,
 void TikaGlobal::registerTikaCallbacks() noexcept(false) {
     // Register native callbacks
     JNINativeMethod nativeMethodTable[] = {
-        {_constCast<char *>("onTextExtractedCallback"),
-         _constCast<char *>("(J[CIIZJ)Z"), _reCast<void *>(&onTextExtracted)},
-        {_constCast<char *>("onTableExtractedCallback"),
-         _constCast<char *>("(J[CIIZJ)Z"), _reCast<void *>(&onTableExtracted)},
-        {_constCast<char *>("onDocumentParsedCallback"),
-         _constCast<char *>("(J[Ljava/lang/Object;[Ljava/lang/Object;J)V"),
-         _reCast<void *>(&onDocumentParsed)},
-        {_constCast<char *>("onReadFromInputStream"),
-         _constCast<char *>("(JJ[BI)I"),
-         _reCast<void *>(&onReadFromInputStream)},
-        {_constCast<char *>("onWriteMediaBufferCallback"),
-         _constCast<char *>("(JILjava/lang/String;[B)Z"),
-         _reCast<void *>(&onWriteMediaBuffer)}};
+        {const_cast<char *>("onTextExtractedCallback"),
+         const_cast<char *>("(J[CIIZJ)Z"), reinterpret_cast<void *>(&onTextExtracted)},
+        {const_cast<char *>("onTableExtractedCallback"),
+         const_cast<char *>("(J[CIIZJ)Z"), reinterpret_cast<void *>(&onTableExtracted)},
+        {const_cast<char *>("onDocumentParsedCallback"),
+         const_cast<char *>("(J[Ljava/lang/Object;[Ljava/lang/Object;J)V"),
+         reinterpret_cast<void *>(&onDocumentParsed)},
+        {const_cast<char *>("onReadFromInputStream"),
+         const_cast<char *>("(JJ[BI)I"),
+         reinterpret_cast<void *>(&onReadFromInputStream)},
+        {const_cast<char *>("onWriteMediaBufferCallback"),
+         const_cast<char *>("(JILjava/lang/String;[B)Z"),
+         reinterpret_cast<void *>(&onWriteMediaBuffer)}};
 
     java::registerNativeCallbacks("com/rocketride/tika_api/TikaApi",
                                           nativeMethodTable,
@@ -435,7 +435,7 @@ jboolean TikaGlobal::onWriteMediaBuffer(JNIEnv *env, jclass clazz,
                                         jstring jMimeType,
                                         jbyteArray jBuffer) noexcept {
     // Convert the user data to our parse context
-    auto ctx = _reCast<TikaContext *>(nativeHandle);
+    auto ctx = reinterpret_cast<TikaContext *>(nativeHandle);
 
     if (!ctx) {
         LOG(Java, "TikaContext pointer is NULL");
@@ -460,8 +460,8 @@ jboolean TikaGlobal::onWriteMediaBuffer(JNIEnv *env, jclass clazz,
         ASSERTD_MSG(bufferData, "GetByteArrayElements failed");
         if (!bufferData) return JNI_FALSE;
 
-        binaryData.assign(_reCast<uint8_t *>(bufferData),
-                          _reCast<uint8_t *>(bufferData) + bufferLength);
+        binaryData.assign(reinterpret_cast<uint8_t *>(bufferData),
+                          reinterpret_cast<uint8_t *>(bufferData) + bufferLength);
 
         // Release the array; using JNI_ABORT means we don't copy any modified
         // data back.
@@ -469,7 +469,7 @@ jboolean TikaGlobal::onWriteMediaBuffer(JNIEnv *env, jclass clazz,
     }
 
     // Convert the action to AVI_ACTION.
-    AVI_ACTION aviAction = _cast<AVI_ACTION>(action);
+    AVI_ACTION aviAction = static_cast<AVI_ACTION>(action);
 
     // Determine which onXXX() method to call based on the MIME type.
     Error ccode;

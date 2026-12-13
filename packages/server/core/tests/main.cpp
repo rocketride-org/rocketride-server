@@ -28,7 +28,7 @@
 
 namespace rocketride::app {
 
-ErrorCode Main() {
+std::error_code Main() {
     // This binary links core statically - a node would load a 2nd engine
     Factory::nodeModulesSupported() = false;
 

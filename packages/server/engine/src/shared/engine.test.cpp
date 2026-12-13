@@ -84,7 +84,7 @@ file::Path testPath() noexcept {
 /// @details
 ///		Bring the engine up, then run the tests
 //-------------------------------------------------------------------------
-ErrorCode engineTestMain() noexcept {
+std::error_code engineTestMain() noexcept {
     ::rocketride::monitor::MonitorType.setValue("TestConsole");
 
     // Now, reset the options based on the command line options
@@ -136,7 +136,7 @@ ErrorCode engineTestMain() noexcept {
     LOG(Test, "Test returning code", res);
 
     // The framework's result becomes this process's exit code
-    return ErrorCode(res, std::generic_category());
+    return std::error_code(res, std::generic_category());
 }
 }  // namespace
 

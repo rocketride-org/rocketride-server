@@ -150,7 +150,7 @@ TEST_CASE("json::Value") {
         }
 
         SECTION("Optional") {
-            Opt<int> val;
+            std::optional<int> val;
             REQUIRE(!json.lookupAssign("number5", val));
             REQUIRE(*val == -55);
 

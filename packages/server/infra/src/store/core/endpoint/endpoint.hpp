@@ -37,9 +37,9 @@ using ScanAddObject = std::function<Error(Entry &)>;
 using IDict = python::IDict;
 
 struct ENDPOINT_PARAM {
-    Opt<Ref<const json::Value>> jobConfig;
-    Opt<Ref<const json::Value>> taskConfig;
-    Opt<Ref<const json::Value>> serviceConfig;
+    std::optional<std::reference_wrapper<const json::Value>> jobConfig;
+    std::optional<std::reference_wrapper<const json::Value>> taskConfig;
+    std::optional<std::reference_wrapper<const json::Value>> serviceConfig;
     ENDPOINT_MODE endpointMode = ENDPOINT_MODE::NONE;
     OPEN_MODE openMode = OPEN_MODE::NONE;
     bool stackOnly = false;
@@ -191,13 +191,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::ServiceEndpoint;
+    static constexpr auto LogLevel = Lvl::ServiceEndpoint;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory type
     //-----------------------------------------------------------------
-    _const auto FactoryType = "iEndpoint";
+    static constexpr auto FactoryType = "iEndpoint";
     // Interfaces derived from this class share its factory registry, and every
     // method stored in it returns a pointer to this root
     using FactoryRoot = IServiceEndpoint;

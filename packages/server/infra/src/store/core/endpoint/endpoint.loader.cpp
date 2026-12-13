@@ -148,7 +148,7 @@ void ILoader::beginLoad(const py::dict &pipes = py::dict()) {
     if (!endpoint) throw endpoint.ccode();
 
     // Store the endpoint instance
-    this->target = _mv(*endpoint);
+    this->target = std::move(*endpoint);
 }
 
 /**

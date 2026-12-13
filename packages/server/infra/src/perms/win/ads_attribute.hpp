@@ -28,7 +28,7 @@ namespace rocketride::perms::adsi {
 template <ADSTYPE AdsiValueType>
 class Attribute abstract {
 public:
-    _const auto LogLevel = Lvl::Permissions;
+    static constexpr auto LogLevel = Lvl::Permissions;
 
     // For now, wrap a single ADSI object attribute, and retrieve the attribute
     // in the constructor
@@ -39,7 +39,7 @@ public:
         // TODO: Support fetching ranges of attribute values; see
         // http://systemmanager.ru/adam-sdk.en/ad/example_code_for_ranging_with_idirectoryobject.htm
         if (HRESULT hr = object.GetObjectAttributes(
-                _constCast<wchar_t **>(&name), 1, &attributes, &attributeCount);
+                const_cast<wchar_t **>(&name), 1, &attributes, &attributeCount);
             FAILED(hr))
             APERRT_THROW(hr);
 

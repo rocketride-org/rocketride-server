@@ -49,7 +49,7 @@ TEST_CASE("memory::toData") {
 
         Buffer buffer(bin.size());
         for (size_t pos{}; pos < bin.size(); ++pos) {
-            buffer[pos] = _cast<uint8_t>(bin[pos]);
+            buffer[pos] = static_cast<uint8_t>(bin[pos]);
         }
 
         auto data = buffer.toView();

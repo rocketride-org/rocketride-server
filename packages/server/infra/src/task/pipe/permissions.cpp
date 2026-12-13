@@ -203,7 +203,7 @@ ErrorOr<size_t> Task::processItems(std::vector<Entry> &entries) noexcept {
 
         // If no entries left after removing those without permissions, inform
         // the caller
-        if (entries.empty()) return _cast<size_t>(0);
+        if (entries.empty()) return static_cast<size_t>(0);
     }
 
     // Check the object for a change

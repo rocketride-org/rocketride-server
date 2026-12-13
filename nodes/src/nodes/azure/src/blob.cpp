@@ -145,7 +145,7 @@ ErrorOr<Path> IFilterEndpoint::processPath(
     // Format is: /<account name>/<container name>/path
     if (type == PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER &&
         path.count() <
-            _cast<size_t>(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER)) {
+            static_cast<size_t>(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER)) {
         MONERR(error, Ec::InvalidParam,
                "Expecting Azure account name and container name in the path");
         return APERR(
@@ -154,14 +154,14 @@ ErrorOr<Path> IFilterEndpoint::processPath(
     }
     // Format is: /<container name>/path
     if (type == PATH_PROCESSING_TYPE::CONTAINER_ONLY &&
-        path.count() < _cast<size_t>(PATH_PROCESSING_TYPE::CONTAINER_ONLY)) {
+        path.count() < static_cast<size_t>(PATH_PROCESSING_TYPE::CONTAINER_ONLY)) {
         MONERR(error, Ec::InvalidParam,
                "Expecting Azure container name in the path");
         return APERR(Ec::InvalidParam,
                      "Expecting Azure container name in the path");
     }
     // container is in first/second position, everything else is a path
-    auto containerName = path[_cast<uint32_t>(type) - 1];
+    auto containerName = path[static_cast<uint32_t>(type) - 1];
 
     Error ccode = callAndCatch(_location, "Processing path", [&]() -> Error {
         LOGT("Checking existence of Azure object '{}'", containerName);
@@ -183,7 +183,7 @@ ErrorOr<Path> IFilterEndpoint::processPath(
                      containerName);
     }
 
-    return path.subpth(_cast<uint32_t>(type));
+    return path.subpth(static_cast<uint32_t>(type));
 }
 
 ErrorOr<const Azure::Storage::Blobs::Models::BlobContainerAccessPolicy>

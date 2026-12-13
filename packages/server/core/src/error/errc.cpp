@@ -41,8 +41,8 @@ std::string RocketRideErrorCategory::message(int ev) const {
 static const RocketRideErrorCategory g_rocketride{};
 
 // Make an rocketride error code
-ErrorCode make_error_code(Ec code) noexcept {
-    return std::error_code{_cast<int>(code), g_rocketride};
+std::error_code make_error_code(Ec code) noexcept {
+    return std::error_code{static_cast<int>(code), g_rocketride};
 }
 
 }  // namespace rocketride

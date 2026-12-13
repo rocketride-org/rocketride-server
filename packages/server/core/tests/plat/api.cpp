@@ -26,7 +26,7 @@
 namespace rocketride::plat {
 
 TEST_CASE("plat::env") {
-    _const auto key = "APLIB_TEST_VAR"_tv;
+    static constexpr auto key = "APLIB_TEST_VAR"_tv;
     // Use a new value each time to ensure we're not seeing some previous test's
     // settings
     const auto value = _ts(Uuid::create());

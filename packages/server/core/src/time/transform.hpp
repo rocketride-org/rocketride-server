@@ -39,7 +39,7 @@ inline void __transform(time::SystemStamp &stamp,
 #if ROCKETRIDE_PLAT_WIN
 // Transform FILETIME to uint64_t
 inline void __transform(const FILETIME &fileTime, uint64_t &qword) noexcept {
-    qword = (_cast<uint64_t>(fileTime.dwHighDateTime) << 32) |
+    qword = (static_cast<uint64_t>(fileTime.dwHighDateTime) << 32) |
             fileTime.dwLowDateTime;
 }
 

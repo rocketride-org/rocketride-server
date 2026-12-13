@@ -38,13 +38,13 @@ public:
     ///	@details
     ///		Define our log level
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobSearchBatch;
+    static constexpr auto LogLevel = Lvl::JobSearchBatch;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>("searchBatch");
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>("searchBatch");
 
 protected:
     //-----------------------------------------------------------------
@@ -64,7 +64,7 @@ private:
     ///		Atomic counter incremented by each spawned search batch
     ///		task to limit the result count
     //-----------------------------------------------------------------
-    Atomic<size_t> m_objectCount = {};
+    std::atomic<size_t> m_objectCount = {};
 
     //-----------------------------------------------------------------
     ///	@details

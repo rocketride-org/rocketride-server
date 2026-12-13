@@ -87,7 +87,7 @@ public:
     /// @details
     ///		Define the constant ID
     //-----------------------------------------------------------------
-    _const auto ID = TAG_ID::SBGN;
+    static constexpr auto ID = TAG_ID::SBGN;
 
     //-----------------------------------------------------------------
     /// @details

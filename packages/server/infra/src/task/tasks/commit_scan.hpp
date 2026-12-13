@@ -38,19 +38,19 @@ public:
     ///	@details
     ///		Define our log level
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobScan;
+    static constexpr auto LogLevel = Lvl::JobScan;
 
     //-----------------------------------------------------------------
     /// @details
     ///		The name of this component
     //-----------------------------------------------------------------
-    _const auto Type = "commitScan"_tv;
+    static constexpr auto Type = "commitScan"_tv;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>(Type);
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>(Type);
 
 protected:
     //-----------------------------------------------------------------

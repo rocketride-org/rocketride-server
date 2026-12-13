@@ -32,16 +32,16 @@ inline auto call(Location location, Call &&call, Args &&...args) noexcept {
     auto processResult = [&](auto ccode) noexcept {
         if constexpr (std::is_void_v<
                           typename std::invoke_result_t<Call, Args...>>)
-            return ErrorOr<void>{_mv(ccode)};
+            return ErrorOr<void>{std::move(ccode)};
         else if constexpr (traits::IsErrorV<
                                typename std::invoke_result_t<Call, Args...>>)
-            return ErrorOr<void>{_mv(ccode)};
+            return ErrorOr<void>{std::move(ccode)};
         else if constexpr (traits::IsErrorOrV<
                                typename std::invoke_result_t<Call, Args...>>)
-            return typename std::invoke_result_t<Call, Args...>(_mv(ccode));
+            return typename std::invoke_result_t<Call, Args...>(std::move(ccode));
         else
             return ErrorOr<typename std::invoke_result_t<Call, Args...>>{
-                _mv(ccode)};
+                std::move(ccode)};
     };
 
     try {
@@ -74,7 +74,7 @@ inline Error callCheck(Location location, Call &&cb, Args &&...args) noexcept {
     if (auto res =
             call(location, std::forward<Call>(cb), std::forward<Args>(args)...);
         res.hasCcode())
-        return _mv(res).ccode();
+        return std::move(res).ccode();
     return {};
 }
 

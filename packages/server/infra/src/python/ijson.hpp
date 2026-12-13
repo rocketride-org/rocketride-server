@@ -392,7 +392,7 @@ public:
 
                     // If this is not it, skip it
                     if (arrayItem.asInt() ==
-                        _cast<int>(py::cast<py::int_>(item)))
+                        static_cast<int>(py::cast<py::int_>(item)))
                         return true;
                 }
 
@@ -596,7 +596,7 @@ public:
     void clear() {
         // Create a value
         auto item = json::Value(json::objectValue);
-        m_pjson->operator=(_mv(item));
+        m_pjson->operator=(std::move(item));
     }
 
     //-------------------------------------------------------------
@@ -649,17 +649,17 @@ public:
 
         // Move items up to the insertion index
         for (unsigned i = 0; i < insertIndex; ++i)
-            newArray.append(_mv((*m_pjson)[i]));
+            newArray.append(std::move((*m_pjson)[i]));
 
         // Add the new item
-        newArray.append(_mv(item));
+        newArray.append(std::move(item));
 
         // Copy the remaining items
         for (unsigned i = insertIndex; i < m_pjson->size(); ++i)
-            newArray.append(_mv((*m_pjson)[i]));
+            newArray.append(std::move((*m_pjson)[i]));
 
         // Replace the old array
-        m_pjson->operator=(_mv(newArray));
+        m_pjson->operator=(std::move(newArray));
         return;
     }
 
@@ -680,7 +680,7 @@ public:
         }
 
         // Replace the old array
-        m_pjson->operator=(_mv(newArray));
+        m_pjson->operator=(std::move(newArray));
         return;
     }
 

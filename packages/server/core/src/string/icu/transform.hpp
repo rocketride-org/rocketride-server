@@ -60,21 +60,21 @@ inline void __transform(const string::icu::UnicodeString &source,
 // Convert from Utf16View to icu::UnicodeString
 inline void __transform(const Utf16View &source,
                         string::icu::UnicodeString &string) noexcept {
-    string.setTo(_reCast<const char16_t *>(source.data()),
+    string.setTo(reinterpret_cast<const char16_t *>(source.data()),
                  _nc<int32_t>(source.size()));
 }
 
 // Convert from Utf16 to icu::UnicodeString
 inline void __transform(const Utf16 &source,
                         string::icu::UnicodeString &string) noexcept {
-    string.setTo(_reCast<const char16_t *>(source.data()),
+    string.setTo(reinterpret_cast<const char16_t *>(source.data()),
                  _nc<int32_t>(source.size()));
 }
 
 // Convert from icu::UnicodeString to Utf16View
 inline void __transform(const string::icu::UnicodeString &source,
                         Utf16View &text) noexcept {
-    text = Utf16View(_reCast<const Utf16Chr *>(source.getBuffer()),
+    text = Utf16View(reinterpret_cast<const Utf16Chr *>(source.getBuffer()),
                      source.length());
 }
 
@@ -88,7 +88,7 @@ inline void __transform(const string::icu::UnicodeString &source,
 inline void __transform(const Utf32View &source,
                         string::icu::UnicodeString &string) noexcept {
     string = string::icu::UnicodeString::fromUTF32(
-        _reCast<const UChar32 *>(source.data()), _nc<int32_t>(source.size()));
+        reinterpret_cast<const UChar32 *>(source.data()), _nc<int32_t>(source.size()));
 }
 
 }  // namespace rocketride

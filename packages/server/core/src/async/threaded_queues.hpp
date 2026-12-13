@@ -32,9 +32,9 @@ namespace rocketride::async {
 template <typename EntryT>
 class ThreadedQueues {
 public:
-    _const auto LogLevel = Lvl::Buffer;
+    static constexpr auto LogLevel = Lvl::Buffer;
 
-    using CallbackType = Function<void(Ref<async::Queue<EntryT>>)>;
+    using CallbackType = std::function<void(std::reference_wrapper<async::Queue<EntryT>>)>;
 
     ~ThreadedQueues() noexcept {
         // First cancel the queues
@@ -137,7 +137,7 @@ public:
     auto &max() noexcept {
         ASSERTD_MSG(!m_queues.empty(), "Queues not started");
 
-        Opt<Ref<async::Queue<EntryT>>> fullest{m_queues.front()};
+        std::optional<std::reference_wrapper<async::Queue<EntryT>>> fullest{m_queues.front()};
         for (auto &q : m_queues) {
             if (q.size() > fullest->get().size()) fullest = q;
         }
@@ -159,7 +159,7 @@ public:
         ASSERTD_MSG(m_queues.empty() == false, "Queues not started");
 
         // Place the dir in the queue with the least number of entries
-        Opt<Ref<async::Queue<EntryT>>> emptiest{m_queues.front()};
+        std::optional<std::reference_wrapper<async::Queue<EntryT>>> emptiest{m_queues.front()};
         for (auto &q : m_queues) {
             if (q.size() < emptiest->get().size()) emptiest = q;
         }

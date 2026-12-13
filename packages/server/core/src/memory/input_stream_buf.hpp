@@ -61,9 +61,9 @@ protected:
 
     std::streampos seekpos(std::streampos sp,
                            std::ios_base::openmode which) override {
-        if (_cast<uint64_t>(sp) > parent().size()) return -1;
+        if (static_cast<uint64_t>(sp) > parent().size()) return -1;
 
-        parent().setOffset(_cast<uint64_t>(sp));
+        parent().setOffset(static_cast<uint64_t>(sp));
         return _nc<std::streampos>(parent().offset());
     }
 
@@ -76,7 +76,7 @@ protected:
         auto length =
             std::min<uint64_t>(n, parent().size() - parent().offset());
         return _nc<std::streamsize>(parent().read(
-            OutputData{_reCast<uint8_t *>(s), _nc<size_t>(n)}, length));
+            OutputData{reinterpret_cast<uint8_t *>(s), _nc<size_t>(n)}, length));
     }
 
     int_type underflow() override {

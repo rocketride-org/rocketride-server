@@ -67,8 +67,8 @@ template <typename DataT, typename AllocT = std::allocator<DataT>,
           typename CtxT = NullCtx>
 class Buffers {
 public:
-    _const auto LogLevel = Lvl::Buffer;
-    _const auto HasCtx = !traits::IsSameTypeV<NullCtx, CtxT>;
+    static constexpr auto LogLevel = Lvl::Buffer;
+    static constexpr auto HasCtx = !traits::IsSameTypeV<NullCtx, CtxT>;
 
     using Context = CtxT;
     using DataType = DataT;
@@ -96,8 +96,8 @@ public:
         // cursor the final capped size of the cursor is established with an
         // optional position to be parked at (used during encryption to hide the
         // iv)
-        auto resetCursor(Opt<size_t> size = {},
-                         Opt<size_t> offset = {}) noexcept {
+        auto resetCursor(std::optional<size_t> size = {},
+                         std::optional<size_t> offset = {}) noexcept {
             // Take a slice of the actual data at teh given offset, capped with
             // the given size
             cursor =
@@ -105,7 +105,7 @@ public:
                              size.value_or(data.size() - offset.value_or(0)));
         }
 
-        explicit operator bool() const noexcept { return _cast<bool>(cursor); }
+        explicit operator bool() const noexcept { return static_cast<bool>(cursor); }
 
         auto readerSizeAvail() const noexcept { return cursor.size(); }
 
@@ -160,7 +160,7 @@ public:
     Error flush(bool block = true, bool complete = true) noexcept {
         auto guard = lock();
 
-        if (m_writerCurrent) writerPush(_mvOpt(m_writerCurrent), true);
+        if (m_writerCurrent) writerPush(*std::exchange(m_writerCurrent, std::nullopt), true);
 
         if (!block) return {};
 
@@ -181,24 +181,24 @@ public:
         ASSERTD(!m_readerCurrent);
 
         if (buff.cursor && !force) {
-            m_readerCurrent = _mv(buff);
+            m_readerCurrent = std::move(buff);
             return {};
         } else {
             // Its a free buffer now so reset the cursor
             buff.resetCursor();
-            return m_free.push(_mv(buff));
+            return m_free.push(std::move(buff));
         }
     }
 
     ErrorOr<Buffer> readerPop() noexcept {
         auto guard = lock();
-        if (m_readerCurrent) return _mvOpt(m_readerCurrent);
+        if (m_readerCurrent) return *std::exchange(m_readerCurrent, std::nullopt);
         return m_used.pop();
     }
 
     // Writer push/pop, both use m_writerCurrent to cache
     Error writerPush(Buffer &&buff, bool force = false,
-                     Opt<size_t> offset = {}) noexcept {
+                     std::optional<size_t> offset = {}) noexcept {
         auto guard = lock();
 
         ASSERTD(!m_writerCurrent);
@@ -213,7 +213,7 @@ public:
                     Ec::Bug,
                     "writerPush called with an offset and force = false");
 
-            m_writerCurrent = _mv(buff);
+            m_writerCurrent = std::move(buff);
             return {};
         }
 
@@ -221,14 +221,14 @@ public:
         // consumer
         buff.resetCursor(buff.writerSizeUsed(), offset);
 
-        return m_used.push(_mv(buff));
+        return m_used.push(std::move(buff));
     }
 
     ErrorOr<Buffer> writerPop() noexcept {
         auto guard = lock();
 
         // If there's a partial one ready grab that
-        if (m_writerCurrent) return _mvOpt(m_writerCurrent);
+        if (m_writerCurrent) return *std::exchange(m_writerCurrent, std::nullopt);
 
         // No partial fetch from free queue
         return m_free.pop();
@@ -238,7 +238,7 @@ public:
 
     auto cancel(Error ccode) noexcept {
         m_free.cancel(ccode);
-        m_used.cancel(_mv(ccode));
+        m_used.cancel(std::move(ccode));
         // Return error for chaining
         return ccode;
     }
@@ -271,7 +271,7 @@ private:
     // Current buffer is when a writerPush is called and the buffer
     // isn't fully consumed, on the next readerPop we'll return it
     // or when a flush is called we will put it on the used queue
-    Opt<Buffer> m_readerCurrent, m_writerCurrent;
+    std::optional<Buffer> m_readerCurrent, m_writerCurrent;
 
     // Two queues representing free buffers, that is buffers available
     // to be populated with data, and used buffers, that is buffers

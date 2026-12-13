@@ -77,7 +77,7 @@ Error init() noexcept {
     auto monitor = Factory::make<Monitor>(_location, type);
     if (!monitor) return monitor.ccode();
 
-    config::monitor() = _mv(*monitor);
+    config::monitor() = std::move(*monitor);
 
     // Notify the monitor of any crash dump created
     dev::crashDumpCreatedCallback() = [](const file::Path &dumpPath) noexcept {

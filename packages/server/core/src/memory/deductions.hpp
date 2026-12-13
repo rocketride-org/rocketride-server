@@ -33,7 +33,7 @@ template <typename ChrT, typename TraitsT>
 DataView(string::StrView<ChrT, TraitsT>) -> DataView<const ChrT>;
 
 template <typename DataT, size_t Len>
-DataView(const Array<DataT, Len> &) -> DataView<const DataT>;
+DataView(const std::array<DataT, Len> &) -> DataView<const DataT>;
 
 // Dataview deductions for Data
 template <typename DataT, typename AllocT>
@@ -53,9 +53,9 @@ template <typename ChrT, typename TraitsT>
 Data(string::StrView<ChrT, TraitsT>) -> Data<const ChrT>;
 
 template <typename DataT, size_t Len>
-Data(Array<DataT, Len> &) -> Data<DataT>;
+Data(std::array<DataT, Len> &) -> Data<DataT>;
 
 template <typename DataT, size_t Len>
-Data(const Array<DataT, Len> &) -> Data<const DataT>;
+Data(const std::array<DataT, Len> &) -> Data<const DataT>;
 
 }  // namespace rocketride::memory

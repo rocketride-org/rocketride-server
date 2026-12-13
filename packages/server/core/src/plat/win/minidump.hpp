@@ -50,7 +50,7 @@ inline Error createMinidump(::PEXCEPTION_POINTERS pExceptionInfo,
     info.ThreadId = ::GetCurrentThreadId();
     info.ExceptionPointers = pExceptionInfo;
     if (!::MiniDumpWriteDump(::GetCurrentProcess(), ::GetCurrentProcessId(),
-                             hFile.get(), _cast<MINIDUMP_TYPE>(minidumpType),
+                             hFile.get(), static_cast<MINIDUMP_TYPE>(minidumpType),
                              &info, nullptr, nullptr))
         return APERR(::GetLastError(), "Unable to create minidump", path);
 
@@ -71,7 +71,7 @@ inline Error createMinidump(::PEXCEPTION_POINTERS pExceptionInfo) noexcept {
 inline DWORD exceptionFilter(::PEXCEPTION_POINTERS pExceptionInfo,
                              Error &error) {
     error = createMinidump(pExceptionInfo);
-    return _cast<DWORD>(EXCEPTION_CONTINUE_EXECUTION);
+    return static_cast<DWORD>(EXCEPTION_CONTINUE_EXECUTION);
 }
 
 inline void createMinidumpWithStack(int signal, Error &error) noexcept {

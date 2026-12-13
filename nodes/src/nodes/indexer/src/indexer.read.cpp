@@ -32,7 +32,7 @@ namespace rocketride::store::filter::indexer {
 ///	@param[in] batchId
 ///		The batch id to get
 //-------------------------------------------------------------------------
-ErrorOr<CRef<WordDbRead>> IFilterGlobal::getWordBatch(
+ErrorOr<std::reference_wrapper<const WordDbRead>> IFilterGlobal::getWordBatch(
     uint64_t batchId) noexcept {
     std::unique_lock lock{m_wordDbLock};
 

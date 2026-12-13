@@ -47,13 +47,13 @@ public:
     StrVector(std::initializer_list<StringType> list) noexcept : Base(list) {}
 
     // Move/copy constructors
-    StrVector(StrVector &&vec) noexcept : Base(_mv(vec)) {}
+    StrVector(StrVector &&vec) noexcept : Base(std::move(vec)) {}
 
     StrVector(const StrVector &vec) noexcept : Base(vec) {}
 
     // Move/copy assignment operators
     decltype(auto) operator=(StrVector &&other) noexcept {
-        if (this != &other) Base::operator=(_mv(other));
+        if (this != &other) Base::operator=(std::move(other));
         return *this;
     }
 
@@ -63,13 +63,13 @@ public:
     }
 
     // Constructors from base vector type
-    StrVector(std::vector<StringType> &&vec) noexcept : Base(_mv(vec)) {}
+    StrVector(std::vector<StringType> &&vec) noexcept : Base(std::move(vec)) {}
 
     StrVector(const std::vector<StringType> &vec) noexcept : Base(vec) {}
 
     // Assignment from base vector type
     decltype(auto) operator=(std::vector<StringType> &&vec) noexcept {
-        if (this != &vec) Base::operator=(_mv(vec));
+        if (this != &vec) Base::operator=(std::move(vec));
         return *this;
     }
 

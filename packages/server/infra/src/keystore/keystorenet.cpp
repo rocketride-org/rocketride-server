@@ -51,7 +51,7 @@ Error KeyStoreNet::open(const Url &url) noexcept {
     }
 
     // Allocate the connection
-    m_cxn = makeUnique<net::rpc::Connection>();
+    m_cxn = std::make_unique<net::rpc::Connection>();
     if (!m_cxn) return APERR(Ec::InvalidRpc, "Unable to create a connection");
 
     // Now, connect it
@@ -79,7 +79,7 @@ ErrorOr<Text> KeyStoreNet::getValue(TextView partition, TextView key) noexcept {
     auto reply = m_cxn->submit<Get>(partition, key);
     if (auto ccode = checkReply(reply)) return ccode;
 
-    return _mv(reply->data.value);
+    return std::move(reply->data.value);
 }
 
 /**
@@ -143,7 +143,7 @@ ErrorOr<KeyStore::Values> KeyStoreNet::getAll(TextView partition) noexcept {
     auto reply = m_cxn->submit<GetAll>(partition);
     if (auto ccode = checkReply(reply)) return ccode;
 
-    return _mv(reply->data.values);
+    return std::move(reply->data.values);
 }
 
 /**

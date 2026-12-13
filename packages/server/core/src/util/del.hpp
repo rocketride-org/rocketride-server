@@ -30,7 +30,7 @@ namespace rocketride::util {
 template <typename Item>
 inline void deleteNullifyItem(Item &&item) noexcept {
     if constexpr (std::is_pointer_v<std::remove_reference_t<Item>>) {
-        delete _exch(item, nullptr);
+        delete std::exchange(item, nullptr);
     } else {
         item.reset();
     }

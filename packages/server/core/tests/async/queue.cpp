@@ -48,7 +48,7 @@ TEST_CASE("async::Queue") {
     std::vector<int> poppedResults;
 
     auto waiterLoop = [&]() noexcept {
-        _forever() {
+        while (true) {
             auto guard = queue.lock();
             auto res = queue.pop();
             if (!res) break;

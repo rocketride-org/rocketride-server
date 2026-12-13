@@ -30,8 +30,8 @@ namespace rocketride::async {
 
 void globalCancel() noexcept;
 
-ROCKETRIDE_CORE_SHARED Atomic<bool> &globalCancelFlag() noexcept;
-ROCKETRIDE_CORE_SHARED Atomic<time::Duration> &globalCancelFailsafe() noexcept;
+ROCKETRIDE_CORE_SHARED std::atomic<bool> &globalCancelFlag() noexcept;
+ROCKETRIDE_CORE_SHARED std::atomic<time::Duration> &globalCancelFailsafe() noexcept;
 
 void sleep(time::Duration wait) noexcept;
 void yield() noexcept;

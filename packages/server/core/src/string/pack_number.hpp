@@ -112,7 +112,7 @@ inline Error packNumeric(const T &_arg, const FormatOptions &opts,
 
     // Grab the actual number length pre fill and minux the group chars
     auto numberSizeWithGroups =
-        _cast<size_t>(std::distance(numberStr.begin(), numIter));
+        static_cast<size_t>(std::distance(numberStr.begin(), numIter));
     auto numberSize = numberSizeWithGroups - (groupOffset - 1);
 
     // Save the start of the reverse portion where our number starts

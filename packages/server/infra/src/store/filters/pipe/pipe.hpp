@@ -39,13 +39,13 @@ class IFilterInstance;
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "pipe"_itv;
+inline constexpr auto Type = "pipe"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServicePipe;
+inline constexpr auto Level = Lvl::ServicePipe;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -61,13 +61,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -119,13 +119,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -142,7 +142,7 @@ public:
     //-----------------------------------------------------------------
     ///		Our global data
     //-----------------------------------------------------------------
-    SharedPtr<IFilterGlobal> global;
+    std::shared_ptr<IFilterGlobal> global;
 
     //-----------------------------------------------------------------
     /// @details

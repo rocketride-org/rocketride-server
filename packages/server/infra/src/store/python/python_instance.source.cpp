@@ -189,8 +189,8 @@ Error IPythonInstanceBase::renderObject(ServicePipe &target,
 
     auto currentEntryGuardFcnPre = localfcn() { currentEntry = &object; };
     auto currentEntryGuardFcnPost = localfcn() { currentEntry = nullptr; };
-    util::Guard currentEntryGuard{_mv(currentEntryGuardFcnPre),
-                                  _mv(currentEntryGuardFcnPost)};
+    util::Guard currentEntryGuard{std::move(currentEntryGuardFcnPre),
+                                  std::move(currentEntryGuardFcnPost)};
 
     // Check if the entry has changed
     const auto python = localfcn()->Error {

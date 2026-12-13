@@ -37,10 +37,10 @@ inline Error parseSchema(T &result, const Value &val) noexcept {
 
     util::tuple::forEach(
         result.__jsonSchema(), [&](const auto &value, auto &path) noexcept {
-            auto &typeVal = get<0>(value);
+            auto &typeVal = std::get<0>(value);
             ccode |= val.lookupAssign(
-                get<0>(path),
-                _constCast<traits::StripT<decltype(typeVal)> &>(typeVal));
+                std::get<0>(path),
+                const_cast<traits::StripT<decltype(typeVal)> &>(typeVal));
         });
 
     return ccode;
@@ -60,7 +60,7 @@ inline ErrorOr<T> fromJsonEx(const Value &j, Args &&...args) noexcept {
     }
     // Optional
     else if constexpr (traits::IsOptionalV<T>) {
-        if (!j) return NullOpt;
+        if (!j) return std::nullopt;
         return fromJsonEx<traits::ValueT<T>>(j, std::forward<Args>(args)...);
     }
     // Check for the throwing form of the __fromJson method
@@ -133,7 +133,7 @@ inline ErrorOr<T> fromJsonEx(const Value &j, Args &&...args) noexcept {
                 auto res = fromJsonEx<traits::ValueT<T>>(
                     val, std::forward<Args>(args)...);
                 if (!res) return res.ccode();
-                result.emplace_back(_mv(*res));
+                result.emplace_back(std::move(*res));
             }
             return result;
         }
@@ -154,7 +154,7 @@ inline ErrorOr<T> fromJsonEx(const Value &j, Args &&...args) noexcept {
                     return APERR(Ec::InvalidJson,
                                  "Duplicate in key for set conversion:", *res,
                                  j);
-                result.insert(_mv(*res));
+                result.insert(std::move(*res));
             }
             return result;
         }
@@ -199,7 +199,7 @@ inline T fromJson(const Value &j, Args &&...args) noexcept {
     auto res = fromJsonEx<T>(j, std::forward<Args>(args)...);
     ASSERTD_MSG(res, "Failed to convert from json type\n", util::typeName<T>(),
                 "\n", res, "\n", j);
-    return _mv(*res);
+    return std::move(*res);
 }
 
 template <typename T, typename... Args>
@@ -212,7 +212,7 @@ inline Error fromJsonAssign(const Value &j, T &result,
                             Args &&...args) noexcept {
     auto res = fromJsonEx<T>(j, std::forward<Args>(args)...);
     if (!res) return res.ccode();
-    result = _mv(*res);
+    result = std::move(*res);
     return {};
 }
 

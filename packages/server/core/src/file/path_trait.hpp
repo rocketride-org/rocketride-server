@@ -45,7 +45,7 @@ struct PathTrait : public ChrTraitsT<ChrT> {
         // While we have characters to compare
         auto p1 = comp1.begin();
         auto p2 = comp2.begin();
-        _forever() {
+        while (true) {
             // Get the characters
             if (p1 == comp1.end() || !*p1)
                 c1 = {};

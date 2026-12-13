@@ -33,13 +33,13 @@ namespace rocketride::store::filter::zip {
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "zip"_itv;
+inline constexpr auto Type = "zip"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceZip;
+inline constexpr auto Level = Lvl::ServiceZip;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -55,7 +55,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -68,7 +68,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
 };
 
 class IFilterInstance;
@@ -95,13 +95,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Public API
@@ -141,7 +141,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -156,7 +156,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Public API

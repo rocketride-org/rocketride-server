@@ -53,7 +53,7 @@ public:
     /// @details
     ///		Define the constant ID
     //-----------------------------------------------------------------
-    _const auto ID = TAG_ID::OMET;
+    static constexpr auto ID = TAG_ID::OMET;
 
     //-----------------------------------------------------------------
     /// @details

@@ -30,7 +30,7 @@ IFilterInstance::IFilterInstance(const FactoryArgs &args)
     : Parent(args),
       m_tikaThread(_location,
                    _ts(async::ThreadApi::thisCtx()->name(), "/tika-parser"),
-                   _bind(&IFilterInstance::tikaThreadProc, this)) {}
+                   std::bind(&IFilterInstance::tikaThreadProc, this)) {}
 
 //-------------------------------------------------------------------------
 /// @details
@@ -76,7 +76,7 @@ Error IFilterInstance::beginFilterInstance() noexcept {
     indexConfig.lookupAssign("maxFileSize", m_maxFileSize);
 
     // Save it
-    m_normalizer.emplace(_mv(*normalizer));
+    m_normalizer.emplace(std::move(*normalizer));
 
     // Start the tika thread last, so a failed begin leaves no thread behind
     return m_tikaThread.start();
@@ -174,7 +174,7 @@ Error IFilterInstance::onText(const Utf16View text) noexcept {
     // Push to process in instance thread
     auto guard = m_tikaCallbackLock.acquire();
     auto textData = TextData(text);
-    m_tikaCallbackQueue.push(_mv(textData));
+    m_tikaCallbackQueue.push(std::move(textData));
     return {};
 };
 
@@ -200,7 +200,7 @@ Error IFilterInstance::onVideo(
     }
     auto guard = m_tikaCallbackLock.acquire();
     VideoData videoData(action, mimeType, binaryData);
-    m_tikaCallbackQueue.push(_mv(videoData));
+    m_tikaCallbackQueue.push(std::move(videoData));
     return {};
 }
 
@@ -226,7 +226,7 @@ Error IFilterInstance::onAudio(
     }
     auto guard = m_tikaCallbackLock.acquire();
     AudioData audioData(action, mimeType, binaryData);
-    m_tikaCallbackQueue.push(_mv(audioData));
+    m_tikaCallbackQueue.push(std::move(audioData));
     return {};
 }
 
@@ -252,7 +252,7 @@ Error IFilterInstance::onImage(
     }
     auto guard = m_tikaCallbackLock.acquire();
     ImageData imageData(action, mimeType, binaryData);
-    m_tikaCallbackQueue.push(_mv(imageData));
+    m_tikaCallbackQueue.push(std::move(imageData));
     return {};
 }
 
@@ -276,7 +276,7 @@ Error IFilterInstance::onTable(const Utf16View text) noexcept {
     // Push to process in instance thread
     auto guard = m_tikaCallbackLock.acquire();
     auto tableData = TableData(text);
-    m_tikaCallbackQueue.push(_mv(tableData));
+    m_tikaCallbackQueue.push(std::move(tableData));
     return {};
 };
 
@@ -427,7 +427,7 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
 
         ccode =
             ccode ||
-            _visit(
+            std::visit(
                 overloaded{
                     // onText
                     [&](const TextData &data) noexcept -> Error {
@@ -478,7 +478,7 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
                         pybind11::bytes streamData("");
                         if (imageData.binaryData.size() > 0) {
                             streamData = pybind11::bytes(
-                                _reCast<const char *>(
+                                reinterpret_cast<const char *>(
                                     imageData.binaryData.data()),
                                 imageData.binaryData.size());
                         }
@@ -496,7 +496,7 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
                         pybind11::bytes streamData("");
                         if (audioData.binaryData.size() > 0) {
                             streamData = pybind11::bytes(
-                                _reCast<const char *>(
+                                reinterpret_cast<const char *>(
                                     audioData.binaryData.data()),
                                 audioData.binaryData.size());
                         }
@@ -514,7 +514,7 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
                         pybind11::bytes streamData("");
                         if (videoData.binaryData.size() > 0) {
                             streamData = pybind11::bytes(
-                                _reCast<const char *>(
+                                reinterpret_cast<const char *>(
                                     videoData.binaryData.data()),
                                 videoData.binaryData.size());
                         }

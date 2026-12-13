@@ -30,7 +30,7 @@ namespace rocketride::store {
 //-------------------------------------------------------------------------
 class IServices {
 public:
-    _const int VERSION = 2;
+    static constexpr int VERSION = 2;
 
     //-----------------------------------------------------------------
     /// @details
@@ -39,9 +39,9 @@ public:
     /// the can be specified in the service definitions
     //-----------------------------------------------------------------
     struct SUPPORTED_ACTIONS {
-        _const uint32_t DELETION = BIT(0);  // Supports deletion of an object
-        _const uint32_t EXPORT = BIT(1);    // Supports export of an object
-        _const uint32_t DOWNLOAD = BIT(2);  // Supports download of an object
+        static constexpr uint32_t DELETION = BIT(0);  // Supports deletion of an object
+        static constexpr uint32_t EXPORT = BIT(1);    // Supports export of an object
+        static constexpr uint32_t DOWNLOAD = BIT(2);  // Supports download of an object
     };
 
     //-----------------------------------------------------------------
@@ -170,7 +170,7 @@ public:
     class CustomServicesScope {
     public:
         CustomServicesScope(CustomServicesScope &&other) noexcept
-            : m_services(_mv(other.m_services)), m_outer(other.m_outer) {
+            : m_services(std::move(other.m_services)), m_outer(other.m_outer) {
             if (m_outer) t_custom = &m_services;
             other.m_outer = std::nullopt;
         }
@@ -185,7 +185,7 @@ public:
         CustomServicesScope() noexcept = default;
 
         explicit CustomServicesScope(ServiceDefinitions services) noexcept
-            : m_services(_mv(services)), m_outer(t_custom) {
+            : m_services(std::move(services)), m_outer(t_custom) {
             t_custom = &m_services;
         }
 

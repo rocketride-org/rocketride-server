@@ -78,7 +78,7 @@ TEST_CASE("util::flat") {
         SECTION("NoCase collation") {
             FlatMultiMap<iText, uint32_t> multiMap;
 
-            std::vector<Pair<iText, uint32_t>> expected = {
+            std::vector<std::pair<iText, uint32_t>> expected = {
                 {"Hi", 1}, {"HI", 1}, {"hI", 1}, {"hi", 1},
                 {"Yo", 2}, {"YO", 2}, {"yO", 2}, {"yo", 2}};
 

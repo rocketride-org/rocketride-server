@@ -62,15 +62,15 @@ Error IPythonEndpointBase::scanObjects(Path &path,
                 entry.objectTags(dict.asJson("objectTags"));
             if (entry.isObject()) {
                 if (dict.isMember("attrib"))
-                    entry.attrib(_cast<int32_t>(dict.asInt64("attrib")));
+                    entry.attrib(static_cast<int32_t>(dict.asInt64("attrib")));
                 if (dict.isMember("accessTime"))
-                    entry.accessTime(_cast<time_t>(dict.asInt64("accessTime")));
+                    entry.accessTime(static_cast<time_t>(dict.asInt64("accessTime")));
                 if (dict.isMember("createTime"))
-                    entry.createTime(_cast<time_t>(dict.asInt64("createTime")));
+                    entry.createTime(static_cast<time_t>(dict.asInt64("createTime")));
                 if (dict.isMember("changeTime"))
-                    entry.changeTime(_cast<time_t>(dict.asInt64("changeTime")));
+                    entry.changeTime(static_cast<time_t>(dict.asInt64("changeTime")));
                 if (dict.isMember("modifyTime"))
-                    entry.modifyTime(_cast<time_t>(dict.asInt64("modifyTime")));
+                    entry.modifyTime(static_cast<time_t>(dict.asInt64("modifyTime")));
                 if (dict.isMember("size")) entry.size(dict.asInt64("size"));
                 if (dict.isMember("storeSize"))
                     entry.storeSize(dict.asInt64("storeSize"));

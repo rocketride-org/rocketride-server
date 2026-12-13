@@ -26,11 +26,11 @@
 namespace rocketride::net::rpc {
 
 // Fixed byte count for headers
-_const Size PacketHdrSize = 36;
+inline constexpr Size PacketHdrSize = 36;
 
 // Simple global counter for handing out command ids
 inline uint32_t nextId() noexcept {
-    static Atomic<uint32_t> nextId = {1};
+    static std::atomic<uint32_t> nextId = {1};
     return nextId++;
 }
 
@@ -44,15 +44,15 @@ inline uint32_t nextId() noexcept {
 template <Type RpcType>
 struct PacketHdr {
     // Forward our rpc type as a constant
-    _const auto type = RpcType;
+    static constexpr auto type = RpcType;
 
     // Convert this hdr to a string, this creates the wire protocol format
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {
         if (auto ccode =
                 _tsbo(buff, {Format::HEX | Format::FILL, {}, ':'}, "@PDU", type,
-                      _cast<uint32_t>(id), _cast<uint32_t>(length),
-                      _cast<uint32_t>(dataLength)))
+                      static_cast<uint32_t>(id), static_cast<uint32_t>(length),
+                      static_cast<uint32_t>(dataLength)))
             return ccode;
         buff << '@';
         return Error{};
@@ -142,8 +142,8 @@ public:
     using HeaderType = PacketHdr<RpcType>;
     using PacketType = PacketTypeT;
 
-    _const auto IsRqu = RpcType == Type::RQU;
-    _const auto IsRpl = RpcType == Type::RPL;
+    static constexpr auto IsRqu = RpcType == Type::RQU;
+    static constexpr auto IsRpl = RpcType == Type::RPL;
 
     // Requests use views, replies use data's
     using DataViewType = memory::DataView<const uint8_t>;
@@ -152,12 +152,12 @@ public:
     Packet() = default;
 
     Packet(HeaderType hdr, PacketType &&cmd, DataType &&data) noexcept
-        : Parent(_mv(hdr)), m_cmd(_mv(cmd)), m_data(_mv(data)) {}
+        : Parent(std::move(hdr)), m_cmd(std::move(cmd)), m_data(std::move(data)) {}
 
-    Packet(PacketType &&cmd) noexcept : m_cmd(_mv(cmd)) {}
+    Packet(PacketType &&cmd) noexcept : m_cmd(std::move(cmd)) {}
 
     Packet(PacketType &&cmd, DataType &&data) noexcept
-        : m_cmd(_mv(cmd)), m_data(_mv(data)) {}
+        : m_cmd(std::move(cmd)), m_data(std::move(data)) {}
 
     decltype(auto) operator->() const noexcept { return &m_cmd; }
 
@@ -183,12 +183,12 @@ public:
         auto cmd = _fjc<PacketType>(*cmdVal);
         if (!cmd) return cmd.ccode();
 
-        return Packet{hdr, _mv(*cmd), _mv(data)};
+        return Packet{hdr, std::move(*cmd), std::move(data)};
     }
 
     // Marshal prepares a header, a payload, and moves the caller data view out
-    using ParseResult = Tuple<HeaderType, Text, DataViewType>;
-    ErrorOr<ParseResult> marshal(Opt<uint32_t> id = {}) const noexcept {
+    using ParseResult = std::tuple<HeaderType, Text, DataViewType>;
+    ErrorOr<ParseResult> marshal(std::optional<uint32_t> id = {}) const noexcept {
         auto payloadVal = _tjc(m_cmd);
         if (!payloadVal) return payloadVal.ccode();
         auto payload = payloadVal->stringify(false);
@@ -196,7 +196,7 @@ public:
         hdr.id = id.value_or(nextId());
         hdr.length = payload.size();
         hdr.dataLength = m_data.size();
-        return ParseResult{hdr, _mv(payload), m_data};
+        return ParseResult{hdr, std::move(payload), m_data};
     }
 
     // Render a packet as a stirng, forward the render to render the command

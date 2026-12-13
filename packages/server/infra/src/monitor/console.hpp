@@ -38,7 +38,7 @@ public:
     //	Factory info
     //-----------------------------------------------------------------
     using Monitor::Monitor;
-    _const auto Factory = Factory::makeFactory<Console, Monitor>("Console");
+    static constexpr auto Factory = Factory::makeFactory<Console, Monitor>("Console");
 
     //-----------------------------------------------------------------
     ///	@details
@@ -48,9 +48,9 @@ public:
     //-----------------------------------------------------------------
     virtual Error warning(Error &&ccode) noexcept override {
         auto mon = ccode;
-        Monitor::warning(_mv(mon));
+        Monitor::warning(std::move(mon));
 
-        return outputWarningOrError("Warning:", _mv(ccode));
+        return outputWarningOrError("Warning:", std::move(ccode));
     }
 
     //-----------------------------------------------------------------
@@ -74,9 +74,9 @@ public:
     //-----------------------------------------------------------------
     virtual Error error(Error &&ccode) noexcept override {
         auto mon = ccode;
-        Monitor::error(_mv(mon));
+        Monitor::error(std::move(mon));
 
-        return outputWarningOrError("Error:", _mv(ccode));
+        return outputWarningOrError("Error:", std::move(ccode));
     }
 
     //-----------------------------------------------------------------
@@ -87,7 +87,7 @@ public:
     //-----------------------------------------------------------------
     virtual Error exit(Error &&ccode) noexcept override {
         auto mon = ccode;
-        Monitor::exit(_mv(mon));
+        Monitor::exit(std::move(mon));
 
         // If this has already been called once, bail
         if (m_exitCalled.exchange(true)) return ccode;
@@ -97,7 +97,7 @@ public:
 
         // Only show it if error
         if (ccode)
-            return outputWarningOrError("Exit:", _mv(ccode));
+            return outputWarningOrError("Exit:", std::move(ccode));
         else
             return APERR(TaskEc::COMPLETED, ccode.location());
     }
@@ -236,7 +236,7 @@ private:
     //-----------------------------------------------------------------
     Error outputWarningOrError(TextView tag, Error &&ccode) noexcept {
         LOGL(Lvl::Always, ccode.location(), _ts(Color::Red, tag, " ", ccode));
-        return _mv(ccode);
+        return ccode;
     }
 };
 

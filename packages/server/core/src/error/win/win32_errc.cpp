@@ -36,7 +36,7 @@ const char *Win32ErrorCategory::name() const noexcept { return "win32"; }
 
 std::string Win32ErrorCategory::message(int code) const {
     // Anything negative is com
-    _const auto trimChars = {'\t', '\n', '\r', ' ', '\0', '.'};
+    static constexpr auto trimChars = {'\t', '\n', '\r', ' ', '\0', '.'};
     if (code < 0) {
         try {
             _com_error err(code);
@@ -47,7 +47,7 @@ std::string Win32ErrorCategory::message(int code) const {
     } else {
         char error[256];
         auto len =
-            FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM, NULL, _cast<DWORD>(code),
+            FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM, NULL, static_cast<DWORD>(code),
                           0, error, sizeof(error), NULL);
         if (len == 0) return "N/A";
         // trim trailing newline
@@ -60,8 +60,8 @@ std::string Win32ErrorCategory::message(int code) const {
 const Win32ErrorCategory ErrorCategory{};
 
 // Make win32 error code
-ErrorCode make_error_code(DWORD code) noexcept {
-    return std::error_code{_cast<int>(code), ErrorCategory};
+std::error_code make_error_code(DWORD code) noexcept {
+    return std::error_code{static_cast<int>(code), ErrorCategory};
 }
 
 }  // namespace rocketride

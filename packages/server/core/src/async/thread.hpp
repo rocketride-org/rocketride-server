@@ -30,7 +30,7 @@ namespace rocketride::async {
 class Thread final {
 public:
     // Thread log level
-    _const auto LogLevel = Lvl::Thread;
+    static constexpr auto LogLevel = Lvl::Thread;
 
     // Allow move, this is accomplished by use of the ThreadCtx
     // ptr, and our Callback holding a ptr to the captured args.
@@ -40,7 +40,7 @@ public:
     // Construct from a location and a name but without a callback
     // this requires a start to provide the info
     Thread(Location location, TextView name) noexcept
-        : m_ctx(makeUnique<ThreadCtx>(location, name)) {}
+        : m_ctx(std::make_unique<ThreadCtx>(location, name)) {}
 
     // This constructor mirrors std::threads constructor, takes
     // a function and arguments to bind to the call once started, however
@@ -50,7 +50,7 @@ public:
     Thread(Location location, TextView name, Function &&func,
            Args &&...args) noexcept
         : m_callback(std::forward<Function>(func), std::forward<Args>(args)...),
-          m_ctx(makeUnique<ThreadCtx>(location, name)) {}
+          m_ctx(std::make_unique<ThreadCtx>(location, name)) {}
 
     // Destructor joins on the thread to ensure its lifetime remains
     // bound to this class
@@ -105,7 +105,7 @@ public:
 
         // And return and move the held ccode out of the way to reset for next
         // start
-        return _mv(m_ctx->m_ccode);
+        return std::move(m_ctx->m_ccode);
     }
 
     // Sets the cancel flag, then joins on the thread
@@ -194,7 +194,7 @@ private:
 
     // Our thread context, its a ptr so we can move the thread
     // without losing our this reference.
-    UniquePtr<ThreadCtx> m_ctx;
+    std::unique_ptr<ThreadCtx> m_ctx;
 
     // Bound callback for execution
     Callback m_callback;

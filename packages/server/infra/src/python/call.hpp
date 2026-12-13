@@ -53,14 +53,14 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
     auto processResult = [&](auto ccode) noexcept {
         if constexpr (std::is_void_v<
                           typename std::invoke_result_t<Call, Args...>>)
-            return ErrorOr<void>{_mv(ccode)};
+            return ErrorOr<void>{std::move(ccode)};
         else if constexpr (traits::IsSameTypeV<
                                typename std::invoke_result_t<Call, Args...>,
                                Error>)
-            return ErrorOr<void>{_mv(ccode)};
+            return ErrorOr<void>{std::move(ccode)};
         else
             return ErrorOr<typename std::invoke_result_t<Call, Args...>>{
-                _mv(ccode)};
+                std::move(ccode)};
     };
 
     try {
@@ -195,7 +195,7 @@ inline Error __callPython(Location location, Call &&cb,
     if (auto res = python::__call(location, std::forward<Call>(cb),
                                           std::forward<Args>(args)...);
         res.hasCcode())
-        return _mv(res).ccode();
+        return std::move(res).ccode();
     return {};
 }
 

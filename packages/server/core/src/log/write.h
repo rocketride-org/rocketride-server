@@ -31,7 +31,7 @@ namespace rocketride::log {
 template <typename Prefix, size_t MaxFields = Format::DefMaxFields,
           typename... Args>
 void writeEx(const FormatOptions &options, Location location,
-             Opt<Ref<const Prefix>> prefix,
+             std::optional<std::reference_wrapper<const Prefix>> prefix,
              const string::FormatStr<MaxFields> &fmt, Args &&...args) noexcept;
 
 template <typename Prefix, typename FmtT, typename... Args>

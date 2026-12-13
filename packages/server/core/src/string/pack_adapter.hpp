@@ -41,22 +41,22 @@ public:
 
     static_assert(!traits::IsPackAdapterV<BackingT>, "Layering not allowed");
 
-    _const auto IsDataView =
+    static constexpr auto IsDataView =
         traits::IsSameTypeV<BackingT, memory::DataView<ElemType>>;
-    _const auto IsStringValue = traits::IsSameTypeV<ElemType, char> ||
+    static constexpr auto IsStringValue = traits::IsSameTypeV<ElemType, char> ||
                                 traits::IsSameTypeV<ElemType, Utf16Chr>;
-    _const auto IsStringView =
+    static constexpr auto IsStringView =
         std::is_base_of_v<std::basic_string_view<ElemType>, BackingT>;
-    _const auto IsStringClass =
+    static constexpr auto IsStringClass =
         std::is_base_of_v<std::basic_string<ElemType>, BackingT>;
-    _const auto IsIntegralValue = std::is_integral_v<ElemType>;
-    _const auto IsConst = std::is_const<BackingT>::value;
-    _const auto IsConstElement = std::is_const<ElemType>::value;
-    _const auto HasSize = Traits::HasSize;
-    _const auto HasReserve = Traits::HasReserve;
-    _const auto HasResize = Traits::HasResize;
-    _const auto IsWriteable = !IsConst && !IsConstElement && !IsStringView;
-    _const auto IsResizeable = HasResize;
+    static constexpr auto IsIntegralValue = std::is_integral_v<ElemType>;
+    static constexpr auto IsConst = std::is_const<BackingT>::value;
+    static constexpr auto IsConstElement = std::is_const<ElemType>::value;
+    static constexpr auto HasSize = Traits::HasSize;
+    static constexpr auto HasReserve = Traits::HasReserve;
+    static constexpr auto HasResize = Traits::HasResize;
+    static constexpr auto IsWriteable = !IsConst && !IsConstElement && !IsStringView;
+    static constexpr auto IsResizeable = HasResize;
 
     template <typename D>
     using EnableIfStringValue = std::enable_if_t<D::IsStringValue>;
@@ -157,7 +157,7 @@ public:
 
     template <typename D = PackAdapter, typename = EnableIfStringValue<D>>
     string::StrView<char_type> toView(size_t pos = 0,
-                                      Opt<size_t> length = {}) const noexcept {
+                                      std::optional<size_t> length = {}) const noexcept {
         if (empty()) return {};
 
         return {&at(pos, sizeAt(pos)), length.value_or(sizeAt(pos))};
@@ -165,19 +165,19 @@ public:
 
     template <typename D = PackAdapter, typename = EnableIfStringValue<D>>
     string::Str<char_type> toString(size_t pos = 0,
-                                    Opt<size_t> length = {}) const noexcept {
+                                    std::optional<size_t> length = {}) const noexcept {
         if (empty()) return {};
 
         return {&at(pos, sizeAt(pos)), length.value_or(sizeAt(pos))};
     }
 
-    auto sliceAt(size_t offset = 0, Opt<size_t> sliceSize = {}) const noexcept {
+    auto sliceAt(size_t offset = 0, std::optional<size_t> sliceSize = {}) const noexcept {
         auto avail = sliceSize.value_or(sizeAt(offset));
         ASSERTD(avail > 0);
         return memory::DataView<const ElemType>{&at(offset, avail), avail};
     }
 
-    auto slice(Opt<size_t> sliceSize = {}) const noexcept {
+    auto slice(std::optional<size_t> sliceSize = {}) const noexcept {
         return sliceAt(0, sliceSize);
     }
 
@@ -325,7 +325,7 @@ private:
         return pos;
     }
 
-    Ref<BackingT> m_backingRef;
+    std::reference_wrapper<BackingT> m_backingRef;
     BackingT *m_backing = nullptr;
     mutable size_t m_position = 0;
     mutable bool m_writeCapped = false;

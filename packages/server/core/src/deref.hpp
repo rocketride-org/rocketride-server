@@ -25,27 +25,27 @@
 
 namespace rocketride {
 
-// Simple accessors to dereference Opt<Ref<T>>
+// Simple accessors to dereference std::optional<std::reference_wrapper<T>>
 template <typename T>
-inline const auto &deref(const Opt<CRef<T>> &optRef) noexcept {
+inline const auto &deref(const std::optional<std::reference_wrapper<const T>> &optRef) noexcept {
     ASSERTD(optRef);
     return optRef->get();
 }
 
 template <typename T>
-inline auto &deref(const Opt<Ref<T>> &optRef) noexcept {
+inline auto &deref(const std::optional<std::reference_wrapper<T>> &optRef) noexcept {
     ASSERTD(optRef);
     return optRef->get();
 }
 
-// Simple accessors to dereference ErrorOr<Ref<T>>
+// Simple accessors to dereference ErrorOr<std::reference_wrapper<T>>
 template <typename T>
-inline const auto &deref(const ErrorOr<CRef<T>> &refOr) noexcept(false) {
+inline const auto &deref(const ErrorOr<std::reference_wrapper<const T>> &refOr) noexcept(false) {
     return refOr->get();
 }
 
 template <typename T>
-inline auto &deref(const ErrorOr<Ref<T>> &refOr) noexcept(false) {
+inline auto &deref(const ErrorOr<std::reference_wrapper<T>> &refOr) noexcept(false) {
     return refOr->get();
 }
 

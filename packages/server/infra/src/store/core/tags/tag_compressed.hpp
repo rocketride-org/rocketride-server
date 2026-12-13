@@ -34,7 +34,7 @@ public:
     /// @details
     ///		Define the constant ID
     //-----------------------------------------------------------------
-    _const auto ID = TAG_ID::CMPR;
+    static constexpr auto ID = TAG_ID::CMPR;
 
     //-----------------------------------------------------------------
     /// @details

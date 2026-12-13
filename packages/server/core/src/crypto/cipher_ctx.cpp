@@ -50,11 +50,11 @@ CipherCtx::CipherCtx(const Key &key, InputData iv,
     EVP_CipherInit_ex(m_ctx, m_cipher, nullptr, nullptr, nullptr, encrypting);
 
     // Set the key length on the context
-    EVP_CIPHER_CTX_set_key_length(m_ctx, _cast<int>(key.keyLength()));
+    EVP_CIPHER_CTX_set_key_length(m_ctx, static_cast<int>(key.keyLength()));
 
     // Now, init the key and the iv
-    const auto keyData = _reCast<const unsigned char *>(key.keyData().data());
-    const auto ivData = _reCast<const unsigned char *>(iv.data());
+    const auto keyData = reinterpret_cast<const unsigned char *>(key.keyData().data());
+    const auto ivData = reinterpret_cast<const unsigned char *>(iv.data());
     if (!EVP_CipherInit_ex(m_ctx, nullptr, nullptr, keyData, ivData,
                            encrypting))
         APERRT_THROW(Ec::Cipher, "Unable to initialize cipher", lastError());
@@ -124,7 +124,7 @@ Error CipherCtx::setIv(uint64_t offset) noexcept {
         return APERRT(Ec::Cipher, "Unable to get the IV", lastError());
     }
 
-    const auto bytes = _cast<int>(m_cipher.ivLength() - 1);
+    const auto bytes = static_cast<int>(m_cipher.ivLength() - 1);
     for (int i = bytes; blockOffset != 0 && i >= 0; i--) {
         uint64_t newVal = m_initialIv[i] + blockOffset;
         cipherIv[i] = newVal & 0xff;

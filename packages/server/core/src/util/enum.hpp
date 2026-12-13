@@ -47,15 +47,15 @@ namespace rocketride {
 // }
 template <typename Type, typename = std::enable_if_t<std::is_enum_v<Type>>>
 static constexpr auto EnumBegin =
-    _cast<std::underlying_type_t<Type>>(Type::_begin);
+    static_cast<std::underlying_type_t<Type>>(Type::_begin);
 
 template <typename Type, typename = std::enable_if_t<std::is_enum_v<Type>>>
-static constexpr auto EnumEnd = _cast<std::underlying_type_t<Type>>(Type::_end);
+static constexpr auto EnumEnd = static_cast<std::underlying_type_t<Type>>(Type::_end);
 
 template <typename Type, typename Index,
           typename = std::enable_if_t<std::is_enum_v<Type>>>
 static constexpr Type EnumFrom(Index index) noexcept {
-    return _cast<Type>(index);
+    return static_cast<Type>(index);
 }
 
 template <typename To, typename Type,
@@ -63,12 +63,12 @@ template <typename To, typename Type,
 static constexpr To EnumTo(Type op) noexcept {
     static_assert(sizeof(To) >= sizeof(std::underlying_type_t<Type>),
                   "Narrow cast not allowed for enum");
-    return _cast<To>(op);
+    return static_cast<To>(op);
 }
 
 template <typename Type, typename = std::enable_if_t<std::is_enum_v<Type>>>
 static constexpr auto EnumIndex(Type op) noexcept {
-    return _cast<std::underlying_type_t<Type>>(op);
+    return static_cast<std::underlying_type_t<Type>>(op);
 }
 
 template <typename Type, typename = std::enable_if_t<std::is_enum_v<Type>>>

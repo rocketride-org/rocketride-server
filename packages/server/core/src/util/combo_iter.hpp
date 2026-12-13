@@ -62,8 +62,8 @@ public:
         return *this;
     }
 
-    Pair<Opt<Ref<traits::ElemT<ContainerT>>>,
-         Opt<Ref<traits::ElemT<ContainerT>>>>
+    std::pair<std::optional<std::reference_wrapper<traits::ElemT<ContainerT>>>,
+         std::optional<std::reference_wrapper<traits::ElemT<ContainerT>>>>
     explode() noexcept {
         if (m_li != m_lc.get().end() && m_ri != m_rc.get().end())
             return {*m_li, *m_ri};
@@ -76,7 +76,7 @@ public:
     }
 
 private:
-    Ref<ContainerT> m_lc, m_rc;
+    std::reference_wrapper<ContainerT> m_lc, m_rc;
     typename ContainerT::iterator m_li, m_ri;
 };
 

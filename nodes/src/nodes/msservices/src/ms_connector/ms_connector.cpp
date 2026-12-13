@@ -34,10 +34,10 @@ using namespace web::http::oauth2::experimental;
 inline void MsNode::setupSslOptions() noexcept(false) {
 #if ROCKETRIDE_PLAT_UNX
     if (auto caFile = crypto::commonCertPath()) {
-        _translate([&, caFile = _mv(caFile)] {
+        _translate([&, caFile = std::move(caFile)] {
             m_msConfig->m_http_config.set_ssl_context_callback(
-                [&, caFile = _mv(caFile)](boost::asio::ssl::context &context) {
-                    auto res = _call([&, caFile = _mv(caFile)] {
+                [&, caFile = std::move(caFile)](boost::asio::ssl::context &context) {
+                    auto res = _call([&, caFile = std::move(caFile)] {
                         context.use_certificate_chain_file(
                             caFile.plat().c_str());
                         context.load_verify_file(caFile.plat().c_str());

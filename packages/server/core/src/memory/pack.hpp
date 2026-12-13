@@ -31,7 +31,7 @@ inline void __fromData(Data<DataT, AllocT> &data,
     // Grow to accommodate what is being read
     auto byteSize = fromData<PackHdr>(in)->size;
     data.resize(byteSize / sizeof(DataT));
-    in.read({_reCast<uint8_t *>(data.data()), byteSize});
+    in.read({reinterpret_cast<uint8_t *>(data.data()), byteSize});
 }
 
 template <typename DataT, typename Out>
@@ -40,7 +40,7 @@ inline void __toData(const DataView<DataT> &data, Out &out) noexcept(false) {
     // so we know how big we need to resize
     auto byteSize = data.byteSize();
     out.write(viewCast(PackHdr(byteSize)));
-    out.write({_reCast<const uint8_t *>(data.data()), byteSize});
+    out.write({reinterpret_cast<const uint8_t *>(data.data()), byteSize});
 }
 
 template <typename DataT, typename AllocT, typename Out>
@@ -50,7 +50,7 @@ inline void __toData(const Data<DataT, AllocT> &data,
     // so we know how big we need to resize
     auto byteSize = data.byteSize();
     out.write(viewCast(PackHdr(byteSize)));
-    out.write({_reCast<const uint8_t *>(data.data()), byteSize});
+    out.write({reinterpret_cast<const uint8_t *>(data.data()), byteSize});
 }
 
 }  // namespace rocketride::memory

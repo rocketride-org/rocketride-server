@@ -81,13 +81,13 @@ class IFilterGlobal;
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "parse"_itv;
+inline constexpr auto Type = "parse"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceParser;
+inline constexpr auto Level = Lvl::ServiceParser;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -112,13 +112,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Public API
@@ -156,7 +156,7 @@ private:
     /// @details
     ///		ICU normalizer for NFC
     //-----------------------------------------------------------------
-    Opt<string::icu::Normalizer> m_normalizer;
+    std::optional<string::icu::Normalizer> m_normalizer;
 
     //-----------------------------------------------------------------
     /// @details
@@ -257,7 +257,7 @@ private:
     ///		The queue for tika callbacks called in tika thread
     /// 	to re-call in instance thread
     //-----------------------------------------------------------------
-    typedef Variant<std::monostate,
+    typedef std::variant<std::monostate,
                     TextData,   // to onText
                     TableData,  // to onTable
                     ImageData,  // to onImage
@@ -326,7 +326,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     ~IFilterGlobal() { LOGT("Destroying parser global"); }
 
@@ -334,7 +334,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 
     //-----------------------------------------------------------------
     /// @details

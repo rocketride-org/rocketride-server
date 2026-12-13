@@ -34,8 +34,8 @@ using Direction = std::ios::seekdir;
 
 // Forward beg/end/offset from iostreams and use them with our
 // positional types
-_const auto Beg = std::ios::beg;
-_const auto End = std::ios::end;
-_const auto Cur = std::ios::cur;
+inline constexpr auto Beg = std::ios::beg;
+inline constexpr auto End = std::ios::end;
+inline constexpr auto Cur = std::ios::cur;
 
 }  // namespace rocketride::file

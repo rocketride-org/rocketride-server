@@ -36,7 +36,7 @@ public:
     /**
      * @brief The trace flag for KeyStore component
      */
-    _const auto LogLevel = Lvl::KeyStore;
+    static constexpr auto LogLevel = Lvl::KeyStore;
 
 public:
     using Parent = KeyStore;
@@ -62,7 +62,7 @@ private:
      * @brief Pointer to connection
      *
      */
-    UniquePtr<net::rpc::Connection> m_cxn;
+    std::unique_ptr<net::rpc::Connection> m_cxn;
 };
 
 }  // namespace rocketride::keystore

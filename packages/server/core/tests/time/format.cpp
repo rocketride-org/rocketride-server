@@ -29,7 +29,7 @@ TEST_CASE("time::formatDateTime") {
     using namespace rocketride::time;
 
     // Must be set as UTC for test portability
-    _const SystemStamp timestamp =
+    static constexpr SystemStamp timestamp =
         date::sys_days(2020y / 1 / 1) + 12h + 34min + 56s;
     LOG(Test, "Using timestamp: 12:34:56 PM, January 1st, 2020");
 

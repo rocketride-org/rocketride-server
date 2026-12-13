@@ -33,7 +33,7 @@ namespace rocketride::store::filter::outlook {
 /// @details
 ///		Declare types of factories
 //-------------------------------------------------------------------------
-_const auto TypeEnterprise = "outlook-enterprise"_itv;
-_const auto TypePersonal = "outlook-personal"_itv;
+inline constexpr auto TypeEnterprise = "outlook-enterprise"_itv;
+inline constexpr auto TypePersonal = "outlook-personal"_itv;
 
 }  // namespace rocketride::store::filter::outlook

@@ -28,7 +28,7 @@ namespace rocketride::net::rpc::v3::keystore {
  * @brief Defines `get` command for the key store RPC
  */
 struct GetParam {
-    _const auto Name = "api.v3.keystore.get";
+    static constexpr auto Name = "api.v3.keystore.get";
 
     struct Request {
         Text partition;
@@ -54,7 +54,7 @@ using Get = net::rpc::Command<GetParam>;
  * @brief Defines `set` command for the key store RPC
  */
 struct SetParam {
-    _const auto Name = "api.v3.keystore.set";
+    static constexpr auto Name = "api.v3.keystore.set";
 
     struct Request {
         Text partition;
@@ -81,7 +81,7 @@ using Set = net::rpc::Command<SetParam>;
  * @brief Defines `delete` command for the key store RPC
  */
 struct DeleteParam {
-    _const auto Name = "api.v3.keystore.delete";
+    static constexpr auto Name = "api.v3.keystore.delete";
 
     struct Request {
         Text partition;
@@ -106,7 +106,7 @@ using Delete = net::rpc::Command<DeleteParam>;
  * @brief Defines `deleteAll` command for the key store RPC
  */
 struct DeleteAllParam {
-    _const auto Name = "api.v3.keystore.deleteAll";
+    static constexpr auto Name = "api.v3.keystore.deleteAll";
 
     struct Request {
         Text partition;
@@ -130,7 +130,7 @@ using DeleteAll = net::rpc::Command<DeleteAllParam>;
  * @brief Defines `getAll` command for the key store RPC
  */
 struct GetAllParam {
-    _const auto Name = "api.v3.keystore.getAll";
+    static constexpr auto Name = "api.v3.keystore.getAll";
 
     struct Request {
         Text partition;
@@ -152,7 +152,7 @@ struct GetAllParam {
             Values values;
             for (Text key : val.getMemberNames()) {
                 Text value = val[key].asString();
-                values[_mv(key)] = _mv(value);
+                values[std::move(key)] = std::move(value);
             }
             repl.values.swap(values);
         }
@@ -165,7 +165,7 @@ using GetAll = net::rpc::Command<GetAllParam>;
  * @brief Defines `copyAll` command for the key store RPC
  */
 struct CopyAllParam {
-    _const auto Name = "api.v3.keystore.copyAll";
+    static constexpr auto Name = "api.v3.keystore.copyAll";
 
     struct Request {
         Text srcPartition;
@@ -191,7 +191,7 @@ using CopyAll = net::rpc::Command<CopyAllParam>;
  * @brief Defines `moveAll` command for the key store RPC
  */
 struct MoveAllParam {
-    _const auto Name = "api.v3.keystore.moveAll";
+    static constexpr auto Name = "api.v3.keystore.moveAll";
 
     struct Request {
         Text srcPartition;

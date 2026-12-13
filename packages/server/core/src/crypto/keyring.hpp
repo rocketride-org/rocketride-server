@@ -27,7 +27,7 @@ namespace rocketride::crypto {
 
 class Keyring {
 public:
-    _const auto LogLevel = Lvl::Crypto;
+    static constexpr auto LogLevel = Lvl::Crypto;
 
     Error addKey(Key key) noexcept {
         // Check for dupes
@@ -38,12 +38,12 @@ public:
             return APERRT(Ec::InvalidParam, "Duplicate key in keyring",
                           key.immutableId());
 
-        m_keys.emplace_back(_mv(key));
+        m_keys.emplace_back(std::move(key));
         return {};
     }
 
     // The default key is the last, i.e. most preferred, key
-    Opt<Key> defaultKey() const noexcept {
+    std::optional<Key> defaultKey() const noexcept {
         if (empty()) return {};
         return m_keys.back();
     }
@@ -90,7 +90,7 @@ public:
         for (auto &keyJson : value) {
             auto key = _fjc<Key>(keyJson);
             if (!key) return key.ccode();
-            if (auto ccode = keyring.addKey(_mv(*key))) return ccode;
+            if (auto ccode = keyring.addKey(std::move(*key))) return ccode;
         }
         return {};
     }

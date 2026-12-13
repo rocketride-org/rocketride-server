@@ -26,7 +26,7 @@
 namespace rocketride::xml {
 
 TEST_CASE("xml::api") {
-    _const auto Expected =
+    static constexpr auto Expected =
         R"xml(<?xml version="1.0" encoding="UTF-8"?><Root><Node1>Value1<ChildNode1>Value11</ChildNode1></Node1><Node2>6<ChildNode2>Value22</ChildNode2></Node2><Node3>1GB</Node3></Root>)xml";
 
     SECTION("declare") {

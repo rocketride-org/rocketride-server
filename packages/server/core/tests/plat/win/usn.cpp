@@ -27,10 +27,10 @@ namespace rocketride::plat {
 
 namespace {
 
-_const size_t TOTAL_ENTRIES_TO_RECHECK = 100;
-_const size_t MAX_NEW_ENTRIES_SINCE_FULL_SCAN = 100;
-_const size_t FILE_CREATE_SIZE_IN_BYTES = 4_kb;
-_const size_t CREATE_TOTAL_NEW_FILES = 10;
+constexpr size_t TOTAL_ENTRIES_TO_RECHECK = 100;
+constexpr size_t MAX_NEW_ENTRIES_SINCE_FULL_SCAN = 100;
+constexpr size_t FILE_CREATE_SIZE_IN_BYTES = 4_kb;
+constexpr size_t CREATE_TOTAL_NEW_FILES = 10;
 
 }  // namespace
 
@@ -66,7 +66,7 @@ TEST_CASE("usn::UsnWalker::full", "[.]") {
         recheckEntries.reserve(TOTAL_ENTRIES_TO_RECHECK);
 
         LOG(Test, "Reading entire journal...");
-        _forever() {
+        while (true) {
             auto entry = walker.next();
             if (!entry) break;
 
@@ -98,7 +98,7 @@ TEST_CASE("usn::UsnWalker::full", "[.]") {
         walker.seekLast();
 
         count = 0;
-        _forever() {
+        while (true) {
             auto entry = walker.next();
             if (!entry) break;
 

@@ -39,13 +39,13 @@ namespace rocketride::keystore {
  */
 ErrorOr<KeyStorePtr> open(const Url &url) noexcept {
     if (url.protocol() == stream::keystorenet::Type) {
-        auto keystore = makeShared<KeyStoreNet>();
+        auto keystore = std::make_shared<KeyStoreNet>();
         if (auto ccode = keystore->open(url)) return ccode;
-        return _cast<KeyStorePtr>(keystore);
+        return static_cast<KeyStorePtr>(keystore);
     } else if (url.protocol() == stream::keystorefile::Type) {
-        auto keystore = makeShared<KeyStoreFile>();
+        auto keystore = std::make_shared<KeyStoreFile>();
         if (auto ccode = keystore->open(url)) return ccode;
-        return _cast<KeyStorePtr>(keystore);
+        return static_cast<KeyStorePtr>(keystore);
     } else {
         return APERR(Ec::InvalidParam, "Keystore protocol '", url.protocol(),
                      "' not supported");
@@ -67,7 +67,7 @@ ErrorOr<KeyStorePtr> open(const Url &url) noexcept {
  * @return Pointer to the opened key store, or error
  */
 ErrorOr<KeyStorePtr> open(const Url &url, TextView serviceKey) noexcept {
-    static WeakPtr<KeyStore> _keystore;
+    static std::weak_ptr<KeyStore> _keystore;
 
     // if
     //	- already opened
@@ -82,7 +82,7 @@ ErrorOr<KeyStorePtr> open(const Url &url, TextView serviceKey) noexcept {
     if (errorOr = open(url), errorOr.hasCcode()) return errorOr;
     KeyStorePtr keystore = *errorOr;
 
-    auto serviceKeyStore = makeShared<ServiceKeyStore>(serviceKey, keystore);
+    auto serviceKeyStore = std::make_shared<ServiceKeyStore>(serviceKey, keystore);
     _keystore = serviceKeyStore;
     return serviceKeyStore;
 }

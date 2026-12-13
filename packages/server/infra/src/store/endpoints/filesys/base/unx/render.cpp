@@ -139,19 +139,19 @@ Error IBaseSysInstance<LvlT>::sendTagBeginStream(FileStream &fileStream,
     if (auto pos = fileStream.seek(0, SEEK_CUR); pos.check())
         return object.completionCode(pos.ccode());
     else
-        prevPosition = _mv(*pos);
+        prevPosition = std::move(*pos);
 
     if (auto pos = fileStream.seek(0, SEEK_END); pos.check())
         return object.completionCode(pos.ccode());
     else
-        endOfFile = _mv(*pos);
+        endOfFile = std::move(*pos);
 
     // Check for sparseness in nonempty files
     if (endOfFile > 0) {
         if (auto pos = fileStream.seek(0, SEEK_HOLE); pos.check())
             return object.completionCode(pos.ccode());
         else
-            offset = _mv(*pos);
+            offset = std::move(*pos);
 
         if (offset != endOfFile) {
             type = TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_SPARSE_BLOCK;
@@ -163,7 +163,7 @@ Error IBaseSysInstance<LvlT>::sendTagBeginStream(FileStream &fileStream,
     if (auto pos = fileStream.seek(prevPosition, SEEK_SET); pos.check())
         return object.completionCode(pos.ccode());
     else
-        offset = _mv(*pos);
+        offset = std::move(*pos);
 
     // Setup the default stream begin tag
     auto pStreamBeginTag = TAG_OBJECT_STREAM_BEGIN::build(pTagBuffer, type);
@@ -220,7 +220,7 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(ServicePipe &target,
     auto statOr = file::stat(osPath);
     if (!statOr) return object.completionCode(statOr.ccode());
 
-    auto stat = _mv(*statOr);
+    auto stat = std::move(*statOr);
 
     // if it's a directory we are done
     if (stat.isDir) return {};
@@ -272,7 +272,7 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(ServicePipe &target,
             ccode = object.completionCode(sizeReadOr.ccode());
             break;
         } else
-            sizeRead = _mv(*sizeReadOr);
+            sizeRead = std::move(*sizeReadOr);
 
         // Set the size of the data to write
         pDataTag->setDataSize(sizeRead);

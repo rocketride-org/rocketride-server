@@ -78,7 +78,7 @@ void Metadata::set(Text name, Text value) noexcept {
     }
 
     // Set it
-    m_properties.emplace(_mv(name), _mv(value));
+    m_properties.emplace(std::move(name), std::move(value));
 }
 
 //-------------------------------------------------------------------------
@@ -121,7 +121,7 @@ Text Metadata::extract(TextView name) noexcept {
     auto it = m_properties.find(name);
     if (it == m_properties.end()) return {};
 
-    Text value = _mv(it->second);
+    Text value = std::move(it->second);
     m_properties.erase(it);
     return value;
 }

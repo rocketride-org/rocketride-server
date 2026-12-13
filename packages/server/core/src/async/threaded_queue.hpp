@@ -34,11 +34,11 @@ class ThreadedQueue : public Queue<T> {
     using Parent = Queue<T>;
 
 public:
-    _const auto LogLevel = Lvl::Buffer;
+    static constexpr auto LogLevel = Lvl::Buffer;
 
-    using CallbackType = Function<void()>;
+    using CallbackType = std::function<void()>;
 
-    ThreadedQueue(size_t maxDepth = MaxValue<size_t>) : Parent(maxDepth) {};
+    ThreadedQueue(size_t maxDepth = std::numeric_limits<size_t>::max()) : Parent(maxDepth) {};
     ~ThreadedQueue() noexcept {
         // Same as stop
         stop();

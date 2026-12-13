@@ -30,7 +30,7 @@ class DecoratedStream : public iStream {
 public:
     using Parent = iStream;
 
-    DecoratedStream(StreamPtr stream) noexcept : m_stream(_mv(stream)) {
+    DecoratedStream(StreamPtr stream) noexcept : m_stream(std::move(stream)) {
         ASSERT(m_stream);
     }
 

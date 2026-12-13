@@ -31,7 +31,7 @@ namespace rocketride::app {
 class InteractiveConsole {
 public:
     InteractiveConsole(TextView name, FilePath historyFile) noexcept
-        : m_historyFile(_mv(historyFile)), m_name(name) {
+        : m_historyFile(std::move(historyFile)), m_name(name) {
         rx_.install_window_change_handler();
         rx_.history_load(_ts(m_historyFile).data());
         rx_.set_max_history_size(999);
@@ -102,7 +102,7 @@ protected:
     // easily check params and convert them.
     //
     struct Params {
-        Params(std::vector<Str> args) : command_(_mv(args.front())) {
+        Params(std::vector<Str> args) : command_(std::move(args.front())) {
             if (args.size() > 1)
                 std::copy(args.begin() + 1, args.end(),
                           std::back_inserter(argv_));
@@ -189,7 +189,7 @@ protected:
                     "]>");
             }
 
-            cinput = rx_.input(_mv(promptText));
+            cinput = rx_.input(std::move(promptText));
             onInput(cinput);
         } while ((cinput == nullptr) && (errno == EAGAIN));
 
@@ -480,7 +480,7 @@ protected:
     };
 
     virtual void registerCommand(StrView key, CommandHandler &&handler) {
-        commands_[key.data()] = _mv(handler);
+        commands_[key.data()] = std::move(handler);
     }
 
     // Regex matched color encoders

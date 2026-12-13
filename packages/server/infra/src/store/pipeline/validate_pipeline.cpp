@@ -45,7 +45,7 @@ std::vector<Text> wiringNames(const json::Value &list) noexcept {
     for (const auto &item : list) {
         if (!item.isString()) continue;
         Text name = item.asString();
-        if (!_anyOf(names, name)) names.push_back(_mv(name));
+        if (!_anyOf(names, name)) names.push_back(std::move(name));
     }
     return names;
 }
@@ -83,7 +83,7 @@ std::vector<Text> wiringProduced(const json::Value &lanes) noexcept {
     if (!lanes.isObject()) return produced;
     for (const auto &outputs : lanes)
         for (auto &lane : wiringNames(outputs))
-            if (!_anyOf(produced, lane)) produced.push_back(_mv(lane));
+            if (!_anyOf(produced, lane)) produced.push_back(std::move(lane));
     return produced;
 }
 
@@ -260,8 +260,8 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
  * @return ErrorOr<json::Value>
  */
 ErrorOr<json::Value> validatePipelineOrComponent(json::Value root) noexcept {
-    return root.isMember("component") ? validateComponent(_mv(root))
-                                      : validatePipeline(_mv(root));
+    return root.isMember("component") ? validateComponent(std::move(root))
+                                      : validatePipeline(std::move(root));
 }
 
 /**
@@ -272,7 +272,7 @@ ErrorOr<json::Value> validatePipelineOrComponent(json::Value root) noexcept {
  */
 ErrorOr<json::Value> validatePipeline(json::Value root) noexcept {
     // Wrap the root JSON in a PipelineConfig object
-    store::pipeline::PipelineConfig pipeline(_mv(root));
+    store::pipeline::PipelineConfig pipeline(std::move(root));
 
     // Validate pipeline configuration, collect the error if any. Only a
     // pipeline of the right shape is checked against its services

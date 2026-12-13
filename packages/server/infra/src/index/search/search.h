@@ -33,11 +33,11 @@ bool matchesGlob(QueryCtx& ctx, const glob::Glob& glob) noexcept;
 bool matchesRegularExpression(QueryCtx& ctx, const std::regex& regex) noexcept;
 
 template <typename ContainerT = std::vector<Text>>
-Opt<WordVariationList> lookupWordVariations(const WordDbRead& db,
+std::optional<WordVariationList> lookupWordVariations(const WordDbRead& db,
                                             const ContainerT& words) noexcept;
 WordIdSet lookupWordIds(const WordDbRead& db,
                         const std::vector<Text>& words) noexcept;
-Opt<WordIdList> lookupSequence(const WordDbRead& db,
+std::optional<WordIdList> lookupSequence(const WordDbRead& db,
                                const std::vector<Text>& words) noexcept;
 
 }  // namespace rocketride::index::search

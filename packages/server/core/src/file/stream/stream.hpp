@@ -32,17 +32,17 @@ class Stream final {
 public:
     using StreamType = StreamT;
     using MappedCtx = typename StreamType::MappedCtx;
-    _const auto MaxIOSize = StreamType::MaxIOSize;
+    static constexpr auto MaxIOSize = StreamType::MaxIOSize;
 
-    _const auto LogLevel = Lvl::FileStream;
+    static constexpr auto LogLevel = Lvl::FileStream;
 
     // Default constructor
     Stream() = default;
 
     // Move
-    Stream(Stream &&stream) { move(_mv(stream)); }
+    Stream(Stream &&stream) { move(std::move(stream)); }
 
-    Stream &operator=(Stream &&stream) noexcept { return move(_mv(stream)); }
+    Stream &operator=(Stream &&stream) noexcept { return move(std::move(stream)); }
 
     // No copy
     Stream(const Stream &stream) = delete;
@@ -51,7 +51,7 @@ public:
     // Throw based constructor that opens
     template <typename ChrT, typename AllocT>
     Stream(FilePath<ChrT, AllocT> path, Mode mode) noexcept(false) {
-        *open(_mv(path), mode);
+        *open(std::move(path), mode);
     }
 
     ~Stream() noexcept { close(); }
@@ -68,7 +68,7 @@ public:
         if (auto ccode = m_stream.open(path.plat(), mode)) return ccode;
 
         m_mode = mode;
-        m_path = _mv(path);
+        m_path = std::move(path);
         return {};
     }
 
@@ -76,15 +76,15 @@ public:
         if (auto pos = m_stream.seek(offset, whence); pos.check())
             return pos;
         else {
-            m_offset = _mv(*pos);
-            return _cast<size_t>(m_offset);
+            m_offset = std::move(*pos);
+            return static_cast<size_t>(m_offset);
         }
     }
 
     // Self allocated result apis
     template <typename AllocT = std::allocator<uint8_t>>
     ErrorOr<memory::Data<uint8_t, AllocT>> read(
-        size_t length, Opt<uint64_t> offset = {},
+        size_t length, std::optional<uint64_t> offset = {},
         const AllocT &allocator = {}) const noexcept {
         m_offset = offset.value_or(m_offset);
         memory::Data<uint8_t, AllocT> data(length, allocator);
@@ -97,7 +97,7 @@ public:
 
     // View based apis
     [[nodiscard]] ErrorOr<size_t> read(
-        OutputData data, Opt<uint64_t> offset = {}) const noexcept {
+        OutputData data, std::optional<uint64_t> offset = {}) const noexcept {
         m_offset = offset.value_or(m_offset);
 
         auto lengthRead = chunkedRead(data);
@@ -105,7 +105,7 @@ public:
         return lengthRead;
     }
 
-    Error write(InputData data, Opt<uint64_t> offset = {}) noexcept {
+    Error write(InputData data, std::optional<uint64_t> offset = {}) noexcept {
         m_offset = offset.value_or(m_offset);
         if (auto ccode = chunkedWrite(data)) return ccode;
         m_offset += data.size();
@@ -154,31 +154,31 @@ public:
         return m_stream.mapInit(m_mode, size);
     }
 
-    ErrorOr<InputData> mapInputRange(Opt<uint64_t> offset = {},
-                                     Opt<uint64_t> size = {}) noexcept {
+    ErrorOr<InputData> mapInputRange(std::optional<uint64_t> offset = {},
+                                     std::optional<uint64_t> size = {}) noexcept {
         if (isClosedMode(m_mode))
             return APERRT(Ec::InvalidParam,
                           "Cannot create input range on an un-opened file");
         auto ctx = mapRange(offset, size);
         if (!ctx) return ctx.ccode();
-        return InputData{_reCast<const uint8_t *>(ctx->get().data),
+        return InputData{reinterpret_cast<const uint8_t *>(ctx->get().data),
                          ctx->get().size};
     }
 
-    ErrorOr<OutputData> mapOutputRange(Opt<uint64_t> offset = {},
-                                       Opt<uint64_t> size = {}) noexcept {
+    ErrorOr<OutputData> mapOutputRange(std::optional<uint64_t> offset = {},
+                                       std::optional<uint64_t> size = {}) noexcept {
         if (!isWriteMode(m_mode))
             return APERRT(
                 Ec::InvalidParam,
                 "Attempt to map output range when file is opened for read");
         auto ctx = mapRange(offset, size);
         if (!ctx) return ctx.ccode();
-        return OutputData{_reCast<uint8_t *>(ctx->get().data), ctx->get().size};
+        return OutputData{reinterpret_cast<uint8_t *>(ctx->get().data), ctx->get().size};
     }
 
     template <Mode ModeT>
-    auto mapRangeMode(Opt<uint64_t> offset = {},
-                      Opt<uint64_t> size = {}) noexcept {
+    auto mapRangeMode(std::optional<uint64_t> offset = {},
+                      std::optional<uint64_t> size = {}) noexcept {
         if constexpr (isWriteMode(ModeT))
             return mapOutputRange(offset, size);
         else
@@ -232,8 +232,8 @@ private:
         return *len - offset;
     }
 
-    ErrorOr<Ref<MappedCtx>> mapRange(Opt<uint64_t> offset = {},
-                                     Opt<uint64_t> size = {}) noexcept {
+    ErrorOr<std::reference_wrapper<MappedCtx>> mapRange(std::optional<uint64_t> offset = {},
+                                     std::optional<uint64_t> size = {}) noexcept {
         // Normalize their requests
         auto requestedOffset = offset.value_or(m_offset);
         auto availableSize = sizeAt(requestedOffset);
@@ -255,7 +255,7 @@ private:
         auto ctx = m_stream.map(m_mode, requestedOffset, requestedSize);
         if (!ctx) return ctx.ccode();
 
-        return makeRef(m_mappings.emplace_back(_mv(*ctx)));
+        return std::ref(m_mappings.emplace_back(std::move(*ctx)));
     }
 
     void unmap() noexcept {
@@ -268,10 +268,10 @@ private:
         if (this == &strm) return *this;
 
         close();
-        m_stream = _mv(strm.m_stream);
-        m_offset = _exch(strm.m_offset, 0);
-        m_mode = _exch(strm.m_mode, Mode::NONE);
-        m_mappings = _mv(strm.m_mappings);
+        m_stream = std::move(strm.m_stream);
+        m_offset = std::exchange(strm.m_offset, 0);
+        m_mode = std::exchange(strm.m_mode, Mode::NONE);
+        m_mappings = std::move(strm.m_mappings);
         return *this;
     }
 
@@ -279,7 +279,7 @@ private:
     StreamType m_stream;
     mutable uint64_t m_offset = 0;
     mutable size_t m_writtenSize = 0;
-    _const size_t m_bufferSize = 1_gb;
+    static constexpr size_t m_bufferSize = 1_gb;
     Mode m_mode = Mode::NONE;
     std::vector<MappedCtx> m_mappings;
     file::Path m_path;

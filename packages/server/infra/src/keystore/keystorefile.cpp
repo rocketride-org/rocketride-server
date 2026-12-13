@@ -250,7 +250,7 @@ Error KeyStoreFile::load(const Url &url) noexcept {
     if (!database) return APERR(database.ccode(), "Failed to parse file", path);
 
     // Save it and done
-    m_db = _mv(*database);
+    m_db = std::move(*database);
     m_url = url;
     m_inited = true;
 

@@ -32,7 +32,7 @@ struct MultibyteCaseCollator {
         UErrorCode ec = U_ZERO_ERROR;
         m_collator.reset(Collator::createInstance(local, ec));
         ASSERTD_MSG(!U_FAILURE(ec), "Failed to allocate icu collator", ec);
-        m_collator->setStrength(_cast<Collator::ECollationStrength>(
+        m_collator->setStrength(static_cast<Collator::ECollationStrength>(
             icu::Collator::PRIMARY | icu::Collator::SECONDARY |
             icu::Collator::TERTIARY));
     }
@@ -52,7 +52,7 @@ struct MultibyteCaseCollator {
         return false;
     }
 
-    SharedPtr<Collator> m_collator;
+    std::shared_ptr<Collator> m_collator;
 };
 
 }  // namespace rocketride::string::icu

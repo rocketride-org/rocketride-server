@@ -77,122 +77,122 @@ namespace rocketride {
 namespace Format {
 
 // Format/parse in hex
-_const auto HEX = BIT(0);
+inline constexpr auto HEX = BIT(0);
 
 // Format in grouping (, and :)
-_const auto GROUP = BIT(1);
+inline constexpr auto GROUP = BIT(1);
 
 // Fill with spaces (or 0s if ZEROFILL specified)
-_const auto FILL = BIT(2);
+inline constexpr auto FILL = BIT(2);
 
 // Zero fill
-_const auto ZEROFILL = BIT(3) | FILL;
+inline constexpr auto ZEROFILL = BIT(3) | FILL;
 
 // Prefix (add 0x to beginning of hex output)
-_const auto PREFIX = BIT(4);
+inline constexpr auto PREFIX = BIT(4);
 
 // For strings, output on right
-_const auto RIGHT = BIT(5);
+inline constexpr auto RIGHT = BIT(5);
 
 // Allow use of json if no string render found
-_const auto JSONOK = BIT(6);
+inline constexpr auto JSONOK = BIT(6);
 
 // No group flag
-_const auto NOGROUP = BIT(7);
+inline constexpr auto NOGROUP = BIT(7);
 
 // Infer type to be human readable count
-_const auto COUNT_HUMAN = BIT(9);
+inline constexpr auto COUNT_HUMAN = BIT(9);
 
 // Allow use of rtti when rendering types to string which
 // have no other means to be converted by
-_const auto RTTIOK = BIT(10);
+inline constexpr auto RTTIOK = BIT(10);
 
 // Decorate flag defines whether the write api may
 // include a prefix on the output line
-_const auto DECORATE = BIT(11);
+inline constexpr auto DECORATE = BIT(11);
 
 // When failure is not an option set this flag, used
 // internally
-_const auto NOFAIL = BIT(12);
+inline constexpr auto NOFAIL = BIT(12);
 
 // Prevents capped buffer writes during string conversions
 // from being considered an error
-_const auto CAPOK = BIT(14);
+inline constexpr auto CAPOK = BIT(14);
 
 // Enables leading delimiters on toString rendering
-_const auto LEAD = BIT(15);
+inline constexpr auto LEAD = BIT(15);
 
 // Enables trailing delimiters on toString rendering
-_const auto TRAIL = BIT(16);
+inline constexpr auto TRAIL = BIT(16);
 
 // No filling (overrides all other flags)
-_const auto NOFILL = BIT(17);
+inline constexpr auto NOFILL = BIT(17);
 
 // Encloses both leading and trailing delimiters
-_const auto ENCLOSE = LEAD | TRAIL;
+inline constexpr auto ENCLOSE = LEAD | TRAIL;
 
 // Used with the toString apis, tells the api to append to
 // the buffer
-_const auto APPEND = BIT(18);
+inline constexpr auto APPEND = BIT(18);
 
 // From the modifier, sets the flag for rendering numerics as human sizes
-_const auto SIZE_HUMAN = BIT(19);
+inline constexpr auto SIZE_HUMAN = BIT(19);
 
 // Allow delimiters to stack up in toString operations rather then getting
 // ignored if when the string it is appending to already ends with one
-_const auto DOUBLE_DELIMOK = BIT(20);
+inline constexpr auto DOUBLE_DELIMOK = BIT(20);
 
 // Allows an erroror to render without error even if it holds an error
-_const auto ERROROROK = BIT(21);
+inline constexpr auto ERROROROK = BIT(21);
 
 // Ensure all color codes are stripped
-_const auto NO_COLORS = BIT(22);
+inline constexpr auto NO_COLORS = BIT(22);
 
 // The render is part of our logging system, used to hide secure properties
-_const auto LOGGING = BIT(23);
+inline constexpr auto LOGGING = BIT(23);
 
 namespace Mod {
 // Space fill character
-_const auto SPACE_FILL = ' ';
+inline constexpr auto SPACE_FILL = ' ';
 
 // Human count
-_const auto COUNT_HUMAN = 'c';
+inline constexpr auto COUNT_HUMAN = 'c';
 
 // Render as hex with prefix
-_const auto HEX_PREFIX = 'x';
+inline constexpr auto HEX_PREFIX = 'x';
 
 // Render as hex with no prefix
-_const auto HEX_NO_PREFIX = 'X';
+inline constexpr auto HEX_NO_PREFIX = 'X';
 
 // Fill with zeros
-_const auto ZERO_FILL = '0';
+inline constexpr auto ZERO_FILL = '0';
 
 // Warning (not error)
-_const auto RIGHT = '-';
+inline constexpr auto RIGHT = '-';
 
 // No fill
-_const auto NOFILL = '~';
+inline constexpr auto NOFILL = '~';
 
 // No group
-_const auto NOGROUP = '`';
+inline constexpr auto NOGROUP = '`';
 
 // Treat the value as a size type (numeric types only)
-_const auto SIZE_HUMAN = 's';
+inline constexpr auto SIZE_HUMAN = 's';
 
 }  // namespace Mod
 
 // Default flags for formatting include grouping mode
-_const uint32_t DefFlags = 0;
+inline constexpr uint32_t DefFlags = 0;
 
 // Default delimiter for multi format args of a space
-_const char DefDelimiter = '\0';
+inline constexpr char DefDelimiter = '\0';
 
 // Default width of 0 causes auto width to be calculated
-_const size_t DefWidth = 0;
+inline constexpr size_t DefWidth = 0;
 
 // Because we use a non heap allocating array internally in the
 // format api, we have a default max
-_const size_t DefMaxFields = 20;
+inline constexpr size_t DefMaxFields = 20;
 }  // namespace Format
 
 }  // namespace rocketride

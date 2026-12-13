@@ -36,7 +36,7 @@ public:
     using PathType = FilePath<ChrT, AllocT>;
     using StrType = typename PathType::StrType;
 
-    _const auto LogLevel = LevelT;
+    static constexpr auto LogLevel = LevelT;
 
     Error open(StrType path) noexcept {
         // According to the getmntinfo man page, this doesn't need to be freed
@@ -58,14 +58,14 @@ public:
             return read(name);
 
         // Insert the new file system name to the set
-        m_fsUsed.emplace(_mv(fsName));
+        m_fsUsed.emplace(std::move(fsName));
         m_mountDirUsed.insert(mountedOn);
 
         // Only add the ones you can stat and are valid (non 0 size)
         struct stat s;
         if (stat(mountedOn, &s) != 0 || s.st_size == 0) return read(name);
 
-        name = _mv(mountedOn);
+        name = std::move(mountedOn);
         return {};
     }
 

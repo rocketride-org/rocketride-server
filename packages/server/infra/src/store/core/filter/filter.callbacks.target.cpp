@@ -416,7 +416,7 @@ void IServiceFilterInstance::cb_writeTag(py::bytes data) noexcept(false) {
     py::ssize_t length = 0;
 
     // Cast input bytes to TAG pointer
-    if (PYBIND11_BYTES_AS_STRING_AND_SIZE(data.ptr(), _reCast<char **>(&tag),
+    if (PYBIND11_BYTES_AS_STRING_AND_SIZE(data.ptr(), reinterpret_cast<char **>(&tag),
                                           &length))
         throw APERR(Ec::InvalidParam, "Invalid bytes");
 
@@ -433,7 +433,7 @@ void IServiceFilterInstance::cb_writeTag(py::bytes data) noexcept(false) {
         case TAG_ID::OENC:
         case TAG_ID::SEND:
         case TAG_ID::OEND: {
-            if (sizeof(*tag) + tag->size != _cast<size_t>(length))
+            if (sizeof(*tag) + tag->size != static_cast<size_t>(length))
                 throw APERR(Ec::InvalidParam, "Invalid tag length");
             break;
         }

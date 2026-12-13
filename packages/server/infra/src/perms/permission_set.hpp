@@ -62,7 +62,7 @@ struct PermissionSet {
 
     uint32_t id() const noexcept {
         // permissionSetId is 1-based to make it simpler for TypeScript
-        return _cast<uint32_t>(index + 1);
+        return static_cast<uint32_t>(index + 1);
     }
 
     // Ignore index when calculating identity
@@ -157,7 +157,7 @@ public:
 
             // Initialize the index
             perms.index = m_perms.size();
-            m_perms.insert(hint, _mv(perms));
+            m_perms.insert(hint, std::move(perms));
             ASSERT_MSG(m_perms.size() > perms.index,
                        "Permission set identity failed");
             return perms.id();
@@ -165,7 +165,7 @@ public:
     }
 
     auto add(Text &&ownerId, std::set<Permission> &&perms) noexcept {
-        return add({.ownerId = _mv(ownerId), .perms = _mv(perms)});
+        return add({.ownerId = std::move(ownerId), .perms = std::move(perms)});
     }
 
     auto build() const noexcept {
@@ -194,10 +194,10 @@ public:
 
     // redirect to PermissionSetBuilder
     uint32_t add(PermissionSet &&perms) noexcept {
-        return m_builder.add(_mv(perms));
+        return m_builder.add(std::move(perms));
     }
     auto add(Text ownerId, std::set<Permission> &&perms) noexcept {
-        return m_builder.add(_mv(ownerId), _mv(perms));
+        return m_builder.add(std::move(ownerId), std::move(perms));
     }
     auto build() const noexcept { return m_builder.build(); }
     auto size() const noexcept { return m_builder.size(); }

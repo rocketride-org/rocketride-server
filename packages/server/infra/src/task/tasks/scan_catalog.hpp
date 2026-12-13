@@ -93,7 +93,7 @@ private:
         ///		This gives use the size and counts that each batch
         ///		we create should not exceeed (approx)
         //-----------------------------------------------------------------
-        CountSize m_maxCounts = {.count = 250000, .size = MaxValue<Size>};
+        CountSize m_maxCounts = {.count = 250000, .size = std::numeric_limits<Size>::max()};
     };
 
 public:
@@ -101,19 +101,19 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobScan;
+    static constexpr auto LogLevel = Lvl::JobScan;
 
     //-----------------------------------------------------------------
     /// @details
     ///		The name of this component
     //-----------------------------------------------------------------
-    _const auto Type = "scanSources"_tv;
+    static constexpr auto Type = "scanSources"_tv;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, IPipeTask>(Type);
+    static constexpr auto Factory = Factory::makeFactory<Task, IPipeTask>(Type);
 
     virtual Error exec() noexcept override;
 

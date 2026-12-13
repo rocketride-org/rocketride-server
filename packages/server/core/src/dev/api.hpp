@@ -51,7 +51,7 @@ inline void enterDebugger(Location location, DebugInfo &&...info) noexcept {
 template <typename... DebugInfo>
 [[noreturn]] inline void fatality(Location location,
                                   DebugInfo &&...info) noexcept {
-    if (!_exch(fatalityExecuting(), true)) {
+    if (!std::exchange(fatalityExecuting(), true)) {
         log::write(location, Color::Red,
                    "Fatal:", std::forward<DebugInfo>(info)..., '\n',
                    Backtrace());
@@ -110,7 +110,7 @@ inline file::Path createCrashDumpPath(TextView extension) noexcept {
     return directory / createCrashDumpName(extension);
 }
 
-using CrashDumpCreatedCallback = Function<void(const file::Path &)>;
+using CrashDumpCreatedCallback = std::function<void(const file::Path &)>;
 
 inline CrashDumpCreatedCallback &crashDumpCreatedCallback() noexcept {
     static CrashDumpCreatedCallback callback;

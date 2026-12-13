@@ -28,9 +28,9 @@ namespace rocketride::crypto {
 TEST_CASE("crypto::Keyring") {
     using namespace crypto;
 
-    _const auto hexKey =
+    static constexpr auto hexKey =
         "43326B8C90A8C37A0EE2B3D87580AA413DF843D0BCFED3D6D56160DA5B0039B2"_tv;
-    _const auto keyId = "TestKey"_tv;
+    static constexpr auto keyId = "TestKey"_tv;
     const Key key(engineCipher(), hexKey, keyId);
 
     // Sanity checks on key identifiers

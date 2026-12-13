@@ -26,9 +26,9 @@
 namespace rocketride::perms {
 
 struct Rights {
-    Opt<bool> canRead;
-    Opt<bool> canWrite;
-    Opt<bool> canExecute;
+    std::optional<bool> canRead;
+    std::optional<bool> canWrite;
+    std::optional<bool> canExecute;
 
     template <typename Buffer>
     auto __toString(Buffer& buff) const noexcept {

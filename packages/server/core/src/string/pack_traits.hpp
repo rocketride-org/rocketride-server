@@ -34,45 +34,45 @@ struct PackTraits {
     using TypeNoPtr =
         std::decay_t<std::remove_cv_t<std::remove_pointer_t<ArgType>>>;
 
-    _const auto Size = sizeof(Type);
+    static constexpr auto Size = sizeof(Type);
 
-    _const auto IsIntegral = std::is_integral_v<Type>;
-    _const auto IsSigned = std::is_signed_v<Type>;
-    _const auto IsFloat = std::is_floating_point_v<Type>;
-    _const auto IsBool = traits::IsBoolV<Type>;
+    static constexpr auto IsIntegral = std::is_integral_v<Type>;
+    static constexpr auto IsSigned = std::is_signed_v<Type>;
+    static constexpr auto IsFloat = std::is_floating_point_v<Type>;
+    static constexpr auto IsBool = traits::IsBoolV<Type>;
 
-    _const auto IsDword = std::is_same_v<Type, uint32_t>;
-    _const auto IsQword = std::is_same_v<Type, uint64_t>;
-    _const auto IsByte = std::is_same_v<Type, uint8_t>;
-    _const auto IsError = std::is_same_v<Type, Error>;
+    static constexpr auto IsDword = std::is_same_v<Type, uint32_t>;
+    static constexpr auto IsQword = std::is_same_v<Type, uint64_t>;
+    static constexpr auto IsByte = std::is_same_v<Type, uint8_t>;
+    static constexpr auto IsError = std::is_same_v<Type, Error>;
 
-    _const auto IsStdString = std::is_same_v<Type, std::string>;
-    _const auto IsStdStringView = std::is_same_v<Type, std::string_view>;
+    static constexpr auto IsStdString = std::is_same_v<Type, std::string>;
+    static constexpr auto IsStdStringView = std::is_same_v<Type, std::string_view>;
 
-    _const auto IsText = std::is_same_v<Type, Text>;
-    _const auto IsTextView = std::is_same_v<Type, TextView>;
+    static constexpr auto IsText = std::is_same_v<Type, Text>;
+    static constexpr auto IsTextView = std::is_same_v<Type, TextView>;
 
-    _const auto IsUtf16 = std::is_same_v<Type, Utf16>;
-    _const auto IsUtf16View = std::is_same_v<Type, Utf16View>;
+    static constexpr auto IsUtf16 = std::is_same_v<Type, Utf16>;
+    static constexpr auto IsUtf16View = std::is_same_v<Type, Utf16View>;
 
-    _const auto IsStdWString = std::is_same_v<Type, std::wstring>;
-    _const auto IsStdWStringView = std::is_same_v<Type, std::wstring_view>;
+    static constexpr auto IsStdWString = std::is_same_v<Type, std::wstring>;
+    static constexpr auto IsStdWStringView = std::is_same_v<Type, std::wstring_view>;
 
-    _const auto IsChar = std::is_same_v<Type, char>;
-    _const auto IsWChar = std::is_same_v<Type, wchar_t>;
+    static constexpr auto IsChar = std::is_same_v<Type, char>;
+    static constexpr auto IsWChar = std::is_same_v<Type, wchar_t>;
 
-    _const auto IsUtf8Chr = std::is_same_v<Type, Utf8Chr> || IsChar;
-    _const auto IsUtf16Chr = std::is_same_v<Type, Utf16Chr>;
+    static constexpr auto IsUtf8Chr = std::is_same_v<Type, Utf8Chr> || IsChar;
+    static constexpr auto IsUtf16Chr = std::is_same_v<Type, Utf16Chr>;
 
-    _const auto IsNull = std::is_null_pointer_v<Type>;
+    static constexpr auto IsNull = std::is_null_pointer_v<Type>;
 
-    _const auto IsUtf8String = traits::IsSameTypeV<Type, const char *> ||
+    static constexpr auto IsUtf8String = traits::IsSameTypeV<Type, const char *> ||
                                traits::IsSameTypeV<Type, const char *> ||
                                std::is_base_of_v<std::string, Type> ||
                                IsStdString || IsStdStringView || IsTextView ||
                                IsText;
 
-    _const auto IsUtf16String =
+    static constexpr auto IsUtf16String =
 #if ROCKETRIDE_PLAT_WIN
         traits::IsSameTypeV<Type, const wchar_t *> ||
         std::is_base_of_v<std::wstring, Type> || IsStdWString ||
@@ -80,7 +80,7 @@ struct PackTraits {
 #endif
         traits::IsSameTypeV<Type, const char16_t *> || IsUtf16View || IsUtf16;
 
-    _const auto IsStringable =
+    static constexpr auto IsStringable =
         std::is_convertible_v<Type, const char *> ||
         std::is_convertible_v<Type, const wchar_t *> ||
         std::is_convertible_v<Type, const std::string &> ||
@@ -89,12 +89,12 @@ struct PackTraits {
         std::is_same_v<Type, char> || IsStdString || IsStdStringView ||
         IsUtf16 || IsUtf16View || IsText || IsTextView;
 
-    _const auto IsUtf8StringPtr =
+    static constexpr auto IsUtf8StringPtr =
         std::is_pointer_v<Type> &&
         (std::is_base_of_v<std::string, TypeNoPtr> ||
          std::is_base_of_v<std::string_view, TypeNoPtr>);
 
-    _const auto IsUtf16StringPtr =
+    static constexpr auto IsUtf16StringPtr =
         std::is_pointer_v<Type> &&
         (
 #if ROCKETRIDE_PLAT_WIN
@@ -104,36 +104,36 @@ struct PackTraits {
             std::is_base_of_v<std::basic_string<char16_t>, TypeNoPtr> ||
             std::is_base_of_v<std::basic_string_view<char16_t>, TypeNoPtr>);
 
-    _const auto IsChronoDuration = traits::IsChronoDurationV<Type>;
+    static constexpr auto IsChronoDuration = traits::IsChronoDurationV<Type>;
 
-    _const auto IsContainer =
+    static constexpr auto IsContainer =
         traits::IsContainerV<Type> || traits::IsTupleV<Type>;
-    _const auto IsSequenceContainer = traits::IsSequenceContainerV<Type>;
-    _const auto IsTuple = traits::IsTupleV<Type>;
+    static constexpr auto IsSequenceContainer = traits::IsSequenceContainerV<Type>;
+    static constexpr auto IsTuple = traits::IsTupleV<Type>;
 
-    _const auto HasStreamOut =
+    static constexpr auto HasStreamOut =
         traits::HasStreamOutOverloadV<std::stringstream, Type>;
-    _const auto HasStreamIn =
+    static constexpr auto HasStreamIn =
         traits::HasStreamInOverloadV<std::stringstream, Type>;
-    _const auto IsOptional = traits::IsOptionalV<Type>;
-    _const auto IsSmartPtr =
+    static constexpr auto IsOptional = traits::IsOptionalV<Type>;
+    static constexpr auto IsSmartPtr =
         traits::IsSharedPtrV<Type> || traits::IsUniquePtrV<Type>;
 
-    _const auto IsException =
+    static constexpr auto IsException =
         std::is_convertible_v<Type, const std::exception &>;
 
-    _const std::array DecimalWidthMap{0, 3, 5, 0, 10, 0, 0, 0, 20};
+    static constexpr std::array DecimalWidthMap{0, 3, 5, 0, 10, 0, 0, 0, 20};
 
-    _const size_t HexWidth = (IsIntegral ? Size * 2 : 0);
-    _const size_t DecimalWidth = (IsIntegral ? DecimalWidthMap[Size] : 0);
+    static constexpr size_t HexWidth = (IsIntegral ? Size * 2 : 0);
+    static constexpr size_t DecimalWidth = (IsIntegral ? DecimalWidthMap[Size] : 0);
 
-    _const auto IsClassString = IsStringable || IsUtf8String || IsUtf16String ||
+    static constexpr auto IsClassString = IsStringable || IsUtf8String || IsUtf16String ||
                                 IsUtf8StringPtr || IsUtf16StringPtr;
-    _const auto IsClassNumber =
+    static constexpr auto IsClassNumber =
         !IsClassString && (IsIntegral || IsFloat || IsBool);
-    _const auto IsClassContainer =
+    static constexpr auto IsClassContainer =
         !IsClassString && !IsClassNumber && IsContainer;
-    _const auto IsClassMisc =
+    static constexpr auto IsClassMisc =
         !IsClassString && !IsClassNumber && !IsClassContainer;
 };
 

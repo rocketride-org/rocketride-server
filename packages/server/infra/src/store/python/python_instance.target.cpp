@@ -96,7 +96,7 @@ Error IPythonInstanceBase::writeTag(const TAG *pTag) noexcept {
         int value = py::int_(res);
         if (value)
             currentEntry->completionCode(APERR(
-                _cast<Ec>(value), "Python writeTag return code is", value));
+                static_cast<Ec>(value), "Python writeTag return code is", value));
         return {};
     };
 

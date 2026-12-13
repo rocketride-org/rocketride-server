@@ -113,7 +113,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobScan;
+    static constexpr auto LogLevel = Lvl::JobScan;
 
     //-----------------------------------------------------------------
     // Public API - scan the given service

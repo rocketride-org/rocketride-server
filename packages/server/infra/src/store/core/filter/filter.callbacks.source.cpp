@@ -464,7 +464,7 @@ int IServiceFilterInstance::cb_addPermissions(
     _block() {
         python::UnlockPython unlock;
 
-        return endpoint->permissionInfo.add(_mv(permissionSet));
+        return endpoint->permissionInfo.add(std::move(permissionSet));
     }
 }
 

@@ -106,7 +106,7 @@ public:
     /// @details
     ///		Determine if anything has been set
     //-------------------------------------------------------------
-    explicit operator bool() const noexcept { return _cast<bool>(m_total); }
+    explicit operator bool() const noexcept { return static_cast<bool>(m_total); }
 
     //-------------------------------------------------------------
     /// @details

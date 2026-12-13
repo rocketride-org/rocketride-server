@@ -281,7 +281,7 @@ TEST_CASE("string::StrView") {
             REQUIRE(result.left == "01234");
             REQUIRE(result.right == "67890abc");
 
-            _const auto check = SplitResult<char>{"01234"_tv, "67890abc"_tv};
+            static constexpr auto check = SplitResult<char>{"01234"_tv, "67890abc"_tv};
             REQUIRE(check == result);
         }
 
@@ -290,7 +290,7 @@ TEST_CASE("string::StrView") {
             REQUIRE(result.left == "0123456");
             REQUIRE(result.right == "0abc");
 
-            _const auto check = SplitResult<char>{"0123456"_tv, "0abc"_tv};
+            static constexpr auto check = SplitResult<char>{"0123456"_tv, "0abc"_tv};
             REQUIRE(check == result);
         }
 
@@ -299,7 +299,7 @@ TEST_CASE("string::StrView") {
             REQUIRE(result.left == "0123456");
             REQUIRE(result.right == "0abc");
 
-            _const auto check = SplitResult<char>{"0123456"_tv, "0abc"_tv};
+            static constexpr auto check = SplitResult<char>{"0123456"_tv, "0abc"_tv};
             REQUIRE(check == result);
         }
 

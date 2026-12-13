@@ -31,10 +31,10 @@ template <typename SharedType>
 class SharedFromThis : public std::enable_shared_from_this<SharedType> {
 public:
     using ElemType = SharedType;
-    using WeakPtrType = WeakPtr<SharedType>;
-    using PtrType = SharedPtr<SharedType>;
-    using ConstPtrType = SharedPtr<const SharedType>;
-    using ConstWeakPtrType = WeakPtr<const SharedType>;
+    using WeakPtrType = std::weak_ptr<SharedType>;
+    using PtrType = std::shared_ptr<SharedType>;
+    using ConstPtrType = std::shared_ptr<const SharedType>;
+    using ConstWeakPtrType = std::weak_ptr<const SharedType>;
     using ThisType = SharedFromThis<SharedType>;
 
     auto thisWPtr() noexcept {

@@ -28,7 +28,7 @@ namespace rocketride::stream {
 // buffering on top of it
 class BufferedStream final : public DecoratedStream {
 public:
-    _const auto LogLevel = Lvl::Buffer;
+    static constexpr auto LogLevel = Lvl::Buffer;
 
     using Parent = DecoratedStream;
     using Buffers = async::Buffers<uint8_t>;
@@ -75,9 +75,9 @@ public:
         Error ccode;
         auto size = buff.size();
         if (readMode())
-            ccode = m_buffs.readerPush(_mv(buff), true);
+            ccode = m_buffs.readerPush(std::move(buff), true);
         else
-            ccode = m_buffs.writerPush(_mv(buff), true);
+            ccode = m_buffs.writerPush(std::move(buff), true);
 
         if (!ccode) m_offset += size;
         return ccode;
@@ -107,10 +107,10 @@ private:
 
         ASSERT(!m_buffs.cancelled() && !m_buffs.completed());
         if (readMode())
-            *m_ioThread.start(_bind(&BufferedStream::ioReader, this));
+            *m_ioThread.start(std::bind(&BufferedStream::ioReader, this));
         else if (writeMode())
-            *m_ioThread.start(_bind(&BufferedStream::ioWriter,
-                                    _constCast<BufferedStream *>(this)));
+            *m_ioThread.start(std::bind(&BufferedStream::ioWriter,
+                                    const_cast<BufferedStream *>(this)));
         else
             APERRT_THROW(Ec::InvalidParam, "Not opened for i/o", path(),
                          mode());

@@ -43,8 +43,8 @@ TEST_CASE("file::WinPath") {
         REQUIRE(path.gen() == "c:/john/smith");
         REQUIRE(path.plat(true) == "\\\\?\\c:\\john\\smith");
         REQUIRE(path.plat(false) == "c:\\john\\smith");
-        REQUIRE(_cast<Text>(path) == "C:/john/smith");
-        REQUIRE(_cast<TextView>(path) == "C:/john/smith");
+        REQUIRE(static_cast<Text>(path) == "C:/john/smith");
+        REQUIRE(static_cast<TextView>(path) == "C:/john/smith");
         REQUIRE(path.parent() == "c:/john");
         REQUIRE(path.parent().parent() == "c:");
         REQUIRE(path.parent().parent().parent() == "");
@@ -70,7 +70,7 @@ TEST_CASE("file::WinPath") {
         REQUIRE(path == "c:/john/smith"_tv);
         REQUIRE(path == "c:/john/smith"_t);
         REQUIRE(path == "c:/john/smith");
-        REQUIRE(!Utf16cmp(_cast<const Utf16Chr *>(path), L"C:/john/smith"));
+        REQUIRE(!Utf16cmp(static_cast<const Utf16Chr *>(path), L"C:/john/smith"));
     }
 
     SECTION("Operator /") {

@@ -29,7 +29,7 @@ namespace rocketride::net::rpc {
 // client, nodeName/nodeId, its the lowest level handshake
 // between two connected peers
 struct IdentifyParam {
-    _const auto Name = "network.identify";
+    static constexpr auto Name = "network.identify";
 
     // Identify has the same request and reply layout
     // so just declare a Payload then forward the types

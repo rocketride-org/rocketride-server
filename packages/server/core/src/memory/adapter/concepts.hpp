@@ -56,7 +56,7 @@ using DetectMakeMethod = decltype(std::declval<TestType &>().make(
     std::declval<const file::Path &>()));
 
 template <typename T>
-_const auto IsInputV =
+inline constexpr auto IsInputV =
     traits::IsDetectedExact<uint64_t, DetectOffsetMethod, T>{} &&
     traits::IsDetectedExact<uint64_t, DetectSizeMethod, T>{} &&
     traits::IsDetectedExact<void, DetectSetOffsetMethod, T>{} &&
@@ -70,7 +70,7 @@ template <typename T, typename Y = void>
 using IfNotInput = std::enable_if_t<!IsInputV<T>, Y>;
 
 template <typename T>
-_const auto IsOutputV =
+inline constexpr auto IsOutputV =
     traits::IsDetectedExact<uint64_t, DetectOffsetMethod, T>{} &&
     traits::IsDetectedExact<uint64_t, DetectSizeMethod, T>{} &&
     traits::IsDetectedExact<void, DetectSetOffsetMethod, T>{} &&

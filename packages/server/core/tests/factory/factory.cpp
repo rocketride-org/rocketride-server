@@ -36,7 +36,7 @@ struct MyInterface {
 
     virtual ~MyInterface() {}
 
-    _const auto FactoryType = "MyInterface";
+    static constexpr auto FactoryType = "MyInterface";
     // Interfaces derived from this class share its factory registry, and every
     // method stored in it returns a pointer to this root
     using FactoryRoot = MyInterface;
@@ -62,7 +62,7 @@ struct MyInterface {
 struct MyDerived1 : public MyInterface {
     using MyInterface::MyInterface;
 
-    _const auto Factory =
+    static constexpr auto Factory =
         Factory::makeFactory<MyDerived1, MyInterface>("name1");
 
     uint32_t type() noexcept override { return 1; }
@@ -71,7 +71,7 @@ struct MyDerived1 : public MyInterface {
 struct MyDerived2 : public MyInterface {
     using MyInterface::MyInterface;
 
-    _const auto Factory =
+    static constexpr auto Factory =
         Factory::makeFactory<MyDerived2, MyInterface>("name2");
 
     uint32_t type() noexcept override { return 2; }
@@ -87,7 +87,7 @@ struct MyIntermediate : public MyInterface {
 struct MyDerived3 : public MyIntermediate {
     using MyIntermediate::MyIntermediate;
 
-    _const auto Factory =
+    static constexpr auto Factory =
         Factory::makeFactory<MyDerived3, MyIntermediate>("name3");
 
     uint32_t type() noexcept override { return 3; }

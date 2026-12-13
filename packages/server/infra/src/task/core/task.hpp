@@ -54,13 +54,13 @@ public:
     /// @details
     ///		Our log level for LOGT macros
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Job;
+    static constexpr auto LogLevel = Lvl::Job;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto FactoryType = "task";
+    static constexpr auto FactoryType = "task";
     // Interfaces derived from this class share its factory registry, and every
     // method stored in it returns a pointer to this root
     using FactoryRoot = ITask;
@@ -101,7 +101,7 @@ public:
     //-----------------------------------------------------------------
     // Constructor/destructor
     //-----------------------------------------------------------------
-    ITask(FactoryArgs args) noexcept(false) : m_args(_mv(args)) {
+    ITask(FactoryArgs args) noexcept(false) : m_args(std::move(args)) {
         // Get the type
         m_type = buildType(m_args.cmd);
 

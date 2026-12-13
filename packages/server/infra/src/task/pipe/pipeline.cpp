@@ -145,7 +145,7 @@ Error Task::processItem(Entry &entry) noexcept {
         LOGT(wrappedError);
 
         if (auto &monitor = config::monitor())
-            monitor->warning(_mv(wrappedError));
+            monitor->warning(std::move(wrappedError));
 
         // Add it to the failed
         MONITOR(addFailed, 1, entry.size());

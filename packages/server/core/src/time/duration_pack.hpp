@@ -58,7 +58,7 @@ inline Error Duration::__fromString(Duration &dur, const Buffer &buf) noexcept {
     auto convertInterval = [&](auto i) noexcept -> Error {
         // Convert the number portion
         auto res = _fsc<long double>(buf);
-        if (!res) return _mv(res.ccode());
+        if (!res) return std::move(res.ccode());
 
         // Now multiply it by all its leading intervals
         auto count = *res;

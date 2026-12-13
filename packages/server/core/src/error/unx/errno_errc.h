@@ -25,6 +25,6 @@
 
 namespace rocketride {
 
-ErrorCode make_error_code(int code) noexcept;
+std::error_code make_error_code(int code) noexcept;
 
 }  // namespace rocketride

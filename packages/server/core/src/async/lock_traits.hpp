@@ -33,17 +33,17 @@ struct LockTraits {
     using Type = T;
     using UniqueGuard = std::unique_lock<Type>;
 
-    _const auto Owner =
+    static constexpr auto Owner =
         traits::IsDetectedExact<bool, traits::DetectOwnerIdMethod, Type>{};
-    _const auto Count =
+    static constexpr auto Count =
         traits::IsDetectedExact<bool, traits::DetectCountMethod, Type>{};
-    _const auto Shared =
+    static constexpr auto Shared =
         traits::IsDetectedExact<bool, traits::DetectLockShared, Type>{};
-    _const auto Timeout =
+    static constexpr auto Timeout =
         traits::IsDetectedExact<bool, traits::DetectTryLockFor, Type>{};
-    _const auto TryShared =
+    static constexpr auto TryShared =
         traits::IsDetectedExact<bool, traits::DetectTryLockShared, Type>{};
-    _const auto Try =
+    static constexpr auto Try =
         traits::IsDetectedExact<bool, traits::DetectTryLock, Type>{};
 };
 

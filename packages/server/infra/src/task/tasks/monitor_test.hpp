@@ -37,13 +37,13 @@ public:
     ///	@details
     ///		Define our log level
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobMonitorTest;
+    static constexpr auto LogLevel = Lvl::JobMonitorTest;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>("monitorTest");
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>("monitorTest");
 
 protected:
     //-----------------------------------------------------------------

@@ -60,7 +60,7 @@ void Monitor::startMonitor() noexcept {
 
     // Create the thread
     m_updateThread = async::Thread{_location, "Status",
-                                   _bind(&Monitor::updateProcess, this)};
+                                   std::bind(&Monitor::updateProcess, this)};
 
     // And start it
     m_updateThread->start();
@@ -85,7 +85,7 @@ Error Monitor::warning(Error &&ccode) noexcept {
     // Lock this
     auto guard = lock();
 
-    if (m_warnings.size() < 25) m_warnings.emplace_back(_mv(ccode));
+    if (m_warnings.size() < 25) m_warnings.emplace_back(std::move(ccode));
     return ccode;
 }
 
@@ -99,7 +99,7 @@ Error Monitor::error(Error &&ccode) noexcept {
     // Lock this
     auto guard = lock();
 
-    if (m_errors.size() < 25) m_errors.emplace_back(_mv(ccode));
+    if (m_errors.size() < 25) m_errors.emplace_back(std::move(ccode));
     return ccode;
 }
 
