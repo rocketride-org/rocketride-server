@@ -64,7 +64,12 @@ import time
 from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
 from rocketride import EVENT_TYPE
 from ai.common.dap import DAPConn, TransportBase
-from ai.constants import CONST_ACCEPT_PROTOCOL_1, CONST_AUTH_MAX_ATTEMPTS_PER_CONN, CONST_WIRE_PROTOCOL
+from ai.constants import (
+    CONST_ACCEPT_PROTOCOL_1,
+    CONST_AUTH_MAX_ATTEMPTS_PER_CONN,
+    CONST_SERVER_FEATURES,
+    CONST_WIRE_PROTOCOL,
+)
 from . import legacy_wire, run_log_seal
 from .types import SessionChanged, TaskError, handler_refusals, holding_standing, note_refusal, session_standing
 from .commands.cmd_task import TaskCommands
@@ -696,7 +701,12 @@ class TaskConn(
 
             # Apps are already populated in AccountInfo by the account service
             # (desktop apps with full manifest + subscription status).
-            return self.build_response(request, body=result.to_connect_result())
+            # The answer names what this server does beyond the protocol's base:
+            # an SDK sends a one-frame request, and drops its per-pipe SSE
+            # subscription, only to a server that says it runs them
+            body = result.to_connect_result()
+            body['serverFeatures'] = list(CONST_SERVER_FEATURES)
+            return self.build_response(request, body=body)
 
     @staticmethod
     def _negotiate_protocol(args: Dict[str, Any]) -> int:
