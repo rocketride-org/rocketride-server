@@ -37,7 +37,7 @@ import * as lockfile from 'proper-lockfile';
 import { execFile, execFileSync } from 'child_process';
 import { getLogger } from '../../shared/util/output';
 import { icons } from '../../shared/util/icons';
-import { commitStagedRelease, renameRetrying } from './staged-release';
+import { commitStagedRelease, refuseArchiveBackedRelease, renameRetrying } from './staged-release';
 
 // =============================================================================
 // TYPES
@@ -354,6 +354,9 @@ export class EngineInstaller {
 			progress?.report({ message: 'Extracting server...' });
 			await this.extractArchive(tmpPath, stagedEngine);
 			this.throwIfCancelled(token);
+			// An earlier release needs a node archive nothing installs any more: refused while the
+			// installed server is still whole
+			refuseArchiveBackedRelease(stagedEngine, release.tag_name);
 
 			// Clear existing engine contents (preserve lockfile and PID files).
 			// FATAL on a locked survivor — never extract over a dirty tree.

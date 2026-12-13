@@ -221,15 +221,18 @@ async function writeSeeds(stats, { seedDir, copySeed, recordSeed, forget }, pack
 
 	// One namespace across apps and nodes: the rail refuses a node under an app's id, so the
 	// build says so first. The app build checks the other way (scripts/lib/registerApp.js)
-	const taken = seedIdsOf(path.join(seedDir, 'apps.json'), 'apps');
-	for (const entry of entries) {
-		if (taken.has(entry.id.toLowerCase())) {
-			throw new Error(
-				`${entry.moduleId}/${entry.services} defines ${entry.id}, which is an app's id: ` +
-					'a node and an app may not share one. Change the protocol of the definition.'
-			);
+	const refuseAppIds = () => {
+		const taken = seedIdsOf(path.join(seedDir, 'apps.json'), 'apps');
+		for (const entry of entries) {
+			if (taken.has(entry.id.toLowerCase())) {
+				throw new Error(
+					`${entry.moduleId}/${entry.services} defines ${entry.id}, which is an app's id: ` +
+						'a node and an app may not share one. Change the protocol of the definition.'
+				);
+			}
 		}
-	}
+	};
+	refuseAppIds();
 
 	for (const name of await readDirSafe(nodesDir)) {
 		if (name in packages) continue;
@@ -241,6 +244,9 @@ async function writeSeeds(stats, { seedDir, copySeed, recordSeed, forget }, pack
 	const manifest = path.join(seedDir, 'nodes.json');
 	await fs.promises.mkdir(seedDir, { recursive: true });
 	await fs.promises.writeFile(manifest, `${JSON.stringify({ nodes: entries }, null, '\t')}\n`);
+	// Again now that the manifest is there: an app registered by a parallel build while this one
+	// was copying saw no nodes.json, so neither check saw the other's id
+	refuseAppIds();
 	// Packaged relative to dist/server, as seed/apps.json is
 	await recordSeed(manifest, 'seed/nodes.json');
 }

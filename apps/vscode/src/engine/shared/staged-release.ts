@@ -31,6 +31,20 @@ export async function renameRetrying(src: string, dest: string, delayMs = 500): 
 }
 
 /**
+ * Refuses a staged release that needs a node archive beside the server: an earlier server reads its
+ * Python nodes from `rocketride-nodes-v<version>.zip`, named in `nodes/index.json`, and nothing
+ * installs that archive any more. Called before the installed server is touched.
+ *
+ * @param stagedEngine - The folder the release was extracted into.
+ * @param tag - The release's tag, for the message.
+ * @throws When the release names a node archive.
+ */
+export function refuseArchiveBackedRelease(stagedEngine: string, tag: string): void {
+	if (!fs.existsSync(path.join(stagedEngine, 'nodes', 'index.json'))) return;
+	throw new Error(`Server ${tag} reads its nodes from a separate node archive, which this version of the extension does not install. ` + 'Install a newer server, or use the extension version released with that server.');
+}
+
+/**
  * Moves a staged release into place once all of it is downloaded: the server's files into
  * engineDir, already cleared.
  */
