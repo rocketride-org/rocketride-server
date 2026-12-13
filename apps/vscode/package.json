@@ -449,7 +449,7 @@
 		"ignore": "^7.0.5",
 		"proper-lockfile": "^4.1.2",
 		"shared": "file:../shared",
-		"tar": "^7.5.21",
+		"tar": "^8.0.2",
 		"rocketride": "workspace:*",
 		"shell": "file:../../.rocketride/shell/shell.tgz"
 	},
