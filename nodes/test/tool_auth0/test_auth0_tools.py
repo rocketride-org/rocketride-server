@@ -256,6 +256,39 @@ def test_user_profile_must_identify_requested_user(tool, profile):
     assert 'blocked' not in result
 
 
+@pytest.mark.parametrize('identifier', [None, '', '  ', '..', 42])
+def test_search_rejects_match_without_usable_id(tool, identifier):
+    instance, client, _ = tool
+    client.request.return_value = [{'email': 'demo@example.com', 'user_id': identifier}]
+    result = instance.search_users({'email': 'demo@example.com'})
+    assert result['error_code'] == 'API_ERROR' and 'users' not in result
+
+
+@pytest.mark.parametrize(
+    'event',
+    [
+        {},
+        {'log_id': '  '},
+        {'log_id': 'secret: value'},
+        {'log_id': 'l2', 'user_id': 'other', 'type': 'limit_wc'},
+        {'_id': 'l2', 'user_id': None},
+    ],
+)
+def test_user_logs_reject_unusable_or_unrelated_evidence(tool, event):
+    instance, client, _ = tool
+    client.request.return_value = [{'log_id': 'l1', 'user_id': 'u'}, event]
+    result = instance.get_user_logs({'user_id': 'u'})
+    assert result['error_code'] == 'API_ERROR' and 'events' not in result
+    assert 'other' not in str(result) and 'secret' not in str(result)
+
+
+def test_user_logs_accept_legacy_ids_and_optional_user_id(tool):
+    instance, client, _ = tool
+    client.request.return_value = [{'_id': 'l1', 'user_id': 'u'}, {'log_id': 'l2'}]
+    result = instance.get_user_logs({'user_id': 'u'})
+    assert [item['log_id'] for item in result['events']] == ['l1', 'l2']
+
+
 def test_logs_are_bounded_and_derived_from_allowlist(tool):
     """Limit user logs and derive descriptions from known event types."""
     instance, client, _ = tool

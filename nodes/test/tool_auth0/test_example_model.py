@@ -28,14 +28,14 @@ TOKEN = 'synthetic-access-token-456'
 IP = '192.0.2.91'
 
 
-def certificate(tmp_path):
+def certificate(tmp_path, domains=('demo.auth0.com',)):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.x509.oid import NameOID
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'demo.auth0.com')])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, domains[0])])
     now = datetime.datetime.now(datetime.timezone.utc)
     cert = (
         x509.CertificateBuilder()
@@ -46,7 +46,7 @@ def certificate(tmp_path):
         .not_valid_before(now - datetime.timedelta(minutes=1))
         .not_valid_after(now + datetime.timedelta(days=1))
         .add_extension(
-            x509.SubjectAlternativeName([x509.DNSName('demo.auth0.com')]),
+            x509.SubjectAlternativeName([x509.DNSName(domain) for domain in domains]),
             critical=False,
         )
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
@@ -200,10 +200,16 @@ def test_synthetic_example_reaches_model(tmp_path):
         str(root / 'nodes' / 'src' / 'nodes' / name / 'requirements.txt')
         for name in ('agent_rocketride', 'llm_ollama', 'tool_auth0')
     ]
-    # Resolve the node dependencies before routing the engine's HTTPS traffic
+    # Cache the fake model tokenizer and node dependencies before routing the engine's HTTPS traffic
     # exclusively through the fake Auth0 proxy below.
     subprocess.run(
-        [executable, '-c', 'import depends, sys; [depends.depends(p) for p in sys.argv[1:]]', *requirements],
+        [
+            executable,
+            '-c',
+            'import depends, sys; [depends.depends(p) for p in sys.argv[1:]]; '
+            'import tiktoken; tiktoken.get_encoding("cl100k_base")',
+            *requirements,
+        ],
         cwd=Path(executable).parent,
         check=True,
         timeout=300,
@@ -261,23 +267,32 @@ def test_synthetic_example_reaches_model(tmp_path):
 
     async def run():
         client = RocketRideClient(uri=f'http://127.0.0.1:{port}', auth='MYAPIKEY')
-        await client.connect()
+        try:
+            await asyncio.wait_for(client.connect(timeout=10000), timeout=15)
+        except TimeoutError:
+            pytest.fail('test engine WebSocket authentication timed out')
         token = None
         try:
-            token = (await client.use(pipeline=pipe, source='chat_1'))['token']
+            try:
+                token = (await asyncio.wait_for(client.use(pipeline=pipe, source='chat_1'), timeout=120))['token']
+            except TimeoutError:
+                pytest.fail('test engine pipeline startup timed out')
             q = Question()
             q.addQuestion(f'Investigate the synthetic sign-in for {EMAIL}')
-            await client.chat(token=token, question=q)
+            try:
+                await asyncio.wait_for(client.chat(token=token, question=q), timeout=60)
+            except TimeoutError:
+                pytest.fail('test engine chat timed out')
         finally:
             if token:
                 await client.terminate(token)
             await client.disconnect()
 
     try:
-        for _ in range(120):
+        startup_deadline = time.monotonic() + int(os.environ.get('AUTH0_TEST_STARTUP_TIMEOUT', '180'))
+        while time.monotonic() < startup_deadline:
             if process.poll() is not None:
-                output.flush()
-                pytest.fail('test engine exited: ' + (tmp_path / 'engine.log').read_text(encoding='utf-8')[-6000:])
+                pytest.fail(f'test engine exited with code {process.returncode} before startup')
             try:
                 with socket.create_connection(('127.0.0.1', port), timeout=0.2):
                     break
@@ -285,7 +300,7 @@ def test_synthetic_example_reaches_model(tmp_path):
                 time.sleep(0.5)
         else:
             pytest.fail('test engine did not start')
-        asyncio.run(asyncio.wait_for(run(), timeout=180))
+        asyncio.run(asyncio.wait_for(run(), timeout=240))
         assert '/api/v2/users-by-email' in FakeAuth0.calls
         assert '/api/v2/users/auth0%7Csynthetic/logs' in FakeAuth0.calls
         assert len(FakeModel.calls) >= 3

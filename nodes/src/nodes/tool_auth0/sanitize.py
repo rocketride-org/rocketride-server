@@ -97,21 +97,30 @@ def log_text(value):
     return value
 
 
+def _response_id(value):
+    """Require an identifier usable by the next helpdesk lookup."""
+    if not value or not value.strip() or value in ('.', '..'):
+        raise Auth0Error('API_ERROR', 'Auth0 returned an invalid identifier.')
+    return value
+
+
 def user(value):
     """Select the user fields exposed to callers."""
     return {
-        'user_id': bounded_text(value.get('user_id'), 300),
+        'user_id': _response_id(bounded_text(value.get('user_id'), 300)),
         'email': profile_text(value.get('email'), 254),
         'name': profile_text(value.get('name'), 300),
         'email_verified': value.get('email_verified') if isinstance(value.get('email_verified'), bool) else None,
     }
 
 
-def event(value):
+def event(value, *, expected_user=None):
     """Select and sanitize authentication event fields."""
+    if expected_user is not None and value.get('user_id', expected_user) != expected_user:
+        raise Auth0Error('API_ERROR', 'Auth0 returned an unrelated user event.')
     event_type = log_text(value.get('type'))
     return {
-        'log_id': log_text(value.get('log_id') or value.get('_id')),
+        'log_id': _response_id(log_text(value.get('log_id') or value.get('_id'))),
         'date': log_text(value.get('date')),
         'type': event_type,
         'description': _EXPLANATIONS.get(event_type, _GENERIC),
