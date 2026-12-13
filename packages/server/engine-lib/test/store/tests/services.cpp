@@ -1666,6 +1666,11 @@ json::Value blockNode(const char *block) {
 }  // namespace
 
 TEST_CASE("store::Services::credentialBlocks") {
+    // The blocks below reference qdrant, a type a node declares. Building a
+    // schema does not load the nodes; reading the registry does, so this case
+    // passes whether or not an earlier one has read it
+    REQUIRE(credentialTypes().isMember("qdrant"));
+
     SECTION("a block names a type of 1 to 64 lowercase letters, digits or _") {
         for (const auto *block : {R"js({ "scopes": [] })js", R"js({ "type": "Qdrant" })js",
                                   R"js({ "type": 7 })js", R"js({ "type": "" })js"}) {
