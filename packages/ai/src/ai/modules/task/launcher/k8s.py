@@ -66,7 +66,7 @@ from rocketlib import debug, warning
 
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
-from .base import Launch, Launcher, LaunchSpec, check_launch_line
+from .base import CONST_ENV_DIR_ENV, Launch, Launcher, LaunchSpec, check_launch_line
 from .docker import (
     CONST_CLI_TIMEOUT,
     CONST_CONTAINER_DATA_PATH,
@@ -201,8 +201,11 @@ DEFAULT_CONFIG: Dict[str, str] = {
     'runtime_class': '',
     'start_timeout': '120',
     'ttl': '600',
-    # As docker.uv_offline: a task installs its nodes' packages from the image's wheel cache only
-    'uv_offline': 'true',
+    # As docker.uv_offline. 'false': uv consults the package index for a task's packages and takes from the image's
+    # wheel cache what it already holds. 'true' is an operator's choice for an installation with no route to an
+    # index: the task starts with UV_OFFLINE=1 and installs from the cache alone; a step the cache cannot serve is
+    # run again with the network (depends.py), and fails if there is none
+    'uv_offline': 'false',
 }
 
 IMAGE_PULL_POLICIES = {'always': 'Always', 'ifnotpresent': 'IfNotPresent', 'never': 'Never'}
@@ -1584,8 +1587,9 @@ class K8sLauncher(Launcher):
         """
         The task's environment as the pod gets it, in the start stream and nowhere else.
 
-        Host-only variables stay out, and the runtime's own values (the mounted directories, ``UV_OFFLINE``) go on
-        top. No database DSN is in it: a task's environment carries none (``TaskEngine._build_subprocess_env``).
+        Host-only variables stay out, and the runtime's own values (the mounted directories, ``UV_OFFLINE`` where
+        ``uv_offline`` is true, and last the launch's own folder, ``RR_ENV_DIR``) go on top. No database DSN is in
+        it: a task's environment carries none (``TaskEngine._build_subprocess_env``).
 
         Args:
             spec: What to launch.
@@ -1595,10 +1599,15 @@ class K8sLauncher(Launcher):
             The pod's environment.
         """
         env = {name: value for name, value in spec.env.items() if not is_host_only(name)}
-        # Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV lists it
+        # Only where the operator turned it on; by default the task keeps the engine's own UV_OFFLINE, if it passes
+        # one. Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV
+        # lists it
         if self.config['uv_offline'] == 'true':
             env['UV_OFFLINE'] = '1'
         env.update(overrides)
+        # Last: the launch's folder is the runtime's to name, never the engine's environment's or a mount's
+        if spec.env_dir:
+            env[CONST_ENV_DIR_ENV] = spec.env_dir
         return env
 
     def mounted_directories(self, spec: LaunchSpec) -> Tuple[Dict[str, str], Dict[str, str]]:

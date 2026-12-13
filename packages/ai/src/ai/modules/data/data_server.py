@@ -33,6 +33,7 @@ from rocketlib import IEndpointBase, debug, setNodeChannel, setNodeGateway, warn
 from ai.common.dap import DAPBase, TransportWebSocket
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.constants import CONST_CHANNEL_CHUNK, CONST_SPEND_ALLOW_SECONDS, CONST_SPEND_CHECK_TIMEOUT
+from ai.task_file import task_file_path
 from .channel import ChannelError, ChannelUnavailable, task_channel
 from .caller_context import pending_caller
 from .data_conn import DataConn, trace_binding
@@ -378,28 +379,6 @@ def node_request(command: str, arguments: Dict[str, Any], data: Optional[bytes])
     """
     reply = task_channel.request_sync(command, arguments, data=data)
     return reply.body, reply.data
-
-
-def task_file_path(argv: Sequence[str]) -> Optional[str]:
-    """
-    The task file this engine runs, found on the command line as the engine finds it.
-
-    The engine strips its own options before the script sees ``sys.argv`` and
-    runs every later argument that is not an option as a task file
-    (``executeArguments``). The server's comes first (``task_argv`` puts it
-    right after the script), ahead of anything a pipeline adds, so the first
-    one is taken.
-
-    Args:
-        argv: The command line, the script first.
-
-    Returns:
-        The path, or None when there is none.
-    """
-    for arg in argv[1:]:
-        if not arg.startswith('-'):
-            return arg
-    return None
 
 
 def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway']:

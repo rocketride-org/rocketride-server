@@ -5991,6 +5991,14 @@ class TaskServer(DAPBase):
             control.nodes, control.platform_nodes = await node_store.resolve_kinds(owner_account, control.pipeline)
         node_store.use({**control.platform_nodes, **control.nodes})
 
+        # The requirement files of exactly those versions, by the node's folder name: the run's task file
+        # carries them, so the run installs before it has downloaded a node. Gathered from the rows the
+        # control now holds, so a restart that kept its nodes keeps their requirement files with them.
+        # A node the server's node sources define runs from the sources, so its files are the sources'
+        control.node_requirements = await node_store.run_requirements(
+            control.pipeline, [*control.platform_nodes.values(), *control.nodes.values()]
+        )
+
         # Step 0b: the parameters map against the nodes it targets, now that their definitions are known
         _require_valid_parameters(control.pipeline)
 
@@ -6091,6 +6099,7 @@ class TaskServer(DAPBase):
             self_driven=content.self_driven,
             nodes=control.nodes,
             platform_nodes=control.platform_nodes,
+            node_requirements=control.node_requirements,
         )
 
     @staticmethod
@@ -6611,6 +6620,7 @@ class TaskServer(DAPBase):
             app_id=control.app_id,
             nodes=shape.nodes,
             platform_nodes=shape.platform_nodes,
+            node_requirements=shape.node_requirements,
         )
         return engine
 
@@ -6635,6 +6645,7 @@ class TaskServer(DAPBase):
             self_driven=engine.self_driven,
             nodes=engine.nodes,
             platform_nodes=engine.platform_nodes,
+            node_requirements=engine.node_requirements,
         )
 
     @staticmethod

@@ -18,9 +18,18 @@
 # - The engine's own files (the baseline, ai's, the nodes the image holds)
 #   against the constraints the image ships.
 # - Each node of the folder on its own, as a run that uses that node alone gets
-#   it: the node's folder is put in nodes/, the engine compiles the constraints
-#   of that larger set, and the node's files install against them. The folder
-#   goes again after, and the image keeps the constraints it shipped with.
+#   it: the node's folder is put in nodes/ and resolved in a run folder of its
+#   own (under the engine's versions, or with the engine's files when the node
+#   needs another version of one), and the node's files install against that
+#   result. The folder goes again after, and the image keeps the constraints it
+#   shipped with.
+# - A node that needs another version of one of the engine's packages is
+#   resolved together with the engine's own files, and so is a run that uses it.
+#   That resolve asks for torch at the build the engine pins, which uv reads
+#   from the index it comes from and from no cache: such a run resolves with the
+#   network. Its files are warmed all the same (the wheels are then at hand) and
+#   listed in $UV_CACHE_DIR/needs-network.txt instead of warmed.txt, so the
+#   offline test does not expect them.
 #
 # - The engine is the interpreter: cp312 / manylinux wheels for this glibc.
 # - No local inference runtime: torch and onnxruntime. The run never installs
@@ -116,7 +125,10 @@ total=0
 failed=''
 warmed=''
 needs_inference=''
+needs_network=''
 forbidden=''
+# Set while the files of a node whose resolve moved one of the engine's packages are warmed
+online=''
 
 # Installs requirement file $1 (a path under /opt/rocketride) the way a run
 # does, against the constraints the engine compiled last, and lists it.
@@ -145,6 +157,8 @@ warm() {
     elif printf '%s\n' "$plan" | grep -qE '^ \+ (torch|onnxruntime|onnxruntime-gpu)=='; then
         needs_inference="$needs_inference $req"
         inference_allowed "$req" || forbidden="$forbidden $req"
+    elif [ -n "$online" ]; then
+        needs_network="$needs_network $req"
     else
         warmed="$warmed $req"
     fi
@@ -176,10 +190,36 @@ for dir in "$seed_nodes"/*/; do
     # Writable whatever the modes it came with, so it can go again below
     cp -R "$dir" "nodes/$name"
     chmod -R u+w "nodes/$name"
-    if ./engine -c "from depends import ensure_constraints; ensure_constraints()"; then
+    # Resolved as a run that uses this node resolves it: in a run folder of its own, the node named to
+    # the installer, under the versions the engine's own set resolved to or, when the node needs another
+    # version of one of those, together with the engine's own files. The files then install against the
+    # constraints of that run folder. The MOVED= line is how many of the engine's packages the resolve
+    # moved: with any, a run of this node resolves the engine's own set again, torch's pin among it,
+    # which no wheel cache can serve (see needs-network.txt above). No such line: the resolve failed
+    run_env=$(mktemp -d)
+    moved=$(./engine -c "
+import sys
+from depends import _base_constraints_path, _read_pins, ensure_constraints, use_environment, use_node_folders
+use_environment(sys.argv[1])
+use_node_folders([sys.argv[2]])
+ensure_constraints()
+base = {name: version for name, version, _ in _read_pins(_base_constraints_path())[1]}
+run = _read_pins(sys.argv[1] + '/cache/constraints.txt')[1]
+print('MOVED=%d' % sum(1 for name, version, _ in run if version and name in base and base[name] != version))
+" "$run_env" "nodes/$name" | sed -n 's/^MOVED=//p' | tail -n 1) || true
+    if [ -n "$moved" ]; then
+        constraints=$run_env/cache/constraints.txt
+        overrides=$run_env/cache/overrides-combined.txt
+        case "$moved" in
+            0) online='' ;;
+            *) online=1 ;;
+        esac
         for file in $files; do
             warm "nodes/$name/$file"
         done
+        online=''
+        constraints=cache/constraints.txt
+        overrides=cache/overrides-combined.txt
     else
         echo "The requirements of $name cannot be compiled with the engine's."
         for file in $files; do
@@ -187,7 +227,7 @@ for dir in "$seed_nodes"/*/; do
             failed="$failed nodes/$name/$file"
         done
     fi
-    rm -rf "nodes/$name"
+    rm -rf "$run_env" "nodes/$name"
 done
 rm -f "$excludes"
 
@@ -198,6 +238,7 @@ rm -rf "$shipped"
 
 for req in $warmed; do echo "$req"; done > "$UV_CACHE_DIR/warmed.txt"
 for req in $needs_inference; do echo "$req"; done > "$UV_CACHE_DIR/needs-inference.txt"
+for req in $needs_network; do echo "$req"; done > "$UV_CACHE_DIR/needs-network.txt"
 
 echo "Warmed from $total requirement files."
 if [ -n "$failed" ]; then
@@ -207,6 +248,10 @@ fi
 if [ -n "$needs_inference" ]; then
     echo "Need torch or onnxruntime, not warmed (installed only without a model server):"
     for req in $needs_inference; do echo "  $req"; done
+fi
+if [ -n "$needs_network" ]; then
+    echo "Need another version of one of the engine's packages (their wheels are warmed; a run resolves them with the network):"
+    for req in $needs_network; do echo "  $req"; done
 fi
 if [ -n "$forbidden" ]; then
     echo "FATAL: these requirement files pull torch or onnxruntime, and a run installs them even with a model server:"

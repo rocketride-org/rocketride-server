@@ -13,6 +13,7 @@ import pytest
 import rocketlib
 
 from ai.account import node_deploy
+from ai.common import node_packages
 from ai.modules.task import node_store
 
 X_SVG = '<svg id="x"/>'
@@ -71,12 +72,18 @@ class _Files:
     def __init__(self, files):
         self.files = dict(files)
         self.read = []
+        self.listed = []
 
     async def read_bytes(self, path):
         self.read.append(path)
         if path not in self.files:
             raise FileNotFoundError(path)
         return self.files[path]
+
+    async def list_files(self, prefix=''):
+        """Every file under the prefix, by its path in the store, as the real stores list them."""
+        self.listed.append(prefix)
+        return sorted(path for path in self.files if path.startswith(prefix))
 
 
 @pytest.fixture
@@ -86,6 +93,11 @@ def store(monkeypatch):
 
     calls = {'engine': [], 'warnings': []}
     monkeypatch.setattr(node_store, '_expanded', OrderedDict())
+    monkeypatch.setattr(node_store, '_requirements', OrderedDict())
+    monkeypatch.setattr(node_store, '_source_modules', {})
+    monkeypatch.setattr(node_store, '_source_definitions', {})
+    # A server started with no node sources, unless a test gives it some
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
     monkeypatch.setattr(node_store, '_declarations', None)
     monkeypatch.setattr(node_store, '_declarations_unreadable', False)
     monkeypatch.setattr(node_store, 'warning', calls['warnings'].append)
@@ -259,6 +271,290 @@ async def test_a_definition_the_engine_refuses_raises_and_nothing_is_kept(store,
 
 
 # ==== A request's nodes =================================================================
+
+
+# ==== One node version's requirement files ==============================================
+
+
+def _dist(node, rel):
+    """The store path of a file of a version's dist/ folder."""
+    return f'{node["artifactPath"][:-5]}/dist/{rel}'
+
+
+def _packages(monkeypatch, packages):
+    """Serve ``packages`` ({node id: package bytes}) as the stored packages, and count each read."""
+    reads = []
+
+    async def read_package(node):
+        reads.append(node['nodeId'])
+        if node['nodeId'] not in packages:
+            raise AssertionError(f'the package of {node["nodeId"]} was read')
+        return packages[node['nodeId']]
+
+    monkeypatch.setattr(node_deploy, 'read_package', read_package)
+    return reads
+
+
+@pytest.mark.asyncio
+async def test_a_versions_requirement_files_are_read_from_its_dist_folder_as_stored(store, monkeypatch):
+    node = _seeded()
+    # Line ends and a character outside ASCII: the text is the file's, unchanged
+    stored = {
+        'requirements.txt': 'requests>=2\r\nhttpx  # café\r\n',
+        'overrides.txt': 'numpy<2\n',
+        'gpu/requirements-gpu.txt': 'torch\n',
+    }
+    for rel, text in stored.items():
+        store['files'].files[_dist(node, rel)] = text.encode('utf-8')
+    # What else a dist/ folder holds is no requirement file, nor is another version's
+    store['files'].files[_dist(node, 'README.md')] = b'# X\n'
+    store['files'].files[_dist(_seeded(version=4), 'requirements.txt')] = b'other-version\n'
+    package_reads = _packages(monkeypatch, {})
+
+    assert await node_store.requirement_files(node) == stored
+    assert package_reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_version_with_no_requirement_file_in_dist_is_read_from_its_package(store, monkeypatch):
+    """A version stored before the files were kept apart has them in its package alone."""
+    node = _seeded()
+    files = {
+        'services.json': b'{}',
+        'IGlobal.py': b'class IGlobal: pass\n',
+        'requirements.txt': b'requests\r\n',
+        'sub/overrides.txt': b'numpy<2\n',
+    }
+    package_reads = _packages(monkeypatch, {node['nodeId']: node_packages.pack(node['module'], files)})
+
+    found = await node_store.requirement_files(node)
+
+    assert found == {'requirements.txt': 'requests\r\n', 'sub/overrides.txt': 'numpy<2\n'}
+    assert package_reads == [node['nodeId']]
+
+
+@pytest.mark.asyncio
+async def test_a_node_with_no_requirement_file_has_none(store, monkeypatch):
+    node = _seeded()
+    package = node_packages.pack(node['module'], {'services.json': b'{}', 'notes.txt': b'requests\n'})
+    _packages(monkeypatch, {node['nodeId']: package})
+
+    assert await node_store.requirement_files(node) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_versions_requirement_files_are_read_once(store, monkeypatch):
+    seeded, uploaded = _seeded(), _uploaded()
+    store['files'].files[_dist(seeded, 'requirements.txt')] = b'requests\n'
+    package = node_packages.pack(uploaded['module'], {'services.json': b'{}', 'requirements.txt': b'httpx\n'})
+    package_reads = _packages(monkeypatch, {uploaded['nodeId']: package})
+
+    first = [await node_store.requirement_files(seeded), await node_store.requirement_files(uploaded)]
+    reads = (list(store['files'].listed), list(store['files'].read), list(package_reads))
+    assert len(reads[0]) == 2 and reads[1] == [_dist(seeded, 'requirements.txt')] and reads[2] == ['acme.echo']
+    # What a caller does to its answer is not the next caller's
+    first[0]['requirements.txt'] = 'changed'
+
+    again = [await node_store.requirement_files(seeded), await node_store.requirement_files(uploaded)]
+
+    assert again == [{'requirements.txt': 'requests\n'}, {'requirements.txt': 'httpx\n'}]
+    assert (store['files'].listed, store['files'].read, package_reads) == reads
+    # Another version of the node is another read
+    newer = _seeded(sha='sha-x2', version=4)
+    store['files'].files[_dist(newer, 'requirements.txt')] = b'requests>=3\n'
+    assert await node_store.requirement_files(newer) == {'requirements.txt': 'requests>=3\n'}
+
+
+@pytest.mark.asyncio
+async def test_a_requirement_file_that_is_not_utf8_raises_and_nothing_is_kept(store, monkeypatch):
+    node = _seeded()
+    store['files'].files[_dist(node, 'requirements.txt')] = b'caf\xe9\n'
+
+    with pytest.raises(UnicodeDecodeError):
+        await node_store.requirement_files(node)
+
+    assert node_store._requirements == {}
+
+
+# ==== The requirement files a run is handed =============================================
+
+
+def _sources(tmp_path, monkeypatch, folders):
+    """Start the server with node sources: ``folders`` is {folder: {file: bytes}}."""
+    sources = tmp_path / 'sources'
+    for folder, files in folders.items():
+        for rel, data in files.items():
+            path = sources / folder / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: str(sources), raising=False)
+    return sources
+
+
+def _in_dist(store, node, text):
+    """Put a requirements.txt in a version's dist/ folder."""
+    store['files'].files[_dist(node, 'requirements.txt')] = text.encode('utf-8')
+
+
+CHROMA_PIPELINE = {'schema': 2, 'components': [{'id': 'c', 'provider': 'chroma'}]}
+
+
+@pytest.mark.asyncio
+async def test_a_run_is_handed_its_nodes_rail_versions_files_by_folder_on_a_server_with_no_sources(store, monkeypatch):
+    seeded, uploaded, bare = _seeded(), _uploaded(), _seeded('provider_y', sha='sha-y')
+    _in_dist(store, seeded, 'requests\n')
+    _in_dist(store, uploaded, 'httpx\n')
+    # A second definition of the seeded node's folder: another id, the same folder, one entry
+    twin = {**_seeded('provider_x2'), 'module': 'provider_x'}
+    _packages(monkeypatch, {bare['nodeId']: node_packages.pack('provider_y', {'services.json': b'{}'})})
+
+    found = await node_store.run_requirements(CHROMA_PIPELINE, [seeded, twin, bare, uploaded])
+
+    # By folder name; the node with no requirement file has no entry
+    assert found == {'provider_x': {'requirements.txt': 'requests\n'}, 'acme__echo': {'requirements.txt': 'httpx\n'}}
+
+
+@pytest.mark.asyncio
+async def test_a_node_the_sources_define_is_handed_the_sources_files_not_its_rail_versions(
+    store, monkeypatch, tmp_path
+):
+    """The pipeline names `chroma`; the sources define it in the folder `store_chroma`."""
+    rail = {**_seeded('chroma', sha='sha-chroma'), 'module': 'store_chroma'}
+    _in_dist(store, rail, 'chromadb==0.1  # the rail version\n')
+    _sources(
+        tmp_path,
+        monkeypatch,
+        {
+            'store_chroma': {
+                # A definition carries comments, as every services.json does
+                'services.json': b'{\n\t// chroma\n\t"protocol": "chroma://", "path": "nodes.store_chroma"\n}',
+                'requirements.txt': b'chromadb==0.2  # the sources\r\n',
+                'sub/overrides.txt': b'numpy<2\n',
+                '__pycache__/x.pyc': b'\x00',
+                'IGlobal.py': b'',
+            }
+        },
+    )
+
+    found = await node_store.run_requirements(CHROMA_PIPELINE, [rail])
+
+    assert found == {
+        'store_chroma': {'requirements.txt': 'chromadb==0.2  # the sources\r\n', 'sub/overrides.txt': 'numpy<2\n'}
+    }
+    # The rail's version of a folder the sources define is not read
+    assert store['files'].listed == []
+
+
+@pytest.mark.asyncio
+async def test_a_source_node_with_no_requirement_file_is_not_handed_its_rail_versions(store, monkeypatch, tmp_path):
+    rail = {**_seeded('chroma', sha='sha-chroma'), 'module': 'store_chroma'}
+    _in_dist(store, rail, 'chromadb==0.1\n')
+    _sources(tmp_path, monkeypatch, {'store_chroma': {'services.json': b'{"protocol": "chroma://"}'}})
+
+    assert await node_store.run_requirements(CHROMA_PIPELINE, [rail]) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_node_only_the_sources_define_is_carried_and_one_the_pipeline_does_not_name_is_not(
+    store, monkeypatch, tmp_path
+):
+    """A test node is on no rail: the run learns its folder, and its files, from the sources."""
+    _sources(
+        tmp_path,
+        monkeypatch,
+        {
+            'test_probe': {'services.probe.json': b'{"protocol": "Probe://"}', 'requirements.txt': b'pytest\n'},
+            'unnamed': {'services.json': b'{"protocol": "unnamed://"}', 'requirements.txt': b'never\n'},
+            # No node: a folder with no definition, one whose definition cannot be read, and one whose
+            # definition only mentions the protocol in a comment
+            'core': {'requirements.txt': b'core-only\n'},
+            'broken': {'services.json': b'{"protocol": "broken://", not json', 'requirements.txt': b'broken\n'},
+            'aaa_old_probe': {
+                'services.json': b'{\n\t// "protocol": "probe://",\n\t"protocol": "old_probe://"\n}',
+                'requirements.txt': b'commented-out\n',
+            },
+        },
+    )
+    pipeline = {'schema': 2, 'components': [{'id': 'p', 'provider': 'probe'}, {'id': 'b', 'provider': 'broken'}]}
+    rail = _seeded()
+    _in_dist(store, rail, 'requests\n')
+
+    found = await node_store.run_requirements(pipeline, [rail])
+
+    # The source-only node, and the rail's version of the node the sources do not define
+    assert found == {'test_probe': {'requirements.txt': 'pytest\n'}, 'provider_x': {'requirements.txt': 'requests\n'}}
+
+
+@pytest.mark.asyncio
+async def test_only_the_files_the_engine_reads_as_definitions_name_a_source_node(store, monkeypatch, tmp_path):
+    """The engine's scan reads ``services.json`` and ``services.<name>.json``: a file kept beside them defines no node."""
+    _sources(
+        tmp_path,
+        monkeypatch,
+        {
+            # Sorts first, and names the same protocol in a file the engine does not read
+            'aa_kept': {'services_old.json': b'{"protocol": "probe://"}', 'requirements.txt': b'old\n'},
+            'zz_probe': {'services.probe.json': b'{"protocol": "probe://"}', 'requirements.txt': b'new\n'},
+        },
+    )
+    pipeline = {'schema': 2, 'components': [{'id': 'p', 'provider': 'probe'}]}
+
+    assert await node_store.run_requirements(pipeline, []) == {'zz_probe': {'requirements.txt': 'new\n'}}
+
+
+@pytest.mark.asyncio
+async def test_a_compiled_node_of_the_sources_keeps_its_rail_versions_files(store, monkeypatch, tmp_path):
+    """What runs of a compiled node is the library its package carries: its files are the rail version's."""
+    rail = {**_seeded('hash', sha='sha-hash'), 'module': 'hash'}
+    _in_dist(store, rail, 'xxhash  # the rail version\n')
+    sources = _sources(
+        tmp_path,
+        monkeypatch,
+        {
+            'hash': {
+                'services.json': b'{"protocol": "hash://"}',
+                'CMakeLists.txt': b'add_library(hash)\n',
+                'requirements.txt': b'xxhash  # the sources\n',
+            }
+        },
+    )
+    pipeline = {'schema': 2, 'components': [{'id': 'h', 'provider': 'hash'}]}
+
+    assert await node_store.run_requirements(pipeline, [rail]) == {
+        'hash': {'requirements.txt': 'xxhash  # the rail version\n'}
+    }
+    # The same folder without its CMakeLists.txt is a Python node, and the sources' files are its own
+    (sources / 'hash' / 'CMakeLists.txt').unlink()
+    # As a server started afterwards reads the sources
+    monkeypatch.setattr(node_store, '_source_modules', {})
+    monkeypatch.setattr(node_store, '_source_definitions', {})
+    assert await node_store.run_requirements(pipeline, [rail]) == {
+        'hash': {'requirements.txt': 'xxhash  # the sources\n'}
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_sources_definitions_are_read_once_and_their_requirement_files_at_every_start(
+    store, monkeypatch, tmp_path
+):
+    sources = _sources(
+        tmp_path,
+        monkeypatch,
+        {'store_chroma': {'services.json': b'{"protocol": "chroma://"}', 'requirements.txt': b'chromadb==0.2\n'}},
+    )
+    scans = []
+    real_scan = node_store._scan_source_definitions
+    monkeypatch.setattr(
+        node_store, '_scan_source_definitions', lambda folder: scans.append(folder) or real_scan(folder)
+    )
+
+    first = await node_store.run_requirements(CHROMA_PIPELINE, [])
+    (sources / 'store_chroma' / 'requirements.txt').write_bytes(b'chromadb==0.3\n')
+    second = await node_store.run_requirements(CHROMA_PIPELINE, [])
+
+    assert first == {'store_chroma': {'requirements.txt': 'chromadb==0.2\n'}}
+    assert second == {'store_chroma': {'requirements.txt': 'chromadb==0.3\n'}}
+    assert scans == [str(sources)]
 
 
 def _rail(monkeypatch, *, published=None, seeded=None, asked=None):

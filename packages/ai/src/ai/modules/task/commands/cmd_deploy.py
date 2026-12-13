@@ -895,7 +895,7 @@ class DeployCommands(_DeployBase):
 
     async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``."""
-        from ai.account.node_deploy import inspect_package, summary_record, write_package
+        from ai.account.node_deploy import inspect_package, summary_record, write_package, write_requirement_files
 
         # A node is code that runs inside a run, so uploading one needs the node publish permission on at
         # least one team, whatever rung it is then pointed at, the caller's own space included
@@ -934,6 +934,8 @@ class DeployCommands(_DeployBase):
 
         async def write_content(org_id: str, user_id: str, entry: Dict[str, Any]) -> None:
             await write_package(org_id, user_id, entry, data)
+            # Its requirement files too, apart from the package: a run's task file is given them
+            await write_requirement_files(entry, node['module'], data)
 
         return await self._add_version(
             request, args, self._registry_id(node['nodeId']), artifact, {'node': node}, write_content

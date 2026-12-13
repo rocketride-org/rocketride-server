@@ -208,7 +208,10 @@ CONST_DATA_OPEN_TARGET_WAIT = CONST_MAX_READY_TIME
 # =============================================================================
 CONST_CHANNEL_CHUNK = 1024 * 1024  # bytes per frame; a larger reply is pulled in chunks
 CONST_CHANNEL_MAX_INLINE = 64 * 1024 * 1024  # largest reply assembled in memory without a sink
-CONST_CHANNEL_CONNECT_TIMEOUT = 30.0  # seconds a task's request waits for the engine's connection
+# Seconds a task's request waits for the engine's connection: as long as the engine itself waits for a task to
+# become ready. At 30 seconds a task gave up on an engine that was only busy (a test server whose log pipe
+# was full answered 29 seconds late), and ended a start the engine was still waiting for
+CONST_CHANNEL_CONNECT_TIMEOUT = float(CONST_MAX_READY_TIME)
 CONST_CHANNEL_REQUEST_TIMEOUT = 30.0  # seconds for one exchange (a request, or one chunk read)
 CONST_CHANNEL_HANDLER_TIMEOUT = 60.0  # seconds a command handler may run on the engine
 CONST_CHANNEL_STREAM_IDLE = 60.0  # seconds an unread stream lives on the engine

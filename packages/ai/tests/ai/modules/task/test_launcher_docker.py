@@ -291,12 +291,16 @@ def test_config_refuses_an_unknown_publish_value(monkeypatch):
         docker_config({}, {'RR_DOCKER_PUBLISH': 'sometimes'})
 
 
-def test_config_installs_offline_unless_told_otherwise(monkeypatch):
-    """uv_offline is true by default; RR_DOCKER_UV_OFFLINE or the server config turn it off, in any case."""
+def test_config_consults_the_index_unless_told_otherwise(monkeypatch):
+    """uv_offline is false by default; RR_DOCKER_UV_OFFLINE or the server config turn it on, in any case."""
     monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
-    assert docker_config({}, {})['uv_offline'] == 'true'
+    assert docker_config({}, {})['uv_offline'] == 'false'
+    assert docker_config({}, {'RR_DOCKER_UV_OFFLINE': 'TRUE'})['uv_offline'] == 'true'
+    assert docker_config({'docker': {'uv_offline': True}}, {})['uv_offline'] == 'true'
+    # Said outright, false is false, and the server config wins over the variable either way
     assert docker_config({}, {'RR_DOCKER_UV_OFFLINE': 'FALSE'})['uv_offline'] == 'false'
     assert docker_config({'docker': {'uv_offline': False}}, {})['uv_offline'] == 'false'
+    assert docker_config({'docker': {'uv_offline': False}}, {'RR_DOCKER_UV_OFFLINE': 'true'})['uv_offline'] == 'false'
 
 
 def test_config_refuses_an_unknown_uv_offline_value(monkeypatch):
@@ -311,8 +315,11 @@ def test_config_refuses_an_index_in_pypis_place_offline(monkeypatch, name):
     """Offline, a task given an index in PyPI's place finds nothing in the image's cache: refused, unless turned off."""
     monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
     mirror = {name: 'https://mirror.example/simple'}
+    offline = {'RR_DOCKER_UV_OFFLINE': 'true'}
     with pytest.raises(ValueError, match=f'{name}.*RR_DOCKER_UV_OFFLINE=false'):
-        docker_config({}, mirror)
+        docker_config({}, {**mirror, **offline})
+    # By default a task consults the index, so one in PyPI's place is the index it asks: nothing to refuse
+    assert docker_config({}, mirror)['uv_offline'] == 'false'
     assert docker_config({}, {**mirror, 'RR_DOCKER_UV_OFFLINE': 'false'})['uv_offline'] == 'false'
     assert docker_config({'docker': {'uv_offline': False}}, mirror)['uv_offline'] == 'false'
     # The server config wins over the variable: the way out it names is the config's key
@@ -320,16 +327,18 @@ def test_config_refuses_an_index_in_pypis_place_offline(monkeypatch, name):
         docker_config({'docker': {'uv_offline': True}}, {**mirror, 'RR_DOCKER_UV_OFFLINE': 'false'})
     assert 'RR_DOCKER_UV_OFFLINE' not in str(refused.value)
     # PyPI's own index is the one the cache was filled from; with a trailing slash uv files it elsewhere
-    assert docker_config({}, {name: 'https://pypi.org/simple'})['uv_offline'] == 'true'
+    assert docker_config({}, {name: 'https://pypi.org/simple', **offline})['uv_offline'] == 'true'
     with pytest.raises(ValueError, match=name):
-        docker_config({}, {name: 'https://pypi.org/simple/'})
+        docker_config({}, {name: 'https://pypi.org/simple/', **offline})
 
 
 @pytest.mark.parametrize('name', ['UV_EXTRA_INDEX_URL', 'UV_INDEX', 'UV_FIND_LINKS'])
 def test_config_keeps_an_index_added_to_pypis(monkeypatch, name):
     """An index added to PyPI's, or find-links, leaves the image's cache in reach: offline installs still work."""
     monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
-    assert docker_config({}, {name: 'https://mirror.example/simple'})['uv_offline'] == 'true'
+    added = {name: 'https://mirror.example/simple'}
+    assert docker_config({}, {**added, 'RR_DOCKER_UV_OFFLINE': 'true'})['uv_offline'] == 'true'
+    assert docker_config({}, added)['uv_offline'] == 'false'
 
 
 # ---------------------------------------------------------------------------
@@ -683,15 +692,77 @@ async def test_models_volume_and_hf_home_only_when_configured(tmp_path):
     assert '-v' not in plain.call('create').args
 
 
-async def test_a_task_installs_its_packages_offline_by_default():
-    """UV_OFFLINE=1 goes in by name, whether the engine passed another value or none: uv uses the image's cache."""
+async def test_uv_offline_true_has_a_task_install_its_packages_offline():
+    """Turned on, UV_OFFLINE=1 goes in by name, whether the engine passed another value or none: uv uses the cache."""
     cli = FakeCli()
-    await _launcher(cli).start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    await _launcher(cli, uv_offline='true').start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
     create = cli.call('create')
     names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
     assert 'UV_OFFLINE' in names
     assert create.env['UV_OFFLINE'] == '1'
-    assert _launcher().container_env(_spec(), {})['UV_OFFLINE'] == '1'
+    assert _launcher(uv_offline='true').container_env(_spec(), {})['UV_OFFLINE'] == '1'
+
+
+async def test_a_task_consults_the_index_by_default():
+    """By default the launcher sets no UV_OFFLINE: the task gets the engine's own value, if it passes one."""
+    told = FakeCli()
+    await _launcher(told).start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    assert told.call('create').env['UV_OFFLINE'] == '0'
+
+    untold = FakeCli()
+    await _launcher(untold).start(_spec())
+    create = untold.call('create')
+    assert 'UV_OFFLINE' not in create.args
+    assert 'UV_OFFLINE' not in create.env
+    assert 'UV_OFFLINE' not in _launcher().container_env(_spec(), {})
+
+
+CONTAINER_ENV_DIR = '/opt/rocketride/envs/7'
+
+
+async def test_a_container_is_told_its_launch_folder_and_looks_for_its_nodes_there(monkeypatch, tmp_path):
+    """A server with no node sources: RR_ENV_DIR goes in by name, --nodes=<env dir>/nodes ahead of the pipeline's."""
+    monkeypatch.setattr(dk, 'nodesSourceDir', lambda: '')
+    cli = FakeCli()
+    # Neither the engine's environment nor a mount names the folder: the runtime does, last
+    env = {**_spec().env, 'RR_ENV_DIR': str(tmp_path)}
+    spec = _spec(env_dir=CONTAINER_ENV_DIR, env=env, args=['--nodes=/pipe'])
+
+    await _launcher(cli, mounts='RR_ENV_DIR').start(spec)
+
+    create = cli.call('create')
+    names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
+    assert 'RR_ENV_DIR' in names
+    assert create.env['RR_ENV_DIR'] == CONTAINER_ENV_DIR
+    argv = create.args[create.args.index('rocketride/node:3.4.0') + 1 :]
+    assert [a for a in argv if a.startswith('--nodes=')] == [f'--nodes={CONTAINER_ENV_DIR}/nodes', '--nodes=/pipe']
+    # The container makes its folder itself: nothing is made on the server's host
+    assert os.listdir(tmp_path) == []
+
+
+async def test_a_container_of_a_server_with_node_sources_is_passed_no_nodes_folder_and_still_its_launch_folder(
+    monkeypatch,
+):
+    """A container cannot see the server's sources, so it is passed none, as before; RR_ENV_DIR is still set."""
+    monkeypatch.setattr(dk, 'nodesSourceDir', lambda: '/repo/nodes/src/nodes')
+    cli = FakeCli()
+
+    await _launcher(cli).start(_spec(env_dir=CONTAINER_ENV_DIR))
+
+    create = cli.call('create')
+    assert create.env['RR_ENV_DIR'] == CONTAINER_ENV_DIR
+    assert not [a for a in create.args if a.startswith('--nodes=')]
+
+
+async def test_a_container_launch_without_a_folder_is_started_as_before(monkeypatch):
+    monkeypatch.setattr(dk, 'nodesSourceDir', lambda: '')
+    cli = FakeCli()
+
+    await _launcher(cli).start(_spec())
+
+    create = cli.call('create')
+    assert 'RR_ENV_DIR' not in create.env
+    assert not [a for a in create.args if a.startswith('--nodes=')]
 
 
 async def test_uv_offline_false_leaves_the_engines_own_choice():

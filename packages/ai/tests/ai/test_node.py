@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -1117,7 +1118,7 @@ def test_a_listener_not_up_yet_is_announced_later_and_the_run_installs_nothing(m
 # ---------------------------------------------------------------------------
 
 
-def test_a_run_compiles_the_constraints_of_the_nodes_on_disk_with_no_file_to_install(monkeypatch):
+def test_a_run_compiles_the_constraints_of_its_own_nodes_with_no_file_to_install(monkeypatch, tmp_path):
     import depends
 
     calls = []
@@ -1125,12 +1126,16 @@ def test_a_run_compiles_the_constraints_of_the_nodes_on_disk_with_no_file_to_ins
     named = []
     monkeypatch.setattr(depends, 'use_node_folders', named.append)
     monkeypatch.setattr(rocketlib_engine(), 'nodesSourceDir', lambda: '', raising=False)
+    monkeypatch.setattr(node, '_nodes_dir', lambda: str(tmp_path))
+    # Another run's node, left in the shared folder: no input of this run
+    (tmp_path / 'acme__other').mkdir()
 
-    node._compile_requirements(['llm_x'])
+    node._compile_requirements(['core', 'llm_x'])
 
-    # Only the constraints: no requirements file of any node is installed here, and with no node
-    # sources no folder is named to the installer
-    assert calls == [((), {})] and named == []
+    # Only the constraints: no requirements file of any node is installed here. The run names its own
+    # pipeline's folders and no other; the shared core is the engine's own
+    assert calls == [((), {})]
+    assert named == [[os.path.join(str(tmp_path), 'llm_x')]]
 
 
 def rocketlib_engine():
@@ -1140,26 +1145,32 @@ def rocketlib_engine():
     return rocketlib
 
 
-def test_a_run_names_the_nodes_it_loads_from_the_node_sources_to_the_installer(monkeypatch, tmp_path):
+def test_a_run_names_each_node_where_it_loads_it_from_before_the_compile(monkeypatch, tmp_path):
     import depends
 
+    sources, installed = tmp_path / 'sources', tmp_path / 'nodes'
+    (sources / 'llm_x').mkdir(parents=True)
+    (installed / 'acme__echo').mkdir(parents=True)
     order = []
     monkeypatch.setattr(depends, 'depends', lambda *args, **kwargs: order.append('compile'))
     monkeypatch.setattr(depends, 'use_node_folders', lambda folders: order.append(('folders', list(folders))))
-    monkeypatch.setattr(rocketlib_engine(), 'nodesSourceDir', lambda: str(tmp_path), raising=False)
+    monkeypatch.setattr(rocketlib_engine(), 'nodesSourceDir', lambda: str(sources), raising=False)
+    monkeypatch.setattr(node, '_nodes_dir', lambda: str(installed))
 
     node._compile_requirements(['llm_x', 'acme__echo'])
 
-    # Named before the compile, so the one compile covers their requirement files
+    # Named before the compile, so the one compile covers their requirement files: a node of the node
+    # sources from there, a downloaded one from the nodes folder
     assert order == [
-        ('folders', [os.path.join(str(tmp_path), 'llm_x'), os.path.join(str(tmp_path), 'acme__echo')]),
+        ('folders', [os.path.join(str(sources), 'llm_x'), os.path.join(str(installed), 'acme__echo')]),
         'compile',
     ]
 
-    # A run with no manifests to go by names none
+    # A run with no manifests to go by loads every folder it holds, so it names every one (not the core)
+    (installed / 'core').mkdir()
     order.clear()
     node._compile_requirements(None)
-    assert order == ['compile']
+    assert order == [('folders', [os.path.join(str(installed), 'acme__echo')]), 'compile']
 
 
 def test_a_run_whose_nodes_cannot_be_installed_together_stops_and_names_them(monkeypatch):
@@ -1231,6 +1242,10 @@ def _run_in_order(monkeypatch, order, server):
         sys.modules, 'ai.common.models.gpu_guard', types.SimpleNamespace(install_gpu_guard=lambda: None)
     )
     monkeypatch.setattr(node, '_proc_private_error', None)
+    # A run with no folder of its own, unless a test gives it one
+    monkeypatch.setattr(node, '_prepare_environment', lambda: order.append('environment'))
+    monkeypatch.setattr(node, '_env_dir', None)
+    monkeypatch.setattr(node, '_env_holds_nodes', False)
     monkeypatch.setattr(node, '_start_event_loop', lambda: None)
     monkeypatch.setattr(node, '_stop_event_loop', lambda: None)
     monkeypatch.setattr(node, '_setup_shared_web_server', lambda: (server, None))
@@ -1257,7 +1272,7 @@ def test_a_run_compiles_its_requirements_before_the_engine_loads_its_nodes(monke
 
     node.run()
 
-    assert order == ['announce', ('requirements', None), ('nodes', None), 'baseline', 'load']
+    assert order == ['environment', 'announce', ('requirements', None), ('nodes', None), 'baseline', 'load']
 
 
 def test_a_run_loads_the_folders_of_the_nodes_it_installed_and_no_other(monkeypatch):
@@ -1270,6 +1285,7 @@ def test_a_run_loads_the_folders_of_the_nodes_it_installed_and_no_other(monkeypa
     node.run()
 
     assert order == [
+        'environment',
         ('signal', '1'),
         'install',
         ('signal', '2'),
@@ -1278,3 +1294,176 @@ def test_a_run_loads_the_folders_of_the_nodes_it_installed_and_no_other(monkeypa
         'baseline',
         'load',
     ]
+
+
+# ---------------------------------------------------------------------------
+# _prepare_environment — a run installs its nodes' packages into its own folder before it imports anything
+# ---------------------------------------------------------------------------
+
+
+def _environment(monkeypatch, tmp_path, sources, carried):
+    """Give the run a folder of its own, a node folder and a task file; return (env dir, the installer's calls)."""
+    import depends
+    import engLib
+
+    env = tmp_path / 'envs' / 'launch-1'
+    task = tmp_path / 'task.json'
+    task.write_text(json.dumps({'config': {}, 'nodeRequirements': carried}), encoding='utf-8')
+    monkeypatch.setenv('RR_ENV_DIR', str(env))
+    monkeypatch.setattr(sys, 'argv', ['node.py', str(task), '--data_port=1'])
+    monkeypatch.setattr(sys, 'path', list(sys.path))
+    monkeypatch.setattr(engLib, 'nodesSourceDir', lambda: str(sources(env)) if sources else '', raising=False)
+    monkeypatch.setattr(node, '_env_dir', None)
+    monkeypatch.setattr(node, '_env_holds_nodes', False)
+    calls = []
+    monkeypatch.setattr(depends, 'use_environment', lambda folder: calls.append(('environment', folder)))
+    monkeypatch.setattr(depends, 'use_node_folders', lambda folders: calls.append(('folders', list(folders))))
+    monkeypatch.setattr(depends, 'install_nodes', lambda: calls.append(('install', sys.path[0])))
+    return env, calls
+
+
+def test_a_run_writes_its_nodes_requirement_files_as_carried_and_installs_into_its_own_folder(monkeypatch, tmp_path):
+    text = '# as on the rail\r\nacme-lib>=2 ; python_version > "3.9"\n'
+    carried = {'llm_x': {'requirements.txt': text, 'sub/requirements-extra.txt': 'other==1\n'}}
+    env, calls = _environment(monkeypatch, tmp_path, lambda env: env / 'nodes', carried)
+
+    node._prepare_environment()
+
+    folder = env / 'nodes' / 'llm_x'
+    # Byte for byte, line ends included: the text is never read
+    assert (folder / 'requirements.txt').read_bytes() == text.encode('utf-8')
+    assert (folder / 'sub' / 'requirements-extra.txt').read_bytes() == b'other==1\n'
+    # The run's folder first on the import path before the install, which names the node's folder
+    site_libs = str(env / 'site-libs')
+    assert calls == [('environment', str(env)), ('folders', [str(folder)]), ('install', site_libs)]
+    assert (node._env_dir, node._env_holds_nodes) == (str(env), True)
+    assert node._nodes_dir() == str(env / 'nodes')
+
+
+def test_a_run_of_a_server_with_node_sources_installs_for_the_source_folders(monkeypatch, tmp_path):
+    sources = tmp_path / 'sources'
+    (sources / 'llm_x').mkdir(parents=True)
+    (sources / 'llm_x' / 'services.json').write_text('{}')
+    (sources / 'parse').mkdir()
+    (sources / 'parse' / 'services.json').write_text('{}')
+    (sources / 'parse' / 'CMakeLists.txt').write_text('')
+    carried = {'llm_x': {'requirements.txt': 'a==1\n'}, 'parse': {}, 'acme__echo': {'requirements.txt': 'b==1\n'}}
+    env, calls = _environment(monkeypatch, tmp_path, lambda env: sources, carried)
+
+    node._prepare_environment()
+
+    # Only the node the sources define, from its source folder; nothing is written for it. A compiled node
+    # and a downloaded one are unpacked beside the engine and install as they load
+    assert calls[1] == ('folders', [str(sources / 'llm_x')])
+    assert not (env / 'nodes' / 'llm_x').exists()
+    assert (node._env_dir, node._env_holds_nodes) == (str(env), False)
+    assert node._nodes_dir() != str(env / 'nodes')
+
+
+def test_a_run_started_with_no_node_folder_resolves_its_nodes_in_its_own_folder_all_the_same(monkeypatch, tmp_path):
+    """A container of a server with node sources is given a folder and no ``--nodes``: its nodes are resolved the same way."""
+    env, calls = _environment(
+        monkeypatch, tmp_path, None, {'store_weaviate': {'requirements.txt': 'weaviate-client\n'}}
+    )
+
+    node._prepare_environment()
+
+    folder = env / 'nodes' / 'store_weaviate'
+    assert (folder / 'requirements.txt').read_bytes() == b'weaviate-client\n'
+    assert calls == [('environment', str(env)), ('folders', [str(folder)]), ('install', str(env / 'site-libs'))]
+    # The node itself is unpacked beside the engine, which in a container is this run's alone
+    assert (node._env_dir, node._env_holds_nodes) == (str(env), False)
+    assert node._nodes_dir() != str(env / 'nodes')
+
+
+def test_a_run_given_no_folder_of_its_own_prepares_nothing(monkeypatch, tmp_path):
+    env, calls = _environment(monkeypatch, tmp_path, lambda env: env / 'nodes', {'llm_x': {'requirements.txt': 'a\n'}})
+    monkeypatch.delenv('RR_ENV_DIR')
+
+    node._prepare_environment()
+
+    assert calls == [] and node._env_dir is None and not env.exists()
+
+
+@pytest.mark.parametrize(
+    'carried',
+    [
+        {'../other': {'requirements.txt': 'a\n'}},
+        {'llm_x': {'../requirements.txt': 'a\n'}},
+        {'llm_x': {'/abs/requirements.txt': 'a\n'}},
+        {'llm_x': {'sub\\..\\requirements.txt': 'a\n'}},
+        {'llm_x': {'C:/requirements.txt': 'a\n'}},
+    ],
+)
+def test_a_run_refuses_a_requirement_file_carried_outside_its_node(monkeypatch, tmp_path, carried):
+    env, calls = _environment(monkeypatch, tmp_path, lambda env: env / 'nodes', carried)
+
+    with pytest.raises(node.TaskRequirementsError, match='^Refusing to run: the task file '):
+        node._prepare_environment()
+
+    assert calls == []
+    assert not any(path.is_file() for path in tmp_path.rglob('requirements.txt'))
+
+
+def test_a_run_whose_nodes_cannot_be_installed_is_refused_with_the_node_named(monkeypatch, tmp_path):
+    import depends
+
+    env, calls = _environment(monkeypatch, tmp_path, lambda env: env / 'nodes', {'llm_x': {'requirements.txt': 'a\n'}})
+
+    def conflict():
+        raise depends.RequirementsConflict('llm_x cannot be installed with the engine: Because shared==1')
+
+    monkeypatch.setattr(depends, 'install_nodes', conflict)
+    warned = []
+    monkeypatch.setattr(node, 'warning', warned.append)
+
+    with pytest.raises(node.TaskRequirementsError, match='^Refusing to run: llm_x cannot be installed'):
+        node._prepare_environment()
+
+    assert warned == ['Refusing to run: llm_x cannot be installed with the engine: Because shared==1']
+    assert node._env_dir is None
+
+
+def test_a_run_with_its_own_folder_compiles_nothing_later_and_names_no_folder_beside_the_engine(monkeypatch):
+    order = []
+    _run_in_order(monkeypatch, order, SimpleNamespace(server=SimpleNamespace(started=True)))
+    monkeypatch.setattr(node, '_channel_signal', lambda *args: None)
+    monkeypatch.setattr(node, '_install_nodes', lambda: ['llm_x'])
+    monkeypatch.setattr(node, '_env_dir', 'C:/envs/launch-1')
+    monkeypatch.setattr(node, '_env_holds_nodes', True)
+
+    node.run()
+
+    # Its nodes are in the folder it was started with: the engine loads that folder and the shared core
+    assert order == ['environment', ('nodes', []), 'baseline', 'load']
+
+    # A run of a server with node sources still names its downloaded nodes beside the engine
+    order.clear()
+    monkeypatch.setattr(node, '_env_holds_nodes', False)
+    node.run()
+    assert order == ['environment', ('nodes', ['llm_x']), 'baseline', 'load']
+
+
+def test_a_node_package_replaces_the_requirement_files_written_for_it(monkeypatch, tmp_path):
+    from ai.common import node_packages
+
+    rail = _rail(monkeypatch, tmp_path, {'llm_x': 'llm_x'}, ['llm_x'])
+    # What _prepare_environment left where the node is unpacked: its requirement files, and no digest
+    stub = rail.nodes_dir / 'llm_x'
+    stub.mkdir(parents=True)
+    (stub / 'requirements.txt').write_text('a==1\n')
+    monkeypatch.setattr(node, '_env_dir', str(tmp_path))
+    monkeypatch.setattr(node, '_env_holds_nodes', True)
+
+    assert node._install_nodes() == ['llm_x']
+
+    assert node_packages.digest_of(str(stub)) == rail.manifests['llm_x']['sha256']
+    assert any(name.startswith('services') for name in os.listdir(stub))
+
+    # Beside the engine the same folder is a node the server carries, and no package replaces it
+    shutil.rmtree(stub)
+    stub.mkdir()
+    (stub / 'requirements.txt').write_text('a==1\n')
+    monkeypatch.setattr(node, '_env_holds_nodes', False)
+    node._install_nodes()
+    assert node_packages.digest_of(str(stub)) is None

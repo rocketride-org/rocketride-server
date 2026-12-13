@@ -180,9 +180,45 @@ def test_a_version_stores_the_package_and_only_the_served_files(env):
     _boot()
 
     content = _content_dir(store_dir, MAIL, 1)
-    # The definition the entry names, the readme and the icons; no code, and not the other definition
-    assert _tree(os.path.join(content, 'dist')) == ['README.md', 'cal.svg', 'mail.svg', 'services.mail.json']
+    # The definition the entry names, the readme, the icons and the requirement file; no code, and not the
+    # other definition
+    assert _tree(os.path.join(content, 'dist')) == [
+        'README.md',
+        'cal.svg',
+        'mail.svg',
+        'requirements.txt',
+        'services.mail.json',
+    ]
     assert os.path.isfile(os.path.join(content, node_deploy.PACKAGE_FILE))
+    assert _tree(os.path.join(_content_dir(store_dir, ECHO, 1), 'dist')) == ['services.json']
+
+
+def test_a_version_stores_its_requirement_and_override_files_apart_from_the_package_unchanged(env):
+    """Every requirement*.txt and overrides.txt of the folder, at any depth, is in dist/ byte for byte."""
+    store_dir, seed = env
+    node = seed / 'nodes' / 'tool_suite'
+    # Bytes a text read would change: CRLF line ends, a BOM, and a character outside ASCII
+    files = {
+        'requirements.txt': b'requests>=2\r\nhttpx  # caf\xc3\xa9\r\n',
+        'overrides.txt': b'\xef\xbb\xbfnumpy<2\n',
+        'mail/requirements-extra.txt': b'imapclient\n',
+    }
+    for rel, data in files.items():
+        (node / rel).write_bytes(data)
+    # Not requirement files, whatever they hold: a name that only looks like one
+    (node / 'my-requirements.txt').write_bytes(b'not-a-requirement-file\n')
+    (node / 'overrides.txt.bak').write_bytes(b'old\n')
+
+    _boot()
+
+    for node_id in (MAIL, CAL):
+        dist = os.path.join(_content_dir(store_dir, node_id, 1), 'dist')
+        for rel, data in files.items():
+            with open(os.path.join(dist, rel), 'rb') as handle:
+                assert handle.read() == data, (node_id, rel)
+        assert not os.path.exists(os.path.join(dist, 'my-requirements.txt'))
+        assert not os.path.exists(os.path.join(dist, 'overrides.txt.bak'))
+    # A node with none stores none
     assert _tree(os.path.join(_content_dir(store_dir, ECHO, 1), 'dist')) == ['services.json']
 
 

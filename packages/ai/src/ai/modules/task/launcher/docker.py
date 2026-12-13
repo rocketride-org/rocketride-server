@@ -53,10 +53,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
-from rocketlib import debug
+from rocketlib import debug, nodesSourceDir
 
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
+from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
 from .base import Launch, Launcher, LaunchSpec, check_launch_line, task_argv
 from .subprocess import write_launch_line
 
@@ -271,13 +272,16 @@ DEFAULT_CONFIG: Dict[str, str] = {
     'mounts': '',
     'log_driver': 'none',
     'instance': '',
-    # 'true': a task installs its nodes' packages from the image's wheel cache only, with no package index
-    'uv_offline': 'true',
+    # 'false': uv consults the package index for a task's packages and takes from the image's wheel cache what it
+    # already holds. 'true' is an operator's choice for an installation with no route to an index: the task starts
+    # with UV_OFFLINE=1 and installs from the cache alone; a step the cache cannot serve is run again with the
+    # network (depends.py), and fails if there is none
+    'uv_offline': 'false',
 }
 
-# Names that put another package index in PyPI's place. Offline, uv reads only the cache of the index it uses, and
-# the image's was filled from PyPI: a task finds nothing. An index added to PyPI's (UV_EXTRA_INDEX_URL, UV_INDEX)
-# or UV_FIND_LINKS leaves that cache in reach
+# Names that put another package index in PyPI's place. With uv_offline true, uv reads only the cache of the index
+# it uses, and the image's was filled from PyPI: a task finds nothing. An index added to PyPI's (UV_EXTRA_INDEX_URL,
+# UV_INDEX) or UV_FIND_LINKS leaves that cache in reach
 UV_OFFLINE_INDEX_NAMES = ('UV_INDEX_URL', 'UV_DEFAULT_INDEX')
 # PyPI's own index, spelled as uv spells it: the cache was filed under it. With a trailing slash it is another
 # cache key, and a task finds nothing
@@ -287,6 +291,8 @@ PYPI_INDEX_URL = 'https://pypi.org/simple'
 def refuse_an_index_offline(environ: Mapping[str, str], runtime: str, configured: bool) -> None:
     """
     Refuse a package index in PyPI's place while tasks install offline from the image's wheel cache.
+
+    Called only when ``uv_offline`` is true, which it is not by default.
 
     Args:
         environ: The engine's environment.
@@ -1237,6 +1243,10 @@ class DockerLauncher(Launcher):
         The data port is fixed and bound on every interface of the container's
         own network namespace.
 
+        A server started with no node sources has the task look for its nodes in the launch's own nodes
+        folder (``<env dir>/nodes``), which the task makes. A server started with node sources passes no
+        folder, as before: a container cannot see the server's.
+
         Args:
             spec: What to launch.
             modelserver: The model server address as the container dials it, if any.
@@ -1244,6 +1254,9 @@ class DockerLauncher(Launcher):
         Returns:
             The argv after the image name.
         """
+        nodes_source = None
+        if spec.env_dir and not nodesSourceDir():
+            nodes_source = f'{spec.env_dir}/{CONST_ENV_NODES_DIR}'
         return [
             CONST_CONTAINER_ENGINE,
             *task_argv(
@@ -1253,6 +1266,7 @@ class DockerLauncher(Launcher):
                 CONST_TASK_DATA_PORT_CONTAINER,
                 '0.0.0.0',
                 modelserver,
+                nodes_source,
             ),
         ]
 
@@ -1261,8 +1275,8 @@ class DockerLauncher(Launcher):
         The task's environment as the container gets it.
 
         Host-only variables stay out, and the runtime's own values (the mounted directories, the model cache,
-        ``UV_OFFLINE``) go on top. No database DSN is in it: a task's environment carries none
-        (``TaskEngine._build_subprocess_env``).
+        ``UV_OFFLINE`` where ``uv_offline`` is true, and last the launch's own folder, ``RR_ENV_DIR``) go on top.
+        No database DSN is in it: a task's environment carries none (``TaskEngine._build_subprocess_env``).
 
         Args:
             spec: What to launch.
@@ -1275,10 +1289,15 @@ class DockerLauncher(Launcher):
         env = {name: value for name, value in spec.env.items() if not is_host_only(name) and not is_cli_name(name)}
         if self.config['models']:
             env['HF_HOME'] = '/models'
-        # Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV lists it
+        # Only where the operator turned it on; by default the task keeps the engine's own UV_OFFLINE, if it passes
+        # one. Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV
+        # lists it
         if self.config['uv_offline'] == 'true':
             env['UV_OFFLINE'] = '1'
         env.update(overrides)
+        # Last: the launch's folder is the runtime's to name, never the engine's environment's or a mount's
+        if spec.env_dir:
+            env[CONST_ENV_DIR_ENV] = spec.env_dir
         return env
 
     def cli_env(self, container_env: Mapping[str, str]) -> Dict[str, str]:

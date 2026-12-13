@@ -42,7 +42,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import json5
 from rocketlib import warning
 
-from ai.common.node_packages import NodePackageInvalid, content_digest, node_files
+from ai.common.node_packages import NodePackageInvalid, content_digest, is_requirement_file, node_files
 from ai.constants import CONST_NODES_CONTRACT
 
 from .app_deploy import _ZIP_MAX_ZIPPED, _zip_guard
@@ -357,6 +357,33 @@ async def write_package(org_id: str, user_id: str, entry: Dict[str, Any], data: 
 
     fs = Store.file_store(RequestContext.internal('node-deploy'), client_id=user_id)
     await fs.write(package_path(org_id, entry), data)
+
+
+async def write_requirement_files(entry: Dict[str, Any], module: str, data: bytes) -> None:
+    """
+    Store an uploaded node version's requirement and override files apart from its package.
+
+    They go under the version's ``dist/`` folder, each under its path inside the node and with its bytes
+    unchanged, as a seeded version's do (``seed_nodes.served_files``): the server reads them from there
+    for a run's task file (``node_store.requirement_files``) without opening the package.
+
+    Args:
+        entry: The version's registry entry (its ``artifactPath`` names where).
+        module: The node's folder name, the root of the package (``inspect_package``).
+        data: The package bytes, already checked by ``inspect_package``.
+
+    Raises:
+        Exception: The store refuses a write: the door flips the version 'failed', as for the package.
+    """
+    from ai.account.store import Store
+
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        files = node_files(archive, module)
+    dest_root = f'{artifact_content_dir(str(entry.get("artifactPath") or ""))}/dist'
+    store = Store.instance()._store
+    for rel in sorted(files):
+        if is_requirement_file(rel):
+            await store.write_bytes(f'{dest_root}/{rel}', files[rel])
 
 
 async def read_package(node: Dict[str, Any]) -> bytes:

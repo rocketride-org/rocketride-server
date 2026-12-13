@@ -37,7 +37,11 @@
 #   <content dir>/package.rrnode    the node's folder as a package: what a
 #                                   run downloads and unpacks into its nodes/
 #   <content dir>/dist/<file>       the files a browser is served: the
-#                                   definition, the readme and the icons
+#                                   definition, the readme and the icons;
+#                                   and the node's requirement and override
+#                                   files (requirement*.txt, overrides.txt),
+#                                   which the server hands a run in its task
+#                                   file before the run has any node
 #
 # A folder can hold several definitions (tool_google_workspace defines Gmail,
 # Calendar and more), so several ids can carry the same folder's package.
@@ -59,7 +63,7 @@ from typing import Any, Dict, List, Optional
 
 from rocketlib import debug, warning
 
-from ai.common.node_packages import content_digest, pack
+from ai.common.node_packages import content_digest, is_requirement_file, pack
 
 from .seed_apps import (
     PUBLIC_AUDIENCE,
@@ -185,7 +189,12 @@ def node_digest(files: Dict[str, bytes]) -> Optional[str]:
 
 def served_files(entry: Dict[str, Any], files: Dict[str, bytes]) -> Dict[str, bytes]:
     """
-    The files of a node a browser is served: the definition, the readme and the icons.
+    The files of a node kept apart from its package: what a browser is served, and its requirement files.
+
+    A browser is served the definition, the readme and the icons. The requirement and override files
+    (``requirement*.txt``, ``overrides.txt``, at any depth, under the same path) are kept beside them for
+    the server: it writes them into a run's task file (``node_store.requirement_files``), so the run can
+    install before it has downloaded a node.
 
     The node's code is not among them. It travels in the package, which only
     a run is handed.
@@ -195,12 +204,12 @@ def served_files(entry: Dict[str, Any], files: Dict[str, bytes]) -> Dict[str, by
         files: ``local_node_files``'s result.
 
     Returns:
-        ``{path: bytes}`` of the served subset.
+        ``{path: bytes}`` of that subset, each file's bytes as the folder holds them.
     """
     definition = str(entry.get('services') or '')
     served: Dict[str, bytes] = {}
     for rel, data in files.items():
-        if rel in (definition, _README) or rel.lower().endswith(_IMAGE_SUFFIXES):
+        if rel in (definition, _README) or rel.lower().endswith(_IMAGE_SUFFIXES) or is_requirement_file(rel):
             served[rel] = data
     return served
 
@@ -283,13 +292,14 @@ async def _write_version_files(
     org_id: str, registered: Dict[str, Any], package: bytes, served: Dict[str, bytes]
 ) -> None:
     """
-    Store a seeded version's package and its served files.
+    Store a seeded version's package and the files kept apart from it.
 
     Args:
         org_id: The owning org.
         registered: The version's registry entry (its ``artifactPath`` names where).
         package: The node's package.
-        served: ``served_files``'s result, written under the version's ``dist/``.
+        served: ``served_files``'s result, written under the version's ``dist/``: the definition, the
+            readme, the icons, and the node's requirement and override files.
     """
     from ai.account.deployment_backend import artifact_content_dir
     from ai.account.node_deploy import write_package
@@ -298,7 +308,7 @@ async def _write_version_files(
     # The package, where read_package finds it for a run
     await write_package(org_id, org_id, registered, package)
 
-    # The served files, in the version's dist/ tree as an app's bundle is
+    # The served files and the requirement files, in the version's dist/ tree as an app's bundle is
     dest_root = f'{artifact_content_dir(str(registered.get("artifactPath") or ""))}/dist'
     store = Store.instance()._store
     for rel, data in served.items():

@@ -1,7 +1,9 @@
 #!/bin/sh
-# Checks a node image as a task gets it: capabilities dropped, no network for
-# the installs. Used by `container:test` and by the release workflow
-# before the image is signed.
+# Checks a node image as a task gets it, capabilities dropped, and that its
+# wheel cache alone can serve the installs: they run with no network and
+# UV_OFFLINE=1, which a task has only when its runtime's UV_OFFLINE setting is
+# true. Used by `container:test` and by the release workflow before the image
+# is signed.
 #
 #   docker/test-node-image.sh <image> <seed nodes folder>
 #
@@ -45,7 +47,7 @@ seed_node() {
     esac
 }
 
-# Installs warmed file $1 with no network, as a run does: a node's file with the
+# Installs warmed file $1 with no network, laid out as a run has it: a node's file with the
 # node's folder mounted read-only where a run that downloaded it has it. The
 # rest of the arguments go to docker run.
 install_offline() {
@@ -53,10 +55,13 @@ install_offline() {
     shift
     node=$(seed_node "$req")
     if [ -n "$node" ]; then
-        set -- "$@" -v "$seed_nodes/$node:/opt/rocketride/nodes/$node:ro"
+        # A run resolves its nodes in a folder of its own, the node's folder named to the installer,
+        # as the warm step resolved it; the node's file then installs into that folder
+        run --network none -e UV_OFFLINE=1 "$@" -v "$seed_nodes/$node:/opt/rocketride/nodes/$node:ro" "$image" ./engine -c \
+            "import tempfile; from depends import depends, install_nodes, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/$node']); install_nodes(); depends('$req')"
+    else
+        run --network none -e UV_OFFLINE=1 "$@" "$image" ./engine -c "from depends import depends; depends('$req')"
     fi
-    run --network none -e UV_OFFLINE=1 "$@" "$image" ./engine -c \
-        "from depends import depends; depends('$req')"
 }
 
 # Every requirement file the cache was warmed from must install with no network:
@@ -91,7 +96,7 @@ if [ -n "$failed" ]; then
     echo "FATAL: $missed of $total requirement files did not install offline:"
     for req in $failed; do echo "  $req"; done
     echo "Rerun one for its whole output: docker run --rm --pull never --network none -e UV_OFFLINE=1 $image ./engine -c \"from depends import depends; depends('<file>')\""
-    echo "For a node's file nodes/<name>/..., add: -v $seed_nodes/<name>:/opt/rocketride/nodes/<name>:ro"
+    echo "For a node's file nodes/<name>/..., add: -v $seed_nodes/<name>:/opt/rocketride/nodes/<name>:ro, and run instead: \"import tempfile; from depends import depends, install_nodes, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/<name>']); install_nodes(); depends('<file>')\""
     exit 1
 fi
 
@@ -116,6 +121,9 @@ import os, sysconfig, tempfile
 from ai.constants import CONST_TASK_DATA_PATH
 for d in (CONST_TASK_DATA_PATH, os.environ['HOME'], os.environ['UV_CACHE_DIR'], 'cache', sysconfig.get_paths()['purelib']):
     tempfile.NamedTemporaryFile(dir=d).close()
+# A launch's own folder is made under the engine's: envs/<launch id>
+os.makedirs('envs', exist_ok=True)
+os.rmdir(tempfile.mkdtemp(dir='envs'))
 from depends import depends
 depends('$first')
 print('another uid writes what a run writes and installs $first')

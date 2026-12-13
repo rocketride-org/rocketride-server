@@ -37,6 +37,13 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self):
         """Fetch the node's DashScope connection and build the chat from its key and region host."""
+        # The node's packages, before the module that imports them: nothing else installs this file
+        import os
+
+        from depends import depends
+
+        depends(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt'))
+
         # Import store definition
         from .qwen_client import Chat
 

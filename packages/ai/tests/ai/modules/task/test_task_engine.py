@@ -30,6 +30,7 @@ import ast
 import asyncio
 import hashlib
 import json
+import os
 import re
 import sys
 import tempfile
@@ -105,6 +106,8 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t.id = 'task-test'
     t.engine_key = 'enginehash:user-1'
     t.engine_id = 1
+    # No node of its pipeline has a requirement file, as __init__ leaves an engine given none
+    t.node_requirements = {}
     # Refused output lines' reports, as __init__ starts them (the teardown cancels any due)
     t._refusal_reports = {}
     t._is_terminating = False
@@ -331,6 +334,38 @@ def test_build_task_supplies_pipeline_version_default(monkeypatch, tmp_path):
     t = _task(pipeline=pipeline)
     config = TaskEngine._build_task(t, pipeline)
     assert config['config']['pipeline']['version'] == 1
+
+
+def test_the_task_file_carries_its_nodes_requirement_files_by_folder_unchanged():
+    """A top-level ``nodeRequirements``: {node folder: {path: text}}, each text as the server read it."""
+    pipeline = {'schema': 2, 'source': 'src', 'components': [{'id': 'src', 'provider': 'chroma'}]}
+    t = _task(pipeline=pipeline)
+    # Line ends, a character outside ASCII and a nested path: nothing is rewritten on the way
+    requirements = {
+        'store_chroma': {'requirements.txt': 'chromadb>=0.5\r\nhttpx  # café\r\n', 'gpu/overrides.txt': 'numpy<2\n'},
+        'acme__echo': {'requirements-extra.txt': 'requests\n'},
+    }
+    t.node_requirements = requirements
+
+    task = TaskEngine._build_task(t, pipeline)
+    written = json.loads(TaskEngine._task_file_bytes(t, pipeline, '/data').decode('utf-8'))
+
+    assert task['nodeRequirements'] == requirements
+    assert written['nodeRequirements'] == requirements
+    # Beside the other top-level members, never inside the engine's config or the pipeline
+    assert 'nodeRequirements' not in written['config'] and 'nodeRequirements' not in written['config']['pipeline']
+    # The task's copy: writing it changes nothing the engine keeps for its next launch
+    task['nodeRequirements']['store_chroma']['requirements.txt'] = 'changed'
+    assert t.node_requirements['store_chroma']['requirements.txt'] == 'chromadb>=0.5\r\nhttpx  # café\r\n'
+
+
+def test_a_task_file_whose_nodes_have_no_requirement_file_has_no_such_member():
+    pipeline = {'schema': 2, 'source': 'src', 'components': [{'id': 'src', 'provider': 'chroma'}]}
+    t = _task(pipeline=pipeline)
+    t.node_requirements = {}
+
+    assert 'nodeRequirements' not in TaskEngine._build_task(t, pipeline)
+    assert b'nodeRequirements' not in TaskEngine._task_file_bytes(t, pipeline, '/data')
 
 
 # ---------------------------------------------------------------------------
@@ -970,7 +1005,7 @@ async def test_a_start_asks_the_account_nothing_about_databases(monkeypatch, com
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1086,7 +1121,7 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': user}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1152,7 +1187,7 @@ async def test_a_hosted_engine_takes_only_trace_from_a_pipelines_own_options(mon
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': ['--trace=debugOut', option]}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1186,7 +1221,7 @@ def _flag_task(engine, monkeypatch):
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': []}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1276,7 +1311,7 @@ async def _start_argv(monkeypatch, *, saas, user, modelserver='localhost:5590', 
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': list(user)}
-    t._server = MagicMock(_config={'modelserver': modelserver} if modelserver else {})
+    t._server = MagicMock(_config={'modelserver': modelserver} if modelserver else {}, next_engine_id=lambda: 1)
     t._server.assign_port = MagicMock(return_value=40001)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
@@ -1624,7 +1659,7 @@ async def test_start_unpacks_none_of_the_pipelines_nodes_before_the_spawn(monkey
     t = _task(source='src', pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'llm_x'}]})
     t.nodes = {'acme.echo': {'module': 'acme__echo', 'sha256': 'a' * 64, 'version': 1}}
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._launch_args = {}
     t._is_debugging = lambda: False
     t._shares_host = lambda: False
@@ -1678,7 +1713,7 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1737,7 +1772,7 @@ async def _start_in(monkeypatch, runtime, provider, *, saas=False, shared=False,
     t.shared = shared
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -3150,7 +3185,7 @@ async def test_a_stop_while_the_start_builds_the_environment_ends_the_start(monk
     t._build_subprocess_env = build_while_stopping
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -3175,7 +3210,7 @@ async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -3209,7 +3244,7 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -5000,7 +5035,7 @@ def _startable_task(monkeypatch):
         node_id=1,
         # No egress proxy runs: the launch gets no egress block
         egress_admit=lambda engine, runtime: None,
-        # No other engine runs: no version of a published node is held by another (_check_node_versions)
+        # No other engine runs
         engines={},
     )
     t._launcher = SubprocessLauncher(t._server)
@@ -5255,7 +5290,9 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
     t._forward_task_event = AsyncMock()
     t._status_update_loop = AsyncMock()
     monkeypatch.setattr(
-        task_engine.asyncio, 'create_subprocess_exec', AsyncMock(return_value=SimpleNamespace(pid=4321))
+        task_engine.asyncio,
+        'create_subprocess_exec',
+        AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None)),
     )
     monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', MagicMock(return_value=SimpleNamespace(connect=AsyncMock())))
     monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
@@ -5328,7 +5365,7 @@ async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkey
     t._status_update_loop = AsyncMock()
     sent = []
     t._send_status_update = AsyncMock(side_effect=lambda: sent.append(t._status.state))
-    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321))
+    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None))
     monkeypatch.setattr(task_engine.asyncio, 'create_subprocess_exec', spawn)
     monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', MagicMock(return_value=SimpleNamespace(connect=AsyncMock())))
     monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
@@ -5388,7 +5425,7 @@ async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdi
     del t._terminated
     t._teardown = AsyncMock()
     t._server.egress_revoke = MagicMock()
-    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321))
+    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None))
     monkeypatch.setattr(task_engine.asyncio, 'create_subprocess_exec', spawn)
 
     # The reader under test, and stand-ins for what a running engine starts after it
@@ -5666,7 +5703,9 @@ async def test_the_next_launch_drops_the_last_runs_shares(monkeypatch):
     t._forward_task_event = AsyncMock()
     t._status_update_loop = AsyncMock()
     monkeypatch.setattr(
-        task_engine.asyncio, 'create_subprocess_exec', AsyncMock(return_value=SimpleNamespace(pid=4321))
+        task_engine.asyncio,
+        'create_subprocess_exec',
+        AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None)),
     )
     monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', MagicMock(return_value=SimpleNamespace(connect=AsyncMock())))
     monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
@@ -5717,50 +5756,56 @@ async def test_an_engine_running_a_published_node_passes_exact_names_only(monkey
     assert not [name for name, value in published.items() if 'acme__echo' in value or 'sha-1' in value]
 
 
-def test_an_engine_whose_stop_has_not_ended_still_holds_its_nodes_versions():
-    """A stop takes the engine out of the pool at once; its process reads its node folders until the stop ends."""
+@pytest.mark.parametrize('isolated', [False, True], ids=['subprocess', 'container'])
+async def test_every_launch_is_given_a_folder_of_its_own_under_the_engines_as_its_task_sees_it(monkeypatch, isolated):
+    """``<engine dir>/envs/<engine id>``: beside the engine on this host, under the image's in a container or a pod."""
+    from ai.modules.task.launcher import subprocess as spawn
 
-    def engine_of(sha256, version, state, server):
-        built = TaskEngine.__new__(TaskEngine)
-        built.nodes = {'acme.echo': {'sha256': sha256, 'version': version}}
-        built.state, built._server = state, server
-        # A child-process run: its nodes folder is the server's, shared with every other run
-        built._launcher = SimpleNamespace(isolated=False)
-        return built
+    t, _ = _startable_task(monkeypatch)
+    ids = iter((41, 42))
+    t._server.next_engine_id = lambda: next(ids)
+    t._launcher = SimpleNamespace(
+        isolated=isolated,
+        name='docker' if isolated else 'spawn',
+        task_data_path='/data',
+        start=AsyncMock(side_effect=_LaunchStop()),
+    )
 
-    server = SimpleNamespace(engines={}, _engines_stopping=set())
-    stopping = engine_of('sha-1', 1, EngineState.STOPPING, server)
-    server._engines_stopping.add(stopping)
-    starting = engine_of('sha-2', 2, EngineState.NEW, server)
+    folders = []
+    for _ in range(2):
+        t._status.state = TASK_STATE.NONE.value
+        with pytest.raises(_LaunchStop):
+            await TaskEngine.start_task(t)
+        folders.append(t._launcher.start.call_args.args[0].env_dir)
 
-    with pytest.raises(RuntimeError, match=r'acme\.echo v1 is running on this server; v2 runs once it stops'):
-        starting._check_node_versions()
+    # A restart is a new launch: a new id, a new folder
+    if isolated:
+        assert folders == ['/opt/rocketride/envs/41', '/opt/rocketride/envs/42']
+    else:
+        assert folders == [os.path.join(spawn.envs_root(), '41'), os.path.join(spawn.envs_root(), '42')]
 
-    # Once the stop ended, the next version starts, whether or not the server has dropped the engine yet
-    stopping.state = EngineState.STOPPED
-    assert starting._check_node_versions() is None
 
+async def test_two_engines_that_hold_two_versions_of_one_node_both_start(monkeypatch):
+    """Each launch unpacks its nodes into a folder of its own, so another run's version is in no run's way."""
+    pool = {}
+    folders = []
+    for name, sha256, version in (('a', 'sha-1', 1), ('b', 'sha-2', 2)):
+        t, launches = _startable_task(monkeypatch)
+        t.nodes = {'acme.echo': {'sha256': sha256, 'module': 'acme__echo', 'version': version}}
+        # One server: the same pool of engines, each launch its own id
+        t._server.engines = pool
+        t._server._engines_stopping = set()
+        t._server.next_engine_id = lambda version=version: version
+        pool[name] = t
 
-def test_a_container_or_pod_run_is_not_held_to_another_runs_version_of_a_node():
-    """A container or a pod unpacks its nodes into a folder of its own: no other run's version is in its way."""
+        with pytest.raises(_LaunchStop):
+            await TaskEngine.start_task(t)
 
-    def engine_of(sha256, version, state, server):
-        built = TaskEngine.__new__(TaskEngine)
-        built.nodes = {'acme.echo': {'sha256': sha256, 'version': version}}
-        built.state, built._server, built._launcher = state, server, server.launcher
-        return built
+        # It reached the launcher, with a folder of its own for its nodes
+        ((argv, env),) = launches
+        assert env['RR_ENV_DIR'].endswith(os.path.join('envs', str(version)))
+        folders.append(env['RR_ENV_DIR'])
+        # And it is running its version when the next engine starts the other
+        t.state = EngineState.RUNNING
 
-    def refusal(isolated):
-        """What a start of v2 is told while v1 runs in the pool and another v1 is still stopping."""
-        server = SimpleNamespace(engines={}, _engines_stopping=set(), launcher=SimpleNamespace(isolated=isolated))
-        server.engines['a'] = engine_of('sha-1', 1, EngineState.RUNNING, server)
-        server._engines_stopping.add(engine_of('sha-1', 1, EngineState.STOPPING, server))
-        try:
-            engine_of('sha-2', 2, EngineState.NEW, server)._check_node_versions()
-        except RuntimeError as e:
-            return str(e)
-        return None
-
-    assert refusal(isolated=True) is None
-    # The runs of a subprocess runtime share the server's nodes folder: one version of a node at a time
-    assert refusal(isolated=False) == 'acme.echo v1 is running on this server; v2 runs once it stops'
+    assert len(set(folders)) == 2

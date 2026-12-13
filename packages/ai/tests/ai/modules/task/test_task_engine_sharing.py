@@ -3709,7 +3709,14 @@ async def test_two_versions_of_a_published_node_run_on_two_engines(catalog, engi
             return {}, {}
         return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}, {}
 
+    async def requirement_files(node):
+        # The rail's files of a version, which the stand-in rows above have no store path for
+        return {'requirements.txt': f'echo-of-{node["sha256"]}\n'}
+
     monkeypatch.setattr(task_server.node_store, 'resolve_kinds', resolve_kinds)
+    monkeypatch.setattr(task_server.node_store, 'requirement_files', requirement_files)
+    # A server started with no node sources: every node's files are its rail version's
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
     ts = _server()
     a = await _publish(ts, _pipeline(), user='user-a', org='org-a')
     b = await _publish(ts, _pipeline(), user='user-b', org='org-b')
@@ -3719,6 +3726,12 @@ async def test_two_versions_of_a_published_node_run_on_two_engines(catalog, engi
     assert a.nodes['acme.echo']['sha256'] == 'sha-1' and b.nodes['acme.echo']['sha256'] == 'sha-2'
     # The engine unpacks the version its key names
     assert a.task.nodes == a.nodes and b.task.nodes == b.nodes
+    # And its task file carries that version's requirement files, by the node's folder
+    assert a.node_requirements == {'acme__echo': {'requirements.txt': 'echo-of-sha-1\n'}}
+    assert b.node_requirements == {'acme__echo': {'requirements.txt': 'echo-of-sha-2\n'}}
+    assert a.task.node_requirements == a.node_requirements and b.task.node_requirements == b.node_requirements
+    # The files are no part of the engine key: the third control, served the first version, shares its engine
+    assert c.node_requirements == a.node_requirements
 
 
 @pytest.mark.asyncio
